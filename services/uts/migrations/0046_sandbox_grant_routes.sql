@@ -15,9 +15,43 @@ ALTER TABLE uts.sandbox_grants
   ADD COLUMN allocation_id text NOT NULL
     CHECK (length(allocation_id) BETWEEN 1 AND 256);
 
--- An ended grant puts its id on the revocation feed, so every token minted from it stops even
--- while a verifier still holds an older feed copy. The entry lives until 10 minutes after the
--- grant's own expiry, past the longest token the broker can have minted.
+CREATE INDEX sandbox_grants_account_org_idx ON uts.sandbox_grants (account_id, org_id);
+
+CREATE FUNCTION uts.end_removed_member_sandbox_grants() RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  UPDATE uts.sandbox_grants AS sandbox
+  SET status = 'ended', ended_at = statement_timestamp()
+  WHERE sandbox.account_id = NEW.account_id AND sandbox.org_id = NEW.org_id
+    AND sandbox.status = 'active';
+  RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER sandbox_grants_end_on_member_removal
+  AFTER UPDATE OF status ON uts.org_memberships
+  FOR EACH ROW WHEN (OLD.status = 'active' AND NEW.status = 'removed')
+  EXECUTE FUNCTION uts.end_removed_member_sandbox_grants();
+
+-- Only destinations explicitly approved for a sandbox. Account management and export scopes
+-- are deliberately absent; organization scopes also require their normal live role.
+CREATE FUNCTION uts.sandbox_scope_allowed(p_scope text, p_role uts.org_role) RETURNS boolean
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT CASE p_scope
+    WHEN 'kilo-api:profile.read' THEN true
+    WHEN 'kilo-gateway:inference' THEN true
+    WHEN 'ai-attribution:identity.read' THEN
+      coalesce(p_role = ANY(uts.scope_org_roles(p_scope)), false)
+    ELSE false
+  END
+$$;
+
+-- Every actual active-to-ended transition records its id for feed publication. The entry lives
+-- until ten minutes past the grant's expiry, beyond the last token it could mint.
 CREATE FUNCTION uts.feed_ended_sandbox_grant() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
@@ -65,6 +99,7 @@ AS $$
 DECLARE
   account_state uts.account_status;
   membership_state uts.membership_status;
+  member_role uts.org_role;
   new_id uuid;
   held uts.sandbox_grants%ROWTYPE;
 BEGIN
@@ -87,12 +122,15 @@ BEGIN
       USING ERRCODE = '22023';
   END IF;
 
-  SELECT account.status, membership.status
-  INTO account_state, membership_state
-  FROM uts.accounts AS account
-  LEFT JOIN uts.org_memberships AS membership
-    ON membership.org_id = p_org_id AND membership.account_id = account.id
+  PERFORM uts.lock_subject(p_account_id);
+  SELECT account.status INTO account_state FROM uts.accounts AS account
   WHERE account.id = p_account_id;
+  IF p_org_id IS NOT NULL THEN
+    SELECT membership.status, membership.role INTO membership_state, member_role
+    FROM uts.org_memberships AS membership
+    WHERE membership.org_id = p_org_id AND membership.account_id = p_account_id
+    FOR SHARE;
+  END IF;
 
   IF account_state IS DISTINCT FROM 'active' THEN
     outcome := 'account_inactive';
@@ -101,6 +139,11 @@ BEGIN
   END IF;
   IF p_org_id IS NOT NULL AND membership_state IS DISTINCT FROM 'active' THEN
     outcome := 'membership_denied';
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  IF EXISTS (SELECT FROM unnest(p_scopes) AS scope WHERE NOT uts.sandbox_scope_allowed(scope, member_role)) THEN
+    outcome := 'scope_denied';
     RETURN NEXT;
     RETURN;
   END IF;
@@ -127,6 +170,7 @@ BEGIN
   WHERE sandbox.sandbox_session_id = p_session_id;
 
   IF held.status = 'active'
+    AND held.expires_at > clock_timestamp()
     AND held.account_id = p_account_id
     AND held.authorization_id = p_authorization_id
     AND held.allocation_id = p_allocation_id
@@ -142,16 +186,10 @@ BEGIN
 END
 $$;
 
--- POST /internal/sandbox-tokens: one short-lived token for one scope of a live grant. Outcomes:
---
--- * `issued`: the grant is active and unexpired, its account is active, the scope is one the
---   grant allows, and the token's lifetime is the grant's remaining time capped at 300 seconds.
--- * `unknown_grant`, `grant_ended`, `scope_not_granted`, `account_inactive`: the four refusals.
---
--- The statement writes no row and takes no lock: the token is signed by the Worker's signer into
--- an object its `jti` picks, and the grant's revocation entry ends it.
+-- POST /internal/sandbox-tokens: decide the canonical id and absolute token times together.
 CREATE FUNCTION uts.mint_sandbox_token(p_grant_id uuid, p_scope text)
-RETURNS TABLE (outcome text, token_id uuid, account_id text, org_id uuid, lifetime_seconds integer)
+RETURNS TABLE (outcome text, token_id uuid, account_id text, org_id uuid, grant_id uuid,
+  issued_at integer, expires_at integer)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -159,7 +197,11 @@ AS $$
 DECLARE
   held uts.sandbox_grants%ROWTYPE;
   account_state uts.account_status;
-  remaining integer;
+  member_role uts.org_role;
+  subject_id text;
+  cutoff timestamptz;
+  issued_second integer;
+  expiry_second integer;
 BEGIN
   PERFORM uts.require_inputs(
     'uts.mint_sandbox_token',
@@ -168,6 +210,14 @@ BEGIN
   IF NOT uts.is_scope(p_scope) THEN
     RAISE EXCEPTION 'the scope is malformed' USING ERRCODE = '22023';
   END IF;
+  SELECT sandbox.account_id INTO subject_id FROM uts.sandbox_grants AS sandbox
+  WHERE sandbox.id = p_grant_id;
+  IF NOT FOUND THEN
+    outcome := 'unknown_grant';
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  PERFORM uts.lock_subject(subject_id);
 
   SELECT * INTO held FROM uts.sandbox_grants AS sandbox WHERE sandbox.id = p_grant_id;
   IF NOT FOUND THEN
@@ -175,7 +225,7 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
-  IF held.status <> 'active' OR held.expires_at <= statement_timestamp() THEN
+  IF held.status <> 'active' OR held.expires_at <= clock_timestamp() THEN
     outcome := 'grant_ended';
     RETURN NEXT;
     RETURN;
@@ -185,7 +235,7 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
-  SELECT account.status INTO account_state
+  SELECT account.status, account.revoked_before INTO account_state, cutoff
   FROM uts.accounts AS account
   WHERE account.id = held.account_id;
   IF account_state IS DISTINCT FROM 'active' THEN
@@ -193,9 +243,30 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
+  IF held.org_id IS NOT NULL THEN
+    SELECT membership.role INTO member_role FROM uts.org_memberships AS membership
+    WHERE membership.org_id = held.org_id AND membership.account_id = held.account_id
+      AND membership.status = 'active';
+    IF NOT FOUND THEN
+      outcome := 'membership_denied';
+      RETURN NEXT;
+      RETURN;
+    END IF;
+  END IF;
+  IF NOT uts.sandbox_scope_allowed(p_scope, member_role) THEN
+    outcome := 'scope_not_granted';
+    RETURN NEXT;
+    RETURN;
+  END IF;
 
-  remaining := floor(extract(epoch FROM (held.expires_at - statement_timestamp())))::integer;
-  IF remaining < 1 THEN
+  issued_second := floor(extract(epoch FROM clock_timestamp()))::integer;
+  IF to_timestamp(issued_second) <= cutoff THEN
+    outcome := 'reset_pending';
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  expiry_second := least(issued_second + 300, floor(extract(epoch FROM held.expires_at))::integer);
+  IF expiry_second <= issued_second THEN
     outcome := 'grant_ended';
     RETURN NEXT;
     RETURN;
@@ -204,14 +275,47 @@ BEGIN
   token_id := gen_random_uuid();
   account_id := held.account_id;
   org_id := held.org_id;
-  lifetime_seconds := least(300, remaining);
+  grant_id := held.id;
+  issued_at := issued_second;
+  expires_at := expiry_second;
   outcome := 'issued';
   RETURN NEXT;
 END
 $$;
 
-GRANT EXECUTE ON FUNCTION uts.feed_ended_sandbox_grant() TO uts_app;
+CREATE FUNCTION uts.end_sandbox_grant(
+  p_environment text, p_grant_id uuid, p_session_id text, p_authorization_id text,
+  p_allocation_id text
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  held uts.sandbox_grants%ROWTYPE;
+BEGIN
+  SELECT * INTO held FROM uts.sandbox_grants AS sandbox
+  WHERE sandbox.id = p_grant_id AND sandbox.sandbox_session_id = p_session_id
+    AND sandbox.authorization_id = p_authorization_id AND sandbox.allocation_id = p_allocation_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  UPDATE uts.sandbox_grants AS sandbox SET status = 'ended', ended_at = statement_timestamp()
+  WHERE sandbox.id = held.id AND sandbox.status = 'active'
+  RETURNING * INTO held;
+  IF FOUND THEN
+    PERFORM uts.write_system_audit_event(
+      p_environment, 'ai.kilo.uts.grant.revoked', 3002, 2, held.account_id,
+      jsonb_build_object('grantId', held.id, 'reason', 'sandbox_ended', 'org', held.org_id)
+    );
+  END IF;
+  RETURN uts.live_feed_entries('sandbox_grant', p_grant_id::text);
+END
+$$;
+
 GRANT EXECUTE ON FUNCTION
   uts.issue_sandbox_grant(text, uuid, text, text, text, text[], integer),
-  uts.mint_sandbox_token(uuid, text)
+  uts.mint_sandbox_token(uuid, text),
+  uts.end_sandbox_grant(text, uuid, text, text, text)
 TO uts_app;

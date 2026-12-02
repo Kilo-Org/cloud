@@ -6,14 +6,16 @@ import {
   UTS_SANDBOX_TOKEN_MINT_SCOPE,
   UTS_SANDBOX_TOKEN_PATH,
   UtsAccessTokenClaimsSchema,
-  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import type { UtsConfig } from '../../src/env';
+import { SignableClaimsSchema } from '../../src/keys/claims';
+import type { FeedPublish } from '../../src/revocation/publish';
 import { handleSandboxRequest, type SandboxRouteDeps } from '../../src/sandbox/routes';
 import type {
   SandboxGrantInput,
   SandboxGrantResult,
+  SandboxGrantStore,
   SandboxTokenInput,
   SandboxTokenResult,
 } from '../../src/sandbox/store';
@@ -30,7 +32,6 @@ const GRANT = '0198a3f2-0000-7000-8000-000000000001';
 const ORG = '0198a3f2-0000-7000-8000-000000000002';
 const NOW = 1_800_000_000;
 const PERSONAL = 'kilo-api:profile.read';
-const ORG_SCOPE = 'kilo-api:organizations.write';
 
 const config: UtsConfig = {
   environment: 'development',
@@ -62,6 +63,8 @@ type Stub = {
   issue?: SandboxGrantResult | Error;
   mint?: SandboxTokenResult | Error;
   signed?: 'signed' | 'unavailable' | 'misconfigured';
+  publish?: FeedPublish;
+  end?: SandboxGrantStore['end'];
 };
 
 function deps(stub: Stub = {}) {
@@ -71,9 +74,8 @@ function deps(stub: Stub = {}) {
   const value: SandboxRouteDeps = {
     config,
     callers: caller,
-    scopes: utsScopeEntry,
     sign: async (_grantId, signed) => {
-      claims.push(...signed);
+      claims.push(...signed.map(item => SignableClaimsSchema.parse(item)));
       const status = stub.signed ?? 'signed';
       return status === 'signed' ? { status, tokens: ['signed-token'] } : { status };
     },
@@ -93,12 +95,15 @@ function deps(stub: Stub = {}) {
               tokenId: '0198a3f2-0000-7000-8000-000000000003',
               accountId: ACCOUNT,
               orgId: null,
-              lifetimeSeconds: 300,
+              grantId: GRANT,
+              issuedAt: NOW,
+              expiresAt: NOW + 300,
             }
           );
         },
+        end: stub.end ?? (async () => null),
       }),
-    nowSeconds: () => NOW,
+    publish: stub.publish ?? (async () => 'published'),
   };
   return { value, issues, mints, claims };
 }
@@ -214,22 +219,6 @@ describe('the sandbox grant routes', () => {
     expect(issues[0].orgId).toBe(ORG);
   });
 
-  it('refuse a grant scope that changes credentials, needs a step-up or has no organization', async () => {
-    for (const scopes of [['uts:pats.manage'], [ORG_SCOPE], ['kilo-api:mcp.read']]) {
-      const { value, issues } = deps();
-      const response = await handleSandboxRequest(
-        request(UTS_SANDBOX_GRANT_PATH, {
-          ...body({ ...issueBody, scopes }),
-          headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_GRANT_ISSUE_SCOPE}` },
-        }),
-        UTS_SANDBOX_GRANT_PATH,
-        { status: 'on', deps: value }
-      );
-      expect(response?.status).toBe(400);
-      expect(issues).toEqual([]);
-    }
-  });
-
   it('refuse a malformed body and the store denial as access_denied', async () => {
     const { value } = deps();
     const malformed = await handleSandboxRequest(
@@ -319,54 +308,45 @@ describe('the sandbox grant routes', () => {
     expect(parsed.org).toBeUndefined();
   });
 
-  it('carry the grant organization and cap the lifetime to the registered maximum', async () => {
+  it('signs the canonical grant id and absolute times returned by the store', async () => {
+    const canonical = 'a198a3f2-0000-7000-8000-000000000001';
     const { value, claims } = deps({
       mint: {
-        outcome: 'issued',
+        outcome: 'issued', grantId: canonical,
         tokenId: '0198a3f2-0000-7000-8000-000000000003',
-        accountId: ACCOUNT,
-        orgId: ORG,
-        lifetimeSeconds: 300,
+        accountId: ACCOUNT, orgId: ORG, issuedAt: NOW - 17, expiresAt: NOW + 93,
       },
     });
-    const personal = utsScopeEntry(PERSONAL);
-    if (personal === null) throw new Error('the registry lists the personal scope');
     const response = await handleSandboxRequest(
       request(UTS_SANDBOX_TOKEN_PATH, {
-        ...body({ grant_id: GRANT, scope: PERSONAL }),
+        ...body({ grant_id: canonical.toUpperCase(), scope: PERSONAL }),
         headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
       }),
       UTS_SANDBOX_TOKEN_PATH,
-      {
-        status: 'on',
-        deps: {
-          ...value,
-          scopes: scope =>
-            scope === PERSONAL ? { ...personal, maxLifetimeSeconds: 120 } : utsScopeEntry(scope),
-        },
-      }
+      { status: 'on', deps: value }
     );
     expect(response?.status).toBe(200);
-    expect(await response?.json()).toMatchObject({ expires_in: 120 });
-    const parsed = UtsAccessTokenClaimsSchema.parse(claims[0]);
-    expect(parsed.org).toBe(ORG);
-    expect(parsed.exp).toBe(NOW + 120);
+    expect(claims[0]).toMatchObject({
+      iat: NOW - 17, exp: NOW + 93, org: ORG, sid: canonical, sandbox_grant: true,
+    });
   });
 
-  it('refuse an unregistered, exchange-only or credential scope before the statement', async () => {
-    for (const scope of ['kilo-api:unknown.read', 'kilo-api:mcp.read', 'uts:pats.manage']) {
-      const { value, mints } = deps();
-      const response = await handleSandboxRequest(
-        request(UTS_SANDBOX_TOKEN_PATH, {
-          ...body({ grant_id: GRANT, scope }),
-          headers: { Authorization: `Bearer cloud-agent-next ${UTS_SANDBOX_TOKEN_MINT_SCOPE}` },
-        }),
-        UTS_SANDBOX_TOKEN_PATH,
-        { status: 'on', deps: value }
-      );
-      expect(response?.status).toBe(400);
-      expect(mints).toEqual([]);
-    }
+  it('retries publishing the bound launch revocation without accepting the mint scope', async () => {
+    const entries = [{ kind: 'sandbox_grant', id: GRANT, revokedAt: NOW, expiresAt: NOW + 600, revokedBefore: null }] as const;
+    const publish = vi.fn<FeedPublish>().mockResolvedValueOnce('unpublished').mockResolvedValueOnce('published');
+    const { value } = deps({ publish, end: async input => input.allocationId === 'alloc-1' ? [...entries] : null });
+    const send = (scope: string, allocation_id = 'alloc-1') => handleSandboxRequest(
+      request(UTS_SANDBOX_GRANT_PATH, {
+        method: 'DELETE',
+        body: JSON.stringify({ grant_id: GRANT, session_id: 'sess-1', authorization_id: 'auth-1', allocation_id }),
+        headers: { Authorization: `Bearer cloud-agent-next ${scope}` },
+      }), UTS_SANDBOX_GRANT_PATH, { status: 'on', deps: value }
+    );
+    expect((await send(UTS_SANDBOX_TOKEN_MINT_SCOPE))?.status).toBe(403);
+    expect((await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE, 'wrong'))?.status).toBe(403);
+    expect((await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE))?.status).toBe(503);
+    expect((await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE))?.status).toBe(204);
+    expect(publish.mock.calls).toEqual([[entries], [entries]]);
   });
 
   it('answer the statement denial as access_denied', async () => {

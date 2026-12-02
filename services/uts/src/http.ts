@@ -138,10 +138,9 @@ function sandboxRouteDeps(
   const deps: SandboxRouteDeps = {
     config,
     callers: mint.serviceTokens,
-    scopes: mint.scopes,
     sign: mint.signer ?? signerAccess(env, config),
     grants: binding.kind === 'ready' ? sandboxGrantAccess(binding.connectionString, ctx) : null,
-    nowSeconds: () => Math.floor(Date.now() / 1000),
+    publish: feedPublisher(env, config, ctx),
   };
   return { status: 'on', deps };
 }

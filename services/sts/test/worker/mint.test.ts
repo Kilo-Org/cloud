@@ -933,7 +933,7 @@ scopes: ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint']
   const authority: MintAuthority = {
     scopes: STS_SCOPE_REGISTRY,
     policies: loadPolicies(
-      { 'sandbox.yaml': SANDBOX_POLICY },
+      { 'cloud-agent-next.yaml': SANDBOX_POLICY },
       { scopeRegistry: STS_SCOPE_REGISTRY }
     ),
   };

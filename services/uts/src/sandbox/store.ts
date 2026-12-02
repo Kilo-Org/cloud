@@ -1,12 +1,6 @@
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
-
-/**
- * The sandbox grant routes' two statements (migration `0046_sandbox_grant_routes.sql`,
- * `uts.issue_sandbox_grant` and `uts.mint_sandbox_token`). Both one-statement entry points keep
- * the binding, membership and scope checks in the identity store, so the Worker never reads a
- * grant with a second round trip.
- */
+import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 
 export type SandboxGrantInput = {
   accountId: string;
@@ -21,7 +15,7 @@ export type SandboxGrantInput = {
 
 export type SandboxGrantResult =
   | { outcome: 'issued' | 'existing'; grantId: string }
-  | { outcome: 'account_inactive' | 'membership_denied' | 'session_conflict' };
+  | { outcome: 'account_inactive' | 'membership_denied' | 'session_conflict' | 'scope_denied' };
 
 export type SandboxTokenInput = { grantId: string; scope: string };
 
@@ -31,13 +25,21 @@ export type SandboxTokenResult =
       tokenId: string;
       accountId: string;
       orgId: string | null;
-      lifetimeSeconds: number;
+      grantId: string;
+      issuedAt: number;
+      expiresAt: number;
     }
-  | { outcome: 'unknown_grant' | 'grant_ended' | 'scope_not_granted' | 'account_inactive' };
+  | { outcome: 'unknown_grant' | 'grant_ended' | 'scope_not_granted' | 'account_inactive' | 'membership_denied' | 'reset_pending' };
+
+type SandboxEndInput = Pick<SandboxGrantInput, 'sessionId' | 'authorizationId' | 'allocationId'> & {
+  environment: string;
+  grantId: string;
+};
 
 export type SandboxGrantStore = {
   issue(input: SandboxGrantInput): Promise<SandboxGrantResult>;
   mint(input: SandboxTokenInput): Promise<SandboxTokenResult>;
+  end(input: SandboxEndInput): Promise<FeedEntry[] | null>;
 };
 
 /** Runs `work` with the sandbox grant store of one identity-store connection. */
@@ -48,7 +50,7 @@ export type SandboxGrantAccess = <Result>(
 const IssueRowSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.enum(['issued', 'existing']), grant_id: z.uuid() }),
   z.object({
-    outcome: z.enum(['account_inactive', 'membership_denied', 'session_conflict']),
+    outcome: z.enum(['account_inactive', 'membership_denied', 'session_conflict', 'scope_denied']),
     grant_id: z.null(),
   }),
 ]);
@@ -59,14 +61,18 @@ const TokenRowSchema = z.discriminatedUnion('outcome', [
     token_id: z.uuid(),
     account_id: z.string(),
     org_id: z.uuid().nullable(),
-    lifetime_seconds: z.number().int().positive(),
+    grant_id: z.uuid(),
+    issued_at: z.number().int().positive(),
+    expires_at: z.number().int().positive(),
   }),
   z.object({
-    outcome: z.enum(['unknown_grant', 'grant_ended', 'scope_not_granted', 'account_inactive']),
+    outcome: z.enum(['unknown_grant', 'grant_ended', 'scope_not_granted', 'account_inactive', 'membership_denied', 'reset_pending']),
     token_id: z.null(),
     account_id: z.null(),
     org_id: z.null(),
-    lifetime_seconds: z.null(),
+    grant_id: z.null(),
+    issued_at: z.null(),
+    expires_at: z.null(),
   }),
 ]);
 
@@ -108,9 +114,22 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
             tokenId: row.token_id,
             accountId: row.account_id,
             orgId: row.org_id,
-            lifetimeSeconds: row.lifetime_seconds,
+            grantId: row.grant_id,
+            issuedAt: row.issued_at,
+            expiresAt: row.expires_at,
           }
         : { outcome: row.outcome };
+    },
+    async end(input) {
+      const row = await store.maybeOne(
+        {
+          text: 'SELECT uts.end_sandbox_grant($1, $2, $3, $4, $5) AS entries',
+          values: [input.environment, input.grantId, input.sessionId, input.authorizationId, input.allocationId],
+        },
+        z.object({ entries: StatementFeedEntriesSchema.nullable() })
+      );
+      if (row === null) throw new Error('uts.end_sandbox_grant returned no row');
+      return row.entries;
     },
   };
 }

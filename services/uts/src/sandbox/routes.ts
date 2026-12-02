@@ -3,8 +3,6 @@ import {
   type SandboxGrantResponse,
   SandboxTokenRequestSchema,
   type SandboxTokenResponse,
-  UTS_ACCOUNT_AUDIENCE,
-  UTS_CREDENTIAL_SCOPES,
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
   UTS_SANDBOX_GRANT_PATH,
   UTS_SANDBOX_TOKEN_MINT_SCOPE,
@@ -13,10 +11,11 @@ import {
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
 } from '@kilocode/uts-contracts';
+import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { jsonResponse } from '../responses';
-import type { ScopeRegistry } from '../scopes/policy';
+import type { FeedPublish } from '../revocation/publish';
 import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { SandboxGrantAccess } from './store';
@@ -31,11 +30,10 @@ import type { SandboxGrantAccess } from './store';
 export type SandboxRouteDeps = {
   config: UtsConfig;
   callers: ServiceTokenVerifier;
-  scopes: ScopeRegistry;
   sign: SignerAccess;
   /** Null until the identity store's primary config is bound; every call then answers 503. */
   grants: SandboxGrantAccess | null;
-  nowSeconds: () => number;
+  publish: FeedPublish;
 };
 
 /** The env switch, read once by the Worker's handler. */
@@ -45,29 +43,11 @@ function refused(event: string, reason: string, workload: string | null) {
   console.warn(JSON.stringify({ event, reason, workload }));
 }
 
-/** A scope of the issue list the grant may not carry, or null when every scope may. */
-function scopeRefusal(
-  scopes: readonly string[],
-  orgId: string | null,
-  registry: ScopeRegistry
-): string | null {
-  for (const scope of scopes) {
-    const entry = registry(scope);
-    if (
-      entry === null ||
-      entry.issuance !== 'grant' ||
-      UTS_CREDENTIAL_SCOPES.includes(scope) ||
-      entry.stepUp ||
-      entry.privileged ||
-      entry.subjects.kind === 'staff' ||
-      entry.audience === UTS_ACCOUNT_AUDIENCE ||
-      (entry.requiresOrgClaim && orgId === null)
-    ) {
-      return scope;
-    }
-  }
-  return null;
-}
+const SandboxEndRequestSchema = SandboxGrantRequestSchema.pick({
+  session_id: true,
+  authorization_id: true,
+  allocation_id: true,
+}).extend({ grant_id: z.uuid() });
 
 /** The caller checks both routes share. */
 async function callerOf(
@@ -91,6 +71,8 @@ async function callerOf(
         'Retry-After': String(check.retryAfterSeconds),
       });
     case 'workload_refused':
+      refused('uts.internal.workload_refused', scope, check.workload);
+      return jsonResponse({ error: 'insufficient_scope' }, 403);
     case 'verified':
       break;
   }
@@ -120,10 +102,6 @@ async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Re
   }
   const { sub, session_id, authorization_id, allocation_id, org, ttl } = body.data;
   const scopes = [...new Set(body.data.scopes)].sort();
-  const refusedScope = scopeRefusal(scopes, org ?? null, deps.scopes);
-  if (refusedScope !== null) {
-    return oauthError('invalid_scope', 400, `the grant may not carry ${refusedScope}`);
-  }
 
   let stored;
   try {
@@ -145,6 +123,7 @@ async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Re
     const answer: SandboxGrantResponse = { grant_id: stored.grantId };
     return jsonResponse(answer, 200, { Pragma: 'no-cache' });
   }
+  if (stored.outcome === 'scope_denied') return oauthError('invalid_scope', 400);
   refused('uts.sandbox_grant.refused', stored.outcome, caller.workload);
   return oauthError('access_denied', 403, stored.outcome);
 }
@@ -163,11 +142,7 @@ async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Res
     return oauthError('invalid_request', 400, 'the body names grant_id and scope');
   }
   const { grant_id, scope } = body.data;
-  const entry = deps.scopes(scope);
-  if (entry === null || entry.issuance !== 'grant' || UTS_CREDENTIAL_SCOPES.includes(scope)) {
-    return oauthError('invalid_scope', 400, 'the scope is not one a sandbox grant mints');
-  }
-
+  const audience = audienceOfScope(scope);
   let stored;
   try {
     stored = await deps.grants(grants => grants.mint({ grantId: grant_id, scope }));
@@ -175,25 +150,26 @@ async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Res
     return failureResponse(error, 'sandbox_token');
   }
   if (stored.outcome !== 'issued') {
+    if (stored.outcome === 'reset_pending') return temporarilyUnavailable();
     refused('uts.sandbox_token.refused', stored.outcome, caller.workload);
     return oauthError('access_denied', 403, stored.outcome);
   }
 
-  const nowSeconds = deps.nowSeconds();
-  const lifetimeSeconds = Math.min(stored.lifetimeSeconds, entry.maxLifetimeSeconds);
+  const lifetimeSeconds = stored.expiresAt - stored.issuedAt;
   const claims = UtsAccessTokenClaimsSchema.parse({
     iss: deps.config.endpoints.issuer,
-    exp: nowSeconds + lifetimeSeconds,
-    aud: audienceOfScope(scope),
+    exp: stored.expiresAt,
+    aud: audience,
     sub: stored.accountId,
     client_id: UTS_SANDBOX_WORKLOAD,
-    iat: nowSeconds,
+    iat: stored.issuedAt,
     jti: stored.tokenId,
     scope,
     ...(stored.orgId === null ? {} : { org: stored.orgId }),
     act: { sub: UTS_SANDBOX_WORKLOAD },
     req: UTS_SANDBOX_WORKLOAD,
-    sid: grant_id,
+    sid: stored.grantId,
+    sandbox_grant: true,
     env: deps.config.environment,
   });
   const signed = await deps.sign(stored.tokenId, [claims]);
@@ -203,10 +179,34 @@ async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Res
     access_token: signed.tokens[0],
     token_type: 'Bearer',
     expires_in: lifetimeSeconds,
-    audience: audienceOfScope(scope),
+    audience,
     scope,
   };
   return jsonResponse(answer, 200, { Pragma: 'no-cache' });
+}
+
+async function answerEnd(request: Request, deps: SandboxRouteDeps): Promise<Response> {
+  const caller = await callerOf(request, deps, UTS_SANDBOX_GRANT_ISSUE_SCOPE);
+  if (caller instanceof Response) return caller;
+  if (deps.grants === null) return temporarilyUnavailable();
+  const body = SandboxEndRequestSchema.safeParse(await request.json().catch(() => undefined));
+  if (!body.success) return oauthError('invalid_request', 400);
+  const { grant_id, session_id, authorization_id, allocation_id } = body.data;
+  let entries;
+  try {
+    entries = await deps.grants(grants => grants.end({
+      environment: deps.config.environment,
+      grantId: grant_id,
+      sessionId: session_id,
+      authorizationId: authorization_id,
+      allocationId: allocation_id,
+    }));
+  } catch (error) {
+    return failureResponse(error, 'sandbox_grant');
+  }
+  if (entries === null) return oauthError('access_denied', 403);
+  if ((await deps.publish(entries)) === 'unpublished') return temporarilyUnavailable();
+  return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
 }
 
 /** Answers one of the two sandbox routes, or null for any other path. */
@@ -217,8 +217,13 @@ export async function handleSandboxRequest(
 ): Promise<Response | null> {
   if (pathname !== UTS_SANDBOX_GRANT_PATH && pathname !== UTS_SANDBOX_TOKEN_PATH) return null;
   if (routes.status === 'off') return jsonResponse({ error: 'not_found' }, 404);
+  if (pathname === UTS_SANDBOX_GRANT_PATH && request.method === 'DELETE') {
+    return await answerEnd(request, routes.deps);
+  }
   if (request.method !== 'POST') {
-    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    return jsonResponse({ error: 'method_not_allowed' }, 405, {
+      Allow: pathname === UTS_SANDBOX_GRANT_PATH ? 'POST, DELETE' : 'POST',
+    });
   }
   return pathname === UTS_SANDBOX_GRANT_PATH
     ? await answerIssue(request, routes.deps)

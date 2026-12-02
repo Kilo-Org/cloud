@@ -12,6 +12,7 @@ import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { authorize, exchange, type AuthEnv } from './auth';
+import { stsBinding } from '../test/sts-fixture';
 
 const NEXTAUTH_SECRET = 'synthetic-nextauth-secret-0123456789abcdef';
 const GRANT_SECRET = 'synthetic-session-sync-secret-0123456789abcdef';
@@ -25,8 +26,7 @@ const UNREACHABLE_DATABASE = 'postgresql://synthetic:synthetic@127.0.0.1:1/none'
 
 function env(overrides: Partial<AuthEnv> = {}): AuthEnv {
   return {
-    NEXTAUTH_SECRET,
-    SESSION_SYNC_SECRET: GRANT_SECRET,
+    STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: GRANT_SECRET }),
     HYPERDRIVE: { connectionString: UNREACHABLE_DATABASE } as Hyperdrive,
     ENVIRONMENT: 'development',
     ...overrides,
@@ -168,31 +168,10 @@ describe('authorize', () => {
   it('reports a weak or missing grant secret as unavailable, not invalid', async () => {
     const token = await grant({}, { secret: 'short' });
     expect(
-      await errorCode(await authorize(dataRequest(token), env({ SESSION_SYNC_SECRET: 'short' })))
+      await errorCode(await authorize(dataRequest(token), env({ STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }) })))
     ).toEqual({ status: 503, code: 'auth_unavailable' });
   });
 
-  it('retries a failed secret fetch and caches only the resolved value', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const get = vi
-      .fn<() => Promise<string>>()
-      .mockRejectedValueOnce(new Error('secret store unavailable'))
-      .mockResolvedValue(GRANT_SECRET);
-    const bindingEnv = env({ SESSION_SYNC_SECRET: { get } });
-    const token = await grant();
-
-    expect(await errorCode(await authorize(dataRequest(token), bindingEnv))).toEqual({
-      status: 503,
-      code: 'auth_unavailable',
-    });
-    await expect(authorize(dataRequest(token), bindingEnv)).resolves.toMatchObject({
-      userID: USER,
-    });
-    await expect(authorize(dataRequest(token), bindingEnv)).resolves.toMatchObject({
-      userID: USER,
-    });
-    expect(get).toHaveBeenCalledTimes(2);
-  });
 });
 
 describe('exchange', () => {
@@ -419,7 +398,7 @@ describe('exchange', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const response = await exchange(
       exchangeRequest(await legacyApiToken()),
-      env({ SESSION_SYNC_SECRET: 'short' })
+      env({ STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }) })
     );
     expect(await errorCode(response)).toEqual({ status: 503, code: 'auth_unavailable' });
   });
@@ -561,7 +540,7 @@ describe('exchange with a UTS access token', () => {
       const { calls } = await fixture;
       const feedCallsBefore = { ...calls };
       const secret = {
-        get: vi.fn(async (): Promise<string> => {
+        getBundle: vi.fn(async (): Promise<never> => {
           throw new Error('a missing bearer read a secret');
         }),
       };
@@ -570,8 +549,7 @@ describe('exchange with a UTS access token', () => {
       const response = await exchange(
         request,
         env({
-          NEXTAUTH_SECRET: secret,
-          SESSION_SYNC_SECRET: secret,
+          STS: secret as unknown as AuthEnv['STS'],
           EXCHANGE_IP_LIMITER: { limit },
           ...overrides,
         }),
@@ -580,7 +558,7 @@ describe('exchange with a UTS access token', () => {
       );
       expect(limit).toHaveBeenCalledWith({ key: 'local' });
       expect(request.bodyUsed).toBe(false);
-      expect(secret.get).not.toHaveBeenCalled();
+      expect(secret.getBundle).not.toHaveBeenCalled();
       expect(calls).toEqual(feedCallsBefore);
       return response;
     }

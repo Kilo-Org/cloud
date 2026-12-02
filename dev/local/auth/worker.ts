@@ -94,7 +94,12 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       SESSION_INGEST_UTS_INGEST: 'legacy-and-uts',
     },
   },
-  'session-sync': { caller: 'session-sync', feed: true, profile: 'local' },
+  'session-sync': {
+    caller: 'session-sync',
+    feed: true,
+    profile: 'local',
+    vars: { SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'false' },
+  },
   'user-data-export': {
     caller: 'user-data-export',
     feed: true,

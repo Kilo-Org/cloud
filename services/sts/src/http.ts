@@ -332,11 +332,11 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
       ),
     TOKEN_KEY_SET_DEADLINE_MS
   );
-  if (result.status !== 'answered' || result.value === null) {
+  if (result.status !== 'answered' || result.value.jws === null) {
     console.warn('sts: jwks snapshot is unavailable');
     return unavailableResponse();
   }
-  return new Response(result.value, {
+  return new Response(result.value.jws, {
     status: 200,
     headers: { 'content-type': 'application/jose', 'cache-control': 'no-store' },
   });

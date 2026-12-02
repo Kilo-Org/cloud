@@ -173,19 +173,25 @@ export class TokenKeySetDO extends DurableObject<Env> {
     };
   }
 
-  async signSnapshot(version: string, revokedKids: readonly string[]): Promise<string | null> {
+  async signSnapshot(
+    version: string,
+    revokedKids: readonly string[]
+  ): Promise<{ jws: string | null }> {
     const issuedAt = Date.now();
     const key = await this.#loadSnapshotKey(version);
-    if (key === null) return null;
+    if (key === null) return { jws: null };
     const keySet = await this.read(revokedKids);
-    if (keySet.status !== 'ok' || keySet.builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) return null;
-    return await signJwksSnapshot({
+    if (keySet.status !== 'ok' || keySet.builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) {
+      return { jws: null };
+    }
+    const jws = await signJwksSnapshot({
       issuer: this.#config.issuer,
       keyVersion: version,
       issuedAt,
       keys: keySet.keys.filter(jwk => !revokedKids.includes(jwk.kid)),
       signingKey: key,
     });
+    return { jws };
   }
 
   async #loadSnapshotKey(version: string): Promise<CryptoKey | null> {

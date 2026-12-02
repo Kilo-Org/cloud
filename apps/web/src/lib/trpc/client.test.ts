@@ -84,9 +84,10 @@ describe('TRPCContext transport', () => {
     { label: 'with skipBatch=true', skipBatch: true },
   ])('sends 1,000 IDs per feature in a short POST request $label', async ({ skipBatch }) => {
     const input = {
-      experimental_byok: Array.from({ length: 1000 }, () => crypto.randomUUID()),
+      byok_private_providers: Array.from({ length: 1000 }, () => crypto.randomUUID()),
       enkrypt_output_guardrail: Array.from({ length: 1000 }, () => crypto.randomUUID()),
       gateway_settings: Array.from({ length: 1000 }, () => crypto.randomUUID()),
+      org_permission_policy: Array.from({ length: 1000 }, () => crypto.randomUUID()),
     };
 
     if (skipBatch === undefined) {

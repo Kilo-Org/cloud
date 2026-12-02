@@ -1,4 +1,10 @@
 import { test, describe, expect, beforeEach, afterEach } from '@jest/globals';
+import { version } from 'uuid';
+import {
+  RoutingUsageMetadataSchema,
+  toUsageRecordWireBody,
+  UsageRecordRequestSchema,
+} from '@kilocode/usage-contracts';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { MicrodollarUsageStats, MicrodollarUsageContext } from './processUsage.types';
 import {
@@ -42,12 +48,15 @@ import {
   microdollar_usage_daily_repairs,
   inference_region,
   microdollar_usage_metadata,
+  routing_model,
+  routing_variant,
+  routing_table_version,
   microdollar_usage_view,
   organization_user_usage,
   organizations,
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { eq, getTableColumns } from 'drizzle-orm';
+import { eq, getTableColumns, inArray } from 'drizzle-orm';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { Readable } from 'node:stream';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
@@ -57,7 +66,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/header-limits';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { PgDialect, alias } from 'drizzle-orm/pg-core';
 import {
   customLlmDefinition,
   deleteCustomLlmForTest,
@@ -101,6 +110,48 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
 const mockedReportUsageEvent = jest.mocked(reportUsageEvent);
 const mockedDeliverUsageEventWireBody = jest.mocked(deliverUsageEventWireBody);
 
+async function readRoutingMetadata(id: string) {
+  const pickedModel = alias(routing_model, 'picked_routing_model');
+  const freshModel = alias(routing_model, 'fresh_routing_model');
+  const pickedVariant = alias(routing_variant, 'picked_routing_variant');
+  const freshVariant = alias(routing_variant, 'fresh_routing_variant');
+  const [stored] = await db
+    .select({
+      ...getTableColumns(microdollar_usage_metadata),
+      picked_model: pickedModel.routing_model,
+      fresh_pick_model: freshModel.routing_model,
+      picked_variant: pickedVariant.routing_variant,
+      fresh_pick_variant: freshVariant.routing_variant,
+      routing_table_version: routing_table_version.routing_table_version,
+    })
+    .from(microdollar_usage_metadata)
+    .leftJoin(
+      pickedModel,
+      eq(microdollar_usage_metadata.picked_model_id, pickedModel.routing_model_id)
+    )
+    .leftJoin(
+      freshModel,
+      eq(microdollar_usage_metadata.fresh_pick_model_id, freshModel.routing_model_id)
+    )
+    .leftJoin(
+      pickedVariant,
+      eq(microdollar_usage_metadata.picked_variant_id, pickedVariant.routing_variant_id)
+    )
+    .leftJoin(
+      freshVariant,
+      eq(microdollar_usage_metadata.fresh_pick_variant_id, freshVariant.routing_variant_id)
+    )
+    .leftJoin(
+      routing_table_version,
+      eq(
+        microdollar_usage_metadata.routing_table_version_id,
+        routing_table_version.routing_table_version_id
+      )
+    )
+    .where(eq(microdollar_usage_metadata.id, id));
+  return stored;
+}
+
 describe('processOpenRouterUsage', () => {
   const coreProps = {
     messageId: 'test-message-id',
@@ -109,10 +160,8 @@ describe('processOpenRouterUsage', () => {
     hasError: false,
     kiloUserId: 'test-user-id',
     inference_provider: 'Provider',
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -731,7 +780,7 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
     });
   });
 
-  test('records the Vercel upstream provider request id as upstream_id', async () => {
+  test('reads the Vercel inference provider and cost from the routing metadata', async () => {
     const chunk = `data: {"id":"gen_01KYMFY57BAFKZGK45197SCRGD","object":"chat.completion.chunk","created":1785246720,"model":"moonshotai/kimi-k3-fast","choices":[{"index":0,"delta":{"provider_metadata":{"fireworks":{},"gateway":{"routing":{"originalModelId":"moonshotai/kimi-k3-fast","resolvedProvider":"fireworks","fallbacksAvailable":[],"canonicalSlug":"moonshotai/kimi-k3-fast","finalProvider":"fireworks","speed":"fast","modelAttemptCount":1,"modelAttempts":[{"canonicalSlug":"moonshotai/kimi-k3-fast","success":true,"providerAttemptCount":1,"providerAttempts":[{"provider":"fireworks","credentialType":"system","success":true,"startTime":1785246717210,"endTime":1785246721497,"providerRequestId":"chatcmpl-ccebc94c526d4f8797cfe00023478a9a","statusCode":200,"providerResponseId":"chatcmpl-ccebc94c526d4f8797cfe00023478a9a"}]}],"totalProviderAttemptCount":1},"cost":"0.0474822","marketCost":"0.0474822","generationId":"gen_01KYMFY57BAFKZGK45197SCRGD"}}},"logprobs":null,"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":91904,"completion_tokens":134,"total_tokens":92038,"cost":0.0474822,"is_byok":false,"prompt_tokens_details":{"cached_tokens":91136},"cost_details":{"upstream_inference_cost":null},"completion_tokens_details":{"reasoning_tokens":0}},"generationId":"gen_01KYMFY57BAFKZGK45197SCRGD"}\n\ndata: [DONE]\n\n`;
 
     const stream = new ReadableStream<Uint8Array>({
@@ -750,34 +799,11 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
       false
     );
 
-    expect(result.upstream_id).toBe('chatcmpl-ccebc94c526d4f8797cfe00023478a9a');
     expect(result.inference_provider).toBe('fireworks');
     expect(result.cost_mUsd).toBe(47482);
   });
 
-  test('leaves upstream_id null when the Vercel gateway reports no provider request id', async () => {
-    const chunk = `data: {"id":"gen-1","object":"chat.completion.chunk","created":1,"model":"moonshotai/kimi-k3-fast","choices":[{"index":0,"delta":{"provider_metadata":{"gateway":{"routing":{"finalProvider":"fireworks","modelAttempts":[{"success":true,"providerAttempts":[{"provider":"fireworks","credentialType":"system","success":true}]}]},"marketCost":"0.001"}}},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\ndata: [DONE]\n\n`;
-
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode(chunk));
-        controller.close();
-      },
-    });
-
-    const result = await parseMicrodollarUsageFromStream(
-      stream,
-      'fake-user-id',
-      undefined,
-      'vercel',
-      200,
-      false
-    );
-
-    expect(result.upstream_id).toBeNull();
-  });
-
-  test('records the Vercel upstream provider request id for non-streamed responses', () => {
+  test('reads the Vercel inference provider for non-streamed responses', () => {
     const response = JSON.stringify({
       id: 'gen-2',
       object: 'chat.completion',
@@ -821,7 +847,6 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
 
     const result = parseMicrodollarUsageFromString(response, 'fake-user-id', 200, 'openrouter');
 
-    expect(result.upstream_id).toBe('chatcmpl-non-streamed');
     expect(result.inference_provider).toBe('fireworks');
   });
 
@@ -989,8 +1014,6 @@ describe('usage accounting error reports', () => {
 
   describe('processTokenData without usage statistics', () => {
     const contextSentinel = {
-      system_prompt_prefix: 'zzq-system-prefix',
-      user_prompt_prefix: 'zzq-user-prefix',
       email: 'zzq-account@example.com',
       machine_id: 'zzq-machine',
       session_id: 'zzq-session',
@@ -1008,9 +1031,8 @@ describe('usage accounting error reports', () => {
       provider: 'openrouter',
       requested_model: 'anthropic/claude-3.7-sonnet',
       promptInfo: {
-        system_prompt_prefix: contextSentinel.system_prompt_prefix,
-        system_prompt_length: contextSentinel.system_prompt_prefix.length,
-        user_prompt_prefix: contextSentinel.user_prompt_prefix,
+        system_prompt_length: 17,
+        system_prompt_kind: null,
       },
       fraudHeaders: getFraudDetectionHeaders(
         new Headers({ 'user-agent': 'zzq-agent', 'x-forwarded-for': '203.0.113.7' })
@@ -1021,7 +1043,6 @@ describe('usage accounting error reports', () => {
       clientRequestId: contextSentinel.client_request_id,
       project_id: null,
       max_tokens: 200,
-      has_middle_out_transform: null,
       isStreaming: true,
       prior_microdollar_usage: 0,
       status_code: 200,
@@ -1211,10 +1232,8 @@ describe('logMicrodollarUsage', () => {
     model: 'anthropic/claude-3.7-sonnet',
     responseContent: 'Test response content',
     inference_provider: 'Provider',
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -1238,12 +1257,10 @@ describe('logMicrodollarUsage', () => {
       is_free: false,
       custom_llm_pricing: null,
       promptInfo: {
-        system_prompt_prefix: 'You are a helpful assistant',
         system_prompt_length: 'You are a helpful assistant'.length,
-        user_prompt_prefix: 'Please help me with',
+        system_prompt_kind: null,
       },
       max_tokens: 200,
-      has_middle_out_transform: true,
       status_code: 200,
       editor_name: null,
       machine_id: null,
@@ -1628,9 +1645,7 @@ describe('logMicrodollarUsage', () => {
       expect(usageRecord?.provider).toBe('openrouter');
       expect(usageRecord?.model).toBe('anthropic/claude-3.7-sonnet');
       expect(metadataRecord?.system_prompt_length).toBe(27);
-      expect(metadataRecord?.user_prompt_prefix).toBe('Please help me with');
       expect(metadataRecord?.max_tokens).toBe(200);
-      expect(metadataRecord?.has_middle_out_transform).toBe(true);
       if (expected === null) {
         expect(metadataRecord?.reasoning_setting_id).toBeNull();
       } else {
@@ -1648,6 +1663,31 @@ describe('logMicrodollarUsage', () => {
       expect(metadataRecord?.created_at).toBe(usageRecord?.created_at);
     }
   );
+
+  test('stores the system prompt kind through its lookup table', async () => {
+    const user = await insertTestUser({
+      id: 'test-system-prompt-kind',
+      google_user_email: 'test-system-prompt-kind@example.com',
+    });
+    const usageStats = { ...BASE_USAGE_STATS, messageId: 'test-msg-system-prompt-kind' };
+    const baseContext = createBaseUsageContext(user);
+    const usageContext = {
+      ...baseContext,
+      promptInfo: { ...baseContext.promptInfo, system_prompt_kind: 'codex' as const },
+    };
+
+    await logMicrodollarUsage(usageStats, usageContext);
+
+    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
+      where: eq(microdollar_usage_metadata.message_id, usageStats.messageId),
+    });
+    const [usageViewRecord] = await db
+      .select({ system_prompt_kind: microdollar_usage_view.system_prompt_kind })
+      .from(microdollar_usage_view)
+      .where(eq(microdollar_usage_view.id, metadataRecord!.id))
+      .limit(1);
+    expect(usageViewRecord?.system_prompt_kind).toBe('codex');
+  });
 
   test.each([
     { region: 'eu', stored: true },
@@ -1745,12 +1785,7 @@ describe('logMicrodollarUsage', () => {
       ...createBaseUsageContext(user),
       requested_model: 'openai/gpt-4.1',
       isStreaming: false,
-      has_middle_out_transform: false,
-      promptInfo: {
-        system_prompt_prefix: '',
-        system_prompt_length: 0,
-        user_prompt_prefix: 'error test',
-      },
+      promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
     };
 
     const usageIdentity = await logMicrodollarUsage(usageStats, usageContext);
@@ -1775,7 +1810,6 @@ describe('logMicrodollarUsage', () => {
     expect(metadataRecord?.market_cost).toBe(500);
     expect(usageRecord?.has_error).toBe(true);
     expect(usageRecord?.model).toBe('openai/gpt-4.1');
-    expect(metadataRecord?.has_middle_out_transform).toBe(false);
   });
 
   test('keeps AI source rows when legacy usage owner does not exist', async () => {
@@ -1820,14 +1854,10 @@ describe('logMicrodollarUsage', () => {
     const usageContext1: MicrodollarUsageContext = {
       ...baseContext1,
       fraudHeaders: getFraudDetectionHeaders(new Headers(req1headers)),
-      promptInfo: {
-        system_prompt_prefix: 'You are helpful',
-        system_prompt_length: 'You are helpful'.length,
-        user_prompt_prefix: 'Test message',
-      },
+      promptInfo: { system_prompt_length: 'You are helpful'.length, system_prompt_kind: null },
     };
 
-    // Record 2: overlapping IP, country, ja4, and system prompt with record 1
+    // Record 2: overlapping IP, country, and ja4 with record 1
     const usageStats2 = { ...BASE_USAGE_STATS, messageId: 'dedup-msg-2', cost_mUsd: 400 };
     const baseContext2 = createBaseUsageContext(user);
     const usageContext2: MicrodollarUsageContext = {
@@ -1839,11 +1869,7 @@ describe('logMicrodollarUsage', () => {
           'x-vercel-ip-city': 'LA',
         })
       ),
-      promptInfo: {
-        system_prompt_prefix: 'You are helpful', // same system prompt as record 1
-        system_prompt_length: 'You are helpful'.length,
-        user_prompt_prefix: 'Test message',
-      },
+      promptInfo: { system_prompt_length: 'You are helpful'.length, system_prompt_kind: null },
     };
 
     // Record 3: overlapping user-agent and city with record 1, different others
@@ -1859,11 +1885,7 @@ describe('logMicrodollarUsage', () => {
           'x-vercel-ja4-digest': 'digest2',
         })
       ),
-      promptInfo: {
-        system_prompt_prefix: 'You are an assistant', // different system prompt
-        system_prompt_length: 'You are an assistant'.length,
-        user_prompt_prefix: 'Test message',
-      },
+      promptInfo: { system_prompt_length: 'You are an assistant'.length, system_prompt_kind: null },
     };
 
     await logMicrodollarUsage(usageStats1, usageContext1);
@@ -1914,20 +1936,13 @@ describe('logMicrodollarUsage', () => {
     expect(metadata1.ja4_digest_id).toBe(metadata2.ja4_digest_id);
     expect(metadata1.ja4_digest_id).not.toBe(metadata3.ja4_digest_id);
 
-    // Records 1 and 2 should share the same system prompt prefix ID (both use 'You are helpful')
-    expect(metadata1.system_prompt_prefix_id).toBe(metadata2.system_prompt_prefix_id);
-    expect(metadata1.system_prompt_prefix_id).not.toBe(metadata3.system_prompt_prefix_id);
-
     // All records should have their expected non-shared metadata
     expect(metadata1.max_tokens).toBe(200);
     expect(metadata2.max_tokens).toBe(200);
     expect(metadata3.max_tokens).toBe(200);
-    expect(metadata1.has_middle_out_transform).toBe(true);
-    expect(metadata2.has_middle_out_transform).toBe(true);
-    expect(metadata3.has_middle_out_transform).toBe(true);
   });
 
-  test('nullifies sensitive data for organization usage (data minimization)', async () => {
+  test('records organization usage against the organization', async () => {
     const user = await insertTestUser({
       id: 'test-org-user-1',
       microdollars_used: 500,
@@ -1962,11 +1977,6 @@ describe('logMicrodollarUsage', () => {
     expect(usageRecord?.organization_id).toBe(organization.id);
     expect(usageRecord?.cost).toBe(500);
 
-    // Verify data minimization: sensitive prompt data should be null for organizations
-    expect(metadataRecord?.user_prompt_prefix).toBe(null);
-    expect(metadataRecord?.system_prompt_prefix_id).toBe(null);
-
-    // Other fields should still be populated normally
     expect(usageRecord?.input_tokens).toBe(100);
     expect(usageRecord?.output_tokens).toBe(50);
     expect(usageRecord?.model).toBe('anthropic/claude-3.7-sonnet');
@@ -2217,6 +2227,226 @@ describe('logMicrodollarUsage', () => {
     expect(memberUsage?.microdollarUsage).toBe(300);
   });
 
+  test('persists nullable routing snapshots and bounded candidates without changing billing or redelivery', async () => {
+    const user = await insertTestUser({
+      id: 'test-routing-report-user',
+      microdollars_used: 0,
+      google_user_email: 'routing-report@example.com',
+    });
+    const candidates = [
+      {
+        model: 'vendor/fresh',
+        variant: 'low',
+        accuracy: 0,
+        avgCostUsd: 0,
+        estimatedRequestCostUsd: 0,
+      },
+      {
+        model: 'vendor/second',
+        variant: null,
+        accuracy: 1,
+        avgCostUsd: 0.03,
+        estimatedRequestCostUsd: null,
+      },
+    ];
+    const populated = RoutingUsageMetadataSchema.parse({
+      fresh_pick_mode: 2,
+      routing_mode_setting: 3,
+      routing_mode_source: 1,
+      routing_mode_override: 2,
+      fresh_pick_model: 'vendor/fresh',
+      fresh_pick_variant: 'low',
+      routing_candidates: candidates,
+      routing_candidate_count: 12,
+      task_type: 2,
+      subtask_type: 4,
+      context_complexity: 1,
+      reasoning_complexity: 2,
+      risk_level: 3,
+      execution_mode: 2,
+      routing_outcome: 1,
+      classification_source: 3,
+      switch_reason: null,
+      model_switched: false,
+      requires_tools: false,
+      picked_model: 'vendor/incumbent',
+      picked_variant: null,
+      routing_table_version: 'snapshot-qa',
+      parent_session_id: 'parent-qa',
+    });
+    for (const fields of [
+      RoutingUsageMetadataSchema.parse({}),
+      populated,
+      { ...populated, routing_candidates: [], model_switched: true },
+      { ...populated, routing_candidates: [{ ...candidates[0], model: '\ud800' }] },
+      { ...populated, routing_candidates: Array.from({ length: 11 }, () => candidates[0]) },
+    ]) {
+      const fixture = await defineMicrodollarUsage();
+      const core = { ...fixture.core, kilo_user_id: user.id, cost: 700 };
+      const metadata = { ...fixture.metadata, ...fields };
+      await insertUsageRecord(core, metadata);
+      await insertUsageRecord(core, metadata);
+      const stored = await readRoutingMetadata(core.id);
+      expect(stored).toMatchObject(RoutingUsageMetadataSchema.parse(fields));
+    }
+    expect((await findUserById(user.id))?.microdollars_used).toBe(3500);
+  });
+
+  test('routing dictionaries preserve wire values, independent nulls and index-safe identity', async () => {
+    const user = await insertTestUser({
+      id: 'routing-dictionary-wire-user',
+      google_user_email: 'routing-dictionary-wire@example.com',
+    });
+    const cases = [
+      {
+        picked_model: ' Dict/Model ',
+        fresh_pick_model: ' Dict/Model ',
+        picked_variant: 'variant',
+        fresh_pick_variant: 'variant',
+        routing_table_version: 'version1',
+      },
+      {
+        picked_model: null,
+        fresh_pick_model: 'only-model',
+        picked_variant: 'only-variant',
+        fresh_pick_variant: null,
+        routing_table_version: null,
+      },
+      {
+        picked_model: '界'.repeat(512),
+        fresh_pick_model: null,
+        picked_variant: '界'.repeat(128),
+        fresh_pick_variant: null,
+        routing_table_version: '界'.repeat(512),
+      },
+      {
+        picked_model: 'x'.repeat(513),
+        fresh_pick_model: null,
+        picked_variant: 'v'.repeat(129),
+        fresh_pick_variant: null,
+        routing_table_version: 'bad\0version',
+      },
+    ];
+    for (const values of cases) {
+      const fixture = await defineMicrodollarUsage();
+      // The queue/writer contract keeps string values; storage alone resolves the IDs.
+      const body = UsageRecordRequestSchema.parse(
+        JSON.parse(
+          JSON.stringify(
+            toUsageRecordWireBody({
+              core: { ...fixture.core, kilo_user_id: user.id, cost: 70 },
+              metadata: { ...fixture.metadata, ...values },
+              prior_microdollar_usage: 0,
+              posthog_distinct_id: null,
+            })
+          )
+        )
+      );
+      expect(body.metadata).toMatchObject(values);
+      expect(await insertUsageRecord(body.core, body.metadata)).not.toBeNull();
+      expect(await insertUsageRecord(body.core, body.metadata)).not.toBeNull();
+      const row = await readRoutingMetadata(body.core.id);
+      if (values.picked_model === 'x'.repeat(513)) {
+        expect(row).toMatchObject({
+          picked_model: null,
+          picked_variant: null,
+          routing_table_version: null,
+        });
+      } else expect(row).toMatchObject(values);
+      if (values.picked_model === ' Dict/Model ') {
+        expect(row?.picked_model_id).toBe(row?.fresh_pick_model_id);
+        expect(row?.picked_variant_id).toBe(row?.fresh_pick_variant_id);
+      }
+    }
+    expect((await findUserById(user.id))?.microdollars_used).toBe(280);
+  });
+
+  test('routing dictionaries deduplicate concurrent unseen keys and opposite pairs without double billing', async () => {
+    const models = ['concurrent-routing/A', 'concurrent-routing/B'];
+    const variants = ['concurrent-routing/low', 'concurrent-routing/high'];
+    const outcomes = await Promise.all(
+      Array.from({ length: 8 }, async (_, i) => {
+        const user = await insertTestUser({
+          id: `routing-concurrent-${i}`,
+          google_user_email: `routing-concurrent-${i}@example.com`,
+        });
+        const fixture = await defineMicrodollarUsage();
+        const core = { ...fixture.core, kilo_user_id: user.id, cost: 50 };
+        const values = {
+          picked_model: models[i % 2],
+          fresh_pick_model: models[i % 3 === 0 ? i % 2 : (i + 1) % 2],
+          picked_variant: i % 4 === 0 ? null : variants[i % 2],
+          fresh_pick_variant: i % 4 === 0 ? null : variants[i % 3 === 0 ? i % 2 : (i + 1) % 2],
+          routing_table_version: 'concurrent-routing/version',
+        };
+        const metadata = { ...fixture.metadata, ...values };
+        const result = await insertUsageRecord(core, metadata);
+        const replay = await insertUsageRecord(core, metadata);
+        expect(await readRoutingMetadata(core.id)).toMatchObject(values);
+        expect((await findUserById(user.id))?.microdollars_used).toBe(50);
+        return [result, replay];
+      })
+    );
+    for (const pair of outcomes) for (const result of pair) expect(result).not.toBeNull();
+    expect(
+      await db.select().from(routing_model).where(inArray(routing_model.routing_model, models))
+    ).toHaveLength(2);
+    expect(
+      await db
+        .select()
+        .from(routing_variant)
+        .where(inArray(routing_variant.routing_variant, variants))
+    ).toHaveLength(2);
+    expect(
+      await db
+        .select()
+        .from(routing_table_version)
+        .where(eq(routing_table_version.routing_table_version, 'concurrent-routing/version'))
+    ).toHaveLength(1);
+  });
+
+  test('routing dictionary misses roll back with billing and retry without duplicate keys or charges', async () => {
+    const user = await insertTestUser({
+      id: 'routing-retry-user',
+      google_user_email: 'routing-retry@example.com',
+    });
+    const fixture = await defineMicrodollarUsage();
+    const core = { ...fixture.core, kilo_user_id: user.id, cost: 50 };
+    const values = {
+      picked_model: 'retry-routing/model',
+      fresh_pick_model: 'retry-routing/model',
+      picked_variant: 'retry-routing/variant',
+      fresh_pick_variant: 'retry-routing/variant',
+      routing_table_version: 'retry-routing/version',
+    };
+    const metadata = { ...fixture.metadata, ...values };
+    const originalTransaction = db.transaction.bind(db);
+    const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce((work, config) =>
+      originalTransaction(async tx => {
+        await work(tx);
+        throw Object.assign(new Error('synthetic serialization failure after the write'), {
+          code: '40001',
+        });
+      }, config)
+    );
+    try {
+      expect(await insertUsageRecord(core, metadata)).not.toBeNull();
+      expect(transaction).toHaveBeenCalledTimes(2);
+      expect(await readRoutingMetadata(core.id)).toMatchObject(values);
+      expect(
+        await db
+          .select()
+          .from(routing_model)
+          .where(eq(routing_model.routing_model, values.picked_model))
+      ).toHaveLength(1);
+      expect((await findUserById(user.id))?.microdollars_used).toBe(50);
+      expect(await insertUsageRecord(core, metadata)).toMatchObject({ wasRedelivery: true });
+      expect((await findUserById(user.id))?.microdollars_used).toBe(50);
+    } finally {
+      transaction.mockRestore();
+    }
+  });
+
   // A redelivery of the same usage id can reach the write while, or after, the
   // first delivery commits: `recordUsageInPrimaryRegion` retries a 10s attempt
   // timeout, and after exhausting its retries the SFO caller falls back to
@@ -2334,22 +2564,25 @@ describe('logMicrodollarUsage', () => {
         case: 'the serving provider with a user gateway key',
         userSuffix: 'user-key',
         servingProvider: createUserOpenRouterProvider('user-openrouter-key'),
-        expectedApiKey: 'user-openrouter-key',
+        expectedProvider: expect.objectContaining({
+          type: 'openrouter',
+          apiKey: 'user-openrouter-key',
+        }),
       },
       {
         case: 'Kilo OpenRouter without a serving provider',
         userSuffix: 'kilo-key',
-        expectedApiKey: OPENROUTER.apiKey,
+        expectedProvider: OPENROUTER,
       },
       {
         case: 'Kilo OpenRouter when the serving provider is another gateway',
         userSuffix: 'other-gateway',
         servingProvider: createUserVercelAiGatewayProvider('user-vercel-key'),
-        expectedApiKey: OPENROUTER.apiKey,
+        expectedProvider: OPENROUTER,
       },
     ])(
       'looks up the generation with $case',
-      async ({ userSuffix, servingProvider, expectedApiKey }) => {
+      async ({ userSuffix, servingProvider, expectedProvider }) => {
         const user = await insertTestUser({
           id: `test-generation-lookup-${userSuffix}`,
           microdollars_used: 0,
@@ -2363,10 +2596,10 @@ describe('logMicrodollarUsage', () => {
           servingProvider
         );
 
-        expect(fetchGeneration).toHaveBeenCalledWith(
-          'gen-stt-123',
-          expect.objectContaining({ type: 'openrouter', apiKey: expectedApiKey })
-        );
+        expect(fetchGeneration).toHaveBeenCalledWith('gen-stt-123', expectedProvider);
+        if (expectedProvider === OPENROUTER) {
+          expect(jest.mocked(fetchGeneration).mock.calls[0]?.[1]).toBe(OPENROUTER);
+        }
       }
     );
 
@@ -2512,7 +2745,12 @@ describe('logMicrodollarUsage', () => {
     });
 
     const result = await processTokenData(
-      { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 300, cacheDiscount_mUsd: 50 },
+      {
+        ...BASE_USAGE_STATS,
+        messageId: null,
+        cost_mUsd: 300,
+        is_byok: null,
+      },
       {
         ...createBaseUsageContext(user),
         provider: 'custom',
@@ -2542,7 +2780,65 @@ describe('logMicrodollarUsage', () => {
     const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
       where: eq(microdollar_usage_metadata.id, result.usageId),
     });
-    expect(metadataRecord).toMatchObject({ is_free: false, market_cost: 300 });
+    expect(metadataRecord).toMatchObject({
+      is_free: false,
+      is_byok: true,
+      is_user_byok: false,
+      market_cost: 300,
+    });
+    expect((await findUserById(user.id))?.microdollars_used).toBe(1000 + pricedCost);
+  });
+
+  test('bills partner usage at the partner pricing and keeps the upstream model', async () => {
+    const user = await insertTestUser({
+      id: 'test-partner-priced-user',
+      microdollars_used: 1000,
+      google_user_email: 'partner-priced@example.com',
+    });
+
+    const result = await processTokenData(
+      {
+        ...BASE_USAGE_STATS,
+        model: 'partner-upstream-model',
+        messageId: null,
+        cost_mUsd: 300,
+        is_byok: null,
+      },
+      {
+        ...createBaseUsageContext(user),
+        provider: 'partner',
+        requested_model: 'moonshotai/kimi-k2.6',
+        is_free: false,
+        custom_llm_pricing: [
+          {
+            start_context_length: 0,
+            pricing: {
+              prompt_per_million: 2,
+              completion_per_million: 10,
+              input_cache_read_per_million: 1,
+              input_cache_write_per_million: 3,
+            },
+          },
+        ],
+      }
+    );
+
+    // 85 uncached * 2 + 10 cache writes * 3 + 5 cache reads * 1 + 50 output * 10
+    const pricedCost = 705;
+    assert(result);
+    const usageRecord = await db.query.microdollar_usage.findFirst({
+      where: eq(microdollar_usage.id, result.usageId),
+    });
+    expect(usageRecord).toMatchObject({
+      provider: 'partner',
+      model: 'partner-upstream-model',
+      requested_model: 'moonshotai/kimi-k2.6',
+      cost: pricedCost,
+    });
+    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
+      where: eq(microdollar_usage_metadata.id, result.usageId),
+    });
+    expect(metadataRecord).toMatchObject({ is_byok: true, is_user_byok: false });
     expect((await findUserById(user.id))?.microdollars_used).toBe(1000 + pricedCost);
   });
 
@@ -2585,7 +2881,7 @@ describe('logMicrodollarUsage', () => {
         expect(await isCustomLlm(modelId)).toBe(false);
 
         const result = await processTokenData(
-          { ...BASE_USAGE_STATS, cost_mUsd: 700, cacheDiscount_mUsd: 50 },
+          { ...BASE_USAGE_STATS, cost_mUsd: 700, is_byok: false },
           usageContext
         );
         assert(result);
@@ -2597,12 +2893,16 @@ describe('logMicrodollarUsage', () => {
           model: modelId,
           requested_model: modelId,
           cost: 0,
-          cache_discount: 0,
         });
         const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
           where: eq(microdollar_usage_metadata.id, result.usageId),
         });
-        expect(metadataRecord).toMatchObject({ is_free: true, market_cost: 700 });
+        expect(metadataRecord).toMatchObject({
+          is_free: true,
+          is_byok: true,
+          is_user_byok: false,
+          market_cost: 700,
+        });
         expect((await findUserById(user.id))?.microdollars_used).toBe(1000);
         const updatedOrganization = await db.query.organizations.findFirst({
           where: eq(organizations.id, organization.id),
@@ -2625,7 +2925,7 @@ describe('logMicrodollarUsage', () => {
       google_user_email: `paid-model-byok-${userByok}@example.com`,
     });
     const result = await processTokenData(
-      { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 700, cacheDiscount_mUsd: 50 },
+      { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 700 },
       { ...createBaseUsageContext(user), user_byok: userByok }
     );
 
@@ -2633,10 +2933,7 @@ describe('logMicrodollarUsage', () => {
     const usageRecord = await db.query.microdollar_usage.findFirst({
       where: eq(microdollar_usage.id, result.usageId),
     });
-    expect(usageRecord).toMatchObject({
-      cost: userByok ? 0 : 700,
-      cache_discount: userByok ? 0 : 50,
-    });
+    expect(usageRecord).toMatchObject({ cost: userByok ? 0 : 700 });
     const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
       where: eq(microdollar_usage_metadata.id, result.usageId),
     });
@@ -2977,14 +3274,14 @@ describe('logMicrodollarUsage', () => {
     try {
       expect(await isCustomLlm(modelId)).toBe(true);
       const result = await processTokenData(
-        { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 700, cacheDiscount_mUsd: 50 },
+        { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 700 },
         usageContext
       );
       assert(result);
       const usageRecord = await db.query.microdollar_usage.findFirst({
         where: eq(microdollar_usage.id, result.usageId),
       });
-      expect(usageRecord).toMatchObject({ cost: 700, cache_discount: 50 });
+      expect(usageRecord).toMatchObject({ cost: 700 });
       const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
         where: eq(microdollar_usage_metadata.id, result.usageId),
       });
@@ -3158,10 +3455,8 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     model: 'provider/model',
     responseContent: '',
     inference_provider: 'prov',
-    upstream_id: 'up',
     finish_reason: 'stop',
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -3173,8 +3468,8 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
   // `machine_id`, `session_id`, `editor_name`, and `project_id` cannot
   // realistically carry NULs in production. The realistic vector is fields
   // sourced from the JSON request body or upstream LLM responses:
-  // `model`, `requested_model`, `inference_provider`, `upstream_id`,
-  // `finish_reason`, `message_id`, `system_prompt_prefix`, `user_prompt_prefix`.
+  // `model`, `requested_model`, `inference_provider`, `finish_reason`,
+  // `message_id`.
   // The sanitizer still covers every string field defensively.
   const makeUsageContext = (overrides: Partial<MicrodollarUsageContext> = {}) =>
     ({
@@ -3188,13 +3483,8 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
       requested_model: 'provider/requested-model',
       is_free: false,
       custom_llm_pricing: null,
-      promptInfo: {
-        system_prompt_prefix: 'sys-prefix',
-        system_prompt_length: 10,
-        user_prompt_prefix: 'usr-prefix',
-      },
+      promptInfo: { system_prompt_length: 10, system_prompt_kind: null },
       max_tokens: null,
-      has_middle_out_transform: null,
       status_code: null,
       editor_name: 'vscode',
       machine_id: 'machine',
@@ -3210,6 +3500,36 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
       ...overrides,
     }) satisfies MicrodollarUsageContext;
 
+  test('nulls malformed lookup identities before sanitization and preserves valid siblings through billing', async () => {
+    const user = await insertTestUser({
+      id: 'routing-sender-nul-user',
+      google_user_email: 'routing-sender-nul@example.com',
+    });
+    const context = {
+      ...extractUsageContextInfo(makeUsageContext({ kiloUserId: user.id })),
+      picked_model: 'a\0b',
+      picked_variant: 'variant\0key',
+      routing_table_version: 'version\0key',
+      fresh_pick_model: ' Valid/Model ',
+      fresh_pick_variant: 'valid-variant',
+    };
+    const { core, metadata } = await toInsertableDbUsageRecord(baseUsageStats, context);
+    const expected = {
+      picked_model: null,
+      picked_variant: null,
+      routing_table_version: null,
+      fresh_pick_model: ' Valid/Model ',
+      fresh_pick_variant: 'valid-variant',
+    };
+    expect(metadata).toMatchObject(expected);
+    expect(await insertUsageRecord(core, metadata)).not.toBeNull();
+    expect(await readRoutingMetadata(core.id)).toMatchObject(expected);
+    expect(
+      await db.select().from(routing_model).where(eq(routing_model.routing_model, 'ab'))
+    ).toHaveLength(0);
+    expect((await findUserById(user.id))?.microdollars_used).toBe(500);
+  });
+
   test('strips NUL bytes from body- and upstream-sourced string fields', async () => {
     // Fields whose values cross the CTE insert as individual SQL parameters.
     // A NUL byte in any of them crashes the insert with Postgres 22021 --
@@ -3219,16 +3539,11 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
       messageId: 'msg\u0000id',
       model: 'provider/model\u0000evil',
       inference_provider: 'prov\u0000',
-      upstream_id: 'up\u0000',
       finish_reason: 'stop\u0000',
     };
     const usageContext = makeUsageContext({
       requested_model: 'req\u0000model',
-      promptInfo: {
-        system_prompt_prefix: 'sys\u0000prefix',
-        system_prompt_length: 10,
-        user_prompt_prefix: 'usr\u0000prefix',
-      },
+      promptInfo: { system_prompt_length: 10, system_prompt_kind: null },
     });
 
     const { core, metadata } = await toInsertableDbUsageRecord(
@@ -3241,10 +3556,7 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     expect(core.inference_provider).toBe('prov');
     expect(core.requested_model).toBe('reqmodel');
 
-    // metadata fields (from prompt extraction + upstream response)
-    expect(metadata.system_prompt_prefix).toBe('sysprefix');
-    expect(metadata.user_prompt_prefix).toBe('usrprefix');
-    expect(metadata.upstream_id).toBe('up');
+    // metadata fields (from the upstream response)
     expect(metadata.finish_reason).toBe('stop');
     expect(metadata.message_id).toBe('msgid');
 
@@ -3286,6 +3598,13 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     expect(metadata.http_x_vercel_ja4_digest).toBe('abc');
   });
 
+  test('generates a UUIDv7 usage id unless the context supplies one', () => {
+    expect(version(extractUsageContextInfo(makeUsageContext()).id)).toBe(7);
+
+    const usageId = crypto.randomUUID();
+    expect(extractUsageContextInfo(makeUsageContext({ usageId })).id).toBe(usageId);
+  });
+
   test('is a no-op on records without NUL bytes', async () => {
     const { core, metadata } = await toInsertableDbUsageRecord(
       baseUsageStats,
@@ -3298,7 +3617,6 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     expect(metadata.machine_id).toBe('machine');
     expect(metadata.session_id).toBe('session');
     expect(metadata.editor_name).toBe('vscode');
-    expect(metadata.upstream_id).toBe('up');
     expect(metadata.finish_reason).toBe('stop');
     expect(metadata.message_id).toBe('msg-id');
   });
@@ -3326,10 +3644,8 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     model: 'provider/model',
     responseContent: '',
     inference_provider: 'prov',
-    upstream_id: 'up',
     finish_reason: 'stop',
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -3352,9 +3668,8 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     requested_model: 'provider/requested-model',
     is_free: false,
     custom_llm_pricing: null,
-    promptInfo: { system_prompt_prefix: 'sys', system_prompt_length: 3, user_prompt_prefix: 'usr' },
+    promptInfo: { system_prompt_length: 3, system_prompt_kind: null },
     max_tokens: null,
-    has_middle_out_transform: null,
     status_code: 200,
     editor_name: null,
     machine_id: null,

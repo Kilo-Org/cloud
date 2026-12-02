@@ -15,7 +15,8 @@ import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organizat
 import { unlinkTeamKiloUsers } from '@/lib/bot-identity';
 
 async function getInitializedBot() {
-  const { bot } = await import('@/lib/bot');
+  const { getBot } = await import('@/lib/bot');
+  const bot = await getBot('slack');
   await bot.initialize();
   return bot;
 }
@@ -88,6 +89,7 @@ export const slackRouter = createTRPCRouter({
         actor_id: ctx.user.id,
         actor_email: ctx.user.google_user_email,
         actor_name: ctx.user.google_user_name,
+        details: { id: 'integration.disconnected', integration: 'slack' },
         message: 'Disconnected Slack integration',
       });
     }
@@ -132,6 +134,7 @@ export const slackRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
           actor_name: ctx.user.google_user_name,
+          details: { id: 'integration.modelUpdated', integration: 'slack', model: input.modelSlug },
           message: `Updated Slack integration model to ${input.modelSlug}`,
         });
       }

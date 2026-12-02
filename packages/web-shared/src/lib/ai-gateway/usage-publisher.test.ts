@@ -1,6 +1,6 @@
+import { RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher-secret',
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
@@ -17,11 +17,11 @@ import {
   USAGE_ENQUEUE_RETRY_BUDGET_MS,
   USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS,
 } from './usage-publisher';
-import type {
-  EnkryptUsageWriteInput,
-  ExaUsageRecord,
-  LlmUsageQueueMessage,
-  UsageRecordRequest,
+import {
+  toUsageRecordWireBody,
+  type EnkryptUsageWriteInput,
+  type ExaUsageRecord,
+  type LlmUsageQueueMessage,
 } from '@kilocode/usage-contracts';
 import type * as UsagePublisherModule from './usage-publisher';
 
@@ -38,34 +38,26 @@ const payload: LlmUsageQueueMessage = {
     provider: 'openrouter',
     model: 'synthetic-model',
     requested_model: 'synthetic-model',
-    cache_discount: null,
     has_error: false,
-    abuse_classification: 0,
     organization_id: null,
     inference_provider: null,
     project_id: null,
   },
   metadata: {
+    ...RoutingUsageMetadataSchema.parse({}),
     id: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
     message_id: 'msg-1',
     created_at: '2026-08-05T10:11:12.945Z',
     http_x_forwarded_for: null,
     http_x_vercel_ip_city: null,
     http_x_vercel_ip_country: null,
-    http_x_vercel_ip_latitude: null,
-    http_x_vercel_ip_longitude: null,
     http_x_vercel_ja4_digest: null,
-    user_prompt_prefix: '🙂',
-    system_prompt_prefix: null,
     system_prompt_length: null,
     http_user_agent: null,
     max_tokens: null,
-    has_middle_out_transform: null,
     status_code: 200,
-    upstream_id: null,
     finish_reason: 'stop',
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     is_byok: null,
     is_user_byok: false,
@@ -84,8 +76,7 @@ const payload: LlmUsageQueueMessage = {
     market_cost: null,
     non_inference_cost: null,
     is_free: null,
-    abuse_delay: null,
-    abuse_downgraded_from: null,
+    system_prompt_kind: null,
   },
   prior_microdollar_usage: 0,
   posthog_distinct_id: null,
@@ -93,18 +84,20 @@ const payload: LlmUsageQueueMessage = {
 
 const config = jest.requireMock<{
   USAGE_INGEST_URL: string;
-  USAGE_INGEST_PUBLISH_SECRET: string;
 }>('@kilocode/web-shared/lib/config.server');
 const mockFetch = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
 const nativeFetch = globalThis.fetch;
-const originalRegion = process.env.VERCEL_REGION;
 let warn: jest.SpiedFunction<typeof console.warn>;
 let info: jest.SpiedFunction<typeof console.info>;
 
 beforeEach(() => {
-  delete process.env.VERCEL_REGION;
   config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
-  config.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-publisher-secret';
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_REGION: undefined,
+    USAGE_PUBLISHER_AUTH: 'legacy',
+    USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher-secret',
+  });
   mockFetch.mockReset();
   jest.mocked(captureException).mockClear();
   jest.spyOn(globalThis, 'fetch').mockImplementation(mockFetch);
@@ -113,8 +106,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (originalRegion === undefined) delete process.env.VERCEL_REGION;
-  else process.env.VERCEL_REGION = originalRegion;
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -124,7 +115,7 @@ function expectUnavailableWarning(
   duplicatePossible = false,
   configured: { url?: string; secret?: string } = {
     url: config.USAGE_INGEST_URL,
-    secret: config.USAGE_INGEST_PUBLISH_SECRET,
+    secret: process.env.USAGE_INGEST_PUBLISH_SECRET,
   }
 ) {
   expect(warn.mock.calls).toEqual([
@@ -144,6 +135,8 @@ function expectUnavailableWarning(
   if (configured.secret) expect(logged).not.toContain(configured.secret);
   expect(logged).not.toMatch(/Bearer|sensitive|prompt|metadata/);
 }
+
+const wirePayload = toUsageRecordWireBody(payload);
 
 describe('enqueueUsage', () => {
   test.each([
@@ -178,8 +171,8 @@ describe('enqueueUsage', () => {
       ],
     ]);
     expect(mockFetch.mock.calls.map(([, init]) => init?.body)).toEqual([
-      JSON.stringify(payload),
-      JSON.stringify(payload),
+      JSON.stringify(wirePayload),
+      JSON.stringify(wirePayload),
     ]);
   });
   test('preserves the complete payload and ID with dedicated publisher authentication', async () => {
@@ -200,10 +193,17 @@ describe('enqueueUsage', () => {
         'content-type': 'application/json',
         Authorization: 'Bearer synthetic-publisher-secret',
       },
-      body: JSON.stringify(event),
+      body: JSON.stringify(toUsageRecordWireBody(event)),
       signal: expect.any(AbortSignal),
       cache: 'no-store',
       redirect: 'manual',
+    });
+    expect(JSON.parse(mockFetch.mock.calls[0][1]?.body as string).metadata).toMatchObject({
+      http_x_vercel_ip_latitude: null,
+      http_x_vercel_ip_longitude: null,
+      has_middle_out_transform: null,
+      upstream_id: null,
+      moderation_latency: null,
     });
     expect(timeout).toHaveBeenCalledWith(USAGE_ENQUEUE_TIMEOUT_MS);
     expect(read).not.toHaveBeenCalled();
@@ -213,7 +213,8 @@ describe('enqueueUsage', () => {
   test.each(['USAGE_INGEST_URL', 'USAGE_INGEST_PUBLISH_SECRET'] as const)(
     'reports publisher_not_configured without %s and makes no network call',
     async key => {
-      config[key] = '';
+      if (key === 'USAGE_INGEST_URL') config.USAGE_INGEST_URL = '';
+      else delete process.env.USAGE_INGEST_PUBLISH_SECRET;
       expect(await enqueueUsage(payload)).toEqual({
         kind: 'unavailable',
         reason: 'publisher_not_configured',
@@ -339,7 +340,7 @@ describe('enqueueUsage transient retries', () => {
       expect(mockFetch).toHaveBeenCalledTimes(2);
       for (const [url, init] of mockFetch.mock.calls) {
         expect(url).toBe(config.USAGE_INGEST_URL);
-        expect(init?.body).toBe(JSON.stringify(payload));
+        expect(init?.body).toBe(JSON.stringify(wirePayload));
       }
       expect(mockFetch.mock.calls[0][1]?.signal).not.toBe(mockFetch.mock.calls[1][1]?.signal);
       expect(timeouts.mock.calls).toEqual([
@@ -379,8 +380,12 @@ describe('enqueueUsage transient retries', () => {
   test.each(['USAGE_INGEST_URL', 'USAGE_INGEST_PUBLISH_SECRET'] as const)(
     'does not attempt or retry missing %s',
     async key => {
-      const configured = { ...config };
-      config[key] = '';
+      const configured = {
+        url: config.USAGE_INGEST_URL,
+        secret: process.env.USAGE_INGEST_PUBLISH_SECRET,
+      };
+      if (key === 'USAGE_INGEST_URL') config.USAGE_INGEST_URL = '';
+      else delete process.env.USAGE_INGEST_PUBLISH_SECRET;
       expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
         kind: 'unavailable',
         reason: 'publisher_not_configured',
@@ -388,11 +393,8 @@ describe('enqueueUsage transient retries', () => {
       expect(mockFetch).not.toHaveBeenCalled();
       // Check the value that is still set; the emptied one would match any string.
       expectUnavailableWarning('publisher_not_configured', false, {
-        url: key === 'USAGE_INGEST_URL' ? undefined : configured.USAGE_INGEST_URL,
-        secret:
-          key === 'USAGE_INGEST_PUBLISH_SECRET'
-            ? undefined
-            : configured.USAGE_INGEST_PUBLISH_SECRET,
+        url: key === 'USAGE_INGEST_URL' ? undefined : configured.url,
+        secret: key === 'USAGE_INGEST_PUBLISH_SECRET' ? undefined : configured.secret,
       });
     }
   );
@@ -470,8 +472,8 @@ describe('enqueueUsage transient retries', () => {
         expect(received).toEqual([
           {
             method: 'POST',
-            authorization: `Bearer ${config.USAGE_INGEST_PUBLISH_SECRET}`,
-            body: JSON.stringify(payload),
+            authorization: `Bearer ${process.env.USAGE_INGEST_PUBLISH_SECRET}`,
+            body: JSON.stringify(wirePayload),
           },
         ]);
         expect(targetRequests).toBe(0);
@@ -496,7 +498,7 @@ describe('enqueueUsage transient retries', () => {
     jest.spyOn(Math, 'random').mockReturnValue(0.5);
     const delays = jest.spyOn(globalThis, 'setTimeout');
     const event = { ...payload, core: { ...payload.core } };
-    const originalBody = JSON.stringify(event);
+    const originalBody = JSON.stringify(toUsageRecordWireBody(event));
     mockFetch.mockImplementation(async () => {
       event.core.cost++;
       throw new Error('synthetic-publisher-secret sensitive prompt');
@@ -635,7 +637,7 @@ describe('enqueueUsage transient retries', () => {
           kind: 'accepted',
         });
         expect(mockFetch).toHaveBeenCalledTimes(2);
-        expect(bodies).toEqual([JSON.stringify(payload), JSON.stringify(payload)]);
+        expect(bodies).toEqual([JSON.stringify(wirePayload), JSON.stringify(wirePayload)]);
         expect(warn).toHaveBeenCalledTimes(1);
         expect(warn).toHaveBeenCalledWith('usage enqueue retrying', {
           usageId: payload.core.id,
@@ -761,7 +763,7 @@ describe('bounded CF confirmation policy', () => {
       const elapsed = performance.now() - start;
       expect(elapsed).toBeGreaterThanOrEqual(15_000);
       expect(elapsed).toBeLessThan(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
-      expect(received).toEqual([JSON.stringify(payload)]);
+      expect(received).toEqual([JSON.stringify(wirePayload)]);
       expect(requestAborted).toEqual([false]);
       // The one send is asserted above; `mockFetch` also counts calls made by earlier tests.
       expect(warn).not.toHaveBeenCalled();
@@ -811,8 +813,8 @@ describe('bounded CF confirmation policy', () => {
       // The old policy retried at 10 s. The lost send now waits for its full 20 s window, so the
       // recovered second send starts no earlier than that.
       expect(bodies).toHaveLength(2);
-      expect(bodies[0].body).toBe(JSON.stringify(payload));
-      expect(bodies[1].body).toBe(JSON.stringify(payload));
+      expect(bodies[0].body).toBe(JSON.stringify(wirePayload));
+      expect(bodies[1].body).toBe(JSON.stringify(wirePayload));
       expect(bodies[1].at).toBeGreaterThanOrEqual(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
       expect(elapsed).toBeGreaterThanOrEqual(USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS);
       expect(elapsed).toBeLessThan(USAGE_ENQUEUE_RETRY_BUDGET_MS);
@@ -924,7 +926,7 @@ describe('bounded CF confirmation policy', () => {
     expect(await result).toEqual({ kind: 'accepted' });
     expect(mockFetch).toHaveBeenCalledTimes(4);
     expect(new Set(mockFetch.mock.calls.map(([, init]) => init?.body))).toEqual(
-      new Set([JSON.stringify(payload)])
+      new Set([JSON.stringify(wirePayload)])
     );
   });
 
@@ -1166,32 +1168,40 @@ describe('bounded CF confirmation policy', () => {
     expectUnavailableWarning('request_failed', true);
   });
 
-  test.each([false, true])(
-    'Vercel transport bypasses CF policy (retries=%s)',
-    async retryTransientFailures => {
-      const vercel = jest.fn(async (_payload: UsageRecordRequest) => ({
-        kind: 'accepted' as const,
-      }));
-      jest.doMock('@kilocode/usage-queue/vercel/config', () => ({
-        USAGE_VERCEL_QUEUE_ENABLED: true,
-      }));
-      jest.doMock('@kilocode/usage-queue/vercel/publisher', () => ({ enqueueVercelUsage: vercel }));
+  test.each([
+    { retryTransientFailures: false, firstTimeoutMs: USAGE_ENQUEUE_TIMEOUT_MS },
+    { retryTransientFailures: true, firstTimeoutMs: USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS },
+  ])(
+    'staging with the legacy USAGE_QUEUE_TRANSPORT=vercel publishes to Cloudflare (retries=$retryTransientFailures)',
+    async ({ retryTransientFailures, firstTimeoutMs }) => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        VERCEL_TARGET_ENV: 'staging',
+        VERCEL_ENV: 'preview',
+        USAGE_QUEUE_TRANSPORT: 'vercel',
+      });
+      mockFetch.mockResolvedValue(new Response(null, { status: 202 }));
       const timeout = jest.spyOn(AbortSignal, 'timeout');
       let selected = enqueueUsage;
-      try {
-        jest.isolateModules(() => {
-          selected =
-            jest.requireActual<typeof UsagePublisherModule>('./usage-publisher').enqueueUsage;
-        });
-        expect(await selected(payload, { retryTransientFailures })).toEqual({ kind: 'accepted' });
-        expect(vercel).toHaveBeenCalledTimes(1);
-        expect(vercel).toHaveBeenCalledWith(payload);
-        expect(mockFetch).not.toHaveBeenCalled();
-        expect(timeout).not.toHaveBeenCalled();
-      } finally {
-        jest.dontMock('@kilocode/usage-queue/vercel/config');
-        jest.dontMock('@kilocode/usage-queue/vercel/publisher');
-      }
+      jest.isolateModules(() => {
+        selected =
+          jest.requireActual<typeof UsagePublisherModule>('./usage-publisher').enqueueUsage;
+      });
+
+      expect(await selected(payload, { retryTransientFailures })).toEqual({ kind: 'accepted' });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://usage.example.test/usage',
+        expect.objectContaining({
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            Authorization: 'Bearer synthetic-publisher-secret',
+          },
+          body: JSON.stringify(wirePayload),
+        })
+      );
+      expect(timeout.mock.calls).toEqual([[firstTimeoutMs]]);
     }
   );
 });
@@ -1406,7 +1416,7 @@ describe('publisher attempt diagnostics', () => {
       [USAGE_ENQUEUE_RETRY_TIMEOUT_MS],
     ]);
     expect(mockFetch.mock.calls.map(([, init]) => init?.body)).toEqual(
-      Array(USAGE_ENQUEUE_MAX_ATTEMPTS).fill(JSON.stringify(payload))
+      Array(USAGE_ENQUEUE_MAX_ATTEMPTS).fill(JSON.stringify(wirePayload))
     );
     expect(warn.mock.calls.map(([message, fields]) => [message, fields])).toEqual(
       ['timeout', 'http_503', 'request_failed'].map((reason, index) => [
@@ -1536,6 +1546,10 @@ describe('publisher attempt diagnostics', () => {
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
       'https://usage.example.test/enkrypt-usage',
       'https://usage.example.test/enkrypt-usage',
+    ]);
+    expect(mockFetch.mock.calls.map(([, init]) => init?.body)).toEqual([
+      JSON.stringify(usageWrite),
+      JSON.stringify(usageWrite),
     ]);
     expect(
       attemptRows().map(({ usage_id, usage_kind, attempt, http_status }) => ({

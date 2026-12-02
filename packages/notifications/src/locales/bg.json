@@ -3,32 +3,24 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Вашата агентна сесия има актуализация",
-      "chatMessage": "Имате ново съобщение",
-      "instanceLifecycle": "Вашата инстанция има актуализация",
-      "scheduledAction": "Планирано действие има актуализация",
-      "lowBalance": "Вашият баланс изисква внимание",
+      "lowBalance": "Вашата наличност изисква внимание",
       "spendAlert": "Разходите ви изискват внимание",
       "securityFinding": "Открит проблем със сигурността изисква внимание",
       "securityUpdate": "Проверка за сигурност има актуализация",
-      "activeAgentsGlanceable": "Активните агенти имат актуализация"
+      "agentBriefing": "Вашият агентски брифинг е готов",
+      "activeAgentsGlanceable": "Активните агенти имат актуализация",
+      "accountSecurity": "Имаше активност, свързана със сигурността, в профила ви"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Без заглавие",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
     "lowBalance": {
-      "title": "Предупреждение за нисък баланс",
-      "body": "Балансът на {{organizationName}} падна под ${{minimumBalanceUsd}}"
+      "title": "Предупреждение за ниска наличност",
+      "body": "Наличността на {{organizationName}} падна под ${{minimumBalanceUsd}}"
     },
     "spendAlert": {
       "title": "Предупреждение за разходи",
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Нов проблем със сигурността ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Критично",
+      "high": "Високо",
+      "medium": "Средно",
+      "low": "Ниско"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA предупреждение"
     },
     "securityFindingSlaBreach": {
       "title": "SLA нарушение"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Проверка за сигурност има актуализация"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} е готов",
-      "body": "Докоснете, за да започнете чат."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} не успя да стартира",
-      "body": "Стартирането не успя."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} скоро ще се рестартира",
-      "body": "Планирано е да се рестартира в {{when}}."
-    },
-    "restartCancelled": {
-      "title": "Рестартирането на {{instanceName}} е отменено",
-      "body": "Предварително планираното рестартиране е отменено."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} скоро ще се надстрои",
-      "bodyWithTag": "Надстройте до {{targetImageTag}} в {{when}}.",
-      "bodyWithoutTag": "Планирана надстройка в {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "Надстройката на {{instanceName}} е отменена",
-      "body": "Предварително планираната надстройка е отменена."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Към профила ви е добавен ключ за достъп"
+      },
+      "passkeyRemoved": {
+        "title": "От профила ви е премахнат ключ за достъп"
+      },
+      "signInMethodLinked": {
+        "title": "Към профила ви е добавен метод за вход"
+      },
+      "signInMethodUnlinked": {
+        "title": "От профила ви е премахнат метод за вход"
+      },
+      "deviceSignInApproved": {
+        "title": "Входът от устройство е одобрен"
+      },
+      "apiKeyReset": {
+        "title": "API токенът е нулиран"
+      },
+      "browserSessionsRevoked": {
+        "title": "Излязохте от всички браузъри"
+      },
+      "deviceSessionRevoked": {
+        "title": "Устройство излезе от профила ви"
+      },
+      "signInResetBySupport": {
+        "title": "Входът е нулиран от поддръжката на Kilo"
+      },
+      "newSignIn": {
+        "title": "Нов вход в профила ви"
+      },
+      "body": {
+        "deviceAndLocation": "От {{device}} близо до {{location}}. Не сте вие? Прегледайте сигурността на профила си сега.",
+        "device": "От {{device}}. Не сте вие? Прегледайте сигурността на профила си сега.",
+        "location": "Близо до {{location}}. Не сте вие? Прегледайте сигурността на профила си сега.",
+        "unknown": "Не сте вие? Прегледайте сигурността на профила си сега.",
+        "selfNamedDevice": "От устройство, което се е нарекло „{{name}}“. Не сте вие? Прегледайте сигурността на профила си сега.",
+        "support": "Направено от поддръжката на Kilo. Ако не сте поискали това, свържете се с поддръжката."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Вашата Kilo сесия е готова за управление от телефона ви"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

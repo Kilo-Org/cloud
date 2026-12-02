@@ -14,8 +14,10 @@ const URL_KEY_TO_SERVICE = new Map<string, { service: string; protocol: 'http' |
   ['CLOUD_AGENT_WS_URL', { service: 'cloud-agent-next', protocol: 'ws' }],
   ['SESSION_INGEST_WS_URL', { service: 'cloudflare-session-ingest', protocol: 'ws' }],
   ['EVENT_SERVICE_URL', { service: 'event-service', protocol: 'ws' }],
+  ['KILO_MCP_URL', { service: 'kilo-mcp', protocol: 'http' }],
   ['NOTIFICATIONS_URL', { service: 'notifications', protocol: 'http' }],
   ['LATENCY_INGEST_URL', { service: 'latency-ingest', protocol: 'http' }],
+  ['EXPO_PUBLIC_SESSION_SYNC_URL', { service: 'cloudflare-session-sync', protocol: 'http' }],
 ]);
 
 type MobileEnvValues = ReadonlyMap<string, string>;
@@ -107,7 +109,7 @@ function writeMobileEnv(repoRoot: string, host: string): void {
 function writeRootEnv(repoRoot: string, host: string): void {
   const envPath = path.join(repoRoot, ROOT_ENV_REL_PATH);
   if (!fs.existsSync(envPath)) {
-    throw new Error(`Missing ${ROOT_ENV_REL_PATH}. Run: vercel env pull .env.local`);
+    throw new Error(`Missing ${ROOT_ENV_REL_PATH}. Set the needed values by hand.`);
   }
 
   const appUrl = serviceUrl(host, 'nextjs', 'http');

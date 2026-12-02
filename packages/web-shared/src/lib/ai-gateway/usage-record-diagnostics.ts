@@ -8,7 +8,7 @@ import type { UsageRecordWriteOutcome } from './processUsage.types';
 
 export type UsageRecordObservationContext = {
   entrypoint: 'gateway' | 'writer_endpoint' | 'unknown';
-  writer_caller: 'queue' | 'queue_vercel' | 'region_handoff' | 'unknown';
+  writer_caller: 'queue' | 'region_handoff' | 'unknown';
 };
 
 function completionSuccessSampleRate(): number {
@@ -68,25 +68,18 @@ export async function observeUsageRecordCompletion(
 /**
  * Diagnostics for the Frankfurt-local usage write.
  *
- * `POST /api/internal/usage/record` shows a strongly bimodal latency profile —
- * p50 around 5ms against a p95 near 50s — while the database is idle: zero
- * blocked sessions, sub-second oldest transaction, and only a handful of
- * `log_lock_waits` entries per hour. Supavisor is equally idle, reporting
- * `client_waiting: 0` against a pool size of 320. So the time is being spent
- * inside the Node process, and nothing currently emitted can say where.
+ * `POST /api/internal/usage/record` records validation, queue admission (when
+ * applicable), and awaited write phase durations. Its `usage_record_timing` line
+ * includes total duration, the usage ID and outcome, in-process `pg` pool gauges
+ * before and after the write, the sampled peak waiting count, pool capacity, and
+ * process-lifetime event-loop delay. Pool gauges describe this runtime, not
+ * Supavisor or fleet-wide capacity; event-loop delay is not request-scoped.
  *
- * The two candidate explanations need different fixes, so they have to be
- * separated by measurement rather than argument:
- *
- * - Waiting on the in-process `pg` pool, which is capped at 10 connections per
- *   instance. `/api/cron/db-pool-metrics` reports Supavisor's counters, not this
- *   pool's, so its saturation is currently invisible. `waitingCount` settles it.
- * - Event-loop starvation, which would inflate every phase including ones that do
- *   no I/O at all. The delay histogram settles that one.
- *
- * Detailed phase/pool diagnostics are read-only and allocation-light. Their emission is gated on
- * a duration threshold plus a small random sample, and replaces a log line that
- * serialized ~30KB of interpolated SQL per failure, so net log volume falls.
+ * The endpoint emits detailed timing for completed writes taking at least one
+ * second, plus a 1% baseline sample of faster writes. These phase/pool diagnostics
+ * are separate from `usage_record_completion` and its configurable success sample
+ * rate. They measure local writer work, not queue delivery or full HTTP latency.
+ * Timing emission must not change the write result or cause a retry.
  */
 
 /**
@@ -199,10 +192,10 @@ function poolMax(): number | null {
  * Redacted description of a database error.
  *
  * A drizzle failure stringifies to `Failed query: <SQL>\nparams: <values>`. For
- * the usage write that is ~30KB and the values include `user_prompt_prefix`,
- * `system_prompt_prefix`, the client IP, city and JA4 digest — real end-user
- * prompt text in a log line that fired thousands of times per minute. Never log
- * or capture the raw error from this path; log this instead.
+ * the usage write that is ~30KB and the values include the client IP, city, user
+ * agent and JA4 digest — real end-user data in a log line that fired thousands of
+ * times per minute. Never log or capture the raw error from this path; log this
+ * instead.
  *
  * `detail` is also omitted: PostgreSQL puts the conflicting key values in it.
  */
@@ -257,21 +250,21 @@ export function describeDatabaseError(error: unknown): DatabaseErrorDescription 
  *
  * V8 renders `error.stack` as `${name}: ${message}` followed by the frames, so
  * copying a stack verbatim onto a redacted error re-embeds the message it was
- * redacting — for this path, ~30KB of interpolated statement including prompt
- * prefixes and the client IP. Dropping the header keeps the throw site, which
+ * redacting — for this path, ~30KB of interpolated statement including the
+ * client IP and user agent. Dropping the header keeps the throw site, which
  * `Error.captureStackTrace` on the replacement would lose.
  *
  * The header is removed by exact `${name}: ${message}` prefix, never by searching
  * for the first frame-shaped line. That search is unsafe here because the message
- * embeds `user_prompt_prefix`: a user pasting a stack trace into their prompt —
- * routine for a coding assistant — puts a line matching `/^\s+at\s/` inside the
- * message, and slicing from it carries the rest of the parameters, client IP
- * included, into the result.
+ * embeds client-controlled values such as `http_user_agent`: one containing a
+ * stack trace puts a line matching `/^\s+at\s/` inside the message, and slicing
+ * from it carries the rest of the parameters, client IP included, into the
+ * result.
  *
  * Fails closed. If the stack does not start with the expected header the message
  * boundary is unknown, so no frames are emitted at all; `describeDatabaseError`
  * still supplies the actionable code and constraint. Losing a throw site is
- * cheaper than leaking a prompt.
+ * cheaper than leaking end-user data.
  */
 export function stackFramesUnderHeader(error: unknown, header: string): string {
   if (!(error instanceof Error) || typeof error.stack !== 'string') return header;

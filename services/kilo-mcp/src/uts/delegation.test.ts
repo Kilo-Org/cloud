@@ -1,0 +1,69 @@
+import { expect, it, vi } from 'vitest';
+import {
+  createKiloApiAuthorizer,
+  DELEGATION_TIMEOUT_MS,
+  type KiloApiDelegationRequest,
+  type KiloApiDelegationResult,
+} from './delegation';
+
+it.each<KiloApiDelegationResult>([
+  { status: 'issued', accessToken: 'stale', expiresInSeconds: 300 },
+  { status: 'unavailable', retryAfterSeconds: 60 },
+  { status: 'throttled', retryAfterSeconds: 60 },
+])('ignores an evicted attempt that settles as $status', async oldResult => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+  try {
+    const subject = { subjectToken: 'subject', tokenId: 'token', sid: 'sid', expiresAt: 700 };
+    const authorizer = createKiloApiAuthorizer();
+    const old = Promise.withResolvers<KiloApiDelegationResult>();
+    const current = Promise.withResolvers<KiloApiDelegationResult>();
+    const stale = authorizer.authorization(subject, () => old.promise);
+    const staleRefusal = expect(stale).rejects.toMatchObject({
+      refusal: { reason: 'unavailable' },
+    });
+    clock.mockReturnValue(100_000 + DELEGATION_TIMEOUT_MS + 1);
+    const fresh = authorizer.authorization(subject, () => current.promise);
+    old.resolve(oldResult);
+    await staleRefusal;
+    const replacement = vi.fn();
+    await expect(authorizer.authorization(subject, replacement)).rejects.toMatchObject({
+      refusal: { reason: 'unavailable', retryAfterSeconds: 1 },
+    });
+    expect(replacement).not.toHaveBeenCalled();
+    current.resolve({ status: 'issued', accessToken: 'fresh', expiresInSeconds: 300 });
+    await expect(fresh).resolves.toBe('Bearer fresh');
+    await expect(authorizer.authorization(subject, replacement)).resolves.toBe('Bearer fresh');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('terminates a hung exchange at its deadline without another request and ignores late success', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(100_000);
+    const subject = { subjectToken: 'subject', tokenId: 'token', sid: 'sid', expiresAt: 700 };
+    const authorizer = createKiloApiAuthorizer();
+    const late = Promise.withResolvers<KiloApiDelegationResult>();
+    const ignoresCancellation = vi.fn((_request: KiloApiDelegationRequest) => late.promise);
+    const pending = authorizer.authorization(subject, ignoresCancellation);
+    const rejected = expect(pending).rejects.toMatchObject({
+      refusal: { reason: 'unavailable', retryAfterSeconds: 5 },
+    });
+    await vi.advanceTimersByTimeAsync(DELEGATION_TIMEOUT_MS);
+    await rejected;
+    expect(ignoresCancellation.mock.calls[0]?.[0].signal.aborted).toBe(true);
+
+    late.resolve({ status: 'issued', accessToken: 'late', expiresInSeconds: 300 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const next = vi.fn(async (): Promise<KiloApiDelegationResult> => ({
+      status: 'issued',
+      accessToken: 'fresh',
+      expiresInSeconds: 300,
+    }));
+    await expect(authorizer.authorization(subject, next)).resolves.toBe('Bearer fresh');
+    expect(next).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});

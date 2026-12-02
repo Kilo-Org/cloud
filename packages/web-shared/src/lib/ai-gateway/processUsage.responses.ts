@@ -3,7 +3,6 @@ import type { EventSourceMessage } from 'eventsource-parser';
 import { captureMessage, startInactiveSpan } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import { z } from 'zod';
-import { sentryRootSpan } from '../getRootSpan';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type {
   JustTheCostsUsageStats,
@@ -16,7 +15,7 @@ import type { GatewayResponsesRequest } from '@kilocode/web-shared/lib/ai-gatewa
 import {
   contentPartSchema,
   drainSseStream,
-  extractVercelUpstreamId,
+  nonEmptyStringSchema,
   reportUpstreamStreamError,
   selectUsageCostFields,
   upstreamStreamErrorSchema,
@@ -25,6 +24,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
+import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 
 const responsesUsageSchema = usageCostSchema.extend({
   input_tokens: z.number().nullish(),
@@ -62,6 +62,16 @@ const responseEventSchema = z
         'response.queued',
       ].includes(event.type) || event.response != null
   );
+
+// Every `*.delta` event streams generated output: text, refusals, reasoning,
+// tool-call arguments, or audio. A tool call's name arrives with its item.
+const generatedOutputEventSchema = z.union([
+  z.looseObject({ type: z.string().endsWith('.delta'), delta: nonEmptyStringSchema }),
+  z.looseObject({
+    type: z.literal('response.output_item.added'),
+    item: z.looseObject({ name: nonEmptyStringSchema }),
+  }),
+]);
 
 const responseOutputItemSchema = z
   .object({
@@ -122,35 +132,19 @@ export async function parseResponsesMicrodollarUsageFromStream(
     name: 'responses-stream-processing',
     op: 'performance',
   });
-  const timeToFirstTokenSpan = startInactiveSpan({
-    name: 'time-to-first-token',
-    op: 'performance',
-  });
-
   let messageId: string | null = null;
   let model: string | null = null;
   let responseContent = '';
   let reportedError = statusCode >= 400;
-  const startedAt = performance.now();
-  let firstTokenReceived = false;
   let usage: ResponsesApiUsage | null = null;
   let providerMetadata: VercelProviderMetaData | null = null;
   let inference_provider: string | null = null;
   let finish_reason: unknown = null;
 
   const onEvent = (event: EventSourceMessage) => {
-    if (!firstTokenReceived) {
-      sentryRootSpan()?.setAttribute(
-        'responses.time_to_first_token_ms',
-        performance.now() - startedAt
-      );
-      firstTokenReceived = true;
-      timeToFirstTokenSpan.end();
-    }
-
     if (event.data === '[DONE]') {
       metadataCapture?.captureVercelMetadata('[DONE]');
-      return;
+      return false;
     }
 
     const payload: unknown = JSON.parse(event.data);
@@ -197,6 +191,8 @@ export async function parseResponsesMicrodollarUsageFromStream(
     if (json.type === 'response.failed' || json.type === 'response.incomplete') {
       reportedError = true;
     }
+
+    return generatedOutputEventSchema.safeParse(payload).success;
   };
 
   const { wasAborted, malformedEventCount, timing } = await drainSseStream(
@@ -204,6 +200,7 @@ export async function parseResponsesMicrodollarUsageFromStream(
     onEvent,
     streamProcessingSpan,
     requestStartedAt,
+    'responses.time_to_first_token_ms',
     () => ({ kiloUserId, provider, messageId, model })
   );
 
@@ -223,9 +220,7 @@ export async function parseResponsesMicrodollarUsageFromStream(
     responseContent,
     inference_provider,
     finish_reason,
-    upstream_id: extractVercelUpstreamId(providerMetadata),
     latency: timing.latency,
-    moderation_latency: null,
     generation_time: timing.generation_time,
     streamed: true,
     cancelled: null,
@@ -256,10 +251,8 @@ export function parseResponsesMicrodollarUsageFromString(
     model: responseJson.model ?? null,
     responseContent: responseJson.output ? extractResponseContent(responseJson.output) : '',
     inference_provider,
-    upstream_id: extractVercelUpstreamId(providerMetadata),
     finish_reason: responseJson.status ?? null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: false,
     cancelled: null,
@@ -297,31 +290,21 @@ export function extractInputItemTextContent(
   return null;
 }
 
-export function extractResponsesPromptInfo(body: GatewayResponsesRequest): PromptInfo {
+export function extractResponsesSystemPromptText(body: GatewayResponsesRequest): string {
   const input = Array.isArray(body.input) ? body.input : [];
   const systemRoles = new Set(['system', 'developer']);
-  const userRoles = new Set(['user']);
-  const systemPrompt = [
+  return [
     typeof body.instructions === 'string' ? body.instructions : null,
     ...input.map(item => extractInputItemTextContent(item, systemRoles)),
   ]
     .filter((text): text is string => text !== null && text !== '')
     .join('\n');
+}
 
-  let userPrompt = '';
-  if (typeof body.input === 'string') {
-    userPrompt = body.input;
-  } else {
-    const lastUserText = input
-      .map(item => extractInputItemTextContent(item, userRoles))
-      .filter((t): t is string => t !== null)
-      .at(-1);
-    userPrompt = lastUserText ?? '';
-  }
-
+export function extractResponsesPromptInfo(body: GatewayResponsesRequest): PromptInfo {
+  const systemPrompt = extractResponsesSystemPromptText(body);
   return {
-    system_prompt_prefix: systemPrompt.slice(0, 100),
     system_prompt_length: systemPrompt.length,
-    user_prompt_prefix: userPrompt.slice(0, 100),
+    system_prompt_kind: classifySystemPrompt(systemPrompt),
   };
 }

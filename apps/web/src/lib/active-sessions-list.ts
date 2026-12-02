@@ -3,9 +3,18 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { timestampToIso } from '@kilocode/app-shared/utils';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
-import { fetchWithinBudget, readJsonWithinBudget } from '@/lib/bounded-service-fetch';
-import { generateBoundedInternalServiceToken } from '@kilocode/web-shared/lib/tokens';
-import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  ServiceFetchTimeoutError,
+  fetchWithinBudget,
+  readJsonWithinBudget,
+  untilAborted,
+  withinBudget,
+} from '@/lib/bounded-service-fetch';
+import { STS_SESSION_INGEST_ACTIVE_SESSIONS_READ } from '@kilocode/sts-contracts';
+import {
+  assertSessionIngestWebDestination,
+  sessionIngestWebRequest,
+} from '@/lib/session-ingest-web-request';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2, cloud_agent_session_runs } from '@kilocode/db/schema';
 import { sessionAssociatedPr } from '@/lib/session-associated-pr';
@@ -300,10 +309,8 @@ function mapEnrichedHeartbeatSession(
 function mapCloudCandidateRow(row: CloudCandidateRow): ActiveSession {
   const mapped: ActiveSession = {
     id: row.session_id,
-    // Cloud rows have no live heartbeat source (do NOT run
-    // resolveActiveSessionStatus): the stored status is synced
-    // asynchronously, so an open run upgrades a non-attention stored status
-    // to busy — a working session must never render idle.
+    // Cloud rows have no live heartbeat: never route them through
+    // resolveActiveSessionStatus.
     status: resolveCloudCandidateStatus(row.status, row.run_open),
     title: row.title ?? '',
     connectionId: CLOUD_AGENT_CONNECTION_ID,
@@ -473,6 +480,10 @@ export async function listActiveSessions({
   let upstreamReadFailed = false;
 
   if (!SESSION_INGEST_WORKER_URL) {
+    // A sender switched away from `legacy` expects a service credential, so a
+    // missing destination is a configuration failure there rather than the
+    // legacy "no source" state the branches below answer.
+    assertSessionIngestWebDestination();
     if (requireCompleteSnapshot) {
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',
@@ -485,28 +496,48 @@ export async function listActiveSessions({
     // An unconfigured source cannot have live CLI rows at all, so the empty
     // heartbeat part is complete; the cloud merge below still runs.
   } else {
-    const token = generateBoundedInternalServiceToken(userId, {
-      audience: SESSION_INGEST_AUDIENCE,
-      expiresIn: 60 * 60,
-    });
-    const url = `${SESSION_INGEST_WORKER_URL}/api/sessions/active`;
-
+    // The read's budget starts before the credential read, so a cold STS mint
+    // and the fetch it precedes share `SESSION_INGEST_READ_BUDGET_MS` instead
+    // of adding up, and the merge keeps its share of the answer's budget.
+    const readDeadlineAt = Date.now() + SESSION_INGEST_READ_BUDGET_MS;
     try {
-      // Bounded: a session-ingest worker that never answers aborts inside
-      // `SESSION_INGEST_READ_BUDGET_MS` and rejects with
+      // Both phases are bounded and both failures land in the same handler: a
+      // refused sender or a mint that does not settle is this read's failure,
+      // so it degrades (or is reported as retryable) like any other upstream
+      // failure instead of escaping, and never sends the legacy credential. The
+      // caller's own deadline ends its wait here too, without cancelling the
+      // shared mint the process keeps for later answers.
+      const credential = sessionIngestWebRequest(
+        '/api/sessions/active',
+        userId,
+        STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
+      );
+      const { url, init } = await withinBudget(
+        signal === undefined ? credential : untilAborted(credential, signal),
+        readDeadlineAt - Date.now()
+      );
+
+      // A credential that answered at the deadline leaves nothing to dispatch
+      // with: the read failed, exactly as a fetch that ran out would have.
+      const remainingBudgetMs = readDeadlineAt - Date.now();
+      if (remainingBudgetMs <= 0) {
+        throw new ServiceFetchTimeoutError(0, SESSION_INGEST_READ_BUDGET_MS, 'fetch_headers');
+      }
+
+      // Bounded: a session-ingest worker that never answers aborts inside what
+      // the credential left of the budget and rejects with
       // `ServiceFetchTimeoutError`, which the catch below already degrades
       // exactly as any other upstream failure does. The cap leaves the merge
       // its own share of the answer's budget, and the body is read inside what
       // the headers left of it: a worker that sends headers and then stalls the
       // body must not hold the answer open either.
-      const readDeadlineAt = Date.now() + SESSION_INGEST_READ_BUDGET_MS;
       const response = await fetchWithinBudget(
         url,
         {
-          headers: { Authorization: `Bearer ${token}` },
+          ...init,
           signal,
         },
-        { budgetMs: SESSION_INGEST_READ_BUDGET_MS }
+        { budgetMs: remainingBudgetMs }
       );
 
       if (!response.ok) {
@@ -518,12 +549,9 @@ export async function listActiveSessions({
           });
         }
         console.warn(`[active-sessions] fetch failed: ${response.status} ${response.statusText}`);
-        if (!includeCloudAgentSessions) {
-          return { sessions: [] as ActiveSession[] };
-        }
         // The merged answer decides at the end of this function (see
         // `upstreamReadFailed`): an empty one here would read as "nothing
-        // runs".
+        // runs", with or without the cloud merge.
         upstreamReadFailed = true;
       } else {
         const raw = await readJsonWithinBudget(
@@ -534,6 +562,13 @@ export async function listActiveSessions({
         parsed = activeSessionsResponseSchema.parse(raw);
       }
     } catch (error) {
+      if (error instanceof ServiceFetchTimeoutError) {
+        console.warn({
+          event: 'active_sessions_list_timeout',
+          stage: error.stage,
+          budget: 'session_ingest_active_sessions_read',
+        });
+      }
       if (requireCompleteSnapshot) {
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
@@ -541,12 +576,11 @@ export async function listActiveSessions({
           cause: error,
         });
       }
-      console.warn('[active-sessions] error:', error);
-      if (!includeCloudAgentSessions) {
-        return { sessions: [] as ActiveSession[] };
+      if (!(error instanceof ServiceFetchTimeoutError)) {
+        console.warn('[active-sessions] error:', error);
       }
       // Same reason as the non-OK branch above: an unreachable worker must not
-      // read as "nothing runs".
+      // read as "nothing runs", with or without the cloud merge.
       upstreamReadFailed = true;
     }
   }
@@ -567,8 +601,10 @@ export async function listActiveSessions({
   // and would still add the two reads' latencies together.
   const ids = parsed.sessions.map(s => s.id);
 
-  if (ids.length === 0 && !includeCloudAgentSessions) {
-    // Flag-off empty heartbeats: today's short-circuit (no DB).
+  if (ids.length === 0 && !includeCloudAgentSessions && !upstreamReadFailed) {
+    // Flag-off empty heartbeats: today's short-circuit (no DB). Skipped when
+    // the worker read failed, because the closing guard must report that
+    // instead of answering an empty list that reads as "nothing runs".
     return parsed;
   }
 
@@ -718,16 +754,6 @@ export async function listActiveSessions({
               livePredicate
             )
           )
-          // Newest-first, then capped at a ceiling far above the 100-agent
-          // target (`CLOUD_AGENT_CANDIDATE_LIMIT`; its doc comment states the
-          // accepted tradeoff). The warm-idle and recorded-activity branches are
-          // time-bounded, but an open `cloud_agent_session_runs` row with no
-          // `terminal_at` keeps its session a candidate until the 90-day session
-          // cascade, so the tail this drops is the oldest candidates — in
-          // practice the orphaned-run accumulation, which the order does not
-          // guarantee. The `(kilo_user_id, created_at)` index backs both the
-          // filter and this order, so the cap also stops the scan once it has 500
-          // matches instead of walking every orphaned candidate.
           .orderBy(desc(cli_sessions_v2.created_at))
           .limit(CLOUD_AGENT_CANDIDATE_LIMIT),
       mergeDeadlineAt,

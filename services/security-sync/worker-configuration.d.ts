@@ -47,8 +47,19 @@ declare type ExecutionContext = {
   passThroughOnException(): void;
 };
 
+/** The workerd built-in; only the `sts` secrets source loads it (src/secrets.ts). */
+declare module 'cloudflare:workers' {
+  export function waitUntil(promise: Promise<unknown>): void;
+}
+
 declare type CloudflareEnv = {
   INTERNAL_API_SECRET: SecretBinding;
+  /**
+   * Production only; `env.dev` binds no STS. One `SecretsBroker` binding serves the bundle reads
+   * (`SECRETS_SOURCE`) and the web service-token mints (`WEB_INTERNAL_AUTH`).
+   */
+  STS?: import('@kilocode/secrets-client').BundleBinding &
+    NonNullable<import('@kilocode/worker-utils/web-internal-credential').WebInternalAuthEnv['STS']>;
   SYNC_QUEUE: Queue<import('./src/index').SecuritySyncQueueMessage>;
   DISMISS_QUEUE: Queue<import('./src/index').SecurityDismissMessage>;
   HYPERDRIVE: Hyperdrive;
@@ -59,4 +70,8 @@ declare type CloudflareEnv = {
   BACKEND_API_URL: string | undefined;
   SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED: string | undefined;
   SECURITY_NOTIFICATION_DISPATCH_ENABLED: string | undefined;
+  SECRETS_SOURCE: string | undefined;
+  INTERNAL_CREDENTIAL_ACCEPT?: string;
+  STS_ENVIRONMENT?: string;
+  STS_RESOURCE_ORIGIN?: string;
 };

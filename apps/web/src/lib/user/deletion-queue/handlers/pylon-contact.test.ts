@@ -92,7 +92,7 @@ describe('handlePylonContact', () => {
       expect.arrayContaining([
         expect.objectContaining({
           event_type: 'pylon_contact_extra_email',
-          details_json: { resource_hmac: hmacDeletionEmail(EXTRA_EMAIL) },
+          details_json: { resource_hmac: await hmacDeletionEmail(EXTRA_EMAIL) },
         }),
       ])
     );

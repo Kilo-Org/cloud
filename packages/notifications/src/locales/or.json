@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "ଆପଣଙ୍କ ଏଜେଣ୍ଟ ସେସନରେ ଅପଡେଟ୍ ଅଛି",
-      "chatMessage": "ଆପଣଙ୍କୁ ଏକ ନୂତନ ବାର୍ତ୍ତା ଅଛି",
-      "instanceLifecycle": "ଆପଣଙ୍କ ଇନସ୍ଟାନ୍ସରେ ଅପଡେଟ୍ ଅଛି",
-      "scheduledAction": "ଏକ ନିର୍ଦ୍ଧାରିତ କାର୍ଯ୍ୟରେ ଅପଡେଟ୍ ଅଛି",
       "lowBalance": "ଆପଣଙ୍କ ବ୍ୟାଲାନ୍ସର ଧ୍ୟାନ ଦରକାର",
       "spendAlert": "ଆପଣଙ୍କ ଖର୍ଚ୍ଚର ଧ୍ୟାନ ଦରକାର",
       "securityFinding": "ଏକ ସୁରକ୍ଷା ନିଷ୍କର୍ଷର ଧ୍ୟାନ ଦରକାର",
       "securityUpdate": "ଏକ ସୁରକ୍ଷା ଯାଞ୍ଚରେ ଅପଡେଟ୍ ଅଛି",
-      "activeAgentsGlanceable": "ସକ୍ରିୟ ଏଜେଣ୍ଟଗୁଡ଼ିକରେ ଅପଡେଟ୍ ଅଛି"
+      "agentBriefing": "ଆପଣଙ୍କ ଏଜେଣ୍ଟ ରିପୋର୍ଟ ପ୍ରସ୍ତୁତ ଅଛି",
+      "activeAgentsGlanceable": "ସକ୍ରିୟ ଏଜେଣ୍ଟଗୁଡ଼ିକରେ ଅପଡେଟ୍ ଅଛି",
+      "accountSecurity": "ଆପଣଙ୍କ ଆକାଉଣ୍ଟରେ ସୁରକ୍ଷା କାର୍ଯ୍ୟକଳାପ ହୋଇଥିଲା"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · ଶୀର୍ଷକହୀନ",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "ନୂତନ ସୁରକ୍ଷା ନିଷ୍କର୍ଷ ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "ଗୁରୁତର",
+      "high": "ଉଚ୍ଚ",
+      "medium": "ମଧ୍ୟମ",
+      "low": "ନିମ୍ନ"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA ସତର୍କ"
     },
     "securityFindingSlaBreach": {
       "title": "SLA ଉଲ୍ଲଂଘନ"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "ଏକ ସୁରକ୍ଷା ଯାଞ୍ଚରେ ଅପଡେଟ୍ ଅଛି"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} ପ୍ରସ୍ତୁତ",
-      "body": "ଚାଟିଂ ଆରମ୍ଭ କରିବାକୁ ଟାପ୍ କରନ୍ତୁ।"
-    },
-    "startFailed": {
-      "title": "{{instanceName}} ଆରମ୍ଭ ବିଫଳ ହେଲା",
-      "body": "ଆରମ୍ଭ ବିଫଳ।"
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} ଶୀଘ୍ର ପୁନଃଆରମ୍ଭ ହେବ",
-      "body": "{{when}} ରେ ପୁନଃଆରମ୍ଭ ନିର୍ଦ୍ଧାରିତ।"
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} ପୁନଃଆରମ୍ଭ ବାତିଲ",
-      "body": "ପୂର୍ବ ନିର୍ଦ୍ଧାରିତ ପୁନଃଆରମ୍ଭ ବାତିଲ ହୋଇଛି।"
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} ଶୀଘ୍ର ଅପଗ୍ରେଡ୍ ହେବ",
-      "bodyWithTag": "{{when}} ରେ {{targetImageTag}} କୁ ଅପଗ୍ରେଡ୍ କରନ୍ତୁ।",
-      "bodyWithoutTag": "{{when}} ରେ ନିର୍ଦ୍ଧାରିତ ଅପଗ୍ରେଡ୍।"
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} ଅପଗ୍ରେଡ୍ ବାତିଲ",
-      "body": "ପୂର୍ବ ନିର୍ଦ୍ଧାରିତ ଅପଗ୍ରେଡ୍ ବାତିଲ ହୋଇଛି।"
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "ଆପଣଙ୍କ ଆକାଉଣ୍ଟରେ ପାସକି ଯୋଡ଼ାଗଲା"
+      },
+      "passkeyRemoved": {
+        "title": "ଆପଣଙ୍କ ଆକାଉଣ୍ଟରୁ ପାସକି କଢ଼ାଗଲା"
+      },
+      "signInMethodLinked": {
+        "title": "ଆପଣଙ୍କ ଆକାଉଣ୍ଟରେ ସାଇନ୍-ଇନ୍ ପଦ୍ଧତି ଯୋଡ଼ାଗଲା"
+      },
+      "signInMethodUnlinked": {
+        "title": "ଆପଣଙ୍କ ଆକାଉଣ୍ଟରୁ ସାଇନ୍-ଇନ୍ ପଦ୍ଧତି କଢ଼ାଗଲା"
+      },
+      "deviceSignInApproved": {
+        "title": "ଡିଭାଇସ୍ ସାଇନ୍-ଇନ୍ ଅନୁମୋଦିତ ହେଲା"
+      },
+      "apiKeyReset": {
+        "title": "API ଟୋକେନ୍ ରିସେଟ୍ ହେଲା"
+      },
+      "browserSessionsRevoked": {
+        "title": "ସମସ୍ତ ବ୍ରାଉଜରରୁ ସାଇନ୍ ଆଉଟ୍ ହେଲା"
+      },
+      "deviceSessionRevoked": {
+        "title": "ଆପଣଙ୍କ ଆକାଉଣ୍ଟରୁ ଗୋଟିଏ ଡିଭାଇସ୍ ସାଇନ୍ ଆଉଟ୍ ହେଲା"
+      },
+      "signInResetBySupport": {
+        "title": "Kilo ସହାୟତା ସାଇନ୍-ଇନ୍ ରିସେଟ୍ କଲା"
+      },
+      "newSignIn": {
+        "title": "ଆପଣଙ୍କ ଆକାଉଣ୍ଟରେ ନୂଆ ସାଇନ୍-ଇନ୍"
+      },
+      "body": {
+        "deviceAndLocation": "{{location}} ନିକଟରେ {{device}}ରୁ. ଏହା ଆପଣ ନୁହଁନ୍ତି? ବର୍ତ୍ତମାନ ଆପଣଙ୍କ ଆକାଉଣ୍ଟ ସୁରକ୍ଷା ଯାଞ୍ଚ କରନ୍ତୁ.",
+        "device": "{{device}}ରୁ. ଏହା ଆପଣ ନୁହଁନ୍ତି? ବର୍ତ୍ତମାନ ଆପଣଙ୍କ ଆକାଉଣ୍ଟ ସୁରକ୍ଷା ଯାଞ୍ଚ କରନ୍ତୁ.",
+        "location": "{{location}} ନିକଟରୁ. ଏହା ଆପଣ ନୁହଁନ୍ତି? ବର୍ତ୍ତମାନ ଆପଣଙ୍କ ଆକାଉଣ୍ଟ ସୁରକ୍ଷା ଯାଞ୍ଚ କରନ୍ତୁ.",
+        "unknown": "ଏହା ଆପଣ ନୁହଁନ୍ତି? ବର୍ତ୍ତମାନ ଆପଣଙ୍କ ଆକାଉଣ୍ଟ ସୁରକ୍ଷା ଯାଞ୍ଚ କରନ୍ତୁ.",
+        "selfNamedDevice": "ନିଜକୁ \"{{name}}\" ବୋଲି ନାମ ଦେଇଥିବା ଏକ ଡିଭାଇସରୁ. ଏହା ଆପଣ ନୁହଁନ୍ତି? ବର୍ତ୍ତମାନ ଆପଣଙ୍କ ଆକାଉଣ୍ଟ ସୁରକ୍ଷା ଯାଞ୍ଚ କରନ୍ତୁ.",
+        "support": "Kilo ସହାୟତା ଏହା କରିଛି. ଯଦି ଆପଣ ଏହା ଅନୁରୋଧ କରିନାହାନ୍ତି, ସହାୟତା ସହ ଯୋଗାଯୋଗ କରନ୍ତୁ."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "ଆପଣଙ୍କ Kilo ସେସନ୍ ଆପଣଙ୍କ ଫୋନରୁ ନିୟନ୍ତ୍ରଣ କରିବାକୁ ପ୍ରସ୍ତୁତ"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

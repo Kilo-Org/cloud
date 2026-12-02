@@ -1,12 +1,16 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_OAUTH_BOT_TOKEN: 'bot-token',
   DISCORD_SERVER_ID: '123456789012345678',
 }));
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { checkDiscordGuildMembership } from './discord-guild-membership';
 
 describe('checkDiscordGuildMembership', () => {
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', { ...process.env, DISCORD_OAUTH_BOT_TOKEN: 'bot-token' });
+  });
+
+  afterEach(() => {
     jest.restoreAllMocks();
   });
 
@@ -27,5 +31,25 @@ describe('checkDiscordGuildMembership', () => {
       'https://discord.com/api/v10/guilds/123456789012345678/members/234567890123456789',
       expect.objectContaining({ headers: { Authorization: 'Bot bot-token' } })
     );
+  });
+
+  it('rejects a malformed selected OAuth bot token before dispatch', async () => {
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    installServerSecretRead(
+      Object.assign(async () => 'fixture-oauth-bot\r\ninvalid', {
+        fromSts: (name: string) => name === 'DISCORD_OAUTH_BOT_TOKEN',
+      })
+    );
+    try {
+      await expect(checkDiscordGuildMembership('234567890123456789')).rejects.toHaveProperty(
+        'message',
+        'Invalid provider credential header'
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+      fetchSpy.mockRestore();
+    }
   });
 });

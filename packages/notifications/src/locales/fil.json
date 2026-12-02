@@ -2,33 +2,25 @@
   "generic": {
     "title": "Kilo",
     "body": {
-      "cloudAgentSession": "May update ang iyong agent session",
-      "chatMessage": "May bago kang mensahe",
-      "instanceLifecycle": "May update ang iyong instance",
-      "scheduledAction": "May update ang isang naka-schedule na aksyon",
-      "lowBalance": "Kailangan ng atensyon ang iyong balance",
+      "cloudAgentSession": "May update ang iyong ahente session",
+      "lowBalance": "Kailangan ng atensyon ang iyong balanse",
       "spendAlert": "Kailangan ng atensyon ang iyong gastos",
       "securityFinding": "Kailangan ng atensyon ang isang security finding",
       "securityUpdate": "May update ang isang security check",
-      "activeAgentsGlanceable": "May update ang mga aktibong agent"
+      "agentBriefing": "Handa na ang iyong briefing ng agent",
+      "activeAgentsGlanceable": "May update ang mga aktibong ahente",
+      "accountSecurity": "Nagkaroon ng aktibidad sa seguridad sa iyong account"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Walang pamagat",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
     "lowBalance": {
-      "title": "Alerto sa mababang balance",
-      "body": "Bumaba sa ibaba ng ${{minimumBalanceUsd}} ang balance ng {{organizationName}}"
+      "title": "Alerto sa mababang balanse",
+      "body": "Bumaba sa ibaba ng ${{minimumBalanceUsd}} ang balanse ng {{organizationName}}"
     },
     "spendAlert": {
       "title": "Alerto sa gastos",
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Bagong security finding ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritikal",
+      "high": "Mataas",
+      "medium": "Katamtaman",
+      "low": "Mababa"
+    },
     "securityFindingSlaWarning": {
       "title": "Babala sa SLA"
     },
     "securityFindingSlaBreach": {
       "title": "Paglabag sa SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "May update ang isang security check"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "Handa na ang {{instanceName}}",
-      "body": "I-tap para magsimulang mag-chat."
-    },
-    "startFailed": {
-      "title": "Nabigong magsimula ang {{instanceName}}",
-      "body": "Nabigo ang pagsisimula."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "Mamaya magre-restart ang {{instanceName}}",
-      "body": "Naka-schedule na mag-restart sa {{when}}."
-    },
-    "restartCancelled": {
-      "title": "Na-cancel ang restart ng {{instanceName}}",
-      "body": "Na-cancel ang naunang naka-schedule na restart."
-    },
-    "versionChangeNotice": {
-      "title": "Mamaya mag-upgrade ang {{instanceName}}",
-      "bodyWithTag": "Mag-upgrade sa {{targetImageTag}} sa {{when}}.",
-      "bodyWithoutTag": "Naka-schedule na upgrade sa {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "Na-cancel ang upgrade ng {{instanceName}}",
-      "body": "Na-cancel ang naunang naka-schedule na upgrade."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "May idinagdag na passkey sa iyong account"
+      },
+      "passkeyRemoved": {
+        "title": "May inalis na passkey sa iyong account"
+      },
+      "signInMethodLinked": {
+        "title": "May idinagdag na paraan ng pag-sign in sa iyong account"
+      },
+      "signInMethodUnlinked": {
+        "title": "May inalis na paraan ng pag-sign in sa iyong account"
+      },
+      "deviceSignInApproved": {
+        "title": "Inaprubahan ang pag-sign in ng device"
+      },
+      "apiKeyReset": {
+        "title": "Na-reset ang API token"
+      },
+      "browserSessionsRevoked": {
+        "title": "Na-sign out sa lahat ng browser"
+      },
+      "deviceSessionRevoked": {
+        "title": "Na-sign out ang isang device sa iyong account"
+      },
+      "signInResetBySupport": {
+        "title": "Ni-reset ng suporta ng Kilo ang pag-sign in"
+      },
+      "newSignIn": {
+        "title": "Bagong pag-sign in sa iyong account"
+      },
+      "body": {
+        "deviceAndLocation": "Mula sa {{device}} malapit sa {{location}}. Hindi ikaw? Suriin ngayon ang seguridad ng iyong account.",
+        "device": "Mula sa {{device}}. Hindi ikaw? Suriin ngayon ang seguridad ng iyong account.",
+        "location": "Malapit sa {{location}}. Hindi ikaw? Suriin ngayon ang seguridad ng iyong account.",
+        "unknown": "Hindi ikaw? Suriin ngayon ang seguridad ng iyong account.",
+        "selfNamedDevice": "Mula sa isang device na tinawag ang sarili na \"{{name}}\". Hindi ikaw? Suriin ngayon ang seguridad ng iyong account.",
+        "support": "Ginawa ng suporta ng Kilo. Kung hindi mo ito hiniling, makipag-ugnayan sa suporta."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Handa nang kontrolin mula sa iyong telepono ang iyong Kilo session"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

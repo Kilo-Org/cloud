@@ -37,6 +37,12 @@ vi.mock('@/lib/trpc', async () => {
   };
 });
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://settings.test' }));
+// The scope title reads the shared memberships hook, which reads the auth
+// token; mock it so this suite does not load the real auth module.
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+// The hand-off helper imports the browser launcher, which reaches a native
+// module this project cannot load; these states never open it.
+vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
   FadeIn: { duration: () => ({}) },
@@ -70,6 +76,7 @@ vi.mock('@/components/ui/icons', () => ({
   Clock: 'Clock',
   Cpu: 'Cpu',
   FolderGit2: 'FolderGit2',
+  ShieldCheck: 'ShieldCheck',
   Zap: 'Zap',
 }));
 vi.mock('@/lib/hooks/use-security-agent-mutations', () => ({
@@ -151,7 +158,7 @@ beforeEach(() => {
       getConfig: configData,
       getRepositories: repositoriesData,
       list: roles,
-      mintInstallState: { token: 'install-state' },
+      mintHandoff: { path: '/app-shell/handoff?token=handoff-token' },
     };
     return Response.json({ result: { data: data[procedure] } });
   });
@@ -371,7 +378,7 @@ describe.each([
       );
       // The empty list makes "choose which repositories to monitor" untrue, so
       // the row names the step that actually unblocks it.
-      expect(cta?.props.subtitle).toBe('Grant the Kilo GitHub App access to repositories');
+      expect(cta?.props.subtitle).toBe('Grant the Kilo GitHub App access to repositories.');
     }
   );
 

@@ -20,6 +20,10 @@ import { load } from 'js-yaml';
 
 import { DEPENDENCY_INPUTS } from './affected-workspaces.mjs';
 
+// GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
+// in-repo action, so the suites compare one spelling.
+const loadWorkflow = text => load(text.replace(/^(\s*-?\s*uses:\s*)\$\//gm, '$1./'));
+
 const workflows = Object.fromEntries(
   [
     'ci.yml',
@@ -29,7 +33,7 @@ const workflows = Object.fromEntries(
     'explorer-ios-release.yml',
   ].map(file => [
     file,
-    load(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8')),
+    loadWorkflow(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8')),
   ])
 );
 const harnessBuildAction = load(
@@ -48,7 +52,7 @@ const pluginPath = 'node_modules/.cache/ttsc/plugins';
 // The step each plugin saver's save must follow.
 const jobRun = new Map([
   ['ci.yml:harness-sdk', 'pnpm --filter @kilocode/harness-sdk check:ci'],
-  ['ci.yml:workspace-tests', 'pnpm --filter ${{ matrix.workspace.name }} test'],
+  ['ci.yml:workspace-tests', 'pnpm --filter "$WORKSPACE" test'],
   ['.github/actions/harness-sdk-build', harnessBuild],
 ]);
 const ciJobs = workflows['ci.yml'].jobs;
@@ -87,19 +91,24 @@ function publishingJobs(workflow) {
   }));
 }
 
-test('each required check name is published by exactly one pull-request workflow', () => {
+test('each required check has one publisher on every pull request and merge group', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
   const publishers = new Map(requiredContexts.map(name => [name, []]));
   for (const file of readdirSync(directory)
     .filter(name => /\.ya?ml$/.test(name))
     .sort()) {
-    const workflow = load(readFileSync(new URL(file, directory), 'utf8'));
+    const workflow = loadWorkflow(readFileSync(new URL(file, directory), 'utf8'));
     const triggers = workflow.on ?? {};
     // A workflow without these triggers never reports a check on a PR or a
     // merge-queue entry, so its job names cannot satisfy the ruleset there.
     if (!('pull_request' in triggers) && !('merge_group' in triggers)) continue;
     for (const { id, name } of publishingJobs(workflow)) {
-      publishers.get(name)?.push(`${file}:${id}`);
+      if (!publishers.has(name)) continue;
+      for (const event of ['pull_request', 'merge_group']) {
+        assert.ok(event in triggers, `${file}:${id} must report ${name} on ${event}`);
+        assert.deepEqual(triggers[event] ?? {}, {}, `${file}:${id} must not filter ${event}`);
+      }
+      publishers.get(name).push(`${file}:${id}`);
     }
   }
   for (const [name, found] of publishers) {
@@ -271,20 +280,29 @@ test('pnpm reset keeps every deletion inside the checkout', t => {
 
 // A frozen-lockfile install without a warm dependency source refetches every
 // package on each run. Jobs on a Blacksmith runner mount the shared store; jobs
-// on another runner use setup-node's pnpm cache instead.
+// on another runner use setup-node's pnpm cache instead. Listed jobs install
+// cold on purpose.
+const UNCACHED_INSTALL_JOBS = new Set([
+  // Its node_modules trees run in a job that holds an STS bundle, so no shared
+  // cache another workflow can write feeds them.
+  'cloud-agent-e2e.yml:build',
+  // The pin job runs Wrangler with an STS token. Fetch its lockfile-pinned tools
+  // without trusting dependency caches another workflow can write.
+  'deploy-workers.yml:deploy-pinned-version',
+]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
   const uncached = [];
   for (const file of readdirSync(directory)
     .filter(name => /\.ya?ml$/.test(name))
     .sort()) {
-    const workflow = load(readFileSync(new URL(file, directory), 'utf8'));
+    const workflow = loadWorkflow(readFileSync(new URL(file, directory), 'utf8'));
     for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
       const steps = (job.steps ?? []).filter(step => step !== null && typeof step === 'object');
       const installIndex = steps.findIndex(step =>
         (step.run ?? '').split('\n').some(line => /\bpnpm\b.*\binstall\b/.test(line))
       );
-      if (installIndex < 0) continue;
+      if (installIndex < 0 || UNCACHED_INSTALL_JOBS.has(`${file}:${jobName}`)) continue;
       const warmIndex = steps.findIndex(
         step =>
           step.uses === './.github/actions/pnpm-store' ||
@@ -310,7 +328,7 @@ test('every Chromium install skips apt and restores the browser cache first', ()
   for (const file of readdirSync(directory)
     .filter(name => /\.ya?ml$/.test(name))
     .sort()) {
-    const workflow = load(readFileSync(new URL(file, directory), 'utf8'));
+    const workflow = loadWorkflow(readFileSync(new URL(file, directory), 'utf8'));
     for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
       const steps = (job.steps ?? []).filter(step => step !== null && typeof step === 'object');
       steps.forEach((step, index) => {
@@ -346,14 +364,37 @@ test('every Chromium install skips apt and restores the browser cache first', ()
   );
 });
 
+test('the required CI check runs the scoped webhook execution callback fixtures', () => {
+  const id = 'webhook-execution-callbacks';
+  const job = ciJobs[id];
+  assert(ciJobs.test.needs.includes(id));
+  assert.equal(job.needs, 'changes');
+  assert.match(job.if, /outputs\.cloud_agent_next == 'true'/);
+  assert.match(job.if, /\.packages, 'cloud-agent-next'/);
+  assert.match(job.if, /\.packages, 'cloudflare-webhook-agent-ingest'/);
+  assert.match(job.if, /\.test_only_packages, 'cloudflare-webhook-agent-ingest'/);
+  const install = job.steps.find(step => step.name === 'Install callback test dependencies');
+  assert.match(install.run, /--filter 'cloud-agent-next\.\.\.'/);
+  assert.match(install.run, /--filter 'cloudflare-webhook-agent-ingest\.\.\.'/);
+  const test = job.steps.at(-1);
+  assert.equal(test['working-directory'], 'services/webhook-agent-ingest');
+  assert.deepEqual(test.run.split(/\s+/), [
+    './node_modules/.bin/vitest',
+    'run',
+    '--config',
+    'vitest.workers.config.ts',
+    'test/integration/execution-callback-settlement.test.ts',
+  ]);
+});
+
 for (const [file, name, command, condition] of [
-  ['ci.yml', 'typecheck-groups', 'scripts/typecheck-all.sh --group ${{ matrix.group }}'],
+  ['ci.yml', 'typecheck-groups', 'scripts/typecheck-all.sh --group "$GROUP"'],
   ['ci.yml', 'typecheck-trpc', 'scripts/typecheck-all.sh --group trpc'],
   ['ci.yml', 'harness-sdk', 'pnpm --filter @kilocode/harness-sdk check:ci'],
   [
     'ci.yml',
     'workspace-tests',
-    'pnpm --filter ${{ matrix.workspace.name }} test',
+    'pnpm --filter "$WORKSPACE" test',
     "matrix.workspace.name == '@kilocode/harness-sdk'",
   ],
 ]) {
@@ -556,6 +597,21 @@ const sdkArtifact = 'harness-sdk-dist';
 const harnessProducer = 'prepare-harness-sdk';
 const trpcProducer = 'prepare-trpc';
 
+test('native build prerequisites and the source SBOM skip checkout mirror refresh', () => {
+  const native = workflows['mobile-native-build.yml'];
+  const sbom = loadWorkflow(
+    readFileSync(new URL('../.github/workflows/sbom.yml', import.meta.url), 'utf8')
+  );
+  for (const job of [
+    native.jobs[harnessProducer],
+    native.jobs[trpcProducer],
+    sbom.jobs['source-sbom'],
+  ]) {
+    const checkout = job.steps.find(step => step.uses?.startsWith('useblacksmith/checkout@'));
+    assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '');
+  }
+});
+
 test('kilo-app CI builds the harness SDK once and every suite downloads it', () => {
   const jobs = workflows['kilo-app-ci.yml'].jobs;
   // The harness SDK and the tRPC declarations are built by two jobs, not by two
@@ -567,7 +623,7 @@ test('kilo-app CI builds the harness SDK once and every suite downloads it', () 
   );
   const producer = jobs[harnessProducer];
   assert.ok(producer, 'the harness producer exists');
-  assert.equal(producer.needs, 'mobile-changes', 'the harness producer waits for change detection');
+  assert.equal(producer.needs, 'mobile-changes');
   assert.equal(producer.if, "needs.mobile-changes.outputs.mobile == 'true'");
   const producerSteps = producer.steps;
   const producerInstall = producerSteps.findIndex(step =>
@@ -655,13 +711,71 @@ test('kilo-app CI builds the harness SDK once and every suite downloads it', () 
     assert.equal(download.with.path, sdkDist, `${name} restores it where the build writes`);
   }
 
-  // A failed build leaves the suite jobs skipped, and a skipped required check
-  // passes, so the aggregator must carry each producer's failure.
+  // A producer that failed its job only skips the jobs that consume it, and a
+  // skipped required check passes, so the aggregator must carry each producer's
+  // failure.
   for (const requiredProducer of [harnessProducer, trpcProducer]) {
     assert.ok(
       [jobs['mobile-test-result'].needs].flat().includes(requiredProducer),
       `the mobile-test-result aggregator fails with a failed ${requiredProducer}`
     );
+  }
+
+  const buildStep = producerSteps[actionIndex];
+  assert.equal(buildStep['continue-on-error'], undefined, 'a failed build fails its job');
+  assert.equal(upload.if, undefined, 'the upload requires a successful build');
+
+  const aggregateStep = jobs['mobile-test-result'].steps.find(
+    step => step.name === 'Check test results'
+  );
+  assert.equal(
+    aggregateStep.env.RESULTS,
+    '${{ toJSON(needs.*.result) }}',
+    'the aggregator reads each needed job result'
+  );
+});
+
+// The assertions above pin the wiring, not the predicate: a rewrite of the run
+// block could pass unnoticed. This fixture runs the step's own script against
+// result fixtures, so an edit to the predicate cannot pass unnoticed.
+test('the required mobile test check passes skips and rejects failures', t => {
+  const work = mkdtempSync(join(tmpdir(), 'kilo-app-aggregate-'));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const step = workflows['kilo-app-ci.yml'].jobs['mobile-test-result'].steps.find(
+    step => step.name === 'Check test results'
+  );
+  const aggregate = results =>
+    spawnSync('bash', ['-c', step.run], {
+      encoding: 'utf8',
+      cwd: work,
+      env: { ...process.env, RESULTS: JSON.stringify(results) },
+    }).status;
+
+  assert.equal(aggregate(['success', 'success']), 0);
+  assert.equal(aggregate(['success', 'skipped', 'skipped', 'skipped', 'skipped']), 0);
+  assert.equal(aggregate(['success', 'success', 'success', 'skipped', 'skipped']), 0);
+  for (const bad of ['failure', 'cancelled']) {
+    for (let index = 0; index < 5; index++) {
+      const results = Array(5).fill('skipped');
+      results[index] = bad;
+      assert.equal(aggregate(results), 1, `needed job ${index} returned ${bad}`);
+    }
+  }
+});
+
+test('the required test result denies a missing ACL check or invalid dependency results', () => {
+  const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
+  const aggregate = (acl, results) =>
+    spawnSync('bash', ['-c', step.run], {
+      env: { ...process.env, BROWSER_ACL_RESULT: acl, RESULTS: results },
+    }).status;
+
+  assert.equal(aggregate('success', '["success","skipped"]'), 0);
+  for (const acl of ['skipped', 'failure', 'cancelled', '']) {
+    assert.notEqual(aggregate(acl, '["success","skipped"]'), 0, `ACL result ${acl}`);
+  }
+  for (const results of ['["failure"]', '["cancelled"]', '["unknown"]', '{}', '[]', 'bad JSON']) {
+    assert.notEqual(aggregate('success', results), 0, `dependency results ${results}`);
   }
 });
 
@@ -680,12 +794,12 @@ test('mobile-native-build builds the harness SDK once and both platform jobs dow
   assert.deepEqual(actionUsers, [harnessProducer], 'only the producer builds the harness SDK');
 
   const producer = jobs[harnessProducer];
-  assert.equal(producer.needs, 'gate', 'the producer waits for the gate it is skipped by');
   assert.equal(
-    producer.if,
-    "needs.gate.outputs.need_ios == 'true' || needs.gate.outputs.need_android == 'true'",
-    'a run with every platform published must not pay a build for nobody'
+    producer.needs,
+    undefined,
+    'the producer starts beside the gate instead of behind it'
   );
+  assert.equal(producer.if, undefined, 'the producer waits for no job before building');
   const producerSteps = producer.steps;
   const producerInstall = producerSteps.findIndex(step =>
     /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
@@ -904,12 +1018,12 @@ test('mobile-native-build builds the tRPC declarations once and both platform jo
   assert.deepEqual(actionUsers, [trpcProducer], 'only the producer builds the declarations');
 
   const producer = jobs[trpcProducer];
-  assert.equal(producer.needs, 'gate', 'the producer waits for the gate it is skipped by');
   assert.equal(
-    producer.if,
-    "needs.gate.outputs.need_ios == 'true' || needs.gate.outputs.need_android == 'true'",
-    'a run with every platform published must not pay a build for nobody'
+    producer.needs,
+    undefined,
+    'the producer starts beside the gate instead of behind it'
   );
+  assert.equal(producer.if, undefined, 'the producer waits for no job before building');
   const producerSteps = producer.steps;
   const installIndex = producerSteps.findIndex(step =>
     /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
@@ -1484,7 +1598,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
   assert.equal(install.run, webTestInstall, 'the shards install the suite closure');
   assert.deepEqual(job.strategy.matrix.shard, [1, 2, 3, 4], 'four shards still run');
   const run = job.steps.find(step => step.name === 'Run web tests');
-  assert.equal(run.run, 'pnpm --filter web test --shard=${{ matrix.shard }}/4');
+  assert.equal(run.run, 'pnpm --filter web test --shard="$SHARD/4"');
 });
 
 // The four cloud-agent-next parts run one service suite, and the suite reaches
@@ -1567,9 +1681,13 @@ const scriptSuiteInputs = [
   'services/container-usage-meter/package.json',
   'services/cloud-agent-next/package.json',
   'services/session-ingest/wrangler.jsonc',
+  'services/notifications/src/secrets.ts',
+  'services/sts/policy/notifications.yaml',
   'services/cloud-agent-next/test/e2e/fake-llm-server.ts',
   '.github/workflows/mobile-native-build.yml',
   '.github/workflows/kilo-mcp-release.yml',
+  '.github/workflows/extension-store-release.yml',
+  'apps/extension/wxt.config.ts',
   'packages/session-ingest-contracts/src/index.ts',
   'pnpm-lock.yaml',
 ];
@@ -1712,7 +1830,6 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
   ).scripts;
   for (const suite of [
     'test:web-rewrites',
-    'test:web-env',
     'test:dev-local',
     'test:oxlint-plugins',
     'test:mobile-artifacts',
@@ -1866,6 +1983,43 @@ test('the session-sync Postgres job installs the closure its steps read', () => 
   );
 });
 
+// The UTS identity-store job runs only `pnpm --filter cloudflare-uts` scripts,
+// and the service's one workspace import, @kilocode/sts-contracts, is declared,
+// so its closure is the whole install. The job bootstraps the service container
+// with the local script and points the suite at a loopback admin URL, which the
+// suite requires before it changes roles or drops databases.
+test('the UTS Postgres job installs the UTS closure and tests against its service', () => {
+  const job = ciJobs['uts-postgres'];
+  const installs = job.steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
+  assert.deepEqual(
+    installs.map(step => step.run),
+    ["pnpm install --frozen-lockfile --filter 'cloudflare-uts...'"],
+    'one install links the UTS closure'
+  );
+  assert.equal(job.services.postgres.image, 'postgres:17.12', 'the local container release');
+  assert.equal(
+    job.services.postgres.env.POSTGRES_INITDB_ARGS,
+    '-c max_connections=200',
+    'the connection limit services/uts/scripts/local-db.sh starts its container with'
+  );
+  const bootstrap = job.steps.find(step => step.name === 'Create the identity-store admin login');
+  assert.equal(bootstrap.run, 'pnpm --filter cloudflare-uts db:up');
+  assert.equal(bootstrap.env.UTS_PG_CONTAINER, '${{ job.services.postgres.id }}');
+  const adminUrl = new URL(job.env.UTS_TEST_ADMIN_URL);
+  assert.equal(adminUrl.hostname, '127.0.0.1', 'the suite accepts only a loopback host');
+  assert.deepEqual(
+    job.services.postgres.ports,
+    [`127.0.0.1:${adminUrl.port}:5432`],
+    'the service publishes the admin URL port on loopback only'
+  );
+  const run = job.steps.find(step => step.name === 'Run UTS identity-store tests');
+  assert.equal(run.run, 'pnpm --filter cloudflare-uts test:postgres');
+  assert.ok(
+    ciJobs.test.needs.includes('uts-postgres'),
+    'the required test job fails when the suite fails'
+  );
+});
+
 // The wiring job reads the root project and executes Wrangler's real config
 // parser from the usage-ingest closure, so one frozen install selects both. A
 // second install step would resolve and link the same lockfile again on the
@@ -1903,10 +2057,13 @@ const appClosureInstall =
   "pnpm install --frozen-lockfile --filter 'kilo-app...' --filter kilocode-monorepo";
 
 test('the kilo-app CI consumers install the app closure', () => {
-  // The producer jobs install their own build closure; every other install in
-  // this workflow is the app's, including the typecheck job's: its only program
-  // resolves the app's sources and its workspace dependencies' declarations,
-  // and the two built trees it reads arrive as artifacts.
+  // The producer jobs install their own build closure, and the catalog audit
+  // job installs the app as well as the root project: the audit reads the
+  // plural data the app bundle ships to decide which plural forms a language
+  // can select. Every other install in this workflow is the app's, including
+  // the typecheck job's: its only program resolves the app's sources and its
+  // workspace dependencies' declarations, and the two built trees it reads
+  // arrive as artifacts.
   const consumerJobs = Object.entries(kiloAppJobs)
     .filter(
       ([name, job]) =>
@@ -1927,6 +2084,14 @@ test('the kilo-app CI consumers install the app closure', () => {
     ['mobile-typecheck', 'mobile-lint', 'check-unused', 'mobile-test'],
     'the app closure covers the measured consumer installs and leaves the others alone'
   );
+  const catalogInstall = kiloAppJobs['i18n-catalogs'].steps.find(
+    step => step.name === 'Install dependencies'
+  );
+  assert.equal(
+    catalogInstall?.run,
+    'pnpm --filter kilocode-monorepo --filter kilo-app install --frozen-lockfile --ignore-scripts',
+    'the catalog job installs the app too: the audit reads the plural data the app bundle ships to decide which plural forms a language can select'
+  );
 });
 
 // The extension's unit suite runs in extension-ci.yml for a pull request and a
@@ -1937,13 +2102,11 @@ test('the kilo-app CI consumers install the app closure', () => {
 test('the extension matrix row defers to extension CI outside the merge queue', () => {
   const gate = "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'";
   const steps = ciJobs['workspace-tests'].steps;
-  for (const name of ['Install dependencies', 'Run tests']) {
-    assert.equal(
-      steps.find(step => step.name === name).if,
-      gate,
-      `workspace-tests: ${name} must run for the extension only in the merge queue`
-    );
-  }
+  assert.equal(steps.find(step => step.name === 'Install dependencies').if, gate);
+  assert.equal(
+    steps.find(step => step.name === 'Run tests').if,
+    `matrix.workspace.name != 'cloudflare-sts' && (${gate})`
+  );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.doesNotMatch(
     matrix.run,
@@ -1970,6 +2133,55 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   for (const command of ['pnpm run typecheck', 'pnpm run lint']) {
     assert.ok(commands.includes(command), `the retained job keeps ${command}`);
+  }
+});
+
+test('the joined Benchmark Web mint proof runs in the Benchmark matrix row', () => {
+  const job = ciJobs['workspace-tests'];
+  const install = job.steps.find(step => step.name === 'Install dependencies');
+  const joined = job.steps.find(step => step.name === 'Run joined Benchmark Web mint proof');
+  assert.equal(install?.run, 'pnpm install --frozen-lockfile');
+  assert.equal(joined?.if, "matrix.workspace.name == 'auto-routing-benchmark'");
+  assert.equal(
+    joined?.run.trim(),
+    [
+      'pnpm --filter web exec tsgo --project tsconfig.benchmark-mint.json',
+      'pnpm exec oxlint --config .oxlintrc.json apps/web/proof/benchmark-web-mint.test.ts apps/web/jest.benchmark-mint.config.ts',
+      'pnpm --filter web exec jest --config jest.benchmark-mint.config.ts --runInBand',
+    ].join('\n')
+  );
+  assert.ok(job.steps.indexOf(install) < job.steps.indexOf(joined));
+  assert.ok(ciJobs.test.needs.includes('workspace-tests'));
+});
+
+test('both STS suite partitions are in the required test fan-in', () => {
+  const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
+  assert.match(
+    matrix.run,
+    /if \.name == "cloudflare-sts" then \. \+ \{suite:"mint"\}, \. \+ \{suite:"rest"\} else \. end/
+  );
+  const workspace = ciJobs['workspace-tests'];
+  assert.deepEqual(workspace.strategy.matrix, {
+    workspace: '${{ fromJson(needs.changes.outputs.workspace_matrix) }}',
+  });
+  assert.ok(ciJobs.test.needs.includes('workspace-tests'));
+
+  const { scripts } = JSON.parse(
+    readFileSync(new URL('../services/sts/package.json', import.meta.url), 'utf8')
+  );
+  assert.equal(scripts.test, 'pnpm run test:workers && pnpm run test:node');
+  const workerTest = 'pnpm --filter cloudflare-sts run test:workers';
+  const mint = 'test/worker/mint.test.ts';
+  for (const [suite, run] of [
+    ['mint', `${workerTest} ${mint}`],
+    ['rest', `${workerTest} --exclude ${mint}\npnpm --filter cloudflare-sts run test:node`],
+  ]) {
+    const step = workspace.steps.find(
+      step =>
+        step.if ===
+        `matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == '${suite}'`
+    );
+    assert.equal(step?.run?.trim(), run);
   }
 });
 
@@ -2196,18 +2408,18 @@ test('a changes-only run checks the packages the detector selects, readers inclu
     root: true,
     changes: 'scoped',
     affected: selection({
-      dirs: ['apps/ai-gateway', 'apps/web', 'packages/usage-queue', 'packages/web-shared'],
-      packages: ['@kilocode/usage-queue', '@kilocode/web-shared', 'ai-gateway', 'web'],
+      dirs: ['apps/ai-gateway', 'apps/web', 'packages/usage-contracts', 'packages/web-shared'],
+      packages: ['@kilocode/usage-contracts', '@kilocode/web-shared', 'ai-gateway', 'web'],
     }),
   });
   assert.equal(result.status, 0);
   assert.ok(result.commands.includes(detectorCall));
   assert.deepEqual(workspaceRuns(result), [
-    selectedTypecheck(['@kilocode/usage-queue', '@kilocode/web-shared', 'ai-gateway']),
+    selectedTypecheck(['@kilocode/usage-contracts', '@kilocode/web-shared', 'ai-gateway']),
   ]);
 });
 
-// apps/web and scripts/web-env are root programs, and step 1 builds trpc: a
+// apps/web is a root program, and step 1 builds trpc: a
 // selection that names only those adds no workspace run.
 test('a changes-only run skips the workspace check when the root programs cover it', t => {
   const result = runTypecheck(t, {
@@ -2331,7 +2543,7 @@ test('the web group checks its programs when the selection names them', t => {
   assert.equal(result.status, 0);
   assert.deepEqual(result.commands, [
     'tsgo --noEmit -p apps/web/tsconfig.json --incremental false',
-    'tsgo --noEmit -p scripts/web-env/tsconfig.json',
+    'tsgo --noEmit -p dev/tsconfig.json',
     'pnpm --filter @kilocode/storybook run typecheck',
   ]);
 });

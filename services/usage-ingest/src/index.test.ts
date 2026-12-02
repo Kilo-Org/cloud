@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { usage } from './usage.test-fixture';
+import { usage, wireUsage } from './usage.test-fixture';
 import worker from './index';
 import { MAX_USAGE_BYTES, type Env } from './publish-usage';
 
@@ -14,6 +14,8 @@ function setup() {
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-local-secret',
     USAGE_INGEST_QUEUE: { send, sendBatch: vi.fn(), metrics: vi.fn() },
     USAGE_INGEST_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
+    USAGE_INGEST_ENKRYPT_QUEUE: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
+    USAGE_INGEST_ENKRYPT_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },
   };
   return { send, env };
 }
@@ -50,10 +52,38 @@ describe('usage publisher', () => {
       responded = true;
       return value;
     });
-    await vi.waitFor(() => expect(send).toHaveBeenCalledWith(usage, { contentType: 'json' }));
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith(wireUsage, { contentType: 'json' }));
     expect(responded).toBe(false);
     accepted.resolve(queueResult);
     expect((await response).status).toBe(202);
+  });
+
+  it('enqueues the retired usage keys as placeholders, replacing any legacy values', async () => {
+    const { send, env } = setup();
+    const body = JSON.stringify({
+      ...usage,
+      core: { ...usage.core, cache_discount: -2500, abuse_classification: 200 },
+      metadata: {
+        ...usage.metadata,
+        http_x_vercel_ip_latitude: 52.37,
+        http_x_vercel_ip_longitude: 4.89,
+        has_middle_out_transform: true,
+        upstream_id: 'chatcmpl-legacy',
+        moderation_latency: 12.5,
+      },
+    });
+    expect((await worker.fetch(request(body), env)).status).toBe(202);
+    expect(send.mock.calls[0][0]).toMatchObject({
+      core: { cache_discount: null, abuse_classification: 0 },
+      metadata: {
+        message_id: usage.metadata.message_id,
+        http_x_vercel_ip_latitude: null,
+        http_x_vercel_ip_longitude: null,
+        has_middle_out_transform: null,
+        upstream_id: null,
+        moderation_latency: null,
+      },
+    });
   });
 
   it('strips unknown keys before enqueueing the validated event', async () => {
@@ -65,7 +95,7 @@ describe('usage publisher', () => {
       metadata: { ...usage.metadata, extra: 'discard' },
     });
     expect((await worker.fetch(request(body), env)).status).toBe(202);
-    expect(send).toHaveBeenCalledExactlyOnceWith(usage, { contentType: 'json' });
+    expect(send).toHaveBeenCalledExactlyOnceWith(wireUsage, { contentType: 'json' });
   });
 
   it.each([null, 'Bearer wrong'])('rejects auth %s before accessing the body', async auth => {
@@ -123,6 +153,31 @@ describe('usage publisher', () => {
     }
   );
 
+  it('returns 413 before oversized-body cancellation cleanup finishes', async () => {
+    const { send, env } = setup();
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(MAX_USAGE_BYTES + 1));
+      },
+      cancel,
+    });
+    let status: number | undefined;
+    const response = worker.fetch(request(stream), env).then(value => {
+      status = value.status;
+    });
+    try {
+      await vi.waitFor(() => expect(status).toBe(413));
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(stream.locked).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      cleanup.resolve();
+      await response;
+    }
+  });
+
   it('accepts the serialized boundary but rejects JSON expansion beyond it', async () => {
     const { send, env } = setup();
     const event = { ...usage, posthog_distinct_id: '' };
@@ -132,14 +187,33 @@ describe('usage publisher', () => {
     expect((await worker.fetch(request(JSON.stringify(event)), env)).status).toBe(202);
     send.mockClear();
     // Compact exponent notation grows when the validated event is reserialized.
+    // `metadata.latency` stays a plain number, so this body passes validation and
+    // the size check is what rejects it.
     const compact = JSON.stringify({
       ...event,
       posthog_distinct_id: event.posthog_distinct_id.slice(3),
-      prior_microdollar_usage: 1e20,
+      metadata: { ...event.metadata, latency: 1e20 },
     }).replace('100000000000000000000', '1e20');
     expect(Buffer.byteLength(compact)).toBeLessThanOrEqual(MAX_USAGE_BYTES);
     expect((await worker.fetch(request(compact), env)).status).toBe(413);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('accepts a legacy record at the boundary that the retired key padding grows', async () => {
+    const { send, env } = setup();
+    const legacy = {
+      ...usage,
+      core: { ...usage.core, cache_discount: 0, abuse_classification: 0 },
+      posthog_distinct_id: '',
+    };
+    legacy.posthog_distinct_id = 'x'.repeat(
+      MAX_USAGE_BYTES - Buffer.byteLength(JSON.stringify(legacy))
+    );
+    const body = JSON.stringify(legacy);
+    expect(Buffer.byteLength(body)).toBe(MAX_USAGE_BYTES);
+    expect((await worker.fetch(request(body), env)).status).toBe(202);
+    const queued = JSON.stringify(send.mock.calls[0][0]);
+    expect(Buffer.byteLength(queued)).toBeGreaterThan(MAX_USAGE_BYTES);
   });
 
   it('returns a safe failure when enqueue rejects', async () => {

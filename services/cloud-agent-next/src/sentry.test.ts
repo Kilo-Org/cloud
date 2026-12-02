@@ -1,14 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as Sentry from '@sentry/cloudflare';
 import type { ErrorEvent } from '@sentry/core';
-import { TRPCError } from '@trpc/server';
+import {
+  RuntimeAuthorizationExpiredError,
+  RuntimeAuthorizationRevokedError,
+} from '@kilocode/worker-utils/runtime-authorization';
+import { getTRPCErrorFromUnknown, TRPCError } from '@trpc/server';
 import { HTTPException } from 'hono/http-exception';
+import { ZodError } from 'zod';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { logger, withLogTags } from './logger.js';
 import {
   captureCloudAgentException,
   cloudAgentSentryOptions,
   instrumentCloudAgentWorker,
   shouldCaptureCloudAgentException,
 } from './sentry.js';
+import { SENTRY_ERROR_OPTIONS } from './shared/sentry.js';
 import type { Env } from './types.js';
 
 afterEach(() => {
@@ -53,6 +61,17 @@ function executionContext() {
   };
 }
 
+/** Mirrors pg-protocol: the wire label is set as an own `name`. */
+class DatabaseError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super('private-database-message');
+    this.name = 'error';
+    this.code = code;
+  }
+}
+
 describe('Cloud Agent exception policy', () => {
   it('does not report expected authentication, billing, or input errors', () => {
     for (const code of ['UNAUTHORIZED', 'FORBIDDEN', 'BAD_REQUEST', 'PAYMENT_REQUIRED'] as const) {
@@ -64,6 +83,64 @@ describe('Cloud Agent exception policy', () => {
       true
     );
     expect(shouldCaptureCloudAgentException(new TypeError('Unexpected bug'))).toBe(true);
+  });
+
+  it('does not report a lost client or Durable Object connection', () => {
+    expect(shouldCaptureCloudAgentException(new Error('Network connection lost.'))).toBe(false);
+  });
+
+  it('does not report a tRPC internal error caused by a lost connection', () => {
+    const error = getTRPCErrorFromUnknown(new Error('Network connection lost.'));
+    expect(error.code).toBe('INTERNAL_SERVER_ERROR');
+    expect(shouldCaptureCloudAgentException(error)).toBe(false);
+  });
+
+  it.each(['Durable Object reset because its code was updated.', 'Unexpected bug'])(
+    'still reports a tRPC internal error caused by %j',
+    message => {
+      const error = getTRPCErrorFromUnknown(new Error(message));
+      expect(shouldCaptureCloudAgentException(error)).toBe(true);
+    }
+  );
+
+  it('still reports server faults that resemble a connection loss', () => {
+    expect(shouldCaptureCloudAgentException(new Error('Network connection lost'))).toBe(true);
+    expect(shouldCaptureCloudAgentException(new Error('Network connection lost. Details'))).toBe(
+      true
+    );
+    expect(
+      shouldCaptureCloudAgentException(
+        new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Network connection lost.' })
+      )
+    ).toBe(true);
+    expect(shouldCaptureCloudAgentException(new HTTPException(500))).toBe(true);
+  });
+
+  it.each([new RuntimeAuthorizationRevokedError(), new RuntimeAuthorizationExpiredError()])(
+    'drops $name only on the Durable Object side',
+    error => {
+      expect(shouldCaptureCloudAgentException(error, 'session')).toBe(false);
+      expect(shouldCaptureCloudAgentException(error, 'worker')).toBe(true);
+      const trpcError = getTRPCErrorFromUnknown(error);
+      expect(trpcError.code).toBe('INTERNAL_SERVER_ERROR');
+      expect(shouldCaptureCloudAgentException(trpcError, 'worker')).toBe(true);
+      const event: ErrorEvent = {
+        type: undefined,
+        exception: { values: [{ type: error.name, value: error.message }] },
+      };
+      const hint = { originalException: error };
+      expect(cloudAgentSentryOptions(telemetryEnv, 'session').beforeSend?.(event, hint)).toBeNull();
+      expect(cloudAgentSentryOptions(telemetryEnv).beforeSend?.(event, hint)).not.toBeNull();
+    }
+  );
+
+  it.each([
+    ['sandbox-control', new ZodError([])],
+    ['sandbox-container', new Error('container lease update timed out')],
+    ['session', new Error('Session message hydration is unavailable')],
+    ['session', new Error('Runtime credential proxy scope resolution unavailable')],
+  ] as const)('still reports %s failures without an excluded class: %s', (component, error) => {
+    expect(shouldCaptureCloudAgentException(error, component)).toBe(true);
   });
 
   it('disables reporting when configuration is missing or malformed', () => {
@@ -81,6 +158,26 @@ describe('Cloud Agent exception policy', () => {
     expect(() =>
       captureCloudAgentException(new Error('Original bug'), { operation: 'http' })
     ).not.toThrow();
+  });
+
+  it('keeps the exception and known correlation ID if durable identity cannot be read', async () => {
+    const options = cloudAgentSentryOptions(
+      telemetryEnv,
+      'sandbox-control',
+      { sandboxId: 'sandbox_one' },
+      () => {
+        throw new Error('private-storage-failure');
+      }
+    );
+    const sent = await options.beforeSend?.(
+      { type: undefined, exception: { values: [{ value: 'private-exception' }] } },
+      {}
+    );
+    expect(sent?.tags).toEqual({ component: 'sandbox-control', sandboxId: 'sandbox_one' });
+    expect(sent).not.toHaveProperty('user');
+    expect(sent?.exception?.values?.[0]?.value).toBe(
+      'Cloud Agent internal error; inspect correlated logs for details'
+    );
   });
 });
 
@@ -115,13 +212,26 @@ describe('Cloud Agent Worker SDK capture', () => {
       };
       async function report(sessionId: string): Promise<void> {
         const call = sessionId === 'workspace_first' ? first : second;
-        call.started.resolve();
-        await call.release.promise;
-        captureCloudAgentException(new TypeError('private-request-failure'), {
-          operation: handler,
-          sessionId,
-          messageId: `${sessionId}_message`,
-        });
+        try {
+          await withLogTags({ source: handler }, async () => {
+            logger.setTags({
+              userId: call === first ? 'oauth/google:12345' : 'user-second',
+              orgId: call === first ? '(personal)' : 'org-second',
+              sessionId,
+              sandboxId: `${sessionId}_sandbox`,
+              email: 'private-email',
+              prompt: 'private-prompt',
+            });
+            call.started.resolve();
+            await call.release.promise;
+            throw new TypeError('private-request-failure');
+          });
+        } catch (error) {
+          captureCloudAgentException(getTRPCErrorFromUnknown(error), {
+            operation: handler,
+            messageId: `${sessionId}_message`,
+          });
+        }
       }
       const worker = instrumentCloudAgentWorker({
         async fetch(request: Request, _env: Env, _ctx: ExecutionContext) {
@@ -165,7 +275,6 @@ describe('Cloud Agent Worker SDK capture', () => {
       await secondCompletion;
       await Promise.all(second.pending);
       expect(events).toHaveLength(1);
-      expect(events[0]?.contexts?.cloud_agent?.sessionId).toBe('workspace_second');
       first.release.resolve();
       await firstCompletion;
       await Promise.all(first.pending);
@@ -175,13 +284,47 @@ describe('Cloud Agent Worker SDK capture', () => {
           component: 'worker',
           operation: handler,
           sessionId: 'workspace_second',
+          sandboxId: 'workspace_second_sandbox',
           messageId: 'workspace_second_message',
+          errorClass: 'TRPCError',
+          causeClasses: 'TypeError',
+          trpcCode: 'INTERNAL_SERVER_ERROR',
         },
         {
           component: 'worker',
           operation: handler,
           sessionId: 'workspace_first',
+          sandboxId: 'workspace_first_sandbox',
           messageId: 'workspace_first_message',
+          errorClass: 'TRPCError',
+          causeClasses: 'TypeError',
+          trpcCode: 'INTERNAL_SERVER_ERROR',
+        },
+      ]);
+      expect(events.map(event => event.user)).toEqual([
+        { id: 'user-second' },
+        { id: 'oauth/google:12345' },
+      ]);
+      expect(events.map(event => event.tags)).toEqual([
+        {
+          component: 'worker',
+          operation: handler,
+          orgId: 'org-second',
+          sessionId: 'workspace_second',
+          sandboxId: 'workspace_second_sandbox',
+          errorClass: 'TRPCError',
+          causeClasses: 'TypeError',
+          trpcCode: 'INTERNAL_SERVER_ERROR',
+        },
+        {
+          component: 'worker',
+          operation: handler,
+          orgId: '(personal)',
+          sessionId: 'workspace_first',
+          sandboxId: 'workspace_first_sandbox',
+          errorClass: 'TRPCError',
+          causeClasses: 'TypeError',
+          trpcCode: 'INTERNAL_SERVER_ERROR',
         },
       ]);
       expect(events.every(event => event.release === 'worker-version')).toBe(true);
@@ -235,6 +378,12 @@ describe('Cloud Agent Worker SDK capture', () => {
     const { events, options } = memoryOptions();
     const worker = Sentry.withSentry((_env: Env) => options, {
       async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+        Sentry.getCurrentScope().setUser({
+          id: 'private-sdk-user',
+          email: 'private-email',
+          username: 'private-username',
+          ip_address: '203.0.113.14',
+        });
         throw new TypeError('private-prompt-and-token');
       },
     });
@@ -248,11 +397,142 @@ describe('Cloud Agent Worker SDK capture', () => {
     ).rejects.toThrow('private-prompt-and-token');
     await Promise.all(pending);
     expect(events).toHaveLength(1);
+    expect(options.sendDefaultPii).toBe(false);
+    expect(events[0]).not.toHaveProperty('user');
+    expect(events[0]?.tags).not.toHaveProperty('orgId');
     expect(events[0]?.release).toBe('worker-version');
     expect(events[0]?.exception?.values?.[0]?.type).toBe('TypeError');
     expect(events[0]?.exception?.values?.[0]?.stacktrace?.frames?.length).toBeGreaterThan(0);
     expect(JSON.stringify(events)).not.toContain('private-');
+    expect(JSON.stringify(events)).not.toContain('203.0.113.14');
   });
+
+  // An identity whose read throws makes the sanitize step inside beforeSend fail.
+  const throwingIdentity = () => ({
+    get sessionId(): string {
+      throw new Error('unreadable identity');
+    },
+  });
+
+  // A throw from a synchronous beforeSend makes core 10 capture the error as an
+  // internal event that skips beforeSend; a rejected promise does not.
+  it('sends no event when the Worker beforeSend fails', async () => {
+    // The SDK never reads `status`; the hook's capture filter does.
+    const unreadable = new HTTPException(500, { message: 'private-prompt-and-token' });
+    Object.defineProperty(unreadable, 'status', {
+      get(): never {
+        throw new Error('unreadable status');
+      },
+    });
+    const itemTypes: string[] = [];
+    const options: Sentry.CloudflareOptions = {
+      ...cloudAgentSentryOptions(telemetryEnv),
+      transport: () => ({
+        send: async envelope => {
+          for (const [header] of envelope[1]) itemTypes.push(String(header.type));
+          return { statusCode: 200 };
+        },
+        flush: async () => true,
+      }),
+    };
+    let client: ReturnType<typeof Sentry.getClient>;
+    const worker = Sentry.withSentry((_env: Env) => options, {
+      async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+        client = Sentry.getClient();
+        throw unreadable;
+      },
+    });
+    const { ctx, pending } = executionContext();
+    await expect(
+      worker.fetch(new Request('https://worker.example/send'), telemetryEnv as Env, ctx)
+    ).rejects.toBe(unreadable);
+    await Promise.all(pending);
+    await expect(client?.flush(2000)).resolves.toBe(true);
+
+    expect(itemTypes).not.toContain('event');
+  });
+
+  it('keeps the sanitized event when the log line fails', async () => {
+    const event: ErrorEvent = {
+      type: undefined,
+      exception: { values: [{ type: 'Error', value: 'defect' }] },
+    };
+    const hint = { originalException: new Error('defect') };
+    const expected = cloudAgentSentryOptions(telemetryEnv).beforeSend?.(event, hint);
+    expect(expected).not.toBeNull();
+    vi.spyOn(logger, 'withFields').mockImplementation(() => {
+      throw new Error('logger failed');
+    });
+
+    expect(cloudAgentSentryOptions(telemetryEnv).beforeSend?.(event, hint)).toEqual(expected);
+    const withIdentity = cloudAgentSentryOptions(telemetryEnv, 'worker', {}, () => ({}));
+    await expect(Promise.resolve(withIdentity.beforeSend?.(event, hint))).resolves.toEqual(
+      expected
+    );
+  });
+
+  it('resolves beforeSend to null when the sanitize step throws', async () => {
+    const event: ErrorEvent = {
+      type: undefined,
+      exception: { values: [{ type: 'Error', value: 'private-value' }] },
+    };
+    const hint = { originalException: new Error('defect') };
+
+    const withIdentity = cloudAgentSentryOptions(telemetryEnv, 'session', {}, throwingIdentity);
+    await expect(Promise.resolve(withIdentity.beforeSend?.(event, hint))).resolves.toBeNull();
+
+    const unreadable: ErrorEvent = {
+      type: undefined,
+      get exception(): ErrorEvent['exception'] {
+        throw new Error('unreadable exception');
+      },
+    };
+    expect(cloudAgentSentryOptions(telemetryEnv).beforeSend?.(unreadable, hint)).toBeNull();
+    expect(SENTRY_ERROR_OPTIONS.beforeSend(unreadable)).toBeNull();
+  });
+
+  // Reproducing the sampled trace through `withSentry` under the Node test runner
+  // sent no transaction even before the sampler, so this pins the options: the
+  // sampler outranks an incoming decision, and a built transaction is dropped.
+  it('samples no trace even when an incoming trace header asks for sampling', () => {
+    const options = cloudAgentSentryOptions(telemetryEnv);
+    expect(
+      options.tracesSampler?.({
+        name: 'send message',
+        parentSampled: true,
+        inheritOrSampleWith: () => 1,
+      } as Parameters<NonNullable<Sentry.CloudflareOptions['tracesSampler']>>[0])
+    ).toBe(0);
+    expect(
+      options.beforeSendTransaction?.(
+        { type: 'transaction' },
+        {} as Parameters<NonNullable<Sentry.CloudflareOptions['beforeSendTransaction']>>[1]
+      )
+    ).toBeNull();
+  });
+
+  it.each([
+    ['Network connection lost.', 0],
+    ['Internal defect', 1],
+  ] as const)(
+    'sends %j through the handled and unhandled capture paths only for a server fault',
+    async (message, expectedEvents) => {
+      const { events, options } = memoryOptions();
+      const error = new Error(message);
+      const worker = Sentry.withSentry((_env: Env) => options, {
+        async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+          captureCloudAgentException(error, { operation: 'http' });
+          throw error;
+        },
+      });
+      const { ctx, pending } = executionContext();
+      await expect(
+        worker.fetch(new Request('https://worker.example/trpc/send'), telemetryEnv as Env, ctx)
+      ).rejects.toThrow(message);
+      await Promise.all(pending);
+      expect(events).toHaveLength(expectedEvents);
+    }
+  );
 
   it('captures handled internal failures once and excludes expected tRPC failures', async () => {
     const { events, options } = memoryOptions();
@@ -262,8 +542,14 @@ describe('Cloud Agent Worker SDK capture', () => {
           operation: 'send',
         });
         const error = new Error('private-message');
-        captureCloudAgentException(error, { operation: 'send', sessionId: 'workspace_one' });
-        captureCloudAgentException(error, { operation: 'send', sessionId: 'workspace_one' });
+        const context = {
+          operation: 'send',
+          sessionId: 'workspace_one',
+          userId: 'authenticated-kilo-user',
+          orgId: 'validated-org',
+        };
+        captureCloudAgentException(error, context);
+        captureCloudAgentException(error, context);
         return new Response('Internal error', { status: 500 });
       },
     });
@@ -279,10 +565,13 @@ describe('Cloud Agent Worker SDK capture', () => {
     ).toBe(500);
     await Promise.all(pending);
     expect(events).toHaveLength(1);
+    expect(events[0]?.user).toEqual({ id: 'authenticated-kilo-user' });
+    expect(events[0]?.tags).toMatchObject({ orgId: 'validated-org', sessionId: 'workspace_one' });
     expect(events[0]?.contexts?.cloud_agent).toEqual({
       component: 'worker',
       operation: 'send',
       sessionId: 'workspace_one',
+      errorClass: 'Error',
     });
   });
 
@@ -309,5 +598,129 @@ describe('Cloud Agent Worker SDK capture', () => {
     ).rejects.toThrow('Scheduled fault');
     await Promise.all(pending);
     expect(events).toHaveLength(2);
+  });
+
+  it('sends class and platform facts for stackless failures without their text', async () => {
+    const { events, options } = memoryOptions();
+    const drizzle = new DrizzleQueryError(
+      'select private-column',
+      ['private-param'],
+      new DatabaseError('23505')
+    );
+    const platformError = Object.assign(new Error('Durable Object is overloaded.'), {
+      retryable: false,
+      overloaded: true,
+    });
+    // Both failures reach the capture without a stack, so the envelope has no frames.
+    drizzle.stack = undefined;
+    platformError.stack = undefined;
+    const worker = Sentry.withSentry((_env: Env) => options, {
+      async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+        captureCloudAgentException(drizzle, { operation: 'send' });
+        captureCloudAgentException(platformError, { operation: 'http' });
+        return new Response('ok');
+      },
+    });
+    const { ctx, pending } = executionContext();
+    expect(
+      (
+        await worker.fetch(
+          new Request('https://worker.example/trpc/send'),
+          telemetryEnv as Env,
+          ctx
+        )
+      ).status
+    ).toBe(200);
+    await Promise.all(pending);
+
+    expect(events).toHaveLength(2);
+    const pg = events.find(event => event.contexts?.cloud_agent?.sqlState === '23505');
+    expect(pg?.contexts?.cloud_agent).toMatchObject({
+      component: 'worker',
+      operation: 'send',
+      errorClass: 'DrizzleQueryError',
+      causeClasses: 'DatabaseError',
+      sqlState: '23505',
+    });
+    expect(pg?.tags).toMatchObject({ sqlState: '23505' });
+    expect(pg?.fingerprint).toEqual(['pg', '23505', 'send']);
+    expect(pg?.exception?.values?.[0]?.stacktrace?.frames ?? []).toEqual([]);
+
+    const platform = events.find(event => event.contexts?.cloud_agent?.cfKind === 'overloaded');
+    expect(platform?.contexts?.cloud_agent).toMatchObject({
+      component: 'worker',
+      operation: 'http',
+      errorClass: 'Error',
+      cfKind: 'overloaded',
+      retryable: false,
+      overloaded: true,
+    });
+    expect(platform?.fingerprint).toEqual(['cf', 'overloaded', 'http']);
+    expect(platform?.exception?.values?.[0]?.stacktrace?.frames ?? []).toEqual([]);
+    expect(JSON.stringify(events)).not.toContain('private-');
+  });
+
+  it('keeps the event when an unreadable cause meets the log-tag capture scope', async () => {
+    const events: ErrorEvent[] = [];
+    const transport = vi.fn(async (_input: string, init: RequestInit) => {
+      if (typeof init.body !== 'string') throw new Error('Expected a serialized Sentry envelope');
+      const lines = init.body.split('\n');
+      for (let index = 1; index < lines.length; index += 2) {
+        const header = JSON.parse(lines[index]) as { type: string };
+        if (header.type === 'event') events.push(JSON.parse(lines[index + 1]) as ErrorEvent);
+      }
+      return new Response('', { status: 200 });
+    });
+    vi.stubGlobal('fetch', transport);
+    const unreadableCause = new TypeError('private-request-failure');
+    Object.defineProperty(unreadableCause, 'cause', {
+      get(): never {
+        throw new Error('private-cause-failure');
+      },
+    });
+    const worker = instrumentCloudAgentWorker({
+      async fetch(_request: Request, _env: Env, _ctx: ExecutionContext) {
+        withLogTags({ source: 'fetch' }, () => {
+          logger.setTags({
+            sessionId: 'workspace_cause',
+            orgId: '(personal)',
+            userId: 'user-cause',
+          });
+          captureCloudAgentException(unreadableCause, { operation: 'http' });
+          captureCloudAgentException(new TypeError('private-benign-failure'), {
+            operation: 'send',
+          });
+        });
+        return new Response('Internal error', { status: 500 });
+      },
+      async queue() {},
+      async scheduled() {},
+    });
+    const { ctx, pending } = executionContext();
+    const response = await worker.fetch(
+      new Request('https://worker.example/trpc/send'),
+      telemetryEnv as Env,
+      ctx
+    );
+    expect(response.status).toBe(500);
+    await response.text();
+    await Promise.all(pending);
+
+    expect(events).toHaveLength(2);
+    const benign = events.find(event => event.contexts?.cloud_agent?.operation === 'send');
+    expect(benign?.contexts?.cloud_agent).toMatchObject({
+      component: 'worker',
+      operation: 'send',
+      sessionId: 'workspace_cause',
+      errorClass: 'TypeError',
+    });
+    expect(benign?.user).toEqual({ id: 'user-cause' });
+    const unreadable = events.find(event => event.contexts?.cloud_agent?.operation === 'http');
+    expect(unreadable?.contexts?.cloud_agent).toEqual({
+      component: 'worker',
+      operation: 'http',
+      errorClass: 'TypeError',
+    });
+    expect(JSON.stringify(events)).not.toContain('private-');
   });
 });

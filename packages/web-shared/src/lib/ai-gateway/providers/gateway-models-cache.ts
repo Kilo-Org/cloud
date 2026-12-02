@@ -1,3 +1,7 @@
+import {
+  OrganizationDataRegionSchema,
+  type OrganizationDataRegion,
+} from '@kilocode/db/schema-types';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -5,6 +9,8 @@ import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/defini
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import {
   formatModelIds,
+  getOpenRouterAliasTarget,
+  isLatestAliasId,
   joinGatewayModelEndpoints,
   openRouterGatewayModelsSource,
   readStoredGatewayModels,
@@ -14,6 +20,10 @@ import {
   type GatewayModelMap,
   type GatewayModelWithEndpoints,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import {
+  applyLatestAliasTargets,
+  getLatestAliasTargets,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { legacyOpenRouterAliases } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 
@@ -24,7 +34,12 @@ const TTL_MS = 300_000;
  * are not stored yet keeps its previous entry, or is left out until the refresh job stores them. A
  * list or joined catalog that looks truncated throws, so callers keep the last good map.
  */
-function createGatewayModelsFetcher(gateway: Provider, source: GatewayModelsSource, name: string) {
+function createGatewayModelsFetcher(
+  gateway: Provider,
+  source: GatewayModelsSource,
+  name: string,
+  finalize: (models: GatewayModelMap) => Promise<GatewayModelMap> = async models => models
+) {
   let previous: GatewayModelMap = {};
   return createCachedFetch<GatewayModelMap>(
     async () => {
@@ -40,7 +55,7 @@ function createGatewayModelsFetcher(gateway: Provider, source: GatewayModelsSour
         );
       }
       previous = retainPreviousEntries(joined, previous);
-      return previous;
+      return finalize(previous);
     },
     TTL_MS,
     {},
@@ -54,29 +69,41 @@ export const getVercelModelsMetadataFromDatabase = createGatewayModelsFetcher(
   'Vercel'
 );
 
+/** Latest aliases resolve to their stored targets, falling back to OpenRouter's live targets. */
 export const getOpenRouterModelsMetadataFromDatabase = createGatewayModelsFetcher(
   OPENROUTER,
   openRouterGatewayModelsSource,
-  'OpenRouter'
+  'OpenRouter',
+  async models => applyLatestAliasTargets(models, await getLatestAliasTargets())
 );
 
 export async function resolveOpenRouterModelAlias(modelId: string): Promise<string> {
-  if (!modelId.startsWith('~')) {
+  if (!isLatestAliasId(modelId)) {
     return modelId;
   }
 
   const models = await getOpenRouterModelsMetadataFromDatabase();
-  return models[modelId]?.alias_target?.slug ?? modelId;
+  return getOpenRouterAliasTarget(models, modelId) ?? modelId;
+}
+
+/** The ids of Vercel language models, including those with no endpoints. */
+export function getVercelLanguageModelIds(models: GatewayModelMap): string[] {
+  return Object.values(models)
+    .filter(model => model.type === 'language')
+    .map(model => model.id);
 }
 
 /**
- * The ids of language models, including those with no endpoints. Vercel models
- * carry a `type`; OpenRouter models are language models when they output text.
+ * The ids of models OpenRouter serves on its chat APIs, including those with no endpoints: models
+ * that output text or images. Vercel rejects image models on its chat APIs, so this is
+ * OpenRouter-only.
  */
-export function getLanguageModelIds(models: GatewayModelMap): string[] {
+export function getOpenRouterChatModelIds(models: GatewayModelMap): string[] {
   return Object.values(models)
-    .filter(
-      model => model.type === 'language' || model.architecture?.output_modalities.includes('text')
+    .filter(model =>
+      model.architecture?.output_modalities.some(
+        modality => modality === 'text' || modality === 'image'
+      )
     )
     .map(model => model.id);
 }
@@ -105,54 +132,112 @@ export function extractVercelInferenceProviderIdsFromModel(
 }
 
 /**
- * Inference provider ids per model id, projected from the cached Vercel metadata map. Nothing is
- * keyed by the queried id, so the retained set is bounded by the catalog rather than by lookups.
+ * Inference provider ids per model id, projected once from the cached Vercel metadata map. Nothing
+ * is keyed by the queried id, so the retained set is bounded by the catalog rather than by lookups.
  */
-const getVercelInferenceProviderIdsByModel = createCachedFetch<ReadonlyMap<string, string[]>>(
-  async () => {
-    const models = await getVercelModelsMetadataFromDatabase();
-    return new Map(
-      Object.entries(models).map(([modelId, model]) => [
-        modelId,
-        extractVercelInferenceProviderIdsFromModel(model),
-      ])
-    );
-  },
-  TTL_MS,
-  new Map(),
-  { name: 'vercelInferenceProviderIdsByModel' }
-);
+function projectVercelInferenceProviderIds(models: GatewayModelMap): ReadonlyMap<string, string[]> {
+  return new Map(
+    Object.entries(models).map(([modelId, model]) => [
+      modelId,
+      extractVercelInferenceProviderIdsFromModel(model),
+    ])
+  );
+}
+
+// The cached metadata map is a new object per refresh and is never mutated in place, so a
+// projection memoized on it has exactly the metadata snapshot's lifetime.
+const vercelInferenceProviderIdsByModel = new WeakMap<
+  GatewayModelMap,
+  ReadonlyMap<string, string[]>
+>();
 
 export async function getCachedVercelInferenceProviderIdsForModel(
   modelId: string
 ): Promise<string[] | null> {
-  return (await getVercelInferenceProviderIdsByModel()).get(modelId) ?? null;
+  const models = await getVercelModelsMetadataFromDatabase();
+  let inferenceProviderIdsByModel = vercelInferenceProviderIdsByModel.get(models);
+  if (inferenceProviderIdsByModel === undefined) {
+    inferenceProviderIdsByModel = projectVercelInferenceProviderIds(models);
+    vercelInferenceProviderIdsByModel.set(models, inferenceProviderIdsByModel);
+  }
+  return inferenceProviderIdsByModel.get(modelId) ?? null;
 }
 
-function createLanguageModelIdsFetcher(name: string, fetchModels: () => Promise<GatewayModelMap>) {
+/** Per inference provider, the regions Vercel can pin the model's endpoints at that provider to. */
+export function extractVercelInferenceRegionsByProvider(
+  model: GatewayModelWithEndpoints
+): ReadonlyMap<string, ReadonlySet<OrganizationDataRegion>> {
+  const regionsByProvider = new Map<string, Set<OrganizationDataRegion>>();
+  for (const endpoint of model.endpoints) {
+    if (endpoint.provider_name === undefined) continue;
+    const regions = regionsByProvider.get(endpoint.provider_name) ?? new Set();
+    for (const { geo_region } of endpoint.inference_regions ?? []) {
+      const region = OrganizationDataRegionSchema.safeParse(geo_region);
+      if (region.success) regions.add(region.data);
+    }
+    regionsByProvider.set(endpoint.provider_name, regions);
+  }
+  return regionsByProvider;
+}
+
+type InferenceRegionsByProvider = ReadonlyMap<string, ReadonlySet<OrganizationDataRegion>>;
+
+// Memoized on the metadata snapshot like `vercelInferenceProviderIdsByModel`, so a cold-read
+// failure's empty fallback is replaced as soon as the metadata cache recovers.
+const vercelInferenceRegionsByModel = new WeakMap<
+  GatewayModelMap,
+  ReadonlyMap<string, InferenceRegionsByProvider>
+>();
+
+/**
+ * Per inference provider, the regions Vercel can pin the language model to, or null when Vercel
+ * does not list it.
+ */
+export async function getCachedVercelInferenceRegionsForModel(
+  vercelModelId: string
+): Promise<InferenceRegionsByProvider | null> {
+  const models = await getVercelModelsMetadataFromDatabase();
+  let regionsByModel = vercelInferenceRegionsByModel.get(models);
+  if (regionsByModel === undefined) {
+    regionsByModel = new Map(
+      Object.values(models)
+        .filter(model => model.type === 'language')
+        .map(model => [model.id, extractVercelInferenceRegionsByProvider(model)])
+    );
+    vercelInferenceRegionsByModel.set(models, regionsByModel);
+  }
+  return regionsByModel.get(vercelModelId) ?? null;
+}
+
+function createModelIdsFetcher(
+  name: string,
+  fetchModels: () => Promise<GatewayModelMap>,
+  selectModelIds: (models: GatewayModelMap) => string[]
+) {
   return createCachedFetch<ReadonlySet<string>>(
-    async () => new Set(getLanguageModelIds(await fetchModels())),
+    async () => new Set(selectModelIds(await fetchModels())),
     TTL_MS,
     new Set<string>(),
     { name }
   );
 }
 
-export const getVercelModelsFromDatabase = createLanguageModelIdsFetcher(
+export const getVercelLanguageModelIdsFromDatabase = createModelIdsFetcher(
   'vercelLanguageModelIds',
-  getVercelModelsMetadataFromDatabase
+  getVercelModelsMetadataFromDatabase,
+  getVercelLanguageModelIds
 );
 
-export const getOpenRouterModelsFromDatabase = createLanguageModelIdsFetcher(
-  'openRouterLanguageModelIds',
-  getOpenRouterModelsMetadataFromDatabase
+export const getOpenRouterChatModelIdsFromDatabase = createModelIdsFetcher(
+  'openRouterChatModelIds',
+  getOpenRouterModelsMetadataFromDatabase,
+  getOpenRouterChatModelIds
 );
 
-export const getOpenRouterSystemOneModelsFromDatabase = createCachedFetch<ReadonlySet<string>>(
-  async () => new Set(getSystemOneModelIds(await getOpenRouterModelsMetadataFromDatabase())),
-  TTL_MS,
-  new Set<string>(),
-  { name: 'openRouterSystemOneModelIds' }
+export const getOpenRouterSystemOneModelIdsFromDatabase = createModelIdsFetcher(
+  'openRouterSystemOneModelIds',
+  getOpenRouterModelsMetadataFromDatabase,
+  getSystemOneModelIds
 );
 
 // The cached empty id set is the same instance for a whole TTL window, so warning once per distinct
@@ -163,7 +248,7 @@ export async function isValidOpenRouterModelId(modelId: string): Promise<boolean
   if (legacyOpenRouterAliases.has(modelId)) {
     return true;
   }
-  const openRouterModelIds = await getOpenRouterModelsFromDatabase();
+  const openRouterModelIds = await getOpenRouterChatModelIdsFromDatabase();
   if (openRouterModelIds.size === 0) {
     if (warnedMissingOpenRouterModelMetadataFor !== openRouterModelIds) {
       warnedMissingOpenRouterModelMetadataFor = openRouterModelIds;

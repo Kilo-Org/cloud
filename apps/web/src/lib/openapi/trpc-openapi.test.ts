@@ -78,6 +78,17 @@ describe('generateTrpcOpenApiDocument', () => {
     expect(document.paths).not.toHaveProperty('/api/trpc/admin');
   });
 
+  it('documents the partial-history refusal on the usage analytics reads', () => {
+    const document = generateTrpcOpenApiDocument();
+
+    for (const procedure of ['getSummary', 'getTimeseries', 'getBreakdown', 'getTable']) {
+      const operation = document.paths[`/api/trpc/usageAnalytics.${procedure}`]?.get as {
+        responses: Record<string, { description: string }>;
+      };
+      expect(operation.responses['412']?.description).toContain('allowPartialHistory');
+    }
+  });
+
   it('generates the tRPC organization members endpoint', () => {
     const document = generateTrpcOpenApiDocument();
     const operation = document.paths['/api/trpc/organizations.members.listPublic']?.get as {
@@ -182,7 +193,18 @@ describe('generateTrpcOpenApiDocument', () => {
                 properties: {
                   groupBy: {
                     type: 'array',
-                    items: { enum: ['feature', 'model', 'mode', 'user', 'provider', 'project'] },
+                    items: {
+                      enum: [
+                        'feature',
+                        'model',
+                        'mode',
+                        'user',
+                        'provider',
+                        'project',
+                        'autoModel',
+                        'inferenceProvider',
+                      ],
+                    },
                   },
                   limit: { default: 1000 },
                 },

@@ -77,13 +77,13 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => {
-  const actual = jest.requireActual('@kilocode/web-shared/lib/tokens');
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual = jest.requireActual('@/lib/auth/kilo-token-signing');
   return {
     ...actual,
     TOKEN_EXPIRY: { fiveMinutes: 5 * 60 },
     generateBoundedInternalServiceToken: jest.fn(
-      (userId: string, options?: { audience?: string; expiresIn?: number }) =>
+      async (userId: string, options?: { audience?: string; expiresIn?: number }) =>
         `internal-jwt(user=${userId},aud=${options?.audience ?? 'none'})`
     ),
   };
@@ -92,6 +92,16 @@ jest.mock('@kilocode/web-shared/lib/tokens', () => {
 type FetchHandler = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 let fetchMock: jest.Mock<ReturnType<FetchHandler>, Parameters<FetchHandler>>;
+
+function deferNextFetch(response: Response) {
+  const entered = Promise.withResolvers<void>();
+  const pendingResponse = Promise.withResolvers<Response>();
+  fetchMock.mockImplementationOnce(() => {
+    entered.resolve();
+    return pendingResponse.promise;
+  });
+  return { entered: entered.promise, release: () => pendingResponse.resolve(response) };
+}
 
 function makeConnectedResponse(overrides: {
   token?: string;
@@ -141,7 +151,7 @@ describe('getGitHubUserAccessToken', () => {
     if (result.status !== 'connected') throw new Error('expected connected');
 
     const generateMock = (
-      jest.requireMock('@kilocode/web-shared/lib/tokens') as {
+      jest.requireMock('@/lib/auth/kilo-token-signing') as {
         generateBoundedInternalServiceToken: jest.Mock;
       }
     ).generateBoundedInternalServiceToken;
@@ -365,15 +375,12 @@ describe('getGitHubUserAccessToken', () => {
     );
     await getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' });
 
-    // Wire two responses in order: rotate is slow (queued first), then a fast
-    // reportRejected. The rotate must complete first because it was enqueued
-    // first, then the reportRejected runs and evicts the rotate's write.
-    let resolveRotate: ((value: Response) => void) | null = null;
-    fetchMock.mockImplementationOnce(
-      () =>
-        new Promise<Response>(resolve => {
-          resolveRotate = resolve;
-        })
+    const rotateFetch = deferNextFetch(
+      makeConnectedResponse({
+        token: 'ghs_rotated',
+        authorizationId: 'auth-2',
+        credentialVersion: 2,
+      })
     );
     fetchMock.mockResolvedValueOnce(makeDisconnectedResponse('revoked'));
 
@@ -384,54 +391,32 @@ describe('getGitHubUserAccessToken', () => {
     });
     const reportPromise = getGitHubUserAccessToken('kilo-user-1', {
       op: 'reportRejected',
-      authorizationId: 'auth-1',
-      credentialVersion: 1,
+      authorizationId: 'auth-2',
+      credentialVersion: 2,
     });
 
-    // Resolve the rotate; the report will run after it because the queue is
-    // FIFO and rotate was enqueued first.
-    // Flush microtasks so the rotate's in-flight fetch mock runs and
-    // resolveRotate is assigned.
-    await Promise.resolve();
-    await Promise.resolve();
-    resolveRotate!(
-      makeConnectedResponse({
-        token: 'ghs_rotated',
-        authorizationId: 'auth-2',
-        credentialVersion: 2,
-      })
-    );
-    await rotatePromise;
-    const report = await reportPromise;
+    await rotateFetch.entered;
+    rotateFetch.release();
+    const [rotated, report] = await Promise.all([rotatePromise, reportPromise]);
 
+    expect(rotated).toMatchObject({ status: 'connected', credential: { token: 'ghs_rotated' } });
     expect(report).toEqual({ status: 'disconnected', reason: 'revoked' });
 
-    // After the report, the cache must hold neither auth-1 v1 nor auth-2 v2
-    // (reportRejected on auth-1 v1 evicts only if cached <= op.credentialVersion
-    // for the same authorizationId; auth-2 v2 is a different authorizationId
-    // so it is left alone by the eviction rule). However, the rotate's
-    // successful result was overwritten by the report's later write into the
-    // cache because we serialize all writes — but report does not write the
-    // cache, so rotate's write stands. The invariant we care about is that
-    // no entry with credentialVersion <= 1 for authorizationId='auth-1'
-    // remains in the cache.
-    const cachedAfter = await getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' });
-    if (cachedAfter.status === 'connected') {
-      expect(
-        cachedAfter.credential.authorizationId === 'auth-1' &&
-          cachedAfter.credential.credentialVersion <= 1
-      ).toBe(false);
-    }
+    fetchMock.mockResolvedValueOnce(
+      makeConnectedResponse({ token: 'ghs_fresh', authorizationId: 'auth-3', credentialVersion: 3 })
+    );
+    const after = await getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' });
+    expect(after).toMatchObject({ status: 'connected', credential: { token: 'ghs_fresh' } });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it('serializes overlapping fetch/reportRejected so a delayed fetch cannot repopulate a revoked generation', async () => {
-    // Slow fetch + fast reportRejected.
-    let resolveFetch: ((value: Response) => void) | null = null;
-    fetchMock.mockImplementationOnce(
-      () =>
-        new Promise<Response>(resolve => {
-          resolveFetch = resolve;
-        })
+    const initialFetch = deferNextFetch(
+      makeConnectedResponse({
+        token: 'ghs_cached',
+        authorizationId: 'auth-1',
+        credentialVersion: 1,
+      })
     );
     fetchMock.mockResolvedValueOnce(makeDisconnectedResponse('revoked'));
 
@@ -442,16 +427,8 @@ describe('getGitHubUserAccessToken', () => {
       credentialVersion: 1,
     });
 
-    // The report goes through the queue first (fetch is the one waiting
-    // because fetch was started first; queue is FIFO, so report is behind
-    // the in-flight fetch). We resolve the fetch now.
-    resolveFetch!(
-      makeConnectedResponse({
-        token: 'ghs_cached',
-        authorizationId: 'auth-1',
-        credentialVersion: 1,
-      })
-    );
+    await initialFetch.entered;
+    initialFetch.release();
     await fetchPromise;
     const report = await reportPromise;
 
@@ -544,40 +521,28 @@ describe('getGitHubUserAccessToken', () => {
     );
     await getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' });
 
-    // Queue a reportRejected (must be serialized). While it is in flight,
-    // a cache hit for fetch must return immediately without going through
-    // the queue.
-    const reportGate = Promise.withResolvers<Response>();
-    fetchMock.mockImplementationOnce(() => reportGate.promise);
+    const reportFetch = deferNextFetch(makeDisconnectedResponse('revoked'));
     const reportPromise = getGitHubUserAccessToken('kilo-user-1', {
       op: 'reportRejected',
       authorizationId: 'auth-1',
       credentialVersion: 1,
     });
 
-    // Cache hit — must settle without waiting for the queued report.
-    let cacheHitSettled = false;
-    const hitPromise = getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' }).then(result => {
-      cacheHitSettled = true;
-      return result;
-    });
     try {
-      await new Promise<void>(resolve => setImmediate(resolve));
-
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(cacheHitSettled).toBe(true);
-
-      const hit = await hitPromise;
+      await reportFetch.entered;
+      // A pure memory read has an already-fulfilled result even while the report is held.
+      const hit = await Promise.race([
+        getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' }),
+        null,
+      ]);
+      if (hit === null) throw new Error('cache hit waited for the queued report');
       if (hit.status !== 'connected') throw new Error('expected connected');
       expect(hit.credential.token).toBe('ghs_cached');
       expect(fetchMock).toHaveBeenCalledTimes(2);
     } finally {
-      // Release the queued report even when an assertion above fails, so the
-      // next test cannot inherit a permanently pending queue entry.
-      reportGate.resolve(makeDisconnectedResponse('revoked'));
+      reportFetch.release();
+      await reportPromise;
     }
-
-    await reportPromise;
   });
 
   it('re-consults the service after an eviction instead of serving the cached credential', async () => {
@@ -640,15 +605,17 @@ describe('getGitHubUserAccessToken', () => {
   it('does not let a fetch that started before the eviction put the credential back', async () => {
     // The service call is in flight when the eviction happens; it settles with
     // the pre-eviction credential and must not leave it readable.
-    const inFlightResponse = Promise.withResolvers<Response>();
-    fetchMock.mockImplementationOnce(() => inFlightResponse.promise);
-
-    const inFlight = getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' });
-    await new Promise<void>(resolve => setImmediate(resolve));
-    evictGitHubUserAccessTokenCache('kilo-user-1');
-    inFlightResponse.resolve(
+    const pendingFetch = deferNextFetch(
       makeConnectedResponse({ token: 'ghs_stale', authorizationId: 'auth-1' })
     );
+
+    const inFlight = getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' });
+    try {
+      await pendingFetch.entered;
+      evictGitHubUserAccessTokenCache('kilo-user-1');
+    } finally {
+      pendingFetch.release();
+    }
     const stale = await inFlight;
     if (stale.status !== 'connected') throw new Error('expected connected');
     expect(stale.credential.token).toBe('ghs_stale');

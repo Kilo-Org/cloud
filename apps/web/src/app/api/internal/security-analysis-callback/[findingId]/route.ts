@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { SECURITY_AUTO_ANALYSIS_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
-import { CALLBACK_TOKEN_SECRET } from '@/lib/web-config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { ServiceFetchTimeoutError, fetchWithinBudget } from '@/lib/bounded-service-fetch';
 import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { z } from 'zod';
@@ -28,13 +28,17 @@ export async function POST(
     }
 
     const callbackToken = req.headers.get('X-Callback-Token');
+    const callbackSecret = callbackToken
+      ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '')
+      : '';
     const validCallbackToken =
-      !!CALLBACK_TOKEN_SECRET &&
+      !!callbackSecret &&
       (await verifyCallbackToken({
         token: callbackToken,
-        secret: CALLBACK_TOKEN_SECRET,
+        secret: callbackSecret,
         scope: 'security-analysis-callback',
         resourceParts: [findingId, attemptToken],
+        observation: { receiver: 'web', caller: req.headers.get('x-kilo-caller') },
       }));
     if (!validCallbackToken) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

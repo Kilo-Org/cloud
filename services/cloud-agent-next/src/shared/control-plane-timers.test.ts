@@ -46,9 +46,9 @@ describe('control-plane preparation attempt budget', () => {
       createMs +
       sandbox.providerCreateRetryMs +
       createMs +
-      // A failed snapshot launch stops the container and retries once with its
-      // own repository startup bound.
-      sandbox.providerStopAttemptMs +
+      // A failed snapshot launch stops the container within its own stop bound
+      // and retries once with its own repository startup bound.
+      sandbox.snapshotRetryStopMs +
       DEADLINE_MS.repositoryStartup +
       sandbox.wrapperFirstConnectMs +
       sandbox.wrapperHelloMs +
@@ -94,6 +94,31 @@ describe('control-plane external-work bounds', () => {
       (CONTROL_PLANE_TIMERS.sandbox.organizationMembershipReadAttempts - 1) *
         CONTROL_PLANE_TIMERS.sandbox.organizationMembershipReadRetryMs;
     expect(issuanceMs).toBeLessThan(CONTROL_PLANE_TIMERS.sandbox.providerStopAttemptMs);
+  });
+});
+
+describe('queued transport recovery bound', () => {
+  it.each(['1', '10'])(
+    'fails unanswered queued work long before the queued backstop at divisor %s',
+    divisor => {
+      const session = resolveControlPlaneTimers({ CONTROL_PLANE_TIMER_DIVISOR: divisor }).session;
+      // The last pass can start just before the window ends; it then waits the
+      // longest delay and its own pass deadline before it gives up.
+      const giveUpMs =
+        session.transportRecoveryWindowMs +
+        4 * session.transportRecoveryMs +
+        session.sandboxRpcDeadlineMs;
+
+      expect(giveUpMs).toBeLessThan(session.queuedBackstopMs / 10);
+    }
+  );
+
+  it('scales the recovery window with the development divisor', () => {
+    const scaled = resolveControlPlaneTimers({ CONTROL_PLANE_TIMER_DIVISOR: '10' }).session;
+
+    expect(scaled.transportRecoveryWindowMs).toBe(
+      CONTROL_PLANE_TIMERS.session.transportRecoveryWindowMs / 10
+    );
   });
 });
 

@@ -4,9 +4,6 @@ import { TRPCError } from '@trpc/server';
 import { buildGlanceableDeliveryForUser } from '@/lib/glanceable-agents-snapshot-server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'glanceable-snapshot-secret',
-}));
 jest.mock('@/lib/glanceable-agents-snapshot-server', () => ({
   buildGlanceableDeliveryForUser: jest.fn(),
 }));
@@ -26,6 +23,17 @@ function request(): NextRequest {
     body: JSON.stringify({ userId: 'oauth/user-1', organizationId: 'org-1' }),
   });
 }
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'glanceable-snapshot-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('POST /api/internal/glanceable-agents-snapshot', () => {
   beforeEach(() => {

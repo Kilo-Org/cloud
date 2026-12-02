@@ -3,11 +3,17 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { main, waitForRuntimeHandoff } from './prepare-runtime-deploy.js';
+import {
+  main,
+  RUNTIME_HANDOFF_WAIT_MS,
+  waitForRuntimeHandoff,
+  waitForRuntimePublication,
+} from './prepare-runtime-deploy.js';
+import { publicationFailure, publicationRunTitle } from './runtime-publication-runs.js';
 import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
 
 const { lookup } = vi.hoisted(() => ({
-  lookup: vi.fn(async () => {
+  lookup: vi.fn<ArtifactObjectStore['getBytes']>(async () => {
     throw new Error('Unexpected publication lookup');
   }),
 }));
@@ -129,9 +135,111 @@ describe('exact-SHA handoff wait', () => {
   it('still bounds the wait when publication status is unavailable', async () => {
     vi.useFakeTimers();
     const wait = waitForRuntimeHandoff(handoffStore([null]), sha);
-    const rejection = expect(wait).rejects.toThrow('did not complete within 45 minutes');
-    await vi.advanceTimersByTimeAsync(46 * 60_000);
+    const rejection = expect(wait).rejects.toThrow('did not complete before the handoff deadline');
+    await vi.advanceTimersByTimeAsync(RUNTIME_HANDOFF_WAIT_MS);
     await rejection;
+  });
+
+  it('waits past the old deadline while the pinned publisher is queued then running', async () => {
+    vi.useFakeTimers();
+    const deadline = Date.now() + RUNTIME_HANDOFF_WAIT_MS;
+    const settled = 62 * 60_000;
+    const probe = vi.fn(async (elapsed: number) =>
+      publicationFailure(
+        sha,
+        [
+          {
+            display_title: publicationRunTitle(sha),
+            head_branch: 'main',
+            status:
+              elapsed < 31 * 60_000 ? 'queued' : elapsed < settled ? 'in_progress' : 'completed',
+            conclusion: elapsed < settled ? null : 'success',
+            html_url: 'https://example.invalid/fixture-run',
+          },
+        ],
+        [],
+        elapsed
+      )
+    );
+    const wait = waitForRuntimePublication(sha, deadline, probe);
+    await Promise.all([
+      expect(wait).resolves.toBeUndefined(),
+      vi.advanceTimersByTimeAsync(settled),
+    ]);
+    expect(probe).toHaveBeenLastCalledWith(settled, expect.any(AbortSignal));
+    const store = handoffStore([null, new Uint8Array([1])]);
+    await expect(
+      waitForRuntimeHandoff(store, sha, async () => 'publication completed', deadline)
+    ).resolves.toBeUndefined();
+  });
+
+  it('finds a handoff written at minute 67 after an active publisher reaches the pre-mint cutoff', async () => {
+    vi.useFakeTimers();
+    const started = Date.now();
+    const deadline = started + RUNTIME_HANDOFF_WAIT_MS;
+    const store = {
+      getBytes: vi.fn(async () =>
+        Date.now() < started + 67 * 60_000 ? null : new Uint8Array([1])
+      ),
+      putIfAbsent: vi.fn(),
+    } satisfies ArtifactObjectStore;
+    const probe = vi.fn(async () => null);
+    const wait = waitForRuntimePublication(sha, deadline, probe).then(() =>
+      waitForRuntimeHandoff(store, sha, probe, deadline)
+    );
+    const success = expect(wait).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(65 * 60_000);
+    expect(store.getBytes).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await success;
+    expect(Date.now() - started).toBe(67 * 60_000);
+  });
+
+  it('aborts a stalled pre-mint probe without failing the deployment', async () => {
+    vi.useFakeTimers();
+    const deadline = Date.now() + RUNTIME_HANDOFF_WAIT_MS;
+    let probeSignal: AbortSignal | undefined;
+    const wait = waitForRuntimePublication(sha, deadline, (_elapsed, signal) => {
+      probeSignal = signal;
+      return Promise.withResolvers<null>().promise;
+    });
+    await vi.advanceTimersByTimeAsync(65 * 60_000);
+    await expect(wait).resolves.toBeUndefined();
+    expect(probeSignal?.aborted).toBe(true);
+  });
+
+  it('advances immediately to the R2 check on a cancelled publisher and keeps its hint', async () => {
+    const failure = `cancelled. Re-run publication with: gh workflow run cloud-agent-runtime-publish.yml --ref main -f source_sha=${sha}`;
+    const probe = vi.fn(async () => failure);
+    const deadline = Date.now() + RUNTIME_HANDOFF_WAIT_MS;
+    await waitForRuntimePublication(sha, deadline, probe);
+    expect(probe).toHaveBeenCalledTimes(1);
+    await expect(waitForRuntimeHandoff(handoffStore([null]), sha, probe, deadline)).rejects.toThrow(
+      failure
+    );
+  });
+
+  it('stops R2 polling at 40 minutes when the credentials are temporary', async () => {
+    const f = await checkout(config(), 'FROM debian:trixie-slim\n');
+    vi.stubEnv('RUNTIME_R2_SESSION_TOKEN', 'fixture-session-token');
+    vi.stubEnv('GITHUB_TOKEN', '');
+    vi.useFakeTimers();
+    const firstRead = Promise.withResolvers<void>();
+    await lookup.withImplementation(
+      async () => {
+        firstRead.resolve();
+        return null;
+      },
+      async () => {
+        const wait = main(['production', f.sha], f.root);
+        const failure = expect(wait).rejects.toThrow(
+          'did not complete before the handoff deadline'
+        );
+        await firstRead.promise;
+        await vi.advanceTimersByTimeAsync(40 * 60_000);
+        await failure;
+      }
+    );
   });
 });
 it('accepts JSONC comments and trailing commas but rejects preinstalled configuration', async () => {

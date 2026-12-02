@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Seanca juaj e agjentit ka një përditësim",
-      "chatMessage": "Keni një mesazh të ri",
-      "instanceLifecycle": "Instanca juaj ka një përditësim",
-      "scheduledAction": "Një veprim i planifikuar ka një përditësim",
       "lowBalance": "Bilanci juaj ka nevojë për vëmendje",
       "spendAlert": "Shpenzimi juaj ka nevojë për vëmendje",
       "securityFinding": "Një gjetje sigurie ka nevojë për vëmendje",
       "securityUpdate": "Një kontroll sigurie ka një përditësim",
-      "activeAgentsGlanceable": "Agjentët aktivë kanë një përditësim"
+      "agentBriefing": "Raporti juaj i agjentit është gati",
+      "activeAgentsGlanceable": "Agjentët aktivë kanë një përditësim",
+      "accountSecurity": "Pati aktivitet sigurie në llogarinë tënde"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Pa titull",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Gjetje e re sigurie ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritike",
+      "high": "E lartë",
+      "medium": "E mesme",
+      "low": "E ulët"
+    },
     "securityFindingSlaWarning": {
       "title": "Paralajmërim SLA"
     },
     "securityFindingSlaBreach": {
       "title": "Shkelje SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Një kontroll sigurie ka një përditësim"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} është gati",
-      "body": "Prekni për të filluar bisedën."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} dështoi të niset",
-      "body": "Nisja dështoi."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} do të riniset së shpejti",
-      "body": "Planifikuar të riniset në {{when}}."
-    },
-    "restartCancelled": {
-      "title": "Rinisja e {{instanceName}} u anulua",
-      "body": "Rinisja e planifikuar më parë është anuluar."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} do të përmirësohet së shpejti",
-      "bodyWithTag": "Përmirësim në {{targetImageTag}} në {{when}}.",
-      "bodyWithoutTag": "Përmirësim i planifikuar në {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "Përmirësimi i {{instanceName}} u anulua",
-      "body": "Përmirësimi i planifikuar më parë është anuluar."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "U shtua një çelës hyrjeje në llogarinë tënde"
+      },
+      "passkeyRemoved": {
+        "title": "U hoq një çelës hyrjeje nga llogaria jote"
+      },
+      "signInMethodLinked": {
+        "title": "U shtua një metodë identifikimi në llogarinë tënde"
+      },
+      "signInMethodUnlinked": {
+        "title": "U hoq një metodë identifikimi nga llogaria jote"
+      },
+      "deviceSignInApproved": {
+        "title": "Identifikimi nga pajisja u miratua"
+      },
+      "apiKeyReset": {
+        "title": "Tokeni API u rivendos"
+      },
+      "browserSessionsRevoked": {
+        "title": "U çidentifikove nga të gjithë shfletuesit"
+      },
+      "deviceSessionRevoked": {
+        "title": "Një pajisje u çidentifikua nga llogaria jote"
+      },
+      "signInResetBySupport": {
+        "title": "Mbështetja e Kilo rivendosi identifikimin"
+      },
+      "newSignIn": {
+        "title": "Identifikim i ri në llogarinë tënde"
+      },
+      "body": {
+        "deviceAndLocation": "Nga {{device}} pranë {{location}}. Nuk ishe ti? Rishiko tani sigurinë e llogarisë tënde.",
+        "device": "Nga {{device}}. Nuk ishe ti? Rishiko tani sigurinë e llogarisë tënde.",
+        "location": "Pranë {{location}}. Nuk ishe ti? Rishiko tani sigurinë e llogarisë tënde.",
+        "unknown": "Nuk ishe ti? Rishiko tani sigurinë e llogarisë tënde.",
+        "selfNamedDevice": "Nga një pajisje që e quajti veten \"{{name}}\". Nuk ishe ti? Rishiko tani sigurinë e llogarisë tënde.",
+        "support": "U krye nga mbështetja e Kilo. Nëse nuk e ke kërkuar, kontakto mbështetjen."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Seanca juaj Kilo është gati për ta kontrolluar nga telefoni juaj"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

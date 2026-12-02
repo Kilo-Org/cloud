@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeAll, afterEach, jest } from '@jest/globals';
 import { TRPCClientError } from '@trpc/client';
+import { TRPCError } from '@trpc/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -75,6 +76,33 @@ describe('cloud-agent-settings router', () => {
   let memberUser: User;
   let otherUser: User;
   let organization: Organization;
+
+  test('persists a web search provider or opt-out for the signed-in user only', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+    const member = await createCallerForUser(memberUser.id);
+    await expect(owner.cloudAgentSettings.getWebSearch()).resolves.toEqual({ provider: 'default' });
+    for (const provider of ['parallel', 'off', 'default'] as const) {
+      await expect(owner.cloudAgentSettings.setWebSearch({ provider })).resolves.toEqual({
+        provider,
+      });
+      await expect(owner.cloudAgentSettings.getWebSearch()).resolves.toEqual({ provider });
+    }
+    await expect(member.cloudAgentSettings.getWebSearch()).resolves.toEqual({
+      provider: 'default',
+    });
+  });
+
+  test('degrades an unknown stored web search provider to the default', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+    await owner.cloudAgentSettings.setWebSearch({ provider: 'parallel' });
+    await db
+      .update(cloud_agent_user_settings)
+      .set({ web_search_provider: 'retired-provider' })
+      .where(eq(cloud_agent_user_settings.kilo_user_id, ownerUser.id));
+    await expect(owner.cloudAgentSettings.getWebSearch()).resolves.toEqual({
+      provider: 'default',
+    });
+  });
 
   beforeAll(async () => {
     ({ createCallerForUser } = await import('@/routers/test-utils'));
@@ -210,6 +238,42 @@ describe('cloud-agent-settings router', () => {
       });
     });
 
+    test('keeps saved settings when a scoped offers read is unavailable', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await caller.cloudAgentSettings.setContextAllocation({
+        allocation: 'cloudflare-containers-standard-3',
+      });
+      const capabilities = await mockGetSandboxSelectionOptions({});
+      mockGetSandboxSelectionOptions.mockClear();
+      mockGetSandboxSelectionOptions.mockResolvedValueOnce(capabilities).mockRejectedValueOnce(
+        new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Sandbox allocation offers are unavailable',
+        })
+      );
+
+      await expect(caller.cloudAgentSettings.get({})).resolves.toMatchObject({
+        canManage: true,
+        contextAllocation: 'cloudflare-containers-standard-3',
+        capabilities: null,
+        capabilitiesByPlatform: { github: null, gitlab: null },
+      });
+      expect(mockGetSandboxSelectionOptions).toHaveBeenCalledTimes(3);
+    });
+
+    test('keeps a scoped offers authorization denial fatal', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      mockGetSandboxSelectionOptions.mockRejectedValueOnce(
+        new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Sandbox allocation offers access denied',
+        })
+      );
+      await expect(caller.cloudAgentSettings.get({})).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+    });
+
     test('sets and reads the context default and repository overrides', async () => {
       const caller = await createCallerForUser(ownerUser.id);
       const profileId = await insertProfile({ type: 'user', id: ownerUser.id }, 'Personal');
@@ -304,6 +368,50 @@ describe('cloud-agent-settings router', () => {
       await expect(
         caller.cloudAgentSettings.setBuiltinAgents({ agents: { code: { disable: true } } })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    test('sets user-scoped model context limits', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+
+      const saved = await caller.cloudAgentSettings.setModelContextLimits({
+        limits: { 'kilo/openai/gpt-6.1-sol': 300_000 },
+      });
+
+      expect(saved.limits).toEqual({ 'openai/gpt-6.1-sol': 300_000 });
+      expect((await caller.cloudAgentSettings.get({})).modelContextLimits).toEqual(saved.limits);
+      expect(await caller.cloudAgentSettings.getModelContextLimits()).toEqual(saved.limits);
+    });
+
+    test('model context limits stay user-scoped in an organization context', async () => {
+      const caller = await createCallerForUser(memberUser.id);
+      await caller.cloudAgentSettings.setModelContextLimits({
+        limits: { 'openai/gpt-6.1-sol': 300_000 },
+      });
+
+      const result = await caller.cloudAgentSettings.get({ organizationId: organization.id });
+      expect(result.modelContextLimits).toEqual({ 'openai/gpt-6.1-sol': 300_000 });
+
+      const otherCaller = await createCallerForUser(otherUser.id);
+      expect((await otherCaller.cloudAgentSettings.get({})).modelContextLimits).toEqual({});
+    });
+
+    test('rejects model context limits outside the token bounds', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await expect(
+        caller.cloudAgentSettings.setModelContextLimits({
+          limits: { 'openai/gpt-6.1-sol': 10 },
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    test('clears model context limits with an empty record', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await caller.cloudAgentSettings.setModelContextLimits({
+        limits: { 'openai/gpt-6.1-sol': 300_000 },
+      });
+      const saved = await caller.cloudAgentSettings.setModelContextLimits({ limits: {} });
+      expect(saved.limits).toEqual({});
+      expect((await caller.cloudAgentSettings.get({})).modelContextLimits).toEqual({});
     });
 
     test('rejects an allocation the owner is not offered', async () => {

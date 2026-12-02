@@ -6,7 +6,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   ...jest.requireActual<typeof GatewayModelsCache>(
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
-  getOpenRouterModelsFromDatabase: jest.fn(),
+  getOpenRouterChatModelIdsFromDatabase: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config', () => ({
@@ -19,6 +19,17 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config', () 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   findCustomRouter: jest.fn(),
 }));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
+  getEnhancedOpenRouterModels: jest.fn(),
+}));
+
+jest.mock(
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
+  () => ({
+    getProviderSlugsForModel: jest.fn(async () => new Set(['moonshotai'])),
+  })
+);
 
 import type * as AutoModelResolution from './resolution';
 import {
@@ -39,8 +50,9 @@ import type {
 import type { CustomRouterResolution } from './custom-router';
 import type * as CustomRouters from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 
-const { resolveAutoModel, applyResolvedAutoModel } =
+const { resolveAutoModel, applyResolvedAutoModel, applyResolvedModel } =
   jest.requireActual<typeof AutoModelResolution>('./resolution');
 
 const baseParams = {
@@ -54,7 +66,7 @@ const baseParams = {
 const nullUserPromise = Promise.resolve(null);
 const zeroBalancePromise = Promise.resolve(0);
 const primaryDefaultFallback = { model: PRIMARY_DEFAULT_MODEL };
-const { getOpenRouterModelsFromDatabase: mockedGetOpenRouterModels } = jest.requireMock<
+const { getOpenRouterChatModelIdsFromDatabase: mockedGetOpenRouterChatModelIds } = jest.requireMock<
   jest.Mocked<typeof GatewayModelsCache>
 >('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache');
 const { getConfiguredAutoFreeModels: mockedGetConfiguredAutoFreeModels } = jest.requireMock<
@@ -121,6 +133,56 @@ describe('resolveAutoModel — kilo-auto/efficient branch', () => {
     );
 
     expect(result).toEqual({ kind: 'ok', resolved: { model: 'anthropic/claude-haiku-4' } });
+  });
+
+  it.each([
+    ['efficient', KILO_AUTO_EFFICIENT_MODEL.id],
+    ['frontier', KILO_AUTO_FRONTIER_MODEL.id],
+  ])('never forwards the %s routing record to the upstream request', async (_, model) => {
+    const decision: AutoRoutingDecision = {
+      ...sampleDecision,
+      routing: {
+        labelSource: 'cached',
+        switched: false,
+        mode: {
+          configured: 'cost_per_accuracy',
+          source: 'default',
+          effective: 'cost_per_accuracy',
+          override: null,
+        },
+        freshPick: { model: sampleDecision.model, variant: null },
+        candidates: [
+          {
+            model: sampleDecision.model,
+            variant: null,
+            accuracy: 0.9,
+            avgCostUsd: 0.002,
+            estimatedRequestCostUsd: null,
+          },
+        ],
+        candidateCount: 1,
+      },
+    };
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model,
+        apiKind: 'chat_completions',
+        efficientDecision: async () => decision,
+        frontierDecision: async () => decision,
+      },
+      nullUserPromise,
+      zeroBalancePromise
+    );
+    expect(result).toEqual({ kind: 'ok', resolved: { model: sampleDecision.model } });
+    const request = {
+      kind: 'chat_completions',
+      body: { model, messages: [{ role: 'user', content: 'hi' }] },
+    } as unknown as Parameters<typeof applyResolvedModel>[0];
+    if (result.kind === 'ok') applyResolvedModel(request, result.resolved);
+    expect(JSON.stringify(request)).not.toContain('labelSource');
+    expect(JSON.stringify(request)).not.toContain('candidateCount');
+    expect(request.body).not.toHaveProperty('routing');
   });
 
   it('applies the decision reasoningEffort as a reasoning config', async () => {
@@ -549,7 +611,7 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
 
 describe('resolveAutoModel — kilo-auto/free branch', () => {
   beforeEach(() => {
-    mockedGetOpenRouterModels.mockResolvedValue(
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(
       new Set(['poolside/laguna-s-2.1:free', 'nvidia/nemotron-3-ultra-550b-a55b:free'])
     );
     mockedGetConfiguredAutoFreeModels.mockResolvedValue([
@@ -1001,6 +1063,45 @@ describe('resolveAutoModel — Organization Auto branch', () => {
     expect(result).toEqual({
       kind: 'organization_auto_configuration_error',
       message: 'Organization Auto cannot target itself.',
+    });
+  });
+
+  it('validates the route target against the US replica', async () => {
+    const { getEnhancedOpenRouterModels: mockedGetEnhancedOpenRouterModels } = jest.requireMock<{
+      getEnhancedOpenRouterModels: jest.Mock<
+        (options: { countryCode: string | null; fromDb?: object }) => Promise<unknown>
+      >;
+    }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+      data: [{ id: 'moonshotai/kimi-k2.6' }],
+    } as never);
+
+    const result = await resolveAutoModel(
+      {
+        ...baseParams,
+        model: ORG_AUTO_MODEL.id,
+        apiKind: 'chat_completions',
+        organizationContext: Promise.resolve({
+          organizationId: 'org-1',
+          plan: 'enterprise',
+          settings: {
+            default_model: ORG_AUTO_MODEL.id,
+            org_auto_model: { routes: {}, fallback_model: 'moonshotai/kimi-k2.6' },
+          },
+        }),
+      },
+      nullUserPromise,
+      zeroBalancePromise
+    );
+
+    expect(result).toEqual({
+      kind: 'ok',
+      resolved: { model: 'moonshotai/kimi-k2.6' },
+      routingTarget: 'moonshotai/kimi-k2.6',
+    });
+    expect(mockedGetEnhancedOpenRouterModels).toHaveBeenCalledWith({
+      countryCode: null,
+      fromDb: readDb,
     });
   });
 });

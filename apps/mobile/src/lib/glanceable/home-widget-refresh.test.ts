@@ -3,9 +3,16 @@
  * publishes. A credential the server refuses must stop that loop for the rest
  * of the signed-in session, and a transport failure must stay a breadcrumb the
  * network layer records instead of becoming a Sentry event of its own.
+ *
+ * The shared policy runs for real: the payload the native bridge parses is the
+ * one production builds, so a change to the wake retry or the timeline is
+ * pinned here as well as in the policy's own suite.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import { buildHomeWidgetData, type HomeWidgetData } from '@kilocode/app-shared/home-widget';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
@@ -18,11 +25,12 @@ const mocks = vi.hoisted(() => {
   const getOperationEpoch = vi.fn(() => 0);
   return {
     captureException: vi.fn(),
+    addBreadcrumb: vi.fn(),
     widgetCredential: vi.fn(),
     configure,
     clear,
     getOperationEpoch,
-    data: null as { snapshot: { status: string; scopeKey: string } } | null,
+    data: null as HomeWidgetData | null,
     orgConfirmationEpoch: 0,
     native: {
       configure,
@@ -30,14 +38,16 @@ const mocks = vi.hoisted(() => {
       getOperationEpoch,
       isCurrent: vi.fn().mockResolvedValue(true),
       getData: vi.fn(),
-      getWidgetPushToken: vi.fn(),
       setFixtureMode: vi.fn(),
       widgetsChanged: vi.fn(),
     },
   };
 });
 
-vi.mock('@sentry/react-native', () => ({ captureException: mocks.captureException }));
+vi.mock('@sentry/react-native', () => ({
+  captureException: mocks.captureException,
+  addBreadcrumb: mocks.addBreadcrumb,
+}));
 
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => mocks.native }));
 
@@ -77,23 +87,10 @@ vi.mock('./home-widget-data', () => ({
   subscribeHomeWidgetData: () => () => undefined,
 }));
 
-vi.mock('@kilocode/app-shared/glanceable-agents-snapshot', () => ({
-  buildGlanceableSnapshot: vi.fn(),
-  buildOpaqueScopeKey: (scope: { userId: string; organizationId: string | null }) =>
-    `${scope.userId}:${scope.organizationId ?? 'personal'}`,
-}));
-
-vi.mock('@kilocode/app-shared/home-widget', () => ({
-  EMPTY_HOME_WIDGET_DETAILS: {},
-  buildHomeWidgetPresentation: () => ({}),
-  buildHomeWidgetPresentationTimeline: () => [],
-  homeWidgetDataSchema: { safeParse: () => ({ success: false }) },
-  homeWidgetRefreshAt: () => 0,
-  homeWidgetResponseSchema: { safeParse: () => ({ success: false }) },
-}));
-
 const CONTEXT = { userId: 'user-1', organizationId: 'org-1' };
-const SCOPE_KEY = 'user-1:org-1';
+// The real builder and the module under test hash the same scope; the key is
+// never the raw ids, so the fixture must hash it too.
+const SCOPE_KEY = buildOpaqueScopeKey(CONTEXT);
 
 function trpcError(code: string, message: string): Error {
   const error = new Error(message);
@@ -101,19 +98,52 @@ function trpcError(code: string, message: string): Error {
   return Object.assign(error, { data: { code } });
 }
 
+type NativePayload = {
+  scopeKey: string;
+  data: HomeWidgetData;
+  home: { awaitingUpdate: boolean; scheduledAt: string | null };
+  refreshAt: number;
+  presentationTimeline: { at: number }[];
+};
+
+/** The JSON text the native bridge parses, as `configure` received it. */
+function configuredPayload(index: number): NativePayload {
+  const call = mocks.configure.mock.calls[index];
+  if (call === undefined) {
+    throw new Error(`native configure was not called ${index + 1} times`);
+  }
+  return JSON.parse(String(call[0])) as NativePayload;
+}
+
+const MINUTE_MS = 60 * 1000;
+
+/** A credential answer the server accepts: the token, valid for a month. */
+function validToken(token: string, now = Date.now()): { token: string; expiresAt: number } {
+  return { token, expiresAt: now + 30 * 86_400_000 };
+}
+
 beforeEach(() => {
   _resetHomeWidgetRefreshForTests();
-  mocks.widgetCredential.mockReset();
+  mocks.widgetCredential.mockReset().mockResolvedValue(validToken('widget-token'));
   mocks.captureException.mockReset();
+  mocks.addBreadcrumb.mockReset();
   mocks.configure.mockReset().mockResolvedValue(undefined);
   mocks.clear.mockReset().mockResolvedValue(undefined);
   mocks.getOperationEpoch.mockReturnValue(0);
   mocks.orgConfirmationEpoch = 0;
-  mocks.data = { snapshot: { status: 'active', scopeKey: SCOPE_KEY } };
+  // A real snapshot for the signed-in scope: the module under test runs the
+  // shared policy over it, so every credential case still configures a payload
+  // production could build.
+  mocks.data = buildHomeWidgetData({
+    userId: CONTEXT.userId,
+    organizationId: CONTEXT.organizationId,
+    now: Date.now(),
+    sessions: [{ status: 'running' }],
+  });
 });
 
 describe('syncHomeWidgetRefresh', () => {
-  it('asks once for a refused credential and reports it once until the session changes', async () => {
+  it('asks once for a refused credential and breadcrumbs it once until the session changes', async () => {
     mocks.widgetCredential.mockRejectedValue(
       trpcError('UNAUTHORIZED', 'Widget credential is no longer authorized')
     );
@@ -123,10 +153,14 @@ describe('syncHomeWidgetRefresh', () => {
     await syncHomeWidgetRefresh(CONTEXT);
 
     expect(mocks.widgetCredential).toHaveBeenCalledTimes(1);
-    expect(mocks.captureException).toHaveBeenCalledTimes(1);
-    expect(mocks.captureException.mock.calls[0]?.[1]).toMatchObject({
+    // The revocation is the expected end of the session, handled by the
+    // latch: one breadcrumb for the trail, no issue of its own.
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(mocks.addBreadcrumb).toHaveBeenCalledTimes(1);
+    expect(mocks.addBreadcrumb.mock.calls[0]?.[0]).toMatchObject({
+      category: 'home_widget',
       level: 'warning',
-      tags: {
+      data: {
         'error.subsystem': 'home_widget',
         'error.operation': 'widget_credential_revoked',
       },
@@ -136,10 +170,7 @@ describe('syncHomeWidgetRefresh', () => {
     expect(mocks.configure).not.toHaveBeenCalled();
 
     bumpAuthEpoch();
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'renewed-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
+    mocks.widgetCredential.mockResolvedValue(validToken('renewed-token'));
 
     await syncHomeWidgetRefresh(CONTEXT);
 
@@ -166,14 +197,46 @@ describe('syncHomeWidgetRefresh', () => {
     expect(mocks.clear).not.toHaveBeenCalled();
     expect(mocks.configure).not.toHaveBeenCalled();
 
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'unlocked-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
+    mocks.widgetCredential.mockResolvedValue(validToken('unlocked-token'));
     await syncHomeWidgetRefresh(CONTEXT);
 
     expect(mocks.widgetCredential).toHaveBeenCalledTimes(2);
     expect(mocks.configure).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers a native keychain refusal and configures on the next sync', async () => {
+    mocks.configure.mockRejectedValueOnce(
+      Object.assign(new Error('Cannot protect widget authentication (-25308)'), {
+        code: 'ERR_HOME_WIDGET_KEYCHAIN_UNAVAILABLE',
+      })
+    );
+
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.widgetCredential).toHaveBeenCalledTimes(1);
+    expect(mocks.configure).toHaveBeenCalledTimes(2);
+    expect(configuredPayload(1).scopeKey).toBe(SCOPE_KEY);
+  });
+
+  it('reports an unrelated native configuration error even when protected data is unavailable', async () => {
+    const error = Object.assign(new Error('Cannot protect widget authentication (-34018)'), {
+      code: 'ERR_HOME_WIDGET_KEYCHAIN',
+    });
+    mocks.configure.mockRejectedValueOnce(error);
+
+    setProtectedDataAvailable(false);
+    try {
+      await syncHomeWidgetRefresh(CONTEXT);
+    } finally {
+      setProtectedDataAvailable(true);
+    }
+
+    expect(mocks.captureException).toHaveBeenCalledExactlyOnceWith(error, {
+      tags: { 'error.subsystem': 'home_widget', 'error.operation': 'configure_native_refresh' },
+    });
   });
 
   it('keeps the widget credential when the server refuses the session credential', async () => {
@@ -196,10 +259,7 @@ describe('syncHomeWidgetRefresh', () => {
     expect(mocks.captureException).not.toHaveBeenCalled();
     expect(mocks.clear).not.toHaveBeenCalled();
 
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'resumed-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
+    mocks.widgetCredential.mockResolvedValue(validToken('resumed-token'));
     await syncHomeWidgetRefresh(CONTEXT);
 
     expect(mocks.configure).toHaveBeenCalledTimes(1);
@@ -214,13 +274,11 @@ describe('syncHomeWidgetRefresh', () => {
     await syncHomeWidgetRefresh(CONTEXT);
     await syncHomeWidgetRefresh(CONTEXT);
     expect(mocks.widgetCredential).toHaveBeenCalledTimes(1);
-    expect(mocks.captureException).toHaveBeenCalledTimes(1);
+    expect(mocks.captureException).not.toHaveBeenCalled();
+    expect(mocks.addBreadcrumb).toHaveBeenCalledTimes(1);
 
     mocks.orgConfirmationEpoch += 1;
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'restored-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
+    mocks.widgetCredential.mockResolvedValue(validToken('restored-token'));
 
     await syncHomeWidgetRefresh(CONTEXT);
     expect(mocks.widgetCredential).toHaveBeenCalledTimes(2);
@@ -247,10 +305,7 @@ describe('syncHomeWidgetRefresh', () => {
       tags: { 'error.subsystem': 'home_widget', 'error.operation': 'configure_native_refresh' },
     });
 
-    mocks.widgetCredential.mockResolvedValue({
-      token: 'fresh-token',
-      expiresAt: Date.now() + 30 * 86_400_000,
-    });
+    mocks.widgetCredential.mockResolvedValue(validToken('fresh-token'));
     await syncHomeWidgetRefresh(CONTEXT);
 
     expect(mocks.widgetCredential).toHaveBeenCalledTimes(2);
@@ -279,5 +334,61 @@ describe('syncHomeWidgetRefresh', () => {
     expect(mocks.captureException.mock.calls[0]?.[1]).toMatchObject({
       tags: { 'error.subsystem': 'home_widget', 'error.operation': 'configure_native_refresh' },
     });
+  });
+
+  it('pins the one retry after a passed wake, then the ordinary active cadence', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_760_000_000_000;
+      vi.setSystemTime(now);
+      mocks.widgetCredential.mockResolvedValue(validToken('wake-token', now));
+
+      // The snapshot was written at `now`, so its native aging boundary is the
+      // active cadence after it; only the wake moves between the two cases.
+      const stale = now + 30 * MINUTE_MS;
+
+      // A session that should have woken five minutes ago: the bridge asks for
+      // the one retry at wake + 15 minutes, not for the next full interval.
+      const wake = now - 5 * MINUTE_MS;
+      mocks.data = buildHomeWidgetData({
+        userId: CONTEXT.userId,
+        organizationId: CONTEXT.organizationId,
+        now,
+        sessions: [{ status: 'scheduled', scheduledAt: new Date(wake).toISOString() }],
+      });
+      await syncHomeWidgetRefresh(CONTEXT);
+
+      const retry = wake + 15 * MINUTE_MS;
+      const due = configuredPayload(0);
+      expect(mocks.configure).toHaveBeenCalledTimes(1);
+      expect(due.scopeKey).toBe(SCOPE_KEY);
+      expect(due.data.snapshot.scheduledAt).toBe(new Date(wake).toISOString());
+      expect(due.refreshAt).toBe(wake + 15 * MINUTE_MS);
+      expect(due.home.awaitingUpdate).toBe(true);
+      expect(due.home.scheduledAt).toBe(new Date(wake).toISOString());
+      // The retry instant is one boundary, in ascending order and only once.
+      expect(due.presentationTimeline.map(entry => entry.at)).toEqual([now, retry, stale]);
+
+      // Forty minutes past the same wake: the retry deadline is gone too, so
+      // the card stops promising an update and asks again on the active cadence.
+      const lateWake = now - 40 * MINUTE_MS;
+      mocks.data = buildHomeWidgetData({
+        userId: CONTEXT.userId,
+        organizationId: CONTEXT.organizationId,
+        now,
+        sessions: [{ status: 'scheduled', scheduledAt: new Date(lateWake).toISOString() }],
+      });
+      await syncHomeWidgetRefresh(CONTEXT);
+
+      const late = configuredPayload(1);
+      expect(mocks.configure).toHaveBeenCalledTimes(2);
+      expect(late.data.snapshot.scheduledAt).toBe(new Date(lateWake).toISOString());
+      expect(late.refreshAt).toBe(now + 30 * MINUTE_MS);
+      expect(late.home.awaitingUpdate).toBe(false);
+      expect(late.presentationTimeline.map(entry => entry.at)).toEqual([now, stale]);
+      expect(late.presentationTimeline.at(-1)?.at).toBe(stale);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

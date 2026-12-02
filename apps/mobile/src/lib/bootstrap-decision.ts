@@ -35,6 +35,10 @@ export type BootstrapDecisionInput = {
   needsConsent: boolean;
   onConsentRoute: boolean;
   onConsentReviewRoute: boolean;
+  /** A legal document screen. The consent surfaces open it, so while consent is
+   *  still needed it counts as a consent route: the reader has to be able to
+   *  read the policy before deciding. */
+  onLegalRoute: boolean;
   languageReloadFailed: boolean;
   /** Every retried startup credential read failed: the stored session could
    *  not be read, so it is not known to be gone. */
@@ -84,7 +88,10 @@ function resolveBootstrapTag(input: BootstrapDecisionInput): BootstrapDecisionTa
     return 'wait-user-consent';
   }
   if (input.needsConsent) {
-    return input.onConsentRoute ? 'settle-consent' : 'redirect-consent';
+    // A legal document opened from the consent card must survive the gate: the
+    // card reads the policy before the decision, and redirecting it back to the
+    // card made the link look dead.
+    return input.onConsentRoute || input.onLegalRoute ? 'settle-consent' : 'redirect-consent';
   }
   if ((input.onConsentRoute && !input.onConsentReviewRoute) || input.inAuthGroup) {
     return 'redirect-app';
@@ -117,6 +124,46 @@ export function shouldShowBootstrapLoading(input: {
   return input.startupFinished && (input.hidden || input.signingOut);
 }
 
+/**
+ * Whether the wait surface may mount behind the tree.
+ *
+ * The restore and blocked surfaces are opaque full-screen overlays that own the
+ * screen, so the wait surface must not mount under them: its
+ * `accessibilityRole="progressbar"` would stay in the accessibility tree behind
+ * an overlay the reader cannot see it through. The three surfaces are therefore
+ * exclusive.
+ */
+export function shouldShowBootstrapLoadingSurface(input: {
+  readonly showBootstrapLoading: boolean;
+  readonly showRestoreError: boolean;
+  readonly showBlockedAccountError: boolean;
+}): boolean {
+  return input.showBootstrapLoading && !input.showRestoreError && !input.showBlockedAccountError;
+}
+
+/**
+ * Whether the hidden → visible transition announces the app as ready and
+ * focuses the wrapper.
+ *
+ * `wasHidden` makes it a transition, and the wrapper must actually be revealed:
+ * a bootstrap error unmounts it, and a full-screen overlay that owns the screen
+ * (the blocked explanation) keeps it out of both accessibility trees, so in
+ * both cases the announcement would describe a tree the reader cannot reach.
+ */
+export function shouldAnnounceContentReady(input: {
+  readonly wasHidden: boolean;
+  readonly wrapperObscured: boolean;
+  readonly hasBootstrapError: boolean;
+  readonly showBlockedAccountError: boolean;
+}): boolean {
+  return (
+    input.wasHidden &&
+    !input.wrapperObscured &&
+    !input.hasBootstrapError &&
+    !input.showBlockedAccountError
+  );
+}
+
 export function resolveBootstrapDecision(input: BootstrapDecisionInput): BootstrapDecision {
   const hasUserBootstrapError = input.hasToken && input.userIdError;
   const hasConsentBootstrapError = input.hasToken && input.consentCheckError;
@@ -129,12 +176,14 @@ export function resolveBootstrapDecision(input: BootstrapDecisionInput): Bootstr
     !input.consentChecked &&
     !input.inAuthGroup &&
     !input.inForceUpdate &&
-    !input.onConsentRoute;
+    !input.onConsentRoute &&
+    !input.onLegalRoute;
   const needsForceUpdate = input.updateRequired && !input.inForceUpdate;
   const showingForceUpdate = input.updateRequired && input.inForceUpdate;
   const needsAuth = !input.hasToken && !input.inAuthGroup;
   const needsAppRedirect = input.hasToken && input.inAuthGroup;
-  const needsConsentRedirect = input.consentChecked && input.needsConsent && !input.onConsentRoute;
+  const needsConsentRedirect =
+    input.consentChecked && input.needsConsent && !input.onConsentRoute && !input.onLegalRoute;
   const needsRedirect =
     !input.isLoading &&
     (needsForceUpdate ||

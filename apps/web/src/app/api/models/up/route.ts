@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { queryAnalyticsEngine, sqlDateTime, sqlString } from '@/lib/cloudflare/analytics-engine';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { MODELS_HEALTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 
@@ -164,7 +164,8 @@ export async function GET(
   request: Request
 ): Promise<NextResponse<HealthResponse | HealthResponseError>> {
   const token = extractBearerToken(request.headers.get('authorization'));
-  if (!MODELS_HEALTH_SECRET || !token || !timingSafeEqual(token, MODELS_HEALTH_SECRET)) {
+  const secret = token ? await readServerSecret('MODELS_HEALTH_SECRET').catch(() => '') : '';
+  if (!token || !secret || !timingSafeEqual(token, secret)) {
     return NextResponse.json({ healthy: false }, { status: 401, headers: NO_STORE_HEADERS });
   }
 

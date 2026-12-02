@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { unstable_readConfig } from 'wrangler';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import {
   createOrFindSecurityAgentCommandByOperationKey,
   createSecurityAgentCommand,
@@ -34,6 +39,7 @@ vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 vi.mock('@kilocode/db/operation-ledger', () => ({ settleOperation: vi.fn() }));
 vi.mock('./dismiss.js', () => ({ processSecurityFindingDismissal: vi.fn() }));
 vi.mock('./notifications/sweep.js', () => ({ runSecurityNotificationSweep: vi.fn() }));
+vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 vi.mock('./sync.js', async importOriginal => {
   const actual = await importOriginal<typeof SyncModule>();
   return { ...actual, syncOwner: vi.fn(), releaseOwnerSyncLease: vi.fn() };
@@ -1715,5 +1721,396 @@ describe('security operation ledger settlement', () => {
     expect(settleOperation).not.toHaveBeenCalled();
     expect(ack).not.toHaveBeenCalled();
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Synthetic fixture values only. Each source holds a different value, so a route that compared
+// against the wrong source, or fell back to it, answers differently.
+const STORE_KEY = 'store-internal-fixture-0123456789abcdef';
+const BUNDLE_KEY = 'bundle-internal-fixture-0123456789abcdef';
+
+type BundleResult = Awaited<ReturnType<BundleBinding['getBundle']>>;
+
+function bundleWith(secrets: Record<string, string>): BundleResult {
+  return {
+    status: 'ok',
+    workload: 'cloudflare-security-sync',
+    environment: 'production',
+    etag: '"0123456789abcdef"',
+    stale: false,
+    fetchedAt: '2026-11-27T00:00:00.000Z',
+    secrets: Object.fromEntries(
+      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+    ),
+    missing: [],
+  };
+}
+
+/** The vars a route test sets; every other binding comes from `routeEnv`. */
+type RouteVars = {
+  SECRETS_SOURCE?: string;
+  MANUAL_SYNC_COMMAND_ROUTING_ENABLED?: string;
+  DISMISS_FINDING_COMMAND_ROUTING_ENABLED?: string;
+};
+
+/** A fresh STS binding per call: the reader keeps one bundle per binding for the isolate. */
+function routeEnv(
+  vars: RouteVars | Record<string, unknown>,
+  bundle: BundleResult = bundleWith({ INTERNAL_API_SECRET: BUNDLE_KEY })
+) {
+  const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
+  const storeGet = vi.fn(async () => STORE_KEY);
+  const env = {
+    ...vars,
+    INTERNAL_API_SECRET: { get: storeGet },
+    STS: { getBundle } satisfies BundleBinding,
+    // Synthetic: every database call in these tests goes to the mocked `getWorkerDb`.
+    HYPERDRIVE: { connectionString: 'postgres://synthetic-test' },
+  } as unknown as CloudflareEnv;
+  return { env, getBundle, storeGet };
+}
+
+/**
+ * An invalid JSON body: an accepted key answers 400 before any database or queue call, and a
+ * refused key answers 401 before the body is read.
+ */
+function routeRequest(path: string, key?: string): Request {
+  return new Request(`https://security-sync.test${path}`, {
+    method: 'POST',
+    headers: key === undefined ? {} : { 'x-internal-api-key': key },
+    body: 'not-json',
+  });
+}
+
+const wranglerConfig = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
+const productionOrigin = 'https://security-sync.kilosessions.ai';
+
+describe('production command receiver configuration', () => {
+  it('advertises only the Web command scopes and keeps dev legacy-only', async () => {
+    const { vars } = unstable_readConfig({ config: wranglerConfig });
+    expect(vars).toMatchObject({
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: productionOrigin,
+      SECRETS_SOURCE: 'sts',
+    });
+    const { env, getBundle, storeGet } = routeEnv(vars);
+    const request = new Request(`${productionOrigin}/.well-known/oauth-protected-resource`);
+    const metadata = await worker.fetch(request, env);
+    expect(metadata.status).toBe(200);
+    await expect(metadata.json()).resolves.toEqual({
+      resource: productionOrigin,
+      authorization_servers: [STS_ISSUERS.production],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [
+        'security-sync:manual-sync.enqueue',
+        'security-sync:dismiss-finding.enqueue',
+      ],
+    });
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeGet).not.toHaveBeenCalled();
+
+    const dev = unstable_readConfig({ config: wranglerConfig, env: 'dev' });
+    expect(dev.vars).not.toHaveProperty('INTERNAL_CREDENTIAL_ACCEPT');
+    expect(dev.vars).not.toHaveProperty('STS_ENVIRONMENT');
+    expect(dev.vars).not.toHaveProperty('STS_RESOURCE_ORIGIN');
+    expect((await worker.fetch(request, routeEnv(dev.vars).env)).status).toBe(404);
+  });
+
+  it('admits both credential families separately on both production command routes', async () => {
+    const { vars } = unstable_readConfig({ config: wranglerConfig });
+    const issuer = STS_ISSUERS.production;
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+    const kid = 'security-sync-test';
+    const jwk = { ...publicKey.export({ format: 'jwk' }), kid, alg: 'EdDSA', use: 'sig' };
+    const fetchJwks = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      expect(input).toBe(`${issuer}/.well-known/jwks.json`);
+      return Response.json({ keys: [jwk] });
+    });
+    try {
+      for (const [path, scope] of [
+        ['/internal/manual-sync', 'security-sync:manual-sync.enqueue'],
+        ['/internal/dismiss-finding', 'security-sync:dismiss-finding.enqueue'],
+      ] as const) {
+        const { env, getBundle, storeGet } = routeEnv(vars);
+        const now = Math.floor(Date.now() / 1000);
+        const header = Buffer.from(JSON.stringify({ typ: 'at+jwt', kid, alg: 'EdDSA' }));
+        const claims = Buffer.from(
+          JSON.stringify({
+            iss: issuer,
+            aud: 'security-sync',
+            scope,
+            sub: 'service:web',
+            client_id: 'web',
+            req: 'web',
+            iat: now,
+            exp: now + 300,
+            jti: crypto.randomUUID(),
+            env: 'production',
+          })
+        );
+        const unsigned = `${header.toString('base64url')}.${claims.toString('base64url')}`;
+        const token = `${unsigned}.${sign(null, Buffer.from(unsigned), privateKey).toString('base64url')}`;
+        const mixed = routeRequest(path, BUNDLE_KEY);
+        mixed.headers.set('authorization', `Bearer ${token}`);
+        const refusal = await worker.fetch(mixed, env);
+        expect(refusal.status).toBe(400);
+        await expect(refusal.json()).resolves.toEqual({ error: 'invalid_request' });
+
+        const signed = routeRequest(path);
+        signed.headers.set('authorization', `Bearer ${token}`);
+        const admitted = await worker.fetch(signed, env);
+        expect(admitted.status).toBe(400);
+        await expect(admitted.json()).resolves.toEqual({
+          success: false,
+          error: 'Invalid JSON body',
+        });
+        expect(getBundle).not.toHaveBeenCalled();
+
+        const legacy = await worker.fetch(routeRequest(path, BUNDLE_KEY), env);
+        expect(legacy.status).toBe(400);
+        await expect(legacy.json()).resolves.toEqual({
+          success: false,
+          error: 'Invalid JSON body',
+        });
+        expect(getBundle).toHaveBeenCalledOnce();
+        expect(storeGet).not.toHaveBeenCalled();
+        expect(getWorkerDb).not.toHaveBeenCalled();
+      }
+    } finally {
+      fetchJwks.mockRestore();
+    }
+  });
+});
+
+describe.each(['/internal/manual-sync', '/internal/dismiss-finding'])(
+  'internal route secrets source (%s)',
+  path => {
+    it.each<RouteVars>([{}, { SECRETS_SOURCE: 'secrets-store' }])(
+      'accepts only the Secrets Store key and reads no bundle (%j)',
+      async vars => {
+        const { env, getBundle, storeGet } = routeEnv(vars);
+
+        expect((await worker.fetch(routeRequest(path, STORE_KEY), env)).status).toBe(400);
+        expect((await worker.fetch(routeRequest(path, BUNDLE_KEY), env)).status).toBe(401);
+        expect((await worker.fetch(routeRequest(path), env)).status).toBe(401);
+        // The Secrets Store source reads the binding for every request, a keyless one included.
+        expect(storeGet).toHaveBeenCalledTimes(3);
+        expect(getBundle).not.toHaveBeenCalled();
+        expect(getWorkerDb).not.toHaveBeenCalled();
+      }
+    );
+
+    it('accepts only the bundle key under sts and never reads the Secrets Store', async () => {
+      const { env, getBundle, storeGet } = routeEnv({ SECRETS_SOURCE: 'sts' });
+
+      expect((await worker.fetch(routeRequest(path), env)).status).toBe(401);
+      // A keyless request loads no bundle.
+      expect(getBundle).not.toHaveBeenCalled();
+
+      const accepted = await worker.fetch(routeRequest(path, BUNDLE_KEY), env);
+      expect(accepted.status).toBe(400);
+      await expect(accepted.json()).resolves.toEqual({
+        success: false,
+        error: 'Invalid JSON body',
+      });
+      const refused = await worker.fetch(routeRequest(path, STORE_KEY), env);
+      expect(refused.status).toBe(401);
+      await expect(refused.json()).resolves.toEqual({ success: false, error: 'Unauthorized' });
+      expect(getBundle).toHaveBeenCalledOnce();
+      expect(storeGet).not.toHaveBeenCalled();
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, RouteVars, BundleResult, string]>([
+      ['no grant', { SECRETS_SOURCE: 'sts' }, bundleWith({}), 'not_granted'],
+      [
+        'an STS denial',
+        { SECRETS_SOURCE: 'sts' },
+        { status: 'denied', reason: 'unknown_workload' },
+        'denied',
+      ],
+      ['a malformed SECRETS_SOURCE', { SECRETS_SOURCE: 'STS' }, bundleWith({}), 'invalid_source'],
+    ])(
+      'answers a generic 503 on %s, logs fixed fields only, and never falls back',
+      async (_case, vars, bundle, reason) => {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const { env, storeGet } = routeEnv(vars, bundle);
+
+        const response = await worker.fetch(routeRequest(path, STORE_KEY), env);
+
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe('30');
+        await expect(response.json()).resolves.toEqual({
+          success: false,
+          error: 'Internal key unavailable',
+        });
+        expect(error).toHaveBeenCalledOnce();
+        expect(error).toHaveBeenCalledWith('Security Sync internal key unavailable', {
+          route: path,
+          reason,
+        });
+        expect(storeGet).not.toHaveBeenCalled();
+        expect(getWorkerDb).not.toHaveBeenCalled();
+        error.mockRestore();
+      }
+    );
+
+    it('refuses within its 5 s ingress budget when the bundle read never settles', async () => {
+      vi.useFakeTimers();
+      try {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const { env, getBundle, storeGet } = routeEnv({ SECRETS_SOURCE: 'sts' });
+        getBundle.mockReturnValue(new Promise<BundleResult>(() => undefined));
+
+        let settled = false;
+        const pending = worker
+          .fetch(routeRequest(path, BUNDLE_KEY), env)
+          .finally(() => (settled = true));
+
+        // Still waiting inside the caller's budget: the route has not answered early.
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(settled).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(2_000);
+        const response = await pending;
+
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe('30');
+        await expect(response.json()).resolves.toEqual({
+          success: false,
+          error: 'Internal key unavailable',
+        });
+        // One fixed reason, nothing from the stalled read; the body was never parsed.
+        expect(error).toHaveBeenCalledOnce();
+        expect(error).toHaveBeenCalledWith('Security Sync internal key unavailable', {
+          route: path,
+          reason: 'unavailable',
+        });
+        expect(getBundle).toHaveBeenCalledOnce();
+        expect(storeGet).not.toHaveBeenCalled();
+        expect(getWorkerDb).not.toHaveBeenCalled();
+        error.mockRestore();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not admit the refused request when the bundle settles late, and warms the cache', async () => {
+      vi.useFakeTimers();
+      try {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const { env, getBundle, storeGet } = routeEnv({ SECRETS_SOURCE: 'sts' });
+        const late = Promise.withResolvers<BundleResult>();
+        getBundle.mockReturnValue(late.promise);
+        const waitUntil = vi.fn();
+        const ctx = { waitUntil } as unknown as ExecutionContext;
+
+        const refusedPromise = worker.fetch(routeRequest(path, BUNDLE_KEY), env, ctx);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect((await refusedPromise).status).toBe(503);
+        expect(getWorkerDb).not.toHaveBeenCalled();
+        // The late read is kept alive after the refusal only to fill the shared cache.
+        expect(waitUntil).toHaveBeenCalledOnce();
+
+        // The bundle lands after the refusal. It fills the client's cache, so the next request
+        // answers from it without a second bundle read, and it never reaches the refused request.
+        late.resolve(bundleWith({ INTERNAL_API_SECRET: BUNDLE_KEY }));
+        await vi.advanceTimersByTimeAsync(25);
+
+        const accepted = await worker.fetch(routeRequest(path, BUNDLE_KEY), env);
+        expect(accepted.status).toBe(400);
+        await expect(accepted.json()).resolves.toEqual({
+          success: false,
+          error: 'Invalid JSON body',
+        });
+        expect(getBundle).toHaveBeenCalledOnce();
+        expect(storeGet).not.toHaveBeenCalled();
+        expect(getWorkerDb).not.toHaveBeenCalled();
+        error.mockRestore();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('answers the same refusal when the bundle read fails late, with no unhandled rejection', async () => {
+      vi.useFakeTimers();
+      try {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const { env, getBundle } = routeEnv({ SECRETS_SOURCE: 'sts' });
+        const late = Promise.withResolvers<BundleResult>();
+        getBundle.mockReturnValue(late.promise);
+
+        const refusedPromise = worker.fetch(routeRequest(path, BUNDLE_KEY), env);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect((await refusedPromise).status).toBe(503);
+
+        // A late failure is absorbed by the read that owned it: it cannot answer, or admit, the
+        // request this route already refused. Vitest fails the test on an unhandled rejection.
+        late.reject(new Error('synthetic transport failure'));
+        await vi.advanceTimersByTimeAsync(25);
+        expect(getWorkerDb).not.toHaveBeenCalled();
+
+        const againPromise = worker.fetch(routeRequest(path, BUNDLE_KEY), env);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect((await againPromise).status).toBe(503);
+        expect(getWorkerDb).not.toHaveBeenCalled();
+        error.mockRestore();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the Secrets Store failure as before: a failed get() rejects the request', async () => {
+      const { env, getBundle, storeGet } = routeEnv({});
+      const failure = new Error('store read failed');
+      storeGet.mockRejectedValueOnce(failure);
+
+      await expect(worker.fetch(routeRequest(path, STORE_KEY), env)).rejects.toBe(failure);
+      expect(getBundle).not.toHaveBeenCalled();
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    });
+  }
+);
+
+describe('internal route secrets source ordering', () => {
+  it.each<[string, RouteVars]>([
+    ['/internal/manual-sync', { MANUAL_SYNC_COMMAND_ROUTING_ENABLED: 'false' }],
+    ['/internal/dismiss-finding', { DISMISS_FINDING_COMMAND_ROUTING_ENABLED: 'false' }],
+  ])('answers 503 for %s with routing disabled before any read', async (path, disabled) => {
+    const { env, getBundle, storeGet } = routeEnv({ SECRETS_SOURCE: 'sts', ...disabled });
+
+    expect((await worker.fetch(routeRequest(path, BUNDLE_KEY), env)).status).toBe(503);
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeGet).not.toHaveBeenCalled();
+  });
+
+  it('reads no secret for health, the queue consumer or the six-hour dispatch under sts', async () => {
+    const { env, getBundle, storeGet } = routeEnv({ SECRETS_SOURCE: 'sts' });
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: () => ({ from: () => ({ where: async () => [] }) }),
+    } as never);
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ack = vi.fn();
+
+    expect((await worker.fetch(new Request('https://security-sync.test/health'), env)).status).toBe(
+      200
+    );
+    await worker.queue(
+      {
+        queue: 'security-sync-jobs',
+        messages: [{ body: { invalid: true }, attempts: 1, ack, retry: vi.fn() }],
+      } as unknown as MessageBatch<SecuritySyncQueueMessage>,
+      env
+    );
+    await worker.scheduled(
+      { cron: '0 */6 * * *', scheduledTime: 0, noRetry: vi.fn() } as ScheduledController,
+      env
+    );
+
+    expect(ack).toHaveBeenCalledOnce();
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeGet).not.toHaveBeenCalled();
   });
 });

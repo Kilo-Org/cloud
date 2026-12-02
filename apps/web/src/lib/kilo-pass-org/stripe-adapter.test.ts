@@ -79,8 +79,8 @@ const createPendingAgreement =
 const bindProviderSeatAddOnItem = jest.fn();
 const endAgreementAfterPassItemRemoved = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: { retrieve, update },
     invoicePayments: { list: invoicePaymentsList },
     invoiceItems: { create: invoiceItemCreate, del: invoiceItemDel },
@@ -91,8 +91,9 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
       retrieve: scheduleRetrieve,
       release: scheduleRelease,
     },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 jest.mock('@kilocode/web-shared/lib/utils.server', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/utils.server');
   return {

@@ -24,14 +24,8 @@ import {
   type UsageEndpoint,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/usage-endpoint-pipeline';
 
-/** Prompt info attributed from a multipart upload: file name and size. */
-function extractMultipartPromptInfo(file: File, language: string | null): PromptInfo {
-  const languagePart = language ? ` language=${language.slice(0, 32)}` : '';
-  return {
-    system_prompt_prefix: '',
-    system_prompt_length: 0,
-    user_prompt_prefix: `audio/${file.name} size=${file.size}${languagePart}`.slice(0, 100),
-  };
+function extractMultipartPromptInfo(): PromptInfo {
+  return { system_prompt_length: 0, system_prompt_kind: null };
 }
 
 function extractMultipartLanguage(formData: FormData): string | null {
@@ -112,7 +106,7 @@ async function parseTranscriptionRequest(
       body: parsedRequest,
       model: parsedRequest.model,
       requestProvider: undefined,
-      promptInfo: extractMultipartPromptInfo(parsedRequest.file, parsedRequest.language),
+      promptInfo: extractMultipartPromptInfo(),
     };
   }
 
@@ -132,7 +126,7 @@ async function parseTranscriptionRequest(
     body: parsedRequest,
     model: parsedRequest.body.model.trim(),
     requestProvider: requestPrivacy.data,
-    promptInfo: extractTranscriptionPromptInfo(parsedRequest.body),
+    promptInfo: extractTranscriptionPromptInfo(),
   };
 }
 
@@ -150,13 +144,19 @@ const transcriptionsEndpoint: UsageEndpoint<ParsedTranscriptionRequest> = {
     return parsed ?? { kind: 'rejected', response: invalidRequestResponse() };
   },
 
-  async resolveProvider({ requestedModelLowerCased }) {
-    const { provider, userByok } = await getTranscriptionProvider();
-    return { provider, userByok, isFree: isFreeModel(requestedModelLowerCased) };
+  async resolveProvider({ requestedModelLowerCased, user, organizationId }) {
+    const route = await getTranscriptionProvider({
+      requestedModel: requestedModelLowerCased,
+      user,
+      organizationId,
+    });
+    if ('kind' in route) return route;
+    return { ...route, isFree: isFreeModel(requestedModelLowerCased) };
   },
 
-  // Transcriptions only route to OpenRouter, which no data region pins, so only a disabled
-  // gateway applies to them and the data region is not forwarded.
+  // Transcriptions only route to OpenRouter, through the owner's OpenRouter key or Kilo's account.
+  // OpenRouter cannot pin a region, so the gateway settings refuse Kilo's route when OpenRouter is
+  // disabled or an inference region is set, and the owner's key is exempt from both.
   async buildUpstreamBody({
     body: parsedRequest,
     requestedModel,

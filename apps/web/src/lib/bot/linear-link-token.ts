@@ -30,16 +30,21 @@ function parseLinearLinkToken(payload: Record<string, unknown>): VerifiedLinearL
   };
 }
 
-export function createLinearLinkToken(params: {
+export async function createLinearLinkToken(params: {
   platformIntegrationId: string;
   organizationId: string;
-}): string {
-  return createSignedToken({
+}): Promise<string> {
+  return await createSignedToken({
     platformIntegrationId: params.platformIntegrationId,
     organizationId: params.organizationId,
   });
 }
 
-export function verifyLinearLinkToken(token: string | null): VerifiedLinearLinkToken | null {
-  return verifySignedToken(token, { ttlSeconds: TOKEN_TTL_SECONDS, parse: parseLinearLinkToken });
+export async function verifyLinearLinkToken(
+  token: string | null
+): Promise<VerifiedLinearLinkToken | null> {
+  return await verifySignedToken(token, {
+    ttlSeconds: TOKEN_TTL_SECONDS,
+    parse: parseLinearLinkToken,
+  });
 }

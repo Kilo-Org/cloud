@@ -1,4 +1,4 @@
-import type { ForwardedAuth, GrantProps } from './types';
+import type { LegacyForwardedAuth, GrantProps } from './types';
 import {
   CloudAgentAuthoritySchema,
   type CloudAgentAuthority,
@@ -33,7 +33,7 @@ export const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
  *
  * Never log the returned value; `authorization` embeds a live Kilo token.
  */
-export function forwardedAuthFromProps(props: GrantProps): ForwardedAuth {
+export function forwardedAuthFromProps(props: GrantProps): LegacyForwardedAuth {
   const authority =
     props.cloudAgentAuthority === undefined
       ? undefined

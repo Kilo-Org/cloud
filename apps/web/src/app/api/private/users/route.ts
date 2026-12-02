@@ -31,7 +31,12 @@ export async function GET(
   const searchTerm = searchParams.get('search')?.trim() || '';
 
   try {
-    const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });
+    // An admin browser session only, from an allowed network, like every admin
+    // route. A bearer credential cannot hold staff authority.
+    const { authFailedResponse } = await getUserFromAuth({
+      adminOnly: true,
+      requestMethod: request.method,
+    });
     if (authFailedResponse) {
       return authFailedResponse;
     }

@@ -91,14 +91,6 @@ brew install --cask docker
 
 **Important:** Open Docker Desktop at least once after installation — it configures the CLI tools needed for `docker compose`.
 
-### Vercel CLI (recommended if you have access)
-
-Used to pull environment variables from the Vercel project:
-
-```bash
-pnpm add -g vercel
-```
-
 ### Stripe CLI (optional, for payment testing)
 
 Install it to enable local Stripe webhook forwarding. `pnpm dev:start` skips the Stripe forwarder when the CLI is not installed.
@@ -127,28 +119,11 @@ git lfs pull
 
 ### 3. Set up environment variables
 
-#### a. Set up using Vercel
+Local secrets come from a future STS staging flow; until then, set the needed values in `.env.local` by hand.
 
-The project pulls environment variables from Vercel. Run these commands interactively (each will prompt for browser-based authentication):
+#### a. Set up manually
 
-```bash
-vercel login
-vercel link --project kilocode-app
-vercel env pull
-```
-
-This creates `.env.local` with all required environment variables.
-
-The KiloClaw pages (`/claw/*`) render the Pylon support chat widget, which requires two env vars to activate:
-
-- `NEXT_PUBLIC_PYLON_APP_ID` — the Pylon app ID from the Pylon dashboard
-- `PYLON_IDENTITY_SECRET` — the identity verification secret used to HMAC-sign user emails
-
-Both are already present in Vercel and pulled by `vercel env pull`. If either is missing the widget is silently skipped, so local dev continues to work without Pylon configured.
-
-#### b. Set up manually
-
-If you do not have Vercel access (typical for non-Kilo-employees), run the interactive setup CLI to bootstrap `.env.local`:
+Run the interactive setup CLI to bootstrap `.env.local`:
 
 ```bash
 pnpm dev:setup-env
@@ -168,37 +143,18 @@ It also provisions the credential-envelope keypairs that the code-review provide
 
 These changes will allow you to do local testing with a fake account.
 
-#### c. Add or rotate shared web environment variables
+#### b. Add or rotate a production secret
 
-Use the repository workflow instead of editing Vercel projects independently. It updates `kilocode-app` and `kilocode-ai-gateway` together for Development, Staging, and Production. A project that does not exist in Vercel yet is skipped and listed in the plan:
-
-```bash
-pnpm web:env set EXAMPLE_API_TOKEN
-```
-
-Prerequisites:
-
-- Sign in with `pnpm exec vercel login` and have access to the projects in the `kilocode` scope.
-- Install the 1Password CLI and have write access to the `Kilo Web ENV Production` vault. If needed, the CLI prompts you to sign in with Touch ID.
-- Run `pnpm install --frozen-lockfile` in the checkout first. The command uses the workspace Vercel CLI via `pnpm exec vercel`; verify access with `pnpm exec vercel whoami --scope kilocode --format=json`.
-
-The command asks whether the variable is sensitive, defaulting to yes. Sensitive Production and Staging values use Vercel's sensitive type, while Development remains encrypted but exportable through `vercel env pull`. The Production and Staging values are also stored in one concealed, exact-name item in `Kilo Web ENV Production`: Production uses the built-in `password` field and Staging uses `password (staging)`. Either field can be created before the other. The item's notes identify the local user and computer that last updated it.
-
-Answer no for public or otherwise non-secret configuration. `NEXT_PUBLIC_*` variables must be non-sensitive because Next.js exposes them to browsers. Non-sensitive values are not copied to 1Password.
-
-The command prompts for single-line values without echoing them, then asks for a default value for each tracked root and `apps/web` dotenv file. Enter the raw secret without surrounding quotes (a matching outer `"` or `'` pair is stripped if present, because quoted values break `vercel env pull`). Enter a value directly, or press Return to skip that file. If every file is skipped, the command warns that the application must work without the variable so external contributors can still run it. A tracked default cannot match a remote value; use a non-secret local default instead. Invalid yes/no answers and empty remote values are prompted again instead of terminating the command. For multiline values, use `--development-file`, `--staging-file`, and `--production-file`. Use `--dry-run` to preview the redacted plan.
-
-Use `pnpm web:env set EXAMPLE_API_TOKEN --only staging` to rotate just one Vercel environment in every project. `development`, `staging`, and `production` are supported. A single-environment rotation skips tracked dotenv defaults because they are shared and updates only the selected environment's 1Password field when the value is sensitive.
-
-Remote updates are sequential rather than transactional. If a provider fails partway through, fix the problem and rerun the same command; it safely upserts every target. After updating Staging or Production, the command explains that existing deployments retain the old value and asks whether to redeploy the latest ready deployment in each affected Vercel project. A project without a ready deployment is skipped.
-
-To fill a new project with an existing project's variables, copy them:
-
-```bash
-pnpm web:env copy --from kilocode-app --to kilocode-ai-gateway --dry-run
-```
-
-The command reads every Development, Staging, and Production variable of the source project and writes it to the destination with the same sensitivity. Vercel decrypts non-sensitive values, but never returns sensitive ones, so those are read from the `Kilo Web ENV Production` items that `pnpm web:env set` maintains. That requires read access to the vault. The plan lists every variable it does not copy, with the reason: ones managed by an integration such as Sentry or Axiom, sensitive ones without a 1Password value, ones Vercel did not decrypt, empty ones, branch-specific ones, unsupported Vercel types, and any passed with `--exclude VARIABLE`. Add the destination project to those integrations instead; they manage their variables per project. Add the missing ones with `pnpm web:env set`. Use `--only ENVIRONMENT` to copy one environment. Staging needs a `staging` custom environment in both projects. The copy does not redeploy; the destination's next deployment picks up the values.
+STS-backed secrets live in Infisical Cloud EU, project `kilo`: add or rotate the value in
+`/workloads/<workload>` (for example `/workloads/web`), or in `/shared` when several workloads
+read it; a GitHub Actions workload uses `/ci/<workload>`. Granting the name is not enough on its
+own: add it to the target environment's `secrets:` in `services/sts/policy/<workload>.yaml`, enroll
+it in the workload's runtime (for Web, `apps/web/src/runtime-secrets.ts` installs the list
+in `apps/web/src/production-secret-names.ts`, read only under `SECRETS_SOURCE=sts`), and use
+an STS-backed read path. A credential that has not been migrated
+stays where its reader reads it; non-secret configuration may still be set on the Vercel project.
+Never commit a secret value to a dotenv file. See
+[`services/sts/README.md`](services/sts/README.md) for the folder and grant rules.
 
 ### 4. Prepare the database
 
@@ -226,6 +182,11 @@ If you want to fully reset the local dev database first, use:
 pnpm dev:db:reset
 pnpm drizzle migrate
 ```
+
+The reset empties the database that `POSTGRES_SCRIPT_URL` names, because it runs as a script.
+The `pnpm drizzle migrate` step re-creates the schema on the database that `POSTGRES_URL` names.
+Both must name the same database for the pair to work, and the reset refuses to run when they
+disagree. `pnpm dev:setup-env` and `pnpm dev:infra-env` write the same local database to both.
 
 To smoke-test that migrations still bootstrap correctly from a fresh empty database, run:
 
@@ -260,52 +221,6 @@ pnpm test
 
 This runs the web, web environment, and local development-tool tests. They
 should pass against the local PostgreSQL database.
-
-### Watchwood signup shadow
-
-Watchwood collects browser evidence before authentication and records advisory assessments when the web app reaches new-account creation.
-Existing Turnstile and Bouncer decisions remain authoritative.
-Native account creation does not participate.
-
-Collection is disabled until all Watchwood variables in `ENVIRONMENT.md` are configured.
-There are no database migrations or required production changes for a disabled deployment.
-Before activation, confirm that the OpenAI organization and its dedicated key have access to Watchwood.
-The owner configures shared values with:
-
-```bash
-pnpm web:env set WATCHWOOD_ORG_ID
-pnpm web:env set WATCHWOOD_API_KEY
-pnpm web:env set WATCHWOOD_SHADOW_ENABLED
-```
-
-Set the enabled value to exact `true`, then redeploy.
-The browser receives only the organization and a server-generated signup identity.
-The server sends the token and trusted client IP to OpenAI, without email or phone signals.
-Production assessments require Vercel's trusted client-IP header.
-Production without Vercel skips assessment rather than trusting caller-supplied forwarding headers.
-Only local development and tests use the forwarded-header fallback.
-Turnstile verification signs a separate trusted-IP claim for Watchwood; existing authentication fields retain their behavior.
-Watchwood skips older proofs without that claim instead of changing authentication admission.
-Tokens remain transient; signed, HttpOnly cookies carry the signup identity and assessment through authentication redirects.
-The optional SDK device cookie stays disabled.
-
-The browser allows at most two seconds for shadow submission.
-After the mount request reports collection disabled, submission skips Watchwood without another request.
-An unresolved configuration request retains the bounded fail-open path.
-The server allows one second for body reads, Redis budgets, and the upstream check.
-It retries an upstream server error once and does not retry client errors.
-Upstream redirects count as errors and are never followed.
-Missing tokens, blocked scripts, invalid responses, unavailable services, and high risk scores do not refuse signup.
-Redis budgets limit assessments per verified Turnstile context and client IP; exhausted budgets reduce coverage, not signup admission.
-Each budget increment sets its expiry atomically.
-
-Logs named `[auth] Watchwood signup attempt` describe assessment coverage, failures, scores, and latency.
-Logs named `[auth] Watchwood signup shadow` correlate new-account attempts with existing signup outcomes through `operationId`.
-Both events carry `shadow: true` and `enforced: false`.
-The risk score ranges from zero to one; it is not a probability.
-Do not interpret a missing assessment as a low score.
-Observe coverage, conversion, latency, and confirmed abuse before proposing enforcement.
-To disable collection, set `WATCHWOOD_SHADOW_ENABLED` to `false` and redeploy.
 
 ### CLI session storage verification
 
@@ -438,13 +353,58 @@ An empty credit block list shows no expiring credits, not an error.
 | `pnpm lint` | Lint all source files |
 | `pnpm format` | Format all supported files with oxfmt |
 | `pnpm format:changed` | Format only files changed since `main` |
-| `pnpm validate` | Run the root typecheck, lint, and test scripts, then the dependency cycle check |
+| `pnpm validate` | Run the shared chain: typecheck, lint, test, then the dependency cycle check |
 | `pnpm drizzle migrate` | Apply pending database migrations |
 | `pnpm drizzle generate` | Generate a new migration after schema changes |
 | `pnpm drizzle:verify-bootstrap` | Create a temporary empty database and verify `pnpm drizzle migrate` bootstraps it cleanly |
 | `pnpm dev:db:reset` | Drop all app-owned schemas in the local dev database, recreate `public`, and leave the DB truly empty before re-migrating |
 | `pnpm --filter web stripe` | Start Stripe webhook forwarding to localhost |
 | `pnpm test:e2e` | Run Playwright end-to-end tests |
+| `pnpm dev:pixel-diff --before <png> --after <png> --out <new-dir>` | Compare existing proof screenshots without uploading them |
+
+## Browser pixel proof
+
+Use your existing web Playwright probe to reach the same settled state on base and head.
+The comparison command takes its PNG output. It does not start a browser or sign in.
+Keep the browser build, viewport, device scale, theme, fixture data, and screenshot coordinates fixed.
+Use the full viewport or the same fixed clip on both revisions, not independently sized element crops.
+Wait for the expected content and fonts before capture. Keep development overlays out of both frames.
+Capture one revision twice to check that the chosen state is stable.
+
+After the probe asserts that the expected state is visible, capture the viewport or a fixed clip:
+
+```ts
+await page.evaluate(() => document.fonts.ready);
+await page.screenshot({ path: outputPath, animations: 'disabled', caret: 'hide' });
+```
+
+Keep both PNGs outside the checkout. Use fixture data, not a real account.
+
+```sh
+pnpm dev:pixel-diff --before /tmp/proof/base.png --after /tmp/proof/head.png \
+  --out /tmp/proof/compare
+```
+
+Read `pixel-diff.json` for counts and boxes in physical pixels.
+The output keeps `comparison.png` and adds `focus.png` when a focus crop helps.
+An inconclusive result does not establish an unchanged screen.
+The comparison adds visual evidence; keep the Playwright assertions for behavior.
+
+For the extension, capture the signed-out side panel once per unpacked Chrome build:
+
+```sh
+pnpm --filter kilo-extension capture:sidepanel-proof \
+  --extension /tmp/proof/base-build --out /tmp/proof/base-panel.png
+pnpm --filter kilo-extension capture:sidepanel-proof \
+  --extension /tmp/proof/head-build --out /tmp/proof/head-panel.png
+pnpm dev:pixel-diff --before /tmp/proof/base-panel.png --after /tmp/proof/head-panel.png \
+  --out /tmp/proof/extension-compare --scale 2
+```
+
+Use fixture builds and the same Chromium executable for both captures.
+Give each capture a new `--out` path, including a repeat of the same build.
+Set `EXTENSION_E2E_EXECUTABLE_PATH` if you need to select that executable.
+This captures the extension document, not browser-owned dialogs or other browser controls.
 
 ## Git Workflow
 
@@ -693,9 +653,9 @@ With `auto`, the primary worktree gets offset 0 (default ports), and secondary w
 
 `pnpm dev:start` also passes a worktree-local Wrangler service-discovery registry at `.wrangler/dev-registry` into its tmux session. For worktrees with distinct `kilo-dev-*` session names, this allows concurrent offset Worker stacks such as `agents` to use the same local Worker names without resolving bindings to Workers running from sibling worktrees. The absolute registry path is recorded in `dev/logs/manifest.json` for diagnostics.
 
-Infrastructure containers (`postgres` on 5432, `redis` on 6379, `redis-http` on 8079, `grafana` on 4000) follow the offset too, and a worktree with an offset runs them in its own Docker Compose project. It therefore has its own database, its own volume, and its own container lifecycle: `pnpm dev:stop` tears down only that worktree's containers, and no sibling worktree loses its connections. Run `pnpm drizzle migrate` and seed the data you need in each worktree — a new worktree starts with an empty database. Seeds that store a BYOK key (`app:byok-e2e-fixture`, `coding-plans:demo-data`, `coding-plans:occupied-minimax-byok`) call the local `byok-kms` service, so run them while `pnpm dev:start` (or `docker compose -f dev/docker-compose.yml up -d local-kms` plus `pnpm dev:byok-kms`) is running. When `.env.local` leaves the KMS variables blank, the seed uses this worktree's local service and dev token. The primary checkout keeps the default project and the default ports.
+Infrastructure containers (`postgres` on 5432, `redis` on 6379, `redis-http` on 8079, `grafana` on 4000) follow the offset too, and a worktree with an offset runs them in its own Docker Compose project. It therefore has its own database, its own volume, and its own container lifecycle: `pnpm dev:stop` tears down only that worktree's containers, and no sibling worktree loses its connections. Run `pnpm drizzle migrate` and seed the data you need in each worktree — a new worktree starts with an empty database. Seeds that store a BYOK key or a Coding Plan inventory credential (`app:byok-e2e-fixture`, `coding-plans:available-credentials`, `coding-plans:demo-data`, `coding-plans:occupied-minimax-byok`) call the local `byok-kms` service, so run them while `pnpm dev:start` is running. In a worktree with a port offset, use `pnpm dev:start`: it starts `byok-kms` on the offset port the seeds call, while a bare `pnpm dev:byok-kms` (with `docker compose -f dev/docker-compose.yml up -d local-kms`) listens on the default port and only suits the primary checkout. When `.env.local` leaves the KMS variables blank, the seed uses this worktree's local service and dev token. The primary checkout keeps the default project and the default ports.
 
-`pnpm dev:infra-env` publishes the endpoints, and `pnpm dev:start`, `pnpm dev:env`, and `pnpm test:db` call it for you:
+`pnpm dev:infra-env` publishes the endpoints, and `pnpm dev:start` and `pnpm test:db` call it for you:
 
 - `dev/.env` carries `COMPOSE_PROJECT_NAME` and one `KILO_*_PORT` per container. Docker Compose reads that file by default, so a plain `docker compose -f dev/docker-compose.yml …` in a terminal uses the same project and ports.
 - `.env.local` gets this worktree's `POSTGRES_URL`, `REDIS_URL`, `UPSTASH_REDIS_REST_URL`, and `BYOK_KMS_SERVICE_URL` (plus the dev `BYOK_KMS_SERVICE_TOKEN` when it is empty), which is what Next.js, drizzle-kit, and `pnpm dev:seed` read. A value that names another host (a remote database, a tunnel) is left alone.
@@ -757,7 +717,7 @@ The connection string used by the app is `postgres://postgres:postgres@localhost
 
 ### Missing `.env.local`
 
-The dev server won't start without environment variables. Run `vercel env pull` to create `.env.local`. If you don't have Vercel access yet, ask a team member for help.
+The dev server won't start without environment variables. Local secrets come from a future STS staging flow; until then, set the needed values in `.env.local` by hand.
 
 ### `pnpm install` fails with engine mismatch
 

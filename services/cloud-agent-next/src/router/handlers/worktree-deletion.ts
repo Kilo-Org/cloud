@@ -16,6 +16,8 @@ import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { getPgDb } from '../../db/pg';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub';
 import { getSandboxControlStub } from '../../sandbox-control/stub';
+import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub';
+import { workspaceSessionIdForScope } from '../../cloud-agent-authority';
 import {
   worktreeDeleteResultSchema,
   type WorktreeDeleteResult,
@@ -23,7 +25,7 @@ import {
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics';
 import { withDORetry } from '../../utils/do-retry';
 import type { TRPCContext } from '../../types';
-import { protectedProcedure } from '../auth';
+import { cloudAgentSoleWorktreeDeleteProcedure } from '../auth';
 
 const ROOT_DELETION_CONCURRENCY = 8;
 const WORKTREE_IDENTITY_CONFLICT = 'worktree_identity_conflict';
@@ -40,13 +42,27 @@ const KNOWN_DELETION_ERROR_CODES: ReadonlyArray<readonly [string, string]> = [
   ['worktree_deleting', 'worktree_deleting'],
 ];
 
+function safeDeletionErrorClass(error: unknown): string {
+  if (!(error instanceof Error)) return 'UnknownError';
+  const name = error.name === 'Error' ? error.constructor.name : error.name;
+  return SAFE_ERROR_CLASS.test(name) ? name : 'UnknownError';
+}
+
 /** Bounded, sanitized cause fields. Never forwards a raw error message. */
 function safeDeletionError(error: unknown): { errorClass: string; errorCode?: string } {
-  const errorClass =
-    error instanceof Error && SAFE_ERROR_CLASS.test(error.name) ? error.name : 'UnknownError';
   const message = error instanceof Error ? error.message : '';
   const errorCode = KNOWN_DELETION_ERROR_CODES.find(([needle]) => message.includes(needle))?.[1];
-  return { errorClass, ...(errorCode ? { errorCode } : {}) };
+  return { errorClass: safeDeletionErrorClass(error), ...(errorCode ? { errorCode } : {}) };
+}
+
+function deletionSqlState(error: unknown): string | undefined {
+  let current = error;
+  for (let depth = 0; depth < 5 && current !== null && typeof current === 'object'; depth++) {
+    const code = 'code' in current ? current.code : undefined;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return undefined;
 }
 
 async function mapDeletionRoots<T, R>(
@@ -96,7 +112,8 @@ export const DeleteWorktreeOutput = z
 
 export async function deleteWorktreeResources(
   input: z.infer<typeof DeleteWorktreeInput>,
-  ctx: TRPCContext
+  ctx: TRPCContext,
+  options: { requireSoleRootProof?: boolean } = {}
 ): Promise<z.infer<typeof DeleteWorktreeOutput>> {
   if (ctx.botId !== undefined)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
@@ -121,6 +138,8 @@ export async function deleteWorktreeResources(
   let locationCount: number | undefined;
   let unreachableRootCount = 0;
   let errorCode: string | undefined;
+  let errorClass: string | undefined;
+  let sqlState: string | undefined;
   let retryable: boolean | undefined;
   logControlDiagnostic('worktree_deletion', { worktreeId: params.worktreeId, phase: 'started' });
   try {
@@ -138,10 +157,22 @@ export async function deleteWorktreeResources(
       await ctx.env.SESSION_INGEST.beginCloudAgentWorktreeDeletion({
         ...params,
         ...(input.onlyIfSoleSessionId ? { onlyIfSoleSessionId: input.onlyIfSoleSessionId } : {}),
+        ...(options.requireSoleRootProof ? { requireSoleRootProof: true } : {}),
       })
     );
     sessionCount = state.manifest.sessions.length;
     locationCount = state.runtimeLocations.length;
+    // Deletion is now the workspace's committed intent: end its Cloud Agent
+    // authority before any chat that could be adopted from is torn down.
+    const workspaceSessionId = workspaceSessionIdForScope(params.worktreeId, params.worktreeId);
+    if (workspaceSessionId !== undefined) {
+      setStage('end_workspace_authority');
+      await withDORetry(
+        () => getWorkspaceStub(ctx.env, ctx.userId, workspaceSessionId),
+        stub => stub.markDeleted(),
+        'markDeleted'
+      );
+    }
     if (state.completed) {
       outcome = 'replayed';
       return {
@@ -152,12 +183,14 @@ export async function deleteWorktreeResources(
     }
     const runtimeLocations = [...state.runtimeLocations];
     const childSessions: NonNullable<RecordCloudAgentWorktreeCleanupParams['childSessions']> = [];
+    const refusedRoots = new Set<string>();
     setStage('collect_sessions');
     const discoveries = await mapDeletionRoots(state.manifest.sessions, async session => {
       if (!session.cloudAgentSessionId) return null;
       const cloudAgentSessionId = session.cloudAgentSessionId;
+      let rawBegin: { location: unknown; children: unknown };
       try {
-        const rawBegin = await withDORetry(
+        rawBegin = await withDORetry(
           () => getSandboxSessionStub(ctx.env, ctx.userId, cloudAgentSessionId),
           stub =>
             stub.beginWorktreeDeletion({
@@ -168,11 +201,9 @@ export async function deleteWorktreeResources(
             }),
           'beginWorktreeDeletion'
         );
-        const location = cloudAgentWorktreeLocationSchema.nullable().parse(rawBegin.location);
-        const children = z.array(cloudAgentChildSessionLineageSchema).parse(rawBegin.children);
-        return { cloudAgentSessionId, location, children };
       } catch (error) {
         if (isHardDeletionError(error)) throw error;
+        refusedRoots.add(cloudAgentSessionId);
         unreachableRootCount += 1;
         logControlDiagnostic(
           'worktree_deletion',
@@ -186,6 +217,9 @@ export async function deleteWorktreeResources(
         );
         return null;
       }
+      const location = cloudAgentWorktreeLocationSchema.nullable().parse(rawBegin.location);
+      const children = z.array(cloudAgentChildSessionLineageSchema).parse(rawBegin.children);
+      return { cloudAgentSessionId, location, children };
     });
     for (const discovery of discoveries) {
       if (!discovery) continue;
@@ -303,6 +337,7 @@ export async function deleteWorktreeResources(
       const finished = await mapDeletionRoots(state.manifest.sessions, async session => {
         if (!session.cloudAgentSessionId) return true;
         const cloudAgentSessionId = session.cloudAgentSessionId;
+        if (refusedRoots.has(cloudAgentSessionId)) return false;
         try {
           await withDORetry(
             () => getSandboxSessionStub(ctx.env, ctx.userId, cloudAgentSessionId),
@@ -432,6 +467,8 @@ export async function deleteWorktreeResources(
     }
     outcome = 'pending';
     errorCode = 'WORKTREE_DELETION_PENDING';
+    errorClass = safeDeletionErrorClass(error);
+    sqlState = deletionSqlState(error);
     retryable = true;
     throw new TRPCError({
       code: 'INTERNAL_SERVER_ERROR',
@@ -455,6 +492,8 @@ export async function deleteWorktreeResources(
         locationCount,
         unreachableRootCount,
         errorCode,
+        errorClass,
+        sqlState,
         retryable,
         durationMs: Date.now() - startedAt,
         ...phaseDurations,
@@ -464,7 +503,18 @@ export async function deleteWorktreeResources(
   }
 }
 
-export const deleteWorktree = protectedProcedure
+export const deleteWorktree = cloudAgentSoleWorktreeDeleteProcedure
   .input(DeleteWorktreeInput)
   .output(DeleteWorktreeOutput)
-  .mutation(({ input, ctx }) => deleteWorktreeResources(input, ctx));
+  .mutation(({ input, ctx }) => {
+    const scopedUserId = ctx.utsSoleWorktreeDeleteUserId;
+    if (scopedUserId === undefined) return deleteWorktreeResources(input, ctx);
+    if (input.kilocodeOrganizationId !== undefined || input.onlyIfSoleSessionId === undefined) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+    }
+    return deleteWorktreeResources(
+      input,
+      { ...ctx, userId: scopedUserId },
+      { requireSoleRootProof: true }
+    );
+  });

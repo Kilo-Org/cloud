@@ -1,8 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
 import { type ReactNode } from 'react';
 import { Pressable, View } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
-import { type Href } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -16,14 +14,25 @@ import {
   ROW_TARGET_CLASS,
 } from '@/lib/a11y/tap-target';
 import { type OrgListEntry } from '@/lib/hooks/use-organization-queries';
+import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrganization } from '@/lib/organization-context';
+import { isContextPickerPresented } from '@/lib/picker-presentation';
+import { PR_PICKER } from '@/lib/picker-routes';
 import { contextPickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
-import { useTRPC } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 
 export type ContextDisplayScope = { organizationId: string | null; isResolved: boolean };
+
+/**
+ * The width, in dp, the inline control never gives up: its trailing glyph box
+ * (`size-5`, 17.5 dp at the 14 dp rem) and the row's `gap-1` (3.5 dp). The
+ * label truncates; this part cannot. A header that pins the control beside its
+ * title floors the slot by it (`ScreenHeader` `inlineActionsMinWidth`), so the
+ * chevron never paints outside the slot.
+ */
+export const CONTEXT_CONTROL_INLINE_MIN_DP = 21;
 
 /**
  * The caller supplies its cached memberships; the picker does not fetch data.
@@ -39,8 +48,9 @@ export type ContextDisplayScope = { organizationId: string | null; isResolved: b
  * drives the check mark and the no-op comparison; a pick still changes the
  * active account, which is what every other surface reads.
  *
- * The opener admits a single push of the shared sheet per press burst, so a
- * double tap does not stack two identical sheets.
+ * The opener admits a single push of the shared sheet per press burst, and none
+ * at all while a presented copy of it exists, so neither a double tap nor a
+ * repeated open stacks copies that each need their own Done.
  */
 export function useContextPicker(
   orgs: OrgListEntry[] | undefined,
@@ -83,6 +93,14 @@ export function useContextPicker(
       if (!orgs) {
         return;
       }
+      // While a copy of the sheet is presented, a second open must not write the
+      // slot again or push another copy — one Done then returns to the screen
+      // underneath instead of walking a stack of copies. The presented route
+      // owns that mark, so it holds for every surface that opens this picker,
+      // whichever navigator hosts the control.
+      if (isContextPickerPresented()) {
+        return;
+      }
       // The route reads its rows and its pick from the registry, so the
       // memberships and the selection identity the control shows are the ones
       // the sheet renders.
@@ -91,7 +109,7 @@ export function useContextPicker(
         currentIndex,
         onSelect: select,
       });
-      pushOnce('/(app)/context-picker' as Href);
+      pushOnce(PR_PICKER);
     },
   };
 }
@@ -139,13 +157,9 @@ export function ContextControl({
 }>) {
   const context = useOrganization();
   const { token } = useAuth();
-  const trpc = useTRPC();
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const organizations = useQuery({
-    ...trpc.organizations.list.queryOptions(),
-    enabled: token != null,
-  });
+  const organizations = useOrganizationsList();
   const orgs = organizations.data;
   const { openPicker } = useContextPicker(orgs, onSelectionChange, scope ? undefined : value);
   // A caller-supplied `value` (or a read-only scope) is the screen's own

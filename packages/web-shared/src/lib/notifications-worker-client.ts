@@ -2,25 +2,199 @@ import 'server-only';
 
 import { captureException } from '@sentry/nextjs';
 import {
-  sendPushForConversationOutputSchema,
+  internalDispatchResponseSchema,
   type GlanceableScopeRefreshRequest,
+  type InternalDispatchAccountSecurityRequest,
   type InternalDispatchAgentBriefingRequest,
   type InternalDispatchLowBalanceRequest,
+  type InternalDispatchRequest,
   type InternalDispatchSecurityFindingRequest,
   type InternalDispatchSecurityLifecycleRequest,
   type InternalDispatchSpendAlertRequest,
 } from '@kilocode/notifications/schemas';
+import { STS_NOTIFICATIONS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import {
-  INTERNAL_API_SECRET,
+  NOTIFICATIONS_SENDER_AUTH,
   NOTIFICATIONS_WORKER_URL,
 } from '@kilocode/web-shared/lib/config.server';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+  type ServiceSenderAuth,
+} from '@kilocode/web-shared/lib/service-sender-auth';
 
-type DispatchBody =
-  | InternalDispatchAgentBriefingRequest
-  | InternalDispatchLowBalanceRequest
-  | InternalDispatchSecurityFindingRequest
-  | InternalDispatchSecurityLifecycleRequest
-  | InternalDispatchSpendAlertRequest;
+type InternalWorkerEndpointSpec = {
+  /** Absolute path of the route on the notifications worker. */
+  path: string;
+  /** Completes the `; skipping ...` phrase of each configuration-skip log line. */
+  skipSubject: string;
+  /** Prefix of the `Error` built for a non-OK response. */
+  failureLabel: string;
+  /** The Sentry `endpoint` tag value. */
+  tag: string;
+  /** One attempt's timeout; the first attempt shares it with the credential read. */
+  timeoutMs: number;
+};
+
+const DISPATCH_ENDPOINT: InternalWorkerEndpointSpec = {
+  path: '/internal/v1/dispatch',
+  skipSubject: 'push dispatch',
+  failureLabel: 'Notifications worker dispatch failed',
+  tag: 'dispatch',
+  timeoutMs: 30_000,
+};
+
+// The registration mutation awaits a refresh. The worker's refresh is one
+// snapshot fetch plus parallel APNs sends, so 10s is generous; past it the
+// retired row is still superseded and the next refresh ends the card, and the
+// shorter bound keeps a hung worker from holding the caller's token-mutation
+// queue.
+const GLANCEABLE_REFRESH_ENDPOINT: InternalWorkerEndpointSpec = {
+  path: '/internal/v1/glanceable-refresh',
+  skipSubject: 'glanceable refresh',
+  failureLabel: 'Notifications worker glanceable refresh failed',
+  tag: 'glanceable-refresh',
+  timeoutMs: 10_000,
+};
+
+type InternalWorkerEndpoint = {
+  url: URL;
+  credential: Record<string, string>;
+  failureLabel: string;
+  /** What the credential read left of the spec's timeout, for the first attempt. */
+  firstAttemptTimeoutMs: number;
+};
+
+const resolvedNotificationsSender = resolveServiceSenderAuth({
+  auth: NOTIFICATIONS_SENDER_AUTH,
+  url: NOTIFICATIONS_WORKER_URL,
+  runtime: process.env,
+});
+
+/**
+ * `NOTIFICATIONS_SENDER_AUTH` (`service-sender-auth.ts`), the credential of both internal routes:
+ * `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also when unset);
+ * explicit `sts` sends only a `notifications:internal.call` STS token, never following a redirect.
+ * The Worker admits only the `web` workload, so an ai-gateway build (its low-balance pushes come
+ * through here; `next.config.mjs` inlines `KILO_STS_WORKLOAD`) refuses `sts` and sends nothing.
+ */
+const notificationsSender: ServiceSenderAuth =
+  resolvedNotificationsSender.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined
+    ? { kind: 'refused', reason: 'not_web_workload' }
+    : resolvedNotificationsSender;
+
+type InternalPostResult =
+  | { ok: true; response: Response }
+  | { ok: false; status: number; error: Error };
+
+/**
+ * Resolves one worker endpoint behind its three configuration gates, in the
+ * order the worker's logs and tests expect: a configured base URL, a base URL
+ * that parses as https or loopback http, then its credential. Returns `null`
+ * after logging which gate skipped the call, or after capturing a credential
+ * that could not be read (a rejected secret read, a refused switch, no STS
+ * token), so the caller only has to return its never-rejects value.
+ */
+async function resolveInternalWorkerEndpoint(
+  spec: InternalWorkerEndpointSpec
+): Promise<InternalWorkerEndpoint | null> {
+  if (!NOTIFICATIONS_WORKER_URL) {
+    console.error(
+      `[notifications-worker-client] NOTIFICATIONS_WORKER_URL is not configured; skipping ${spec.skipSubject}`
+    );
+    return null;
+  }
+  const url = parseInternalServiceEndpoint(NOTIFICATIONS_WORKER_URL, spec.path);
+  if (!url) {
+    console.error(
+      `[notifications-worker-client] NOTIFICATIONS_WORKER_URL is not an https or loopback http endpoint; skipping ${spec.skipSubject}`
+    );
+    return null;
+  }
+  // The credential read counts against the first attempt's timeout, so a cold STS mint cannot
+  // add to it. A read past it ends the call like any other credential failure.
+  const startedAt = Date.now();
+  const expired = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => expired.reject(new Error(`No credential within ${spec.timeoutMs}ms`)),
+    spec.timeoutMs
+  );
+  let credential: Record<string, string>;
+  try {
+    credential = await Promise.race([
+      serviceSenderHeaders({
+        sender: notificationsSender,
+        variable: 'NOTIFICATIONS_SENDER_AUTH',
+        label: 'notifications worker client',
+        request: STS_NOTIFICATIONS_INTERNAL_CALL,
+        legacyHeaders: async () => ({ 'X-Internal-Secret': await readInternalApiSecret() }),
+      }),
+      expired.promise,
+    ]);
+  } catch (error) {
+    captureException(error, {
+      tags: { source: 'notifications-worker-client', endpoint: spec.tag },
+    });
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+  // Only the legacy credential carries the header; an empty secret skips the call, as before.
+  if (credential['X-Internal-Secret'] === '') {
+    console.error(
+      `[notifications-worker-client] INTERNAL_API_SECRET is not configured; skipping ${spec.skipSubject}`
+    );
+    return null;
+  }
+  return {
+    url,
+    credential,
+    failureLabel: spec.failureLabel,
+    firstAttemptTimeoutMs: Math.max(1, spec.timeoutMs - (Date.now() - startedAt)),
+  };
+}
+
+/**
+ * One POST attempt against a resolved worker endpoint. A non-OK response
+ * becomes a labelled `Error` for the caller to capture; a network or abort
+ * rejection propagates so the caller's `catch` still sees it.
+ */
+async function postInternal(
+  endpoint: InternalWorkerEndpoint,
+  body: InternalDispatchRequest | GlanceableScopeRefreshRequest,
+  { timeoutMs, headers = {} }: { timeoutMs: number; headers?: Record<string, string> }
+): Promise<InternalPostResult> {
+  const init: RequestInit = {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      ...endpoint.credential,
+      ...headers,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  };
+  // An STS token is for this origin only; a redirect never carries it on.
+  if (notificationsSender.kind === 'sts') init.redirect = 'error';
+  const response = await fetch(endpoint.url.toString(), init);
+
+  if (response.ok) {
+    return { ok: true, response };
+  }
+
+  const errorText = await response.text().catch(() => '');
+  return {
+    ok: false,
+    status: response.status,
+    error: new Error(
+      `${endpoint.failureLabel}: ${response.status} ${response.statusText}${
+        errorText ? ` - ${errorText}` : ''
+      }`
+    ),
+  };
+}
 
 /**
  * In-call retry schedule (exponential backoff) for a dispatch the worker
@@ -48,17 +222,9 @@ function sleep(ms: number): Promise<void> {
  * bounded in-call retry. A partial failure that a retry delivered is a
  * structured warning, never an alert.
  */
-async function dispatchInternal(body: DispatchBody): Promise<boolean> {
-  if (!NOTIFICATIONS_WORKER_URL) {
-    console.error(
-      '[notifications-worker-client] NOTIFICATIONS_WORKER_URL is not configured; skipping push dispatch'
-    );
-    return false;
-  }
-  if (!INTERNAL_API_SECRET) {
-    console.error(
-      '[notifications-worker-client] INTERNAL_API_SECRET is not configured; skipping push dispatch'
-    );
+async function dispatchInternal(body: InternalDispatchRequest): Promise<boolean> {
+  const endpoint = await resolveInternalWorkerEndpoint(DISPATCH_ENDPOINT);
+  if (!endpoint) {
     return false;
   }
 
@@ -74,36 +240,28 @@ async function dispatchInternal(body: DispatchBody): Promise<boolean> {
   // client-side warning/capture for the same dispatch. Context stays free of
   // recipient identifiers: counts and stable failure reasons only.
   const dispatchId = crypto.randomUUID();
-  const tags = { source: 'notifications-worker-client', endpoint: 'dispatch', kind: body.kind };
+  const tags = {
+    source: 'notifications-worker-client',
+    endpoint: DISPATCH_ENDPOINT.tag,
+    kind: body.kind,
+  };
   try {
     for (let attempt = 0; ; attempt++) {
-      const response = await fetch(`${NOTIFICATIONS_WORKER_URL}/internal/v1/dispatch`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'X-Internal-Secret': INTERNAL_API_SECRET,
-          'X-Dispatch-Id': dispatchId,
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(30_000),
+      const result = await postInternal(endpoint, body, {
+        timeoutMs: attempt === 0 ? endpoint.firstAttemptTimeoutMs : DISPATCH_ENDPOINT.timeoutMs,
+        headers: { 'X-Dispatch-Id': dispatchId },
       });
 
-      if (!response.ok) {
-        const errorText = await response.text().catch(() => '');
-        const error = new Error(
-          `Notifications worker dispatch failed: ${response.status} ${response.statusText}${
-            errorText ? ` - ${errorText}` : ''
-          }`
-        );
-        captureException(error, {
+      if (!result.ok) {
+        captureException(result.error, {
           tags,
-          extra: { status: response.status, kind: body.kind, dispatchId, attempt: attempt + 1 },
+          extra: { status: result.status, kind: body.kind, dispatchId, attempt: attempt + 1 },
         });
         return false;
       }
 
-      const payload: unknown = await response.json().catch(() => null);
-      const parsed = sendPushForConversationOutputSchema.safeParse(payload);
+      const payload: unknown = await result.response.json().catch(() => null);
+      const parsed = internalDispatchResponseSchema.safeParse(payload);
       const failed = parsed.success
         ? parsed.data.perRecipient.filter(recipient => recipient.outcome === 'failed')
         : [];
@@ -229,6 +387,17 @@ export async function dispatchSecurityLifecyclePush(
 }
 
 /**
+ * Dispatches an account-security notice push. Never rejects; returns whether
+ * the worker accepted it, so the caller can report a refused push alongside
+ * the email it sends for the same event.
+ */
+export async function dispatchAccountSecurityPush(
+  input: Omit<InternalDispatchAccountSecurityRequest, 'kind'>
+): Promise<boolean> {
+  return dispatchInternal({ kind: 'account_security', ...input });
+}
+
+/**
  * Ask the notifications worker to rebuild and re-deliver the glanceable
  * snapshot for one scope.
  *
@@ -245,50 +414,28 @@ export async function dispatchSecurityLifecyclePush(
  * card.
  */
 export async function refreshGlanceableScope(input: GlanceableScopeRefreshRequest): Promise<void> {
-  if (!NOTIFICATIONS_WORKER_URL) {
-    console.error(
-      '[notifications-worker-client] NOTIFICATIONS_WORKER_URL is not configured; skipping glanceable refresh'
-    );
-    return;
-  }
-  if (!INTERNAL_API_SECRET) {
-    console.error(
-      '[notifications-worker-client] INTERNAL_API_SECRET is not configured; skipping glanceable refresh'
-    );
+  const endpoint = await resolveInternalWorkerEndpoint(GLANCEABLE_REFRESH_ENDPOINT);
+  if (!endpoint) {
     return;
   }
 
+  const tags = {
+    source: 'notifications-worker-client',
+    endpoint: GLANCEABLE_REFRESH_ENDPOINT.tag,
+  };
   try {
-    const response = await fetch(`${NOTIFICATIONS_WORKER_URL}/internal/v1/glanceable-refresh`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'X-Internal-Secret': INTERNAL_API_SECRET,
-      },
-      body: JSON.stringify(input),
-      // The registration mutation awaits this. The worker's refresh is one
-      // snapshot fetch plus parallel APNs sends, so 10s is generous; past it
-      // the retired row is still superseded and the next refresh ends the card,
-      // and the shorter bound keeps a hung worker from holding the caller's
-      // token-mutation queue.
-      signal: AbortSignal.timeout(10_000),
+    const result = await postInternal(endpoint, input, {
+      timeoutMs: endpoint.firstAttemptTimeoutMs,
     });
-
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      const error = new Error(
-        `Notifications worker glanceable refresh failed: ${response.status} ${response.statusText}${
-          errorText ? ` - ${errorText}` : ''
-        }`
-      );
-      captureException(error, {
-        tags: { source: 'notifications-worker-client', endpoint: 'glanceable-refresh' },
-        extra: { status: response.status },
+    if (!result.ok) {
+      captureException(result.error, {
+        tags,
+        extra: { status: result.status },
       });
     }
   } catch (error) {
     captureException(error, {
-      tags: { source: 'notifications-worker-client', endpoint: 'glanceable-refresh' },
+      tags,
     });
   }
 }

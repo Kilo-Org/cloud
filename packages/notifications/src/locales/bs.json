@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Vaša sesija agenta ima ažuriranje",
-      "chatMessage": "Imate novu poruku",
-      "instanceLifecycle": "Vaša instanca ima ažuriranje",
-      "scheduledAction": "Zakazana radnja ima ažuriranje",
       "lowBalance": "Vaš saldo treba pažnju",
       "spendAlert": "Vaša potrošnja treba pažnju",
       "securityFinding": "Sigurnosni nalaz treba pažnju",
       "securityUpdate": "Sigurnosna provjera ima ažuriranje",
-      "activeAgentsGlanceable": "Aktivni agenti imaju ažuriranje"
+      "agentBriefing": "Vaš izvještaj o aktivnosti agenta je spreman",
+      "activeAgentsGlanceable": "Aktivni agenti imaju ažuriranje",
+      "accountSecurity": "Na vašem računu je bilo sigurnosne aktivnosti"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Bez naslova",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Novi sigurnosni nalaz ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritično",
+      "high": "Visoko",
+      "medium": "Srednje",
+      "low": "Nisko"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA upozorenje"
     },
     "securityFindingSlaBreach": {
       "title": "SLA prekršaj"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Sigurnosna provjera ima ažuriranje"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} je spreman",
-      "body": "Dodirnite za početak razgovora."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} nije uspio započeti",
-      "body": "Pokretanje nije uspjelo."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} će se uskoro ponovo pokrenuti",
-      "body": "Zakazano ponovno pokretanje u {{when}}."
-    },
-    "restartCancelled": {
-      "title": "Ponovno pokretanje {{instanceName}} otkazano",
-      "body": "Prethodno zakazano ponovno pokretanje je otkazano."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} će se uskoro nadograditi",
-      "bodyWithTag": "Nadogradnja na {{targetImageTag}} u {{when}}.",
-      "bodyWithoutTag": "Zakazana nadogradnja u {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "Nadogradnja {{instanceName}} otkazana",
-      "body": "Prethodno zakazana nadogradnja je otkazana."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Pristupni ključ je dodan na vaš račun"
+      },
+      "passkeyRemoved": {
+        "title": "Pristupni ključ je uklonjen s vašeg računa"
+      },
+      "signInMethodLinked": {
+        "title": "Način prijave je dodan na vaš račun"
+      },
+      "signInMethodUnlinked": {
+        "title": "Način prijave je uklonjen s vašeg računa"
+      },
+      "deviceSignInApproved": {
+        "title": "Prijava s uređaja je odobrena"
+      },
+      "apiKeyReset": {
+        "title": "API token je resetovan"
+      },
+      "browserSessionsRevoked": {
+        "title": "Odjavljeni ste iz svih preglednika"
+      },
+      "deviceSessionRevoked": {
+        "title": "Uređaj je odjavljen s vašeg računa"
+      },
+      "signInResetBySupport": {
+        "title": "Prijavu je resetovala Kilo podrška"
+      },
+      "newSignIn": {
+        "title": "Nova prijava na vaš račun"
+      },
+      "body": {
+        "deviceAndLocation": "Sa {{device}} u blizini {{location}}. Niste vi? Odmah provjerite sigurnost svog računa.",
+        "device": "Sa {{device}}. Niste vi? Odmah provjerite sigurnost svog računa.",
+        "location": "U blizini {{location}}. Niste vi? Odmah provjerite sigurnost svog računa.",
+        "unknown": "Niste vi? Odmah provjerite sigurnost svog računa.",
+        "selfNamedDevice": "Sa uređaja koji se sam nazvao \"{{name}}\". Niste vi? Odmah provjerite sigurnost svog računa.",
+        "support": "Uradila Kilo podrška. Ako ovo niste tražili, kontaktirajte podršku."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Vaša Kilo sesija je spremna za upravljanje s vašeg telefona"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

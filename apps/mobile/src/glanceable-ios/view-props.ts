@@ -7,7 +7,7 @@ import {
   buildHomeWidgetData,
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
-  EMPTY_HOME_WIDGET_DETAILS,
+  emptyHomeWidgetDetails,
   glanceableSessionTitle,
   type HomeWidgetData,
   type HomeWidgetPresentation,
@@ -15,6 +15,7 @@ import {
 } from '@kilocode/app-shared/home-widget';
 import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 
+import { formatGlanceableCount } from '@/lib/glanceable/count-format';
 import {
   type GlanceableCountKind,
   glanceableCountLines,
@@ -190,9 +191,9 @@ export function buildGlanceableViewProps(
     flags.signedOut || flags.orgInvalid
       ? {
           snapshot: { ...snapshot, status: flags.signedOut ? 'signed_out' : 'privacy' },
-          details: EMPTY_HOME_WIDGET_DETAILS,
+          details: emptyHomeWidgetDetails(),
         }
-      : (homeData ?? { snapshot, details: EMPTY_HOME_WIDGET_DETAILS }),
+      : (homeData ?? { snapshot, details: emptyHomeWidgetDetails() }),
     now
   );
   return {
@@ -204,10 +205,7 @@ export function buildGlanceableViewProps(
     primaryCount: primary === null ? 0 : primary.count,
     newestTitle,
     actionFeedback: home.status === 'content' ? extras.actionFeedback : null,
-    actions: {
-      approve: home.canApprove,
-      newAgent: home.canCreate,
-    },
+    actions: { approve: home.canApprove, newAgent: home.canCreate },
     needsInputSince: showCounts && snapshot.needsInput > 0 ? snapshot.needsInputSince : null,
     // The shared helper decides the wake, so a scheduled count with no usable
     // time is represented the same way on this surface as on every other.
@@ -215,7 +213,7 @@ export function buildGlanceableViewProps(
     newestResultKind,
     newestResultLabel,
     newestResultAt: newestResultKind === null ? null : snapshot.newestResultAt,
-    accessibilityLabel: glanceableSpokenLabel(snapshot, flags, copy),
+    accessibilityLabel: glanceableSpokenLabel(snapshot, flags, copy, formatGlanceableCount),
   };
 }
 
@@ -347,7 +345,7 @@ export function buildExpiredWidgetProps(
       },
       {},
       translate,
-      { snapshot, details: EMPTY_HOME_WIDGET_DETAILS },
+      { snapshot, details: emptyHomeWidgetDetails() },
       Date.parse(snapshot.expiresAt)
     )
   );
@@ -397,7 +395,7 @@ export function widgetTimelineFrames(
   if (snapshot.status === 'signed_out' || snapshot.status === 'privacy') {
     return null;
   }
-  const data = homeData ?? { snapshot, details: EMPTY_HOME_WIDGET_DETAILS };
+  const data = homeData ?? { snapshot, details: emptyHomeWidgetDetails() };
   const now = Date.now();
   // WidgetKit renders the newest entry at or before `now` and never rewinds, so
   // a frame whose date has already passed sits behind the current one and only

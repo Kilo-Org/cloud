@@ -1,4 +1,6 @@
 import { describe, test, expect, beforeAll, beforeEach, afterAll, afterEach } from '@jest/globals';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
 import { randomBytes } from 'crypto';
 // Catalog-mode code reads the catalog snapshot through a process-wide cache. Stubbing those reads
 // keeps the cache unfilled for the listSupportedModels test, which stores its own metadata.
@@ -14,17 +16,35 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
       actual.getOpenRouterModelsMetadataFromDatabase
     ),
     getVercelModelsMetadataFromDatabase: jest.fn(actual.getVercelModelsMetadataFromDatabase),
-    getVercelModelsFromDatabase: jest.fn(actual.getVercelModelsFromDatabase),
+    getVercelLanguageModelIdsFromDatabase: jest.fn(actual.getVercelLanguageModelIdsFromDatabase),
   };
 });
 
-import { createCallerForUser } from '@/routers/test-utils';
+jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
+  getKiloEmbeddingModelCatalogFromDatabase: jest.fn(async () => null),
+}));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache', () => ({
+  ...jest.requireActual<typeof ByokDataKeyCache>(
+    '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache'
+  ),
+}));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/providers/openrouter'),
+  getOpenRouterTranscriptionModels: jest.fn(async () => ({ data: [] })),
+}));
+
+import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import type * as ByokDataKeyCache from '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
   getOpenRouterModelsMetadataFromDatabase,
-  getVercelModelsFromDatabase,
+  getVercelLanguageModelIdsFromDatabase,
   getVercelModelsMetadataFromDatabase,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models';
+import { getOpenRouterTranscriptionModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import {
@@ -36,9 +56,9 @@ import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/typ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE } from '@kilocode/app-shared/byok-errors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
-  ai_gateway_config,
   ai_gateway_metadata_cache,
   byok_api_keys,
   coding_plan_key_inventory,
@@ -49,8 +69,7 @@ import {
 import { eq, and, inArray, sql } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
-import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { BYOK_ENCRYPTION_KEY } from '@kilocode/web-shared/lib/config.server';
+import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { byokOwner, getByokKeyStates } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   isFakeByokKmsRequest,
@@ -149,16 +168,6 @@ describe('BYOK Router', () => {
       expect(ids).toContain('openrouter');
       expect(ids).not.toContain('codestral');
       expect(providers.every(provider => provider.name.length > 0)).toBe(true);
-    });
-
-    test('hides the experimental direct providers until the feature is enabled', async () => {
-      const caller = await createCallerForUser(ownerUser.id);
-
-      const providers = await caller.byok.listProviders({});
-      const ids = providers.map(provider => provider.id);
-
-      expect(ids).not.toContain('bedrock-byok');
-      expect(ids).not.toContain('vertex-byok');
     });
   });
 
@@ -822,6 +831,184 @@ describe('BYOK Router', () => {
       const keys = await caller.byok.list({ organizationId: organizationA.id });
       expect(keys).toHaveLength(2);
     });
+
+    test('create rejects a second key for the same provider with a clean conflict', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+
+      // The caller throws the TRPCError itself, so this reads the code and
+      // message the client receives: no driver text, SQL or envelope may leak.
+      async function expectCleanConflict(call: () => Promise<unknown>) {
+        const error = await call().then(
+          () => {
+            throw new Error('expected the duplicate key create to be rejected');
+          },
+          (thrown: unknown) => thrown
+        );
+        if (
+          typeof error !== 'object' ||
+          error === null ||
+          !('code' in error) ||
+          !('message' in error) ||
+          typeof error.message !== 'string'
+        ) {
+          throw new Error('expected the duplicate key create to reject with a code and message');
+        }
+        expect(error.code).toBe('CONFLICT');
+        expect(error.message).toBe(
+          'A key for this provider already exists. Remove it before you add another.'
+        );
+        for (const leak of ['Failed query', 'insert into', 'iv', 'wrapped_dek', 'arn:']) {
+          expect(error.message).not.toContain(leak);
+        }
+      }
+
+      const personal = await caller.byok.create({
+        provider_id: 'anthropic',
+        api_key: 'personal-anthropic-first',
+      });
+      const [personalBefore] = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.id, personal.id));
+
+      await expectCleanConflict(() =>
+        caller.byok.create({ provider_id: 'anthropic', api_key: 'personal-anthropic-second' })
+      );
+
+      const personalRows = await db
+        .select()
+        .from(byok_api_keys)
+        .where(
+          and(
+            eq(byok_api_keys.kilo_user_id, ownerUser.id),
+            eq(byok_api_keys.provider_id, 'anthropic')
+          )
+        );
+      expect(personalRows).toEqual([personalBefore]);
+      expect(decryptStoredKey(personalRows[0])).toBe('personal-anthropic-first');
+
+      // A user key and an organization key have different owners, so the
+      // personal conflict does not block the organization key for the provider.
+      const organization = await caller.byok.create({
+        organizationId: organizationA.id,
+        provider_id: 'anthropic',
+        api_key: 'organization-anthropic-first',
+      });
+      const [organizationBefore] = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.id, organization.id));
+      const logsBefore = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, organizationA.id))
+        .orderBy(organization_audit_logs.id);
+
+      await expectCleanConflict(() =>
+        caller.byok.create({
+          organizationId: organizationA.id,
+          provider_id: 'anthropic',
+          api_key: 'organization-anthropic-second',
+        })
+      );
+
+      const organizationRows = await db
+        .select()
+        .from(byok_api_keys)
+        .where(
+          and(
+            eq(byok_api_keys.organization_id, organizationA.id),
+            eq(byok_api_keys.provider_id, 'anthropic')
+          )
+        );
+      expect(organizationRows).toEqual([organizationBefore]);
+      expect(decryptStoredKey(organizationRows[0])).toBe('organization-anthropic-first');
+      const logsAfter = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, organizationA.id))
+        .orderBy(organization_audit_logs.id);
+      expect(logsAfter).toEqual(logsBefore);
+    });
+
+    test('create refuses a provider whose key the coding plan manages', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+
+      // The installed key is a coding-plan row, so the owner cannot remove it to
+      // make room: the refusal must name the plan, not ask for a removal.
+      const [managed] = await db
+        .insert(byok_api_keys)
+        .values({
+          kilo_user_id: ownerUser.id,
+          provider_id: 'anthropic',
+          encrypted_api_key_envelope: testByokEnvelope('coding-plan-anthropic-key'),
+          management_source: 'coding_plan',
+          created_by: ownerUser.id,
+        })
+        .returning();
+
+      await expect(
+        caller.byok.create({ provider_id: 'anthropic', api_key: 'personal-anthropic-key' })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE,
+      });
+
+      const personalRows = await db
+        .select()
+        .from(byok_api_keys)
+        .where(
+          and(
+            eq(byok_api_keys.kilo_user_id, ownerUser.id),
+            eq(byok_api_keys.provider_id, 'anthropic')
+          )
+        );
+      expect(personalRows).toEqual([managed]);
+
+      const [managedOrganization] = await db
+        .insert(byok_api_keys)
+        .values({
+          organization_id: organizationA.id,
+          provider_id: 'anthropic',
+          encrypted_api_key_envelope: testByokEnvelope('coding-plan-organization-key'),
+          management_source: 'coding_plan',
+          created_by: ownerUser.id,
+        })
+        .returning();
+      const logsBefore = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, organizationA.id))
+        .orderBy(organization_audit_logs.id);
+
+      await expect(
+        caller.byok.create({
+          organizationId: organizationA.id,
+          provider_id: 'anthropic',
+          api_key: 'organization-anthropic-key',
+        })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE,
+      });
+
+      const organizationRows = await db
+        .select()
+        .from(byok_api_keys)
+        .where(
+          and(
+            eq(byok_api_keys.organization_id, organizationA.id),
+            eq(byok_api_keys.provider_id, 'anthropic')
+          )
+        );
+      expect(organizationRows).toEqual([managedOrganization]);
+      const logsAfter = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, organizationA.id))
+        .orderBy(organization_audit_logs.id);
+      expect(logsAfter).toEqual(logsBefore);
+    });
   });
 
   describe('KMS envelope encryption', () => {
@@ -944,6 +1131,7 @@ describe('BYOK Router', () => {
       await expect(
         caller.byok.testApiKey({ organizationId: organizationA.id, id: created.id })
       ).resolves.toEqual({
+        outcome: 'unreadable-key',
         success: false,
         message: 'API key test failed: the stored key could not be read. Try again later.',
       });
@@ -1251,6 +1439,8 @@ describe('BYOK Router', () => {
           created_by: ownerUser.id,
           created_at: expect.any(String),
           updated_at: expect.any(String),
+          is_private_provider: false,
+          private_provider: null,
         });
         await expect(caller.byok.list(scope)).resolves.toEqual([created]);
 
@@ -1353,7 +1543,7 @@ describe('BYOK Router', () => {
       await expect(
         caller.byok.create({ ...scope, provider_id: 'bedrock', api_key })
       ).rejects.toMatchObject({
-        code: 'BAD_REQUEST',
+        code: 'UNPROCESSABLE_CONTENT',
         message: 'Invalid credentials for provider: bedrock',
       });
       const keysAfterCreate = await db
@@ -1364,7 +1554,7 @@ describe('BYOK Router', () => {
 
       await expect(caller.byok.update({ ...scope, id: created.id, api_key })).rejects.toMatchObject(
         {
-          code: 'BAD_REQUEST',
+          code: 'UNPROCESSABLE_CONTENT',
           message: 'Invalid credentials for provider: bedrock',
         }
       );
@@ -1447,7 +1637,7 @@ describe('BYOK Router', () => {
 
       const zai = await caller.byok.create({ provider_id: 'zai-coding', api_key: 'zai-key' });
       const morph = await caller.byok.create({ provider_id: 'morph-byok', api_key: 'morph-key' });
-      const martian = await caller.byok.create({ provider_id: 'martian', api_key: 'martian-key' });
+      const kimi = await caller.byok.create({ provider_id: 'kimi-coding', api_key: 'kimi-key' });
       const vercel = await caller.byok.create({ provider_id: 'openai', api_key: 'sk-test-key' });
 
       expect(zai).toMatchObject({
@@ -1455,7 +1645,7 @@ describe('BYOK Router', () => {
         supports_catalog_mode: true,
         can_change_catalog_mode: true,
       });
-      for (const key of [morph, martian, vercel]) {
+      for (const key of [morph, kimi, vercel]) {
         expect(key).toMatchObject({
           serve_catalog_models: false,
           supports_catalog_mode: false,
@@ -1479,7 +1669,7 @@ describe('BYOK Router', () => {
 
       expect(result['zai-coding']).toEqual(['GLM-4.7 (z-ai/glm-4.7)', 'GLM-5.2 (z-ai/glm-5.2)']);
       expect(result).not.toHaveProperty('morph-byok');
-      expect(result).not.toHaveProperty('martian');
+      expect(result).not.toHaveProperty('kimi-coding');
     });
 
     test('stores catalog mode in the key settings', async () => {
@@ -1573,7 +1763,7 @@ describe('BYOK Router', () => {
       // the listSupportedModels test.
       beforeEach(() => {
         jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({});
-        jest.mocked(getVercelModelsFromDatabase).mockResolvedValue(new Set());
+        jest.mocked(getVercelLanguageModelIdsFromDatabase).mockResolvedValue(new Set());
       });
 
       afterEach(() => {
@@ -1584,8 +1774,8 @@ describe('BYOK Router', () => {
           .mocked(getVercelModelsMetadataFromDatabase)
           .mockImplementation(actual.getVercelModelsMetadataFromDatabase);
         jest
-          .mocked(getVercelModelsFromDatabase)
-          .mockImplementation(actual.getVercelModelsFromDatabase);
+          .mocked(getVercelLanguageModelIdsFromDatabase)
+          .mockImplementation(actual.getVercelLanguageModelIdsFromDatabase);
       });
 
       async function createCatalogKey(
@@ -1732,6 +1922,58 @@ describe('BYOK Router', () => {
       );
     }
 
+    test.each(['empty', 'rejected', 'malformed'] as const)(
+      'does not fetch from Gateway when the selected platform key read is %s',
+      async failure => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const [key] = await db
+          .insert(byok_api_keys)
+          .values({
+            kilo_user_id: ownerUser.id,
+            provider_id: 'minimax',
+            encrypted_api_key_envelope: testByokEnvelope('synthetic-minimax-key'),
+            created_by: ownerUser.id,
+          })
+          .returning({ id: byok_api_keys.id });
+        const name = 'AI_GATEWAY_PROVIDER_API_KEY';
+        const previousReader = globalThis.__kilocodeServerSecretRead;
+        const read = jest.fn(async (keyName: string, fallback: string) => {
+          if (keyName !== name) return fallback;
+          if (failure === 'rejected') throw new Error('synthetic-private-reader-error');
+          if (failure === 'malformed') return 'prefix\nsynthetic-byok-header-marker';
+          return '';
+        });
+        // Keep cache traffic off the fetch spy without bypassing KMS decryption.
+        const dataKeyCache = jest.requireMock<typeof ByokDataKeyCache>(
+          '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache'
+        );
+        const cacheRead = jest.spyOn(dataKeyCache, 'getCachedByokDataKey').mockResolvedValue(null);
+        const cacheWrite = jest
+          .spyOn(dataKeyCache, 'cacheByokDataKey')
+          .mockResolvedValue(undefined);
+        const fakeKms = globalThis.fetch;
+        const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          if (isFakeByokKmsRequest(input)) return fakeKms(input, init);
+          throw new Error('unexpected upstream fetch');
+        });
+        installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+        try {
+          await expect(caller.byok.testApiKey({ id: key.id })).resolves.toMatchObject({
+            outcome: 'failed',
+            success: false,
+            detail: 'Gateway platform credential is unavailable',
+          });
+          expect(read).toHaveBeenCalledWith(name, '');
+          expect(fetchSpy.mock.calls.filter(([input]) => !isFakeByokKmsRequest(input))).toEqual([]);
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previousReader;
+          fetchSpy.mockRestore();
+          cacheWrite.mockRestore();
+          cacheRead.mockRestore();
+        }
+      }
+    );
+
     test.each([
       { owner: 'user', providerId: 'openrouter' },
       { owner: 'organization', providerId: 'vercel-ai-gateway' },
@@ -1767,8 +2009,12 @@ describe('BYOK Router', () => {
         );
 
       try {
-        await expect(caller.byok.testApiKey({ id: key.id })).resolves.toMatchObject({
+        await expect(caller.byok.testApiKey({ id: key.id })).resolves.toEqual({
+          outcome: 'ok',
+          provider: 'openrouter',
+          model: 'openai/gpt-5-nano',
           success: true,
+          message: 'API key test success. Provider: openrouter. Model: openai/gpt-5-nano.',
         });
 
         const upstreamCalls = fetchSpy.mock.calls.filter(([input]) =>
@@ -1804,6 +2050,7 @@ describe('BYOK Router', () => {
 
       try {
         await expect(caller.byok.testApiKey({ id: key.id })).resolves.toEqual({
+          outcome: 'rejected',
           success: false,
           message:
             'API key test failed: Vercel AI Gateway rejected this API key. Check that the key is correct and has not been revoked.',
@@ -1813,6 +2060,37 @@ describe('BYOK Router', () => {
         )!;
         expect(String(url)).toMatch(/^https:\/\/ai-gateway\.vercel\.sh\//);
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer revoked-vercel-key');
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    test('a client that reads only the legacy pair still gets the old sentence', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const key = await caller.byok.create({
+        provider_id: 'vercel-ai-gateway',
+        api_key: 'revoked-legacy-vercel-key',
+      });
+      const fakeKms = globalThis.fetch;
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) =>
+        isFakeByokKmsRequest(input)
+          ? fakeKms(input, init)
+          : new Response(
+              JSON.stringify({
+                error: { message: 'Invalid API key', type: 'authentication_error' },
+              }),
+              { status: 401, headers: { 'content-type': 'application/json' } }
+            )
+      );
+
+      try {
+        const result = await caller.byok.testApiKey({ id: key.id });
+
+        expect(result.outcome).toBe('rejected');
+        expect(result.success).toBe(false);
+        expect(result.message).toBe(
+          'API key test failed: Vercel AI Gateway rejected this API key. Check that the key is correct and has not been revoked.'
+        );
       } finally {
         fetchSpy.mockRestore();
       }
@@ -1897,104 +2175,161 @@ describe('BYOK Router', () => {
         );
       }
     });
+
+    describe('System One, embedding and transcription models', () => {
+      type Metadata = Awaited<ReturnType<typeof getOpenRouterModelsMetadataFromDatabase>>;
+      const decisions = { output_modalities: ['decisions'] };
+      const systemOne = { id: 'acme/system-one-fixture', name: 'System One Fixture' };
+      const systemOneOpen = { id: 'acme/system-one-open', name: 'System One Open' };
+      const embedding = { id: 'acme/embedding-fixture', name: 'Embedding Fixture' };
+      const transcription = { id: 'acme/transcription-fixture', name: 'Transcription Fixture' };
+      const systemOneEntry = 'System One Fixture, System One (acme/system-one-fixture)';
+      const systemOneOpenEntry = 'System One Open, System One (acme/system-one-open)';
+      const embeddingEntry = 'Embedding Fixture, embeddings (acme/embedding-fixture)';
+      const transcriptionEntry =
+        'Transcription Fixture, transcription (acme/transcription-fixture)';
+
+      // The catalog metadata is read through process-wide caches, so the metadata is stubbed to keep
+      // them unfilled for the test above.
+      beforeEach(() => {
+        const openRouterMetadata: Metadata = {
+          [systemOne.id]: { ...systemOne, architecture: decisions, endpoints: [] },
+          [systemOneOpen.id]: { ...systemOneOpen, architecture: decisions, endpoints: [] },
+          '~acme/system-one-alias': {
+            id: '~acme/system-one-alias',
+            name: 'System One Alias',
+            architecture: decisions,
+            endpoints: [],
+          },
+          'acme/system-one-free:free': {
+            id: 'acme/system-one-free:free',
+            name: 'System One Free',
+            architecture: decisions,
+            endpoints: [],
+          },
+        };
+        const vercelMetadata: Metadata = {
+          [systemOne.id]: {
+            ...systemOne,
+            type: 'evaluation',
+            endpoints: [{ provider_name: 'bedrock' }],
+          },
+          // Vercel serves this model as a language model, not as an evaluation model.
+          [systemOneOpen.id]: { ...systemOneOpen, type: 'language', endpoints: [] },
+          [embedding.id]: {
+            ...embedding,
+            type: 'embedding',
+            endpoints: [{ provider_name: 'openai' }],
+          },
+          [transcription.id]: { ...transcription, type: 'transcription', endpoints: [] },
+        };
+        jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(openRouterMetadata);
+        jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue(vercelMetadata);
+        jest.mocked(getVercelLanguageModelIdsFromDatabase).mockResolvedValue(new Set());
+        jest.mocked(getKiloEmbeddingModelCatalogFromDatabase).mockResolvedValue({
+          defaultModel: embedding.id,
+          models: [embedding, { id: 'acme/embedding-free:free', name: 'Embedding Free' }],
+          aliases: {},
+        } as Awaited<ReturnType<typeof getKiloEmbeddingModelCatalogFromDatabase>>);
+        jest.mocked(getOpenRouterTranscriptionModels).mockResolvedValue({
+          data: [transcription, { id: 'acme/transcription-free:free', name: 'Transcription Free' }],
+        } as Awaited<ReturnType<typeof getOpenRouterTranscriptionModels>>);
+      });
+
+      afterEach(() => {
+        const actual = jest.requireActual<typeof GatewayModelsCache>(
+          '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
+        );
+        jest
+          .mocked(getOpenRouterModelsMetadataFromDatabase)
+          .mockImplementation(actual.getOpenRouterModelsMetadataFromDatabase);
+        jest
+          .mocked(getVercelModelsMetadataFromDatabase)
+          .mockImplementation(actual.getVercelModelsMetadataFromDatabase);
+        jest
+          .mocked(getVercelLanguageModelIdsFromDatabase)
+          .mockImplementation(actual.getVercelLanguageModelIdsFromDatabase);
+        jest.mocked(getKiloEmbeddingModelCatalogFromDatabase).mockResolvedValue(null);
+        jest.mocked(getOpenRouterTranscriptionModels).mockResolvedValue({ data: [] });
+      });
+
+      test('labels them by endpoint and lists them under the OpenRouter key', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const result = await caller.byok.listSupportedModels();
+
+        expect(result.openrouter).toEqual(
+          expect.arrayContaining([
+            systemOneEntry,
+            systemOneOpenEntry,
+            embeddingEntry,
+            transcriptionEntry,
+          ])
+        );
+      });
+
+      test('lists them under Vercel keys only when Vercel serves the matching model type', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const result = await caller.byok.listSupportedModels();
+
+        expect(result['vercel-ai-gateway']).toEqual(
+          expect.arrayContaining([systemOneEntry, embeddingEntry])
+        );
+        expect(result['vercel-ai-gateway']).not.toContain(systemOneOpenEntry);
+        expect(result['vercel-ai-gateway']).not.toContain(transcriptionEntry);
+        expect(result.bedrock).toContain(systemOneEntry);
+        expect(result.bedrock).not.toContain(embeddingEntry);
+        expect(result.openai).toContain(embeddingEntry);
+        expect(result.openai).not.toContain(systemOneEntry);
+        expect(result.openai).not.toContain(transcriptionEntry);
+      });
+
+      test('skips free models and aliases', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const result = await caller.byok.listSupportedModels();
+
+        const entries = Object.values(result).flat();
+        expect(entries.filter(entry => entry.includes('System One Alias, System One'))).toEqual([]);
+        expect(entries.filter(entry => entry.includes('System One Free, System One'))).toEqual([]);
+        expect(entries.filter(entry => entry.includes('Embedding Free'))).toEqual([]);
+        expect(entries.filter(entry => entry.includes('Transcription Free'))).toEqual([]);
+      });
+
+      test('lists the other models when the transcription models cannot be read', async () => {
+        jest
+          .mocked(getOpenRouterTranscriptionModels)
+          .mockRejectedValue(new Error('OpenRouter is down'));
+
+        const caller = await createCallerForUser(ownerUser.id);
+        const result = await caller.byok.listSupportedModels();
+
+        expect(result.openrouter).toEqual(expect.arrayContaining([systemOneEntry, embeddingEntry]));
+        expect(result.openrouter).not.toContain(transcriptionEntry);
+      });
+    });
   });
 
-  describe('direct cloud providers', () => {
-    async function enableExperimentalByok(organizationIds: string[]) {
-      await db
-        .insert(ai_gateway_config)
-        .values({ config: { organization_features: { experimental_byok: organizationIds } } })
-        .onConflictDoUpdate({
-          target: ai_gateway_config.id,
-          set: { config: { organization_features: { experimental_byok: organizationIds } } },
-        });
+  test('rejects keys for the removed direct Bedrock and Vertex AI providers', async () => {
+    const caller = await createCallerForUser(ownerUser.id);
+
+    for (const provider_id of ['bedrock-byok', 'vertex-byok']) {
+      await expect(
+        caller.byok.create({
+          organizationId: organizationA.id,
+          // Installed clients may still send the removed ids.
+          provider_id: provider_id as never,
+          api_key: JSON.stringify(BEDROCK_IAM_CREDENTIALS),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     }
-
-    afterEach(async () => {
-      await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
-    });
-
-    test('creates direct Bedrock and Vertex keys for an organization with the feature', async () => {
-      await enableExperimentalByok([organizationA.id]);
-      const caller = await createCallerForUser(ownerUser.id);
-
-      await expect(
-        caller.byok.experimentalByokEnabled({ organizationId: organizationA.id })
-      ).resolves.toBe(true);
-      await expect(
-        caller.byok.create({
-          organizationId: organizationA.id,
-          provider_id: 'bedrock-byok',
-          api_key: JSON.stringify(BEDROCK_IAM_CREDENTIALS),
-        })
-      ).resolves.toMatchObject({ provider_id: 'bedrock-byok' });
-      await expect(
-        caller.byok.create({
-          organizationId: organizationA.id,
-          provider_id: 'vertex-byok',
-          api_key: JSON.stringify({
-            type: 'service_account',
-            project_id: 'example-project',
-            private_key: 'private-key',
-            client_email: 'gateway@example-project.iam.gserviceaccount.com',
-          }),
-        })
-      ).resolves.toMatchObject({ provider_id: 'vertex-byok' });
-    });
-
-    test('rejects malformed direct cloud credentials', async () => {
-      await enableExperimentalByok([organizationA.id]);
-      const caller = await createCallerForUser(ownerUser.id);
-
-      await expect(
-        caller.byok.create({
-          organizationId: organizationA.id,
-          provider_id: 'bedrock-byok',
-          api_key: '{"accessKeyId":"AKIA"}',
-        })
-      ).rejects.toThrow('Invalid credentials for provider: bedrock-byok');
-      await expect(
-        caller.byok.create({
-          organizationId: organizationA.id,
-          provider_id: 'vertex-byok',
-          api_key: '{"project_id":"p"}',
-        })
-      ).rejects.toThrow('Invalid credentials for provider: vertex-byok');
-    });
-
-    test('rejects direct cloud keys for personal accounts and organizations without the feature', async () => {
-      await enableExperimentalByok([organizationB.id]);
-      const caller = await createCallerForUser(ownerUser.id);
-
-      await expect(caller.byok.experimentalByokEnabled({})).resolves.toBe(false);
-      await expect(
-        caller.byok.experimentalByokEnabled({ organizationId: organizationA.id })
-      ).resolves.toBe(false);
-      await expect(
-        caller.byok.create({
-          provider_id: 'bedrock-byok',
-          api_key: JSON.stringify(BEDROCK_IAM_CREDENTIALS),
-        })
-      ).rejects.toThrow('Provider bedrock-byok is not available yet.');
-      await expect(
-        caller.byok.create({
-          organizationId: organizationA.id,
-          provider_id: 'bedrock-byok',
-          api_key: JSON.stringify(BEDROCK_IAM_CREDENTIALS),
-        })
-      ).rejects.toThrow('Provider bedrock-byok is not available yet.');
-      await expect(
-        caller.byok.create({ provider_id: 'nvidia-byok', api_key: 'nvidia-key' })
-      ).resolves.toMatchObject({ provider_id: 'nvidia-byok' });
-    });
   });
 
   describe('deprecated codestral provider', () => {
-    test('declines to test a legacy codestral key with a deprecation message', async () => {
+    test('declines to test a legacy codestral key as deprecated', async () => {
       const caller = await createCallerForUser(ownerUser.id);
       const key = await caller.byok.create({ provider_id: 'codestral', api_key: 'stored-secret' });
 
       await expect(caller.byok.testApiKey({ id: key.id })).resolves.toEqual({
+        outcome: 'deprecated-provider',
         success: false,
         message: 'Codestral is deprecated and its API key can no longer be tested.',
       });
@@ -2014,14 +2349,13 @@ describe('BYOK Router', () => {
     });
 
     async function createInstalledMiniMaxKey() {
-      const encrypted = encryptApiKey('installed-minimax-key', BYOK_ENCRYPTION_KEY);
       const [inventory] = await db
         .insert(coding_plan_key_inventory)
         .values({
           plan_id: 'minimax-token-plan-plus',
           provider_id: 'minimax',
           upstream_plan_id: 'minimax-installed-plan',
-          encrypted_api_key: encrypted,
+          ...sealedInventoryColumns('installed-minimax-key'),
           credential_fingerprint: crypto.randomUUID(),
           status: 'assigned',
           assigned_to_user_id: ownerUser.id,
@@ -2058,14 +2392,13 @@ describe('BYOK Router', () => {
     }
 
     async function createInstalledBytePlusKey() {
-      const encrypted = encryptApiKey('installed-byteplus-key', BYOK_ENCRYPTION_KEY);
       const [inventory] = await db
         .insert(coding_plan_key_inventory)
         .values({
           plan_id: 'byteplus-coding-plan-team-lite',
           provider_id: 'byteplus-coding',
           upstream_plan_id: 'byteplus-installed-plan',
-          encrypted_api_key: encrypted,
+          ...sealedInventoryColumns('installed-byteplus-key'),
           credential_fingerprint: crypto.randomUUID(),
           status: 'assigned',
           assigned_to_user_id: ownerUser.id,
@@ -2261,6 +2594,64 @@ describe('BYOK Router', () => {
       // Verify key still exists
       const keys = await callerB.byok.list({ organizationId: organizationB.id });
       expect(keys).toHaveLength(1);
+    });
+  });
+
+  // Storing, replacing and removing an organization key need a real owner or
+  // billing-manager membership. A platform admin on a browser session, with
+  // support access off, still reads the keys through the guarded staff path.
+  describe('organization key writes by a platform admin without a membership', () => {
+    const previousSupport = process.env.SUPPORT_ACCESS_ENABLED;
+    let staffUser: User;
+
+    beforeAll(async () => {
+      delete process.env.SUPPORT_ACCESS_ENABLED;
+      staffUser = await insertTestUser({ is_admin: true });
+    });
+
+    afterAll(() => {
+      if (previousSupport === undefined) delete process.env.SUPPORT_ACCESS_ENABLED;
+      else process.env.SUPPORT_ACCESS_ENABLED = previousSupport;
+    });
+
+    test('refuses create, update and delete and keeps the owner key and flow', async () => {
+      const ownerCaller = await createCallerForUser(ownerUser.id);
+      const staffCaller = await createSessionCallerForUser(staffUser.id);
+      const organizationId = organizationA.id;
+      const ownerKey = await ownerCaller.byok.create({
+        organizationId,
+        provider_id: 'anthropic',
+        api_key: 'owner-key',
+      });
+
+      // The guarded staff path admits this caller for a read.
+      const listed = await staffCaller.byok.list({ organizationId });
+      expect(listed.map(key => key.id)).toEqual([ownerKey.id]);
+
+      const nonMember = {
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      };
+      await expect(
+        staffCaller.byok.create({ organizationId, provider_id: 'openai', api_key: 'staff-key' })
+      ).rejects.toMatchObject(nonMember);
+      await expect(
+        staffCaller.byok.update({ organizationId, id: ownerKey.id, api_key: 'staff-key' })
+      ).rejects.toMatchObject(nonMember);
+      await expect(
+        staffCaller.byok.delete({ organizationId, id: ownerKey.id })
+      ).rejects.toMatchObject(nonMember);
+
+      const rows = await db
+        .select()
+        .from(byok_api_keys)
+        .where(eq(byok_api_keys.organization_id, organizationId));
+      expect(rows.map(row => row.id)).toEqual([ownerKey.id]);
+      expect(decryptStoredKey(rows[0])).toBe('owner-key');
+
+      await expect(ownerCaller.byok.delete({ organizationId, id: ownerKey.id })).resolves.toEqual({
+        success: true,
+      });
     });
   });
 });

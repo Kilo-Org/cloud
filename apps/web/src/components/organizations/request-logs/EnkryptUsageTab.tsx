@@ -24,12 +24,13 @@ import {
 } from '@/lib/request-logs/filters';
 import { useTRPC } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
-import { ABSENT_CELL, ToneBadge } from './detail-primitives';
+import { ABSENT_CELL, LabelHint, ToneBadge } from './detail-primitives';
 import {
   GUARDRAIL_LABELS,
   OUTCOMES,
   firedDetectorsLabel,
   type EnkryptGuardrail,
+  ENKRYPT_LATENCY_HINT,
   type EnkryptUsageRow,
 } from './enkrypt-usage-labels';
 import { EnkryptRequestSheet } from './EnkryptRequestSheet';
@@ -61,12 +62,11 @@ const GUARDRAIL_OPTIONS = (['input', 'output'] as const).map(guardrail => ({
 const COLUMNS = [
   { label: 'Time' },
   { label: 'User' },
-  { label: 'Model' },
   { label: 'Guardrail' },
   { label: 'Decision' },
   { label: 'Detectors fired' },
   { label: 'Charged', numeric: true },
-  { label: 'Added latency', numeric: true },
+  { label: 'Latency', numeric: true, hint: ENKRYPT_LATENCY_HINT },
   { label: 'Session' },
 ] as const;
 
@@ -120,11 +120,6 @@ function EnkryptUsageTableRow({
       <TableCell className="max-w-48">
         <div className="truncate" title={row.user.email ?? row.user.id}>
           {userLabel(row.user)}
-        </div>
-      </TableCell>
-      <TableCell className="max-w-56">
-        <div className="truncate font-mono text-xs" title={row.model ?? undefined}>
-          {row.model ?? ABSENT_CELL}
         </div>
       </TableCell>
       <TableCell>{GUARDRAIL_LABELS[row.guardrail]}</TableCell>
@@ -261,7 +256,14 @@ export function EnkryptUsageTab({
                     key={column.label}
                     className={cn('whitespace-nowrap', 'numeric' in column && 'text-right')}
                   >
-                    {column.label}
+                    {'hint' in column ? (
+                      <span className="inline-flex items-center gap-1">
+                        {column.label}
+                        <LabelHint label={column.label} hint={column.hint} />
+                      </span>
+                    ) : (
+                      column.label
+                    )}
                   </TableHead>
                 ))}
               </TableRow>

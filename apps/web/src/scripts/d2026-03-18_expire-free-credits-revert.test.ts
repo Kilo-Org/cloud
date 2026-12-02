@@ -19,7 +19,7 @@ import path from 'node:path';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
 import { inArray } from 'drizzle-orm';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 // ── Test user IDs ────────────────────────────────────────────────────────────
 
@@ -36,7 +36,7 @@ const ALL_USER_IDS = [USER_PARTIALLY_SPENT, USER_UNSPENT, USER_FULLY_SPENT, USER
 const MICRODOLLARS = 1_000_000;
 
 function makeUser(id: string, spent: number, acquired: number) {
-  return defineTestUser({
+  return defineTestUserInsert({
     id,
     google_user_email: `${id}@test.local`,
     stripe_customer_id: `stripe-${id}`,

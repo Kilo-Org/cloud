@@ -1,4 +1,15 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import {
+  createBearerCallerForUser,
+  createCallerForUser,
+  createSessionCallerForUser,
+} from '@/routers/test-utils';
+import {
+  ALLOWED_ADMIN_ADDRESS,
+  OFF_NETWORK_ADDRESS,
+  withAdminStepUpEnabled,
+  withEnforcedAdminNetwork,
+} from '@/tests/helpers/admin-network.helper';
+import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -21,6 +32,8 @@ import {
 } from '@/lib/integrations/platforms/github/pr-observations';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import { rootRouter } from '@/routers/root-router';
 import {
   getPrLinkVerificationKey,
   parseGitHubOwnerRepo,
@@ -32,7 +45,10 @@ import type {
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
 } from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
-import { ServiceFetchTimeoutError } from '@/lib/bounded-service-fetch';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  ServiceFetchTimeoutError,
+} from '@/lib/bounded-service-fetch';
 import { captureException } from '@sentry/nextjs';
 
 function enableSupportAccess(enabled: boolean) {
@@ -70,12 +86,12 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: jest.fn(async () => ({ token: 'test-cloud-agent-control-token' })),
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => {
-  const actual: Record<string, unknown> = jest.requireActual('@kilocode/web-shared/lib/tokens');
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual: Record<string, unknown> = jest.requireActual('@/lib/auth/kilo-token-signing');
   return {
     ...actual,
-    generateApiToken: jest.fn(() => 'test-api-token'),
-    generateInternalServiceToken: jest.fn(() => 'test-internal-token'),
+    generateApiToken: jest.fn(async () => 'test-api-token'),
+    generateInternalServiceToken: jest.fn(async () => 'test-internal-token'),
   };
 });
 
@@ -145,6 +161,20 @@ jest.mock('@/lib/session-ingest-client', () => {
     ...actual,
     fetchSessionMessagesPage: jest.fn(),
     fetchSessionDiff: jest.fn(),
+  };
+});
+
+// Keeps the real credential helper by default, so every other suite still sees
+// the legacy user id; one deadline test drives a slow mint through the mock.
+jest.mock('@/lib/auth/interactive-session-ingest', () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    '@/lib/auth/interactive-session-ingest'
+  );
+  return {
+    ...actual,
+    sessionIngestUserCredential: jest.fn(
+      actual.sessionIngestUserCredential as (...args: unknown[]) => unknown
+    ),
   };
 });
 
@@ -867,7 +897,164 @@ describe('cli-sessions-v2-router', () => {
       });
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
+        budgetMs: expect.any(Number),
       });
+    });
+
+    it('bounds a stalled history body by the upstream budget, before the outer deadline', async () => {
+      const startedBodyRead = Promise.withResolvers<void>();
+      const finishBody = Promise.withResolvers<void>();
+      const body = new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            startedBodyRead.resolve();
+            await finishBody.promise;
+            controller.enqueue(
+              new TextEncoder().encode(
+                JSON.stringify({ success: true, kiloSessionId: sessionId, history: null })
+              )
+            );
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const { fetchSessionMessagesPage: readPage } = jest.requireActual<{
+        fetchSessionMessagesPage: typeof FetchSessionMessagesPageType;
+      }>('@/lib/session-ingest-client');
+      fetchSessionMessagesPage.mockImplementationOnce(readPage);
+      const upstream = jest.spyOn(global, 'fetch').mockResolvedValue(new Response(body));
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const path = 'cliSessionsV2.getSessionMessagesPage';
+      const url = new URL(`http://localhost/api/trpc/${path}`);
+      url.searchParams.set('input', JSON.stringify({ session_id: sessionId }));
+      const headersList = new Headers({
+        'x-kilo-client': 'mobile',
+        'x-kilo-app-platform': 'ios',
+        'x-kilo-app-version': '99.0.0',
+      });
+
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+      try {
+        const pending = fetchRequestHandler({
+          endpoint: '/api/trpc',
+          req: new Request(url, { headers: headersList }),
+          router: rootRouter,
+          createContext: () => ({ user: regularUser, headersList }),
+        });
+        let settled = false;
+        const observed = pending.then(response => {
+          settled = true;
+          return response;
+        });
+        const earlyResponse = await Promise.race([startedBodyRead.promise, observed]);
+        if (earlyResponse)
+          throw new Error(`HTTP ${earlyResponse.status} before the history body read`);
+        // The body is bounded by the upstream budget, so the read settles here
+        // instead of waiting for the outer 10 s control-plane deadline.
+        await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+
+        const response = await pending;
+        expect(settled).toBe(true);
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({
+          error: { data: { code: 'SERVICE_UNAVAILABLE' } },
+        });
+      } finally {
+        finishBody.resolve();
+        jest.useRealTimers();
+        upstream.mockRestore();
+        log.mockRestore();
+      }
+    });
+
+    it('shares one upstream deadline between the credential mint and the page fetch', async () => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ cloud_agent_session_id: 'agent_session_deadline_fixture' })
+        .where(eq(cli_sessions_v2.session_id, sessionId));
+      const mintStarted = Promise.withResolvers<void>();
+      const credential = jest.requireMock('@/lib/auth/interactive-session-ingest') as {
+        sessionIngestUserCredential: jest.Mock;
+      };
+      credential.sessionIngestUserCredential.mockImplementationOnce(async () => {
+        mintStarted.resolve();
+        // Virtual time: the fake clock below owns this delay, so the suite
+        // never waits 5 s of wall time.
+        const slowMint = Promise.withResolvers<void>();
+        setTimeout(slowMint.resolve, 5_000);
+        await slowMint.promise;
+        return regularUser.id;
+      });
+      let streamStateStarted = false;
+      mockGetSession.mockImplementationOnce(async () => {
+        streamStateStarted = true;
+        return { latestEventId: null };
+      });
+
+      const { fetchSessionMessagesPage: readPage } = jest.requireActual<{
+        fetchSessionMessagesPage: typeof FetchSessionMessagesPageType;
+      }>('@/lib/session-ingest-client');
+      fetchSessionMessagesPage.mockImplementationOnce(readPage);
+      const fetchStarted = Promise.withResolvers<void>();
+      const neverAnswers = Promise.withResolvers<Response>();
+      const upstream = jest.spyOn(global, 'fetch').mockImplementation(() => {
+        fetchStarted.resolve();
+        return neverAnswers.promise;
+      });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const url = new URL('http://localhost/api/trpc/cliSessionsV2.getSessionMessagesPage');
+      url.searchParams.set('input', JSON.stringify({ session_id: sessionId }));
+      const headersList = new Headers();
+
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+      try {
+        const pending = fetchRequestHandler({
+          endpoint: '/api/trpc',
+          req: new Request(url, { headers: headersList }),
+          router: rootRouter,
+          createContext: () => ({ user: regularUser, headersList }),
+        });
+        let settled = false;
+        void pending.then(() => {
+          settled = true;
+        });
+
+        await mintStarted.promise;
+        // The independent stream-state read is already in flight while the
+        // mint is still pending instead of waiting behind it.
+        const flushed = Promise.withResolvers<void>();
+        setImmediate(flushed.resolve);
+        await flushed.promise;
+        expect(streamStateStarted).toBe(true);
+
+        // A 5 s mint leaves the fetch only the 3 s left of the shared budget,
+        // so the whole read settles at 8 s instead of 5 s + a fresh 8 s.
+        await jest.advanceTimersByTimeAsync(5_000);
+        await fetchStarted.promise;
+        expect(upstream).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(2_999);
+        expect(settled).toBe(false);
+        await jest.advanceTimersByTimeAsync(1);
+
+        const response = await pending;
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({
+          error: { data: { code: 'SERVICE_UNAVAILABLE' } },
+        });
+      } finally {
+        jest.useRealTimers();
+        upstream.mockRestore();
+        log.mockRestore();
+        errorLog.mockRestore();
+        mockGetSession.mockReset();
+        mockGetSession.mockRejectedValue(new Error('not mocked'));
+        await db
+          .update(cli_sessions_v2)
+          .set({ cloud_agent_session_id: null })
+          .where(eq(cli_sessions_v2.session_id, sessionId));
+      }
     });
 
     it('projects the parent session id so a client needs no second session read', async () => {
@@ -1065,6 +1252,7 @@ describe('cli-sessions-v2-router', () => {
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 25,
         before: validCursor,
+        budgetMs: expect.any(Number),
       });
     });
 
@@ -1084,6 +1272,7 @@ describe('cli-sessions-v2-router', () => {
       // positive limit and never falls back to the legacy unbounded scan.
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
+        budgetMs: expect.any(Number),
       });
     });
 
@@ -1106,6 +1295,7 @@ describe('cli-sessions-v2-router', () => {
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
         before: validCursor,
+        budgetMs: expect.any(Number),
       });
     });
 
@@ -1438,6 +1628,7 @@ describe('cli-sessions-v2-router', () => {
           });
           expect(fetchSessionMessagesPage).toHaveBeenCalledWith(stored_id, regularUser.id, {
             limit: 50,
+            budgetMs: expect.any(Number),
           });
         } finally {
           await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, stored_id));
@@ -1990,43 +2181,172 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('list preserves platform-admin access without organization membership', async () => {
-      const adminSessionId = 'ses_read_auth_admin_1234';
-      await db.insert(cli_sessions_v2).values({
-        session_id: adminSessionId,
-        kilo_user_id: adminUser.id,
-        organization_id: testOrganization.id,
-        created_on_platform: 'cloud-agent',
+    describe('platform-admin view without organization membership', () => {
+      const adminOrganizationSessionId = 'ses_read_auth_admin_1234';
+      const adminPersonalSessionId = 'ses_read_auth_admin_personal_1234';
+      const adminOrganizationGitUrl = 'https://github.com/kilo/admin-organization-repository';
+      const searchTitle = 'admin-cross-org-search';
+      const updatedSince = '2026-01-01T00:00:00.000Z';
+
+      beforeEach(async () => {
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: adminOrganizationSessionId,
+            kilo_user_id: adminUser.id,
+            organization_id: testOrganization.id,
+            created_on_platform: 'cloud-agent',
+            title: searchTitle,
+            git_url: adminOrganizationGitUrl,
+          },
+          {
+            session_id: adminPersonalSessionId,
+            kilo_user_id: adminUser.id,
+            created_on_platform: 'cloud-agent',
+            title: searchTitle,
+          },
+        ]);
+        // Another member's session in the same organization.
+        await db
+          .update(cli_sessions_v2)
+          .set({ title: searchTitle })
+          .where(eq(cli_sessions_v2.session_id, organizationSessionId));
       });
 
-      try {
-        const caller = await createCallerForUser(adminUser.id);
-        const result = await caller.cliSessionsV2.list({});
-
-        expect(result.cliSessions.map(session => session.session_id)).toContain(adminSessionId);
-      } finally {
-        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, adminSessionId));
-      }
-    });
-
-    it('support access removes the platform-admin cross-organization list bypass', async () => {
-      const adminSessionId = 'ses_read_auth_admin_enforce_1234';
-      await db.insert(cli_sessions_v2).values({
-        session_id: adminSessionId,
-        kilo_user_id: adminUser.id,
-        organization_id: testOrganization.id,
-        created_on_platform: 'cloud-agent',
+      afterEach(async () => {
+        await db
+          .delete(cli_sessions_v2)
+          .where(
+            inArray(cli_sessions_v2.session_id, [
+              adminOrganizationSessionId,
+              adminPersonalSessionId,
+            ])
+          );
       });
 
-      enableSupportAccess(true);
-      try {
-        const caller = await createCallerForUser(adminUser.id);
-        const result = await caller.cliSessionsV2.list({});
-        expect(result.cliSessions.map(session => session.session_id)).not.toContain(adminSessionId);
-      } finally {
-        enableSupportAccess(false);
-        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, adminSessionId));
+      function expectOrdinaryRows(sessionIds: string[]) {
+        expect(sessionIds).toContain(adminPersonalSessionId);
+        expect(sessionIds).not.toContain(adminOrganizationSessionId);
+        expect(sessionIds).not.toContain(organizationSessionId);
       }
+
+      async function expectOrdinaryDefaultView(
+        caller: Awaited<ReturnType<typeof createCallerForUser>>
+      ) {
+        const listed = await caller.cliSessionsV2.list({});
+        expectOrdinaryRows(listed.cliSessions.map(session => session.session_id));
+
+        const searched = await caller.cliSessionsV2.search({ search_string: searchTitle });
+        expect(searched.results.map(session => session.session_id)).toEqual([
+          adminPersonalSessionId,
+        ]);
+
+        const recent = await caller.cliSessionsV2.recentRepositories({ updatedSince });
+        expect(recent.repositories.map(repository => repository.gitUrl)).not.toContain(
+          adminOrganizationGitUrl
+        );
+      }
+
+      it('keeps the membership predicate for a bearer caller', async () => {
+        await expectOrdinaryDefaultView(await createBearerCallerForUser(adminUser.id));
+      });
+
+      it('serves the ordinary default view to an off-network browser session without a proof', async () => {
+        await withEnforcedAdminNetwork(() =>
+          withAdminStepUpEnabled(async () => {
+            const caller = await createSessionCallerForUser(adminUser.id, {
+              headers: OFF_NETWORK_ADDRESS,
+            });
+            await expectOrdinaryDefaultView(caller);
+          })
+        );
+      });
+
+      it('serves the same ordinary default view with support access on', async () => {
+        enableSupportAccess(true);
+        try {
+          await expectOrdinaryDefaultView(await createSessionCallerForUser(adminUser.id));
+        } finally {
+          enableSupportAccess(false);
+        }
+      });
+
+      it('refuses an explicit organization view from an off-network browser session', async () => {
+        await withEnforcedAdminNetwork(async () => {
+          const caller = await createSessionCallerForUser(adminUser.id, {
+            headers: OFF_NETWORK_ADDRESS,
+          });
+          const refusal = {
+            code: 'FORBIDDEN',
+            message: expect.stringContaining('Cloudflare WARP'),
+          };
+          const organizationId = testOrganization.id;
+
+          await expect(caller.cliSessionsV2.list({ organizationId })).rejects.toMatchObject(
+            refusal
+          );
+          await expect(
+            caller.cliSessionsV2.search({ search_string: searchTitle, organizationId })
+          ).rejects.toMatchObject(refusal);
+          await expect(
+            caller.cliSessionsV2.recentRepositories({ updatedSince, organizationId })
+          ).rejects.toMatchObject(refusal);
+        });
+      });
+
+      it('refuses an explicit organization view without a step-up proof', async () => {
+        await withAdminStepUpEnabled(async () => {
+          const caller = await createSessionCallerForUser(adminUser.id);
+          const error: unknown = await caller.cliSessionsV2
+            .list({ organizationId: testOrganization.id })
+            .catch(caught => caught);
+
+          if (!(error instanceof TRPCError)) throw error;
+          expect(error.code).toBe('FORBIDDEN');
+          expect(error.cause).toBeInstanceOf(StepUpRequiredError);
+          expect(error.cause).toMatchObject({ actionClass: 'support_read' });
+        });
+      });
+
+      it('refuses an explicit organization view from a bearer caller', async () => {
+        const caller = await createBearerCallerForUser(adminUser.id);
+
+        await expect(
+          caller.cliSessionsV2.list({ organizationId: testOrganization.id })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED' }),
+        });
+      });
+
+      it('lets an admitted browser session see its own rows in the explicit organization', async () => {
+        await withEnforcedAdminNetwork(async () => {
+          const caller = await createSessionCallerForUser(adminUser.id, {
+            headers: ALLOWED_ADMIN_ADDRESS,
+          });
+          const organizationId = testOrganization.id;
+
+          const listed = await caller.cliSessionsV2.list({ organizationId });
+          expect(listed.cliSessions.map(session => session.session_id)).toEqual([
+            adminOrganizationSessionId,
+          ]);
+
+          const searched = await caller.cliSessionsV2.search({
+            search_string: searchTitle,
+            organizationId,
+          });
+          expect(searched.results.map(session => session.session_id)).toEqual([
+            adminOrganizationSessionId,
+          ]);
+
+          const recent = await caller.cliSessionsV2.recentRepositories({
+            updatedSince,
+            organizationId,
+          });
+          expect(recent.repositories.map(repository => repository.gitUrl)).toContain(
+            adminOrganizationGitUrl
+          );
+        });
+      });
     });
 
     it('search omits organization sessions after their creator loses membership', async () => {
@@ -3547,6 +3867,93 @@ describe('cli-sessions-v2-router', () => {
       const caller = await createCallerForUser(regularUser.id);
       const result = await caller.cliSessionsV2.search({ search_string: '  ' });
       expect(result.results).toEqual([]);
+    });
+
+    describe('stored branch needle', () => {
+      const encodedBranchId = 'ses_search_branch_encoded_0001';
+      const plainBranchId = 'ses_search_branch_plain_0001';
+      const malformedBranchId = 'ses_search_branch_malformed_0001';
+      const ampBranchId = 'ses_search_branch_amp_0001';
+      const branchIds = [encodedBranchId, plainBranchId, malformedBranchId, ampBranchId];
+
+      beforeEach(async () => {
+        await db.insert(cli_sessions_v2).values([
+          {
+            session_id: encodedBranchId,
+            kilo_user_id: regularUser.id,
+            created_on_platform: 'cloud-agent',
+            title: 'encoded branch row',
+            git_url: 'https://github.com/kilo/branch-decode-repo',
+            git_branch: 'fix/%E8%AB%8B%E6%B1%82%E6%9B%B8',
+          },
+          {
+            session_id: plainBranchId,
+            kilo_user_id: regularUser.id,
+            created_on_platform: 'cloud-agent',
+            title: 'plain branch row',
+            git_url: 'https://github.com/kilo/branch-decode-repo',
+            git_branch: 'fix/checkout-retries',
+          },
+          {
+            session_id: malformedBranchId,
+            kilo_user_id: regularUser.id,
+            created_on_platform: 'cloud-agent',
+            title: 'malformed branch row',
+            git_url: 'https://github.com/kilo/branch-decode-repo',
+            git_branch: 'fix/100%',
+          },
+          {
+            session_id: ampBranchId,
+            kilo_user_id: regularUser.id,
+            created_on_platform: 'cloud-agent',
+            title: 'encoded ampersand branch row',
+            git_url: 'https://github.com/kilo/branch-decode-repo',
+            git_branch: 'fix/a%26b',
+          },
+        ]);
+      });
+
+      afterEach(async () => {
+        await db.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.session_id, branchIds));
+      });
+
+      it('matches the decoded branch the row paints, and the stored branch', async () => {
+        const caller = await createCallerForUser(regularUser.id);
+
+        // The row paints `fix/請求書`, so both the branch text a person reads
+        // and the stored percent-encoded ref must find the row.
+        const decoded = await caller.cliSessionsV2.search({ search_string: '請求書' });
+        expect(decoded.results.map(s => s.session_id)).toEqual([encodedBranchId]);
+        const readable = await caller.cliSessionsV2.search({ search_string: 'fix/請求書' });
+        expect(readable.results.map(s => s.session_id)).toEqual([encodedBranchId]);
+
+        // The unrelated branch stays out of both, and still matches its own.
+        expect(decoded.results.map(s => s.session_id)).not.toContain(plainBranchId);
+        expect(readable.results.map(s => s.session_id)).not.toContain(plainBranchId);
+        const plain = await caller.cliSessionsV2.search({ search_string: 'checkout' });
+        expect(plain.results.map(s => s.session_id)).toEqual([plainBranchId]);
+
+        // A lone `%` is stored literally, so the raw arm still matches it.
+        const malformed = await caller.cliSessionsV2.search({ search_string: '100%' });
+        expect(malformed.results.map(s => s.session_id)).toEqual([malformedBranchId]);
+      });
+
+      it('matches a stored escape of an ASCII character the row paints decoded', async () => {
+        const caller = await createCallerForUser(regularUser.id);
+
+        // The row paints `fix/a&b` while the ref stores `fix/a%26b`, so the
+        // encoded arm must be the decoder's inverse, not `encodeURI`, which
+        // leaves `&` literal and would miss this row.
+        const amp = await caller.cliSessionsV2.search({ search_string: 'a&b' });
+        expect(amp.results.map(s => s.session_id)).toEqual([ampBranchId]);
+
+        const readable = await caller.cliSessionsV2.search({ search_string: 'fix/a&b' });
+        expect(readable.results.map(s => s.session_id)).toEqual([ampBranchId]);
+
+        // The stored form still matches through the raw arm.
+        const stored = await caller.cliSessionsV2.search({ search_string: 'a%26b' });
+        expect(stored.results.map(s => s.session_id)).toEqual([ampBranchId]);
+      });
     });
   });
 

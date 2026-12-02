@@ -19,6 +19,8 @@
     "local_protocol": "http",
     "ip": "0.0.0.0",
   },
+  // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+  // (services/sts/test/repo/worker-configs.ts).
   "observability": {
     "enabled": false,
     "head_sampling_rate": 1,
@@ -55,6 +57,12 @@
     },
   ],
   "vars": {
+    // Deployment environment shared with the token minters' `env` claim
+    // (`process.env.NODE_ENV` on the web app): admission refused on mismatch.
+    "ENVIRONMENT": "production",
+    // Runtime token audiences: `per-destination` mints one token per service;
+    // `combined` keeps the earlier multi-audience token as the rollout fallback.
+    "RUNTIME_TOKEN_AUDIENCE_MODE": "per-destination",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     "GITHUB_APP_SLUG": "kiloconnect",
     "GITHUB_APP_BOT_USER_ID": "240665456",
@@ -64,11 +72,14 @@
     "CLI_TIMEOUT_SECONDS": "900",
     "REAPER_INTERVAL_MS": "300000",
     "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments",
+    "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts",
     // The web origins that open /stream and /terminal. The staging web target
     // reaches this Worker too, because cloud-agent-next has no staging
     // deployment of its own.
     "WS_ALLOWED_ORIGINS": "https://app.kilo.ai,https://api.kilo.ai,https://staging-app.kilo.ai",
     "KILO_SESSION_INGEST_URL": "https://ingest.kilosessions.ai",
+    // SESSION_INGEST_CALLER_AUTH is unset (legacy, X-Internal-Secret): set `binding` only once
+    // Session Ingest authorizes the SESSION_INGEST binding's props.caller. src/session-ingest-caller-auth.ts.
     "TOOL_CGROUP_RESERVE_MB": "2048",
     "TOOL_CGROUP_CPU_WEIGHT": "50",
     "TOOL_CGROUP_SERVER_CPU_WEIGHT": "75",
@@ -80,6 +91,24 @@
     "VERCEL_SANDBOX_RUNTIME": "node24",
     "VERCEL_SANDBOX_INITIAL_TIMEOUT_MS": "300000",
     "VERCEL_SANDBOX_EXTEND_DURATION_MS": "600000",
+    // Where every runtime secret read goes: `secrets-store` (the Worker secret and Secrets Store
+    // binding below) or `sts` (the bundle over the `STS` binding). An absent value means
+    // `secrets-store`; any other value refuses every read. The `sts` source never falls back to
+    // the legacy binding.
+    "SECRETS_SOURCE": "sts",
+    "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
+    "USER_BEARER_ACCEPT": "legacy-and-uts",
+    // Inbound service credentials (decision D59), each edge independent: the Code Review binding
+    // caller, the Hono `/internal/*` routes and the tRPC guard with its balance bypasses.
+    // `legacy-and-*` keeps every legacy caller admitted while the named credential is verified;
+    // unset one to return that edge to legacy-only (rollback). src/internal-caller-auth.ts,
+    // src/internal-route-auth.ts and src/internal-service-auth.ts.
+    "INTERNAL_API_CALLER_ACCEPT": "legacy-and-binding",
+    "INTERNAL_ROUTES_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    // The one STS environment (`env` claim and issuer) service tokens must carry. The `/internal`
+    // metadata document answers only while a guard above admits STS.
+    "STS_ENVIRONMENT": "production",
   },
   "placement": { "mode": "smart" },
   "ai": { "binding": "AI" },
@@ -113,11 +142,22 @@
       "binding": "SESSION_INGEST",
       "service": "session-ingest",
       "entrypoint": "SessionIngestRPC",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
+      "binding": "WEBHOOK_AGENT_INGEST",
+      "service": "cloudflare-webhook-agent-ingest",
+      "props": { "caller": "cloud-agent-next" },
     },
     {
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+    },
+    {
+      "binding": "SECURITY_AUTO_ANALYSIS",
+      "service": "security-auto-analysis",
+      "props": { "caller": "cloud-agent-next" },
     },
     {
       "binding": "NOTIFICATIONS",
@@ -128,6 +168,23 @@
       "binding": "CONTAINER_USAGE_METER",
       "service": "container-usage-meter",
       "entrypoint": "ContainerUsageMeter",
+    },
+    // STS serves the runtime secret bundle and mints this Worker's outbound service tokens over
+    // the account-internal binding. `props.caller` is what STS authorizes on and must equal this
+    // Worker's top-level name; services/sts/policy/cloud-agent-next.yaml grants the names, the
+    // audiences and the scopes. Nothing reads the bundle while SECRETS_SOURCE is `secrets-store`,
+    // and nothing mints while every outbound switch (ENVIRONMENT.md) is unset.
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "cloud-agent-next" },
     },
   ],
   "secrets_store_secrets": [
@@ -172,6 +229,10 @@
       "binding": "R2_BUCKET",
       "bucket_name": "kilocode-sessions",
     },
+    {
+      "binding": "WORKSPACE_ARTIFACTS_BUCKET",
+      "bucket_name": "cloud-agent-workspace-artifacts",
+    },
   ],
   // Native Cloudflare Containers is the only sandbox runtime. The retired
   // SDK-backed sandbox classes keep no container or binding; their historical
@@ -209,6 +270,10 @@
         "name": "SANDBOX_SESSION",
       },
       {
+        "class_name": "CloudAgentWorkspace",
+        "name": "CLOUD_AGENT_WORKSPACE",
+      },
+      {
         "class_name": "SandboxContainers",
         "name": "SANDBOX_CONTAINERS",
       },
@@ -219,6 +284,10 @@
       {
         "class_name": "VercelSnapshotBuild",
         "name": "VERCEL_SNAPSHOT_BUILD",
+      },
+      {
+        "class_name": "PreviewTunnel",
+        "name": "PREVIEW_TUNNEL",
       },
     ],
   },
@@ -293,6 +362,15 @@
         "SandboxCodeReviewContainment",
       ],
     },
+    {
+      "new_sqlite_classes": ["CloudAgentWorkspace"],
+      "tag": "v16",
+    },
+    // Cloudflare refuses `wrangler rollback` to a version before this migration.
+    {
+      "new_sqlite_classes": ["PreviewTunnel"],
+      "tag": "v17",
+    },
   ],
   /**
    * Hyperdrive Bindings
@@ -342,20 +420,28 @@
   "env": {
     "dev": {
       "name": "cloud-agent-next-dev",
+      "logpush": true,
       // Do not inherit the top-level custom-domain route. `wrangler dev` takes its
       // origin host from the first route, which would hide the preview Host.
       "routes": [],
+      "workers_dev": false,
+      "preview_urls": false,
+      // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+      // (services/sts/test/repo/worker-configs.ts).
+      "observability": { "traces": { "enabled": false } },
       "triggers": {
-        "crons": ["17 2 * * *", "*/5 * * * *"],
+        "crons": [],
       },
       "hyperdrive": [
         {
           "binding": "HYPERDRIVE",
-          "id": "624ec80650dd414199349f4e217ddb10",
+          "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
         },
       ],
       "vars": {
+        "ENVIRONMENT": "development",
+        "RUNTIME_TOKEN_AUDIENCE_MODE": "per-destination",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
         "KILO_OPENROUTER_BASE": "http://localhost:3000/api",
         "GITHUB_APP_SLUG": "kiloconnect-development",
@@ -367,6 +453,7 @@
         "CLI_TIMEOUT_SECONDS": "900",
         "REAPER_INTERVAL_MS": "300000",
         "R2_ATTACHMENTS_BUCKET": "cloud-agent-attachments-dev",
+        "WORKSPACE_ARTIFACTS_BUCKET_NAME": "cloud-agent-workspace-artifacts-dev",
         "WS_ALLOWED_ORIGINS": "http://localhost:3000,http://host.docker.internal:3000",
         "KILO_SESSION_INGEST_URL": "http://localhost:8800",
         "CONTAINER_BILLING_HEARTBEAT_SECONDS": "60",
@@ -383,6 +470,7 @@
           "binding": "SESSION_INGEST",
           "service": "session-ingest",
           "entrypoint": "SessionIngestRPC",
+          "props": { "caller": "cloud-agent-next" },
         },
         {
           "binding": "GIT_TOKEN_SERVICE",
@@ -404,13 +492,20 @@
         {
           "binding": "INTERNAL_API_SECRET_PROD",
           "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "INTERNAL_API_SECRET_PROD",
+          // A config that binds STS may not read a production-named store secret from a
+          // non-production block (services/sts/test/repo/worker-configs.ts), and this block
+          // points every base URL at localhost. The store already holds the development copy.
+          "secret_name": "INTERNAL_API_SECRET_DEV",
         },
       ],
       "r2_buckets": [
         {
           "binding": "R2_BUCKET",
           "bucket_name": "kilocode-sessions-dev",
+        },
+        {
+          "binding": "WORKSPACE_ARTIFACTS_BUCKET",
+          "bucket_name": "cloud-agent-workspace-artifacts-dev",
         },
         {
           "binding": "RUNTIME_RELEASE_BUCKET",
@@ -448,6 +543,10 @@
             "name": "SANDBOX_SESSION",
           },
           {
+            "class_name": "CloudAgentWorkspace",
+            "name": "CLOUD_AGENT_WORKSPACE",
+          },
+          {
             "class_name": "SandboxContainers",
             "name": "SANDBOX_CONTAINERS",
           },
@@ -458,6 +557,10 @@
           {
             "class_name": "VercelSnapshotBuild",
             "name": "VERCEL_SNAPSHOT_BUILD",
+          },
+          {
+            "class_name": "PreviewTunnel",
+            "name": "PREVIEW_TUNNEL",
           },
         ],
       },

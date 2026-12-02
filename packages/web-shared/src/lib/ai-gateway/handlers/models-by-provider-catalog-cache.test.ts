@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type { EffectiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import type * as ModelAllowModule from '@kilocode/web-shared/lib/model-allow.server';
 
 // The snapshot cache belongs to the handler module, so every test loads its own
 // instance through `loadHandlers` and starts from a cold cache. The factories
@@ -20,6 +21,9 @@ jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ readDb: mockReadDb, db: {} }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: mockGetUserFromAuth }));
 jest.mock('@kilocode/web-shared/lib/model-allow.server', () => ({
+  getEligibleProviderRoutes: jest.requireActual<typeof ModelAllowModule>(
+    '@kilocode/web-shared/lib/model-allow.server'
+  ).getEligibleProviderRoutes,
   isModelRestrictionExempt: jest.fn(async () => false),
   getModelInferenceProviders: jest.fn(async () => undefined),
 }));
@@ -33,8 +37,8 @@ jest.mock(
         memberGrant: {
           mode: 'selected',
           includeOrganizationBaseline: false,
-          modelAllowList: [],
-          providerAllowList: ['alpha'],
+          modelAllowList: new Set<string>(),
+          providerAllowList: new Set(['alpha']),
         },
         policyRevision: 1,
         customLlmGrantee: { organizationId: 'org-1', groupIds: [] },
@@ -103,8 +107,10 @@ describe('catalog snapshot cache shared by both handlers', () => {
   test('serves repeated requests to both handlers from one snapshot read', async () => {
     const { handleModelsByProviderRequest, handleProvidersRequest } = await loadHandlers();
 
-    const modelsBody = await handleModelsByProviderRequest().then(response => response.json());
-    await handleModelsByProviderRequest();
+    const modelsBody = await handleModelsByProviderRequest(new Request('http://localhost')).then(
+      response => response.json()
+    );
+    await handleModelsByProviderRequest(new Request('http://localhost'));
     const providersBody = await handleProvidersRequest().then(response => response.json());
 
     expect(mockReadDb.select).toHaveBeenCalledTimes(1);
@@ -121,7 +127,7 @@ describe('catalog snapshot cache shared by both handlers', () => {
   test('re-reads the snapshot once the TTL has passed', async () => {
     const { handleModelsByProviderRequest, handleProvidersRequest } = await loadHandlers();
 
-    await handleModelsByProviderRequest();
+    await handleModelsByProviderRequest(new Request('http://localhost'));
     jest.spyOn(Date, 'now').mockReturnValue(Date.now() + SNAPSHOT_TTL_MS + 1);
 
     await handleProvidersRequest();
@@ -136,7 +142,7 @@ describe('catalog snapshot cache shared by both handlers', () => {
     });
     const { handleModelsByProviderRequest, handleProvidersRequest } = await loadHandlers();
 
-    const orgResponse = await handleModelsByProviderRequest();
+    const orgResponse = await handleModelsByProviderRequest(new Request('http://localhost'));
     const orgBody = await orgResponse.json();
     const providersBody = await handleProvidersRequest().then(response => response.json());
 
@@ -165,7 +171,9 @@ describe('catalog snapshot cache shared by both handlers', () => {
     mockSnapshotRow([]);
     const { handleModelsByProviderRequest, handleProvidersRequest } = await loadHandlers();
 
-    await expect(handleModelsByProviderRequest()).rejects.toThrow(/No models data found/);
+    await expect(handleModelsByProviderRequest(new Request('http://localhost'))).rejects.toThrow(
+      /No models data found/
+    );
 
     mockSnapshotRow([{ data: snapshot }]);
     jest.spyOn(Date, 'now').mockReturnValue(Date.now() + FAILURE_BACKOFF_MS + 1);

@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Sesi ejen anda ada kemas kini",
-      "chatMessage": "Anda ada mesej baharu",
-      "instanceLifecycle": "Contoh anda ada kemas kini",
-      "scheduledAction": "Tindakan berjadual ada kemas kini",
       "lowBalance": "Baki anda memerlukan perhatian",
       "spendAlert": "Perbelanjaan anda memerlukan perhatian",
       "securityFinding": "Penemuan keselamatan memerlukan perhatian",
       "securityUpdate": "Semakan keselamatan ada kemas kini",
-      "activeAgentsGlanceable": "Ejen aktif ada kemas kini"
+      "agentBriefing": "Laporan aktiviti agen anda sudah sedia",
+      "activeAgentsGlanceable": "Ejen aktif ada kemas kini",
+      "accountSecurity": "Terdapat aktiviti keselamatan pada akaun anda"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Tanpa Tajuk",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Penemuan keselamatan baharu ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritikal",
+      "high": "Tinggi",
+      "medium": "Sederhana",
+      "low": "Rendah"
+    },
     "securityFindingSlaWarning": {
       "title": "Amaran SLA"
     },
     "securityFindingSlaBreach": {
       "title": "Pelanggaran SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Semakan keselamatan ada kemas kini"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} sudah sedia",
-      "body": "Ketik untuk mula bersembang."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} gagal dimulakan",
-      "body": "Permulaan gagal."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} akan dimulakan semula tidak lama lagi",
-      "body": "Berjadual untuk dimulakan semula pada {{when}}."
-    },
-    "restartCancelled": {
-      "title": "Mulakan semula {{instanceName}} dibatalkan",
-      "body": "Mulakan semula yang dijadualkan sebelum ini telah dibatalkan."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} akan dinaik taraf tidak lama lagi",
-      "bodyWithTag": "Naik taraf ke {{targetImageTag}} pada {{when}}.",
-      "bodyWithoutTag": "Naik taraf berjadual pada {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "Naik taraf {{instanceName}} dibatalkan",
-      "body": "Naik taraf yang dijadualkan sebelum ini telah dibatalkan."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Kunci laluan ditambah pada akaun anda"
+      },
+      "passkeyRemoved": {
+        "title": "Kunci laluan dialih keluar daripada akaun anda"
+      },
+      "signInMethodLinked": {
+        "title": "Kaedah log masuk ditambah pada akaun anda"
+      },
+      "signInMethodUnlinked": {
+        "title": "Kaedah log masuk dialih keluar daripada akaun anda"
+      },
+      "deviceSignInApproved": {
+        "title": "Log masuk peranti diluluskan"
+      },
+      "apiKeyReset": {
+        "title": "Token API ditetapkan semula"
+      },
+      "browserSessionsRevoked": {
+        "title": "Dilog keluar daripada semua pelayar"
+      },
+      "deviceSessionRevoked": {
+        "title": "Peranti dilog keluar daripada akaun anda"
+      },
+      "signInResetBySupport": {
+        "title": "Log masuk ditetapkan semula oleh sokongan Kilo"
+      },
+      "newSignIn": {
+        "title": "Log masuk baharu ke akaun anda"
+      },
+      "body": {
+        "deviceAndLocation": "Daripada {{device}} berhampiran {{location}}. Bukan anda? Semak keselamatan akaun anda sekarang.",
+        "device": "Daripada {{device}}. Bukan anda? Semak keselamatan akaun anda sekarang.",
+        "location": "Berhampiran {{location}}. Bukan anda? Semak keselamatan akaun anda sekarang.",
+        "unknown": "Bukan anda? Semak keselamatan akaun anda sekarang.",
+        "selfNamedDevice": "Daripada peranti yang menamakan dirinya \"{{name}}\". Bukan anda? Semak keselamatan akaun anda sekarang.",
+        "support": "Dilakukan oleh sokongan Kilo. Jika anda tidak memintanya, hubungi sokongan."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Sesi Kilo anda sedia untuk dikawal daripada telefon anda"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

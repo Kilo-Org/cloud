@@ -1,9 +1,14 @@
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  adminProcedure,
+  baseProcedure,
+  createTRPCRouter,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import {
   organizationMemberProcedure,
   organizationBillingMutationProcedure,
+  organizationBillingMemberMutationProcedure,
   organizationMemberMutationProcedure,
   OrganizationIdInputSchema,
   ensureOrganizationAccess,
@@ -11,9 +16,7 @@ import {
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
-import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { recordElevatedOrganizationAdminAction } from '@/lib/admin/admin-action-audit';
+import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   getGitHubConnectionStatusForOwner,
   getIntegrationForOrganization,
@@ -33,7 +36,7 @@ import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
 import { fetchAllGitHubRepositoriesForOrganization } from '@/lib/cloud-agent/github-integration-helpers';
 import { fetchGitLabRepositoriesForOrganization } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
-import { createDefaultCodeReviewConfig } from '@/lib/code-reviews/core/default-config';
+import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
 import { isCouncilEntitledForOrganization } from '@/lib/code-reviews/core/council-entitlement';
 import {
@@ -366,17 +369,6 @@ async function ensureBitbucketWorkspaceWebhook(input: {
   }
 }
 
-// The rotated secret is returned to the caller, so an elevated admin rotation
-// is recorded durably. The secret itself is never logged.
-async function recordGitLabSecretRotation(ctx: TRPCContext, organizationId: string) {
-  await recordElevatedOrganizationAdminAction(ctx, {
-    organizationId,
-    requiredRoles: ORGANIZATION_BILLING_ROLES,
-    action: 'organization.gitlab_webhook_secret.rotate',
-    message: 'Rotated GitLab webhook secret (new secret returned to the caller)',
-  });
-}
-
 export const organizationReviewAgentRouter = createTRPCRouter({
   createManualReviewJob: organizationMemberMutationProcedure
     .input(CreateManualReviewJobInputSchema)
@@ -416,15 +408,18 @@ export const organizationReviewAgentRouter = createTRPCRouter({
       };
     }),
 
-  triggerBitbucketCodeReview: baseProcedure
+  // Kilo admins only: the admin guard checks the role, the network and step-up;
+  // the organization check below still applies.
+  triggerBitbucketCodeReview: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.bitbucket.code_review.trigger',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(TriggerBitbucketCodeReviewInputSchema)
     .mutation(async ({ input, ctx }) => {
-      if (!ctx.user.is_admin) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Admin access required',
-        });
-      }
       await ensureOrganizationAccess(ctx, input.organizationId);
 
       try {
@@ -438,6 +433,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
           actor_name: ctx.user.google_user_name,
+          details: { id: 'reviewAgent.platform', platform: 'bitbucket' },
           message: `Manually requested Bitbucket Code Reviewer for ${input.pullRequestUrl}`,
         });
         return result;
@@ -839,6 +835,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'reviewAgent.config',
+            platform,
+            style: input.reviewStyle,
+          },
           message: `Updated Review Agent configuration for ${platform} (style: ${input.reviewStyle})${webhookSyncResult ? `, webhooks: ${webhookSyncResult.created} created, ${webhookSyncResult.deleted} deleted` : ''}`,
         });
 
@@ -1189,6 +1190,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'reviewAgent.config',
+            platform,
+            ...(merged.reviewStyle === undefined ? {} : { style: merged.reviewStyle }),
+          },
           message: `Patched Review Agent configuration for ${platform} (style: ${merged.reviewStyle ?? 'unknown'})${webhookSyncResult ? `, webhooks: ${webhookSyncResult.created} created, ${webhookSyncResult.deleted} deleted` : ''}`,
         });
 
@@ -1310,22 +1316,15 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           } else {
             didChange = false;
           }
-        } else if (existingConfig) {
-          await setAgentEnabled(input.organizationId, 'code_review', platform, input.isEnabled);
-          // Re-toggling to the same value is a no-op and must not be audited.
-          didChange = existingConfig.is_enabled !== input.isEnabled;
-        } else if (input.isEnabled) {
-          await upsertAgentConfig({
-            organizationId: input.organizationId,
-            agentType: 'code_review',
-            platform,
-            isEnabled: true,
-            createdBy: ctx.user.id,
-            config: createDefaultCodeReviewConfig(),
-          });
-          didChange = true;
         } else {
-          didChange = false;
+          const toggle = await setCodeReviewEnabled({
+            owner,
+            platform,
+            isEnabled: input.isEnabled,
+            createdBy: ctx.user.id,
+          });
+          // Re-toggling to the same value is a no-op and must not be audited.
+          didChange = toggle.changed;
         }
         await clearCodeReviewActionRequiredState({ owner, platform });
 
@@ -1338,6 +1337,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             actor_id: ctx.user.id,
             actor_email: ctx.user.google_user_email,
             actor_name: ctx.user.google_user_name,
+            details: { id: 'reviewAgent.platform', platform },
             message: `${input.isEnabled ? 'Enabled' : 'Disabled'} AI Code Review Agent for ${platform}`,
           });
         }
@@ -1369,7 +1369,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * Scope is per-org: only this integration's metadata is touched. See
    * P1-D-32.
    */
-  rotateGitLabWebhookSecret: organizationBillingMutationProcedure
+  rotateGitLabWebhookSecret: organizationBillingMemberMutationProcedure
     .input(OrganizationIdInputSchema)
     .mutation(async ({ input, ctx }) => {
       const organizationId = input.organizationId;
@@ -1407,9 +1407,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
           actor_name: ctx.user.google_user_name,
+          details: { id: 'reviewAgent.secretRotated', updated: 0, errors: 0 },
           message: 'Rotated GitLab webhook secret (no Kilo-managed webhooks to re-sync)',
         });
-        await recordGitLabSecretRotation(ctx, organizationId);
         return {
           webhookSecret: newSecret,
           webhookSync: {
@@ -1493,10 +1493,14 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         actor_id: ctx.user.id,
         actor_email: ctx.user.google_user_email,
         actor_name: ctx.user.google_user_name,
+        details: {
+          id: 'reviewAgent.secretRotated',
+          updated: webhookSyncResult.updated,
+          errors: webhookSyncResult.errors.length,
+        },
         message: `Rotated GitLab webhook secret (webhooks: ${webhookSyncResult.updated} updated, ${webhookSyncResult.errors.length} errors)`,
       });
 
-      await recordGitLabSecretRotation(ctx, organizationId);
       return {
         webhookSecret: newSecret,
         webhookSync: webhookSyncResult,

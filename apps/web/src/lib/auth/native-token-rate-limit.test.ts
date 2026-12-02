@@ -1,11 +1,10 @@
 import { checkRateLimit } from '@vercel/firewall';
 import { captureMessage } from '@sentry/nextjs';
 import { createHmac } from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
 jest.mock('@vercel/firewall', () => ({ checkRateLimit: jest.fn() }));
 jest.mock('@sentry/nextjs', () => ({ captureMessage: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ NEXTAUTH_SECRET: 'test-secret' }));
 
 import {
   isNativeTokenAddressRateLimited,
@@ -104,7 +103,9 @@ describe('native token rate limits', () => {
 
   it('keys the account limit on an opaque digest of the user id', async () => {
     const request = createRequest();
-    const digest = createHmac('sha256', NEXTAUTH_SECRET).update('user-1').digest('base64url');
+    const digest = createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+      .update('user-1')
+      .digest('base64url');
 
     await isNativeTokenUserRateLimited(request, 'user-1');
 
@@ -128,6 +129,31 @@ describe('native token rate limits', () => {
 
     expect(await isNativeTokenUserRateLimited(createRequest(), 'user-1')).toBe(false);
     expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'native-token-user' is not configured",
+      { level: 'error', tags: { source: 'native_token_rate_limit' } }
+    );
+  });
+
+  it('reports an account answer the firewall could not evaluate and keeps the answer', async () => {
+    mockCheckRateLimit.mockResolvedValue({ rateLimited: true, error: 'blocked' });
+
+    expect(await isNativeTokenUserRateLimited(createRequest(), 'user-1')).toBe(true);
+    expect(mockCaptureMessage).toHaveBeenCalledTimes(1);
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'native-token-user' could not be evaluated",
+      { level: 'error', tags: { source: 'native_token_rate_limit' } }
+    );
+  });
+
+  it('lets the exchange finish on a blocked account answer that is not limited', async () => {
+    mockCheckRateLimit.mockResolvedValue({ rateLimited: false, error: 'blocked' });
+
+    expect(await isNativeTokenUserRateLimited(createRequest(), 'user-1')).toBe(false);
+    expect(mockCaptureMessage).toHaveBeenCalledWith(
+      "Firewall rate limit 'native-token-user' could not be evaluated",
+      { level: 'error', tags: { source: 'native_token_rate_limit' } }
+    );
+    expect(mockCaptureMessage).not.toHaveBeenCalledWith(
       "Firewall rate limit 'native-token-user' is not configured",
       { level: 'error', tags: { source: 'native_token_rate_limit' } }
     );

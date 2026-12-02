@@ -21,7 +21,7 @@ import { env, evictDurableObject, runInDurableObject, SELF } from 'cloudflare:te
 import { describe, expect, it } from 'vitest';
 
 import { FAKE_LLM_STATE_STORAGE_KEY, scenarioRegistry } from '../e2e/fake-llm-core.js';
-import { createWorkerEmit } from '../e2e/fake-llm-worker.js';
+import fakeLlmWorker, { createWorkerEmit } from '../e2e/fake-llm-worker.js';
 
 type FakeLlmTestEnv = {
   FAKE_LLM: DurableObjectNamespace;
@@ -273,6 +273,29 @@ describe('deployed fake llm worker', () => {
     await expect(res.json()).resolves.toEqual({ status: 'ok', service: 'fake-llm' });
   });
 
+  // check-access-closed.sh fails at once on this marker: a 401 that carries it
+  // came from the Worker, so the request was not stopped by Access.
+  it('marks its own model-route refusal so it cannot pass for an Access refusal', async () => {
+    const res = await SELF.fetch(`${ORIGIN}/`);
+    expect(res.status).toBe(401);
+    expect(res.headers.get('X-Cloud-Agent-E2E-Refusal')).toBe('fake-llm');
+  });
+
+  // The deployed fake runs with ENVIRONMENT unset and its Access audience set.
+  it('refuses a request without a valid Access assertion when deployed', async () => {
+    const deployedEnv = {
+      ...env,
+      ENVIRONMENT: 'production',
+      E2E_ACCESS_AUD: 'a'.repeat(64),
+      E2E_ACCESS_TEAM_DOMAIN: 'probe.cloudflareaccess.com',
+    } as unknown as Parameters<typeof fakeLlmWorker.fetch>[1];
+    for (const path of ['/health', '/test/requests', '/api/openrouter/models']) {
+      const res = await fakeLlmWorker.fetch(new Request(`${ORIGIN}${path}`), deployedEnv);
+      expect(res.status, path).toBe(403);
+      expect(res.headers.get('X-Cloud-Agent-E2E-Refusal'), path).toBe('access');
+    }
+  });
+
   it('guards /test/* with the DO counters behind the admin bearer', async () => {
     const before = await requestCounts();
 
@@ -390,9 +413,9 @@ describe('deployed fake llm worker', () => {
     expect(await drain(await chat('__fake__:echo:nope', ADMIN_TOKEN()))).toBe(401);
   });
 
-  it('rejects a policy-bearing model token', async () => {
-    const policyBearer = signToken({ tokenPurpose: 'human-api', credentialExchange: false });
-    expect(await drain(await chat('__fake__:echo:nope', policyBearer))).toBe(401);
+  it('rejects an organization-scoped model token', async () => {
+    const organizationBearer = signToken({ organizationId: 'org_e2e' });
+    expect(await drain(await chat('__fake__:echo:nope', organizationBearer))).toBe(401);
   });
 
   it('keeps the model credential out of /test/* and the admin token out of the model routes', async () => {

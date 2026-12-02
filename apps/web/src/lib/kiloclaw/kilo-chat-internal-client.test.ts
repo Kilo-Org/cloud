@@ -5,10 +5,6 @@
 process.env.KILO_CHAT_INTERNAL_URL = 'https://chat.kiloapps.io';
 process.env.NEXT_PUBLIC_KILO_CHAT_URL = 'https://chat.kiloapps.io';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
-}));
-
 import { postMessageAsUser } from './kilo-chat-internal-client';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -24,6 +20,17 @@ const VALID_PARAMS = {
   message: 'Hello from the install flow',
   source: 'install',
 };
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('postMessageAsUser (cloud → kilo-chat internal HTTP)', () => {
   afterEach(() => {

@@ -1,10 +1,15 @@
-import { env, reset, runInDurableObject } from 'cloudflare:test';
+import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
+import {
+  renewRuntimeAuthorization,
+  sealRuntimeAuthorization,
+} from '@kilocode/worker-utils/runtime-authorization';
+import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime-authorization';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallbackJob } from '../../src/callbacks/types.js';
-import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
+import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
 import { events } from '../../src/control-plane/session/sqlite-schema.js';
@@ -12,14 +17,22 @@ import { parseSessionMetadata } from '../../src/persistence/session-metadata.js'
 import { appRouter } from '../../src/router.js';
 import { sessionRuntimeLocator } from '../../src/sandbox-control/worktree-ownership.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
+import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js';
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
+import type { Env } from '../../src/types.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
+
+vi.mock(import('@kilocode/worker-utils/runtime-authorization'), async importOriginal => {
+  const actual = await importOriginal();
+  return { ...actual, renewRuntimeAuthorization: vi.fn(actual.renewRuntimeAuthorization) };
+});
 
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
 const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const USER_ID = 'user_c1a';
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
+const MEMBERSHIP_ID = 'membership_c1a';
 const NATIVE_KILO_TOKEN = 'native-kilo-token-user';
 const WORKER_URL = 'https://management.test';
 
@@ -45,11 +58,14 @@ function b64url(value: string): string {
   return btoa(value).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
-/** A Kilo token that decodes to `runtimeAuthorization` (modern authorization). */
-function runtimeAuthorizedKiloToken(): string {
+function unsignedKiloToken(claims: Record<string, unknown>): string {
   const header = b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }));
-  const payload = b64url(JSON.stringify({ runtimeAuthorization: { id: 'ra_1' } }));
+  const payload = b64url(JSON.stringify(claims));
   return `${header}.${payload}.sig`;
+}
+
+function runtimeAuthorizedKiloToken(): string {
+  return unsignedKiloToken({ runtimeAuthorization: { id: 'ra_1' } });
 }
 
 async function sealFor(sessionId: string, secret: string): Promise<string> {
@@ -66,7 +82,12 @@ async function sealFor(sessionId: string, secret: string): Promise<string> {
       issuedAt: new Date(now).toISOString(),
       delegationExpiresAt: new Date(now + 60 * 60_000).toISOString(),
       state: 'active',
-      bindings: { userPepperDigest: 'null', authorizationPepperDigest: 'null' },
+      bindings: {
+        userPepperDigest: 'null',
+        authorizationPepperDigest: 'null',
+        userMembershipId: MEMBERSHIP_ID,
+        authorizationUserMembershipId: MEMBERSHIP_ID,
+      },
       source: { admissionSource: 'user' },
     },
     secret
@@ -554,6 +575,279 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     });
   });
 
+  describe('model-preflight runtime renewal', () => {
+    async function fixture() {
+      const bindings = env as Env;
+      const sessionId = newSessionId();
+      const kiloId = kiloSessionId();
+      const stub = getSandboxSessionStub(bindings, USER_ID, sessionId);
+      await installPeer(stub, new FakeSandboxPeer());
+      const secret = 'test-nextauth-secret';
+      await runInDurableObject(stub, instance => {
+        Object.defineProperty(instance, 'env', {
+          value: {
+            ...instance.env,
+            NEXTAUTH_SECRET: secret,
+            HYPERDRIVE: { connectionString: 'fixture' },
+          },
+        });
+      });
+      const seal = await sealFor(sessionId, secret);
+      expect(
+        await stub.registerSessionFromMetadata({
+          metadata: metadata({
+            sessionId,
+            kiloSessionId: kiloId,
+            sandboxId: await generateSandboxId(sessionId),
+          }),
+          sandboxSelection: { provider: 'cloudflare-containers' },
+          runtimeAuthorizationSeal: seal,
+        })
+      ).toEqual({ success: true });
+      return { bindings, sessionId, kiloId, stub };
+    }
+
+    async function setLiveMembership(present: boolean) {
+      const actual = await vi.importActual<typeof RuntimeAuthorizationModule>(
+        '@kilocode/worker-utils/runtime-authorization'
+      );
+      vi.mocked(renewRuntimeAuthorization).mockImplementationOnce(input =>
+        actual.renewRuntimeAuthorization({
+          ...input,
+          adapters: {
+            getPrincipal: async ({ userId }) => ({
+              id: userId,
+              apiTokenPepper: null,
+              blockedAt: null,
+              blockedReason: null,
+              isBot: false,
+            }),
+            getMembership: async () =>
+              present ? { id: MEMBERSHIP_ID, role: 'member', organizationDeletedAt: null } : null,
+          },
+        })
+      );
+    }
+
+    function sendPrompt(
+      { bindings, sessionId, kiloId }: Awaited<ReturnType<typeof fixture>>,
+      id?: string
+    ) {
+      const request = new Request(`${WORKER_URL}/trpc/sendMessageV2`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          cloudAgentSessionId: sessionId,
+          messageId: id,
+          payload: { type: 'prompt', prompt: 'hello', mode: 'code', model: 'test/model' },
+        }),
+      });
+      return fetchRequestHandler({
+        endpoint: '/trpc',
+        req: request,
+        router: appRouter,
+        createContext: () => ({
+          request,
+          env: { ...bindings, KILOCODE_BACKEND_BASE_URL: 'https://model-catalog.invalid' },
+          userId: USER_ID,
+          authToken: unsignedKiloToken({ aud: 'cloud-agent-next' }),
+          validatedSessionAccess: {
+            cloudAgentSessionId: sessionId,
+            kiloUserId: USER_ID,
+            kiloSessionId: kiloId,
+            organizationId: ORG_ID,
+          },
+        }),
+      });
+    }
+
+    it('returns a terminal HTTP refusal before admitting a send whose renewal is revoked', async () => {
+      const session = await fixture();
+      await setLiveMembership(false);
+      const response = await sendPrompt(session, messageId());
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        error: {
+          message: 'Runtime authorization denied',
+          data: { code: 'FORBIDDEN', clientError: { code: 'FORBIDDEN', retryable: false } },
+        },
+      });
+      await expect(session.stub.getRuntimeToken('kilo-api', 'return-revoked')).resolves.toEqual({
+        type: 'revoked',
+      });
+      await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
+    });
+
+    it.each([
+      'internal error; reference = testref123',
+      'Durable Object reset because its code was updated.',
+    ])(
+      'returns HTTP 503 without admitting an unkeyed send after a token RPC failure: %s',
+      async message => {
+        const session = await fixture();
+        using tokenRpc = vi
+          .spyOn(SandboxSessionV2.prototype, 'getRuntimeToken')
+          .mockImplementation(async () => {
+            throw new Error(message);
+          });
+
+        const response = await sendPrompt(session);
+
+        expect(tokenRpc).toHaveBeenCalledExactlyOnceWith('kilo-api', 'return-revoked');
+        expect(response.status).toBe(503);
+        const body = await response.text();
+        expect(body).not.toContain(message);
+        expect(JSON.parse(body)).toMatchObject({
+          error: {
+            message: 'Could not check model availability for this session',
+            data: { code: 'SERVICE_UNAVAILABLE' },
+          },
+        });
+        await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
+      }
+    );
+
+    it('still renews valid authorization and does not misclassify an operational failure', async () => {
+      const { stub } = await fixture();
+      vi.mocked(renewRuntimeAuthorization).mockRejectedValueOnce(new Error('Issuer unavailable'));
+      await runInDurableObject(stub, async instance => {
+        await expect(instance.getRuntimeToken('kilo-api', 'return-revoked')).rejects.toThrow(
+          'Issuer unavailable'
+        );
+      });
+
+      await setLiveMembership(true);
+      const outcome = await stub.getRuntimeToken('kilo-api', 'return-revoked');
+      expect(typeof outcome).toBe('string');
+      const stored = await stub.getMetadata();
+      expect(outcome === stored?.auth.kilocodeToken).toBe(true);
+      expect(outcome !== runtimeAuthorizedKiloToken()).toBe(true);
+    });
+  });
+
+  it('serves a reusable stored token under an invalid issuer mode but never mints under it', async () => {
+    const secret = 'test-nextauth-secret';
+    const sessionId = newSessionId();
+    const stub = sessions.getByName(sessionId);
+    await runInDurableObject(stub, instance => {
+      instance.env.NEXTAUTH_SECRET = secret;
+      instance.env.WORKER_URL = WORKER_URL;
+      instance.sandboxPeerFor = () => new FakeSandboxPeer();
+    });
+    const admission = await stub.createSessionWithInitialAdmission({
+      metadata: metadata({
+        sessionId,
+        kiloSessionId: kiloSessionId(),
+        sandboxId: await generateSandboxId(sessionId),
+        kiloToken: runtimeAuthorizedKiloToken(),
+      }),
+      message: promptPayload(messageId()),
+      sandboxSelection: { provider: 'cloudflare-containers' },
+      runtimeAuthorizationSeal: await sealFor(sessionId, secret),
+    });
+    expect(admission.success).toBe(true);
+
+    const unsigned = (claims: Record<string, unknown>) =>
+      `${b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }))}.${b64url(JSON.stringify(claims))}.sig`;
+    const storeTokens = (expiresInMs: number, combined = false) =>
+      runInDurableObject(stub, async (instance, state) => {
+        const authorization = await state.storage.get<{ id: string }>('runtime_authorization');
+        const stored = await instance.getMetadata();
+        if (!authorization || !stored) throw new Error('Missing runtime authorization fixture');
+        const exp = Math.floor((Date.now() + expiresInMs) / 1000);
+        const token = (aud: string | string[]) =>
+          unsigned({ aud, exp, runtimeAuthorization: { id: authorization.id } });
+        const combinedToken = token(['kilo-api', 'kilo-gateway', 'session-ingest']);
+        const runtimeTokens = combined
+          ? {
+              'kilo-api': combinedToken,
+              'kilo-gateway': combinedToken,
+              'session-ingest': combinedToken,
+            }
+          : {
+              'kilo-api': token('kilo-api'),
+              'kilo-gateway': token('kilo-gateway'),
+              'session-ingest': token('session-ingest'),
+            };
+        const updated = {
+          ...stored,
+          auth: {
+            ...stored.auth,
+            kilocodeToken: runtimeTokens['kilo-api'],
+            runtimeTokens: combined ? undefined : runtimeTokens,
+          },
+        };
+        await state.storage.put('session_metadata', updated);
+        Object.assign(instance, { metadata: updated });
+        return runtimeTokens;
+      });
+    const setMode = (value: string) =>
+      runInDurableObject(stub, instance => {
+        Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: value });
+      });
+    const configured = await runInDurableObject(stub, instance =>
+      Reflect.get(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE')
+    );
+
+    const reusable = await storeTokens(30 * 60_000);
+    try {
+      await setMode('per-destinaton');
+      await runInDurableObject(stub, async instance => {
+        for (const destination of ['kilo-api', 'kilo-gateway', 'session-ingest'] as const) {
+          await expect(instance.getRuntimeToken(destination)).resolves.toBe(reusable[destination]);
+        }
+        // A caller without a destination never gets a split token, under any mode.
+        await expect(instance.getRuntimeToken()).rejects.toThrow(/per-destination/);
+      });
+      await setMode('per-destination');
+      await runInDurableObject(stub, async instance => {
+        await expect(instance.getRuntimeToken()).rejects.toThrow(
+          'Runtime token destination required'
+        );
+      });
+
+      const due = await storeTokens(60_000);
+      await setMode('per-destinaton');
+      await runInDurableObject(stub, async instance => {
+        await expect(instance.getRuntimeToken('kilo-gateway')).rejects.toThrow(/per-destination/);
+        expect((await instance.getMetadata())?.auth.runtimeTokens).toEqual(due);
+      });
+      await expect(stub.getRuntimeAuthorizationStatus()).resolves.toMatchObject({
+        state: 'active',
+      });
+
+      // A reusable combined token goes to a caller without a destination only
+      // in combined mode; an explicit destination still gets it in any mode.
+      const combined = await storeTokens(30 * 60_000, true);
+      await setMode('per-destinaton');
+      await runInDurableObject(stub, async instance => {
+        await expect(instance.getRuntimeToken('kilo-gateway')).resolves.toBe(
+          combined['kilo-gateway']
+        );
+        await expect(instance.getRuntimeToken()).rejects.toThrow(/per-destination/);
+      });
+      await setMode('per-destination');
+      await runInDurableObject(stub, async instance => {
+        await expect(instance.getRuntimeToken()).rejects.toThrow(
+          'Runtime token destination required'
+        );
+      });
+      await setMode('combined');
+      await runInDurableObject(stub, async instance => {
+        await expect(instance.getRuntimeToken()).resolves.toBe(combined['kilo-api']);
+      });
+    } finally {
+      await runInDurableObject(stub, instance => {
+        if (configured === undefined) {
+          Reflect.deleteProperty(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
+        } else {
+          Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: configured });
+        }
+      });
+    }
+  });
+
   it('rejects invalid modern proxy configuration without installing session or authorization state', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
@@ -754,7 +1048,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     await expect(stub.finishWorktreeDeletion(worktree)).resolves.toBeUndefined();
   });
 
-  it('purges on finish regardless of the informational worktree id and is idempotent', async () => {
+  it('purges the session for its own worktree id', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const worktree = worktreeId();
@@ -766,11 +1060,30 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       workspacePath: `/workspace/worktrees/${worktree}`,
     });
 
-    // A mismatched id is informational: begin validated identity, and the
-    // Sandbox DO already confirmed cleanup before finish runs.
     await expect(
       runInDurableObject(stub, instance => instance.finishWorktreeDeletion(worktreeId()))
-    ).resolves.toBeUndefined();
+    ).rejects.toThrow(/Worktree identity conflict/);
+    await expect(stub.getSession()).resolves.toMatchObject({ type: 'found' });
+    await expect(stub.getMetadata()).resolves.not.toBeNull();
+
+    await stub.finishWorktreeDeletion(worktree);
+    await expect(stub.getSession()).resolves.toEqual({ type: 'session-not-found' });
+  });
+
+  it('purges a registered session that stores no metadata', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = await registerSession({
+      sessionId,
+      sandboxId,
+      kiloSessionId: kiloSessionId(),
+    });
+    await runInDurableObject(stub, (_instance, state) => state.storage.delete('session_metadata'));
+    await evictAllDurableObjects();
+
+    await expect(stub.getSession()).resolves.toMatchObject({ type: 'found' });
+    await stub.finishWorktreeDeletion(worktreeId());
+
     await expect(stub.getSession()).resolves.toEqual({ type: 'session-not-found' });
   });
 

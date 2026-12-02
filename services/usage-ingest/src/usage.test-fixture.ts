@@ -1,4 +1,8 @@
-import type { UsageRecordRequest } from '@kilocode/usage-contracts';
+import {
+  RoutingUsageMetadataSchema,
+  toUsageRecordWireBody,
+  type UsageRecordRequest,
+} from '@kilocode/usage-contracts';
 
 export const usage: UsageRecordRequest = {
   core: {
@@ -13,34 +17,26 @@ export const usage: UsageRecordRequest = {
     provider: 'openrouter',
     model: 'synthetic-model',
     requested_model: 'synthetic-model',
-    cache_discount: null,
     has_error: false,
-    abuse_classification: 0,
     organization_id: null,
     inference_provider: null,
     project_id: null,
   },
   metadata: {
+    ...RoutingUsageMetadataSchema.parse({}),
     id: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
     message_id: 'msg-1',
     created_at: '2026-08-05T10:11:12.945Z',
     http_x_forwarded_for: null,
     http_x_vercel_ip_city: null,
     http_x_vercel_ip_country: null,
-    http_x_vercel_ip_latitude: null,
-    http_x_vercel_ip_longitude: null,
     http_x_vercel_ja4_digest: null,
-    user_prompt_prefix: '🙂',
-    system_prompt_prefix: null,
     system_prompt_length: null,
-    http_user_agent: null,
+    http_user_agent: 'synthetic-private-user-agent 🙂',
     max_tokens: null,
-    has_middle_out_transform: null,
     status_code: 200,
-    upstream_id: null,
     finish_reason: 'stop',
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     is_byok: null,
     is_user_byok: false,
@@ -59,9 +55,11 @@ export const usage: UsageRecordRequest = {
     market_cost: null,
     non_inference_cost: null,
     is_free: null,
-    abuse_delay: null,
-    abuse_downgraded_from: null,
+    system_prompt_kind: null,
   },
   prior_microdollar_usage: 0,
   posthog_distinct_id: null,
 };
+
+/** The usage as sent to the queue or the writer: with the retired usage keys filled in. */
+export const wireUsage = toUsageRecordWireBody(usage);

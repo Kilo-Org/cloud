@@ -10,7 +10,7 @@ import type { Provider } from './providers/types';
 import { createUserOpenRouterProvider } from './providers/definitions/openrouter';
 import { createUserVercelAiGatewayProvider } from './providers/definitions/vercel';
 
-// `countAndStoreEditUsage` schedules the usage write through `next/server`'s
+// `countAndStoreFimUsage` schedules the usage write through `next/server`'s
 // `after()` post-response hook, which only works in a request context. Replace
 // it with an immediate invocation so the test can await the work synchronously.
 jest.mock('next/server', () => ({
@@ -72,11 +72,9 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 
 import {
   captureProxyError,
-  countAndStoreEditUsage,
   countAndStoreFimUsage,
   countAndStoreEmbeddingUsage,
   countAndStoreTranscriptionUsage,
-  extractEditPromptInfo,
   extractEmbeddingPromptInfo,
   extractHeaderAndLimitLength,
   extractReasoningSetting,
@@ -86,11 +84,11 @@ import {
   lastUserPromptText,
   makeErrorReadable,
   parseEmbeddingUsageFromResponse,
-  parseEditUsageFromResponse,
   parseTranscriptionUsageFromResponse,
   requestedLogprobs,
   requestedSamples,
   claudeBillingReconnectResponse,
+  claudeBillingUnavailableResponse,
 } from './llm-proxy-helpers';
 import { createControlledClock } from '@kilocode/web-shared/tests/helpers/timed-body.helper';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
@@ -110,6 +108,30 @@ describe('claudeBillingReconnectResponse', () => {
     expect(body.error_type).toBe(ProxyErrorType.byok_error);
     expect(body.message).toContain('An organization owner must link Claude billing again');
     expect(body.message).toContain(`/organizations/${organizationId}/byok`);
+    expect(body.error).toBe(body.message);
+  });
+});
+
+describe('claudeBillingUnavailableResponse', () => {
+  it('emits the caller message verbatim as a 400', async () => {
+    const message = "Claude billing is temporarily unavailable on Kilo's side.";
+    const response = claudeBillingUnavailableResponse(message);
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('retry-after')).toBeNull();
+    const body = (await response.json()) as { error: string; error_type: string; message: string };
+    expect(body.error_type).toBe(ProxyErrorType.byok_error);
+    expect(body.message).toBe(message);
+    expect(body.error).toBe(body.message);
+  });
+
+  it('emits the caller message verbatim as a retryable 503', async () => {
+    const response = claudeBillingUnavailableResponse('Some retryable reason.', true);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('1');
+    const body = (await response.json()) as { error: string; message: string };
+    expect(body.message).toBe('Some retryable reason.');
     expect(body.error).toBe(body.message);
   });
 });
@@ -304,175 +326,11 @@ describe('getOrganizationProviderPrivacy', () => {
 });
 
 describe('extractEmbeddingPromptInfo', () => {
-  it('should extract prefix from a single string input', () => {
-    const result = extractEmbeddingPromptInfo({ input: 'Hello world' });
-
-    expect(result.user_prompt_prefix).toBe('Hello world');
-    expect(result.system_prompt_prefix).toBe('');
-    expect(result.system_prompt_length).toBe(0);
-  });
-
-  it('should extract the first element from a string array input', () => {
-    const result = extractEmbeddingPromptInfo({ input: ['First sentence', 'Second sentence'] });
-
-    expect(result.user_prompt_prefix).toBe('First sentence');
-  });
-
-  it('should fall back to JSON.stringify for an empty array', () => {
-    const result = extractEmbeddingPromptInfo({ input: [] });
-
-    expect(result.user_prompt_prefix).toBe('[]');
-  });
-
-  it('should fall back to JSON.stringify for a number array (token input)', () => {
-    const result = extractEmbeddingPromptInfo({ input: [1, 2, 3] });
-
-    expect(result.user_prompt_prefix).toBe('[1,2,3]');
-  });
-
-  it('should fall back to JSON.stringify for a nested number array (token batch)', () => {
-    const result = extractEmbeddingPromptInfo({
-      input: [
-        [1, 2],
-        [3, 4],
-      ],
+  it('should always return a zero system_prompt_length', () => {
+    expect(extractEmbeddingPromptInfo()).toEqual({
+      system_prompt_length: 0,
+      system_prompt_kind: null,
     });
-
-    expect(result.user_prompt_prefix).toBe('[[1,2],[3,4]]');
-  });
-
-  it('should truncate long string input to 100 characters', () => {
-    const longInput = 'x'.repeat(200);
-    const result = extractEmbeddingPromptInfo({ input: longInput });
-
-    expect(result.user_prompt_prefix).toHaveLength(100);
-    expect(result.user_prompt_prefix).toBe('x'.repeat(100));
-  });
-
-  it('should truncate long first element of string array to 100 characters', () => {
-    const longInput = 'y'.repeat(200);
-    const result = extractEmbeddingPromptInfo({ input: [longInput] });
-
-    expect(result.user_prompt_prefix).toHaveLength(100);
-  });
-
-  it('should always return empty system_prompt_prefix and zero system_prompt_length', () => {
-    const result = extractEmbeddingPromptInfo({ input: 'any input' });
-
-    expect(result.system_prompt_prefix).toBe('');
-    expect(result.system_prompt_length).toBe(0);
-  });
-});
-
-describe('extractEditPromptInfo', () => {
-  it('uses zero system prompt length because edit has no explicit system prompt', () => {
-    const result = extractEditPromptInfo({
-      messages: [{ role: 'user', content: '<|code_to_edit|>const a = 1<|/code_to_edit|>' }],
-    });
-
-    expect(result.system_prompt_prefix).toBe('');
-    expect(result.system_prompt_length).toBe(0);
-    expect(result.user_prompt_prefix).toBe('<|code_to_edit|>const a = 1<|/code_to_edit|>');
-  });
-});
-
-describe('parseEditUsageFromResponse', () => {
-  it('prices cached Inception input tokens at the discounted rate', () => {
-    const result = parseEditUsageFromResponse(
-      JSON.stringify({
-        id: 'edit-123',
-        model: 'mercury-edit-2',
-        usage: {
-          prompt_tokens: 100_000,
-          cached_input_tokens: 90_000,
-          completion_tokens: 0,
-          total_tokens: 100_000,
-        },
-        choices: [],
-      }),
-      'inception',
-      200
-    );
-
-    expect(result.inputTokens).toBe(100_000);
-    expect(result.cacheHitTokens).toBe(90_000);
-    expect(result.cost_mUsd).toBe(4_750);
-    expect(result.cacheDiscount_mUsd).toBe(20_250);
-  });
-
-  it('falls back to flat Inception pricing when cached_input_tokens is absent', () => {
-    const result = parseEditUsageFromResponse(
-      JSON.stringify({
-        id: 'edit-456',
-        model: 'mercury-edit-2',
-        usage: {
-          prompt_tokens: 1_000,
-          completion_tokens: 100,
-          total_tokens: 1_100,
-        },
-        choices: [{ message: { role: 'assistant', content: 'edited' } }],
-      }),
-      'inception',
-      200
-    );
-
-    expect(result.cacheHitTokens).toBe(0);
-    expect(result.cost_mUsd).toBe(Math.round(1_000 * 0.25 + 100 * 0.75));
-    expect(result.cacheDiscount_mUsd).toBe(0);
-    expect(result.hasError).toBe(false);
-  });
-
-  it('returns zero cost when usage is absent', () => {
-    const result = parseEditUsageFromResponse(
-      JSON.stringify({
-        id: 'edit-789',
-        model: 'mercury-edit-2',
-        choices: [],
-      }),
-      'inception',
-      200
-    );
-
-    expect(result.inputTokens).toBe(0);
-    expect(result.outputTokens).toBe(0);
-    expect(result.cacheHitTokens).toBe(0);
-    expect(result.cost_mUsd).toBe(0);
-    expect(result.cacheDiscount_mUsd).toBeUndefined();
-  });
-
-  it('flags an error and zero cost on upstream 4xx responses', () => {
-    const result = parseEditUsageFromResponse(
-      JSON.stringify({ error: { message: 'bad request' } }),
-      'inception',
-      400
-    );
-
-    expect(result.hasError).toBe(true);
-    expect(result.cost_mUsd).toBe(0);
-    expect(result.model).toBeNull();
-  });
-
-  it('clamps cached_input_tokens that exceed prompt_tokens', () => {
-    const result = parseEditUsageFromResponse(
-      JSON.stringify({
-        id: 'edit-clamp',
-        model: 'mercury-edit-2',
-        usage: {
-          prompt_tokens: 1_000,
-          cached_input_tokens: 5_000,
-          completion_tokens: 0,
-          total_tokens: 1_000,
-        },
-        choices: [],
-      }),
-      'inception',
-      200
-    );
-
-    // Without the clamp, uncachedInputTokens would be negative and produce a
-    // negative cost. The clamp pins cacheHitTokens at prompt_tokens.
-    expect(result.cacheHitTokens).toBe(1_000);
-    expect(result.cost_mUsd).toBe(25);
   });
 });
 
@@ -865,15 +723,10 @@ describe('countAndStoreFimUsage', () => {
     return {
       api_kind: 'fim_completions',
       kiloUserId: 'user-fim-test',
-      provider: 'inception',
-      requested_model: 'inception/mercury-edit-2',
-      promptInfo: {
-        system_prompt_prefix: '',
-        system_prompt_length: 0,
-        user_prompt_prefix: '',
-      },
+      provider: 'mistral',
+      requested_model: 'mistralai/codestral-2508',
+      promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
       max_tokens: 100,
-      has_middle_out_transform: null,
       fraudHeaders: {},
       isStreaming: false,
       organizationId: undefined,
@@ -901,7 +754,7 @@ describe('countAndStoreFimUsage', () => {
     return new Response(
       JSON.stringify({
         id: 'fim-test',
-        model: 'mercury-edit-2',
+        model: 'codestral-2508',
         usage: {
           prompt_tokens: 1_000,
           completion_tokens: 100,
@@ -918,25 +771,8 @@ describe('countAndStoreFimUsage', () => {
     mockedLogMicrodollarUsage.mockResolvedValue(null);
   });
 
-  it('bills the Inception model', async () => {
+  it('bills the Codestral model', async () => {
     countAndStoreFimUsage(makeUpstreamResponse(), makeUsageContext(), undefined);
-
-    await new Promise(resolve => setImmediate(resolve));
-
-    const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-    expect(stats.cost_mUsd).toBe(325);
-    expect(stats.market_cost).toBe(325);
-  });
-
-  it('bills other FIM models', async () => {
-    countAndStoreFimUsage(
-      makeUpstreamResponse(),
-      makeUsageContext({
-        provider: 'mistral',
-        requested_model: 'mistralai/codestral-2508',
-      }),
-      undefined
-    );
 
     await new Promise(resolve => setImmediate(resolve));
 
@@ -955,8 +791,7 @@ describe('countAndStoreFimUsage', () => {
 
     const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
     expect(stats.cost_mUsd).toBe(0);
-    expect(stats.cacheDiscount_mUsd).toBe(0);
-    expect(stats.market_cost).toBe(325);
+    expect(stats.market_cost).toBe(390);
   });
 
   it('accounts for a malformed successful response instead of dropping the request', async () => {
@@ -1003,7 +838,7 @@ describe('countAndStoreFimUsage', () => {
     countAndStoreFimUsage(
       new Response(
         `data: ${malformedEvent}\n\n` +
-          'data: {"id":"fim-recovered","model":"mercury-edit-2","choices":[{"text":"completion"}],"usage":{"prompt_tokens":1000,"completion_tokens":100}}\n\n' +
+          'data: {"id":"fim-recovered","model":"codestral-2508","choices":[{"text":"completion"}],"usage":{"prompt_tokens":1000,"completion_tokens":100}}\n\n' +
           'data: [DONE]\n\n'
       ),
       makeUsageContext({ isStreaming: true }),
@@ -1018,7 +853,7 @@ describe('countAndStoreFimUsage', () => {
         responseContent: 'completion',
         inputTokens: 1000,
         outputTokens: 100,
-        cost_mUsd: 325,
+        cost_mUsd: 390,
       }),
       expect.anything()
     );
@@ -1028,7 +863,7 @@ describe('countAndStoreFimUsage', () => {
       tags: { source: 'usage_stream_parsing' },
       extra: {
         messageId: 'fim-recovered',
-        model: 'mercury-edit-2',
+        model: 'codestral-2508',
         malformedEventCount: 1,
         ...readError,
       },
@@ -1046,7 +881,7 @@ describe('countAndStoreFimUsage', () => {
       new Response(
         'data: {"error":null}\n\n' +
           'data: {}\n\n' +
-          'data: {"id":"fim-ok","model":"mercury-edit-2","error":null,"usage":{"prompt_tokens":1000,"completion_tokens":100},"choices":[]}\n\n'
+          'data: {"id":"fim-ok","model":"codestral-2508","error":null,"usage":{"prompt_tokens":1000,"completion_tokens":100},"choices":[]}\n\n'
       ),
       makeUsageContext({ isStreaming: true }),
       undefined
@@ -1054,7 +889,7 @@ describe('countAndStoreFimUsage', () => {
     await waitForUsageWrite();
 
     expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ hasError: false, cost_mUsd: 325 }),
+      expect.objectContaining({ hasError: false, cost_mUsd: 390 }),
       expect.anything()
     );
     expect(captureException).not.toHaveBeenCalled();
@@ -1098,7 +933,7 @@ describe('countAndStoreFimUsage', () => {
     jest.mocked(captureMessage).mockClear();
     countAndStoreFimUsage(
       new Response(
-        'data: {"id":"fim-partial","model":"mercury-edit-2","choices":[{"text":"partial"}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100}}\n\n' +
+        'data: {"id":"fim-partial","model":"codestral-2508","choices":[{"text":"partial"}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100}}\n\n' +
           'data: {"error":{"code":503,"message":"overloaded"}}\n\n'
       ),
       makeUsageContext({ isStreaming: true }),
@@ -1113,7 +948,7 @@ describe('countAndStoreFimUsage', () => {
         responseContent: 'partial',
         inputTokens: 1000,
         outputTokens: 100,
-        cost_mUsd: 325,
+        cost_mUsd: 390,
         status_code: 503,
       }),
       expect.anything()
@@ -1125,7 +960,7 @@ describe('countAndStoreFimUsage', () => {
   it('still reports a successful FIM stream without usage', async () => {
     jest.mocked(captureMessage).mockClear();
     countAndStoreFimUsage(
-      new Response('data: {"model":"mercury-edit-2","choices":[]}\n\n'),
+      new Response('data: {"model":"codestral-2508","choices":[]}\n\n'),
       makeUsageContext({ isStreaming: true }),
       undefined
     );
@@ -1151,7 +986,7 @@ describe('countAndStoreFimUsage', () => {
 
     it('measures a JSON response from the request start', async () => {
       const body = clock.bodyArrivingAt([
-        [400, '{"id":"fim-test","model":"mercury-edit-2",'],
+        [400, '{"id":"fim-test","model":"codestral-2508",'],
         [450, '"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100},'],
         [460, '"choices":[{"text":"completion"}]}'],
       ]);
@@ -1164,7 +999,11 @@ describe('countAndStoreFimUsage', () => {
       await waitForUsageWrite();
 
       const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-      expect(stats).toMatchObject({ latency: 300, generation_time: 60, cost_mUsd: 325 });
+      expect(stats).toMatchObject({
+        latency: 300,
+        generation_time: 60,
+        cost_mUsd: 390,
+      });
     });
 
     it('measures a streamed response by its SSE events', async () => {
@@ -1203,6 +1042,56 @@ describe('countAndStoreFimUsage', () => {
       });
     });
 
+    it('times a streamed response from its first generated token', async () => {
+      const body = clock.bodyArrivingAt([
+        [
+          100,
+          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{"role":"assistant","content":""}}]}\n\n',
+        ],
+        [
+          2_000,
+          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{"content":"completion"}}]}\n\n',
+        ],
+        [
+          2_100,
+          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100}}\n\n',
+        ],
+      ]);
+
+      countAndStoreFimUsage(
+        new Response(body),
+        makeUsageContext({ provider: 'mistral', isStreaming: true, requestStartedAt: 0 }),
+        undefined
+      );
+      await waitForUsageWrite();
+
+      const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
+      expect(stats).toMatchObject({ latency: 2_000, generation_time: 100 });
+    });
+
+    it('reports no timing for a streamed response without generated tokens', async () => {
+      const body = clock.bodyArrivingAt([
+        [
+          100,
+          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{"role":"assistant","content":""}}]}\n\n',
+        ],
+        [
+          300,
+          'data: {"id":"fim-test","model":"codestral-2508","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":0,"total_tokens":1000}}\n\n',
+        ],
+      ]);
+
+      countAndStoreFimUsage(
+        new Response(body),
+        makeUsageContext({ provider: 'mistral', isStreaming: true, requestStartedAt: 0 }),
+        undefined
+      );
+      await waitForUsageWrite();
+
+      const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
+      expect(stats).toMatchObject({ latency: null, generation_time: null });
+    });
+
     it('records an interrupted stream as an error', async () => {
       const body = clock.bodyArrivingAt(
         [
@@ -1238,7 +1127,6 @@ describe.each<{
   countUsage: typeof countAndStoreFimUsage;
 }>([
   { apiKind: 'fim_completions', countUsage: countAndStoreFimUsage },
-  { apiKind: 'edit_completions', countUsage: countAndStoreEditUsage },
   { apiKind: 'embeddings', countUsage: countAndStoreEmbeddingUsage },
   { apiKind: 'audio_transcriptions', countUsage: countAndStoreTranscriptionUsage },
 ])('$apiKind upstream error accounting', ({ apiKind, countUsage }) => {
@@ -1255,7 +1143,7 @@ describe.each<{
       const context = {
         ...createMockUsageContext('user-id', 'user@example.com', 0),
         api_kind: apiKind,
-        provider: 'inception',
+        provider: 'mistral',
         status_code: status,
       } satisfies MicrodollarUsageContext;
 
@@ -1343,22 +1231,17 @@ describe.each<{
   countUsage: typeof countAndStoreFimUsage;
 }>([
   { apiKind: 'fim_completions', countUsage: countAndStoreFimUsage },
-  { apiKind: 'edit_completions', countUsage: countAndStoreEditUsage },
   { apiKind: 'embeddings', countUsage: countAndStoreEmbeddingUsage },
   { apiKind: 'audio_transcriptions', countUsage: countAndStoreTranscriptionUsage },
 ])('$apiKind usage recovery', ({ apiKind, countUsage }) => {
   const makeContext = (): MicrodollarUsageContext => ({
     ...createMockUsageContext('usage-user', 'unused@example.com', 0),
     api_kind: apiKind,
-    provider: 'inception',
+    provider: 'mistral',
     status_code: 200,
     usageId: 'usage-recovery-id',
     organizationId: 'usage-organization',
-    promptInfo: {
-      system_prompt_prefix: 'private-prompt',
-      user_prompt_prefix: 'private-prompt',
-      system_prompt_length: 14,
-    },
+    promptInfo: { system_prompt_length: 14, system_prompt_kind: null },
   });
 
   const validPayload = {
@@ -1473,7 +1356,7 @@ describe.each<{
           usageId: 'usage-recovery-id',
           kiloUserId: context.kiloUserId,
           organizationId: context.organizationId,
-          provider: 'inception',
+          provider: 'mistral',
           messageId: 'generation-recovery',
           ...error,
         },
@@ -1556,146 +1439,6 @@ describe.each<{
       expect(mockedProcessTokenData).not.toHaveBeenCalled();
     });
   }
-});
-
-describe('countAndStoreEditUsage', () => {
-  function makeUsageContext(
-    overrides: Partial<MicrodollarUsageContext> = {}
-  ): MicrodollarUsageContext {
-    return {
-      api_kind: 'edit_completions',
-      kiloUserId: 'user-edit-test',
-      provider: 'inception',
-      requested_model: 'inception/mercury-edit-2',
-      promptInfo: {
-        system_prompt_prefix: '',
-        system_prompt_length: 0,
-        user_prompt_prefix: '',
-      },
-      max_tokens: 100,
-      has_middle_out_transform: null,
-      fraudHeaders: {},
-      isStreaming: false,
-      organizationId: undefined,
-      prior_microdollar_usage: 0,
-      posthog_distinct_id: undefined,
-      project_id: null,
-      status_code: 200,
-      editor_name: null,
-      machine_id: null,
-      user_byok: false,
-      is_free: false,
-      has_tools: false,
-      feature: null,
-      session_id: null,
-      mode: null,
-      auto_model: null,
-      reasoning_setting: null,
-      inference_region: null,
-      ttfb_ms: null,
-      ...overrides,
-    } as MicrodollarUsageContext;
-  }
-
-  function makeUpstreamResponse(payload: unknown): Response {
-    return new Response(JSON.stringify(payload), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
-  }
-
-  beforeEach(() => {
-    mockedLogMicrodollarUsage.mockClear();
-    mockedLogMicrodollarUsage.mockResolvedValue(null);
-  });
-
-  it.each([
-    { user_byok: true, is_free: false },
-    { user_byok: false, is_free: true },
-  ])('zeros costs for BYOK or free requests: %j', async overrides => {
-    const response = makeUpstreamResponse({
-      id: 'edit-byok',
-      model: 'mercury-edit-2',
-      usage: {
-        prompt_tokens: 100_000,
-        cached_input_tokens: 90_000,
-        completion_tokens: 0,
-        total_tokens: 100_000,
-      },
-      choices: [],
-    });
-
-    countAndStoreEditUsage(response, makeUsageContext(overrides), undefined);
-
-    // Allow the async usage parse + after() callback to settle.
-    await new Promise(resolve => setImmediate(resolve));
-
-    expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
-    const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-    expect(stats.cost_mUsd).toBe(0);
-    expect(stats.cacheDiscount_mUsd).toBe(0);
-    // The pre-zeroed value is preserved in `market_cost` for reporting.
-    expect(stats.market_cost).toBe(4_750);
-  });
-
-  it('bills non-BYOK requests', async () => {
-    const response = makeUpstreamResponse({
-      id: 'edit-paid',
-      model: 'mercury-edit-2',
-      usage: {
-        prompt_tokens: 100_000,
-        cached_input_tokens: 90_000,
-        completion_tokens: 0,
-        total_tokens: 100_000,
-      },
-      choices: [],
-    });
-
-    countAndStoreEditUsage(response, makeUsageContext({ user_byok: false }), undefined);
-
-    await new Promise(resolve => setImmediate(resolve));
-
-    expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
-    const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-    expect(stats.cost_mUsd).toBe(4_750);
-    expect(stats.cacheDiscount_mUsd).toBe(20_250);
-    expect(stats.market_cost).toBe(4_750);
-  });
-
-  it('measures the response from the request start', async () => {
-    const clockSpy = clock.install();
-    try {
-      const body = clock.bodyArrivingAt([
-        [500, '{"id":"edit-timed","model":"mercury-edit-2",'],
-        [540, '"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15},"choices":[]}'],
-      ]);
-
-      countAndStoreEditUsage(
-        new Response(body),
-        makeUsageContext({ requestStartedAt: 200 }),
-        undefined
-      );
-      await waitForUsageWrite();
-    } finally {
-      clockSpy.mockRestore();
-    }
-
-    const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
-    expect(stats).toMatchObject({ messageId: 'edit-timed', latency: 300, generation_time: 40 });
-  });
-
-  it('logs errored usage when the upstream body is missing', async () => {
-    const bodylessResponse = new Response(null, { status: 502 });
-
-    countAndStoreEditUsage(bodylessResponse, makeUsageContext({ status_code: 502 }), undefined);
-
-    await new Promise(resolve => setImmediate(resolve));
-
-    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
-      expect.objectContaining({ hasError: true, cost_mUsd: 0, status_code: 502 }),
-      expect.anything()
-    );
-  });
 });
 
 describe('parseEmbeddingUsageFromResponse', () => {
@@ -2041,11 +1784,13 @@ describe('captureProxyError', () => {
         model: 'vendor/model',
       });
 
-      expect(await capturedErrorData()).toMatchObject({
+      const data = await capturedErrorData();
+      expect(data).toMatchObject({
         status,
         model: 'vendor/model',
-        first4kOfResponse: '{"error":"upstream unavailable"}',
+        responseBodyReadLength: JSON.stringify({ error: 'upstream unavailable' }).length,
       });
+      expect(data.first4kOfResponse).toBe('{"error":"upstream unavailable"}');
       expect(mockedErrorExceptInTest).toHaveBeenCalledWith(
         `openrouter returned error ${status}`,
         expect.anything()
@@ -2088,10 +1833,278 @@ describe('captureProxyError', () => {
       byokProviderIds: 'opencode-go',
       requestFields: 'messages,model,reasoning',
       messageFields: 'content,reasoning,role',
-      first4kOfResponse: '{"error":"unknown field"}',
+      responseBodyReadLength: '{"error":"unknown field"}'.length,
     });
     expect(JSON.stringify(data)).not.toContain('secret');
   });
+
+  async function captureResponsesError(
+    request: unknown,
+    response = Response.json({ error: {} }, { status: 400 })
+  ) {
+    await captureProxyError({
+      errorMessage: 'openai-chatgpt returned error 400',
+      user: { id: 'synthetic-user' },
+      request,
+      response,
+      organizationId: undefined,
+      model: 'openai/gpt-6.1-sol',
+      trackInSentry: false,
+    });
+    return capturedErrorData();
+  }
+
+  it('logs Responses item types, sorted field unions, and message content types without values', async () => {
+    const data = await captureResponsesError({
+      model: 'openai/gpt-6.1-sol',
+      input: [
+        'private string',
+        {
+          type: 'message',
+          role: 'user',
+          content: [
+            { type: 'input_text', text: 'private prompt' },
+            { type: 'input_image', image_url: 'private image' },
+            { type: 'input_text', text: 'private prompt' },
+          ],
+        },
+        { role: 'assistant', content: [{ type: 'output_text', text: 'private output' }] },
+        { type: 'message', role: 'assistant', status: 'completed', content: 'private output' },
+        { type: 'reasoning', id: 'private-id', encrypted_content: 'private encrypted content' },
+        {
+          type: 'function_call',
+          name: 'private-tool',
+          call_id: 'private-id',
+          arguments: 'private arguments',
+        },
+        { type: 'future_item', content: [{ type: 'not_a_message_part' }] },
+      ],
+    });
+
+    expect(data).toMatchObject({
+      requestFields: 'input,model',
+      inputItemTypes: 'function_call,future_item,message,reasoning,string',
+      inputItemFields:
+        'function_call:arguments,call_id,name,type;future_item:content,type;message:content,role,status,type;reasoning:encrypted_content,id,type;string:',
+      inputContentPartTypes: 'input_image,input_text,output_text',
+    });
+    expect(JSON.stringify(data)).not.toContain('private');
+    expect(data).not.toHaveProperty('messageFields');
+  });
+
+  it('bounds shape diagnostics to 512 characters and the item-type list to 12 entries', async () => {
+    const key = 'synthetic_field_'.repeat(40);
+    const data = await captureResponsesError({
+      [key]: 'private value',
+      messages: [{ [key]: 'private value' }],
+      input: [
+        ...Array.from({ length: 20 }, (_, index) => ({
+          type: `item_${index}`,
+          [key]: 'private value',
+        })),
+        {
+          type: 'message',
+          content: [{ type: 'synthetic_content_type_'.repeat(40), text: 'private prompt' }],
+        },
+      ],
+    });
+
+    for (const field of [
+      'requestFields',
+      'messageFields',
+      'inputItemTypes',
+      'inputItemFields',
+      'inputContentPartTypes',
+    ]) {
+      expect(typeof data[field]).toBe('string');
+      expect(String(data[field]).length).toBeLessThanOrEqual(512);
+    }
+    expect(String(data.inputItemTypes).split(',')).toHaveLength(12);
+    expect(JSON.stringify(data)).not.toContain('private');
+  });
+
+  it.each([null, 42, [], true, { type: null }, { type: 42 }])(
+    'handles malformed input items without logging their values: %j',
+    async item => {
+      const data = await captureResponsesError({
+        input: [item, { type: 'message', content: [null, 42, { type: null }] }],
+      });
+
+      expect(data.inputItemTypes).toBe('message,unknown');
+      expect(data.inputContentPartTypes).toBe('');
+    }
+  );
+
+  it('does not describe a plain Responses input string', async () => {
+    const data = await captureResponsesError({ input: 'private prompt' });
+
+    expect(data).not.toHaveProperty('inputItemTypes');
+    expect(data).not.toHaveProperty('inputItemFields');
+    expect(data).not.toHaveProperty('inputContentPartTypes');
+    expect(JSON.stringify(data)).not.toContain('private');
+  });
+
+  it('extracts upstream error.param and error.code from the same response read', async () => {
+    const response = Response.json(
+      {
+        error: {
+          message: 'rejected',
+          param: 'input[3].call_id',
+          code: 'string_above_max_length',
+        },
+      },
+      { status: 400 }
+    );
+    const data = await captureResponsesError({ input: [] }, response);
+
+    expect(data).toMatchObject({
+      upstreamErrorParam: 'input[3].call_id',
+      upstreamErrorCode: 'string_above_max_length',
+    });
+    expect(response.bodyUsed).toBe(false);
+    expect(await response.json()).toMatchObject({ error: { param: 'input[3].call_id' } });
+  });
+
+  it('extracts error fields after the first 4k and bounds them to 512 characters', async () => {
+    const data = await captureResponsesError(
+      {},
+      Response.json(
+        {
+          padding: 'x'.repeat(4096),
+          error: { param: 'a'.repeat(600), code: 'b'.repeat(600) },
+        },
+        { status: 400 }
+      )
+    );
+
+    expect(data.upstreamErrorParam).toBe('a'.repeat(512));
+    expect(data.upstreamErrorCode).toBe('b'.repeat(512));
+  });
+
+  it.each([
+    [
+      'OpenAI',
+      {
+        error: {
+          message: 'm',
+          type: 'invalid_request_error',
+          param: 'model',
+          code: 'model_not_found',
+        },
+      },
+      {
+        upstreamErrorType: 'invalid_request_error',
+        upstreamErrorParam: 'model',
+        upstreamErrorCode: 'model_not_found',
+      },
+    ],
+    [
+      'Anthropic',
+      { type: 'error', error: { type: 'overloaded_error', message: 'm' } },
+      { upstreamErrorType: 'overloaded_error' },
+    ],
+    [
+      'OpenRouter',
+      {
+        error: { code: 402, message: 'm', metadata: { provider_name: 'Fake Provider', raw: 'x' } },
+      },
+      { upstreamErrorCode: '402', upstreamProviderName: 'Fake Provider' },
+    ],
+    [
+      'Google',
+      { error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'm' } },
+      { upstreamErrorCode: '429', upstreamErrorStatus: 'RESOURCE_EXHAUSTED' },
+    ],
+  ])('extracts the %s error schema fields', async (_provider, body, expected) => {
+    const data = await captureResponsesError({}, Response.json(body, { status: 400 }));
+
+    expect(data).toMatchObject(expected);
+  });
+
+  it('sends Sentry no upstream response text and logs only a redacted prefix', async () => {
+    const fakeKey = ['sk', '-proj-', 'fake'.repeat(8)].join('');
+    const body = {
+      error: {
+        message: `invalid key ${fakeKey} for user`,
+        echo: `Bearer ${fakeKey}`,
+        code: 'invalid_api_key',
+      },
+    };
+    await captureProxyError({
+      errorMessage: 'openai returned error 401',
+      user: { id: 'synthetic-user' },
+      request: {},
+      response: Response.json(body, { status: 401 }),
+      organizationId: undefined,
+      model: 'openai/gpt-6.1-sol',
+      trackInSentry: true,
+    });
+
+    const logged = await capturedErrorData();
+    expect(logged.first4kOfResponse).toBe(
+      '{"error":{"message":"invalid key [Filtered] for user","echo":"Bearer [Filtered]","code":"invalid_api_key"}}'
+    );
+    expect(JSON.stringify(logged)).not.toContain(fakeKey);
+
+    expect(captureMessage).toHaveBeenCalledTimes(1);
+    const sentExtra = jest.mocked(captureMessage).mock.calls[0]?.[1];
+    expect(sentExtra).toMatchObject({
+      extra: {
+        upstreamErrorCode: 'invalid_api_key',
+        responseBodyReadLength: JSON.stringify(body).length,
+      },
+    });
+    const sent = JSON.stringify(sentExtra);
+    expect(sent).not.toContain('first4kOfResponse');
+    expect(sent).not.toContain(fakeKey);
+    expect(sent).not.toContain('invalid key');
+  });
+
+  it('reads only a bounded prefix of a large error body', async () => {
+    const chunk = new TextEncoder().encode(`${'x '.repeat(32 * 1024)}`);
+    let pulledChunks = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulledChunks += 1;
+        if (pulledChunks > 1024) controller.close();
+        else controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const response = new Response(body, { status: 502 });
+
+    const data = await captureResponsesError({}, response);
+    await response.body?.cancel();
+
+    expect(String(data.first4kOfResponse)).toBe(`${'x '.repeat(2048)}[Truncated]`);
+    expect(pulledChunks).toBeLessThan(8);
+    expect(cancelled).toBe(true);
+  });
+
+  it('does not parse error JSON beyond the 16 KiB diagnostic limit', async () => {
+    const response = Response.json(
+      { padding: 'x'.repeat(16 * 1024), error: { param: 'input', code: 'unknown_parameter' } },
+      { status: 400 }
+    );
+    const data = await captureResponsesError({}, response);
+
+    expect(data).not.toHaveProperty('upstreamErrorParam');
+    expect(data).not.toHaveProperty('upstreamErrorCode');
+    expect(await response.json()).toMatchObject({ error: { param: 'input' } });
+  });
+
+  it.each(['not JSON', 'null', '[]', '{"error":null}', '{"error":{"param":null,"code":{}}}'])(
+    'does not extract malformed error fields from %s',
+    async body => {
+      const data = await captureResponsesError({}, new Response(body, { status: 400 }));
+
+      expect(data).not.toHaveProperty('upstreamErrorParam');
+      expect(data).not.toHaveProperty('upstreamErrorCode');
+    }
+  );
 
   it('omits optional fields that add no information', async () => {
     await captureProxyError({

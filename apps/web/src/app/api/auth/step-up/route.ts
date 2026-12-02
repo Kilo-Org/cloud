@@ -11,7 +11,10 @@ import {
   verifyStepUp,
 } from '@/lib/auth/session-step-up';
 import { getUserFromSessionForStepUp } from '@kilocode/web-shared/lib/user/server';
+import { PRIVILEGED_ACTION_CLASSES } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { stepUpOperationSchema } from '@kilocode/web-shared/lib/admin/step-up-binding';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
+import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
 
 /**
  * Firewall rate-limit rule ids, created in the Vercel project. Until a rule
@@ -22,11 +25,17 @@ const STEP_UP_OPTIONS_RATE_LIMIT_ID = 'admin-step-up-options';
 const STEP_UP_VERIFY_RATE_LIMIT_ID = 'admin-step-up-verify';
 
 const requestSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('options') }),
+  z.object({
+    action: z.literal('options'),
+    actionClass: z.enum(PRIVILEGED_ACTION_CLASSES).optional(),
+    binding: stepUpOperationSchema.nullish(),
+  }),
   z.object({
     action: z.literal('verify'),
     challengeId: z.uuid(),
     response: authenticationResponseSchema,
+    actionClass: z.enum(PRIVILEGED_ACTION_CLASSES).optional(),
+    binding: stepUpOperationSchema.nullish(),
   }),
 ]);
 
@@ -47,7 +56,9 @@ function rateLimitKey(action: 'options' | 'verify', userId: string): string {
  *
  * Error contract: 400 invalid request, 401 `{ error }` with a stable
  * `StepUpVerificationError` code (including `SESSION_UNBOUND`), 403 missing or
- * foreign Origin, 429 rate limited, 503 rate limiter unavailable.
+ * foreign Origin, 403 `ADMIN_NETWORK_DENIED` (off the corporate network,
+ * retryable) or `ADMIN_NETWORK_NOT_CONFIGURED` (no usable allowlist, or not
+ * running on Vercel), 429 rate limited, 503 rate limiter unavailable.
  */
 export async function POST(request: NextRequest) {
   if (request.headers.has('authorization')) {
@@ -59,8 +70,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
   }
 
-  const { user, authFailedResponse, webSessionId, webSessionPepper } =
+  const { user, authFailedResponse, adminNetworkDenial, webSessionId, webSessionPepper } =
     await getUserFromSessionForStepUp();
+  if (adminNetworkDenial) {
+    return NextResponse.json(
+      { error: adminNetworkRefusalFor(adminNetworkDenial).code },
+      { status: 403 }
+    );
+  }
   if (authFailedResponse) {
     return authFailedResponse;
   }
@@ -90,11 +107,17 @@ export async function POST(request: NextRequest) {
   if (refusal) return refusal;
 
   try {
+    // The dialog echoes the class and operation a refusal named. With neither,
+    // the request is the plain session step-up that refreshes the dialog status.
+    const actionClass = parsed.data.actionClass ?? 'platform_read';
+    const binding = parsed.data.binding ?? null;
+
     if (parsed.data.action === 'options') {
       const { challengeId, options } = await createStepUpOptions({
         userId: user.id,
         webSessionId,
-        actionClass: 'platform_read',
+        actionClass,
+        binding,
       });
       return NextResponse.json({ challengeId, options });
     }
@@ -105,7 +128,8 @@ export async function POST(request: NextRequest) {
       webSessionPepper,
       challengeId: parsed.data.challengeId,
       response: parsed.data.response,
-      actionClass: 'platform_read',
+      actionClass,
+      binding,
     });
     return NextResponse.json({ verified: true, expiresAt: proof.expires_at });
   } catch (error) {

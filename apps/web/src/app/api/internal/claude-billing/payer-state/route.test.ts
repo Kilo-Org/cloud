@@ -1,19 +1,21 @@
 import { describe, expect, it } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { claude_billing_connections } from '@kilocode/db/schema';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { POST } from './route';
 
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
+
 function request(owner: unknown, authorized = true) {
   return new Request('http://localhost/api/internal/claude-billing/payer-state', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      'x-internal-api-key': authorized ? INTERNAL_API_SECRET : 'incorrect-secret',
+      'x-internal-api-key': authorized ? internalApiSecret : 'incorrect-secret',
     },
     body: JSON.stringify(owner),
   });

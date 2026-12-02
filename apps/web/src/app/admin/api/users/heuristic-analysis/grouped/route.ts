@@ -4,7 +4,6 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from 'drizzle-orm';
 import type { GroupByDimension, GroupedData, HeuristicAnalysisResponse } from '../types';
-import { ABUSE_CLASSIFICATION } from '@kilocode/usage-contracts';
 import { parseTimeWindow, timeWindowToInterval } from '../timeWindow';
 
 const DIMENSION_MAPPINGS = {
@@ -72,46 +71,35 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
     const query = sql`
       SELECT
         ${sql.raw(selectClause)},
-        computed.likely_abuse,
         COUNT(*) as count,
         SUM(cost) / 1000000.0 as cost_dollars,
         SUM(input_tokens) as input_tokens,
         SUM(output_tokens) as output_tokens
       FROM microdollar_usage_view
-      CROSS JOIN LATERAL (
-        SELECT
-          CASE
-            WHEN abuse_classification > ${ABUSE_CLASSIFICATION.NOT_CLASSIFIED} THEN true
-            WHEN abuse_classification < ${ABUSE_CLASSIFICATION.CLASSIFICATION_ERROR} THEN false
-            ELSE null
-          END as likely_abuse
-      ) computed
       WHERE kilo_user_id = ${userId}
         ${interval ? sql`AND created_at >= NOW() - ${sql.raw(`INTERVAL '${interval}'`)}` : sql``}
-      GROUP BY ${sql.raw(groupByClause)}, computed.likely_abuse
+      GROUP BY ${sql.raw(groupByClause)}
       order by ${sql.raw(orderByClause)}
     `;
 
     const groupedResults = await db.execute(query);
 
     const transformedData: GroupedData[] = groupedResults.rows.map(row => {
-      const rowData = row as Record<string, string | number | boolean | null>;
+      const rowData = row as Record<string, string | number | boolean | Date | null>;
 
-      const keyParts: string[] = [];
-      for (let i = 0; i < groupByDimensions.length; i++) {
-        const dimension = groupByDimensions[i];
+      const groups: GroupedData['groups'] = {};
+      groupByDimensions.forEach((dimension, i) => {
         const value = rowData[`group_${i}`];
-        keyParts.push(`${dimension}:${String(value ?? 'null')}`);
-      }
-      keyParts.push(`likelyAbuse:${String(rowData.likely_abuse)}`);
+        groups[dimension] =
+          value == null ? null : value instanceof Date ? value.toISOString() : String(value);
+      });
 
       return {
-        groupKey: keyParts.join('|'),
+        groups,
         count: Number(rowData.count),
         costDollars: Number(rowData.cost_dollars),
         inputTokens: Number(rowData.input_tokens),
         outputTokens: Number(rowData.output_tokens),
-        likelyAbuse: rowData.likely_abuse as boolean | null,
       };
     });
 

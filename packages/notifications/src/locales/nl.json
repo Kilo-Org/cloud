@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Je agentsessie heeft een update",
-      "chatMessage": "Je hebt een nieuw bericht",
-      "instanceLifecycle": "Je instance heeft een update",
-      "scheduledAction": "Een geplande actie heeft een update",
       "lowBalance": "Je saldo heeft aandacht nodig",
       "spendAlert": "Je bestedingen hebben aandacht nodig",
       "securityFinding": "Een beveiligingsbevinding heeft aandacht nodig",
       "securityUpdate": "Een beveiligingscontrole heeft een update",
-      "activeAgentsGlanceable": "Actieve agents hebben een update"
+      "agentBriefing": "Je agentbriefing is klaar",
+      "activeAgentsGlanceable": "Actieve agents hebben een update",
+      "accountSecurity": "Er was beveiligingsactiviteit op je account"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Zonder titel",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Nieuwe beveiligingsbevinding ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritiek",
+      "high": "Hoog",
+      "medium": "Gemiddeld",
+      "low": "Laag"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA-waarschuwing"
     },
     "securityFindingSlaBreach": {
       "title": "SLA-overschrijding"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Een beveiligingscontrole heeft een update"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} is klaar",
-      "body": "Tik om te beginnen met chatten."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} kon niet worden gestart",
-      "body": "Starten mislukt."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} wordt binnenkort opnieuw opgestart",
-      "body": "Opnieuw opstarten gepland om {{when}}."
-    },
-    "restartCancelled": {
-      "title": "Opnieuw opstarten van {{instanceName}} geannuleerd",
-      "body": "De eerder geplande herstart is geannuleerd."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} wordt binnenkort bijgewerkt",
-      "bodyWithTag": "Upgrade naar {{targetImageTag}} om {{when}}.",
-      "bodyWithoutTag": "Geplande upgrade om {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "Upgrade van {{instanceName}} geannuleerd",
-      "body": "De eerder geplande upgrade is geannuleerd."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Toegangssleutel toegevoegd aan je account"
+      },
+      "passkeyRemoved": {
+        "title": "Toegangssleutel verwijderd uit je account"
+      },
+      "signInMethodLinked": {
+        "title": "Aanmeldmethode toegevoegd aan je account"
+      },
+      "signInMethodUnlinked": {
+        "title": "Aanmeldmethode verwijderd uit je account"
+      },
+      "deviceSignInApproved": {
+        "title": "Aanmelding vanaf apparaat goedgekeurd"
+      },
+      "apiKeyReset": {
+        "title": "API-token opnieuw ingesteld"
+      },
+      "browserSessionsRevoked": {
+        "title": "Afgemeld bij alle browsers"
+      },
+      "deviceSessionRevoked": {
+        "title": "Apparaat afgemeld bij je account"
+      },
+      "signInResetBySupport": {
+        "title": "Aanmelding opnieuw ingesteld door Kilo-support"
+      },
+      "newSignIn": {
+        "title": "Nieuwe aanmelding bij je account"
+      },
+      "body": {
+        "deviceAndLocation": "Vanaf {{device}} in de buurt van {{location}}. Was jij dit niet? Controleer nu de beveiliging van je account.",
+        "device": "Vanaf {{device}}. Was jij dit niet? Controleer nu de beveiliging van je account.",
+        "location": "In de buurt van {{location}}. Was jij dit niet? Controleer nu de beveiliging van je account.",
+        "unknown": "Was jij dit niet? Controleer nu de beveiliging van je account.",
+        "selfNamedDevice": "Vanaf een apparaat dat zichzelf \"{{name}}\" noemde. Was jij dit niet? Controleer nu de beveiliging van je account.",
+        "support": "Gedaan door Kilo-support. Heb je hier niet om gevraagd, neem dan contact op met support."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Je Kilo-sessie is klaar om vanaf je telefoon te bedienen"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

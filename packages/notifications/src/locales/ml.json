@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "നിങ്ങളുടെ ഏജന്റ് സെഷനിൽ ഒരു അപ്ഡേറ്റ് ഉണ്ട്",
-      "chatMessage": "നിങ്ങൾക്ക് ഒരു പുതിയ സന്ദേശം ഉണ്ട്",
-      "instanceLifecycle": "നിങ്ങളുടെ ഇൻസ്റ്റൻസിൽ ഒരു അപ്ഡേറ്റ് ഉണ്ട്",
-      "scheduledAction": "ഒരു ഷെഡ്യൂൾ ചെയ്ത പ്രവർത്തനത്തിൽ ഒരു അപ്ഡേറ്റ് ഉണ്ട്",
       "lowBalance": "നിങ്ങളുടെ ബാലൻസിന് ശ്രദ്ധ ആവശ്യമാണ്",
       "spendAlert": "നിങ്ങളുടെ ചെലവിന് ശ്രദ്ധ ആവശ്യമാണ്",
       "securityFinding": "ഒരു സുരക്ഷാ കണ്ടെത്തലിന് ശ്രദ്ധ ആവശ്യമാണ്",
       "securityUpdate": "ഒരു സുരക്ഷാ പരിശോധനയ്ക്ക് ഒരു അപ്ഡേറ്റ് ഉണ്ട്",
-      "activeAgentsGlanceable": "സജീവ ഏജന്റുകൾക്ക് ഒരു അപ്ഡേറ്റ് ഉണ്ട്"
+      "agentBriefing": "നിങ്ങളുടെ ഏജന്റ് ബ്രീഫിംഗ് തയ്യാറാണ്",
+      "activeAgentsGlanceable": "സജീവ ഏജന്റുകൾക്ക് ഒരു അപ്ഡേറ്റ് ഉണ്ട്",
+      "accountSecurity": "നിങ്ങളുടെ അക്കൗണ്ടിൽ സുരക്ഷാ പ്രവർത്തനം നടന്നു"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · ശീർഷകമില്ലാത്തത്",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "പുതിയ സുരക്ഷാ കണ്ടെത്തൽ ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "ഗുരുതരം",
+      "high": "ഉയർന്നത്",
+      "medium": "ഇടത്തരം",
+      "low": "കുറഞ്ഞത്"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA മുന്നറിയിപ്പ്"
     },
     "securityFindingSlaBreach": {
       "title": "SLA ലംഘനം"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "ഒരു സുരക്ഷാ പരിശോധനയ്ക്ക് ഒരു അപ്ഡേറ്റ് ഉണ്ട്"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} തയ്യാറാണ്",
-      "body": "ചാറ്റ് ചെയ്യാൻ തുടങ്ങാൻ ടാപ്പ് ചെയ്യുക."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} ആരംഭിക്കുന്നതിൽ പരാജയപ്പെട്ടു",
-      "body": "ആരംഭിക്കൽ പരാജയപ്പെട്ടു."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} ഉടൻ പുനരാരംഭിക്കും",
-      "body": "{{when}}-ന് പുനരാരംഭിക്കാൻ ഷെഡ്യൂൾ ചെയ്തു."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} പുനരാരംഭിക്കൽ റദ്ദാക്കി",
-      "body": "മുമ്പ് ഷെഡ്യൂൾ ചെയ്ത പുനരാരംഭിക്കൽ റദ്ദാക്കി."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} ഉടൻ അപ്ഗ്രേഡ് ചെയ്യും",
-      "bodyWithTag": "{{when}}-ന് {{targetImageTag}} ലേക്ക് അപ്ഗ്രേഡ്.",
-      "bodyWithoutTag": "{{when}}-ന് ഷെഡ്യൂൾ ചെയ്ത അപ്ഗ്രേഡ്."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} അപ്ഗ്രേഡ് റദ്ദാക്കി",
-      "body": "മുമ്പ് ഷെഡ്യൂൾ ചെയ്ത അപ്ഗ്രേഡ് റദ്ദാക്കി."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "നിങ്ങളുടെ അക്കൗണ്ടിലേക്ക് പാസ്‌കീ ചേർത്തു"
+      },
+      "passkeyRemoved": {
+        "title": "നിങ്ങളുടെ അക്കൗണ്ടിൽ നിന്ന് പാസ്‌കീ നീക്കം ചെയ്തു"
+      },
+      "signInMethodLinked": {
+        "title": "നിങ്ങളുടെ അക്കൗണ്ടിലേക്ക് സൈൻ-ഇൻ രീതി ചേർത്തു"
+      },
+      "signInMethodUnlinked": {
+        "title": "നിങ്ങളുടെ അക്കൗണ്ടിൽ നിന്ന് സൈൻ-ഇൻ രീതി നീക്കം ചെയ്തു"
+      },
+      "deviceSignInApproved": {
+        "title": "ഉപകരണ സൈൻ-ഇൻ അംഗീകരിച്ചു"
+      },
+      "apiKeyReset": {
+        "title": "API ടോക്കൺ റീസെറ്റ് ചെയ്തു"
+      },
+      "browserSessionsRevoked": {
+        "title": "എല്ലാ ബ്രൗസറുകളിൽ നിന്നും സൈൻ ഔട്ട് ചെയ്തു"
+      },
+      "deviceSessionRevoked": {
+        "title": "നിങ്ങളുടെ അക്കൗണ്ടിൽ നിന്ന് ഒരു ഉപകരണം സൈൻ ഔട്ട് ചെയ്തു"
+      },
+      "signInResetBySupport": {
+        "title": "Kilo സപ്പോർട്ട് സൈൻ-ഇൻ റീസെറ്റ് ചെയ്തു"
+      },
+      "newSignIn": {
+        "title": "നിങ്ങളുടെ അക്കൗണ്ടിലേക്ക് പുതിയ സൈൻ-ഇൻ"
+      },
+      "body": {
+        "deviceAndLocation": "{{location}} സമീപമുള്ള {{device}}-ൽ നിന്ന്. ഇത് നിങ്ങളല്ലേ? ഇപ്പോൾതന്നെ അക്കൗണ്ട് സുരക്ഷ പരിശോധിക്കുക.",
+        "device": "{{device}}-ൽ നിന്ന്. ഇത് നിങ്ങളല്ലേ? ഇപ്പോൾതന്നെ അക്കൗണ്ട് സുരക്ഷ പരിശോധിക്കുക.",
+        "location": "{{location}} സമീപത്തുനിന്ന്. ഇത് നിങ്ങളല്ലേ? ഇപ്പോൾതന്നെ അക്കൗണ്ട് സുരക്ഷ പരിശോധിക്കുക.",
+        "unknown": "ഇത് നിങ്ങളല്ലേ? ഇപ്പോൾതന്നെ അക്കൗണ്ട് സുരക്ഷ പരിശോധിക്കുക.",
+        "selfNamedDevice": "സ്വയം \"{{name}}\" എന്ന് പേരിട്ട ഒരു ഉപകരണത്തിൽ നിന്ന്. ഇത് നിങ്ങളല്ലേ? ഇപ്പോൾതന്നെ അക്കൗണ്ട് സുരക്ഷ പരിശോധിക്കുക.",
+        "support": "Kilo സപ്പോർട്ട് ചെയ്തതാണ്. നിങ്ങൾ ഇത് ആവശ്യപ്പെട്ടില്ലെങ്കിൽ, സപ്പോർട്ടുമായി ബന്ധപ്പെടുക."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "നിങ്ങളുടെ Kilo സെഷൻ നിങ്ങളുടെ ഫോണിൽ നിന്ന് നിയന്ത്രിക്കാൻ തയ്യാറാണ്"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

@@ -33,12 +33,36 @@
     },
   ],
   "logpush": true,
+  // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+  // (services/sts/test/repo/worker-configs.ts).
   "observability": {
     "enabled": true,
+    "traces": { "enabled": false },
   },
   "vars": {
     "ENVIRONMENT": "production",
+    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
+    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
+    // value refuses every read. The `sts` source never falls back to the Secrets Store.
+    "SECRETS_SOURCE": "sts",
+    // Production-only comparison of each admitted legacy read against the STS bundle. Unset
+    // disables it; only the exact string `true` enables it, and a disabled flag starts no read and
+    // changes no response. `vars` are non-inheritable (Wrangler environments), so `env.dev` stays
+    // off unless a block opts in.
+    "SECRETS_COMPARE_ENABLED": "true",
   },
+  "services": [
+    // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
+    // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // kilo-ai-attribution.yaml grants NEXTAUTH_SECRET and AI_ATTRIBUTION_ADMIN_SECRET. The Secrets
+    // Store bindings remain available for rollback.
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "kilo-ai-attribution" },
+    },
+  ],
   "routes": [
     {
       "pattern": "ai-attribution.kiloapps.io/*",
@@ -80,6 +104,12 @@
   ],
   "env": {
     "dev": {
+      "logpush": true,
+      // Fence: named envs inherit top-level routes; never publish dev to prod hosts.
+      "routes": [],
+      "workers_dev": false,
+      "preview_urls": false,
+      "triggers": { "crons": [] },
       "vars": {
         "ENVIRONMENT": "development",
       },
@@ -106,7 +136,7 @@
       "hyperdrive": [
         {
           "binding": "HYPERDRIVE",
-          "id": "624ec80650dd414199349f4e217ddb10",
+          "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
         },
       ],

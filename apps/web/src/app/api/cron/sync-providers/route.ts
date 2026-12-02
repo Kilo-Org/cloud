@@ -1,4 +1,6 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { NextRequest } from 'next/server';
 import {
   buildScheduledJobFailureEvent,
@@ -6,8 +8,6 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { alertIfSyncStale } from '@/lib/providers/openrouter/sync-providers-stale-alert';
 import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers';
 
 // The cron job runs every 5 minutes, so if increasing the timeout beyond 4 minutes
@@ -15,8 +15,9 @@ import { syncAndStoreProviders } from '@/lib/providers/openrouter/sync-providers
 export const maxDuration = 240;
 
 export async function GET(request: NextRequest) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
-  if (!CRON_SECRET || authHeader !== `Bearer ${CRON_SECRET}`) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
@@ -24,12 +25,6 @@ export async function GET(request: NextRequest) {
     jobName: 'web.sync_providers',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,
   });
-
-  try {
-    await alertIfSyncStale('providers');
-  } catch (error) {
-    console.error('[sync-providers] stale full-sync alert escaped', error);
-  }
 
   try {
     const summary = await syncAndStoreProviders();

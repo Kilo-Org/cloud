@@ -4,6 +4,7 @@ import {
   upstreamRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -22,6 +23,59 @@ jest.mock('next/server', () => ({
 
 const mockCaptureException = jest.mocked(captureException);
 const originalFetch = global.fetch;
+
+describe('platform OpenRouter credentials', () => {
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+    global.fetch = originalFetch;
+    jest.restoreAllMocks();
+  });
+
+  const request = {
+    provider: OPENROUTER,
+    durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
+    chatApi: 'chat_completions',
+    search: '',
+    method: 'POST',
+    body: { model: 'test-model', messages: [] },
+    extraHeaders: {},
+    reasoningEffort: null,
+  } satisfies Parameters<typeof upstreamRequest>[0];
+
+  test.each(['selected', 'blank', 'denied'])(
+    'respects the %s selected result at the transport',
+    async result => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        OPENROUTER_API_KEY: 'env-openrouter',
+      });
+      const fetch = jest.fn().mockResolvedValue(new Response('{}'));
+      global.fetch = fetch;
+      const read = jest.fn(async (_name: string, _fallback: string) => {
+        if (result === 'denied') throw new Error('private reader detail');
+        return result === 'blank' ? ' ' : 'selected-openrouter';
+      });
+      installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+
+      const response = await upstreamRequest(request);
+
+      expect(read).toHaveBeenCalledWith('OPENROUTER_API_KEY', '');
+      if (result === 'selected') {
+        expect(response.type).toBe('success');
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
+          'Bearer selected-openrouter'
+        );
+      } else {
+        expect(fetch).not.toHaveBeenCalled();
+        expect(response).toMatchObject({ type: 'error', notInvoked: true });
+        if (response.type !== 'error') throw new Error('expected an error result');
+        expect(response.response.status).toBe(503);
+        expect(await response.response.text()).not.toContain('private reader detail');
+      }
+    }
+  );
+});
 
 describe('upstreamRequest timeout', () => {
   beforeEach(() => {
@@ -455,8 +509,8 @@ describe('upstreamRequest timeout', () => {
 
     expect(mockCaptureException).toHaveBeenCalledWith(
       expect.objectContaining({
-        name: 'TimeoutError',
-        message: 'The operation was aborted due to timeout',
+        name: 'Error',
+        message: 'OpenRouter upstream request failed',
       }),
       expect.objectContaining({
         tags: expect.objectContaining({ failure_family: 'request_timeout' }),
@@ -521,6 +575,7 @@ describe('upstreamRequest timeout', () => {
       extraHeaders: {},
       provider: {
         ...OPENROUTER,
+        type: 'custom',
         apiUrl: 'https://gateway.example.test/v1?token=url-secret',
       },
     });
@@ -576,14 +631,11 @@ describe('upstreamRequest timeout', () => {
     expect(result.type).toBe('error');
 
     expect(mockCaptureException).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'TypeError', message: 'fetch failed' }),
+      expect.objectContaining({ name: 'Error', message: 'OpenRouter upstream request failed' }),
       expect.objectContaining({
         tags: expect.objectContaining({ failure_family: 'read_timeout' }),
         extra: expect.objectContaining({
           failureFamily: 'read_timeout',
-          causeCode: 'ETIMEDOUT',
-          causeName: 'SocketTimeoutError',
-          causeMessage: 'socket read timed out',
         }),
       })
     );
@@ -619,7 +671,7 @@ describe('upstreamRequest timeout', () => {
     expect(result.type).toBe('error');
 
     expect(mockCaptureException).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'TypeError', message: 'fetch failed' }),
+      expect.objectContaining({ name: 'Error', message: 'OpenRouter upstream request failed' }),
       expect.objectContaining({
         level: 'error',
         tags: expect.objectContaining({
@@ -632,16 +684,15 @@ describe('upstreamRequest timeout', () => {
           targetHost: 'gateway.example.test',
           path: '/chat/completions',
           failureFamily: 'headers_timeout',
-          errorName: 'TypeError',
-          errorMessage: 'fetch failed',
-          causeCode: 'UND_ERR_HEADERS_TIMEOUT',
-          causeName: 'HeadersTimeoutError',
-          causeMessage: 'Headers Timeout Error',
+          errorName: 'Error',
+          errorMessage: 'OpenRouter upstream request failed',
         }),
       })
     );
 
     const capturedOptions = JSON.stringify(mockCaptureException.mock.calls[0]?.[1]);
+    expect(mockCaptureException.mock.calls[0]?.[0]).not.toHaveProperty('cause');
+    expect(capturedOptions).not.toContain('Headers Timeout Error');
     expect(capturedOptions).not.toContain('provider-api-key-secret');
     expect(capturedOptions).not.toContain('url-secret');
     expect(capturedOptions).not.toContain('search-secret');

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type { EffectiveOrganizationModelPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import type * as ModelAllowModule from '@kilocode/web-shared/lib/model-allow.server';
 
 // The snapshot cache belongs to the handler module, so every test loads its own
 // instance through `loadHandler` and starts from a cold cache. The factories
@@ -26,6 +27,9 @@ jest.mock('next/server', () => {
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ readDb: mockReadDb, db: {} }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: mockGetUserFromAuth }));
 jest.mock('@kilocode/web-shared/lib/model-allow.server', () => ({
+  getEligibleProviderRoutes: jest.requireActual<typeof ModelAllowModule>(
+    '@kilocode/web-shared/lib/model-allow.server'
+  ).getEligibleProviderRoutes,
   isModelRestrictionExempt: jest.fn(async () => false),
   getModelInferenceProviders: jest.fn(async () => undefined),
 }));
@@ -85,8 +89,8 @@ const policy: EffectiveOrganizationModelPolicy = {
   memberGrant: {
     mode: 'selected',
     includeOrganizationBaseline: false,
-    modelAllowList: ['open/model'],
-    providerAllowList: ['alpha', 'freeonly'],
+    modelAllowList: new Set(['open/model']),
+    providerAllowList: new Set(['alpha', 'freeonly']),
   },
   policyRevision: 1,
   customLlmGrantee: { organizationId: 'org-1', groupIds: [] },
@@ -106,7 +110,7 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest();
+    const response = await handleModelsByProviderRequest(new Request('http://localhost'));
 
     expect(response.headers.get('Cache-Control')).toBe('private, max-age=0, must-revalidate');
     await expect(response.json()).resolves.toEqual(snapshot);
@@ -120,7 +124,7 @@ describe('handleModelsByProviderRequest', () => {
     });
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest();
+    const response = await handleModelsByProviderRequest(new Request('http://localhost'));
 
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(mockResolvePolicy).toHaveBeenCalledTimes(1);
@@ -152,12 +156,12 @@ describe('handleModelsByProviderRequest', () => {
     });
     mockResolvePolicy.mockImplementation(async () => ({
       ...policy,
-      memberGrant: { ...policy.memberGrant, providerAllowList: ['synthetic'] },
+      memberGrant: { ...policy.memberGrant, providerAllowList: new Set(['synthetic']) },
     }));
     mockGetUserFromAuth.mockResolvedValue({ user: { id: 'user-1' }, organizationId: 'org-1' });
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest();
+    const response = await handleModelsByProviderRequest(new Request('http://localhost'));
 
     // `routed/model` is not served by `synthetic` in the Kilo route index; the key's provider decides.
     await expect(response.json()).resolves.toEqual({
@@ -173,8 +177,8 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    await handleModelsByProviderRequest();
-    await handleModelsByProviderRequest();
+    await handleModelsByProviderRequest(new Request('http://localhost'));
+    await handleModelsByProviderRequest(new Request('http://localhost'));
 
     expect(mockFetchSnapshot).toHaveBeenCalledTimes(1);
   });
@@ -184,6 +188,8 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    await expect(handleModelsByProviderRequest()).rejects.toThrow(/No models data found/);
+    await expect(handleModelsByProviderRequest(new Request('http://localhost'))).rejects.toThrow(
+      /No models data found/
+    );
   });
 });

@@ -5,9 +5,13 @@ import {
   evictCachedByokDataKey,
   getCachedByokDataKey,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache';
-import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
+import {
+  byokDataKeyBinding,
+  type ByokKmsContext,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 const KMS_REQUEST_TIMEOUT_MS = 5000;
 /** One attempt plus two retries for a transient failure. */
@@ -34,11 +38,11 @@ const CreatedDataKeySchema = z.object({
 
 const RetrievedDataKeySchema = z.object({ data_key: z.string().min(1) });
 
-export function getByokKmsClientConfig(): ByokKmsClientConfig {
+async function getByokKmsClientConfig(): Promise<ByokKmsClientConfig> {
   const url = getEnvVariable('BYOK_KMS_SERVICE_URL');
   if (!url) throw new Error('BYOK_KMS_SERVICE_URL is required');
 
-  const token = getEnvVariable('BYOK_KMS_SERVICE_TOKEN');
+  const token = await readServerSecret('BYOK_KMS_SERVICE_TOKEN').catch(() => '');
   if (!token)
     throw new Error('BYOK_KMS_SERVICE_TOKEN is required when BYOK_KMS_SERVICE_URL is set');
 
@@ -95,8 +99,6 @@ async function sendToKms(
   const deadline = Date.now() + KMS_TOTAL_BUDGET_MS;
   let failure: unknown;
   for (let attempt = 1; ; attempt++) {
-    // A retry only gets the time that is left, so the whole sequence stays inside the budget,
-    // and a slice too short to answer is not spent: the earlier error is the specific one.
     const remainingMs = deadline - Date.now();
     if (attempt > 1 && remainingMs < KMS_MIN_ATTEMPT_BUDGET_MS) throw failure;
     const timeoutMs = Math.min(KMS_REQUEST_TIMEOUT_MS, remainingMs);
@@ -150,7 +152,7 @@ export async function createByokDataKey({
   context: ByokKmsContext;
   actorUserId: string;
 }): Promise<ByokDataKey> {
-  const config = getByokKmsClientConfig();
+  const config = await getByokKmsClientConfig();
 
   return CreatedDataKeySchema.parse(
     await sendToKms(config, `${config.url}/data-key`, {
@@ -189,19 +191,14 @@ export async function decryptByokEnvelope(
   envelope: BYOKApiKeyEnvelope,
   context: ByokKmsContext
 ): Promise<string> {
-  const config = getByokKmsClientConfig();
+  const config = await getByokKmsClientConfig();
 
   // The KMS request is always sent, in parallel with the cache read, so every decrypt reaches the
   // service. A cache hit does not wait for it and ignores its result; a miss uses it.
   const kmsRequest = sendToKms(config, `${config.url}/decrypt`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      ...context,
-      wrapped_dek: envelope.wrapped_dek,
-      kms_key_id: envelope.kms_key_id,
-      kms_key_version: envelope.kms_key_version,
-    }),
+    body: JSON.stringify(byokDataKeyBinding(envelope, context)),
   }).then(response => RetrievedDataKeySchema.parse(response));
   // Marks a failure as handled while the cache read is pending; a miss still awaits it below.
   kmsRequest.catch(() => {});

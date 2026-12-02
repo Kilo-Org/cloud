@@ -10,12 +10,13 @@ const mockAuthorize = jest.fn();
 const mockRetainCi = jest.fn();
 const mockReadCi = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     eval: (...args: unknown[]) => mockRetainCi(...args),
     zrange: (...args: unknown[]) => mockReadCi(...args),
-  },
-}));
+  };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {

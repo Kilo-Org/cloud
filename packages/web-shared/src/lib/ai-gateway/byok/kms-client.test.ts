@@ -2,17 +2,16 @@
 // tests reach it through jest.requireMock.
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const store = new Map<string, string>();
-  return {
-    redisClient: {
-      store,
-      get: jest.fn(async (key: string) => store.get(key) ?? null),
-      set: jest.fn(async (key: string, value: string) => {
-        store.set(key, value);
-        return 'OK';
-      }),
-      del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
-    },
+  const redisClient = {
+    store,
+    get: jest.fn(async (key: string) => store.get(key) ?? null),
+    set: jest.fn(async (key: string, value: string) => {
+      store.set(key, value);
+      return 'OK';
+    }),
+    del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
   };
+  return { redisClient, getRedisClient: jest.fn(async () => redisClient) };
 });
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
@@ -22,12 +21,12 @@ import {
   decryptByokEnvelope,
   encryptByokForStorage,
   encryptByokWithDataKey,
-  getByokKmsClientConfig,
   KMS_MAX_ATTEMPTS,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { BYOK_DATA_KEY_CACHE_TTL_SECONDS } from '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   readBodyText,
   readJsonBody,
@@ -126,6 +125,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   global.fetch = originalFetch;
   for (const key of envKeys) {
     if (originalEnv[key] === undefined) delete process.env[key];
@@ -138,16 +138,34 @@ describe('byok kms client', () => {
     delete process.env.BYOK_KMS_SERVICE_URL;
     const { fakeFetch } = installFakeKms();
 
-    expect(() => getByokKmsClientConfig()).toThrow('BYOK_KMS_SERVICE_URL is required');
     await expect(
       encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId })
     ).rejects.toThrow('BYOK_KMS_SERVICE_URL is required');
     expect(fakeFetch).not.toHaveBeenCalled();
   });
 
-  test('requires a token when the service URL is set', () => {
+  test('requires a token when the service URL is set', async () => {
     delete process.env.BYOK_KMS_SERVICE_TOKEN;
-    expect(() => getByokKmsClientConfig()).toThrow('BYOK_KMS_SERVICE_TOKEN');
+    const { fakeFetch } = installFakeKms();
+    await expect(createByokDataKey({ context, actorUserId })).rejects.toThrow(
+      'BYOK_KMS_SERVICE_TOKEN is required when BYOK_KMS_SERVICE_URL is set'
+    );
+    expect(fakeFetch).not.toHaveBeenCalled();
+  });
+
+  test.each(['blank', 'denied'])('does not dial KMS with a %s selected token', async failure => {
+    const { fakeFetch } = installFakeKms();
+    const read = jest.fn(async (_name: string, _fallback: string) => {
+      if (failure === 'denied') throw new Error('private reader detail');
+      return '  ';
+    });
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+
+    await expect(createByokDataKey({ context, actorUserId })).rejects.toThrow(
+      /^BYOK_KMS_SERVICE_TOKEN is required when BYOK_KMS_SERVICE_URL is set$/
+    );
+    expect(read).toHaveBeenCalledWith('BYOK_KMS_SERVICE_TOKEN', '');
+    expect(fakeFetch).not.toHaveBeenCalled();
   });
 
   test('creates a data key with identifiers and builds the envelope locally', async () => {

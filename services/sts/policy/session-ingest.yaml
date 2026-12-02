@@ -1,0 +1,13 @@
+# The session-ingest Worker (services/session-ingest/wrangler.jsonc). It reads its runtime secrets
+# over the `STS` SecretsBroker binding in production. NEXTAUTH_SECRET and INTERNAL_API_SECRET
+# resolve from /shared;
+# SESSION_SHARE_JWT_SECRET resolves from /workloads/session-ingest. The staging block binds no STS.
+workload: session-ingest
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - NEXTAUTH_SECRET
+  - INTERNAL_API_SECRET
+  - SESSION_SHARE_JWT_SECRET

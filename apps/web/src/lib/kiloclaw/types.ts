@@ -1,6 +1,7 @@
 import type { EncryptedEnvelope } from '@kilocode/web-shared/lib/encryption';
 import type { InstanceTierKey, InstanceType } from '@kilocode/kiloclaw-instance-tiers';
 import type { SecretFieldKey } from '@kilocode/kiloclaw-secret-catalog';
+import type { KiloClawProvider } from '@kilocode/db/schema-types';
 
 /** Mirrors the worker's ImageVersionEntry schema (KV stored version metadata) */
 export type ImageVersionEntry = {
@@ -156,9 +157,6 @@ export type MachineSize = {
   cpu_kind?: 'shared' | 'performance';
 };
 
-// Keep in sync with services/kiloclaw/src/schemas/instance-config.ts ProviderIdSchema.
-export type KiloClawProviderId = 'fly' | 'docker-local' | 'northflank';
-
 export type ProviderRolloutConfig = {
   northflank: {
     personalTrafficPercent: number;
@@ -181,7 +179,7 @@ export type RestoreVolumeSnapshotResponse = {
 export type PlatformStatusResponse = {
   userId: string | null;
   sandboxId: string | null;
-  provider: KiloClawProviderId | null;
+  provider: KiloClawProvider | null;
   runtimeId: string | null;
   storageId: string | null;
   region: string | null;
@@ -921,10 +919,12 @@ export type KiloClawDashboardStatus = PlatformStatusResponse & {
    *
    * When `KILOCLAW_INSTANCE_URL_TEMPLATE` is configured and the instance
    * is on `controllerCapabilitiesVersion >= 2`, this is the per-instance
-   * virtual host (e.g. `https://i-<hex>.kiloclaw.ai`). Otherwise it falls
-   * back to `KILOCLAW_API_URL` (production: `https://claw.kilo.ai`).
+   * virtual host (e.g. `https://i-<hex>.kiloclaw.ai`). Otherwise it is the
+   * resolved legacy host, `KILOCLAW_LEGACY_WORKER_URL` (production default:
+   * `https://claw.kilo.ai`). Null when no legacy host is configured for this
+   * deployment; the dashboard then shows no Open link.
    */
-  workerUrl: string;
+  workerUrl: string | null;
   name: string | null;
   /** Postgres row ID. Used to construct /i/{instanceId} proxy paths for instance-keyed instances. */
   instanceId: string | null;

@@ -3,32 +3,24 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "ستاسو د اجنټ غونډه تازه شوې ده",
-      "chatMessage": "تاسو یو نوی پیغام لرئ",
-      "instanceLifecycle": "ستاسو نمونه تازه شوې ده",
-      "scheduledAction": "یو ټاکلی عمل تازه شوی دی",
-      "lowBalance": "ستاسو توازن ته پاملرنه اړینه ده",
+      "lowBalance": "ستاسو بیلانس ته پاملرنه اړینه ده",
       "spendAlert": "ستاسو لګښت ته پاملرنه اړینه ده",
       "securityFinding": "یو امنیتي موندنې ته پاملرنه اړینه ده",
       "securityUpdate": "یوه امنیتي کتنه تازه معلومات لري",
-      "activeAgentsGlanceable": "فعال اجنټان تازه معلومات لري"
+      "agentBriefing": "ستاسو د ایجنټ د فعالیت راپور چمتو دی",
+      "activeAgentsGlanceable": "فعال اجنټان تازه معلومات لري",
+      "accountSecurity": "ستاسو په حساب کې امنیتي فعالیت شوی و"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · پرته له سرلیک",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
     "lowBalance": {
-      "title": "د ټیټ توازن خبرتیا",
-      "body": "د {{organizationName}} توازن له ${{minimumBalanceUsd}} لاندې راښکته شو"
+      "title": "د کم بیلانس خبرتیا",
+      "body": "د {{organizationName}} بیلانس له ${{minimumBalanceUsd}} لاندې راښکته شو"
     },
     "spendAlert": {
       "title": "د لګښت خبرتیا",
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "نوې امنیتي موندنه ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "خورا جدي",
+      "high": "لوړ",
+      "medium": "منځنی",
+      "low": "ټیټ"
+    },
     "securityFindingSlaWarning": {
       "title": "د SLA خبرداری"
     },
     "securityFindingSlaBreach": {
       "title": "د SLA سرغړونه"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "یوه امنیتي کتنه تازه معلومات لري"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} چمتو دی",
-      "body": "د خبرو پیل لپاره ټایپ کړئ."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} نه شو پیل کېدلای",
-      "body": "پیل ناکام شو."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} به ژر بیا پیل شي",
-      "body": "د {{when}} په وخت کې د بیا پیل ټاکل شوی."
-    },
-    "restartCancelled": {
-      "title": "د {{instanceName}} بیا پیل لغوه شو",
-      "body": "مخکې ټاکل شوی بیا پیل لغوه شوی دی."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} به ژر تازه شي",
-      "bodyWithTag": "د {{when}} په وخت کې {{targetImageTag}} ته تازه کړئ.",
-      "bodyWithoutTag": "د {{when}} په وخت کې ټاکل شوی تازه کول."
-    },
-    "versionChangeCancelled": {
-      "title": "د {{instanceName}} تازه کول لغوه شو",
-      "body": "مخکې ټاکل شوی تازه کول لغوه شوی دی."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "ستاسو حساب ته د تېرېدو کیلي ورزیاته شوه"
+      },
+      "passkeyRemoved": {
+        "title": "ستاسو له حساب څخه د تېرېدو کیلي لرې شوه"
+      },
+      "signInMethodLinked": {
+        "title": "ستاسو حساب ته د ننوتلو طریقه ورزیاته شوه"
+      },
+      "signInMethodUnlinked": {
+        "title": "ستاسو له حساب څخه د ننوتلو طریقه لرې شوه"
+      },
+      "deviceSignInApproved": {
+        "title": "له وسیلې ننوتل تایید شول"
+      },
+      "apiKeyReset": {
+        "title": "د API ټوکن بیا تنظیم شو"
+      },
+      "browserSessionsRevoked": {
+        "title": "له ټولو براوزرونو څخه ووتلئ"
+      },
+      "deviceSessionRevoked": {
+        "title": "یوه وسیله ستاسو له حساب څخه ووتله"
+      },
+      "signInResetBySupport": {
+        "title": "د Kilo ملاتړ ننوتل بیا تنظیم کړل"
+      },
+      "newSignIn": {
+        "title": "ستاسو حساب ته نوی ننوتل"
+      },
+      "body": {
+        "deviceAndLocation": "د {{location}} سره نږدې له {{device}} څخه. تاسو نه وئ؟ همدا اوس د خپل حساب امنیت وګورئ.",
+        "device": "له {{device}} څخه. تاسو نه وئ؟ همدا اوس د خپل حساب امنیت وګورئ.",
+        "location": "د {{location}} سره نږدې. تاسو نه وئ؟ همدا اوس د خپل حساب امنیت وګورئ.",
+        "unknown": "تاسو نه وئ؟ همدا اوس د خپل حساب امنیت وګورئ.",
+        "selfNamedDevice": "له یوې وسیلې څخه چې ځان یې \"{{name}}\" نومولی. تاسو نه وئ؟ همدا اوس د خپل حساب امنیت وګورئ.",
+        "support": "د Kilo ملاتړ لخوا ترسره شو. که تاسو دا نه وه غوښتې، له ملاتړ سره اړیکه ونیسئ."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "ستاسو Kilo غونډه چمتو ده چې له خپل تلیفون څخه یې کنټرول کړئ"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

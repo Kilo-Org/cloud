@@ -1,21 +1,41 @@
 import { hashKey, useMutation, useQueryClient } from '@tanstack/react-query';
 
-import { announcingToast } from '@/lib/a11y/announcing-toast';
 import {
   isLatestMutationGeneration,
   nextMutationGeneration,
 } from '@/lib/hooks/mutation-generations';
+import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
 import {
   type OrgListEntry,
   type OrgRole,
   type OrgWithMembers,
 } from '@/lib/hooks/use-organization-queries';
-import { organizationErrorMessage } from '@/lib/server-error-copy';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { announceTrialRefusal } from '@/lib/refusal-toast';
+import { isTrialExpiredRefusal, organizationErrorMessage } from '@/lib/server-error-copy';
+import {
+  type TrialRefusalAction,
+  useBillingAction,
+  useCanManageBilling,
+} from '@/lib/trial-refusal';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
-const onMutationError = (error: unknown) => {
-  announcingToast.error(organizationErrorMessage(error));
-};
+/**
+ * The toast a failed mutation paints: the reader's own copy for a rejection the
+ * app can explain, and the billing step when the refusal is the plan gate and
+ * this reader may change the plan.
+ */
+function onMutationError(
+  error: unknown,
+  canManageBilling: boolean,
+  billingAction: TrialRefusalAction | undefined
+) {
+  announceTrialRefusal(
+    organizationErrorMessage(error, canManageBilling),
+    billingAction,
+    isTrialExpiredRefusal(error)
+  );
+}
 
 // Distributive helpers: `OrgWithMembers` is a union of the admin and member
 // variants, so a plain `{ ...old, members: ... }` spread loses the variant
@@ -53,6 +73,10 @@ export function useOrganizationMutations(
 ) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  // The toast's copy and its optional step are the reader's: a role that can
+  // change the plan gets the copy that offers the step, and the step itself.
+  const canManageBilling = useCanManageBilling(organizationId);
+  const billingAction = useBillingAction(organizationId);
 
   const withMembersKey = trpc.organizations.withMembers.queryKey({ organizationId });
   const listKey = trpc.organizations.list.queryKey();
@@ -61,6 +85,11 @@ export function useOrganizationMutations(
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: withMembersKey }),
       queryClient.invalidateQueries({ queryKey: listKey }),
+      // The audit read is an infinite query, so an invalidation would refetch
+      // every retained page. A reconcile re-anchors page one and refetches only
+      // it for a mounted list, and removes an unmounted entry so its next mount
+      // fetches page one — which is the row this write just added.
+      reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId)),
     ]);
   };
 
@@ -96,7 +125,7 @@ export function useOrganizationMutations(
           queryClient.setQueryData(withMembersKey, context.previous);
         }
         if (!silent) {
-          onMutationError(error);
+          onMutationError(error, canManageBilling, billingAction);
         }
       },
       onSettled: invalidateAll,
@@ -225,7 +254,7 @@ export function useOrganizationMutations(
       scope: { id: `organization:${organizationId}` },
     }),
 
-    // No onMutationError toast here: low-balance-alert-sheet (the only
+    // No onMutationError toast here: low-balance-alert-screen (the only
     // caller) shows the error inline while it stays open (see Pattern P2).
     // onError policy: roll back the onMutate snapshot (latest generation only);
     // the caller renders the error inline (no toast).

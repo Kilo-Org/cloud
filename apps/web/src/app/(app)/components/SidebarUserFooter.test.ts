@@ -1,9 +1,13 @@
-import React from 'react';
+import { createRequire } from 'node:module';
+import React, { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { Root } from 'react-dom/client';
 
 const mockUseQuery = jest.fn();
 const mockQueryOptions = jest.fn((_input, options) => options);
 const mockPush = jest.fn();
+const mockSignOut = jest.fn();
+const mockToastError = jest.fn();
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -14,16 +18,32 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({ userExports: { uiAccess: { queryOptions: mockQueryOptions } } }),
 }));
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
-jest.mock('next-auth/react', () => ({ signOut: jest.fn() }));
+jest.mock('next-auth/react', () => ({
+  signOut: (...args: unknown[]) => mockSignOut(...args),
+}));
+jest.mock('sonner', () => ({
+  toast: { error: (...args: unknown[]) => mockToastError(...args) },
+}));
 jest.mock('@/components/ui/sidebar', () => ({
   SidebarFooter: ({ children }: { children: React.ReactNode }) => children,
 }));
 jest.mock('@/components/ui/dropdown-menu', () => {
   const Content = ({ children }: { children: React.ReactNode }) => children;
+  function Item({
+    children,
+    disabled,
+    onClick,
+  }: {
+    children: React.ReactNode;
+    disabled?: boolean;
+    onClick: React.MouseEventHandler<HTMLButtonElement>;
+  }) {
+    return React.createElement('button', { type: 'button', disabled, onClick }, children);
+  }
   return {
     DropdownMenu: Content,
     DropdownMenuContent: Content,
-    DropdownMenuItem: Content,
+    DropdownMenuItem: Item,
     DropdownMenuTrigger: Content,
     DropdownMenuSeparator: () => null,
   };
@@ -102,4 +122,124 @@ describe('SidebarUserFooter export entry shared by personal and organization sid
       expect.objectContaining({ enabled: false })
     );
   });
+});
+
+it('keeps the footer Sign out usable when UTS ends the handle but cannot publish yet', async () => {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing test root');
+  const assign = jest.fn();
+  const globals = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = [...Object.keys(globals), 'location'].map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  const end = '/api/auth/uts/end';
+  // The server commits the revocation inside the end transaction and hands back a receipt this
+  // browser presents to publish the retirement.
+  const receipt = 'r'.repeat(43);
+  const prepared = () => Response.json({ status: 'prepared', receipt });
+  const ended = () => Response.json({ status: 'ended' });
+  const endPrepare = {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'prepare', revokeAllBrowsers: true }),
+  };
+  const endCommit = {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'commit', receipt }),
+  };
+  let root: Root | undefined;
+  let restoreFetch: (() => void) | undefined;
+
+  const signOutControl = () => {
+    const button = [...container.querySelectorAll('button')].find(
+      item => item.textContent?.trim() === 'Sign out'
+    );
+    if (!button || button.hasAttribute('disabled')) throw new Error('Sign out is not usable');
+    return button;
+  };
+
+  try {
+    document.oninput = null;
+    Object.assign(globalThis, globals);
+    Object.defineProperty(window, 'location', { configurable: true, value: { assign } });
+    mockSignOut.mockClear();
+    mockToastError.mockClear();
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    restoreFetch = () => fetchSpy.mockRestore();
+    fetchSpy
+      .mockRejectedValue(new Error('Unexpected fetch after the sign-out retry'))
+      .mockResolvedValueOnce(prepared())
+      // The route answers this when the end it committed cannot be published yet; the browser
+      // stays here, unconfirmed, until a later attempt settles it.
+      .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '7' } }))
+      .mockResolvedValueOnce(prepared())
+      .mockResolvedValueOnce(ended());
+
+    // Load React DOM after installing linkedom's globals.
+    const { createRoot } = await import('react-dom/client');
+    // Defer the component and hook so their UI/NextAuth collaborators are already mocked.
+    const { BrowserSessionModeContext } = await import('@/lib/auth/browser-sign-out');
+    const { SidebarUserFooterView } = await import('./SidebarUserFooter');
+    const mountedRoot = createRoot(container);
+    root = mountedRoot;
+    await act(async () => {
+      mountedRoot.render(
+        React.createElement(
+          BrowserSessionModeContext.Provider,
+          { value: 'uts' },
+          React.createElement(SidebarUserFooterView, { user, isLoading: false })
+        )
+      );
+    });
+
+    await act(async () => signOutControl().click());
+    expect(fetchSpy.mock.calls).toEqual([
+      [end, endPrepare],
+      [end, endCommit],
+    ]);
+    expect(assign).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith(
+      "Sign-out isn't confirmed yet.",
+      expect.objectContaining({ action: expect.objectContaining({ label: 'Try again' }) })
+    );
+    expect(container.textContent).toContain(user.google_user_email);
+
+    await act(async () => signOutControl().click());
+    expect(fetchSpy.mock.calls).toEqual([
+      [end, endPrepare],
+      [end, endCommit],
+      [end, endPrepare],
+      [end, endCommit],
+    ]);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith('/');
+    expect(mockSignOut).not.toHaveBeenCalled();
+  } finally {
+    try {
+      await act(async () => root?.unmount());
+    } finally {
+      restoreFetch?.();
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  }
 });

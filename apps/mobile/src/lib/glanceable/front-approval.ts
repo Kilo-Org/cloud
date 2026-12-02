@@ -29,9 +29,8 @@ export function pickFrontApprovableSession<T extends FrontApprovableRow>(
 
 /**
  * Every permission row, front first, under the `pickFrontApprovableSession`
- * rule: earliest usable `statusUpdatedAt`, rows without one last, list order
- * breaking ties. The server binds the widget's approval key to the row this
- * rule puts first (`pickFrontPermissionRow` in
+ * rule. The server binds the widget's approval key to the row that rule puts
+ * first (`pickFrontPermissionRow` in
  * `apps/web/src/lib/glanceable-agents-snapshot-server.ts`), so a bounded scan
  * of this ranking always includes the displayed request.
  */
@@ -39,8 +38,7 @@ export function rankApprovableSessions<T extends FrontApprovableRow>(rows: reado
   const ranked: { row: T; at: number; index: number }[] = [];
   for (const [index, row] of rows.entries()) {
     if (row.status === 'permission') {
-      const parsed =
-        row.statusUpdatedAt === undefined ? Number.NaN : Date.parse(row.statusUpdatedAt);
+      const parsed = row.statusUpdatedAt == null ? Number.NaN : Date.parse(row.statusUpdatedAt);
       ranked.push({ row, at: Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed, index });
     }
   }

@@ -1,0 +1,143 @@
+import {
+  type AccountImportContinuityRead,
+  AccountImportContinuitySchema,
+  UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
+} from './account-import-continuity';
+import {
+  AccountCheckAnswerSchema,
+  AccountImportAnswerSchema,
+  AccountImportRequestSchema,
+  UTS_ACCOUNT_CHECK_PATH,
+  UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_ACCOUNT_IMPORT_PATH,
+  UTS_ACCOUNT_IMPORT_SCOPE,
+  UTS_INTERNAL_AUDIENCE,
+  type AccountImportRequest,
+  type AccountImportAnswer,
+} from './subjects';
+import { UTS_ENDPOINTS } from './environment';
+
+type OperatorScope = typeof UTS_ACCOUNT_IMPORT_SCOPE | typeof UTS_ACCOUNT_CHECK_SCOPE;
+
+export type AccountImportResult =
+  | { outcome: 'imported' | 'already_imported' }
+  | Extract<AccountImportAnswer, { outcome: 'refused' | 'retry_later' }>
+  | { outcome: 'unsupported_snapshot' | 'unavailable' };
+
+export type AccountImportDelivery = {
+  result: AccountImportResult;
+  status: number | null;
+  retryAfterMs: number;
+};
+
+function retryAfterMs(value: string | null): number {
+  if (value === null) return 0;
+  if (/^\d+$/.test(value)) return Math.min(Number(value), 2_147_483_647) * 1000;
+  const date = new Date(value);
+  return date.toUTCString() === value ? Math.max(0, date.getTime() - Date.now()) : 0;
+}
+
+export function createUtsAccountOperator({
+  issuer = UTS_ENDPOINTS.production.issuer,
+  mint,
+  fetchImpl = fetch,
+}: {
+  issuer?: string;
+  mint: (request: {
+    audience: typeof UTS_INTERNAL_AUDIENCE;
+    scope: OperatorScope;
+  }) => Promise<string>;
+  fetchImpl?: typeof fetch;
+}) {
+  async function send(path: string, scope: OperatorScope, data: object, deadline?: AbortSignal) {
+    try {
+      deadline?.throwIfAborted();
+      const token = await mint({ audience: UTS_INTERNAL_AUDIENCE, scope });
+      deadline?.throwIfAborted();
+      const response = await fetchImpl(new URL(path, issuer), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+        redirect: 'error',
+        signal:
+          deadline === undefined
+            ? AbortSignal.timeout(8_000)
+            : AbortSignal.any([deadline, AbortSignal.timeout(8_000)]),
+      });
+      const body: unknown = await response.json().catch(() => null);
+      return {
+        status: response.status,
+        body,
+        retryAfterMs: retryAfterMs(response.headers.get('Retry-After')),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function deliverAccountImport(
+    snapshot: AccountImportRequest,
+    deadline?: AbortSignal
+  ): Promise<AccountImportDelivery> {
+    const request = AccountImportRequestSchema.safeParse(snapshot);
+    if (!request.success) {
+      return { result: { outcome: 'unsupported_snapshot' }, status: null, retryAfterMs: 0 };
+    }
+    const response = await send(
+      UTS_ACCOUNT_IMPORT_PATH,
+      UTS_ACCOUNT_IMPORT_SCOPE,
+      request.data,
+      deadline
+    );
+    const answer = AccountImportAnswerSchema.safeParse(response?.body).data;
+    let result: AccountImportResult = { outcome: 'unavailable' };
+    if (answer?.outcome === 'imported' || answer?.outcome === 'already_imported') {
+      if (response?.status === 200 && answer.account_id === request.data.app_user_id) {
+        result = { outcome: answer.outcome };
+      }
+    } else if (response?.status === 409) {
+      if (answer?.outcome === 'refused' || answer?.outcome === 'retry_later') result = answer;
+    }
+    return { result, status: response?.status ?? null, retryAfterMs: response?.retryAfterMs ?? 0 };
+  }
+
+  return {
+    deliverAccountImport,
+    async readImportContinuity(
+      this: void,
+      deadline?: AbortSignal
+    ): Promise<AccountImportContinuityRead> {
+      const timeout = AbortSignal.timeout(8_000);
+      const signal = deadline === undefined ? timeout : AbortSignal.any([deadline, timeout]);
+      if (signal.aborted) return { status: 'unavailable', retryAfterMs: 0 };
+      const aborted = Promise.withResolvers<null>();
+      const onAbort = () => aborted.resolve(null);
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        const response = await Promise.race([
+          send(UTS_ACCOUNT_IMPORT_CONTINUITY_PATH, UTS_ACCOUNT_IMPORT_SCOPE, {}, signal),
+          aborted.promise,
+        ]);
+        if (response === null || response.status === 429 || response.status >= 500) {
+          return { status: 'unavailable', retryAfterMs: response?.retryAfterMs ?? 0 };
+        }
+        if (response.status !== 200) return { status: 'invalid' };
+        const registrations = AccountImportContinuitySchema.safeParse(response.body).data;
+        return registrations ? { status: 'read', registrations } : { status: 'invalid' };
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+      }
+    },
+    async importAccount(snapshot: AccountImportRequest) {
+      return (await deliverAccountImport(snapshot)).result;
+    },
+    async checkAccount(appUserId: string) {
+      const response = await send(UTS_ACCOUNT_CHECK_PATH, UTS_ACCOUNT_CHECK_SCOPE, {
+        app_user_id: appUserId,
+      });
+      return response?.status === 200
+        ? (AccountCheckAnswerSchema.safeParse(response.body).data ?? null)
+        : null;
+    },
+  };
+}

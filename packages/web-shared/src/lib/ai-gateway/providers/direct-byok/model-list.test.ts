@@ -3,7 +3,7 @@ import { direct_byok_model_lists } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { cachedDirectByokModelList } from './model-list';
 import { FAILURE_BACKOFF_MS as failureBackoffMs } from '@kilocode/web-shared/lib/cached-fetch';
 import type { DirectByokModel } from './types';
@@ -12,7 +12,14 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: { select: jest.fn() },
   readDb: { select: jest.fn() },
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({ redisClient: { get: jest.fn() } }));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 
 const mockLimit = jest.fn<Promise<{ models: unknown }[]>, [limit: number]>();
 const mockWhere = jest.fn<{ limit: typeof mockLimit }, [condition: SQL]>();

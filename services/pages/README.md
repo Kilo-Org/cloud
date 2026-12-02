@@ -7,7 +7,9 @@ their Kilo accounts.
 Pages source lives in `nteract/nteract`, directory `apps/pages`. nteract
 builds it and publishes each build as a release asset. This folder holds what
 this repository decides about a deployment: which release is deployed, and the
-Worker's Wrangler configuration. The build runs no nteract code. One exception
+Worker's Wrangler configuration. The same release carries the output shell, a
+second Worker that serves the sandboxed frames a Page's interactive views run
+in. `services/pages-output` deploys it from the pin in this folder. The build runs no nteract code. One exception
 sits in Wrangler: when Cloudflare refuses an upload with a startup error,
 `wrangler deploy` loads the bundle in a local workerd to explain it. There it
 has network access but no environment, files or `nodejs_compat`.
@@ -19,14 +21,20 @@ source.json → nteract release pages-<build_id> + sha256 of its archive
   → pnpm run build (download, check sha256, read archive, compare configurations)
   → dist/worker (Worker module + WASM), dist/public (browser assets)
 wrangler.jsonc → wrangler deploy
+
+source.json → the same archive, read by the same code
+  → ../pages-output: pnpm run build (compare output/wrangler.json, check output/worker.js)
+  → ../pages-output/dist/worker.js
+../pages-output/wrangler.jsonc → wrangler deploy (nteract-pages-outputs)
 ```
 
 | File | Holds |
 |---|---|
-| `source.json` | The release tag and the sha256 of its archive |
+| `source.json` | The release tag and the sha256 of its archive, for this Worker and the output shell |
 | `wrangler.jsonc` | What deploys: the Worker's name, route, bindings, migrations, cron triggers and variables |
 | `scripts/build.mjs` | Downloads the pinned archive, checks it, and fills `dist/` |
 | `scripts/pin.mjs` | Moves the pin to a release, after checking its attestation |
+| `scripts/pinned.mjs` | Reads `source.json`, downloads the archive and checks it; both builds call it |
 | `scripts/package.mjs` | The checks on the archive and its configuration |
 
 A Pages package ships a deployment-neutral `wrangler.json`: the fields the code
@@ -40,8 +48,11 @@ the pull request that moves the pin, where it is reviewed.
 
 The build reads the archive as untrusted input. It accepts regular files at
 the package's paths only: no links, no directory entries, no `.` or `..`
-components, no file outside `worker/`, `public/`, `build-receipt.json` and
-`wrangler.json`, and no two names that differ only in case. Under `public/`,
+components, no file outside `worker/`, `public/`, `output/`,
+`build-receipt.json` and `wrangler.json`, and no two names that differ only in
+case. `output/` holds exactly `output/worker.js` and `output/wrangler.json`,
+both required. This build copies `worker/`, `public/` and `build-receipt.json`
+into `dist/`; `output/` never reaches this Worker's modules or assets. Under `public/`,
 names starting with `_` configure the asset server, so it refuses them except
 the package's `_headers`. Its contents are not checked: the Worker runs before
 the asset server and can set any header itself. Names from the archive are
@@ -84,7 +95,10 @@ up the deployment's address from the audience and sends the browser back to
 holds no Kilo token. A session lasts 8 hours and is not renewed: the browser
 goes through Kilo again. The account is named `user:kilo:<id>`.
 
-The deployment has no API keys. A bearer that Pages did not issue gets 401
+The deployment has no API keys. A bearer token Kilo minted for one of its
+agents is checked with Kilo, through the same exchange the browser sign-in
+uses: a `delegated-workload` JWT for this deployment, or a UTS `at+jwt` with
+`pages-dev:tools.use`. Any other bearer that Pages did not issue gets 401
 `api_keys_unsupported`, and the Worker makes no outbound request for it.
 
 An email invitation is claimed with a verified address. The exchange answers
@@ -137,6 +151,19 @@ by its `wrangler.jsonc`, runs `predeploy` (`pnpm run build`), then
 it depends on, deploys `pages-dev`. Nothing else deploys it: no Wrangler
 deploy from a laptop.
 
+A change to `source.json` also deploys `services/pages-output`, the output
+shell, in the same run. The two deploys run side by side, in no fixed order,
+each with its own retry. The shell serves a fixed bootstrap document, and the
+viewer sends the frame runtime from its own build, so a runtime or port
+protocol change needs no shell change. A change to the bootstrap adds a new
+frame path, and the shell keeps the previous one for at least one release.
+A release that changes the bootstrap at the same path does not work with the
+previous viewer: interactive views fail to start until both Workers run it, and
+for good if one deploy job fails. Say so in the pull request that moves the
+pin, re-run a failed job at once, and roll the two Workers back together. The
+viewer's default frame address is the shell's origin, so this Worker sets no
+`PAGES_OUTPUT_FRAME_URL`.
+
 A deploy is a pull request that moves the pin. Run the "Pages package release"
 workflow in nteract for the commit you want, then pin its release here:
 
@@ -149,7 +176,9 @@ file, and runs `gh attestation verify` against nteract's release workflow
 before it writes `source.json`. The deploy job checks only the sha256, so the
 pin is where the archive's origin is checked. Link the nteract compare range in
 the pull request. If the build reports that `wrangler.jsonc` differs, change it
-in the same pull request. `/health` reports the build id as `build`.
+in the same pull request. `/health` reports the build id as `build`, and the
+shell's `https://pages.kilousercontent.com/health` answers
+`pages-output-v2 <build_id>` with the same id.
 
 ### Development
 
@@ -177,8 +206,10 @@ repository.
 pnpm exec wrangler rollback --name pages-dev
 ```
 
-This puts the previous version back at once, with no build. Then revert the
-`source.json` change, or the next deploy puts the newer build back.
+This puts the previous version back at once, with no build. When the release
+changed the output shell's bootstrap, roll back `nteract-pages-outputs` in the
+same step (see `../pages-output/README.md`). Then revert the `source.json`
+change, or the next deploy puts the newer build back.
 
 A rollback changes code only:
 
@@ -188,6 +219,10 @@ A rollback changes code only:
   document formats a build reads and writes; when a bump changes them, say in
   the pull request whether the previous build can still open the documents.
   The data is people's work: there is no "empty it and deploy again".
+- A document stamped with a schema feature the older build doesn't know
+  (`model/features.json` in the Pages source) opens read-only in that build.
+  When a bump adds a feature that ordinary edits or comments stamp, roll
+  forward with a fix instead of rolling back.
 - Cloudflare refuses a rollback to a version from before a Durable Object
   migration.
 - A version runs with the secret values it was deployed with. Before a
@@ -203,7 +238,7 @@ No secret is in this repository.
 | `CLOUDFLARE_API_TOKEN` | Repository secret, read by `deploy-workers.yml` | Publishes the Worker |
 | `NOTEBOOK_CLOUD_APP_SESSION_KEYS` | Worker secret on `pages-dev` | Session keyring |
 | `PAGES_KILO_EXCHANGE_SECRET` | Worker secret on `pages-dev` | Sign-in handoff with the web app |
-| `PAGES_DEV_AUTH_SECRET` | The web app's Vercel environment (`pnpm web:env set`) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
+| `PAGES_DEV_AUTH_SECRET` | Infisical `/workloads/web` with the `web` STS grant ([guide](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret)) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
 
 `wrangler deploy` keeps the secrets already on the Worker, so a deploy never
 reads or writes them. Set or rotate one with
@@ -228,6 +263,9 @@ Plain variables, set in `vars` in `wrangler.jsonc`.
 | `PAGES_KILO_AUDIENCE` | The name the web app holds this deployment under. Sign-in fails unless it is an audience in the web app's `pages-auth-clients.ts` |
 | `PAGES_DEFAULT_PAGE_QUOTA` | How many active Pages one account may hold |
 | `PAGES_CATALOG_INDEX` | Epoch label of the D1 catalog index |
+| `PAGES_SOCIAL_CARD` | Key of the link-preview card in the `pages-dev-assets` bucket, `brand/social-card-<12 hex>.png`. Pages serves it at `/social-card.png?v=<12 hex>` in the tags of `/`, `/connect`, every app route and Page links with no published preview. Without it, Pages serves the card in its package |
 | `NOTEBOOK_CLOUD_OIDC_FLOW` | `server`. Structural: the package names it, and the build checks it |
 | `PAGES_OAUTH_METADATA_EGRESS` | `public-https`. Structural: the package names it, and the build checks it. Tells Pages the Worker fetches client metadata as public Internet traffic, which the `global_fetch_strictly_public` compatibility flag provides. Without it, new metadata authorizations get a 503 |
+| `PAGES_SEARCH_INDEX` | Body-text search epoch label. `false` turns search off. Each account's index lives in its `Catalog` object's SQLite storage. Turning search back on, or deploying again after a rollback, needs a label this deployment has not used, so every index re-checks its Pages |
+| `PAGES_COMMENT_INBOX` | Per-account comment inbox behind `/inbox`. `false` turns it off. Each account's inbox lives in its `Catalog` object's SQLite storage and fills as Page hosts load or their comments change. A Page deleted while it is off still leaves the inboxes it reached |
 | `NOTEBOOK_CLOUD_ANACONDA_API_KEY_*` | Not read while `PAGES_KILO_APP_URL` is set |

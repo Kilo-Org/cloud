@@ -1,6 +1,7 @@
 import {
   dateTimeFormat,
   deviceDecimalSeparator,
+  deviceUses24hourClock,
   durationFormat,
   listFormat,
   numberFormat,
@@ -36,23 +37,44 @@ export const UNMEASURED_VALUE = '—';
  * symbol (`-$5.00`, or the locale's own minus glyph). `options` pins the
  * fraction digits the surface needs, from none (`$49`) up to four below half a
  * cent.
+ *
+ * The formatter overrides `style` and `signDisplay`. Only amounts that round
+ * to a negative value display a sign.
  */
 export function formatPrefixedUsd(
   amount: number,
   locale: string,
   options: Intl.NumberFormatOptions = {}
 ): string {
-  const parts = numberFormat(locale, { ...options, style: 'decimal' }).formatToParts(amount);
-  const sign = parts
-    .filter(candidate => candidate.type === 'minusSign')
-    .map(candidate => candidate.value)
-    .join('');
-  const digits = parts
-    .filter(candidate => candidate.type !== 'minusSign')
-    .map(candidate => candidate.value)
-    .join('');
+  return prefixMoney(amount, locale, { ...options, style: 'decimal', signDisplay: 'negative' });
+}
+
+/** The prefixed figure one formatter shape writes, its sign composed in front. */
+function prefixMoney(amount: number, locale: string, options: Intl.NumberFormatOptions): string {
+  const parts = numberFormat(locale, options).formatToParts(amount);
+  let sign = '';
+  let digits = '';
+  for (const part of parts) {
+    if (part.type === 'minusSign' || part.type === 'plusSign') {
+      sign += part.value;
+    } else {
+      digits += part.value;
+    }
+  }
   return `${sign}$${digits}`;
 }
+
+/** The two-decimal shape for balances and credit entries. */
+const MONEY_OPTIONS: Intl.NumberFormatOptions = {
+  style: 'decimal',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+  signDisplay: 'negative',
+};
+const LEDGER_MONEY_OPTIONS: Intl.NumberFormatOptions = {
+  ...MONEY_OPTIONS,
+  signDisplay: 'exceptZero',
+};
 
 /**
  * A balance or a spend in the shape a reader compares between screens: two
@@ -67,10 +89,12 @@ export function formatPrefixedUsd(
  * number.
  */
 export function formatPrefixedMoney(amount: number, locale: string): string {
-  return formatPrefixedUsd(amount, locale, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  return prefixMoney(amount, locale, MONEY_OPTIONS);
+}
+
+/** Sign nonzero credit entries. The caller isolates the amount in RTL text. */
+export function formatSignedPrefixedMoney(amount: number, locale: string): string {
+  return prefixMoney(amount, locale, LEDGER_MONEY_OPTIONS).replaceAll(BIDI_MARK, '');
 }
 
 /** Amounts below this render as a zero currency value at four fraction digits (50 µ$). */
@@ -89,15 +113,26 @@ const CLOCK_TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-dig
 /**
  * Time of day in `locale` (`"2:40 AM"`), for a clock beside another.
  *
+ * The device's 12/24-hour setting wins over the language's own clock: an
+ * English phone set to a twenty-four-hour clock reads `13:45` where its
+ * language's pattern is twelve-hour. A device that reports no setting leaves the
+ * language default in place.
+ *
  * Asking for a numeric hour is not enough: a locale whose short time pattern
  * carries a padded hour pads it to two digits even then, so Gujarati reads
- * `02:40 AM` beside the `11:40 AM` that English and Arabic print. On a
- * twelve-hour clock the padded hour loses its leading zero; every other
- * character keeps the locale's own text, order and digits. A twenty-four-hour
- * clock keeps the padded hour, which is its uniform-width convention.
+ * `02:40 AM` beside the `11:40 AM` that English and Arabic print. The padded
+ * hour loses its leading zero on a twelve-hour clock; every other character
+ * keeps the locale's own text, order and digits. A twenty-four-hour clock keeps
+ * the padded hour, which is its uniform-width convention.
  */
 export function formatClockTime(date: Date, locale: string): string {
-  const formatter = dateTimeFormat(locale, CLOCK_TIME);
+  const uses24hourClock = deviceUses24hourClock();
+  const formatter = dateTimeFormat(
+    locale,
+    uses24hourClock === null
+      ? CLOCK_TIME
+      : { ...CLOCK_TIME, hourCycle: uses24hourClock ? 'h23' : 'h12' }
+  );
   const formatted = formatter.format(date);
   const parts = formatter.formatToParts(date);
   if (!parts.some(part => part.type === 'dayPeriod')) {
@@ -162,21 +197,36 @@ function durationFields(seconds: number) {
   };
 }
 
+/** The unit steps. The byte step is whole; every larger step shows two digits. */
+const FILE_SIZE_UNITS = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte'] as const;
+
 export function formatFileSize(bytes: number, locale: string): string {
-  const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte'] as const;
   let value = bytes;
   let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
+  let fractionDigits = 0;
+  // The step is 1000 because these are the ECMA-402 decimal unit identifiers.
+  // ECMA-402 sanctions no kibibyte, mebibyte or gibibyte identifier, so a 1024
+  // step could not keep the locale's own unit word and placement.
+  //
+  // The step is taken from the value as it will be displayed at that step, so
+  // "999,999" would print "1,000 kB" and instead takes the next unit's name: a
+  // reader never sees a figure the unit cannot hold. The last step is the top
+  // one, so a larger count keeps it.
+  while (unit < FILE_SIZE_UNITS.length - 1) {
+    if (Number(value.toFixed(fractionDigits)) < 1000) {
+      break;
+    }
+    value /= 1000;
     unit += 1;
+    fractionDigits = 2;
   }
   return formatNumber(value, locale, {
     style: 'unit',
-    unit: units[unit],
+    unit: FILE_SIZE_UNITS[unit] ?? 'terabyte',
     // CLDR has no plural for the abbreviated byte unit ("564 byte"), so a whole
     // byte count takes the long form: "1 byte", "564 bytes", "564 octets".
-    unitDisplay: unit === 0 ? 'long' : 'short',
-    maximumFractionDigits: unit === 0 ? 0 : 2,
+    unitDisplay: fractionDigits === 0 ? 'long' : 'short',
+    maximumFractionDigits: fractionDigits,
   });
 }
 
@@ -185,6 +235,42 @@ export function firstGrapheme(value: string, locale: string): string {
     segmenter(locale, { granularity: 'grapheme' }).segment(value)[Symbol.iterator]().next().value
       ?.segment ?? ''
   );
+}
+
+const ELLIPSIS = '…';
+
+/**
+ * `text` as a single line of at most `maxGraphemes` user-perceived characters:
+ * whitespace runs (line breaks included) collapse to single spaces, the ends
+ * are trimmed, and a line longer than the cap is cut short at the cap with a
+ * trailing ellipsis. A line that fits keeps its characters: the ellipsis means
+ * a cut happened, never that the cap was counted in a different unit.
+ *
+ * A string no longer than the cap in code units holds no more characters than
+ * that, so the common short case never reaches the segmenter. A real cut must
+ * not split a character the reader sees as one: counted in code units it could
+ * end on half a surrogate pair, and counted in code points it would still split
+ * a family emoji or a Devanagari syllable with its vowel sign. The segmenter is
+ * iterated only as far as the cap, so a long text costs the cap rather than its
+ * own length.
+ */
+export function boundedOneLineExcerpt(text: string, maxGraphemes: number, locale: string): string {
+  const oneLine = text.replaceAll(/\s+/gu, ' ').trim();
+  if (oneLine.length <= maxGraphemes) {
+    return oneLine;
+  }
+  let cut = '';
+  let seen = 0;
+  for (const { segment } of segmenter(locale, { granularity: 'grapheme' }).segment(oneLine)) {
+    if (seen === maxGraphemes) {
+      return `${cut.trimEnd()}${ELLIPSIS}`;
+    }
+    if (seen < maxGraphemes - 1) {
+      cut += segment;
+    }
+    seen += 1;
+  }
+  return oneLine;
 }
 
 /** Characters with no bearing on a number's value but present in locale output. */
@@ -215,7 +301,7 @@ export function foldDecimalDigits(value: string): string {
 }
 
 /** The separators and group sizes one locale's number formatter writes. */
-type NumberGrammar = Readonly<{
+type NumberFields = Readonly<{
   /** The group character, or `null` when the reading refuses grouping. */
   group: string | null;
   decimal: string;
@@ -224,45 +310,103 @@ type NumberGrammar = Readonly<{
   lastSize: number;
 }>;
 
-/** The grammar of the numbers `locale` writes, read from its own formatter. */
+/** A locale's fields with the shape `readNumberText` tests input against. */
+type NumberGrammar = NumberFields & Readonly<{ shape: RegExp }>;
+
+/**
+ * One grammar per locale. `Intl.NumberFormat` output is deterministic per
+ * locale and options, so a process-lifetime cache reads the same grammar every
+ * call would rebuild.
+ */
+const numberGrammars = new Map<string, NumberGrammar>();
+
+/** One device-decimal reading: the variant grammar and its compiled shape. */
+type DeviceReading = Readonly<{ grammar: NumberGrammar; shape: RegExp }>;
+
+/** One cached device-decimal reading per (locale, device separator) pair. */
+const deviceReadings = new Map<string, DeviceReading>();
+
+/** The integer part of a shape pattern: plain digits, or grouped positions. */
+function integerPattern(grammar: NumberFields): string {
+  if (grammar.group === null) {
+    return String.raw`\d+`;
+  }
+  const groupChar = escapeForRegExp(grammar.group);
+  return String.raw`(?:\d+|\d{1,${grammar.firstSize}}(?:${groupChar}\d{${grammar.firstSize}})*${groupChar}\d{${grammar.lastSize}})`;
+}
+
+/** The shape `readNumberText` tests input against, compiled from a grammar. */
+function numberShape(grammar: NumberFields): RegExp {
+  return new RegExp(
+    `^[+-]?(?:${integerPattern(grammar)}(?:${escapeForRegExp(grammar.decimal)}\\d*)?|${escapeForRegExp(grammar.decimal)}\\d+)$`
+  );
+}
+
+/** The grammar of the numbers `locale` writes, read once from its own formatter. */
 function numberGrammar(locale: string): NumberGrammar {
-  const format = numberFormat(locale, { useGrouping: true });
-  const parts = format.formatToParts(-12_345.6);
-  const part = (type: Intl.NumberFormatPartTypes, fallback: string) =>
-    parts.find(item => item.type === type)?.value.replaceAll(BIDI_MARK, '') ?? fallback;
-  // The integer group sizes this locale writes: `[3]` for most, `[3, 2]` for
-  // the Indian numbering system (hi, bn, gu, …), read from the formatter so the
-  // grammar follows the same data that writes the numbers.
-  const groupSizes = format
-    .formatToParts(1_234_567_890)
-    .filter(item => item.type === 'integer')
-    .map(item => item.value.replaceAll(BIDI_MARK, '').length);
-  const lastSize = groupSizes.at(-1) ?? 1;
-  return {
-    group: part('group', ','),
-    decimal: part('decimal', '.'),
-    minus: part('minusSign', '-'),
-    firstSize: groupSizes.at(-2) ?? lastSize,
-    lastSize,
-  };
+  let grammar = numberGrammars.get(locale);
+  if (grammar === undefined) {
+    const format = numberFormat(locale, { useGrouping: true });
+    const parts = format.formatToParts(-12_345.6);
+    const part = (type: Intl.NumberFormatPartTypes, fallback: string) =>
+      parts.find(item => item.type === type)?.value.replaceAll(BIDI_MARK, '') ?? fallback;
+    // The integer group sizes this locale writes: `[3]` for most, `[3, 2]` for
+    // the Indian numbering system (hi, bn, gu, …), read from the formatter so
+    // the grammar follows the same data that writes the numbers.
+    const groupSizes = format
+      .formatToParts(1_234_567_890)
+      .filter(item => item.type === 'integer')
+      .map(item => item.value.replaceAll(BIDI_MARK, '').length);
+    const lastSize = groupSizes.at(-1) ?? 1;
+    const fields: NumberFields = {
+      group: part('group', ','),
+      decimal: part('decimal', '.'),
+      minus: part('minusSign', '-'),
+      firstSize: groupSizes.at(-2) ?? lastSize,
+      lastSize,
+    };
+    grammar = { ...fields, shape: numberShape(fields) };
+    numberGrammars.set(locale, grammar);
+  }
+  return grammar;
+}
+
+/**
+ * The device-decimal reading of `locale`'s grammar, built once per
+ * (locale, device separator) pair. The variant grammar is cached with its
+ * shape, so neither is rebuilt for a call that repeats the same pair.
+ */
+function deviceReading(
+  locale: string,
+  deviceDecimal: string,
+  grammar: NumberGrammar
+): DeviceReading {
+  const key = `${locale}\u0000${deviceDecimal}`;
+  let reading = deviceReadings.get(key);
+  if (reading === undefined) {
+    const variant: NumberFields = {
+      ...grammar,
+      // One character cannot be both, so a device separator that is also the
+      // language's group character leaves that reading with no grouping.
+      group: grammar.group === deviceDecimal ? null : grammar.group,
+      decimal: deviceDecimal,
+    };
+    const shape = numberShape(variant);
+    reading = { grammar: { ...variant, shape }, shape };
+    deviceReadings.set(key, reading);
+  }
+  return reading;
 }
 
 const escapeForRegExp = (value: string): string =>
   value.replaceAll(REGEXP_SPECIAL_CHARACTERS, String.raw`\$&`);
 
 /**
- * The value `text` reads as under one grammar, or `null` when its separators do
- * not sit where that grammar writes them. The returned literal is ASCII so
- * callers can compare magnitudes.
+ * The value `text` reads as under one grammar's compiled shape, or `null` when
+ * its separators do not sit where that grammar writes them. The returned
+ * literal is ASCII so callers can compare magnitudes.
  */
-function readNumberText(text: string, grammar: NumberGrammar): string | null {
-  const decimalChar = escapeForRegExp(grammar.decimal);
-  let integerPart = String.raw`\d+`;
-  if (grammar.group !== null) {
-    const groupChar = escapeForRegExp(grammar.group);
-    integerPart = `(?:\\d+|\\d{1,${grammar.firstSize}}(?:${groupChar}\\d{${grammar.firstSize}})*${groupChar}\\d{${grammar.lastSize}})`;
-  }
-  const shape = new RegExp(`^[+-]?(?:${integerPart}(?:${decimalChar}\\d*)?|${decimalChar}\\d+)$`);
+function readNumberText(text: string, grammar: NumberFields, shape: RegExp): string | null {
   if (!shape.test(text)) {
     return null;
   }
@@ -306,21 +450,16 @@ export function normalizeLocalizedNumber(
   if (grammar.minus !== '-') {
     text = text.split(grammar.minus).join('-');
   }
-  const languageReading = readNumberText(text, grammar);
-  const deviceReading =
-    deviceDecimal === null || deviceDecimal === grammar.decimal
-      ? null
-      : readNumberText(text, {
-          ...grammar,
-          // One character cannot be both, so a device separator that is also the
-          // language's group character leaves that reading with no grouping.
-          group: grammar.group === deviceDecimal ? null : grammar.group,
-          decimal: deviceDecimal,
-        });
-  if (languageReading === null) {
-    return deviceReading;
+  const languageReading = readNumberText(text, grammar, grammar.shape);
+  let deviceValue: string | null = null;
+  if (deviceDecimal !== null && deviceDecimal !== grammar.decimal) {
+    const reading = deviceReading(locale, deviceDecimal, grammar);
+    deviceValue = readNumberText(text, reading.grammar, reading.shape);
   }
-  if (deviceReading === null || deviceReading === languageReading) {
+  if (languageReading === null) {
+    return deviceValue;
+  }
+  if (deviceValue === null || deviceValue === languageReading) {
     return languageReading;
   }
   return null;

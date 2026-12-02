@@ -1,13 +1,11 @@
-import { type TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   findAllByType,
   findByAccessibilityLabel,
   findTextInput,
-  makeProps,
-  type RenderProps,
   renderRow,
+  renderRowAfterPlatformFlip,
 } from './chat-composer-input-row.mounted.test-helpers';
 
 const platformOS = vi.hoisted(() => ({ os: 'ios' }));
@@ -24,6 +22,7 @@ function reactNativeMock() {
 }
 
 vi.mock('react-native', reactNativeMock);
+vi.mock('react-native-gesture-handler', () => ({ GestureDetector: 'GestureDetector' }));
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
   FadeIn: { duration: vi.fn(() => ({})) },
@@ -37,6 +36,7 @@ vi.mock('@/components/ui/activity-indicator', () => ({
 }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icons', () => ({
+  AlertCircle: 'AlertCircle',
   ArrowUp: 'ArrowUp',
   CornerDownLeft: 'CornerDownLeft',
   Paperclip: 'Paperclip',
@@ -109,6 +109,32 @@ describe('ChatComposerInputRow mounted — iOS writing-tools lock', () => {
     renderer.unmount();
   });
 
+  it('shows the workspace retry prompt and keeps Stop enabled when sending is disabled', async () => {
+    const message = 'Could not stop workspace preparation. Try Stop again.';
+    const onStop = vi.fn<() => void>();
+    const renderer = await renderRow(
+      {
+        inputEditable: true,
+        isStreaming: false,
+        hasSendableContent: true,
+        disabled: true,
+        canRetryStop: true,
+        onStop,
+      },
+      { type: 'error', message, timestamp: 1 }
+    );
+
+    expect(findAllByType(renderer.root, 'Text').some(node => node.props.children === message)).toBe(
+      true
+    );
+    const stop = findByAccessibilityLabel(renderer.root, 'Stop generating');
+    expect(stop?.props.accessibilityState).toEqual({ disabled: false });
+    const press = stop?.props.onPress as (() => void) | undefined;
+    press?.();
+    expect(onStop).toHaveBeenCalledOnce();
+    renderer.unmount();
+  });
+
   it('keeps the microphone mounted beside Stop while streaming', async () => {
     const renderer = await renderRow({
       inputEditable: true,
@@ -120,6 +146,32 @@ describe('ChatComposerInputRow mounted — iOS writing-tools lock', () => {
     expect(findAllByType(renderer.root, 'VoiceInputButton')).toHaveLength(1);
     expect(findByAccessibilityLabel(renderer.root, 'Stop generating')).not.toBeNull();
 
+    renderer.unmount();
+  });
+
+  it('allows both Stop and Send with a sendable draft after an unconfirmed Stop', async () => {
+    const onStop = vi.fn<() => void>();
+    const onSubmit = vi.fn<() => void>();
+    const renderer = await renderRow({
+      inputEditable: true,
+      inputEmpty: false,
+      isStreaming: true,
+      hasSendableContent: true,
+      canSend: true,
+      canRetryStop: true,
+      onStop,
+      onSubmit,
+    });
+    const stop = findByAccessibilityLabel(renderer.root, 'Stop generating');
+    const send = findByAccessibilityLabel(renderer.root, 'Send message');
+    expect(stop?.props.disabled).toBe(false);
+    expect(send?.props.disabled).toBe(false);
+    const pressStop = stop?.props.onPress as (() => void) | undefined;
+    const pressSend = send?.props.onPress as (() => void) | undefined;
+    pressStop?.();
+    pressSend?.();
+    expect(onStop).toHaveBeenCalledOnce();
+    expect(onSubmit).toHaveBeenCalledOnce();
     renderer.unmount();
   });
 
@@ -180,46 +232,65 @@ describe('ChatComposerInputRow mounted — iOS writing-tools lock', () => {
 
   it('sizes the send and stop pressables to the 48dp Android hit target', async () => {
     platformOS.os = 'android';
-    // `CONTROL_HIT_TARGET` is a module-level constant, so the row must be
-    // re-imported after the platform flips to pick up the Android size. The
-    // persistent `vi.mock` factory is cached, so `doMock` re-registers it for
-    // the fresh import and `resetModules` clears the module cache.
-    vi.doMock('react-native', reactNativeMock);
-    vi.resetModules();
-    const { ChatComposerInputRow: AndroidRow } = await import('./chat-composer-input-row');
-    const { createElement: createElementAndroid } = await import('react');
-    const { TestRenderer: Renderer, act: actFresh } = await import('@/test/renderer');
 
-    const renderAndroid = async (props: RenderProps): Promise<TestRenderer.ReactTestRenderer> => {
-      const holder: { current?: TestRenderer.ReactTestRenderer } = {};
-      await actFresh(async () => {
-        await Promise.resolve();
-        holder.current = Renderer.create(createElementAndroid(AndroidRow, makeProps(props)));
-      });
-      if (!holder.current) {
-        throw new Error('renderer was not created');
-      }
-      return holder.current;
-    };
-
-    const sendRenderer = await renderAndroid({ inputEditable: true });
+    const sendRenderer = await renderRowAfterPlatformFlip({ inputEditable: true }, reactNativeMock);
     const send = findByAccessibilityLabel(sendRenderer.root, 'Send message');
     const sendStyle = send?.props.style as { height: number; width: number } | undefined;
     expect(sendStyle?.height).toBe(48);
     expect(sendStyle?.width).toBe(48);
     sendRenderer.unmount();
 
-    const stopRenderer = await renderAndroid({
-      inputEditable: true,
-      isStreaming: true,
-      canSend: false,
-      hasSendableContent: false,
-    });
+    const stopRenderer = await renderRowAfterPlatformFlip(
+      {
+        inputEditable: true,
+        isStreaming: true,
+        canSend: false,
+        hasSendableContent: false,
+      },
+      reactNativeMock
+    );
     const stop = findByAccessibilityLabel(stopRenderer.root, 'Stop generating');
     const stopStyle = stop?.props.style as { height: number; width: number } | undefined;
     expect(stopStyle?.height).toBe(48);
     expect(stopStyle?.width).toBe(48);
     stopRenderer.unmount();
+  });
+});
+
+describe('ChatComposerInputRow mounted — framework suggestions', () => {
+  // Android attaches a `SuggestionSpan` only for an input type that allows
+  // suggestions, and its pending popup re-applies span bounds against the
+  // text after the app replaces it (`setNativeProps({text})` paste, voice
+  // draft, clear-on-send), which throws on the main thread. The composer is
+  // rewritten this way, so Android must ask for no suggestions; iOS keeps the
+  // framework's suggestions because it has no such popup.
+  //
+  // Both cases mount after a platform change, so the flag is read from a
+  // module graph resolved in the platform under test. Rendering the module
+  // bound at file load would instead assert that module's own platform value,
+  // taken from the hoisted initial before the imports: with the platform state
+  // set to `android` that form still passes on its load-time value, while a
+  // freshly resolved mount fails there.
+  beforeEach(() => {
+    platformOS.os = 'ios';
+  });
+
+  it('asks Android for no suggestions on the rewritten composer', async () => {
+    platformOS.os = 'android';
+
+    const renderer = await renderRowAfterPlatformFlip({ inputEditable: true }, reactNativeMock);
+
+    expect(findTextInput(renderer.root).props.autoCorrect).toBe(false);
+
+    renderer.unmount();
+  });
+
+  it('keeps the framework suggestions on iOS', async () => {
+    const renderer = await renderRowAfterPlatformFlip({ inputEditable: true }, reactNativeMock);
+
+    expect(findTextInput(renderer.root).props.autoCorrect).toBe(true);
+
+    renderer.unmount();
   });
 });
 

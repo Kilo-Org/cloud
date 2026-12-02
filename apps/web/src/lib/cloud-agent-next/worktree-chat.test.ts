@@ -14,6 +14,7 @@ const SOURCE_WORKSPACE_ID = `workspace_${UUID}` as const;
 const WORKTREE_ID = `worktree_${UUID}` as const;
 
 type SourceSession = {
+  kiloSessionId: string;
   cloudAgentSessionId: string | null;
   worktreeId: string | null;
 };
@@ -72,7 +73,11 @@ describe('createWorktreeChat', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockLimit.mockResolvedValue([
-      { cloudAgentSessionId: SOURCE_WORKSPACE_ID, worktreeId: WORKTREE_ID },
+      {
+        kiloSessionId: SOURCE_KILO_SESSION_ID,
+        cloudAgentSessionId: SOURCE_WORKSPACE_ID,
+        worktreeId: WORKTREE_ID,
+      },
     ]);
     mockWorkerCreateWorktreeChat.mockResolvedValue(result);
   });
@@ -236,7 +241,7 @@ describe('createWorktreeChat', () => {
     { cloudAgentSessionId: SOURCE_WORKSPACE_ID, worktreeId: null },
     { cloudAgentSessionId: SOURCE_WORKSPACE_ID, worktreeId: 'worktree_invalid' },
   ])('rejects an ineligible source %j before contacting the Worker', async source => {
-    mockLimit.mockResolvedValueOnce([source]);
+    mockLimit.mockResolvedValueOnce([{ kiloSessionId: SOURCE_KILO_SESSION_ID, ...source }]);
 
     await expect(
       createWorktreeChat({
@@ -268,6 +273,7 @@ describe('createWorktreeChat', () => {
     ['FORBIDDEN', 'Session access denied', 'Worktree chat request failed'],
     ['NOT_FOUND', 'Private checkout /srv/secret', 'Worktree chat request failed'],
     ['CONFLICT', 'creation_in_progress', 'creation_in_progress'],
+    ['CONFLICT', 'workspace_deleting', 'workspace_deleting'],
     ['CONFLICT', 'operation_key_reuse_mismatch', 'operation_key_reuse_mismatch'],
     ['SERVICE_UNAVAILABLE', 'Bearer sensitive-worker-token', 'Worktree chat request failed'],
     [

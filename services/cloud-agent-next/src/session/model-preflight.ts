@@ -1,5 +1,8 @@
 import { TRPCError } from '@trpc/server';
+import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { assertKiloModelAvailable } from '../model-validation.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { modelValidationAudience } from '../model-validation-audience.js';
 import type { CloudAgentSessionState, PersistenceEnv } from '../persistence/types.js';
 import { fetchSessionMetadata } from './metadata.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
@@ -9,6 +12,8 @@ import { retiredRuntimeMessage } from '../persistence/session-metadata.js';
 
 type StoredSessionPreflightInput = {
   env: PersistenceEnv;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   userId: string;
   cloudAgentSessionId: string;
   procedure: string;
@@ -44,21 +49,35 @@ async function assertModelFromStoredContext(
   let token = metadata.auth.kilocodeToken;
   if (hasModernRuntimeAuthorization(metadata)) {
     // The owning DO renews short-lived backing tokens within the existing delegation.
-    const runtimeToken = await withDORetry(
+    const destination = modelValidationAudience(input.env, metadata.identity.orgId);
+    const outcome = await withDORetry(
       () => getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId),
-      stub => stub.getRuntimeToken(),
+      async stub => stub.getRuntimeToken(destination, 'return-revoked'),
       'getRuntimeTokenForModelPreflight'
-    );
-    if (!runtimeToken) {
+    ).catch((error: unknown) => {
+      const isOpaquePlatformError =
+        error instanceof Error && /^internal error; reference = \S+$/.test(error.message);
+      if (!isOpaquePlatformError && !isTransientDurableObjectFailure(error)) throw error;
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Could not check model availability for this session',
+        cause: error,
+      });
+    });
+    if (!outcome || typeof outcome !== 'string') {
       throw new TRPCError({
         code: 'FORBIDDEN',
-        message: 'Model catalog authentication unavailable',
+        message:
+          typeof outcome === 'object' && outcome?.type === 'revoked'
+            ? 'Runtime authorization denied'
+            : 'Model catalog authentication unavailable',
       });
     }
-    token = runtimeToken;
+    token = outcome;
   }
   await assertKiloModelAvailable({
     env: input.env,
+    ctx: input.ctx,
     submittedModel,
     originalToken: token,
     originalOrganizationId: metadata.identity.orgId,
@@ -83,6 +102,10 @@ export async function preflightPreparedInitialPromptModel(
 ): Promise<void> {
   const metadata = await requireSessionMetadata(input);
   const turn = metadata.initialMessage?.turn;
+  // Only a model the caller's organization catalogue makes available may serve a
+  // session. A command turn generates nothing at create time, so no model check
+  // applies here; the AI gateway enforces the requirement for the session at
+  // inference time (`resolveProviderAndPolicy` -> `getEffectiveModelDecision`).
   if (turn?.type === 'command') return;
   // Admission retains the existing `No prompt provided` error for incomplete legacy metadata.
   if (turn?.type !== 'prompt' && metadata.initialMessage?.prompt === undefined) return;

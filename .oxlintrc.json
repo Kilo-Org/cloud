@@ -1,10 +1,21 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["oxc", "typescript", "nextjs"],
+  "plugins": ["typescript", "nextjs"],
   "jsPlugins": [{ "name": "drizzle", "specifier": "./oxlint-plugin-drizzle.js" }],
   "options": {
     "typeAware": true
   },
+  // oxlint turns `correctness` on by default. Switching it off here is a
+  // relaxation, and this comment gives the reason.
+  // A category covers every file. An individual rule covers only the files its
+  // entry matches. This file names the checks it wants per tree, in `rules` and
+  // in the overrides below, and keeps the category off. Turning the category
+  // back on would start every correctness rule the file does not name. It would
+  // also apply the named rules to files their entries do not match, for example
+  // the .mts suites, which no `**/*.ts` override reaches.
+  // The explicit list is the reviewed set. A rule reaches this repository by
+  // being added here. An oxlint upgrade re-checks the category against the list,
+  // so a new upstream check is adopted or skipped on purpose.
   "categories": {
     "correctness": "off"
   },
@@ -14,18 +25,21 @@
   "ignorePatterns": [
     ".next/**",
     "e2e/**",
-    "node_modules/**",
     "**/node_modules/**",
     "**/*.js",
     "**/*.jsx",
+    "!oxlint-plugin-drizzle.js",
     "build/**",
     "**/dist/**",
     "**/.wrangler/**",
     "supabase/functions/**",
     "**/opencode.gen.ts"
   ],
-  // Category defaults are off, so this block is the complete list of active checks,
-  // and each rules block below that is not a child of this one states why it relaxes.
+  // Category defaults are off, so this block lists the checks that apply to every file.
+  // The overrides below may add scoped checks as well as relax them: the **/*.ts and
+  // **/*.tsx override adds the TypeScript checks that apply repo-wide, and the
+  // services/**/*.ts and packages/**/*.ts override adds further strict checks for
+  // those trees. An override that relaxes a check states why it does.
   "rules": {
     "for-direction": "error",
     "no-async-promise-executor": "error",
@@ -126,10 +140,12 @@
         "@typescript-eslint/prefer-as-const": "error",
         "@typescript-eslint/prefer-namespace-keyword": "error",
         "@typescript-eslint/triple-slash-reference": "error",
-        "@typescript-eslint/no-var-requires": "error",
         "@typescript-eslint/consistent-type-imports": "error",
         "@typescript-eslint/no-non-null-assertion": "error",
         "@typescript-eslint/no-floating-promises": "error",
+        // Async event handlers and callbacks like onSave or onClick are passed where a
+        // void-returning callback is expected by design; no-floating-promises covers
+        // unawaited promises, so only the void-return half is relaxed.
         "@typescript-eslint/no-misused-promises": [
           "error",
           {
@@ -139,6 +155,8 @@
       }
     },
     {
+      // The test override near the end of this file turns some of these rules off
+      // for test files: when adding a rule here, classify it there in the same change.
       "files": ["services/**/*.ts", "packages/**/*.ts"],
       "rules": {
         "@typescript-eslint/no-empty-object-type": "error",
@@ -168,7 +186,6 @@
       // result out of the override array order: those packages inherit the
       // rule from the shared override above, and every other service file
       // stays off.
-      // Those services are outside tooling reach, so the assertion-removal check stays off for them.
       "files": ["services/**/*.ts"],
       "excludeFiles": [
         "services/ai-attribution/**/*.ts",
@@ -212,7 +229,18 @@
     },
     {
       "files": ["**/*.test.ts", "**/*.test.tsx", "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx"],
-      // Tests assert on untyped fixtures, so the strict type-safety checks stay off here.
+      // Tests assert on untyped fixtures, so this override turns off only the
+      // checks that fixture typing trips: the `any` annotation and `any`-flow
+      // rules (`no-explicit-any` plus the five `no-unsafe-*` checks), the two
+      // assertion rules, `no-redundant-type-constituents`, and `unbound-method`
+      // (jest mocks). Test files keep every other strict check, because those
+      // report defects in the test code itself, not in fixture typing:
+      // no-empty-object-type, await-thenable, no-base-to-string,
+      // no-duplicate-type-constituents, no-for-in-array, no-implied-eval,
+      // no-unsafe-enum-comparison, no-unsafe-unary-minus, restrict-plus-operands and
+      // restrict-template-expressions — except where a further tree-specific override
+      // turns one of them off again (cloud-agent-sdk and the three trees of the
+      // Interpolation-by-design override above).
       "rules": {
         "@typescript-eslint/no-explicit-any": "off",
         "@typescript-eslint/no-non-null-assertion": "off",

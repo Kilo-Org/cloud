@@ -1,7 +1,7 @@
 import ReactMarkdown from 'react-markdown';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { generatePromoCreditCategoriesMarkdown } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
-import { promoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
 import AdminPage from '@/app/admin/components/AdminPage';
 import {
   BreadcrumbItem,
@@ -10,9 +10,15 @@ import {
   BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb';
 import { PageContainer } from '@/components/layouts/PageContainer';
+import { requireAdminPage, AdminStepUpGate } from '@/lib/admin/require-admin-page';
 
-export default function CreditCategoriesDocsPage() {
-  const markdownContent = generatePromoCreditCategoriesMarkdown(promoCreditCategories);
+export default async function CreditCategoriesDocsPage() {
+  const adminAccess = await requireAdminPage();
+  if (!adminAccess.user) {
+    return <AdminStepUpGate requirement={adminAccess.stepUp} />;
+  }
+
+  const markdownContent = generatePromoCreditCategoriesMarkdown(await getPromoCreditCategories());
 
   const breadcrumbs = (
     <>

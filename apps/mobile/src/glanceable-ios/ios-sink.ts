@@ -39,6 +39,7 @@ import {
   getNotificationPermissionGranted,
 } from '@/lib/glanceable/live-activity-switch';
 import { getWaitingAsk, type WaitingAsk } from '@/lib/glanceable/waiting-ask';
+import { captureTelemetry } from '@/lib/telemetry/error-sink';
 
 import { getActiveAgentsLiveActivity, OPEN_AGENTS_URL } from './active-agents-live-activity';
 import {
@@ -151,11 +152,14 @@ function subtractFollowed(
 }
 
 let activityKitDeniedState = false;
-let activity: Activity | null = null;
-let revision = 0;
-/** In-flight native `update`; `end` awaits it so its contentDate is never older. */
-let inFlightUpdate: Promise<void> | null = null;
-let lastProps: GlanceableLiveActivityProps | null = null;
+type LiveCard = {
+  instance: Activity;
+  revision: number;
+  lastProps: GlanceableLiveActivityProps | null;
+  pendingUpdate: Promise<void> | null;
+  reportedUpdateFailures: Set<string> | null;
+};
+let liveCard: LiveCard | null = null;
 
 function translate(key: string): string {
   return i18n.t(key);
@@ -245,6 +249,74 @@ function isActivityKitUnavailable(error: unknown): boolean {
   );
 }
 
+function retireLiveCard(card: LiveCard): void {
+  if (liveCard === card) {
+    liveCard = null;
+    getGlanceableDelivery().cleanupTokens('activity', readEndingToken(card.instance));
+  }
+}
+
+function reportLiveCardUpdateFailure(card: LiveCard, error: unknown): void {
+  if (error instanceof Error) {
+    const code = 'code' in error ? String(error.code) : '';
+    const key = `${error.name}\u0000${code}\u0000${error.message}`;
+    const failures = (card.reportedUpdateFailures ??= new Set());
+    if (failures.has(key)) {
+      return;
+    }
+    failures.add(key);
+  }
+  captureTelemetry({
+    error,
+    level: 'error',
+    tags: { 'error.subsystem': 'glanceable', 'error.operation': 'update_live_activity' },
+  });
+}
+
+async function updateLiveCard(
+  card: LiveCard,
+  props: GlanceableLiveActivityProps,
+  snapshot: GlanceableAgentsSnapshot
+): Promise<void> {
+  const previous = card.pendingUpdate;
+  try {
+    await card.instance.update(props, STALE_AFTER_SECONDS, aggregateRelevance(snapshot));
+    card.reportedUpdateFailures = null;
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ERR_LIVE_ACTIVITY_NOT_FOUND') {
+      retireLiveCard(card);
+    } else {
+      reportLiveCardUpdateFailure(card, error);
+      throw error;
+    }
+  } finally {
+    // An end must be newer than every write already submitted to ActivityKit.
+    if (previous !== null) {
+      await Promise.allSettled([previous]);
+    }
+  }
+}
+
+function submitLiveCardUpdate(
+  card: LiveCard,
+  props: GlanceableLiveActivityProps,
+  snapshot: GlanceableAgentsSnapshot
+): void {
+  card.lastProps = props;
+  const pending = updateLiveCard(card, props, snapshot);
+  card.pendingUpdate = pending;
+  void (async () => {
+    try {
+      await pending;
+    } catch {
+      // The update owner already reported it. A notice awaiting it still rejects.
+    }
+    if (card.pendingUpdate === pending) {
+      card.pendingUpdate = null;
+    }
+  })();
+}
+
 /** A start waiting on a dismissal, so a replacement card never overlaps the one it replaces. */
 let pendingStart: Promise<void> | null = null;
 /** What that deferred start will raise; a newer snapshot replaces it before it runs. */
@@ -267,15 +339,15 @@ function startCard(
     if (!refreshActivity()) {
       return;
     }
-    if (activity !== null) {
-      lastProps = contentState;
-      revision = snapshot.revision;
-      getGlanceableDelivery().registerTokens(snapshot, ctx.organizationId, ctx.userId, activity);
-      inFlightUpdate = activity.update(
-        contentState,
-        STALE_AFTER_SECONDS,
-        aggregateRelevance(snapshot)
+    if (liveCard !== null) {
+      liveCard.revision = snapshot.revision;
+      getGlanceableDelivery().registerTokens(
+        snapshot,
+        ctx.organizationId,
+        ctx.userId,
+        liveCard.instance
       );
+      submitLiveCardUpdate(liveCard, contentState, snapshot);
       return;
     }
     const remaining = getActiveAgentsLiveActivity()
@@ -295,10 +367,13 @@ function startCard(
       STALE_AFTER_SECONDS,
       aggregateRelevance(snapshot)
     );
-    activity = started;
-    inFlightUpdate = null;
-    lastProps = contentState;
-    revision = snapshot.revision;
+    liveCard = {
+      instance: started,
+      pendingUpdate: null,
+      lastProps: contentState,
+      revision: snapshot.revision,
+      reportedUpdateFailures: null,
+    };
     getGlanceableDelivery().registerTokens(snapshot, ctx.organizationId, ctx.userId, started);
     endOtherVisible(started.getInfo().id, getActiveAgentsLiveActivity().getInstances(true));
   } catch (error) {
@@ -312,14 +387,10 @@ function startCard(
 /** Recheck native state even when JavaScript missed the remote terminal snapshot. */
 function refreshActivity(): boolean {
   try {
-    if (activity !== null) {
-      const { state } = activity.getInfo();
+    if (liveCard !== null) {
+      const { state } = liveCard.instance.getInfo();
       if (state !== 'active' && state !== 'stale') {
-        getGlanceableDelivery().cleanupTokens('activity', readEndingToken(activity));
-        activity = null;
-        inFlightUpdate = null;
-        lastProps = null;
-        revision = 0;
+        retireLiveCard(liveCard);
       }
     }
     // Wrappers change on discovery; only native IDs identify pending ends.
@@ -334,9 +405,18 @@ function refreshActivity(): boolean {
       const state = instance.getInfo().state;
       return state === 'active' || state === 'stale';
     });
-    activity ??= live.at(-1) ?? null;
+    const latest = live.at(-1);
+    if (liveCard === null && latest !== undefined) {
+      liveCard = {
+        instance: latest,
+        pendingUpdate: null,
+        lastProps: null,
+        revision: 0,
+        reportedUpdateFailures: null,
+      };
+    }
     // Exactly one card may ever be on screen. Retire every other instance here.
-    const keptId = activity?.getInfo().id;
+    const keptId = liveCard?.instance.getInfo().id;
     for (const instance of visible) {
       const id = instance.getInfo().id;
       if (id !== keptId) {
@@ -363,7 +443,7 @@ function refreshActivity(): boolean {
  */
 function endNow(
   dismissMs: number | null = null,
-  props: GlanceableLiveActivityProps | null = lastProps,
+  props: GlanceableLiveActivityProps | null = liveCard?.lastProps ?? null,
   reachEnded = dismissMs === null
 ): Promise<void> | null {
   const targets = new Map<string, Activity>();
@@ -381,9 +461,9 @@ function endNow(
   } else if (!refreshActivity()) {
     return null;
   }
-  const currentId = activity?.getInfo().id;
-  if (activity !== null && currentId !== undefined) {
-    targets.set(currentId, activity);
+  const currentId = liveCard?.instance.getInfo().id;
+  if (liveCard !== null && currentId !== undefined) {
+    targets.set(currentId, liveCard.instance);
   }
   for (const [id, instance] of targets) {
     if (!endingActivities.has(id)) {
@@ -393,17 +473,14 @@ function endNow(
       endingActivities.set(id, {
         id,
         instance,
-        update: id === currentId ? inFlightUpdate : null,
+        update: id === currentId ? (liveCard?.pendingUpdate ?? null) : null,
         token,
         intent: { dismissMs, props },
         pending: null,
       });
     }
   }
-  activity = null;
-  inFlightUpdate = null;
-  lastProps = null;
-  revision = 0;
+  liveCard = null;
   const pending: Promise<void>[] = [];
   for (const ending of endingActivities.values()) {
     const submitted = ending.intent.dismissMs;
@@ -439,8 +516,13 @@ export function adoptNativeActivity(
   if (!getLiveActivityEnabled() || activityKitDeniedState || !refreshActivity()) {
     return;
   }
-  if (activity !== null) {
-    getGlanceableDelivery().registerTokens(snapshot, ctx.organizationId, ctx.userId, activity);
+  if (liveCard !== null) {
+    getGlanceableDelivery().registerTokens(
+      snapshot,
+      ctx.organizationId,
+      ctx.userId,
+      liveCard.instance
+    );
   }
 }
 
@@ -574,10 +656,7 @@ export function clearActivityKitDeniedIfAvailable(): boolean {
 /** Test-only: drop all sink state between cases. */
 export function _resetIosSinkForTests(): void {
   activityKitDeniedState = false;
-  activity = null;
-  revision = 0;
-  inFlightUpdate = null;
-  lastProps = null;
+  liveCard = null;
   endingActivities.clear();
   pendingStart = null;
   pendingStartInput = null;
@@ -658,9 +737,8 @@ export const iosSink: GlanceableSink = {
       return;
     }
     // Recheck cached native work and preserve update/end ordering.
-    if (refreshActivity() && activity !== null) {
-      lastProps = contentState;
-      inFlightUpdate = activity.update(lastProps, STALE_AFTER_SECONDS, aggregateRelevance(card));
+    if (refreshActivity() && liveCard !== null) {
+      submitLiveCardUpdate(liveCard, contentState, card);
       return;
     }
     // No live card. A follow change can make the reduced card startable again
@@ -706,7 +784,7 @@ export const iosSink: GlanceableSink = {
       return;
     }
 
-    if (activity === null) {
+    if (liveCard === null) {
       // Idle work never raises a card. It keeps one alive once real work put it
       // there, and `publish` hands ActivityKit the idle dismissal date.
       if (!isStartableGlanceableWork(snapshot)) {
@@ -742,20 +820,20 @@ export const iosSink: GlanceableSink = {
 
     // publish can adopt an activity before this method sees it. Bind its token
     // listener here too; delivery deduplicates the sink's stable native handle.
-    getGlanceableDelivery().registerTokens(snapshot, ctx.organizationId, ctx.userId, activity);
+    getGlanceableDelivery().registerTokens(
+      snapshot,
+      ctx.organizationId,
+      ctx.userId,
+      liveCard.instance
+    );
     // The publisher coalesces and guards revisions, but keep the sink monotonic
     // so a late or replayed emit can never move the surface backwards.
-    if (snapshot.revision <= revision) {
+    if (snapshot.revision <= liveCard.revision) {
       return;
     }
     const contentState = liveActivityContentState(snapshot);
-    lastProps = contentState;
-    inFlightUpdate = activity.update(
-      contentState,
-      STALE_AFTER_SECONDS,
-      aggregateRelevance(snapshot)
-    );
-    revision = snapshot.revision;
+    liveCard.revision = snapshot.revision;
+    submitLiveCardUpdate(liveCard, contentState, snapshot);
   },
 
   endImmediate() {
@@ -780,5 +858,5 @@ export async function renderStoredSnapshotWithNotice(): Promise<void> {
   }
   iosSink.publish(snapshot);
   // Keep the background press alive until ActivityKit has applied its notice.
-  await inFlightUpdate;
+  await liveCard?.pendingUpdate;
 }

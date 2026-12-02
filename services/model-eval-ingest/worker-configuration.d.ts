@@ -29,4 +29,7 @@ declare type CloudflareEnv = {
   BENCH_DASHBOARD: BenchDashboardService;
   INTERNAL_API_SECRET: SecretBinding | string;
   ENVIRONMENT: string;
+  INTERNAL_CREDENTIAL_ACCEPT?: string;
+  STS_ENVIRONMENT?: string;
+  STS_RESOURCE_ORIGIN?: string;
 };

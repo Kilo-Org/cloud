@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitLabCredentialBrokerHandlerModule from './gitlab-credential-broker-handler.js';
 import type * as GitLabLookupServiceModule from './gitlab-lookup-service.js';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
+import type * as InstallationLookupServiceModule from './installation-lookup-service.js';
 
 const serviceMocks = vi.hoisted(() => ({
   findInstallationId: vi.fn(),
@@ -47,7 +48,8 @@ vi.mock('./github-token-service.js', async importOriginal => ({
   },
 }));
 
-vi.mock('./installation-lookup-service.js', () => ({
+vi.mock('./installation-lookup-service.js', async importOriginal => ({
+  ...(await importOriginal<typeof InstallationLookupServiceModule>()),
   InstallationLookupService: class InstallationLookupService {
     findInstallationId = serviceMocks.findInstallationId;
     findManagedInstallationForRepo = serviceMocks.findManagedInstallationForRepo;
@@ -120,6 +122,38 @@ import gitTokenServiceWorker, {
   type RedeemGitLabSessionCapabilityParams,
 } from './index.js';
 import { GitHubTokenGenerationError } from './github-token-service.js';
+import { GitHubInstallationAccessDeniedError } from './installation-lookup-service.js';
+import { DrizzleQueryError } from 'drizzle-orm';
+
+const privateQueryFailureText =
+  /private-user-7f3a|synthetic-private-credential|private_db_user|platform_integrations/;
+
+function privateQueryError(): DrizzleQueryError {
+  return new DrizzleQueryError(
+    'select id from platform_integrations where owned_by_user_id = $1 and access_token = $2',
+    ['private-user-7f3a', 'synthetic-private-credential'],
+    new Error('password authentication failed for user "private_db_user"')
+  );
+}
+
+async function expectFixedRpcFailure(call: () => Promise<unknown>, operation: string) {
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const rejection = await call().catch((error: unknown) => error);
+    expect(rejection).toBeInstanceOf(Error);
+    expect(rejection).toMatchObject({ message: `${operation} failed` });
+    expect((rejection as Error).cause).toBeUndefined();
+    expect(consoleError).toHaveBeenCalledWith('[git-token-service] Unexpected RPC failure', {
+      operation,
+      errorClass: 'DrizzleQueryError',
+    });
+    expect(
+      JSON.stringify([String(rejection), (rejection as Error).stack, consoleError.mock.calls])
+    ).not.toMatch(privateQueryFailureText);
+  } finally {
+    consoleError.mockRestore();
+  }
+}
 
 beforeEach(() => {
   serviceMocks.hasGitLabProjectCredentialCandidates.mockReset().mockResolvedValue(false);
@@ -200,6 +234,7 @@ describe('Bitbucket repository-list HTTP authorization', () => {
       audience: 'git-token-service:bitbucket-repositories',
       extra: { organizationId: '123e4567-e89b-12d3-a456-426614174030' },
     });
+    const executionCtx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
     const response = await gitTokenServiceWorker.fetch(
       new Request('https://git-token-service.test/internal/bitbucket/repositories', {
         method: 'POST',
@@ -209,15 +244,21 @@ describe('Bitbucket repository-list HTTP authorization', () => {
         },
         body: JSON.stringify({ orgId: '123e4567-e89b-12d3-a456-426614174099' }),
       }),
-      env
+      env,
+      executionCtx
     );
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ status: 'available', repositories: [] });
-    expect(serviceMocks.listBitbucketRepositories).toHaveBeenCalledWith(expect.anything(), {
-      userId: 'member-1',
-      orgId: '123e4567-e89b-12d3-a456-426614174030',
-    });
+    expect(serviceMocks.listBitbucketRepositories).toHaveBeenCalledWith(
+      expect.anything(),
+      {
+        userId: 'member-1',
+        orgId: '123e4567-e89b-12d3-a456-426614174030',
+      },
+      undefined,
+      executionCtx
+    );
   });
 
   it('requires an organization claim before repository lookup', async () => {
@@ -560,14 +601,57 @@ describe('GitTokenRPCEntrypoint.getToken', () => {
   });
 
   it('does not redeem a cached installation token after association access is revoked', async () => {
-    serviceMocks.assertActiveAssociationForInstallation.mockRejectedValue(
-      new Error('GitHub installation is not available through one active association')
-    );
+    const accessDenied = new GitHubInstallationAccessDeniedError();
+    serviceMocks.assertActiveAssociationForInstallation.mockRejectedValue(accessDenied);
 
-    await expect(createService().getToken('123')).rejects.toThrow(
-      'GitHub installation is not available through one active association'
-    );
+    await expect(createService().getToken('123')).rejects.toBe(accessDenied);
     expect(serviceMocks.getToken).not.toHaveBeenCalled();
+  });
+});
+
+describe('GitTokenRPCEntrypoint unexpected token RPC failures', () => {
+  it.each([
+    [
+      'getToken',
+      () => {
+        serviceMocks.assertActiveAssociationForInstallation.mockRejectedValueOnce(
+          privateQueryError()
+        );
+        return createService().getToken('123');
+      },
+    ],
+    [
+      'getTokenForIntegration',
+      () => {
+        serviceMocks.findActiveAssociationById.mockRejectedValueOnce(privateQueryError());
+        return createService().getTokenForIntegration({
+          integrationId: '00000000-0000-4000-8000-000000000002',
+          userId: 'user-1',
+        });
+      },
+    ],
+    [
+      'getGitLabToken',
+      () => {
+        serviceMocks.findGitLabIntegration.mockRejectedValueOnce(privateQueryError());
+        return createService().getGitLabToken({ userId: 'user-1' });
+      },
+    ],
+    [
+      'getBitbucketToken',
+      () => {
+        serviceMocks.resolveBitbucketToken.mockRejectedValueOnce(privateQueryError());
+        return createService().getBitbucketToken({
+          userId: 'user-1',
+          orgId: '123e4567-e89b-12d3-a456-426614174030',
+          workspaceUuid: '123e4567-e89b-12d3-a456-426614174020',
+          repositoryUuid: '123e4567-e89b-12d3-a456-426614174021',
+          repositoryUrl: 'https://bitbucket.org/acme/widgets.git',
+        });
+      },
+    ],
+  ] as const)('rejects %s with a fixed label when a query fails', async (operation, call) => {
+    await expectFixedRpcFailure(call, operation);
   });
 });
 
@@ -738,7 +822,9 @@ describe('GitTokenRPCEntrypoint Bitbucket session capability', () => {
         workspaceUuid: oauthSubject.workspaceUuid,
         repositoryUuid: oauthSubject.repositoryUuid,
         repositoryUrl: issueParams.repositoryUrl,
-      }
+      },
+      undefined,
+      expect.anything()
     );
   });
 
@@ -1071,7 +1157,12 @@ describe('GitTokenRPCEntrypoint Bitbucket runtime authorization', () => {
       success: true,
       token: 'ATCT-runtime-token',
     });
-    expect(serviceMocks.resolveBitbucketToken).toHaveBeenCalledWith(expect.anything(), params);
+    expect(serviceMocks.resolveBitbucketToken).toHaveBeenCalledWith(
+      expect.anything(),
+      params,
+      undefined,
+      expect.anything()
+    );
   });
 });
 
@@ -1272,7 +1363,7 @@ describe('GitTokenRPCEntrypoint.getTokenForRepo', () => {
 
     await expect(
       createService().getTokenForRepo({ githubRepo: 'renamed-owner/repository', userId: 'user-1' })
-    ).rejects.toThrow('repository not accessible');
+    ).rejects.toThrow('getTokenForRepo failed');
     expect(serviceMocks.getToken).not.toHaveBeenCalled();
   });
 
@@ -1404,13 +1495,10 @@ describe.each([
   });
 
   it('does not turn a database lookup exception into a missing installation', async () => {
-    const databaseError = new Error('query failed with private SQL parameters', {
-      cause: new Error('database connection closed'),
-    });
-    serviceMocks.findInstallationId.mockRejectedValueOnce(databaseError);
-    serviceMocks.findManagedInstallationForRepo.mockRejectedValueOnce(databaseError);
+    serviceMocks.findInstallationId.mockRejectedValueOnce(privateQueryError());
+    serviceMocks.findManagedInstallationForRepo.mockRejectedValueOnce(privateQueryError());
 
-    await expect(createService()[method](params)).rejects.toBe(databaseError);
+    await expectFixedRpcFailure(() => createService()[method](params), method);
     expect(serviceMocks.getTokenForRepo).not.toHaveBeenCalled();
     expect(serviceMocks.getToken).not.toHaveBeenCalled();
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();

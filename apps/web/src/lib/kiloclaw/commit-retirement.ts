@@ -5,7 +5,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import {
   classifyKiloClawCommitInvoice,
   deriveKiloClawCommitFinalBoundary,
@@ -20,6 +20,10 @@ import {
 import { kiloclaw_instances, kiloclaw_subscriptions } from '@kilocode/db/schema';
 import { getStripePriceIdForClawPlan } from '@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import {
+  cancelSubscriptionForEndedStripeSubscription,
+  isEndedStripeSubscriptionStatus,
+} from '@/lib/kiloclaw/ended-stripe-subscription';
 
 const RETIREMENT_ACTOR = { actorType: 'system', actorId: 'kiloclaw-commit-retirement' } as const;
 const logWarning = sentryLogger('kiloclaw-commit-retirement', 'warning');
@@ -209,7 +213,11 @@ export async function enforceKiloClawCommitRetirementGuard(params: {
     return { guarded: false };
   }
 
+  const stripe = await getStripeClient();
   const live = await stripe.subscriptions.retrieve(subscription.stripe_subscription_id);
+  if (isEndedStripeSubscriptionStatus(live.status)) {
+    return cancelGuardedSubscriptionForEndedStripeSubscription(subscription);
+  }
   const boundary = deriveKiloClawCommitFinalBoundary({
     commitEndsAt: subscription.commit_ends_at,
     currentPeriodEndsAt: subscription.current_period_end,
@@ -277,10 +285,45 @@ export async function enforceKiloClawCommitRetirementGuard(params: {
   return { guarded };
 }
 
+/**
+ * The Stripe subscription never renewed again: a deleted webhook was missed or
+ * refused. Cancel the local row so lifecycle enforcement can reach it.
+ */
+async function cancelGuardedSubscriptionForEndedStripeSubscription(
+  subscription: KiloClawSubscription
+): Promise<{ guarded: boolean }> {
+  return db.transaction(async tx => {
+    const [current] = await tx
+      .select()
+      .from(kiloclaw_subscriptions)
+      .where(eq(kiloclaw_subscriptions.id, subscription.id))
+      .for('update')
+      .limit(1);
+    if (
+      !current ||
+      current.status !== 'active' ||
+      current.stripe_subscription_id !== subscription.stripe_subscription_id
+    ) {
+      return { guarded: false };
+    }
+    const { before, after } = await cancelSubscriptionForEndedStripeSubscription(tx, current.id);
+    if (!after) return { guarded: false };
+    await insertKiloClawSubscriptionChangeLog(tx, {
+      subscriptionId: after.id,
+      actor: RETIREMENT_ACTOR,
+      action: 'canceled',
+      reason: 'commit_retirement_provider_subscription_ended',
+      before,
+      after,
+    });
+    return { guarded: true };
+  });
+}
+
 export async function makeKiloClawStripeSubscriptionNonRenewing(
   stripeSubscriptionId: string
 ): Promise<void> {
-  const live = await stripe.subscriptions.retrieve(stripeSubscriptionId);
+  const live = await (await getStripeClient()).subscriptions.retrieve(stripeSubscriptionId);
   await makeStripeSubscriptionNonRenewing(live);
 }
 
@@ -295,6 +338,7 @@ export async function continueKiloClawCommitAsStandard(params: {
   const boundary = requireLiveFinalCommitBoundary(subscription);
   let scheduleId: string | null = null;
   if (subscription.stripe_subscription_id) {
+    const stripe = await getStripeClient();
     const live = await stripe.subscriptions.retrieve(subscription.stripe_subscription_id);
     if (params.convertToCredits) await makeStripeSubscriptionNonRenewing(live);
     else scheduleId = await scheduleStripeStandardContinuation(subscription, live, boundary);
@@ -436,6 +480,7 @@ async function scheduleStripeStandardContinuation(
   live: Stripe.Subscription,
   boundary: string
 ): Promise<string> {
+  const stripe = await getStripeClient();
   const existingScheduleId = resolveScheduleId(live.schedule) ?? subscription.stripe_schedule_id;
   const schedule = existingScheduleId
     ? await stripe.subscriptionSchedules.retrieve(existingScheduleId)
@@ -479,6 +524,7 @@ async function scheduleStripeStandardContinuation(
 }
 
 async function makeStripeSubscriptionNonRenewing(live: Stripe.Subscription): Promise<void> {
+  const stripe = await getStripeClient();
   try {
     const scheduleId = resolveScheduleId(live.schedule);
     if (scheduleId) await stripe.subscriptionSchedules.release(scheduleId);

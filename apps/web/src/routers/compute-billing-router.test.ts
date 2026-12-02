@@ -18,7 +18,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-compute';
 import { computeBillingRouter, computeChargesInputSchema } from './compute-billing-router';
 import { formatComputePrice } from '@/lib/cloud-agent/compute-price';
-import { containerInstanceForSku } from '@/lib/cloud-agent/compute-billing';
+import { containerInstanceForSku, readComputeCharges } from '@/lib/cloud-agent/compute-billing';
 import type * as CodeReviewComputeBilling from '@/lib/code-reviews/compute-billing';
 import {
   isCodeReviewComputeBillingEnabled,
@@ -31,7 +31,22 @@ jest.mock('@/lib/code-reviews/compute-billing', () => ({
 }));
 
 const createCaller = createCallerFactory(computeBillingRouter);
-const range = { startDate: '2026-10-01T00:00:00.000Z', endDate: '2026-11-01T00:00:00.000Z' };
+
+// `compute_usage_charge` is partitioned by month and the Jest worker setup only
+// creates the current month plus the next two, so fixtures stay in the current
+// month instead of a fixed one.
+const clock = new Date();
+const monthStartMs = Date.UTC(clock.getUTCFullYear(), clock.getUTCMonth(), 1);
+const nextMonthStartMs = Date.UTC(clock.getUTCFullYear(), clock.getUTCMonth() + 1, 1);
+function monthDay(day: number, hour = 12, minute = 0): string {
+  return new Date(
+    monthStartMs + ((day - 1) * 24 + hour) * 3_600_000 + minute * 60_000
+  ).toISOString();
+}
+const range = {
+  startDate: new Date(monthStartMs).toISOString(),
+  endDate: new Date(nextMonthStartMs).toISOString(),
+};
 
 async function fixture() {
   const owner = await insertTestUser();
@@ -60,7 +75,7 @@ async function charge(input: {
   unlinked?: boolean;
 }) {
   const id = crypto.randomUUID();
-  const date = input.day ?? '2026-10-24T12:00:00.000Z';
+  const date = input.day ?? monthDay(15);
   const seconds = input.seconds ?? 120;
   if (!input.unlinked) {
     await db.insert(container_usage_interval).values({
@@ -181,7 +196,7 @@ describe('session compute charges', () => {
       userId: owner.id,
       sessionId: root,
       seconds: 200,
-      day: '2026-11-02T00:00:00.000Z',
+      day: monthDay(16, 0),
     });
     await charge({ skuId, userId: owner.id, sessionId: sibling, seconds: 300 });
     await charge({ skuId, userId: owner.id, sessionId: otherWorkspace, seconds: 900 });
@@ -269,7 +284,7 @@ describe('session compute charges', () => {
     await db
       .insert(cloud_billing_sku)
       .values({ id: largeSku, name: 'Large', unit: 'second', rate_cents_per_unit: '0.0333' });
-    const start = Date.parse('2026-11-10T13:00:00.000Z');
+    const start = Date.parse(monthDay(10, 13));
     for (let index = 0; index < 11; index++) {
       await run({
         skuId,
@@ -424,7 +439,7 @@ describe('customer compute billing PostgreSQL queries', () => {
       userId: owner.id,
       sessionId: 'workspace_review_b',
       seconds: 60,
-      day: '2026-11-01T12:00:00.000Z',
+      day: monthDay(16),
     });
     await charge({ skuId, userId: outsider.id, sessionId: 'workspace_review_a', seconds: 999 });
     await charge({
@@ -462,7 +477,7 @@ describe('customer compute billing PostgreSQL queries', () => {
         db,
         { type: 'user', id: owner.id },
         ['workspace_review_a', 'workspace_review_b'],
-        '2026-11-01 12:00:00+00'
+        monthDay(16)
       )
     ).resolves.toBe(6_000);
   });
@@ -499,7 +514,7 @@ describe('customer compute billing PostgreSQL queries', () => {
       userId: owner.id,
       sessionId: 'workspace_test',
       seconds: 60,
-      day: '2026-10-25T00:01:00.000Z',
+      day: monthDay(16, 0, 1),
     });
     await charge({ skuId, userId: owner.id, seconds: 30 });
     await charge({ skuId, userId: owner.id, unlinked: true, seconds: 10 });
@@ -538,6 +553,54 @@ describe('customer compute billing PostgreSQL queries', () => {
     await expect(createCaller({ user: outsider }).charges(input)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
+  });
+
+  it('logs bounded read telemetry for each grouping and payer scope without identifiers', async () => {
+    const { owner, member, org, skuId } = await fixture();
+    await charge({ skuId, userId: owner.id, sessionId: 'workspace_test' });
+    await charge({ skuId, orgId: org.id, actorId: member.id, bot: true });
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await createCaller({ user: owner }).charges(range);
+      await createCaller({ user: member }).charges({
+        ...range,
+        organizationId: org.id,
+        groupBy: 'session',
+      });
+      await createCaller({ user: owner }).charges({
+        ...range,
+        organizationId: org.id,
+        view: 'all',
+      });
+      await expect(
+        readComputeCharges(db, {
+          scope: { type: 'personal', userId: owner.id },
+          startDate: 'not a date',
+          endDate: range.endDate,
+          groupBy: 'day',
+          page: 0,
+        })
+      ).rejects.toThrow();
+      const events = log.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('"type":"compute_charges_read"'))
+        .map(line => JSON.parse(line));
+      const base = { type: 'compute_charges_read', page: 0, durationMs: expect.any(Number) };
+      expect(events).toEqual([
+        { ...base, groupBy: 'day', scope: 'personal', outcome: 'success', rowCount: 1 },
+        {
+          ...base,
+          groupBy: 'session',
+          scope: 'organization_member',
+          outcome: 'success',
+          rowCount: 1,
+        },
+        { ...base, groupBy: 'day', scope: 'organization', outcome: 'success', rowCount: 1 },
+        { ...base, groupBy: 'day', scope: 'personal', outcome: 'error', rowCount: null },
+      ]);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('bounds dates and pagination', async () => {

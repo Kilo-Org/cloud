@@ -16,6 +16,10 @@ export type ControlPlaneTimers = {
     acceptedBackstopMs: number;
     sandboxRpcDeadlineMs: number;
     transportRecoveryMs: number;
+    /** How long recovery passes may stay unanswered before queued work fails. */
+    transportRecoveryWindowMs: number;
+    /** Passive status check while work is queued and no recovery pass is due. */
+    queuedStatusCheckMs: number;
     /** Total bound on serving one scope handle through a surviving member. */
     scopeResolutionMs: number;
   };
@@ -47,6 +51,8 @@ export type ControlPlaneTimers = {
     organizationMembershipReadRetryMs: number;
     providerStopAttemptMs: number;
     providerStopLadderMs: readonly number[];
+    /** Total bound on confirming the stop of a failed snapshot launch before its retry. */
+    snapshotRetryStopMs: number;
   };
   wrapper: {
     heartbeatIntervalMs: number;
@@ -87,6 +93,10 @@ export type ControlPlaneTimers = {
 const PROVIDER_CREATE_MS = 2 * MINUTE_MS;
 const PROVIDER_CREATE_RETRY_MS = 10_000;
 const PROVIDER_STOP_ATTEMPT_MS = 30_000;
+// A container wedged in a snapshot start can take minutes to destroy. In
+// production, the stop after a timed-out restore was confirmed 38 s, 2 min 13 s
+// and 3 min 14 s after the first stop began; one 30-s stop never confirmed it.
+const SNAPSHOT_RETRY_STOP_MS = 4 * MINUTE_MS;
 // Snapshot starts use `DEADLINE_MS.repositoryStartup` for each launch attempt;
 // this module also ships in the wrapper without the worker sources.
 const PREPARATION_CREATE_MS = 5 * MINUTE_MS;
@@ -99,14 +109,14 @@ const KILO_RUNTIME_START_MS = 2 * MINUTE_MS;
 const KILO_SESSION_MS = 2 * MINUTE_MS;
 
 // Fixed preparation work includes one create retry, one snapshot launch retry
-// (a confirmed stop, then its own launch bound) and one retry each for runtime
-// start and session import. Setup retains its per-command bounds; the attempt
-// deadline is its aggregate stop.
+// (a stop confirmed within its own bound, then its own launch bound) and one
+// retry each for runtime start and session import. Setup retains its
+// per-command bounds; the attempt deadline is its aggregate stop.
 const ROUTE_PREPARATION_MS =
   PREPARATION_CREATE_MS +
   PROVIDER_CREATE_RETRY_MS +
   PREPARATION_CREATE_MS +
-  PROVIDER_STOP_ATTEMPT_MS +
+  SNAPSHOT_RETRY_STOP_MS +
   PREPARATION_CREATE_MS +
   WRAPPER_FIRST_CONNECT_MS +
   WRAPPER_HELLO_MS +
@@ -157,6 +167,7 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
     organizationMembershipReadRetryMs: 1_000,
     providerStopAttemptMs: PROVIDER_STOP_ATTEMPT_MS,
     providerStopLadderMs: [5_000, 10_000, 10_000, 10_000, 10_000],
+    snapshotRetryStopMs: SNAPSHOT_RETRY_STOP_MS,
   };
   const wrapper = {
     heartbeatIntervalMs: ms(5_000),
@@ -198,7 +209,15 @@ function buildControlPlaneTimers(divisor: number): ControlPlaneTimers {
       // under the facade's retry budget: a handle that cannot be served in this
       // window fails as `unavailable` rather than hanging the proxy response.
       scopeResolutionMs: 6_000,
+      // Recovery passes run 15 s, 30 s and 60 s apart. The first unanswered
+      // pass 90 s after the window started fails queued work: one storage stall
+      // lasts about 30 s before its reset, and a reset object answers again
+      // within about 90 s.
       transportRecoveryMs: ms(15_000),
+      transportRecoveryWindowMs: ms(90_000),
+      // A lost route notification must not leave queued work waiting for the
+      // queued backstop: one passive status read per minute finds the outcome.
+      queuedStatusCheckMs: ms(60_000),
       queuedBackstopMs:
         sandbox.reconnectMs + sandbox.routePreparationMs + QUEUED_BACKSTOP_MARGIN_MS,
       acceptedBackstopMs: wrapper.turnHardCapMs + ACCEPTED_BACKSTOP_MARGIN_MS,

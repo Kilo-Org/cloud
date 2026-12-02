@@ -15,12 +15,14 @@
  * never retryable by accident.
  */
 
+const NETWORK_CONNECTION_LOST_MESSAGE = 'Network connection lost.';
+
 const TRANSIENT_PLATFORM_MESSAGES: readonly string[] = [
   'Your account is generating too much load on Durable Objects. Please back off and try again later.',
   "Durable Object's isolate exceeded its memory limit and was reset.",
   'Durable Object reset because its code was updated.',
   'Durable Object reset because its code was updated',
-  'Network connection lost.',
+  NETWORK_CONNECTION_LOST_MESSAGE,
 ];
 
 const OVERLOADED_PREFIX = 'Durable Object is overloaded.';
@@ -36,13 +38,29 @@ export function isTransientDurableObjectFailure(error: unknown): boolean {
   // `retryable` (an overload must not be retried immediately), and it may drop
   // either flag when the exception crosses an RPC boundary. The caller's answer
   // is still "come back later", so it belongs here; the immediate retry loop
-  // keys on `retryable` alone.
+  // requires `retryable` and excludes `overloaded`.
   if ('overloaded' in error && error.overloaded === true) return true;
   if (!('message' in error) || typeof error.message !== 'string') return false;
   const message = error.message;
   return (
     message.startsWith(OVERLOADED_PREFIX) ||
     TRANSIENT_PLATFORM_MESSAGES.some(candidate => message.startsWith(candidate))
+  );
+}
+
+/**
+ * True only for the runtime's connection-lost transport error. Cloudflare
+ * raises this exact text when a client stream or a Durable Object connection
+ * closes mid-request, so the message itself proves the connection closed;
+ * application code never raises it. Matches the exact platform text only,
+ * not other transient failures or application errors.
+ */
+export function isNetworkConnectionLost(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    error.message === NETWORK_CONNECTION_LOST_MESSAGE
   );
 }
 

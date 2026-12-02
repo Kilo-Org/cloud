@@ -8,13 +8,23 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type * as AuthContextModule from './auth-context';
 import type * as ContextScopeModule from '../context-scope';
 import type * as TokenOwnerModule from './token-owner';
+import type * as UtsProtocolModule from './uts-protocol';
 import {
+  ATTEST_KEY_ID_KEY,
   AUTH_TOKEN_KEY,
   CHAT_BACKENDS_KEY,
   ORGANIZATION_PERSONAL_STORAGE_KEY,
   REFRESH_TOKEN_KEY,
 } from '@/lib/storage-keys';
+import { type AuthSignOutCause } from './sign-out-telemetry';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
+
+const uts = vi.hoisted(() => ({ authorize: vi.fn(), renew: vi.fn(), revoke: vi.fn() }));
+vi.mock('./uts-login', () => ({ authorizeMobile: uts.authorize }));
+vi.mock('./uts-protocol', async importOriginal => {
+  const actual = await importOriginal<typeof UtsProtocolModule>();
+  return { ...actual, requestUtsTokens: uts.renew, revokeMobileGrant: uts.revoke };
+});
 
 // The mobile-app gate runs `vitest related` over ~170 files concurrently with
 // the device stack, so every real timer in this file stretches several-fold.
@@ -409,6 +419,17 @@ vi.mock('@/lib/agent-attachments/clipboard-image', () => ({
   clearClipboardImages: vi.fn(),
 }));
 
+// The staged share deliveries read expo-file-system / expo-crypto and the
+// share-intent native module on import. This suite asserts the teardown
+// ordering; the boundary behavior lives in `lib/share-*.test.ts`.
+vi.mock('@/lib/share-payload', () => ({
+  clearAccountStagedSharePayloads: vi.fn(),
+}));
+
+vi.mock('@/lib/share-navigation', () => ({
+  clearAccountStagedShareNavigation: vi.fn(),
+}));
+
 vi.mock('@/lib/temp-file-registry', () => ({
   reapTempFiles: vi.fn(),
 }));
@@ -481,6 +502,7 @@ vi.mock('@/lib/pr-review/viewed-files', () => ({
 
 vi.mock('@/lib/storage-keys', () => ({
   ACTIVE_USER_ID_KEY: 'active-user-id',
+  ATTEST_KEY_ID_KEY: 'auth-attest-key-id',
   AUTH_TOKEN_KEY: 'auth-token',
   CHAT_BACKENDS_KEY: 'chat-backends',
   KEEP_SCREEN_ON_KEY: 'keep-session-screen-on',
@@ -504,6 +526,7 @@ vi.mock('@/lib/storage-keys', () => ({
 
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'http://localhost:3000',
   SESSION_INGEST_WS_URL: 'wss://ingest.example.com',
   // The E2E fault hook stays closed: these cases drive the failure through
   // the SecureStore mock instead.
@@ -512,12 +535,14 @@ vi.mock('@/lib/config', () => ({
 
 vi.mock('react-native', () => ({
   AppState: hoisted.appState,
+  Platform: { OS: 'ios' },
 }));
 
 // ---- helpers ----
 
 type AuthContextValue = {
   token: string | undefined;
+  utsUserId: string | undefined;
   isLoading: boolean;
   sessionEnded: boolean;
   authEpoch: number;
@@ -525,23 +550,22 @@ type AuthContextValue = {
   restoreFailed: boolean;
   retryRestore: () => void;
   signIn: (token: string, refreshToken?: string, expiresIn?: number) => Promise<void>;
-  signOut: (ended?: boolean) => Promise<void>;
+  signInWithUts: (signal: AbortSignal) => Promise<void>;
+  signOut: (ended?: boolean, cause?: AuthSignOutCause) => Promise<void>;
 };
 
-/** Build a Kilo JWT whose payload carries `kiloUserId` (same shape as
- *  `generateApiToken` in packages/web-shared/src/lib/tokens.ts). */
 function base64url(input: string): string {
   return btoa(input).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
+/** Build a Kilo JWT whose payload carries `kiloUserId` (same shape as
+ *  `generateApiToken` in apps/web/src/lib/auth/kilo-token-signing.ts). */
 function makeToken(payload: Record<string, unknown>): string {
   return `${base64url('{"alg":"none"}')}.${base64url(JSON.stringify(payload))}.signature`;
 }
 
 /** Load the auth-context module from a fresh module registry so
- *  module-level state (preloadedToken) is clean. Returns the module
- *  and a helper to extract the context value from a mounted tree. */
-// oxlint-disable-next-line require-await -- dynamic import is awaited
+ *  module-level state (preloadedToken) is clean. */
 async function loadAuthModule() {
   vi.resetModules();
   const mod = await import('./auth-context');
@@ -551,7 +575,10 @@ async function loadAuthModule() {
 /** Mount the AuthProvider and extract the auth context value via a
  *  consumer child. The context is captured synchronously once the
  *  component mounts inside act. */
-async function mountAndGetContext(authModule?: typeof AuthContextModule): Promise<{
+async function mountAndGetContext(
+  authModule?: typeof AuthContextModule,
+  waitForBootstrap = true
+): Promise<{
   ctx: AuthContextValue;
   getCtx: () => AuthContextValue;
   unmount: () => void;
@@ -575,7 +602,9 @@ async function mountAndGetContext(authModule?: typeof AuthContextModule): Promis
   // bounded retry backoff of a transient SecureStore failure (250/500/1000 ms),
   // so settle on `isLoading` rather than on a single tick — a healthy read
   // still finishes on the first pass.
-  await settleBootstrap(() => capturedCtx);
+  if (waitForBootstrap) {
+    await settleBootstrap(() => capturedCtx);
+  }
 
   // oxlint-disable-next-line @typescript-eslint/no-unnecessary-condition -- safety net for test failures
   if (!capturedCtx) {
@@ -688,9 +717,7 @@ describe('sign-out teardown ordering', () => {
       await ctx.signOut();
     });
 
-    // clearTelemetryDecision must be called
     expect(hoisted.controller.clearTelemetryDecision).toHaveBeenCalled();
-    // Sentry.setUser must be called
     expect(hoisted.sentry.setUser).toHaveBeenCalledWith(null);
 
     const capture = invocationOrder(hoisted.posthog.captureEvent);
@@ -749,17 +776,12 @@ describe('sign-out teardown ordering', () => {
       await ctx.signOut();
     });
 
-    // resetAppsFlyerState must be called
     expect(hoisted.appsflyer.resetAppsFlyerState).toHaveBeenCalled();
-    // discardPostHog must be called
     expect(hoisted.posthog.discardPostHog).toHaveBeenCalled();
-    // purgePostHogPersistence must be called
     expect(hoisted.posthogStorage.purgePostHogPersistence).toHaveBeenCalled();
 
-    // SDK teardown calls must appear before any SecureStore delete.
-    // The first 7 calls must be in this exact order (logout capture and flush
-    // precede the teardown steps; remote cleanup is awaited between them but
-    // pushes no callOrder entry).
+    // Remote cleanup is awaited between these steps but pushes no callOrder
+    // entry, so the pinned prefix is seven calls long.
     const expectedPreamble = hoisted.callOrder.slice(0, 7);
     expect(expectedPreamble).toEqual([
       'captureEvent',
@@ -825,6 +847,49 @@ describe('sign-out teardown ordering', () => {
 
     expect(hoisted.deepLinkLaunch.setCurrentDeepLinkUserId).toHaveBeenCalledWith(null);
 
+    unmount();
+  });
+
+  it.each([
+    ['user', true],
+    ['session_ended', false],
+  ] as const)('handles the stored App Attest key on %s sign-out', async (cause, retiresKey) => {
+    const { ctx, unmount } = await mountAndGetContext();
+
+    await act(async () => {
+      await ctx.signOut(cause !== 'user', cause);
+    });
+
+    expect(
+      hoisted.secureStore.deleteItemAsync.mock.calls.some(([key]) => key === ATTEST_KEY_ID_KEY)
+    ).toBe(retiresKey);
+    unmount();
+  });
+
+  it('retries a transient App Attest key deletion before sign-out completes', async () => {
+    const { ctx, unmount } = await mountAndGetContext();
+    let storedAttestId: string | undefined = 'previous-account-key';
+    let refused = false;
+
+    await hoisted.secureStore.deleteItemAsync.withImplementation(
+      (key: string) => {
+        if (key === ATTEST_KEY_ID_KEY) {
+          if (!refused) {
+            refused = true;
+            return Promise.reject(new Error('Keychain temporarily unavailable'));
+          }
+          storedAttestId = undefined;
+        }
+        return Promise.resolve();
+      },
+      async () => {
+        await act(async () => {
+          await ctx.signOut();
+        });
+      }
+    );
+
+    expect(storedAttestId).toBeUndefined();
     unmount();
   });
 
@@ -1055,6 +1120,9 @@ describe('sign-out teardown ordering', () => {
 
   it('keeps a parked account-independent launch destination on sign-in', async () => {
     const { ctx, unmount } = await mountAndGetContext();
+    // The signed-out launch of the mount cleared once already; this case counts
+    // the account boundary's own clear.
+    nativeLauncherSurfacesMock.clearLauncherSurfaces.mockClear();
     nativeLauncherSurfacesMock.takeAccountIndependentLaunchUrl.mockReturnValueOnce(
       'kiloapp:///cloud/sessions/new'
     );
@@ -1064,9 +1132,6 @@ describe('sign-out teardown ordering', () => {
       await ctx.signIn(makeToken({ kiloUserId: 'user-2' }));
     });
 
-    // The launcher clear that runs at this boundary takes the parked URL with
-    // it, so the destination that names no account is staged for this account
-    // and the signed-in mount still opens where the Quick Action points.
     expect(nativeLauncherSurfacesMock.takeAccountIndependentLaunchUrl).toHaveBeenCalled();
     expect(hoisted.deepLinkLaunch.setPendingDeepLink).toHaveBeenCalledWith(
       expect.stringContaining('/agent-chat/new'),
@@ -1079,6 +1144,9 @@ describe('sign-out teardown ordering', () => {
 
   it('keeps the destination already in the pending slot over the parked one', async () => {
     const { ctx, unmount } = await mountAndGetContext();
+    // The signed-out launch of the mount cleared once already; this case counts
+    // the account boundary's own clear.
+    nativeLauncherSurfacesMock.clearLauncherSurfaces.mockClear();
     nativeLauncherSurfacesMock.takeAccountIndependentLaunchUrl.mockReturnValueOnce(
       'kiloapp:///cloud/sessions/new'
     );
@@ -1091,8 +1159,6 @@ describe('sign-out teardown ordering', () => {
       await ctx.signIn(makeToken({ kiloUserId: 'user-2' }));
     });
 
-    // The parked URL has no deadline and the captured link is live, so the
-    // occupied slot keeps the destination the person opened.
     expect(hoisted.deepLinkLaunch.setPendingDeepLink).not.toHaveBeenCalled();
     expect(nativeLauncherSurfacesMock.clearLauncherSurfaces).toHaveBeenCalledTimes(1);
 
@@ -1136,6 +1202,11 @@ describe('sign-out teardown ordering', () => {
 
   it('clears the last-opened session and the launcher surfaces on sign-out', async () => {
     const { ctx } = await mountAndGetContext();
+    // The signed-out launch of the mount cleared once already; this case counts
+    // the sign-out body's own clear.
+    nativeLauncherSurfacesMock.clearLauncherSurfaces.mockClear();
+    lastOpenedSessionMock.clearLastOpenedSession.mockClear();
+    lastRouteMock.clearLastRoute.mockClear();
 
     await act(async () => {
       await ctx.signOut();
@@ -1330,7 +1401,6 @@ describe('stale sign-in continuation', () => {
   /** Mount the provider with a consumer that re-captures the context on
    *  every render, and resolve the preload effect. getCtx reads the latest
    *  captured value so a test can assert post-operation state. */
-  // oxlint-disable-next-line require-await -- dynamic import is awaited
   async function mountStaleTest(): Promise<{
     getCtx: () => AuthContextValue;
     unmount: () => void;
@@ -1948,8 +2018,6 @@ describe('bootstrap and foreground race fencing', () => {
   it('regression: a refused refresh from a superseded epoch does not sign out the newer session', async () => {
     const { getCtx, unmount } = await mountProvider();
 
-    // A session with a refresh token and an expiry inside the refresh margin,
-    // so a foreground event initiates a proactive refresh.
     await act(async () => {
       await getCtx().signIn('active-token', 'active-refresh', 3600);
     });
@@ -2017,8 +2085,6 @@ describe('bootstrap and foreground race fencing', () => {
   it('regression: the refusal-triggered sign-out cleanup still authenticates with the owner token', async () => {
     const { getCtx, unmount } = await mountProvider();
 
-    // A session with a refresh token and an expiry inside the refresh margin,
-    // so a foreground event initiates a proactive refresh.
     await act(async () => {
       await getCtx().signIn('active-token', 'active-refresh', 3600);
     });
@@ -2085,6 +2151,72 @@ describe('bootstrap and foreground race fencing', () => {
 
     const search = await import('@/lib/native-system-search');
     expect(vi.mocked(search.clearSystemSearchIndex)).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
+  it('regression: a signed-out launch clears the OS launcher surfaces the teardown may not have reached', async () => {
+    // The beforeEach leaves every read null: the launch positively restored no
+    // session, so this is the retry for a sign-out killed during its awaited
+    // teardown, before the account-boundary clear ran. The launcher shortcuts and
+    // Quick Actions label themselves from the departing account's sessions, so
+    // the launch must drop them too, not only the search index.
+    nativeLauncherSurfacesMock.clearLauncherSurfaces.mockClear();
+    const { getCtx, unmount } = await mountProvider();
+    expect(getCtx().isLoading).toBe(false);
+    expect(getCtx().token).toBeUndefined();
+    expect(getCtx().restoreFailed).toBe(false);
+
+    expect(nativeLauncherSurfacesMock.clearLauncherSurfaces).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
+  it('a restore-failure bootstrap leaves the launcher surfaces alone', async () => {
+    useFakeBackoffClock();
+    // Every credential read rejects: the account may still own the surfaces, so
+    // only a positively signed-out launch may drop them.
+    hoisted.secureStore.getItemAsync.mockRejectedValue(new Error('keychain unavailable'));
+    nativeLauncherSurfacesMock.clearLauncherSurfaces.mockClear();
+
+    const { getCtx, unmount } = await mountProvider();
+    await settleBootstrap(getCtx);
+    expect(getCtx().restoreFailed).toBe(true);
+
+    expect(nativeLauncherSurfacesMock.clearLauncherSurfaces).not.toHaveBeenCalled();
+
+    unmount();
+  }, 60_000);
+
+  it('regression: a signed-out launch stages the parked New agent tap before it clears the launcher surfaces', async () => {
+    // The launcher clear also drops the Quick Action URL a cold start parks
+    // natively, and the sign-in path is that URL's only staging reader. A
+    // launch that restored no session must stage the account-independent
+    // destination first, or the tap is lost before the sign-in that follows.
+    nativeLauncherSurfacesMock.takeAccountIndependentLaunchUrl.mockReturnValueOnce(
+      'kiloapp:///cloud/sessions/new'
+    );
+    // The earlier cases in this file leave a destination in the pending slot;
+    // this case starts with an empty slot so the parked tap is what is staged.
+    hoisted.deepLinkLaunch.getPendingDeepLinkSnapshot.mockReturnValue(null);
+    hoisted.deepLinkLaunch.setPendingDeepLink.mockClear();
+    // The staged destination must land before the clear drops the parked URL.
+    let stagedBeforeClear: boolean | null = null;
+    nativeLauncherSurfacesMock.clearLauncherSurfaces.mockImplementationOnce(() => {
+      stagedBeforeClear = hoisted.deepLinkLaunch.setPendingDeepLink.mock.calls.length > 0;
+    });
+
+    const { getCtx, unmount } = await mountProvider();
+    expect(getCtx().token).toBeUndefined();
+
+    expect(hoisted.deepLinkLaunch.setPendingDeepLink).toHaveBeenCalledWith(
+      expect.stringContaining('/agent-chat/new'),
+      'universal-link'
+    );
+    expect(stagedBeforeClear).toBe(true);
+    // The take drops the parked value, so the clear afterwards has nothing left
+    // to lose.
+    expect(nativeLauncherSurfacesMock.takeAccountIndependentLaunchUrl).toHaveBeenCalled();
 
     unmount();
   });
@@ -2281,6 +2413,237 @@ describe('bootstrap and foreground race fencing', () => {
 
     unmount();
   }, 30_000);
+
+  it('a USER_BLOCKED refresh refusal raises the explanation before the session ends and keeps it afterwards', async () => {
+    const storedToken = makeToken({ kiloUserId: 'user-1' });
+    hoisted.secureStore.getItemAsync
+      .mockResolvedValueOnce(storedToken)
+      .mockResolvedValueOnce('stored-refresh')
+      .mockResolvedValueOnce('9999999999999')
+      .mockResolvedValueOnce(storedToken);
+
+    const { getCtx, unmount } = await mountProvider();
+    expect(getCtx().token).toBe(storedToken);
+
+    // `mountProvider` resets the module registry, so a static import would
+    // read a different instance than the provider's: import after mount to
+    // get the one the provider writes, and start this case from the cleared
+    // state so the assertions below describe this refusal alone.
+    const blockedAccount = await import('@/lib/auth/blocked-account-state');
+    blockedAccount.setBlockedAccountExplanation(null);
+    expect(blockedAccount.isBlockedAccountActive()).toBe(false);
+
+    // Prove the ordering the sign-out depends on, not only the final state:
+    // the remote cleanup runs inside `signOut`, so reading the flag there
+    // catches a teardown that starts before the explanation is raised.
+    const blockedAtTeardown: boolean[] = [];
+    logoutCleanupMock.runLogoutCleanup.mockImplementationOnce(() => {
+      blockedAtTeardown.push(blockedAccount.isBlockedAccountActive());
+      return Promise.resolve();
+    });
+
+    // The refresh route names the blocked account in its 401 body.
+    hoisted.secureStore.getItemAsync.mockResolvedValue('stored-refresh');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ error: 'USER_BLOCKED' }, { status: 401 }));
+    onTestFinished(() => {
+      fetchSpy.mockRestore();
+    });
+
+    const handler = unauthorizedMock.getHandler();
+    if (!handler) {
+      throw new Error('unauthorized handler was not registered');
+    }
+    await act(async () => {
+      await handler();
+    });
+
+    // The explanation was already raised when the teardown reached sign-out…
+    expect(blockedAtTeardown).toEqual([true]);
+    // …and it outlives the session it explains: the credential is gone, the
+    // session ended is recorded, and the reason stays on the signed-out surface.
+    expect(blockedAccount.isBlockedAccountActive()).toBe(true);
+    expect(getCtx().sessionEnded).toBe(true);
+    expect(getCtx().token).toBeUndefined();
+    expect(getCtx().restoreFailed).toBe(false);
+    expect(signOutTelemetryMock.reportAuthBranch).toHaveBeenCalledTimes(1);
+    expect(signOutTelemetryMock.reportAuthBranch).toHaveBeenCalledWith({
+      cause: 'session_ended',
+    });
+
+    unmount();
+  }, 30_000);
+
+  it('regression: a refusal a proactive refresh discarded still ends the session on the next 401', async () => {
+    const storedToken = makeToken({ kiloUserId: 'user-1' });
+    hoisted.secureStore.getItemAsync
+      .mockResolvedValueOnce(storedToken)
+      .mockResolvedValueOnce('stored-refresh')
+      .mockResolvedValueOnce('9999999999999')
+      .mockResolvedValueOnce(storedToken);
+
+    const { getCtx, unmount } = await mountProvider();
+    expect(getCtx().token).toBe(storedToken);
+
+    // The request-header path rotates a token close to expiry before sending
+    // and ignores the outcome. The server refuses (a revoked device session),
+    // so the rotation clears the stored pair.
+    hoisted.secureStore.getItemAsync.mockResolvedValue('stored-refresh');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ error: 'SESSION_REVOKED' }, { status: 401 }));
+    onTestFinished(() => {
+      fetchSpy.mockRestore();
+    });
+    const { performRefresh } = await import('@/lib/auth/credentials');
+    await act(async () => {
+      await performRefresh();
+    });
+    expect(getCtx().token).toBe(storedToken);
+
+    // The request then goes out with the dead token and fails with the
+    // context-level 401. The store is empty now, so the handler's own refresh
+    // finds no refresh token: it must still end the session it knows was refused.
+    hoisted.secureStore.getItemAsync.mockResolvedValue(null);
+    const handler = unauthorizedMock.getHandler();
+    if (!handler) {
+      throw new Error('unauthorized handler was not registered');
+    }
+    await act(async () => {
+      await handler();
+    });
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(getCtx().sessionEnded).toBe(true);
+    expect(getCtx().token).toBeUndefined();
+    expect(signOutTelemetryMock.reportAuthBranch).toHaveBeenCalledWith({
+      cause: 'session_ended',
+    });
+
+    unmount();
+  }, 30_000);
+
+  it('a plain refused refresh does not raise the explanation', async () => {
+    const storedToken = makeToken({ kiloUserId: 'user-1' });
+    hoisted.secureStore.getItemAsync
+      .mockResolvedValueOnce(storedToken)
+      .mockResolvedValueOnce('stored-refresh')
+      .mockResolvedValueOnce('9999999999999')
+      .mockResolvedValueOnce(storedToken);
+
+    const { getCtx, unmount } = await mountProvider();
+    expect(getCtx().token).toBe(storedToken);
+
+    const blockedAccount = await import('@/lib/auth/blocked-account-state');
+    blockedAccount.setBlockedAccountExplanation(null);
+    expect(blockedAccount.isBlockedAccountActive()).toBe(false);
+
+    // A 401 that names nothing but a rejected refresh token ends the session
+    // silently: there is no restriction to explain.
+    hoisted.secureStore.getItemAsync.mockResolvedValue('stored-refresh');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ error: 'INVALID_REFRESH_TOKEN' }, { status: 401 }));
+    onTestFinished(() => {
+      fetchSpy.mockRestore();
+    });
+
+    const handler = unauthorizedMock.getHandler();
+    if (!handler) {
+      throw new Error('unauthorized handler was not registered');
+    }
+    await act(async () => {
+      await handler();
+    });
+
+    // The refusal really did sign out — the flag below is the only thing that
+    // stays unset.
+    expect(getCtx().sessionEnded).toBe(true);
+    expect(getCtx().token).toBeUndefined();
+    expect(blockedAccount.isBlockedAccountActive()).toBe(false);
+
+    unmount();
+  }, 30_000);
+
+  it('a successful sign-in clears the explanation', async () => {
+    const { getCtx, unmount } = await mountProvider();
+    const blockedAccount = await import('@/lib/auth/blocked-account-state');
+    blockedAccount.setBlockedAccountExplanation(null);
+
+    // The explanation is showing from a blocked refusal the person has since
+    // asked to sign in past: the published credentials prove it no longer
+    // applies.
+    blockedAccount.setBlockedAccountExplanation('account_blocked');
+    expect(blockedAccount.isBlockedAccountActive()).toBe(true);
+
+    await act(async () => {
+      await getCtx().signIn('active-token', 'active-refresh', 3600);
+    });
+
+    expect(getCtx().token).toBe('active-token');
+    expect(blockedAccount.isBlockedAccountActive()).toBe(false);
+
+    unmount();
+  }, 30_000);
+
+  it('a previous-session refusal cannot raise while a sign-in transition runs', async () => {
+    const { getCtx, unmount } = await mountProvider();
+    const blockedAccount = await import('@/lib/auth/blocked-account-state');
+    const { isSignOutActive } = await import('@/lib/auth/sign-out-state');
+    const { isSignOutTeardownActive } = await import('@/lib/auth/auth-transition-state');
+    const { releaseChatsForAccountSwitch } = await import('@/lib/chat/sign-out');
+    blockedAccount.setBlockedAccountExplanation(null);
+    expect(blockedAccount.isBlockedAccountActive()).toBe(false);
+
+    // Park the sign-in inside its transition: the release await is the gap
+    // where both fences were cleared before the token publishes, so a refusal
+    // from the previous session settling there would raise over the new
+    // account. The sample is taken only once the sign-in is parked there.
+    const releaseGate = Promise.withResolvers<undefined>();
+    const releasePark = Promise.withResolvers<undefined>();
+    vi.mocked(releaseChatsForAccountSwitch).mockImplementationOnce(async () => {
+      releaseGate.resolve(undefined);
+      await releasePark.promise;
+    });
+
+    let signInDone = false;
+    const trackSignIn = async (): Promise<void> => {
+      try {
+        await getCtx().signIn('active-token', 'active-refresh', 3600);
+      } finally {
+        signInDone = true;
+      }
+    };
+    const signInSettled = trackSignIn();
+    void signInSettled;
+    const signInPromise = signInSettled;
+
+    // Drive the sign-in to the parked release inside act, sample the fences
+    // there (the clears happen only at credential publication after this
+    // await), then let the release settle so the sign-in publishes.
+    await act(async () => {
+      await releaseGate.promise;
+    });
+    expect(signInDone).toBe(false);
+    expect([isSignOutActive(), isSignOutTeardownActive()]).toEqual([true, true]);
+
+    // The previous session's blocked refusal settles in this same gap; the
+    // fences keep it from raising (no direct raise call here: the assertion
+    // pins the fence state the raise reads, not a call made by hand).
+    expect(blockedAccount.isBlockedAccountActive()).toBe(false);
+
+    releasePark.resolve(undefined);
+    await act(async () => {
+      await signInPromise;
+    });
+
+    expect(signInDone).toBe(true);
+    expect(getCtx().token).toBe('active-token');
+    expect(blockedAccount.isBlockedAccountActive()).toBe(false);
+
+    unmount();
+  }, 30_000);
 });
 
 describe('reactive auth epoch', () => {
@@ -2292,7 +2655,6 @@ describe('reactive auth epoch', () => {
 
   /** Mount the provider with a consumer that re-captures the context on every
    *  render, so the test can read the epoch after sign-in or sign-out moved it. */
-  // oxlint-disable-next-line require-await -- dynamic import is awaited
   async function mountEpochTest(withConnection = false): Promise<{
     getCtx: () => AuthContextValue;
     unmount: () => void;
@@ -3320,4 +3682,241 @@ describe('session restoration after provider remount', () => {
     expect(restored.getCtx().token).toBeUndefined();
     expect(restored.getCtx().restoreFailed).toBe(false);
   });
+});
+
+const utsStorageKey = 'mobile.uts.credentials.v1.development';
+
+function mockUtsCredentialStore(beforeWrite?: (write: number) => Promise<void>) {
+  vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'uts');
+  const originalRead = hoisted.secureStore.getItemAsync.getMockImplementation();
+  const originalWrite = hoisted.secureStore.setItemAsync.getMockImplementation();
+  const originalDelete = hoisted.secureStore.deleteItemAsync.getMockImplementation();
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    if (originalRead) {
+      hoisted.secureStore.getItemAsync.mockImplementation(originalRead);
+    }
+    if (originalWrite) {
+      hoisted.secureStore.setItemAsync.mockImplementation(originalWrite);
+    }
+    if (originalDelete) {
+      hoisted.secureStore.deleteItemAsync.mockImplementation(originalDelete);
+    }
+  });
+  uts.authorize.mockReset();
+  uts.renew.mockReset();
+  uts.revoke.mockReset().mockResolvedValue(undefined);
+  const records = new Map<string, string>();
+  hoisted.secureStore.getItemAsync.mockImplementation(async (name: string) => {
+    await Promise.resolve();
+    return records.get(name) ?? null;
+  });
+  let writes = 0;
+  hoisted.secureStore.setItemAsync.mockImplementation(async (name: string, value: string) => {
+    if (name === utsStorageKey) {
+      writes += 1;
+      await beforeWrite?.(writes);
+    }
+    records.set(name, value);
+  });
+  hoisted.secureStore.deleteItemAsync.mockImplementation(async (name: string) => {
+    await Promise.resolve();
+    records.delete(name);
+  });
+  return { records, writes: () => writes };
+}
+
+function mockUtsAuthorization(userId: string, marker = 'A') {
+  const refreshToken = `kilo_rt_${marker.repeat(65)}`;
+  const subject = { userId, grantId: '00000000-0000-8000-8000-000000000001' };
+  uts.authorize.mockResolvedValue({
+    key: 'a'.repeat(64),
+    refreshToken,
+    subject,
+    tokens: new Map(),
+  });
+  return { refreshToken, subject };
+}
+
+it('keeps an aborted UTS sign-in unrestorable when retirement and revoke cannot complete', async () => {
+  const staged = Promise.withResolvers<undefined>();
+  const unblock = Promise.withResolvers<undefined>();
+  const storage = mockUtsCredentialStore(async write => {
+    if (write > 1) {
+      throw new Error('keychain unavailable after the first write');
+    }
+    staged.resolve(undefined);
+    await unblock.promise;
+  });
+  const { refreshToken } = mockUtsAuthorization('owned-fixture');
+  uts.revoke.mockRejectedValue(new Error('offline'));
+
+  const first = await mountAndGetContext();
+  const controller = new AbortController();
+  await act(async () => {
+    const signIn = first.ctx.signInWithUts(controller.signal);
+    await staged.promise;
+    controller.abort();
+    unblock.resolve(undefined);
+    await signIn;
+  });
+  expect(first.getCtx()).toMatchObject({ isSigningOut: false, utsUserId: undefined });
+  expect(storage.writes()).toBe(1);
+  expect(uts.revoke).toHaveBeenCalledWith(refreshToken);
+  first.unmount();
+
+  const restarted = await mountAndGetContext();
+  expect(restarted.getCtx()).toMatchObject({
+    isLoading: false,
+    restoreFailed: false,
+    utsUserId: undefined,
+  });
+  expect(uts.renew).not.toHaveBeenCalled();
+  restarted.unmount();
+});
+
+function pauseSecondUtsWrite() {
+  const writingCommit = Promise.withResolvers<undefined>();
+  const finishCommit = Promise.withResolvers<undefined>();
+  const storage = mockUtsCredentialStore(async write => {
+    if (write === 2) {
+      writingCommit.resolve(undefined);
+      await finishCommit.promise;
+    }
+  });
+  return { writingCommit, finishCommit, storage };
+}
+
+it('reconciles a provider remount while the second UTS sign-in write completes', async () => {
+  const { writingCommit, finishCommit, storage } = pauseSecondUtsWrite();
+  const { subject } = mockUtsAuthorization('committed-fixture');
+  const now = Math.floor(Date.now() / 1000);
+  uts.renew.mockResolvedValue({
+    issued_tokens: [
+      {
+        audience: 'kilo-api',
+        scope: 'kilo-api:profile.read',
+        expires_in: 600,
+        access_token: makeToken({
+          iss: 'http://localhost:8800',
+          sub: subject.userId,
+          sid: subject.grantId,
+          aud: 'kilo-api',
+          scope: 'kilo-api:profile.read',
+          env: 'development',
+          client_id: 'kilo-mobile',
+          jti: '00000000-0000-4000-8000-000000000002',
+          iat: now,
+          exp: now + 600,
+        }),
+      },
+    ],
+  });
+  const mod = await loadAuthModule();
+  const first = await mountAndGetContext(mod);
+  const controller = new AbortController();
+  const signIn = first.ctx.signInWithUts(controller.signal);
+  await act(async () => {
+    await writingCommit.promise;
+    controller.abort();
+    first.unmount();
+  });
+  const remounted = await mountAndGetContext(mod, false);
+  const initialEpoch = remounted.getCtx().authEpoch;
+  expect(remounted.getCtx()).toMatchObject({ isLoading: true, utsUserId: undefined });
+  expect(uts.renew).not.toHaveBeenCalled();
+  await act(async () => {
+    finishCommit.resolve(undefined);
+    await signIn;
+  });
+  await settleBootstrap(remounted.getCtx);
+  const { currentAuthEpoch } = await import('./auth-epoch');
+  expect(remounted.getCtx()).toMatchObject({
+    authEpoch: currentAuthEpoch(),
+    isSigningOut: false,
+    utsUserId: subject.userId,
+  });
+  expect(remounted.getCtx().authEpoch).toBeGreaterThan(initialEpoch);
+  expect(storage.writes()).toBe(2);
+  expect(uts.renew).toHaveBeenCalledTimes(1);
+  expect(uts.revoke).not.toHaveBeenCalled();
+  remounted.unmount();
+});
+
+it('does not restore the committed account when sign-out is queued ahead of the remount', async () => {
+  const { writingCommit, finishCommit, storage } = pauseSecondUtsWrite();
+  const { refreshToken } = mockUtsAuthorization('signed-out-fixture');
+  const mod = await loadAuthModule();
+  const first = await mountAndGetContext(mod);
+  const controller = new AbortController();
+  const signIn = first.ctx.signInWithUts(controller.signal);
+  await act(async () => {
+    await writingCommit.promise;
+    controller.abort();
+    first.unmount();
+  });
+  const signOut = first.ctx.signOut();
+  const remounted = await mountAndGetContext(mod, false);
+  expect(remounted.getCtx()).toMatchObject({ isLoading: true, utsUserId: undefined });
+  await act(async () => {
+    finishCommit.resolve(undefined);
+    await Promise.all([signIn, signOut]);
+  });
+  await settleBootstrap(remounted.getCtx);
+  expect(remounted.getCtx()).toMatchObject({ restoreFailed: false, utsUserId: undefined });
+  expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
+  expect(uts.renew).not.toHaveBeenCalled();
+  expect(storage.records.has(utsStorageKey)).toBe(false);
+  remounted.unmount();
+});
+
+it('permits fresh sign-in after a same-module remount finds a revoked UTS grant', async () => {
+  const { records } = mockUtsCredentialStore();
+  const old = mockUtsAuthorization('revoked-fixture');
+  const mod = await loadAuthModule();
+  const first = await mountAndGetContext(mod);
+  await act(async () => {
+    await first.ctx.signInWithUts(new AbortController().signal);
+  });
+  expect(first.getCtx().utsUserId).toBe(old.subject.userId);
+  first.unmount();
+
+  // Use the constructor from the provider's fresh module registry.
+  const { MobileUtsError } = await import('./uts-error');
+  uts.renew.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+  const remounted = await mountAndGetContext(mod);
+  expect(remounted.getCtx()).toMatchObject({ sessionEnded: true, utsUserId: undefined });
+  const replacement = mockUtsAuthorization('replacement-fixture', 'B');
+  await act(async () => {
+    await remounted.getCtx().signInWithUts(new AbortController().signal);
+  });
+  expect(remounted.getCtx()).toMatchObject({
+    sessionEnded: false,
+    utsUserId: replacement.subject.userId,
+  });
+  expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(old.refreshToken);
+  expect(records.get(utsStorageKey)).toContain(replacement.refreshToken);
+  remounted.unmount();
+});
+
+it('ends the restored session when its grant cannot mint the scope the restore asks for', async () => {
+  mockUtsCredentialStore();
+  mockUtsAuthorization('scope-refused-fixture');
+  const mod = await loadAuthModule();
+  const first = await mountAndGetContext(mod);
+  await act(async () => {
+    await first.ctx.signInWithUts(new AbortController().signal);
+  });
+  first.unmount();
+
+  const { MobileUtsError } = await import('./uts-error');
+  uts.renew.mockRejectedValueOnce(new MobileUtsError('invalid_scope'));
+  const remounted = await mountAndGetContext(mod);
+  expect(remounted.getCtx()).toMatchObject({
+    isLoading: false,
+    restoreFailed: false,
+    sessionEnded: true,
+    utsUserId: undefined,
+  });
+  remounted.unmount();
 });

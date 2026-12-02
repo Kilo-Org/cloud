@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { SignJWT, decodeProtectedHeader } from 'jose';
+import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
 import {
   kiloTokenPayload,
+  KILO_TOKEN_MAX_LIFETIME_SECONDS,
   KILO_TOKEN_VERSION,
   signKiloToken,
   verifyKiloToken,
@@ -64,6 +66,27 @@ describe('signKiloToken', () => {
     ).rejects.toThrow();
   });
 
+  it('refuses a cloudAgentAuthority claim through the shared signer', async () => {
+    const authority = {
+      version: 1 as const,
+      ownerId: 'user-123',
+      parentSessionId: 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      organizationId: null,
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      expiresAt: Math.floor(Date.now() / 1000) + 600,
+    };
+
+    await expect(
+      signKiloToken({
+        userId: 'user-123',
+        pepper: 'pepper-123',
+        secret: SECRET,
+        expiresInSeconds: 60,
+        extra: { cloudAgentAuthority: authority } as unknown as SignKiloTokenExtra,
+      })
+    ).rejects.toThrow();
+  });
+
   it('returns an ISO expiresAt derived from expiresInSeconds', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-03-10T12:00:00.000Z'));
@@ -77,6 +100,28 @@ describe('signKiloToken', () => {
 
     expect(expiresAt).toBe('2026-03-10T12:01:30.000Z');
   });
+
+  it('signs a lifetime of exactly 30 days', async () => {
+    const { token } = await signKiloToken({
+      userId: 'user-123',
+      pepper: null,
+      secret: SECRET,
+      expiresInSeconds: KILO_TOKEN_MAX_LIFETIME_SECONDS,
+    });
+    const payload = await verifyKiloToken(token, SECRET);
+
+    expect(KILO_TOKEN_MAX_LIFETIME_SECONDS).toBe(30 * 24 * 60 * 60);
+    expect(payload.exp! - payload.iat!).toBe(KILO_TOKEN_MAX_LIFETIME_SECONDS);
+  });
+
+  it.each([KILO_TOKEN_MAX_LIFETIME_SECONDS + 1, 157_680_000, Number.POSITIVE_INFINITY, Number.NaN])(
+    'refuses a lifetime above the 30-day cap: %s',
+    async expiresInSeconds => {
+      await expect(
+        signKiloToken({ userId: 'user-123', pepper: null, secret: SECRET, expiresInSeconds })
+      ).rejects.toThrow('Kilo token lifetime exceeds the 30-day limit');
+    }
+  );
 
   it('includes env when provided and omits it when absent', async () => {
     const withEnv = await signKiloToken({
@@ -201,6 +246,25 @@ describe('signKiloToken', () => {
       runtimeAuthorization: { ...claim, extraKey: true },
     });
     await expect(verifyKiloToken(widened, SECRET)).rejects.toThrow();
+  });
+
+  it.each(ORGANIZATION_ROLES)('round-trips the %s organization role', async role => {
+    const { token } = await signKiloToken({
+      userId: 'user-roles',
+      pepper: 'pepper-roles',
+      secret: SECRET,
+      expiresInSeconds: 60,
+      extra: {
+        organizationId: 'org-roles',
+        organizationRole: role,
+        orgMemberships: [{ orgId: 'org-roles', role }],
+      },
+    });
+
+    const payload = await verifyKiloToken(token, SECRET);
+
+    expect(payload.organizationRole).toBe(role);
+    expect(payload.orgMemberships?.[0]?.role).toBe(role);
   });
 });
 

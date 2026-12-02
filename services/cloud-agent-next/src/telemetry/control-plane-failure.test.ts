@@ -120,6 +120,7 @@ const cases: ReadonlyArray<
   ['account_blocked', 'accepted', 'failed', 'pre_dispatch', 'account_blocked'],
   ['invalid_configuration', 'pre_dispatch', 'failed', 'pre_dispatch', 'sandbox_connect_failed'],
   ['invalid_configuration', 'accepted', 'failed', 'pre_dispatch', 'sandbox_connect_failed'],
+  ['sandbox_unreachable', 'pre_dispatch', 'failed', 'pre_dispatch', 'sandbox_connect_failed'],
   [
     'billing_unavailable',
     'pre_dispatch',
@@ -171,6 +172,20 @@ const cases: ReadonlyArray<
 ];
 
 describe('classifyControlPlaneFailure', () => {
+  it('classifies a quiet drain expiry as a platform failure without wrapper output', () => {
+    expect(
+      classifyControlPlaneRunFailure({
+        reason: 'completion_quiet_drain',
+        dispatchState: 'accepted',
+        status: 'failed',
+      })
+    ).toMatchObject({
+      stage: 'post_dispatch_no_activity',
+      code: 'wrapper_no_output',
+      responsibility: 'platform',
+    });
+  });
+
   it('attributes quota denial to account capacity rather than provider or wrapper failure', () => {
     expect(
       classifyControlPlaneRunFailure({

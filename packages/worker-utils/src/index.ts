@@ -6,6 +6,7 @@ export type { DORetryConfig, DORetryScope } from './do-retry.js';
 export {
   isTransientDurableObjectFailure,
   isDurableObjectRetryDeadline,
+  isNetworkConnectionLost,
 } from './durable-object-failure.js';
 
 export { backendAuthMiddleware } from './backend-auth-middleware.js';
@@ -68,7 +69,6 @@ export {
   KILOCLAW_AUDIENCE,
   SESSION_INGEST_AUDIENCE,
   AI_ATTRIBUTION_AUDIENCE,
-  HTML_DEPLOY_AUDIENCE,
   PAGES_AUDIENCE,
   PAGES_DEV_AUDIENCE,
   BITBUCKET_REPOSITORY_LIST_AUDIENCE,
@@ -143,6 +143,7 @@ export {
   verifyKiloToken,
   kiloTokenPayload,
   KILO_TOKEN_VERSION,
+  KILO_TOKEN_MAX_LIFETIME_SECONDS,
 } from './kilo-token.js';
 export type { KiloTokenPayload, SignKiloTokenExtra } from './kilo-token.js';
 export {
@@ -179,6 +180,8 @@ export type { VercelExecutionRegion } from './vercel-execution-region.js';
 export { normalizeGitUrl } from './normalize-git-url.js';
 
 export { chunkArray } from './chunk-array.js';
+
+export { webUrlHost } from './web-url-host.js';
 
 export { deriveCallbackToken, verifyCallbackToken } from './callback-token.js';
 export type { CallbackTokenParams, VerifyCallbackTokenParams } from './callback-token.js';
@@ -260,8 +263,10 @@ export type {
 export {
   activeOrganizationAccessSql,
   activeOrganizationJoinCondition,
-  hasInheritedOrganizationAccess,
+  findEffectiveOrganizationMemberRole,
+  hasEffectiveOrganizationAccess,
   hasOrganizationAccess,
+  inheritedParentMembershipJoinCondition,
   organizationMembershipJoinCondition,
   parentOrganizationJoinCondition,
   parentOrganizationMembershipJoinCondition,
@@ -269,6 +274,10 @@ export {
   parentOrganizationMembershipsTable,
   personalOrActiveOrganizationCondition,
   personalOrInheritedOrganizationCondition,
+} from './organization-membership.js';
+export type {
+  OrganizationColumns,
+  OrganizationMembershipColumns,
 } from './organization-membership.js';
 
 export {

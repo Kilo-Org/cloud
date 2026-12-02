@@ -1,7 +1,14 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { device_sessions, kilocode_users } from '@kilocode/db/schema';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import {
+  SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
+  SESSION_TRANSCRIPT_TOKEN_ISSUER,
+  SESSION_TRANSCRIPT_TOKEN_SCHEME,
+  SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   isKiloCredentialExchangeEligible,
@@ -11,25 +18,65 @@ import { organizationAccessQuery } from '@kilocode/worker-utils/organization-mem
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
+import {
+  createUtsUserGate,
+  RESOURCE_METADATA_PATH,
+  type UserBearerEnv,
+  type UtsFeedBinding,
+  type UtsUserGate,
+} from '@kilocode/worker-uts-auth';
 
-import { exchangeRequestSchema, principalSchema, type Principal } from './protocol';
+import {
+  exchangeRequestSchema,
+  principalSchema,
+  sessionIDSchema,
+  type Principal,
+} from './protocol';
 import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
+import {
+  compareAdmittedSecret,
+  readSessionSyncSecret,
+  type SessionSyncSecretsEnv,
+} from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
 
 export type { Principal };
 
-/** A Secrets Store binding in deployment, or a plain string from local vars. */
-export type SecretBinding = string | { get(): Promise<string | null> };
+/**
+ * The runtime secrets are read only through `src/secrets.ts`, which selects the source with
+ * `SECRETS_SOURCE`; `SessionSyncSecretsEnv` types them all as optional so a direct read fails
+ * type-checking instead of silently skipping the flag.
+ */
+export type AuthEnv = CloudAgentUploadEnv &
+  SessionSyncSecretsEnv & {
+    HYPERDRIVE: Hyperdrive;
+    EXCHANGE_IP_LIMITER?: RateLimit;
+    EXCHANGE_ACCOUNT_LIMITER?: RateLimit;
+    /** Bearer families the exchange accepts (`@kilocode/worker-uts-auth`); unset: legacy-only. */
+    USER_BEARER_ACCEPT?: string;
+    /** The UTS feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
+    UTS_FEED?: UtsFeedBinding;
+  };
 
-export type AuthEnv = CloudAgentUploadEnv & {
-  NEXTAUTH_SECRET: SecretBinding;
-  SESSION_SYNC_SECRET: SecretBinding;
-  HYPERDRIVE: Hyperdrive;
-  ENVIRONMENT?: string;
-  EXCHANGE_IP_LIMITER?: RateLimit;
-  EXCHANGE_ACCOUNT_LIMITER?: RateLimit;
-};
+/**
+ * The UTS contract of `POST /v1/auth/exchange`: a session-bound user token for this one scope. The
+ * body's `organizationID` selects the route. Without one the grant is personal and the token must
+ * not be bound to an organization. With one the token must be bound to exactly that organization
+ * (design 5.8, Q17), and the membership check still runs as for a legacy credential.
+ */
+export const sessionSyncUserGate = createUtsUserGate({
+  audience: 'session-sync',
+  routes: {
+    exchange: { scope: 'session-sync:grants.exchange', requiresSession: true, org: 'forbidden' },
+    organizationExchange: {
+      scope: 'session-sync:grants.exchange',
+      requiresSession: true,
+      org: 'required',
+    },
+  },
+});
+export type SessionSyncUserRoute = 'exchange' | 'organizationExchange';
 
 const GRANT_ISSUER = 'session-sync';
 const GRANT_AUDIENCE = 'session-sync';
@@ -40,9 +87,14 @@ const MAX_EXCHANGE_BODY_BYTES = 1024;
 /** Only issue-time checks tolerate skew; expiration remains a hard deadline. */
 export const AUTH_CLOCK_SKEW_SECONDS = 5;
 
-// A device-bound legacy credential carries the one-hour access lifetime or the
-// fixed five-year lifetime; both require a live device session.
-const LEGACY_DEVICE_LIFETIMES_SECONDS: readonly number[] = [60 * 60, 157_680_000];
+// A device-bound legacy credential carries the one-hour access lifetime, the
+// 30-day long-term lifetime, or the five-year lifetime minted before the 30-day
+// cap; all require a live device session.
+const LEGACY_DEVICE_LIFETIMES_SECONDS: readonly number[] = [
+  60 * 60,
+  30 * 24 * 60 * 60,
+  157_680_000,
+];
 
 const LEGACY_CLAIMS: Record<string, true> = {
   version: true,
@@ -86,33 +138,39 @@ const grantClaims = z
 
 type ExchangeBody = z.infer<typeof exchangeRequestSchema>;
 
-type Credential = {
-  userID: string;
-  pepper: string | null;
-  expiresAt: number;
-  deviceSessionID: string | undefined;
-};
+/**
+ * A verified Kilo credential. A legacy credential carries the pepper and the device session the
+ * database must still confirm; a UTS token was checked against the revocation feed, which covers
+ * both (`revoked_before` and the revoked `sid`).
+ */
+type Credential =
+  | {
+      kind: 'legacy';
+      userID: string;
+      pepper: string | null;
+      expiresAt: number;
+      deviceSessionID: string | undefined;
+    }
+  | { kind: 'uts'; userID: string; expiresAt: number };
 
-// Holds resolved values only. A pending get() belongs to the request that
-// started it and is never shared with another request.
-const resolvedSecrets = new WeakMap<object, string>();
-
-async function resolveSecret(binding: SecretBinding, minBytes: number): Promise<string> {
-  const value =
-    typeof binding === 'string' ? binding : (resolvedSecrets.get(binding) ?? (await binding.get()));
+/** Refuses a secret that is missing or shorter than the minimum this Worker requires. */
+function requireSecret(value: string, minBytes: number): string {
   if (!value || new TextEncoder().encode(value).byteLength < minBytes) {
     throw new Error('Secret is not configured');
   }
-  if (typeof binding !== 'string') resolvedSecrets.set(binding, value);
   return value;
 }
 
 /** Shared signing key; ticket audiences remain distinct from sync grants. */
 export async function syncSigningKey(
-  env: Pick<AuthEnv, 'SESSION_SYNC_SECRET'>
+  env: Pick<AuthEnv, 'SESSION_SYNC_SECRET' | 'SECRETS_SOURCE' | 'STS'>,
+  ctx?: SecretsExecutionContext
 ): Promise<Uint8Array> {
   return new TextEncoder().encode(
-    await resolveSecret(env.SESSION_SYNC_SECRET, MIN_GRANT_SECRET_BYTES)
+    requireSecret(
+      await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
+      MIN_GRANT_SECRET_BYTES
+    )
   );
 }
 
@@ -137,6 +195,34 @@ function unavailable(operation: 'exchange' | 'authorize', error: unknown): Respo
     errorClass: error instanceof Error ? error.name : typeof error,
   });
   return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
+}
+
+/**
+ * The answer to an exchange without a bearer; it reads no body, secret or feed. The legacy answer
+ * is unchanged. A mode that admits UTS adds a `WWW-Authenticate` challenge naming the resource
+ * metadata exactly when this deployment serves it, so a UTS client can discover the issuer. The
+ * gate's own refusals stand: `disabled` answers its challenge and an unknown mode answers 500.
+ */
+async function missingCredential(
+  bearerEnv: UserBearerEnv,
+  gate: UtsUserGate<SessionSyncUserRoute>,
+  waitUntil: (promise: Promise<unknown>) => void
+): Promise<Response> {
+  // A missing bearer reaches no verifier: `legacy-only` and `legacy-and-uts` answer `legacy`,
+  // `uts-only` answers `no_bearer` (or 500 while UTS is unconfigured), from configuration alone.
+  const decision = await gate.decide(null, bearerEnv, 'exchange', waitUntil);
+  if (decision.kind === 'refused' && decision.reason !== 'no_bearer') return decision.response;
+  const response = failure(401, 'unauthenticated', 'A Kilo bearer credential is required');
+  // `metadata` reads configuration only: 200 with the resource while it is served, else 404.
+  const metadata = gate.metadata(bearerEnv);
+  if (metadata.ok) {
+    const { resource } = (await metadata.json()) as { resource: string };
+    response.headers.set(
+      'WWW-Authenticate',
+      `Bearer resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`
+    );
+  }
+  return response;
 }
 
 async function readExchangeBody(request: Request): Promise<ExchangeBody | Response> {
@@ -210,6 +296,7 @@ async function verifyCredential(
   }
 
   return {
+    kind: 'legacy',
     userID: auth.userId,
     pepper: claims.apiTokenPepper,
     expiresAt: claims.exp,
@@ -223,7 +310,7 @@ async function checkAccount(
   organizationID: string | undefined
 ): Promise<Response | undefined> {
   const deviceSessionID =
-    credential.deviceSessionID === undefined
+    credential.kind === 'uts' || credential.deviceSessionID === undefined
       ? undefined
       : z.uuid().safeParse(credential.deviceSessionID);
   const [user] = await db
@@ -258,7 +345,9 @@ async function checkAccount(
     .from(kilocode_users)
     .where(eq(kilocode_users.id, credential.userID))
     .limit(1);
-  if (!user || user.pepper !== credential.pepper) return invalidCredential();
+  if (!user || (credential.kind === 'legacy' && user.pepper !== credential.pepper)) {
+    return invalidCredential();
+  }
   if (user.blockedReason !== null || user.blockedAt !== null) {
     return failure(403, 'account_blocked', 'The account is blocked');
   }
@@ -276,8 +365,16 @@ async function checkAccount(
   return undefined;
 }
 
-/** Handles `POST /v1/auth/exchange`. */
-export async function exchange(request: Request, env: AuthEnv): Promise<Response> {
+/**
+ * Handles `POST /v1/auth/exchange`. `gate` is the UTS gate; tests pass one built on their own
+ * fixture keys and scope registry.
+ */
+export async function exchange(
+  request: Request,
+  env: AuthEnv,
+  ctx?: SecretsExecutionContext,
+  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
+): Promise<Response> {
   if (request.method !== 'POST') {
     return failure(405, 'method_not_allowed', 'Use POST for credential exchange');
   }
@@ -291,17 +388,42 @@ export async function exchange(request: Request, env: AuthEnv): Promise<Response
     request.headers.get('CF-Connecting-IP') ?? 'local'
   );
   if (ipDenied) return ipDenied;
+  const bearerEnv: UserBearerEnv = {
+    mode: env.USER_BEARER_ACCEPT,
+    environment,
+    feed: env.UTS_FEED,
+  };
+  const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
   const token = extractBearerToken(request.headers.get('Authorization'));
-  if (!token) return failure(401, 'unauthenticated', 'A Kilo bearer credential is required');
+  if (!token) return missingCredential(bearerEnv, gate, waitUntil);
   const body = await readExchangeBody(request);
   if (body instanceof Response) return body;
   const hosted = await exchangeCloudAgentUpload(token, body.organizationID, env);
   if (hosted) return hosted;
 
   try {
-    const nextAuthSecret = await resolveSecret(env.NEXTAUTH_SECRET, MIN_GRANT_SECRET_BYTES);
-    const grantSecret = await resolveSecret(env.SESSION_SYNC_SECRET, MIN_GRANT_SECRET_BYTES);
-    const credential = await verifyCredential(token, nextAuthSecret, environment);
+    const nextAuthSecret = requireSecret(
+      await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
+      MIN_GRANT_SECRET_BYTES
+    );
+    const grantSecret = requireSecret(
+      await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
+      MIN_GRANT_SECRET_BYTES
+    );
+    // The body's organization selects the route, so a personal token cannot reach an organization
+    // tenant and an organization-bound token cannot reach a personal one or another organization.
+    const decision = await gate.decide(
+      token,
+      bearerEnv,
+      body.organizationID === undefined ? 'exchange' : 'organizationExchange',
+      waitUntil,
+      body.organizationID
+    );
+    if (decision.kind === 'refused') return decision.response;
+    const credential: Credential | Response =
+      decision.kind === 'uts'
+        ? { kind: 'uts', userID: decision.caller.userId, expiresAt: decision.claims.exp }
+        : await verifyCredential(token, nextAuthSecret, environment);
     if (credential instanceof Response) return credential;
     const accountDenied = await rateLimit(env.EXCHANGE_ACCOUNT_LIMITER, credential.userID);
     if (accountDenied) return accountDenied;
@@ -333,6 +455,7 @@ export async function exchange(request: Request, env: AuthEnv): Promise<Response
       .setIssuedAt(now)
       .setExpirationTime(exp)
       .sign(new TextEncoder().encode(grantSecret));
+    compareAdmittedSecret(env, ctx, 'SESSION_SYNC_SECRET', grantSecret, MIN_GRANT_SECRET_BYTES);
 
     return jsonResponse(
       {
@@ -352,9 +475,10 @@ export async function exchange(request: Request, env: AuthEnv): Promise<Response
 /** Validates a grant and exposes its deadline without accepting raw Kilo credentials. */
 export async function verifyGrant(
   token: string,
-  env: AuthEnv
+  env: AuthEnv,
+  ctx?: SecretsExecutionContext
 ): Promise<{ principal: Principal; expiresAt: number } | undefined> {
-  const key = await syncSigningKey(env);
+  const key = await syncSigningKey(env, ctx);
   let payload: unknown;
   try {
     ({ payload } = await jwtVerify(token, key, {
@@ -379,15 +503,84 @@ export async function verifyGrant(
 }
 
 /** Verifies a sync grant. Raw Kilo credentials are never accepted here. */
-export async function authorize(request: Request, env: AuthEnv): Promise<Principal | Response> {
+export async function authorize(
+  request: Request,
+  env: AuthEnv,
+  ctx?: SecretsExecutionContext
+): Promise<Principal | Response> {
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token) return failure(401, 'unauthenticated', 'A sync grant is required');
   try {
-    const verified = await verifyGrant(token, env);
+    const verified = await verifyGrant(token, env, ctx);
     return (
       verified?.principal ?? failure(401, 'invalid_grant', 'The sync grant is invalid or expired')
     );
   } catch (error) {
     return unavailable('authorize', error);
   }
+}
+
+const transcriptClaims = z.object({
+  sub: z.string(),
+  sessionID: sessionIDSchema,
+  organizationID: z.uuid().optional(),
+  env: z.string().min(1),
+  iat: numericDate,
+  exp: numericDate,
+});
+
+export async function authorizeTranscript(
+  request: Request,
+  env: AuthEnv,
+  ctx?: SecretsExecutionContext
+) {
+  const prefix = `${SESSION_TRANSCRIPT_TOKEN_SCHEME} `;
+  const authorization = request.headers.get('Authorization');
+  if (!authorization?.startsWith(prefix)) return undefined;
+
+  const path = new URL(request.url).pathname;
+  const match = /^\/v1\/sessions\/([^/]+)(?:\/entities|\/blobs\/[a-f0-9]{64})?$/.exec(path);
+  if (request.method !== 'GET' || !match) {
+    return failure(403, 'transcript_read_only', 'Transcript credentials permit session reads only');
+  }
+
+  let secret: string;
+  try {
+    secret = requireSecret(
+      await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
+      MIN_GRANT_SECRET_BYTES
+    );
+  } catch (error) {
+    return unavailable('authorize', error);
+  }
+  const verified = await jwtVerify(
+    authorization.slice(prefix.length),
+    new TextEncoder().encode(secret),
+    {
+      algorithms: ['HS256'],
+      audience: SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
+      issuer: SESSION_TRANSCRIPT_TOKEN_ISSUER,
+      maxTokenAge: SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
+      clockTolerance: AUTH_CLOCK_SKEW_SECONDS,
+    }
+  ).catch(() => undefined);
+  const claims = transcriptClaims.safeParse(verified?.payload);
+  if (
+    !claims.success ||
+    encodeURIComponent(claims.data.sessionID) !== match[1] ||
+    claims.data.env !== env.ENVIRONMENT ||
+    claims.data.iat > Math.floor(Date.now() / 1000) + AUTH_CLOCK_SKEW_SECONDS ||
+    claims.data.exp - claims.data.iat > SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS
+  ) {
+    return invalidCredential('The session transcript credential is invalid or expired');
+  }
+
+  const { sub, organizationID } = claims.data;
+  const principal = principalSchema.safeParse({
+    userID: sub,
+    tenant: organizationID
+      ? { type: 'organization', id: organizationID }
+      : { type: 'user', id: sub },
+  });
+  return principal.success ? principal.data : invalidCredential();
 }

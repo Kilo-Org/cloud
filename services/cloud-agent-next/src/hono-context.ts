@@ -5,9 +5,15 @@ export type HonoContext = {
   Bindings: Env;
   Variables: {
     cloudAgentAuthority?: CloudAgentAuthority;
+    utsSessionReaderUserId?: string;
+    utsAllocationOffersUserId?: string;
+    utsAllocationOffersOrganizationId?: string;
+    utsSoleWorktreeDeleteUserId?: string;
     userId?: string;
     authToken?: string;
     botId?: string;
     validatedSessionAccess?: ValidatedSessionAccess;
+    codeReviewBindingAction?: 'prepareSession' | 'updateSession';
+    codeReviewBindingBypass?: true;
   };
 };

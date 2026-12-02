@@ -11,33 +11,23 @@ import { pushDataSchema, type PushData } from './push-data';
 const ALL_PUSH_KINDS = pushDataSchema.options.map(option => option.shape.type.value);
 
 describe('notificationHistoryEntryForPushData', () => {
-  it('records the message kinds and leaves every OS-only surface out', () => {
+  it('records the message kinds and leaves every OS-only surface and the account notice out', () => {
     const unrecorded = ALL_PUSH_KINDS.filter(
       kind => !(RECORDED_NOTIFICATION_PUSH_TYPES as readonly string[]).includes(kind)
     );
 
-    // Exactly the surfaces with nothing to reopen from a list: the aggregate
-    // glanceable, the followed-session live update, and the two lifecycle
-    // kinds of an end-of-life product.
+    // The OS-only surfaces with nothing to reopen from a list (the aggregate
+    // glanceable and the followed-session live update), and the
+    // account-security notice, whose email is its durable record.
     expect(unrecorded.sort()).toEqual([
+      'account_security',
       'active_agents_glanceable',
-      'instance-lifecycle',
-      'scheduled-action',
       'session_live_update',
     ]);
   });
 
   it('maps each recorded kind to its settings category', () => {
     const cases: { data: PushData; category: string | null }[] = [
-      {
-        data: {
-          type: 'chat.message',
-          sandboxId: 'sb',
-          conversationId: 'conv',
-          messageId: 'msg',
-        },
-        category: 'chatMessages',
-      },
       {
         data: { type: 'cloud_agent_session', cliSessionId: 'session', category: 'attention' },
         category: 'agentAttention',

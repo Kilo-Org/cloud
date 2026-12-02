@@ -1,0 +1,55 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ARCHIVE_READ_MAX_COMPRESSED_BYTES,
+  ARCHIVE_READ_MAX_INFLATED_BYTES,
+  gzipJson,
+  putImmutable,
+  readArchivedObjectBounded,
+} from '../src/relay/archive';
+import { env } from './helpers';
+
+/** The legacy hot-copy drain still reads the old envelope under strict size limits. */
+describe('readArchivedObjectBounded', () => {
+  it('rejects a compressed body over the cap without consuming it', async () => {
+    const key = 'streams/bounded-test/compressed.json.gz';
+    const body = new Uint8Array(ARCHIVE_READ_MAX_COMPRESSED_BYTES + 1);
+    await putImmutable(env.AUDIT_ARCHIVE, key, body, 'application/gzip');
+    expect(await readArchivedObjectBounded(env.AUDIT_ARCHIVE, key)).toMatchObject({
+      kind: 'corrupt',
+      detail: 'compressed_size',
+    });
+  });
+
+  it('rejects a gzip body that inflates past the cap', async () => {
+    const key = 'streams/bounded-test/inflated.json.gz';
+    const body = await gzipJson({ padding: 'x'.repeat(ARCHIVE_READ_MAX_INFLATED_BYTES) });
+    expect(body.byteLength).toBeLessThan(ARCHIVE_READ_MAX_COMPRESSED_BYTES);
+    await putImmutable(env.AUDIT_ARCHIVE, key, body, 'application/gzip');
+    expect(await readArchivedObjectBounded(env.AUDIT_ARCHIVE, key)).toMatchObject({
+      kind: 'corrupt',
+      detail: 'inflated_size',
+    });
+  });
+});
+
+it('accepts a lock-rule rejection only when a matching content-addressed key exists', async () => {
+  const key = 'streams/lock-test/batches/fixture.gz';
+  const body = new Uint8Array([1, 2, 3]);
+  const base = env.AUDIT_ARCHIVE;
+  const locked = {
+    put: async () => {
+      throw new Error('object locked');
+    },
+    head: base.head.bind(base),
+    get: base.get.bind(base),
+    list: base.list.bind(base),
+  };
+  await expect(putImmutable(locked, key, body, 'application/gzip')).rejects.toThrow(
+    'object locked'
+  );
+  expect(await putImmutable(base, key, body, 'application/gzip')).toBe('written');
+  expect(await putImmutable(locked, key, body, 'application/gzip')).toBe('existing');
+  const stored = await base.get(key);
+  if (stored === null) throw new Error('missing immutable fixture');
+  expect(new Uint8Array(await stored.arrayBuffer())).toEqual(body);
+});

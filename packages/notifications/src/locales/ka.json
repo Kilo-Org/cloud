@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "თქვენს აგენტის სესიას განახლება აქვს",
-      "chatMessage": "თქვენ გაქვთ ახალი შეტყობინება",
-      "instanceLifecycle": "თქვენს ინსტანსს განახლება აქვს",
-      "scheduledAction": "დაგეგმილ მოქმედებას განახლება აქვს",
       "lowBalance": "თქვენი ბალანსი ყურადღებას საჭიროებს",
       "spendAlert": "თქვენი ხარჯი ყურადღებას საჭიროებს",
       "securityFinding": "უსაფრთხოების დასკვნა ყურადღებას საჭიროებს",
       "securityUpdate": "უსაფრთხოების შემოწმებას განახლება აქვს",
-      "activeAgentsGlanceable": "აქტიურ აგენტებს განახლება აქვთ"
+      "agentBriefing": "თქვენი აგენტის ანგარიში მზადაა",
+      "activeAgentsGlanceable": "აქტიურ აგენტებს განახლება აქვთ",
+      "accountSecurity": "თქვენს ანგარიშზე იყო უსაფრთხოების აქტივობა"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · უსათაურო",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "ახალი უსაფრთხოების დასკვნა ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "კრიტიკული",
+      "high": "მაღალი",
+      "medium": "საშუალო",
+      "low": "დაბალი"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA გაფრთხილება"
     },
     "securityFindingSlaBreach": {
       "title": "SLA დარღვევა"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "უსაფრთხოების შემოწმებას განახლება აქვს"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} მზადაა",
-      "body": "შეეხეთ ჩატის დასაწყებად."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} გაშვება ვერ მოხერხდა",
-      "body": "გაშვება ვერ მოხერხდა."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} მალე გადაიტვირთება",
-      "body": "დაგეგმილია გადატვირთვა {{when}}."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} გადატვირთვა გაუქმდა",
-      "body": "ადრე დაგეგმილი გადატვირთვა გაუქმდა."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} მალე განახლდება",
-      "bodyWithTag": "განახლება {{targetImageTag}}-ზე {{when}}.",
-      "bodyWithoutTag": "დაგეგმილი განახლება {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} განახლება გაუქმდა",
-      "body": "ადრე დაგეგმილი განახლება გაუქმდა."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "თქვენს ანგარიშს დაემატა წვდომის გასაღები"
+      },
+      "passkeyRemoved": {
+        "title": "თქვენი ანგარიშიდან წაიშალა წვდომის გასაღები"
+      },
+      "signInMethodLinked": {
+        "title": "თქვენს ანგარიშს დაემატა შესვლის მეთოდი"
+      },
+      "signInMethodUnlinked": {
+        "title": "თქვენი ანგარიშიდან წაიშალა შესვლის მეთოდი"
+      },
+      "deviceSignInApproved": {
+        "title": "მოწყობილობიდან შესვლა დადასტურდა"
+      },
+      "apiKeyReset": {
+        "title": "API ტოკენი გადაყენდა"
+      },
+      "browserSessionsRevoked": {
+        "title": "გამოხვედით ყველა ბრაუზერიდან"
+      },
+      "deviceSessionRevoked": {
+        "title": "მოწყობილობა გამოვიდა თქვენი ანგარიშიდან"
+      },
+      "signInResetBySupport": {
+        "title": "შესვლა გადააყენა Kilo-ს მხარდაჭერამ"
+      },
+      "newSignIn": {
+        "title": "ახალი შესვლა თქვენს ანგარიშზე"
+      },
+      "body": {
+        "deviceAndLocation": "{{device}}-დან, {{location}}-ის მახლობლად. ეს თქვენ არ იყავით? ახლავე გადახედეთ ანგარიშის უსაფრთხოებას.",
+        "device": "{{device}}-დან. ეს თქვენ არ იყავით? ახლავე გადახედეთ ანგარიშის უსაფრთხოებას.",
+        "location": "{{location}}-ის მახლობლად. ეს თქვენ არ იყავით? ახლავე გადახედეთ ანგარიშის უსაფრთხოებას.",
+        "unknown": "ეს თქვენ არ იყავით? ახლავე გადახედეთ ანგარიშის უსაფრთხოებას.",
+        "selfNamedDevice": "მოწყობილობიდან, რომელმაც თავს „{{name}}“ უწოდა. ეს თქვენ არ იყავით? ახლავე გადახედეთ ანგარიშის უსაფრთხოებას.",
+        "support": "შესრულდა Kilo-ს მხარდაჭერის მიერ. თუ ეს არ მოგითხოვიათ, დაუკავშირდით მხარდაჭერას."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "თქვენი Kilo სესია მზადაა ტელეფონიდან სამართავად"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

@@ -2,15 +2,30 @@
 // global `jest` that the SWC transform needs in order to hoist these
 // `jest.mock` calls, and the mocks then silently fail to apply. The rest of the
 // repository follows the same convention: import the assertion helpers only.
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'test-internal-secret',
-}));
-
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
   APP_URL: 'https://app.example.com',
 }));
+
+// A test that needs a different APP_URL loads the module again under
+// jest.resetModules() with a doMock factory, because the static import above is
+// bound to the factory-mocked constants value registered at the top of this file.
+const withOverriddenAppUrl = async <T>(
+  run: (record: (payload: UsageRecordRequest) => Promise<unknown>) => T
+): Promise<T> => {
+  jest.resetModules();
+  jest.doMock('@kilocode/web-shared/lib/constants', () => ({
+    ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
+    APP_URL: 'http://app.example.com',
+  }));
+  try {
+    const client = await import('./usage-record-client');
+    return await run(client.recordUsageInPrimaryRegion);
+  } finally {
+    jest.dontMock('@kilocode/web-shared/lib/constants');
+    jest.resetModules();
+  }
+};
 
 // The mock function is created inside the factory rather than captured from
 // module scope: jest.mock is hoisted above const declarations, so referencing an
@@ -21,7 +36,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type * as SentryNextjs from '@sentry/nextjs';
 
 import {
@@ -56,15 +71,35 @@ function jsonResponse(body: unknown, status = 200) {
 
 const recorded = {
   status: 'recorded',
-  result: { usageId: 'usage-1', createdAt: '2026-08-05T10:11:12.945Z', newMicrodollarsUsed: 42 },
+  result: {
+    usageId: '0198f0b4-3f2a-7c3d-9e51-2f6b8c1d4a70',
+    createdAt: '2026-08-05T10:11:12.945Z',
+    newMicrodollarsUsed: 42,
+  },
 };
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    INTERNAL_API_SECRET: 'test-internal-secret',
+  });
   mockFetch.mockReset();
   mockedCaptureException.mockClear();
 });
 
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
 describe('recordUsageInPrimaryRegion', () => {
+  test('requires an https or loopback app endpoint', async () => {
+    await withOverriddenAppUrl(async record => {
+      const outcome = await record(payload);
+      expect(outcome).toEqual({ kind: 'unavailable', reason: 'unsupported_app_url' });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+  });
+
   test('posts to the Frankfurt endpoint with the internal secret', async () => {
     mockFetch.mockResolvedValue(jsonResponse(recorded));
 
@@ -75,7 +110,13 @@ describe('recordUsageInPrimaryRegion', () => {
     const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://app.example.com/api/internal/usage/record');
     expect(init.method).toBe('POST');
-    expect(init.body).toBe(JSON.stringify(payload));
+    expect(JSON.parse(init.body as string).metadata).toMatchObject({
+      http_x_vercel_ip_latitude: null,
+      http_x_vercel_ip_longitude: null,
+      has_middle_out_transform: null,
+      upstream_id: null,
+      moderation_latency: null,
+    });
     expect((init.headers as Record<string, string>)['x-usage-write-source']).toBe('region_handoff');
     expect((init.headers as Record<string, string>)['x-internal-api-key']).toBe(
       'test-internal-secret'
@@ -87,7 +128,7 @@ describe('recordUsageInPrimaryRegion', () => {
       jsonResponse({
         status: 'duplicate',
         result: {
-          usageId: 'usage-1',
+          usageId: '0198f0b4-3f2a-7c3d-9e51-2f6b8c1d4a70',
           createdAt: '2026-08-05T10:11:12.945Z',
           newMicrodollarsUsed: null,
         },

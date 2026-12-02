@@ -6,8 +6,24 @@ import {
   runInDurableObject,
 } from 'cloudflare:test';
 import type { ErrorEvent } from '@sentry/core';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { setBillingContext } from '@kilocode/container-usage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SentryDurableObjectProbe } from './helpers/sentry-durable-object.js';
+import { containerLimitError } from '../../src/container-limit-test-helpers.js';
+import {
+  SandboxControlV2,
+  type StoredProviderPin,
+} from '../../src/control-plane/sandbox/sandbox-do.js';
+import { SNAPSHOT_VALIDATOR_REF_KEY } from '../../src/control-plane/sandbox/snapshot-validator.js';
+import { allocation } from '../../src/control-plane/sandbox/sqlite-schema.js';
+import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
+import { SandboxContainers } from '../../src/sandbox-containers/SandboxContainers.js';
+import { instrumentCloudAgentDurableObject } from '../../src/sentry.js';
+import type { Env } from '../../src/types.js';
+import type {
+  SentryBillingAdmissionContainer,
+  SentryDurableObjectProbe,
+} from './helpers/sentry-durable-object.js';
 import { waitFor } from './wait-for.js';
 
 type ProbeNamespace = DurableObjectNamespace<SentryDurableObjectProbe>;
@@ -16,7 +32,16 @@ const probes = env as typeof env & {
   SENTRY_LEGACY_SESSION_PROBE: ProbeNamespace;
   SENTRY_SANDBOX_CONTROL_PROBE: ProbeNamespace;
   SENTRY_SANDBOX_CONTAINER_PROBE: ProbeNamespace;
+  SENTRY_BILLING_ADMISSION_CONTAINER: DurableObjectNamespace<SentryBillingAdmissionContainer>;
   SENTRY_DISABLED_PROBE: ProbeNamespace;
+};
+
+const billingInput = {
+  sandboxId: 'ses-0123456789abcdef',
+  subject: { type: 'user', id: 'test-user' },
+  actor: { type: 'user', id: 'test-user' },
+  sessionId: 'workspace_test',
+  metadata: { origin: 'cloud-agent' },
 };
 
 let events: ErrorEvent[];
@@ -54,7 +79,248 @@ async function captured(count: number): Promise<void> {
   expect(envelopeTypes).toEqual(Array.from({ length: count }, () => 'event'));
 }
 
+const telemetryEnv = {
+  ...env,
+  CLOUD_AGENT_SENTRY_DSN: 'https://public@o1.ingest.sentry.io/42',
+  CLOUD_AGENT_SENTRY_ENVIRONMENT: 'test',
+} as Env;
+const sandboxId = `ses-${'a'.repeat(48)}`;
+const sessionId = 'workspace_stored';
+const userId = 'oauth/google:123456';
+const subject = { type: 'org', id: 'org-stored' } as const;
+
+/**
+ * A re-entering identity reader loops in microtasks and starves timers, so no test timeout can
+ * stop it. This cap ends that loop; a correct reader stays far below it.
+ */
+const FAILED_READ_CAP = 200;
+
+function failingStorageReads(storage: DurableObjectStorage, mode: 'rejects' | 'throws') {
+  let failing = false;
+  const failures: { key: unknown; error: Error }[] = [];
+  const read = storage.get;
+  vi.spyOn(storage, 'get').mockImplementation(((...args: unknown[]) => {
+    if (!failing) return Reflect.apply(read, storage, args);
+    if (failures.length >= FAILED_READ_CAP) return Promise.resolve(undefined);
+    const error = new Error('private-storage-read-failure');
+    failures.push({ key: args[0], error });
+    if (mode === 'throws') throw error;
+    return Promise.reject(error);
+  }) as DurableObjectStorage['get']);
+  return {
+    failures,
+    fail() {
+      failing = true;
+    },
+  };
+}
+
 describe('Cloud Agent Durable Object real SDK boundaries', () => {
+  it('returns a container limit rejection across RPC without sending it to Sentry', async () => {
+    const stub = probes.SENTRY_BILLING_ADMISSION_CONTAINER.getByName(billingInput.sandboxId);
+    await expect(stub.ensureBillingAdmission(billingInput, 'standard-4')).resolves.toEqual({
+      success: false,
+      code: 'container_limit_reached',
+      message: containerLimitError('user', 3).message,
+    });
+    await runInDurableObject(stub, () => undefined);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('still captures unexpected billing admission faults', async () => {
+    const stub = probes.SENTRY_BILLING_ADMISSION_CONTAINER.getByName(billingInput.sandboxId);
+    await runInDurableObject(stub, (_instance, ctx) =>
+      ctx.storage.put('container-usage:budget-block:v1', {})
+    );
+    await expect(
+      async () => await stub.ensureBillingAdmission(billingInput, 'standard-4')
+    ).rejects.toThrow('ZodError');
+    await captured(1);
+    expect(events[0]?.contexts?.cloud_agent).toEqual({
+      component: 'sandbox-container',
+      sandboxId: billingInput.sandboxId,
+      errorClass: 'ZodError',
+      rpcMethod: 'ensureBillingAdmission',
+    });
+    expect(events[0]?.exception?.values?.[0]?.mechanism).toEqual({
+      type: 'auto.faas.cloudflare.durable_object',
+      handled: false,
+    });
+  });
+
+  it('uses persisted session metadata instead of deriving user identity from the DO name', async () => {
+    const InstrumentedSession = instrumentCloudAgentDurableObject(SandboxSessionV2, 'session');
+    const stub = env.SANDBOX_SESSION.getByName('private-do-owner:workspace_name');
+    await runInDurableObject(stub, async (instance, ctx) => {
+      await instance.getMetadata();
+      await ctx.storage.put('session_metadata', {
+        metadataSchemaVersion: 2,
+        identity: { userId, orgId: subject.id, sessionId },
+        auth: { kilocodeToken: 'private-session-token' },
+        workspace: { sandboxId, sandboxProvider: 'cloudflare-containers' },
+        lifecycle: { version: 1, timestamp: 1 },
+      });
+      const session = new InstrumentedSession(ctx, telemetryEnv);
+      await expect(session.finishWorktreeDeletion('not-a-worktree')).rejects.toThrow();
+    });
+    await captured(1);
+    expect(events[0]?.user).toEqual({ id: userId });
+    expect(events[0]?.tags).toEqual({
+      component: 'session',
+      orgId: subject.id,
+      sessionId,
+      sandboxId,
+      errorClass: 'ZodError',
+      rpcMethod: 'finishWorktreeDeletion',
+    });
+    expect(JSON.stringify(events)).not.toContain('private-');
+  });
+
+  it('uses the stored sandbox owner and allocation attribution', async () => {
+    const InstrumentedSandbox = instrumentCloudAgentDurableObject(
+      SandboxControlV2,
+      'sandbox-control'
+    );
+    const stub = env.SANDBOX_CONTROL.getByName(sandboxId);
+    await runInDurableObject(stub, async (instance, ctx) => {
+      await instance.getAllocationState();
+      await ctx.storage.put('control_plane_owner', userId);
+      const pin: StoredProviderPin = {
+        provider: 'cloudflare-containers',
+        allocationName: sandboxId,
+        configuration: null,
+        locator: null,
+        containment: null,
+        billing: {
+          sandboxId,
+          sessionId,
+          subject,
+          actor: { type: 'bot', id: 'private-bot-id' },
+          onBehalfOf: subject,
+        },
+      };
+      drizzle(ctx.storage)
+        .update(allocation)
+        .set({ provider_pin: JSON.stringify(pin) })
+        .run();
+      const sandbox = new InstrumentedSandbox(ctx, telemetryEnv);
+      await expect(sandbox.getSnapshotValidatorStatus()).rejects.toThrow('not registered');
+    });
+    await captured(1);
+    expect(events[0]?.user).toEqual({ id: userId });
+    expect(events[0]?.tags).toEqual({
+      component: 'sandbox-control',
+      orgId: subject.id,
+      sessionId,
+      sandboxId,
+      errorClass: 'Error',
+      rpcMethod: 'getSnapshotValidatorStatus',
+    });
+    expect(JSON.stringify(events)).not.toContain('private-');
+  });
+
+  it.each(['rejects', 'throws'] as const)(
+    'sends one event with the billing user when every sandbox storage read %s',
+    async mode => {
+      const InstrumentedSandbox = instrumentCloudAgentDurableObject(
+        SandboxControlV2,
+        'sandbox-control'
+      );
+      const billingSubject = { type: 'user', id: userId } as const;
+      const stub = env.SANDBOX_CONTROL.getByName(sandboxId);
+      const reads = await runInDurableObject(stub, async (instance, ctx) => {
+        await instance.getAllocationState();
+        await ctx.storage.put('control_plane_owner', 'oauth/github:unreadable-owner');
+        const pin: StoredProviderPin = {
+          provider: 'cloudflare-containers',
+          allocationName: sandboxId,
+          configuration: null,
+          locator: null,
+          containment: null,
+          billing: { sandboxId, sessionId, subject: billingSubject, actor: billingSubject },
+        };
+        drizzle(ctx.storage)
+          .update(allocation)
+          .set({ provider_pin: JSON.stringify(pin) })
+          .run();
+        const failingReads = failingStorageReads(ctx.storage, mode);
+        const sandbox = new InstrumentedSandbox(ctx, telemetryEnv);
+        await sandbox.getAllocationState();
+        failingReads.fail();
+        const rejection = await sandbox
+          .getSnapshotValidatorStatus()
+          .catch((error: unknown) => error);
+        expect(rejection).toBe(failingReads.failures[0]?.error);
+        return failingReads;
+      });
+      // The transport runs after beforeSend, so the reader's read has finished here.
+      await waitFor(() => expect(events.length).toBeGreaterThan(0));
+      expect(reads.failures.map(failure => failure.key)).toEqual([
+        SNAPSHOT_VALIDATOR_REF_KEY,
+        'control_plane_owner',
+      ]);
+      await captured(1);
+      await runInDurableObject(stub, () => undefined);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.user).toEqual({ id: userId });
+      expect(events[0]?.tags).toEqual({
+        component: 'sandbox-control',
+        orgId: '(personal)',
+        sessionId,
+        sandboxId,
+        errorClass: 'Error',
+        rpcMethod: 'getSnapshotValidatorStatus',
+      });
+      expect(events[0]?.exception?.values?.[0]?.mechanism).toEqual({
+        type: 'auto.faas.cloudflare.durable_object',
+        handled: false,
+      });
+      expect(JSON.stringify(events)).not.toContain('private-');
+    }
+  );
+
+  it('uses the persisted Kilo user, not the bot actor, from native container billing', async () => {
+    const InstrumentedContainers = instrumentCloudAgentDurableObject(
+      SandboxContainers,
+      'sandbox-container'
+    );
+    const stub = env.SANDBOX_CONTAINERS.getByName(sandboxId);
+    await runInDurableObject(stub, async (_instance, ctx) => {
+      await setBillingContext(ctx.storage, {
+        service: 'cloud-agent-next-test',
+        instanceId: sandboxId,
+        sku: 'test-sku',
+        startEpochMs: 0,
+        sessionId,
+        subject,
+        actor: { type: 'bot', id: 'private-bot-id' },
+        onBehalfOf: subject,
+        metadata: { billingUserId: userId, prompt: 'private-billing-metadata' },
+      });
+      const containers = new InstrumentedContainers(ctx, telemetryEnv);
+      await expect(containers.forceDestroyForControlPlane()).rejects.toThrow('unavailable');
+    });
+    await captured(1);
+    expect(events[0]?.user).toEqual({ id: userId });
+    expect(events[0]?.tags).toEqual({
+      component: 'sandbox-container',
+      orgId: subject.id,
+      sessionId,
+      sandboxId,
+      errorClass: 'Error',
+      rpcMethod: 'forceDestroyForControlPlane',
+    });
+    expect(JSON.stringify(events)).not.toContain('private-');
+  });
+
+  it('preserves the method on an RPC rejection with undefined', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('workspace_undefined_rpc');
+    await expect(async () => await stub.rpcRejectsUndefined()).rejects.toThrow('undefined');
+    await captured(1);
+    expect(events[0]?.tags?.rpcMethod).toBe('rpcRejectsUndefined');
+    expect(events[0]?.fingerprint).toEqual(['{{ default }}', 'Error', 'rpc:rpcRejectsUndefined']);
+  });
+
   it.each([
     [
       'SENTRY_SESSION_PROBE',
@@ -100,7 +366,15 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
         'private-async-rpc-failure'
       );
       await captured(1);
-      expect(events[0]?.contexts?.cloud_agent).toEqual({ component, [identity]: canonicalId });
+      // The RPC method is the only new capture fact; the mechanism is unchanged.
+      expect(events[0]?.contexts?.cloud_agent).toEqual({
+        component,
+        [identity]: canonicalId,
+        errorClass: 'TypeError',
+        rpcMethod: 'rpcFailure',
+      });
+      expect(events[0]).not.toHaveProperty('user');
+      expect(events[0]?.tags).not.toHaveProperty('orgId');
       expect(events[0]?.exception?.values?.[0]?.type).toBe('TypeError');
       expect(events[0]?.exception?.values?.[0]?.mechanism).toEqual({
         type: 'auto.faas.cloudflare.durable_object',
@@ -123,6 +397,8 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     expect(events[0]?.contexts?.cloud_agent).toEqual({
       component: 'session',
       sessionId: 'workspace_sync',
+      errorClass: 'RangeError',
+      rpcMethod: 'rpcSyncFailure',
     });
   });
 
@@ -153,6 +429,13 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     );
     await captured(1);
     expect(events[0]?.exception?.values?.[0]?.type).toBe('TRPCError');
+    expect(events[0]?.contexts?.cloud_agent).toEqual({
+      component: 'session',
+      sessionId: 'workspace_internal',
+      errorClass: 'TRPCError',
+      trpcCode: 'INTERNAL_SERVER_ERROR',
+      rpcMethod: 'rpcFailure',
+    });
   });
 
   it('captures an actual alarm failure and preserves the storage side effect', async () => {
@@ -166,7 +449,10 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     expect(events[0]?.contexts?.cloud_agent).toEqual({
       component: 'sandbox-control',
       sandboxId: 'sandbox_alarm',
+      errorClass: 'Error',
     });
+    // An alarm capture is not an RPC capture, so no method is attached.
+    expect(events[0]?.contexts?.cloud_agent).not.toHaveProperty('rpcMethod');
     expect(events[0]?.exception?.values?.[0]?.type).toBe('Error');
   });
 
@@ -190,6 +476,7 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     expect(events[0]?.contexts?.cloud_agent).toEqual({
       component: 'session',
       sessionId: 'workspace_websocket',
+      errorClass: 'SyntaxError',
     });
     expect(events[0]?.exception?.values?.[0]?.type).toBe('SyntaxError');
     socket.close();
@@ -258,6 +545,8 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
       ).toEqual({
         component: 'session',
         sessionId: 'workspace_concurrent',
+        errorClass: 'TypeError',
+        rpcMethod: 'heldFailure',
       });
       expect(
         events.find(event => event.exception?.values?.[0]?.type === 'RangeError')?.contexts
@@ -265,6 +554,8 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
       ).toEqual({
         component: 'sandbox-control',
         sandboxId: 'sandbox_concurrent',
+        errorClass: 'RangeError',
+        rpcMethod: 'heldFailure',
       });
       expect(
         events.find(event => event.exception?.values?.[0]?.type === 'SyntaxError')?.contexts
@@ -272,6 +563,8 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
       ).toEqual({
         component: 'session',
         sessionId: 'workspace_other',
+        errorClass: 'SyntaxError',
+        rpcMethod: 'heldFailure',
       });
       expect(JSON.stringify(events)).not.toContain('private-owner');
     },

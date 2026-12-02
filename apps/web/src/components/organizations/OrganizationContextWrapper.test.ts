@@ -21,8 +21,8 @@ jest.mock('@/contexts/RoleTestingContext', () => ({
   useRoleTesting: () => ({ assumedRole: mockAssumedRole }),
 }));
 
-jest.mock('next-auth/react', () => ({
-  useSession: () => ({ data: { isAdmin: mockIsKiloAdmin, user: { email: 'parent@example.com' } } }),
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ isAdmin: mockIsKiloAdmin, email: 'parent@example.com' }),
 }));
 
 jest.mock('@/app/api/organizations/hooks', () => ({

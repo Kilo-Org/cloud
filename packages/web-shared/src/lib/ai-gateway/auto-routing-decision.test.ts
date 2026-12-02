@@ -4,7 +4,6 @@ const mockedWarnExceptInTest = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   AUTO_ROUTING_WORKER_URL: '',
-  INTERNAL_API_SECRET: '',
 }));
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
@@ -20,6 +19,7 @@ import type { EfficientDecisionParams } from './auto-routing-decision';
 import {
   detectRequiredInputModalities,
   estimateRoutingTokens,
+  type CustomRouterDefinition,
 } from '@kilocode/auto-routing-contracts';
 
 const originalFetch = globalThis.fetch;
@@ -69,6 +69,28 @@ const validResponse = {
   classifierResult: null,
 };
 
+const poolDefinition: CustomRouterDefinition = {
+  id: '00000000-0000-4000-8000-000000000001',
+  ownerType: 'org',
+  ownerId: 'org-1',
+  slug: 'team',
+  name: 'Team',
+  baseRouter: 'efficient',
+  mode: 'cost_per_accuracy',
+  entries: [
+    {
+      kind: 'gateway',
+      model: '~anthropic/latest',
+      servingPin: {
+        model: 'anthropic/claude-sonnet-4.6',
+        pinnedAt: '2026-11-20T00:00:00.000Z',
+        source: 'observed',
+      },
+    },
+  ],
+  defaultEntryKey: 'gateway:~anthropic/latest',
+};
+
 describe('fetchEfficientAutoDecision', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -94,6 +116,158 @@ describe('fetchEfficientAutoDecision', () => {
     expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
   });
 
+  describe('routing record compatibility', () => {
+    const candidate = {
+      model: 'anthropic/claude-haiku-4',
+      variant: null,
+      accuracy: 0.9,
+      avgCostUsd: 0.002,
+      estimatedRequestCostUsd: null,
+    };
+    const ranking = {
+      mode: {
+        configured: 'cheapest',
+        source: 'user',
+        effective: 'best_accuracy',
+        override: 'no_candidate_meets_threshold',
+      },
+      freshPick: { model: 'anthropic/claude-haiku-4', variant: null },
+      candidates: [candidate],
+      candidateCount: 1,
+    } as const;
+    const unknownRanking = { mode: null, freshPick: null, candidates: null, candidateCount: null };
+    const respond = (decision: unknown) =>
+      mockedFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...validResponse, decision }), { status: 200 })
+      );
+
+    const classifierResult = {
+      classification: {
+        taskType: 'implementation',
+        subtaskType: 'feature_development',
+        contextComplexity: 'medium',
+        reasoningComplexity: 'high',
+        riskLevel: 'low',
+        executionMode: 'code_change',
+        requiresTools: true,
+        confidence: 0.82,
+      },
+      normalized: {
+        apiKind: 'chat_completions',
+        requestedModel: 'kilo-auto/efficient',
+        systemPromptPrefix: 'You are Kilo Code.',
+        userPromptPrefix: 'Fix the parser bug.',
+        latestUserPromptPrefix: null,
+        messageCount: 2,
+        hasTools: false,
+        stream: true,
+        providerHints: { provider: null, providerOptions: null },
+      },
+    };
+
+    it.each([
+      ['efficient', 'fresh', classifierResult],
+      ['efficient', 'cached', classifierResult],
+      ['efficient', 'sticky', null],
+      ['frontier', 'fresh', classifierResult],
+      ['frontier', 'cached', classifierResult],
+      ['frontier', 'sticky', null],
+    ] as const)('keeps a %s %s response from a new worker', async (router, labelSource, result) => {
+      const decision = { ...validDecision, routing: { labelSource, switched: false, ...ranking } };
+      mockedFetch.mockResolvedValueOnce(
+        new Response(JSON.stringify({ cost: 0, decision, classifierResult: result }), {
+          status: 200,
+        })
+      );
+      const fetched = await fetchEfficientAutoDecision({ ...makeParams(), router }, options);
+      expect(fetched).toEqual({ decision, costUsd: 0 });
+    });
+
+    it('accepts a decision from a worker that predates the record', async () => {
+      respond(validDecision);
+      const result = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
+      expect(result?.decision).not.toHaveProperty('routing');
+    });
+
+    it('reads each invalid or missing field as unknown without losing the rest', async () => {
+      respond({ ...validDecision, routing: { labelSource: 'guessed', futureField: 1 } });
+      const invalid = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(invalid?.decision?.routing).toEqual({
+        labelSource: null,
+        switched: null,
+        ...unknownRanking,
+      });
+      respond({ ...validDecision, routing: { labelSource: 'sticky', switched: 'yes' } });
+      const partial = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(partial?.decision?.routing).toEqual({
+        labelSource: 'sticky',
+        switched: null,
+        ...unknownRanking,
+      });
+      expect(partial?.decision?.model).toBe(validDecision.model);
+    });
+
+    it.each([
+      [
+        'a malformed variant',
+        { model: 'anthropic/claude-haiku-4', variant: '' },
+        { model: 'anthropic/claude-haiku-4', variant: null },
+      ],
+      ['a malformed model', { model: 7, variant: 'high' }, { model: null, variant: 'high' }],
+      [
+        'a missing variant',
+        { model: 'anthropic/claude-haiku-4' },
+        { model: 'anthropic/claude-haiku-4', variant: null },
+      ],
+      [
+        'a valid pick',
+        { model: 'anthropic/claude-haiku-4', variant: 'high' },
+        { model: 'anthropic/claude-haiku-4', variant: 'high' },
+      ],
+      ['not an object', 'anthropic/claude-haiku-4', null],
+    ])('keeps each fresh pick member on its own with %s', async (_, freshPick, expected) => {
+      respond({ ...validDecision, routing: { labelSource: 'fresh', switched: false, freshPick } });
+      const result = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(result?.decision?.routing?.freshPick).toEqual(expected);
+      expect(result?.decision?.model).toBe(validDecision.model);
+    });
+
+    it('reads an invalid ranking field as unknown and keeps the rest', async () => {
+      respond({
+        ...validDecision,
+        routing: {
+          labelSource: 'fresh',
+          switched: true,
+          ...ranking,
+          mode: { ...ranking.mode, effective: 'fastest' },
+          candidates: Array.from({ length: 11 }, () => candidate),
+          candidateCount: -1,
+        },
+      });
+      const result = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(result?.decision?.routing).toEqual({
+        labelSource: 'fresh',
+        switched: true,
+        mode: { ...ranking.mode, effective: null },
+        freshPick: ranking.freshPick,
+        candidates: null,
+        candidateCount: null,
+      });
+    });
+
+    it.each([
+      ['a string', 'fresh'],
+      ['null', null],
+      ['an array', []],
+    ])('keeps the decision when the record is %s', async (_, value) => {
+      respond({ ...validDecision, routing: value });
+      const result = await fetchEfficientAutoDecision(makeParams(), options);
+      expect(result).toEqual({ decision: validDecision, costUsd: 0.001 });
+      expect(result?.decision?.routing).toBeUndefined();
+    });
+  });
+
   it('keeps the omitted router on the efficient default payload', async () => {
     mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify(validResponse), { status: 200 }));
 
@@ -101,6 +275,18 @@ describe('fetchEfficientAutoDecision', () => {
 
     const [, init] = mockedFetch.mock.calls[0];
     expect(JSON.parse(init?.body as string)).not.toHaveProperty('router');
+  });
+
+  it('never carries a pool definition without a custom router reference', async () => {
+    mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify(validResponse), { status: 200 }));
+
+    await fetchEfficientAutoDecision(
+      { ...makeParams(), customRouterDefinition: poolDefinition },
+      options
+    );
+
+    const [, init] = mockedFetch.mock.calls[0];
+    expect(JSON.parse(init?.body as string)).not.toHaveProperty('customRouterDefinition');
   });
 
   it('sends frontier independently with privacy hints and denied models', async () => {
@@ -247,6 +433,29 @@ describe('fetchEfficientAutoDecision', () => {
     expect(result).toBeNull();
   });
 
+  it('requires an https or loopback worker endpoint', async () => {
+    const result = await fetchEfficientAutoDecision(makeParams(), {
+      ...options,
+      workerUrl: 'http://worker.example.com',
+    });
+
+    expect(mockedFetch).not.toHaveBeenCalled();
+    expect(result).toBeNull();
+  });
+
+  it('sends over loopback http', async () => {
+    mockedFetch.mockResolvedValueOnce(new Response(JSON.stringify(validResponse), { status: 200 }));
+
+    await fetchEfficientAutoDecision(makeParams(), {
+      ...options,
+      workerUrl: 'http://127.0.0.1:8799',
+    });
+
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    const [url] = mockedFetch.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:8799/decide');
+  });
+
   it('returns null when authToken is not configured', async () => {
     const result = await fetchEfficientAutoDecision(makeParams(), {
       ...options,
@@ -391,7 +600,49 @@ describe('fetchCustomRouterDecision', () => {
       organizationId: 'org-1',
     });
     expect(sent).not.toHaveProperty('clientEntries');
+    expect(sent).not.toHaveProperty('customRouterDefinition');
     expect(result).toEqual({ kind: 'ok', decision: customDecision, costUsd: 0 });
+  });
+
+  it('forwards the trusted pool definition the gateway derived its policy from', async () => {
+    mockedFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...validResponse, cost: 0, decision: customDecision }), {
+        status: 200,
+      })
+    );
+
+    await fetchCustomRouterDecision(
+      { ...customParams(), customRouterDefinition: poolDefinition },
+      options
+    );
+
+    const [, init] = mockedFetch.mock.calls[0];
+    const sent = JSON.parse(init?.body as string);
+    expect(sent.customRouterDefinition).toEqual(poolDefinition);
+  });
+
+  it('never takes the pool definition from the request body', async () => {
+    mockedFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ ...validResponse, cost: 0, decision: customDecision }), {
+        status: 200,
+      })
+    );
+
+    const params = customParams();
+    await fetchCustomRouterDecision(
+      {
+        ...params,
+        body: {
+          ...(params.body as Record<string, unknown>),
+          customRouterDefinition: { ...poolDefinition, slug: 'forged' },
+        },
+      },
+      options
+    );
+
+    const [, init] = mockedFetch.mock.calls[0];
+    const sent = JSON.parse(init?.body as string);
+    expect(sent).not.toHaveProperty('customRouterDefinition');
   });
 
   it.each([
@@ -460,6 +711,16 @@ describe('fetchCustomRouterDecision', () => {
     expect(await fetchCustomRouterDecision(customParams(), { ...options, workerUrl: '' })).toEqual({
       kind: 'unavailable',
     });
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('requires an https or loopback worker endpoint', async () => {
+    expect(
+      await fetchCustomRouterDecision(customParams(), {
+        ...options,
+        workerUrl: 'http://worker.example.com',
+      })
+    ).toEqual({ kind: 'unavailable' });
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 

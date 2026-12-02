@@ -7,7 +7,6 @@ import { LANGUAGE_PREFERENCE_KEY } from '@/lib/storage-keys';
 
 export type LanguagePreference = 'device' | SupportedLanguage;
 
-/** Maps any raw stored value to a valid preference; unknown values become `device`. */
 export function parseLanguagePreference(raw: string | null): LanguagePreference {
   if (raw === 'device') {
     return 'device';
@@ -36,6 +35,25 @@ export function getLanguagePreference(): LanguagePreference {
   return store.getRequested();
 }
 
+/**
+ * Whether a preference write is queued or in flight (`set`/`setAsync`
+ * target not yet persisted). The device-language follow reads it so a manual
+ * pick made while the follow applies wins.
+ */
+export function hasLanguagePreferenceWriteInFlight(): boolean {
+  return store.hasPendingWrite();
+}
+
+/**
+ * The pick whose write is still on disk's way, or undefined. The follow's
+ * restore reads this: `getLanguagePreference()` keeps reporting the durable
+ * value while the write runs, so this is the only place the pending pick
+ * lives.
+ */
+export function getPendingLanguageWriteTarget(): LanguagePreference | undefined {
+  return store.getPendingWriteTarget();
+}
+
 /** Apply and persist a preference; returns false when the disk write failed. */
 export async function setLanguagePreferenceAsync(
   preference: LanguagePreference,
@@ -43,11 +61,6 @@ export async function setLanguagePreferenceAsync(
 ): Promise<boolean> {
   const result = await store.setAsync(preference, toastLng);
   return result;
-}
-
-/** Start the disk read at module scope, before React mounts. */
-export function preloadLanguagePreference(): void {
-  store.preload();
 }
 
 /** Await the stored preference. For callers with no React tree. */

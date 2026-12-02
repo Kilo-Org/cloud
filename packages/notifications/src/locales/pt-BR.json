@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Sua sessão de agente tem uma atualização",
-      "chatMessage": "Você tem uma nova mensagem",
-      "instanceLifecycle": "Sua instância tem uma atualização",
-      "scheduledAction": "Uma ação agendada tem uma atualização",
       "lowBalance": "Seu saldo precisa de atenção",
       "spendAlert": "Seu gasto precisa de atenção",
       "securityFinding": "Um achado de segurança precisa de atenção",
       "securityUpdate": "Uma verificação de segurança tem uma atualização",
-      "activeAgentsGlanceable": "Os agentes ativos têm uma atualização"
+      "agentBriefing": "Seu relatório do agente está pronto",
+      "activeAgentsGlanceable": "Os agentes ativos têm uma atualização",
+      "accountSecurity": "Houve atividade de segurança na sua conta"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Sem título",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Novo achado de segurança ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Nível crítico",
+      "high": "Nível alto",
+      "medium": "Nível médio",
+      "low": "Nível baixo"
+    },
     "securityFindingSlaWarning": {
       "title": "Aviso de SLA"
     },
     "securityFindingSlaBreach": {
       "title": "Violação de SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Uma verificação de segurança tem uma atualização"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} está pronta",
-      "body": "Toque para começar a conversar."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} falhou ao iniciar",
-      "body": "Falha ao iniciar."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} será reiniciada em breve",
-      "body": "Reinício agendado para {{when}}."
-    },
-    "restartCancelled": {
-      "title": "Reinício de {{instanceName}} cancelado",
-      "body": "O reinício agendado anteriormente foi cancelado."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} será atualizada em breve",
-      "bodyWithTag": "Atualização para {{targetImageTag}} em {{when}}.",
-      "bodyWithoutTag": "Atualização agendada em {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "Atualização de {{instanceName}} cancelada",
-      "body": "A atualização agendada anteriormente foi cancelada."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Chave de acesso adicionada à sua conta"
+      },
+      "passkeyRemoved": {
+        "title": "Chave de acesso removida da sua conta"
+      },
+      "signInMethodLinked": {
+        "title": "Método de login adicionado à sua conta"
+      },
+      "signInMethodUnlinked": {
+        "title": "Método de login removido da sua conta"
+      },
+      "deviceSignInApproved": {
+        "title": "Login de dispositivo aprovado"
+      },
+      "apiKeyReset": {
+        "title": "Token de API redefinido"
+      },
+      "browserSessionsRevoked": {
+        "title": "Sessão encerrada em todos os navegadores"
+      },
+      "deviceSessionRevoked": {
+        "title": "Um dispositivo foi desconectado da sua conta"
+      },
+      "signInResetBySupport": {
+        "title": "Login redefinido pelo suporte da Kilo"
+      },
+      "newSignIn": {
+        "title": "Novo login na sua conta"
+      },
+      "body": {
+        "deviceAndLocation": "De {{device}} perto de {{location}}. Não foi você? Revise agora a segurança da sua conta.",
+        "device": "De {{device}}. Não foi você? Revise agora a segurança da sua conta.",
+        "location": "Perto de {{location}}. Não foi você? Revise agora a segurança da sua conta.",
+        "unknown": "Não foi você? Revise agora a segurança da sua conta.",
+        "selfNamedDevice": "De um dispositivo que se identificou como \"{{name}}\". Não foi você? Revise agora a segurança da sua conta.",
+        "support": "Feito pelo suporte da Kilo. Se você não pediu isso, entre em contato com o suporte."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Sua sessão do Kilo está pronta para controlar pelo seu telefone"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

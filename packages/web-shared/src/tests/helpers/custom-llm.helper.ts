@@ -1,5 +1,11 @@
 import { custom_llm2 } from '@kilocode/db/schema';
-import type { CustomLlmDefinition, EncryptedData } from '@kilocode/db/schema-types';
+import type {
+  CustomLlmCredentials,
+  CustomLlmCredentialsEnvelope,
+  CustomLlmDefinition,
+  CustomPricingTiers,
+} from '@kilocode/db/schema-types';
+import { testByokEnvelope } from './byok-kms.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { resetCustomLlmCacheForTest } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { eq } from 'drizzle-orm';
@@ -35,10 +41,47 @@ export function publicCustomLlmDefinition(
   };
 }
 
+const partnerPricing: CustomPricingTiers = [
+  {
+    start_context_length: 0,
+    pricing: {
+      prompt_per_million: 1,
+      completion_per_million: 2,
+      input_cache_read_per_million: null,
+      input_cache_write_per_million: null,
+    },
+  },
+];
+
+/** A partner that serves the catalog model with the same public id as `inferenceProvider`. */
+export function partnerCustomLlmDefinition(
+  inferenceProvider: string,
+  overrides: Partial<CustomLlmDefinition> = {}
+): CustomLlmDefinition {
+  return {
+    ...baseDefinition,
+    display_name: 'Partner custom LLM',
+    partner: { inference_provider: inferenceProvider },
+    pricing: partnerPricing,
+    ...overrides,
+  };
+}
+
+/**
+ * Credentials encrypted with `TEST_BYOK_DATA_KEY`, so they decrypt under `useFakeByokKms`.
+ * Pass a string to store a payload that is not credentials JSON.
+ */
+export function testCustomLlmCredentialsEnvelope(
+  credentials: CustomLlmCredentials | string
+): CustomLlmCredentialsEnvelope {
+  const plaintext = typeof credentials === 'string' ? credentials : JSON.stringify(credentials);
+  return { ...testByokEnvelope(plaintext), key_id: crypto.randomUUID() };
+}
+
 export async function insertCustomLlmForTest(
   publicId: string,
   definition: CustomLlmDefinition = customLlmDefinition(),
-  encryptedApiKey: EncryptedData | null = null
+  encryptedApiKey: CustomLlmCredentialsEnvelope | null = null
 ) {
   await db
     .insert(custom_llm2)

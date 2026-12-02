@@ -57,6 +57,20 @@
       "when": 1793918446175,
       "tag": "0007_fresh_manta",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1794947808760,
+      "tag": "0008_existing_chat_target",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1795855138233,
+      "tag": "0009_callback_capability",
+      "breakpoints": true
     }
   ]
 }

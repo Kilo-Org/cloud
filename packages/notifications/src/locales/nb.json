@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Agentøkten din har en oppdatering",
-      "chatMessage": "Du har en ny melding",
-      "instanceLifecycle": "Forekomsten din har en oppdatering",
-      "scheduledAction": "En planlagt handling har en oppdatering",
       "lowBalance": "Saldoen din krever oppmerksomhet",
       "spendAlert": "Forbruket ditt krever oppmerksomhet",
       "securityFinding": "Et sikkerhetsfunn krever oppmerksomhet",
       "securityUpdate": "En sikkerhetssjekk har en oppdatering",
-      "activeAgentsGlanceable": "Aktive agenter har en oppdatering"
+      "agentBriefing": "Agentbriefen din er klar",
+      "activeAgentsGlanceable": "Aktive agenter har en oppdatering",
+      "accountSecurity": "Det har vært sikkerhetsaktivitet på kontoen din"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Uten tittel",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Nytt sikkerhetsfunn ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritisk",
+      "high": "Høy",
+      "medium": "Middels",
+      "low": "Lav"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA-advarsel"
     },
     "securityFindingSlaBreach": {
       "title": "SLA-brudd"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "En sikkerhetssjekk har en oppdatering"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} er klar",
-      "body": "Trykk for å begynne å chatte."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} kunne ikke startes",
-      "body": "Start mislyktes."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} vil startes på nytt snart",
-      "body": "Planlagt omstart kl. {{when}}."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} omstart avbrutt",
-      "body": "Den tidligere planlagte omstarten er avbrutt."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} vil oppgraderes snart",
-      "bodyWithTag": "Oppgrader til {{targetImageTag}} kl. {{when}}.",
-      "bodyWithoutTag": "Planlagt oppgradering kl. {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} oppgradering avbrutt",
-      "body": "Den tidligere planlagte oppgraderingen er avbrutt."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Tilgangsnøkkel lagt til på kontoen din"
+      },
+      "passkeyRemoved": {
+        "title": "Tilgangsnøkkel fjernet fra kontoen din"
+      },
+      "signInMethodLinked": {
+        "title": "Påloggingsmetode lagt til på kontoen din"
+      },
+      "signInMethodUnlinked": {
+        "title": "Påloggingsmetode fjernet fra kontoen din"
+      },
+      "deviceSignInApproved": {
+        "title": "Pålogging fra enhet godkjent"
+      },
+      "apiKeyReset": {
+        "title": "API-token tilbakestilt"
+      },
+      "browserSessionsRevoked": {
+        "title": "Logget ut av alle nettlesere"
+      },
+      "deviceSessionRevoked": {
+        "title": "Enhet logget ut av kontoen din"
+      },
+      "signInResetBySupport": {
+        "title": "Pålogging tilbakestilt av Kilo-støtte"
+      },
+      "newSignIn": {
+        "title": "Ny pålogging på kontoen din"
+      },
+      "body": {
+        "deviceAndLocation": "Fra {{device}} nær {{location}}. Var det ikke deg? Gå gjennom kontosikkerheten nå.",
+        "device": "Fra {{device}}. Var det ikke deg? Gå gjennom kontosikkerheten nå.",
+        "location": "Nær {{location}}. Var det ikke deg? Gå gjennom kontosikkerheten nå.",
+        "unknown": "Var det ikke deg? Gå gjennom kontosikkerheten nå.",
+        "selfNamedDevice": "Fra en enhet som kalte seg selv «{{name}}». Var det ikke deg? Gå gjennom kontosikkerheten nå.",
+        "support": "Utført av Kilo-støtte. Hvis du ikke ba om dette, kontakt støtte."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Kilo-økten din er klar til å styres fra telefonen"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

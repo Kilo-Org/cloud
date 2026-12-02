@@ -99,10 +99,33 @@ describe('manualReviewStartFailure recognized server sentences', () => {
     );
     expect(failure.retryable).toBe(false);
   });
+
+  it('offers a billing role the copy that offers the plan step', () => {
+    const failure = manualReviewStartFailure(
+      trpcError('FORBIDDEN', ORGANIZATION_TRIAL_EXPIRED_MESSAGE),
+      'github',
+      true
+    );
+
+    expect(failure.message).toBe(i18n.t('common.organizationTrialEndedBilling'));
+    expect(failure.retryable).toBe(false);
+  });
+
+  it('keeps the owner-naming copy for a reader who cannot change the plan', () => {
+    const refusal = trpcError('FORBIDDEN', ORGANIZATION_TRIAL_EXPIRED_MESSAGE);
+
+    expect(manualReviewStartFailure(refusal, 'github', false).message).toBe(
+      i18n.t('common.organizationTrialEnded')
+    );
+    // An unresolved role keeps today's copy.
+    expect(manualReviewStartFailure(refusal, 'github').message).toBe(
+      i18n.t('common.organizationTrialEnded')
+    );
+  });
 });
 
 describe('manualReviewStartFailure retryability', () => {
-  it.each(['BAD_GATEWAY', 'TOO_MANY_REQUESTS', 'PRECONDITION_FAILED', 'CONFLICT'])(
+  it.each(['BAD_GATEWAY', 'TOO_MANY_REQUESTS', 'PRECONDITION_FAILED'])(
     'offers the retry for %s',
     code => {
       expect(manualReviewStartFailure(trpcError(code, 'server copy'), 'github').retryable).toBe(
@@ -111,14 +134,18 @@ describe('manualReviewStartFailure retryability', () => {
     }
   );
 
-  it.each(['FORBIDDEN', 'UNAUTHORIZED', 'NOT_FOUND', 'BAD_REQUEST', 'UNPROCESSABLE_CONTENT'])(
-    'drops the retry for the terminal code %s',
-    code => {
-      expect(manualReviewStartFailure(trpcError(code, 'server copy'), 'github').retryable).toBe(
-        false
-      );
-    }
-  );
+  it.each([
+    'CONFLICT',
+    'FORBIDDEN',
+    'UNAUTHORIZED',
+    'NOT_FOUND',
+    'BAD_REQUEST',
+    'UNPROCESSABLE_CONTENT',
+  ])('drops the retry for the terminal code %s', code => {
+    expect(manualReviewStartFailure(trpcError(code, 'server copy'), 'github').retryable).toBe(
+      false
+    );
+  });
 
   it('offers the retry for a transport failure with no code', () => {
     expect(manualReviewStartFailure(new Error('Network request failed'), 'github').retryable).toBe(

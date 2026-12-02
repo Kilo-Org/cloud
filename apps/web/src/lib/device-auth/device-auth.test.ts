@@ -4,10 +4,18 @@ import {
   device_auth_requests,
   device_sessions,
   kilocode_users,
+  magic_link_tokens,
   pending_auth_links,
 } from '@kilocode/db/schema';
 import { and, eq, gt, sql } from 'drizzle-orm';
+import { deleteTransactionalEmailLogForUsers } from '@kilocode/web-shared/tests/helpers/user.helper';
 import crypto from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import {
+  isKiloCredentialExchangeEligible,
+  verifyKiloTokenForPolicy,
+} from '@kilocode/worker-utils/kilo-token-policy';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   generateUserCode,
   generateDeviceCode,
@@ -24,36 +32,25 @@ import {
   DeviceAuthPendingLimitError,
   DEVICE_AUTH_PENDING_LIMIT_MESSAGE,
   DEVICE_AUTH_PENDING_LOCK_WAIT_MS,
-  DEVICE_AUTH_CLIENT_CONFIRMATION_MESSAGE,
-  DEVICE_AUTH_PENDING_LINK_CHOICE_MESSAGE,
+  DEVICE_AUTH_CODE_LIFETIME_SECONDS,
+  DEVICE_AUTH_REFUSAL_CODES,
+  DeviceAuthRefusalError,
+  normalizeDeviceAuthUserCode,
   getDeviceAuthPendingLink,
 } from './device-auth';
-import { createPendingLink } from '@/lib/auth/pending-link';
-import { issueSessionCredentials } from '@/lib/auth/device-sessions';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
+import { createPendingLink, hashPendingLinkSecret } from '@/lib/auth/pending-link';
+import { createSignInMethodChangeCode } from '@/lib/auth/sign-in-method-change-email-code';
+import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 
 // Capture real implementations for pass-through default behaviour.
 // Must use var declarations — jest.mock factories are hoisted and run before
 // const/let initializers, but var is hoisted with an undefined initial value
 // that is safe to assign to.
 // eslint-disable-next-line no-var
-var _realIssueSessionCredentials: ((...args: any[]) => any) | undefined;
-// eslint-disable-next-line no-var
 var _realGenerateApiToken: ((...args: any[]) => any) | undefined;
 
-jest.mock('@/lib/auth/device-sessions', () => {
-  const actual = jest.requireActual('@/lib/auth/device-sessions') as any;
-  _realIssueSessionCredentials = actual.issueSessionCredentials;
-  return {
-    ...actual,
-    issueSessionCredentials: jest.fn((...args: any[]) =>
-      (_realIssueSessionCredentials as any)(...args)
-    ),
-  };
-});
-
-jest.mock('@kilocode/web-shared/lib/tokens', () => {
-  const actual = jest.requireActual('@kilocode/web-shared/lib/tokens') as any;
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual = jest.requireActual('@/lib/auth/kilo-token-signing') as any;
   _realGenerateApiToken = actual.generateApiToken;
   return {
     ...actual,
@@ -61,8 +58,25 @@ jest.mock('@kilocode/web-shared/lib/tokens', () => {
   };
 });
 
-const mockedIssueSessionCredentials = jest.mocked(issueSessionCredentials);
 const mockedGenerateApiToken = jest.mocked(generateApiToken);
+
+const THIRTY_DAYS_SECONDS = 30 * 24 * 60 * 60;
+
+function tokenLifetimeSeconds(token: string | undefined): number {
+  const claims = token === undefined ? null : jwt.decode(token);
+  if (!claims || typeof claims === 'string') throw new Error('Expected JWT claims');
+  if (typeof claims.exp !== 'number' || typeof claims.iat !== 'number') {
+    throw new Error('Expected numeric issued-at and expiration claims');
+  }
+  return claims.exp - claims.iat;
+}
+
+/**
+ * Remaining life of the oldest pending row in the retry-advisory test. Well
+ * inside the code lifetime, so the advisory it produces is distinguishable from
+ * both the full-lifetime default and every later row's expiry.
+ */
+const OLDEST_ROW_REMAINING_MS = 120_000;
 
 describe('Device Auth', () => {
   const testUserId = 'test-user-' + Date.now();
@@ -81,9 +95,6 @@ describe('Device Auth', () => {
 
   afterEach(async () => {
     // Reset mocks to pass-through defaults.
-    mockedIssueSessionCredentials.mockImplementation((...args: any[]) =>
-      (_realIssueSessionCredentials as any)(...args)
-    );
     mockedGenerateApiToken.mockImplementation((...args: any[]) =>
       (_realGenerateApiToken as any)(...args)
     );
@@ -91,6 +102,9 @@ describe('Device Auth', () => {
 
     // Clean up test data
     await db.delete(device_auth_requests).where(eq(device_auth_requests.kilo_user_id, testUserId));
+    // A completed pending link sends a security notice, which claims its key
+    // under the user.
+    await deleteTransactionalEmailLogForUsers([testUserId]);
     await db.delete(kilocode_users).where(eq(kilocode_users.id, testUserId));
   });
 
@@ -113,6 +127,33 @@ describe('Device Auth', () => {
     test('is an alias for generateUserCode', () => {
       // They are the same function reference.
       expect(generateDeviceCode).toBe(generateUserCode);
+    });
+  });
+
+  describe('normalizeDeviceAuthUserCode', () => {
+    test.each([
+      ['abcd-efgh', 'ABCD-EFGH'],
+      ['ABCDEFGH', 'ABCD-EFGH'],
+      ['abcd efgh', 'ABCD-EFGH'],
+      ['ABCD-EFGH', 'ABCD-EFGH'],
+      ['ABCD\tEFGH', 'ABCD-EFGH'],
+      // Each row below needs the dash removal: without it the cleaned value is
+      // longer than eight characters and cannot reach the split form.
+      ['A-B-C-D-E-F-G-H', 'ABCD-EFGH'],
+      ['ABCD\u2013EFGH', 'ABCD-EFGH'],
+      ['ABCD\u2014EFGH', 'ABCD-EFGH'],
+    ])('canonicalizes %j to %j', (input, expected) => {
+      expect(normalizeDeviceAuthUserCode(input)).toBe(expected);
+    });
+
+    test('keeps a non-dash separator, so an unusable entry is not silently rewritten', () => {
+      // Only dash punctuation is a separator here. An underscore is not one, so
+      // the value keeps it and cannot reach a stored code.
+      expect(normalizeDeviceAuthUserCode('ABCD_EFGH')).toBe('ABCD_EFGH');
+    });
+
+    test('returns a cleaned value that is not a whole code', () => {
+      expect(normalizeDeviceAuthUserCode(' abc')).toBe('ABC');
     });
   });
 
@@ -258,25 +299,117 @@ describe('Device Auth', () => {
       expect(result.code).toBeDefined();
       expect(result.userCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
     });
-    test('rejects the sixth live pending request from the same IP', async () => {
+    test('rejects the sixth live pending request from the same IP with the oldest row as the retry advisory', async () => {
       const ipAddress = `192.168.1.${(Date.now() * 11) % 254}`;
 
       // Clean up any leftover rows.
       await db.delete(device_auth_requests).where(eq(device_auth_requests.ip_address, ipAddress));
 
-      // Create 5 live pending requests.
-      for (let i = 0; i < 5; i++) {
-        await createDeviceAuthRequest({ ipAddress });
+      // Create 5 live pending requests, staggered so the OLDEST row is
+      // distinguishable: the first request expires first, the rest later.
+      const firstUserCode = await (async () => {
+        const { userCode } = await createDeviceAuthRequest({ ipAddress });
+        return userCode;
+      })();
+      // The oldest row is pulled well inside the code lifetime, so its remaining
+      // life differs from both the full lifetime and every other row: a read of
+      // this row cannot be confused with the default fallback, and a read of the
+      // newest row instead of the oldest would report a much larger wait.
+      await db
+        .update(device_auth_requests)
+        .set({ expires_at: new Date(Date.now() + OLDEST_ROW_REMAINING_MS).toISOString() })
+        .where(eq(device_auth_requests.user_code, firstUserCode));
+      for (let i = 0; i < 4; i++) {
+        const { userCode } = await createDeviceAuthRequest({ ipAddress });
+        // Push each later row past the first one's expiry in the same live state.
+        await db
+          .update(device_auth_requests)
+          .set({ expires_at: new Date(Date.now() + (600_000 + (i + 1) * 60_000)).toISOString() })
+          .where(eq(device_auth_requests.user_code, userCode));
       }
+      // The first row keeps the shortest remaining life of the five live rows.
+      const [oldest] = await db
+        .select({ expires_at: device_auth_requests.expires_at })
+        .from(device_auth_requests)
+        .where(eq(device_auth_requests.user_code, firstUserCode));
+      expect(oldest).toBeDefined();
+      const oldestRemainingMs = new Date(oldest!.expires_at).getTime() - Date.now();
 
-      // The 6th request must be rejected.
-      await expect(createDeviceAuthRequest({ ipAddress })).rejects.toThrow(
-        DeviceAuthPendingLimitError
-      );
+      // The 6th request must be rejected with an advisory derived from that row.
+      let refusal: DeviceAuthPendingLimitError | undefined;
+      try {
+        await createDeviceAuthRequest({ ipAddress });
+      } catch (error) {
+        if (error instanceof DeviceAuthPendingLimitError) refusal = error;
+      }
+      expect(refusal).toBeInstanceOf(DeviceAuthPendingLimitError);
+      const retryAfterSeconds = refusal!.retryAfterSeconds;
+      // The advisory tracks the oldest row's remaining life (within a small
+      // tolerance for elapsed time between the read and the throw) and never
+      // promises a longer or shorter wait than the block allows.
+      expect(retryAfterSeconds).toBeGreaterThanOrEqual(Math.floor(oldestRemainingMs / 1000) - 5);
+      expect(retryAfterSeconds).toBeLessThanOrEqual(Math.ceil(oldestRemainingMs / 1000) + 5);
+      // It is a read of a row, not the default that applies when no row can be
+      // read, and not a read of a later row: both would report a longer wait.
+      expect(retryAfterSeconds).not.toBe(DEVICE_AUTH_CODE_LIFETIME_SECONDS);
+      expect(retryAfterSeconds).toBeLessThan(DEVICE_AUTH_CODE_LIFETIME_SECONDS);
       await expect(createDeviceAuthRequest({ ipAddress })).rejects.toThrow(
         DEVICE_AUTH_PENDING_LIMIT_MESSAGE
       );
     });
+
+    test('does not count rows that expired while the request waited for the address lock', async () => {
+      const ipAddress = `192.168.1.${(Date.now() * 37) % 254}`;
+      await db.delete(device_auth_requests).where(eq(device_auth_requests.ip_address, ipAddress));
+
+      // Five live rows sharing one deadline captured before the loop, so the
+      // guard does not depend on how fast the loop runs: every row is still
+      // live when the waiting request starts. Their remaining life is far
+      // shorter than the lock hold, so by the time the request that waited for
+      // the lock reads its clock every row is past its deadline. The previous
+      // code read that clock before the wait and still counted them.
+      const rowsDeadline = new Date(Date.now() + 2_000).toISOString();
+      for (let i = 0; i < 5; i++) {
+        const { userCode } = await createDeviceAuthRequest({ ipAddress });
+        await db
+          .update(device_auth_requests)
+          .set({ status: 'pending', expires_at: rowsDeadline })
+          .where(eq(device_auth_requests.user_code, userCode));
+      }
+
+      // Hold the address's advisory lock (same namespace literal as
+      // PENDING_LIMIT_LOCK_NAMESPACE) so the next request must wait for it.
+      const lockHeld = Promise.withResolvers<void>();
+      const releaseLock = Promise.withResolvers<void>();
+      const lockHolder = db.transaction(async tx => {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtext('device_auth_request_pending'), hashtext(${ipAddress}))`
+        );
+        lockHeld.resolve();
+        // A real wait, deliberate: the rows expire against Postgres's own
+        // clock, which jest fake timers cannot advance. Hold the lock past the
+        // rows' 2 s deadline, so the waiting request reads its clock after
+        // every row is past its deadline.
+        await new Promise(resolve => setTimeout(resolve, 2_700));
+        await releaseLock.promise;
+      });
+      await lockHeld.promise;
+
+      try {
+        // Start the request while the lock is held: it blocks on the lock for
+        // the holder's whole 2.7 s hold, and its clock is read only once the
+        // lock is acquired — after every row is past its deadline — so the
+        // five expired rows do not count and the request is admitted.
+        const waiting = createDeviceAuthRequest({ ipAddress });
+        releaseLock.resolve();
+        const result = await waiting;
+        expect(result.userCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+      } finally {
+        releaseLock.resolve();
+        await lockHolder.catch(() => {});
+        await db.delete(device_auth_requests).where(eq(device_auth_requests.ip_address, ipAddress));
+      }
+    }, 30_000);
 
     test('keeps the live pending rows of one address within the limit under concurrent requests', async () => {
       const ipAddress = `10.${(Date.now() * 13) % 254}.${(Date.now() * 17) % 254}.7`;
@@ -348,8 +481,11 @@ describe('Device Auth', () => {
         expect(other.userCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
         expect(Date.now() - otherStartedAt).toBeLessThan(1_000);
 
-        // The wait ends at the bound with the pending-limit refusal.
-        expect(await waitingOutcome).toBeInstanceOf(DeviceAuthPendingLimitError);
+        // The wait ends at the bound with the pending-limit refusal, carrying
+        // the default full code lifetime as its retry advisory.
+        const waitingError = (await waitingOutcome) as DeviceAuthPendingLimitError;
+        expect(waitingError).toBeInstanceOf(DeviceAuthPendingLimitError);
+        expect(waitingError.retryAfterSeconds).toBe(DEVICE_AUTH_CODE_LIFETIME_SECONDS);
         const waitedMs = Date.now() - waitingStartedAt;
         expect(waitedMs).toBeGreaterThanOrEqual(DEVICE_AUTH_PENDING_LOCK_WAIT_MS - 250);
         expect(waitedMs).toBeLessThan(DEVICE_AUTH_PENDING_LOCK_WAIT_MS + 10_000);
@@ -404,11 +540,13 @@ describe('Device Auth', () => {
     ])('refuses %s and leaves the request pending', async (_label, confirmedClientId) => {
       const { userCode } = await createDeviceAuthRequest({ requestingClient });
 
-      await expect(
-        approveDeviceAuthRequest(userCode, testUserId, {
-          ...(confirmedClientId ? { confirmedClientId } : {}),
-        })
-      ).rejects.toThrow(DEVICE_AUTH_CLIENT_CONFIRMATION_MESSAGE);
+      const refusal = approveDeviceAuthRequest(userCode, testUserId, {
+        ...(confirmedClientId ? { confirmedClientId } : {}),
+      });
+      await expect(refusal).rejects.toBeInstanceOf(DeviceAuthRefusalError);
+      await expect(refusal).rejects.toMatchObject({
+        code: DEVICE_AUTH_REFUSAL_CODES.clientConfirmationMismatch,
+      });
 
       expect(await getDeviceAuthRequest(userCode)).toMatchObject({
         status: 'pending',
@@ -443,18 +581,18 @@ describe('Device Auth', () => {
     });
 
     test('throws error for non-existent request', async () => {
-      await expect(approveDeviceAuthRequest('XXX-XXX', testUserId)).rejects.toThrow(
-        'Device authorization request not found'
-      );
+      await expect(approveDeviceAuthRequest('XXX-XXX', testUserId)).rejects.toMatchObject({
+        code: DEVICE_AUTH_REFUSAL_CODES.requestNotFound,
+      });
     });
 
     test('throws error for already approved request', async () => {
       const { userCode } = await createDeviceAuthRequest({});
       await approveDeviceAuthRequest(userCode, testUserId);
 
-      await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toThrow(
-        'Device authorization request is not pending'
-      );
+      await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
+        code: DEVICE_AUTH_REFUSAL_CODES.requestNotPending,
+      });
     });
 
     test('concurrent approvals preserve the single winning user', async () => {
@@ -481,9 +619,9 @@ describe('Device Auth', () => {
 
           expect(approved).toHaveLength(1);
           expect(rejected).toHaveLength(1);
-          expect(rejected[0]?.reason).toEqual(
-            new Error('Device authorization request is not pending')
-          );
+          expect(rejected[0]?.reason).toMatchObject({
+            code: DEVICE_AUTH_REFUSAL_CODES.requestNotPending,
+          });
           expect((await getDeviceAuthRequest(userCode))?.kilo_user_id).toBe(approved[0]?.value);
           expect((await consumeDeviceAuthByDeviceCode(deviceCode)).userId).toBe(approved[0]?.value);
         }
@@ -505,9 +643,9 @@ describe('Device Auth', () => {
           .where(eq(device_auth_requests.user_code, userCode));
         const before = await getDeviceAuthRequest(userCode);
 
-        await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toThrow(
-          'Device authorization request is not pending'
-        );
+        await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
+          code: DEVICE_AUTH_REFUSAL_CODES.requestNotPending,
+        });
 
         expect(await getDeviceAuthRequest(userCode)).toEqual(before);
       }
@@ -536,9 +674,9 @@ describe('Device Auth', () => {
       const selectSpy = jest.spyOn(db, 'select').mockReturnValueOnce(staleSelect);
 
       try {
-        await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toThrow(
-          'Device authorization request is not pending'
-        );
+        await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
+          code: DEVICE_AUTH_REFUSAL_CODES.requestNotPending,
+        });
         expect((await getDeviceAuthRequest(userCode))?.status).toBe('denied');
       } finally {
         selectSpy.mockRestore();
@@ -569,9 +707,9 @@ describe('Device Auth', () => {
       });
 
       try {
-        await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toThrow(
-          'Device authorization request has expired'
-        );
+        await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
+          code: DEVICE_AUTH_REFUSAL_CODES.requestExpired,
+        });
         expect((await getDeviceAuthRequest(userCode))?.status).toBe('expired');
       } finally {
         jest.useRealTimers();
@@ -587,9 +725,9 @@ describe('Device Auth', () => {
         .set({ expires_at: new Date(Date.now() - 1000).toISOString() })
         .where(eq(device_auth_requests.user_code, userCode));
 
-      await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toThrow(
-        'Device authorization request has expired'
-      );
+      await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
+        code: DEVICE_AUTH_REFUSAL_CODES.requestExpired,
+      });
     });
   });
 
@@ -607,9 +745,9 @@ describe('Device Auth', () => {
 
           expect(succeeded).toHaveLength(1);
           expect(rejected).toHaveLength(1);
-          expect(rejected[0]?.reason).toEqual(
-            new Error('Device authorization request is not pending')
-          );
+          expect(rejected[0]?.reason).toMatchObject({
+            code: DEVICE_AUTH_REFUSAL_CODES.requestNotPending,
+          });
           expect((await getDeviceAuthRequest(userCode))?.status).toBe(succeeded[0]?.value);
         } finally {
           await db.delete(device_auth_requests).where(eq(device_auth_requests.user_code, userCode));
@@ -741,7 +879,7 @@ describe('Device Auth', () => {
       expect(result.userId).toBe(testUserId);
     });
 
-    test('supportsRefresh: false returns long-lived token only', async () => {
+    test('supportsRefresh: false returns a 30-day token only', async () => {
       const { userCode, deviceCode } = await createDeviceAuthRequest({});
       await approveDeviceAuthRequest(userCode, testUserId);
 
@@ -753,6 +891,17 @@ describe('Device Auth', () => {
       expect(result.token).toBeDefined();
       expect(result.refreshToken).toBeUndefined();
       expect(result.expiresIn).toBeUndefined();
+      expect(tokenLifetimeSeconds(result.token)).toBe(THIRTY_DAYS_SECONDS);
+    });
+
+    test('mints a 30-day token when the client does not state refresh support', async () => {
+      const { userCode, deviceCode } = await createDeviceAuthRequest({});
+      await approveDeviceAuthRequest(userCode, testUserId);
+
+      const result = await consumeDeviceAuthByDeviceCode(deviceCode);
+
+      expect(result.refreshToken).toBeUndefined();
+      expect(tokenLifetimeSeconds(result.token)).toBe(THIRTY_DAYS_SECONDS);
     });
 
     test('returns denied for a blocked user (new path)', async () => {
@@ -808,12 +957,14 @@ describe('Device Auth', () => {
     });
 
     test('failed issuance after consume restores row and removes orphan session (supportsRefresh)', async () => {
-      mockedIssueSessionCredentials.mockRejectedValue(new Error('issuance failed'));
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
+        throw new Error('issuance failed');
+      });
 
       const { userCode, deviceCode } = await createDeviceAuthRequest({});
       await approveDeviceAuthRequest(userCode, testUserId);
 
-      // First consume fails because issueSessionCredentials throws.
+      // First consume fails while minting the pair, inside the transaction.
       await expect(
         consumeDeviceAuthByDeviceCode(deviceCode, { supportsRefresh: true })
       ).rejects.toThrow('issuance failed');
@@ -823,17 +974,12 @@ describe('Device Auth', () => {
       expect(request?.status).toBe('approved');
       expect(request?.consumed_at).toBeNull();
 
-      // No device session was left behind.
+      // No device session was left behind: the failed mint rolled it back.
       const sessions = await db
         .select()
         .from(device_sessions)
         .where(eq(device_sessions.device_auth_request_id, request!.id));
       expect(sessions).toHaveLength(0);
-
-      // Reset mock to pass-through for the re-consume.
-      mockedIssueSessionCredentials.mockImplementation((...args: any[]) =>
-        (_realIssueSessionCredentials as any)(...args)
-      );
 
       // A later consume succeeds.
       const retry = await consumeDeviceAuthByDeviceCode(deviceCode);
@@ -862,10 +1008,11 @@ describe('Device Auth', () => {
         provider: 'github',
         email: testUserEmail,
         displayName: 'octocat',
+        needsEmailedCode: true,
       });
-      await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toThrow(
-        DEVICE_AUTH_PENDING_LINK_CHOICE_MESSAGE
-      );
+      await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
+        code: DEVICE_AUTH_REFUSAL_CODES.pendingLinkChoiceRequired,
+      });
 
       await approveDeviceAuthRequest(userCode, testUserId, { addPendingLink: false });
       const request = await getDeviceAuthRequest(userCode);
@@ -873,8 +1020,9 @@ describe('Device Auth', () => {
       expect(request?.pending_link_secret_hash).toBeNull();
     });
 
-    test('completes the pending link only after credential issuance succeeds', async () => {
-      const { secret, pendingLink } = await createPendingLink({
+    /** A request carrying a live pending link of the test user's existing account. */
+    async function requestWithPendingLink(providerAccountId: string) {
+      const created = await createPendingLink({
         kiloUserId: testUserId,
         kind: 'existing_account',
         identity: {
@@ -883,17 +1031,119 @@ describe('Device Auth', () => {
           google_user_image_url: '',
           hosted_domain: '@@github@@',
           provider: 'github',
-          provider_account_id: 'github-device-after-issuance',
+          provider_account_id: providerAccountId,
           display_name: null,
         },
         emailCodeAllowed: true,
       });
-      const { userCode, deviceCode } = await createDeviceAuthRequest({
-        pendingLinkToken: secret,
-      });
-      await approveDeviceAuthRequest(userCode, testUserId, { addPendingLink: true });
+      const request = await createDeviceAuthRequest({ pendingLinkToken: created.secret });
+      return { ...request, pendingLink: created.pendingLink };
+    }
 
-      mockedIssueSessionCredentials.mockRejectedValueOnce(new Error('issuance failed'));
+    const APPROVER_WEB_SESSION_ID = 'web-session-device-approver';
+
+    /** The code emailed for adding the pending link, bound to the approving session. */
+    async function emailedLinkCode() {
+      // A code sent a moment ago blocks the next one with the resend cooldown.
+      await db.delete(magic_link_tokens).where(eq(magic_link_tokens.email, testUserEmail));
+      const created = await createSignInMethodChangeCode({
+        userId: testUserId,
+        email: testUserEmail,
+        change: 'link',
+        provider: 'github',
+        webSessionId: APPROVER_WEB_SESSION_ID,
+      });
+      if (created.status !== 'created') throw new Error(`expected a code, got ${created.status}`);
+      return { code: created.code, challengeId: created.challengeId };
+    }
+
+    test.each([
+      ['no proof', false, {}, DEVICE_AUTH_REFUSAL_CODES.pendingLinkReauthRequired],
+      ['no emailed code', true, {}, DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid],
+      [
+        'a wrong emailed code',
+        true,
+        { code: '000000', challengeId: '00000000-0000-4000-8000-000000000000' },
+        DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid,
+      ],
+    ])(
+      'refuses to add the pending link with %s and leaves the request pending',
+      async (_label, withProof, emailed, refusal) => {
+        const { userCode } = await requestWithPendingLink(
+          `github-device-refused-${crypto.randomUUID()}`
+        );
+
+        await expect(
+          approveDeviceAuthRequest(userCode, testUserId, {
+            addPendingLink: true,
+            ...(withProof
+              ? {
+                  pendingLinkProof: {
+                    email: testUserEmail,
+                    webSessionId: APPROVER_WEB_SESSION_ID,
+                    ...emailed,
+                  },
+                }
+              : {}),
+          })
+        ).rejects.toMatchObject({ code: refusal });
+        expect((await getDeviceAuthRequest(userCode))?.status).toBe('pending');
+      }
+    );
+
+    test('refuses to add the pending link from a session without a session id', async () => {
+      const { userCode } = await requestWithPendingLink('github-device-no-session-id');
+      const emailed = await emailedLinkCode();
+
+      await expect(
+        approveDeviceAuthRequest(userCode, testUserId, {
+          addPendingLink: true,
+          pendingLinkProof: { email: testUserEmail, webSessionId: undefined, ...emailed },
+        })
+      ).rejects.toMatchObject({ code: DEVICE_AUTH_REFUSAL_CODES.pendingLinkReauthRequired });
+      expect((await getDeviceAuthRequest(userCode))?.status).toBe('pending');
+    });
+
+    test('refuses a code emailed for another browser session', async () => {
+      const { userCode } = await requestWithPendingLink('github-device-other-session');
+      const emailed = await emailedLinkCode();
+
+      await expect(
+        approveDeviceAuthRequest(userCode, testUserId, {
+          addPendingLink: true,
+          pendingLinkProof: {
+            email: testUserEmail,
+            webSessionId: 'web-session-someone-else',
+            ...emailed,
+          },
+        })
+      ).rejects.toMatchObject({ code: DEVICE_AUTH_REFUSAL_CODES.pendingLinkCodeInvalid });
+    });
+
+    test('approves without a code when the approver declines the pending link', async () => {
+      const { userCode } = await requestWithPendingLink('github-device-declined');
+
+      await approveDeviceAuthRequest(userCode, testUserId, { addPendingLink: false });
+
+      expect((await getDeviceAuthRequest(userCode))?.status).toBe('approved');
+    });
+
+    test('completes the pending link only after credential issuance succeeds', async () => {
+      const { userCode, deviceCode, pendingLink } = await requestWithPendingLink(
+        'github-device-after-issuance'
+      );
+      await approveDeviceAuthRequest(userCode, testUserId, {
+        addPendingLink: true,
+        pendingLinkProof: {
+          email: testUserEmail,
+          webSessionId: APPROVER_WEB_SESSION_ID,
+          ...(await emailedLinkCode()),
+        },
+      });
+
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
+        throw new Error('issuance failed');
+      });
       await expect(
         consumeDeviceAuthByDeviceCode(deviceCode, { supportsRefresh: true })
       ).rejects.toThrow('issuance failed');
@@ -904,9 +1154,6 @@ describe('Device Auth', () => {
         .where(eq(pending_auth_links.id, pendingLink.id));
       expect(pendingRow.consumed_at).toBeNull();
 
-      mockedIssueSessionCredentials.mockImplementation((...args: any[]) =>
-        (_realIssueSessionCredentials as any)(...args)
-      );
       const retry = await consumeDeviceAuthByDeviceCode(deviceCode, { supportsRefresh: true });
       expect(retry.status).toBe('approved');
       expect(retry.pendingLink).toEqual({ status: 'linked', provider: 'github' });
@@ -948,13 +1195,15 @@ describe('Device Auth', () => {
       expect(result2.token).toBeDefined();
 
       // Now make the first request's issuance fail.
-      mockedIssueSessionCredentials.mockRejectedValue(new Error('issuance failed'));
+      mockedGenerateApiToken.mockImplementationOnce(async () => {
+        throw new Error('issuance failed');
+      });
 
       await expect(
         consumeDeviceAuthByDeviceCode(deviceCode1, { supportsRefresh: true })
       ).rejects.toThrow('issuance failed');
 
-      // The first request's session was cleaned up.
+      // The first request's session was rolled back with the failed mint.
       const request1 = await getDeviceAuthRequest(userCode1);
       const sessions1 = await db
         .select()
@@ -969,11 +1218,6 @@ describe('Device Auth', () => {
         .from(device_sessions)
         .where(eq(device_sessions.device_auth_request_id, request2!.id));
       expect(sessions2).toHaveLength(1);
-
-      // Reset mock.
-      mockedIssueSessionCredentials.mockImplementation((...args: any[]) =>
-        (_realIssueSessionCredentials as any)(...args)
-      );
     });
   });
 
@@ -1012,6 +1256,26 @@ describe('Device Auth', () => {
       expect(result.token).toBeDefined();
       expect(result.userId).toBe(testUserId);
       expect(result.userEmail).toBe(testUserEmail);
+    });
+
+    test('mints a 30-day token that remains eligible for credential exchange', async () => {
+      const { code: pollSecret, userCode } = await createDeviceAuthRequest({});
+      await approveDeviceAuthRequest(userCode, testUserId);
+
+      const result = await pollDeviceAuthRequest(pollSecret);
+      if (!result.token) throw new Error('Expected the poll to return a token');
+
+      expect(tokenLifetimeSeconds(result.token)).toBe(THIRTY_DAYS_SECONDS);
+      expect(mockedGenerateApiToken).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: testUserId }),
+        { deviceAuthRequestCode: pollSecret },
+        { expiresIn: THIRTY_DAYS_SECONDS }
+      );
+      const auth = await verifyKiloTokenForPolicy(result.token, getEnvVariable('NEXTAUTH_SECRET'), {
+        audience: 'kilo-api',
+        mode: 'allow-legacy',
+      });
+      expect(isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' })).toBe(true);
     });
 
     test('returns denied status for denied request', async () => {
@@ -1135,7 +1399,7 @@ describe('Device Auth', () => {
     });
 
     test('failed token generation after consume restores row for re-redemption', async () => {
-      mockedGenerateApiToken.mockImplementation(() => {
+      mockedGenerateApiToken.mockImplementation(async () => {
         throw new Error('token generation failed');
       });
 
@@ -1162,29 +1426,146 @@ describe('Device Auth', () => {
     });
   });
 
-  describe('isDeviceAuthRequestExpired', () => {
-    test('returns true for expired request', () => {
-      const request = {
-        expires_at: new Date(Date.now() - 1000).toISOString(),
-        status: 'pending',
-      };
-      expect(isDeviceAuthRequestExpired(request)).toBe(true);
+  describe('expiry boundary', () => {
+    const deadline = '2026-03-01T00:00:00.000Z';
+    const createdCodes: string[] = [];
+
+    beforeEach(() => {
+      // Fake only the clock, so equality with the deadline is exact and the
+      // database driver keeps its real timers.
+      jest.useFakeTimers({
+        now: new Date(deadline),
+        doNotFake: [
+          'setTimeout',
+          'setInterval',
+          'setImmediate',
+          'clearTimeout',
+          'clearInterval',
+          'clearImmediate',
+          'queueMicrotask',
+          'nextTick',
+          'hrtime',
+          'performance',
+        ],
+      });
     });
 
-    test('returns false for valid request', () => {
-      const request = {
-        expires_at: new Date(Date.now() + 60000).toISOString(),
-        status: 'pending',
-      };
-      expect(isDeviceAuthRequestExpired(request)).toBe(false);
+    afterEach(async () => {
+      jest.useRealTimers();
+      for (const code of createdCodes.splice(0)) {
+        await db.delete(device_auth_requests).where(eq(device_auth_requests.code, code));
+      }
     });
 
-    test('returns true for request with expired status', () => {
-      const request = {
-        expires_at: new Date(Date.now() + 60000).toISOString(),
+    async function createRequest(params: { pendingLinkToken?: string } = {}) {
+      const created = await createDeviceAuthRequest(params);
+      createdCodes.push(created.code);
+      return created;
+    }
+
+    async function setDeadline(code: string, expiresAt: string) {
+      await db
+        .update(device_auth_requests)
+        .set({ expires_at: expiresAt })
+        .where(eq(device_auth_requests.code, code));
+    }
+
+    test('a request expires at its deadline, not after it', () => {
+      expect(isDeviceAuthRequestExpired({ expires_at: deadline, status: 'pending' })).toBe(true);
+      expect(
+        isDeviceAuthRequestExpired({
+          expires_at: '2026-03-01T00:00:01.000Z',
+          status: 'pending',
+        })
+      ).toBe(false);
+      expect(
+        isDeviceAuthRequestExpired({
+          expires_at: '2026-03-01T00:00:01.000Z',
+          status: 'expired',
+        })
+      ).toBe(true);
+    });
+
+    test('the approval page and the approval action agree at the deadline', async () => {
+      const { secret } = await createPendingLink({
+        kiloUserId: testUserId,
+        kind: 'existing_account',
+        identity: {
+          google_user_email: testUserEmail,
+          google_user_name: 'Test User',
+          google_user_image_url: '',
+          hosted_domain: '@@github@@',
+          provider: 'github',
+          provider_account_id: 'github-device-boundary',
+          display_name: 'octocat',
+        },
+        emailCodeAllowed: true,
+      });
+      // Pin the link's deadline in real time: createPendingLink derives it from
+      // the frozen clock, and a parallel test file's cleanup drops expired rows.
+      await db
+        .update(pending_auth_links)
+        .set({ expires_at: sql`NOW() + interval '15 minutes'` })
+        .where(eq(pending_auth_links.secret_hash, hashPendingLinkSecret(secret)));
+
+      const { code, userCode } = await createRequest({ pendingLinkToken: secret });
+
+      // The approval page shows the live link while the request is live.
+      await expect(getDeviceAuthPendingLink(userCode)).resolves.toEqual({
+        provider: 'github',
+        email: testUserEmail,
+        displayName: 'octocat',
+        needsEmailedCode: true,
+      });
+
+      await setDeadline(code, deadline);
+
+      // The row is still pending and the link is still live, so only the
+      // request deadline hides it.
+      await expect(getDeviceAuthPendingLink(userCode)).resolves.toBeNull();
+
+      await expect(approveDeviceAuthRequest(userCode, testUserId)).rejects.toMatchObject({
+        code: DEVICE_AUTH_REFUSAL_CODES.requestExpired,
+      });
+      const request = await getDeviceAuthRequest(userCode);
+      expect(request?.status).toBe('expired');
+    });
+
+    test('both redeemers report a request past its deadline as expired', async () => {
+      const device = await createRequest();
+      await approveDeviceAuthRequest(device.userCode, testUserId);
+      await setDeadline(device.code, deadline);
+
+      await expect(consumeDeviceAuthByDeviceCode(device.deviceCode)).resolves.toEqual({
         status: 'expired',
-      };
-      expect(isDeviceAuthRequestExpired(request)).toBe(true);
+        requestId: expect.any(String),
+      });
+      const deviceRequest = await getDeviceAuthRequest(device.userCode);
+      expect(deviceRequest?.status).toBe('expired');
+
+      const legacy = await createRequest();
+      await approveDeviceAuthRequest(legacy.userCode, testUserId);
+      await setDeadline(legacy.code, deadline);
+
+      await expect(pollDeviceAuthRequest(legacy.code)).resolves.toEqual({
+        status: 'expired',
+        requestId: expect.any(String),
+      });
+      const legacyRequest = await getDeviceAuthRequest(legacy.userCode);
+      expect(legacyRequest?.status).toBe('expired');
+    });
+
+    test('cleanup deletes the request that expires at the deadline and keeps the later one', async () => {
+      const expired = await createRequest();
+      await setDeadline(expired.code, deadline);
+      const live = await createRequest();
+      await setDeadline(live.code, '2026-03-01T00:01:00.000Z');
+
+      const deletedCount = await cleanupExpiredDeviceAuthRequests();
+      expect(deletedCount).toBeGreaterThanOrEqual(1);
+
+      await expect(getDeviceAuthRequest(expired.userCode)).resolves.toBeUndefined();
+      await expect(getDeviceAuthRequest(live.userCode)).resolves.toBeDefined();
     });
   });
 

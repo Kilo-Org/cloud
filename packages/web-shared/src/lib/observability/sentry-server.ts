@@ -3,11 +3,19 @@
 // But note tricky corner cases using vercel otel with sentry:
 // https://docs.sentry.io/platforms/javascript/guides/nextjs/opentelemetry/custom-setup/
 
-import { consoleLoggingIntegration, httpIntegration, init } from '@sentry/nextjs';
+import { httpIntegration, init } from '@sentry/nextjs';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
-import { sanitizeSentryRequestData } from '@kilocode/web-shared/lib/observability/sentry-request-data';
+import {
+  dropTraceTransactionName,
+  scrubSentryBreadcrumb,
+  scrubSentryEvent,
+} from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
+import {
+  getUtsOrgMembershipDenialTags,
+  UTS_ORG_AUTH_DENIAL_MESSAGE,
+} from '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
 
-export { sanitizeSentryRequestData };
+export { sanitizeSentryRequestData } from '@kilocode/web-shared/lib/observability/sentry-request-data';
 
 type DrizzleQueryError = Error & {
   query: string;
@@ -24,6 +32,18 @@ function isDrizzleQueryError(error: unknown): error is DrizzleQueryError {
     'params' in error &&
     typeof error.query === 'string'
   );
+}
+
+function findDrizzleQueryError(error: unknown): DrizzleQueryError | undefined {
+  const seen = new Set<Error>();
+  while (error instanceof Error && !seen.has(error)) {
+    if (isDrizzleQueryError(error)) {
+      return error;
+    }
+    seen.add(error);
+    error = error.cause;
+  }
+  return undefined;
 }
 
 function causeTypeName(cause: NonNullable<DrizzleQueryError['cause']>): string {
@@ -50,6 +70,15 @@ function causeTypeName(cause: NonNullable<DrizzleQueryError['cause']>): string {
   }
 
   return 'DatabaseError';
+}
+
+// Postgres quotes input values in its messages (`invalid input syntax for type
+// uuid: "..."`) and can append a key detail (`Key (email)=(...)`). Quoted
+// identifiers such as constraint names are filtered too.
+function withoutDatabaseInput(message: string): string {
+  return message
+    .replace(/"[^"]*"/g, '"[Filtered]"')
+    .replace(/\(([^()]*)\)=\([^()]*\)/g, '($1)=([Filtered])');
 }
 
 function isDrizzleWrapperException(value: { value?: string }): boolean {
@@ -86,11 +115,17 @@ export function initServerSentry(): void {
     return;
   }
 
-  init({
+  const client = init({
     dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
 
     // Tracing is fully disabled.
     tracesSampleRate: 0,
+    // An incoming `sentry-trace` header with a positive decision outranks the
+    // rate; a sampler outranks the header, so no transaction or span is built.
+    // Spans stream by default and skip beforeSend, so every span name is also
+    // ignored in case one is still started.
+    tracesSampler: () => 0,
+    ignoreSpans: [/.*/],
 
     // Setting this option to true will print useful information to the console while you're setting up Sentry.
     debug: false,
@@ -107,33 +142,48 @@ export function initServerSentry(): void {
 
     dataCollection: RESTRICTED_DATA_COLLECTION,
 
+    // No consoleLoggingIntegration: the SDK formats console arguments into the log
+    // body before beforeSendLog runs, so the body keeps any credential passed as an
+    // argument and no hook can scrub it reliably.
     integrations: [
       // Keep Sentry's httpIntegration for correct request isolation. It emits no spans
       // because Sentry tracing is disabled.
       httpIntegration({ spans: false }),
-      // send console.log, console.error, and console.warn calls as logs to Sentry
-      consoleLoggingIntegration({ levels: ['log', 'error', 'warn'] }),
     ],
 
     beforeSend(event, hint) {
-      const error = hint.originalException;
-      if (isTRPC4xxError(error)) {
+      if (isTRPC4xxError(hint.originalException)) {
         return null;
       }
 
-      // Drizzle wraps query errors with a `Failed query: <unique SQL>` message,
-      // which breaks Sentry grouping and hides the real root cause (e.g. a
-      // "statement timeout" on `error.cause`). Rewrite the primary exception so
-      // the reported error reflects the underlying cause, and move the failed
-      // query into a context so it stays visible on the issue without polluting
-      // the title or fingerprint.
-      if (isDrizzleQueryError(error)) {
+      const denialTags = getUtsOrgMembershipDenialTags(hint);
+      if (denialTags) {
+        // Attachments are inherited through the SDK hint and sent outside the event payload.
+        delete hint.attachments;
+        return {
+          type: undefined,
+          event_id: event.event_id,
+          timestamp: event.timestamp,
+          message: UTS_ORG_AUTH_DENIAL_MESSAGE,
+          level: 'warning',
+          tags: denialTags,
+        };
+      }
+
+      // Drizzle wraps query errors with a `Failed query: <SQL>\nparams: <values>`
+      // message, which breaks Sentry grouping, carries the bound values (tokens,
+      // emails) and hides the real root cause (e.g. a "statement timeout" on
+      // `error.cause`). Rewrite the primary exception so the reported error
+      // reflects the cause without input values, keep only the parameterized
+      // query in a context, and group by SQLSTATE and cause type.
+      const error = findDrizzleQueryError(hint.originalException);
+      if (error) {
         const cause = error.cause;
         const pgCode = cause?.code;
         event.fingerprint = [
           'drizzle-query-error',
           pgCode ?? 'generic',
-          cause?.message ?? 'generic',
+          cause ? causeTypeName(cause) : 'DrizzleQueryError',
         ];
         event.tags = {
           ...event.tags,
@@ -141,36 +191,38 @@ export function initServerSentry(): void {
         };
         event.contexts = {
           ...event.contexts,
-          drizzle_query: {
-            query: error.query,
-            wrapper_message: error.message,
-          },
+          drizzle_query: { query: error.query },
         };
 
-        if (cause) {
-          // Prefer the Drizzle wrapper so we keep the stack that points through
-          // our code, then drop serialized cause entries because they duplicate
-          // the rewritten primary exception.
-          const values = event.exception?.values;
-          if (values && values.length > 0) {
-            const primaryException =
-              values.find(isDrizzleWrapperException) ?? values[values.length - 1];
-            primaryException.type = causeTypeName(cause);
-            primaryException.value = cause.message ?? 'unknown database error';
-            event.exception = {
-              ...event.exception,
-              values: [primaryException],
-            };
+        // Prefer the Drizzle wrapper so we keep the stack that points through
+        // our code, then drop serialized cause entries because they duplicate
+        // the rewritten primary exception.
+        const values = event.exception?.values;
+        if (values && values.length > 0) {
+          const rootException = values[values.length - 1];
+          const primaryException = values.find(isDrizzleWrapperException) ?? rootException;
+          if (primaryException !== rootException) {
+            primaryException.mechanism = rootException.mechanism;
           }
+          if (cause) {
+            primaryException.type = causeTypeName(cause);
+            primaryException.value = withoutDatabaseInput(
+              cause.message ?? 'unknown database error'
+            );
+          } else {
+            primaryException.value = `Failed query: ${error.query}`;
+          }
+          event.exception = {
+            ...event.exception,
+            values: [primaryException],
+          };
         }
       }
 
-      // Automatic request data can retain the GitHub OAuth `state` token, the
-      // app-flow `installState` bearer, or a `/s/{jwt}` share token; strip them
-      // while keeping the rest.
-      sanitizeSentryRequestData(event);
-
-      return event;
+      return scrubSentryEvent(event);
     },
+
+    beforeBreadcrumb: scrubSentryBreadcrumb,
   });
+  client?.on('createDsc', dropTraceTransactionName);
 }

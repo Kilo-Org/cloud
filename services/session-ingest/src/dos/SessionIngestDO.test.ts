@@ -673,8 +673,15 @@ describe('SessionIngestDO emitSessionMetrics cost persist ordering', () => {
         throw o11yError;
       },
     });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    await expect(harness.durableObject.alarm()).rejects.toThrow('o11y unavailable');
+    try {
+      await expect(harness.durableObject.alarm()).rejects.toThrow(
+        'SessionIngestDO alarm failed (Error)'
+      );
+    } finally {
+      error.mockRestore();
+    }
 
     expect(harness.getWorkerDb).toHaveBeenCalledWith('postgres://test');
     expect(harness.pgSet).toHaveBeenCalledTimes(1);
@@ -711,6 +718,45 @@ describe('SessionIngestDO emitSessionMetrics cost persist ordering', () => {
     expect(harness.operations).not.toContain('meta:metricsEmitted:true');
     expect(harness.operations).not.toContain('deleteAlarm');
     expect(harness.meta.get('metricsEmitted')).toBeUndefined();
+  });
+
+  it('keeps stored ids and error text out of the failed alarm log and rethrown error', async () => {
+    const leakyMessage = 'failed for ses_cost user usr_cost token sk-live-SECRETVALUE';
+    const harness = makeAlarmHarness({
+      totalCostDollars: 0.15,
+      o11yImpl: async () => {
+        throw new TypeError(leakyMessage);
+      },
+    });
+    harness.getWorkerDb.mockImplementation(() => {
+      throw new Error(leakyMessage);
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const thrown = await harness.durableObject.alarm().then(
+        () => undefined,
+        (reason: unknown) => reason
+      );
+
+      expect(thrown).toBeInstanceOf(Error);
+      expect((thrown as Error).message).toBe('SessionIngestDO alarm failed (TypeError)');
+      expect((thrown as Error).cause).toBeUndefined();
+      expect((thrown as Error).stack).not.toMatch(/ses_cost|usr_cost|SECRETVALUE/);
+      expect(error).toHaveBeenCalledWith('SessionIngestDO failed to persist session total cost', {
+        errorClass: 'Error',
+      });
+      expect(error).toHaveBeenCalledWith('SessionIngestDO alarm failed', {
+        closeReason: 'completed',
+        ingestVersion: 3,
+        errorClass: 'TypeError',
+      });
+      expect(JSON.stringify(error.mock.calls)).not.toMatch(/ses_cost|usr_cost|SECRETVALUE/);
+      // The alarm still fails, so the runtime retries and metrics stay unmarked.
+      expect(harness.meta.get('metricsEmitted')).toBeUndefined();
+    } finally {
+      error.mockRestore();
+    }
   });
 });
 
@@ -1402,6 +1448,146 @@ describe('SessionIngestDO live activity + cost persist', () => {
     expect(harness.pgCallCount).toBe(writes);
   });
 
+  it('writes each distinct completed briefing excerpt once', async () => {
+    const harness = makeLiveHarness({ seedMeta: warmLiveMeta() });
+    const completedBatch = [
+      {
+        type: 'part' as const,
+        data: {
+          id: 'final-text',
+          messageID: 'final',
+          type: 'text',
+          text: 'Final response.',
+          time: { start: 1000, end: 3000 },
+        },
+      },
+      {
+        type: 'message' as const,
+        data: {
+          ...assistantItem('final', 0.1).data,
+          finish: 'stop',
+          time: { created: 1000, completed: 3000 },
+        },
+      },
+    ];
+
+    await harness.durableObject.ingest(completedBatch, 'usr_live', 'ses_live', 1, 20_000);
+    await harness.settle();
+    expect(harness.pgCallCount).toBe(1);
+    expect(persistedBriefingExcerpt(harness)).toEqual({
+      messageId: 'final',
+      completedAt: new Date(3000).toISOString(),
+      text: 'Final response.',
+    });
+    expect(harness.meta.get('lastBriefingExcerptPersisted')).toBe(
+      JSON.stringify({ messageId: 'final', completedAt: new Date(3000).toISOString() })
+    );
+
+    // A batch that repeats a completed response whose excerpt is already persisted writes no
+    // excerpt column.
+    await harness.durableObject.ingest(completedBatch, 'usr_live', 'ses_live', 1, 20_000);
+    await harness.settle();
+    expect(harness.pgCallCount).toBe(1);
+
+    await harness.durableObject.ingest(
+      [
+        {
+          type: 'part',
+          data: {
+            id: 'later-text',
+            messageID: 'later',
+            type: 'text',
+            text: 'Later response.',
+            time: { start: 4000, end: 6000 },
+          },
+        },
+        {
+          type: 'message',
+          data: {
+            ...assistantItem('later', 0.1).data,
+            finish: 'stop',
+            time: { created: 4000, completed: 6000 },
+          },
+        },
+      ],
+      'usr_live',
+      'ses_live',
+      1,
+      22_000
+    );
+    await harness.settle();
+    expect(harness.pgCallCount).toBe(2);
+    expect(Object.keys(harness.lastPgSet ?? {})).toEqual(['briefing_excerpt']);
+    expect(persistedBriefingExcerpt(harness)?.messageId).toBe('later');
+  });
+
+  it('writes one briefing excerpt when two batches carry the same response', async () => {
+    const harness = makeLiveHarness({ seedMeta: warmLiveMeta() });
+    const completedBatch = [
+      {
+        type: 'part' as const,
+        data: {
+          id: 'final-text',
+          messageID: 'final',
+          type: 'text',
+          text: 'Final response.',
+          time: { start: 1000, end: 3000 },
+        },
+      },
+      {
+        type: 'message' as const,
+        data: {
+          ...assistantItem('final', 0.1).data,
+          finish: 'stop',
+          time: { created: 1000, completed: 3000 },
+        },
+      },
+    ];
+
+    // Both batches are accepted before either write lands, so they overlap.
+    await harness.durableObject.ingest(completedBatch, 'usr_live', 'ses_live', 1, 20_000);
+    await harness.durableObject.ingest(completedBatch, 'usr_live', 'ses_live', 1, 20_000);
+    await harness.settle();
+    expect(harness.pgCallCount).toBe(1);
+    expect(persistedBriefingExcerpt(harness)?.messageId).toBe('final');
+  });
+
+  it('releases the briefing excerpt record when the write is rejected', async () => {
+    const harness = makeLiveHarness({
+      seedMeta: warmLiveMeta(),
+      persistError: new Error('postgres unavailable'),
+    });
+    await harness.durableObject.ingest(
+      [
+        {
+          type: 'part',
+          data: {
+            id: 'final-text',
+            messageID: 'final',
+            type: 'text',
+            text: 'Final response.',
+            time: { start: 1000, end: 3000 },
+          },
+        },
+        {
+          type: 'message',
+          data: {
+            ...assistantItem('final', 0.1).data,
+            finish: 'stop',
+            time: { created: 1000, completed: 3000 },
+          },
+        },
+      ],
+      'usr_live',
+      'ses_live',
+      1,
+      20_000
+    );
+    await harness.settle();
+    expect(harness.pgCallCount).toBe(1);
+    expect(harness.meta.get('lastBriefingExcerptPersisted')).toBeUndefined();
+  });
+
   it('omits offloaded final text without fetching an R2 body', async () => {
     const part = {
       id: 'large-text',
@@ -1995,7 +2181,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
         );
         expect(warn).toHaveBeenCalledWith(
           'SessionIngestDO session cost total diverges from its stored rows',
-          expect.objectContaining({ storedUsd: 0.5, recomputedUsd: 0.25 })
+          { storedUsd: 0.5, recomputedUsd: 0.25 }
         );
       } finally {
         warn.mockRestore();

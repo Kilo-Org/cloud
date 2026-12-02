@@ -3,9 +3,19 @@ import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { Env } from './env';
+import { readSessionIngestSecret } from './secrets';
+import { requestContext } from './request-context';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 
-import { kiloJwtAuthMiddleware } from './middleware/kilo-jwt-auth';
+import {
+  kiloJwtAuthMiddleware,
+  rejectUnscopedUtsBearer,
+  rejectUtsBearerOnInvalidation,
+  selectUtsUserRoute,
+  userBearerMetadata,
+  type KiloJwtAuthVariables,
+} from './middleware/kilo-jwt-auth';
 import { api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
@@ -13,31 +23,61 @@ import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getSessionExport } from './services/session-export';
 import { resolveSessionShareToken } from './services/session-share-token';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { withDORetry } from '@kilocode/worker-utils';
+import {
+  bindingCallerAcceptance,
+  serviceBindingProps,
+} from '@kilocode/worker-utils/service-binding-caller';
+import {
+  RESOURCE_METADATA_PATH,
+  createInvalidateAuth,
+  protectedResourceMetadata,
+} from './session-access-invalidate-auth';
+import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
+import {
+  requireWebRouteCredential,
+  webRouteCredentialMetadata,
+  webRouteCredentialMetadataPath,
+} from './web-route-auth';
 
 const invalidateSessionAccessSchema = z.object({
   kiloUserId: z.string().min(1),
   organizationId: z.uuid(),
 });
 
-async function hasValidInternalSecret(c: {
-  req: { header(name: string): string | undefined };
-  env: Env;
-}): Promise<boolean> {
+async function hasValidInternalSecret(
+  c: {
+    req: { header(name: string): string | undefined };
+    env: Env;
+  },
+  ctx?: SecretsExecutionContext
+): Promise<boolean> {
   const provided = c.req.header('X-Internal-Secret');
-  const expected = await c.env.INTERNAL_API_SECRET_PROD.get();
-  if (!provided || !expected) return false;
-
-  return timingSafeEqual(provided, expected);
+  const expected = await readSessionIngestSecret(c.env, 'INTERNAL_API_SECRET', ctx);
+  if (!provided || !expected || !timingSafeEqual(provided, expected)) return false;
+  observeInternalAuth(
+    'session-ingest',
+    'cloud_agent_internal',
+    'legacy_shared_secret',
+    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+  );
+  return true;
 }
 
-const requireValidInternalSecret = createMiddleware<{
+type AppEnv = {
   Bindings: Env;
-  Variables: { user_id: string; deletionAudience?: boolean };
-}>(async (c, next) => {
+  Variables: KiloJwtAuthVariables;
+};
+
+const requireValidInternalSecret = createMiddleware<AppEnv>(async (c, next) => {
   let isValid: boolean;
   try {
-    isValid = await hasValidInternalSecret(c);
+    isValid = await hasValidInternalSecret(c, requestContext(c));
   } catch (error) {
     console.error('Auth infrastructure failure', {
       operation: 'internal-api-secret-get',
@@ -52,28 +92,115 @@ const requireValidInternalSecret = createMiddleware<{
   return next();
 });
 
-export const app = new Hono<{
-  Bindings: Env;
-  Variables: {
-    user_id: string;
-    deletionAudience?: boolean;
-  };
-}>();
+const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
+  const mode = bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT);
+  if (mode === null) return c.json({ success: false, error: 'Service misconfigured' }, 500);
+  if (mode !== 'legacy-only' && cloudAgentBindingCaller.safeParse(serviceBindingProps(c)).success) {
+    return next();
+  }
+  if (mode === 'binding-only') return c.json({ success: false, error: 'Unauthorized' }, 401);
+  return requireValidInternalSecret(c, next);
+});
 
-// Protect all /api routes with Kilo user API JWT auth.
-app.use('/api/*', kiloJwtAuthMiddleware);
+/**
+ * The invalidation route's guard: the shared secret, or under
+ * `SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT` web's STS token
+ * (`session-access-invalidate-auth.ts`). The other internal routes keep the shared secret.
+ */
+const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>(requireValidInternalSecret);
+
+export const app = new Hono<AppEnv>();
+
+const resourceMetadataSchema = z.object({
+  resource: z.string(),
+  authorization_servers: z.array(z.string()),
+  bearer_methods_supported: z.array(z.literal('header')),
+  scopes_supported: z.array(z.string()),
+});
+
+app.get(RESOURCE_METADATA_PATH, async (c, next) => {
+  const sts = protectedResourceMetadata(c.env);
+  const uts = userBearerMetadata(c.env);
+  if (!sts || !uts) return sts ?? uts ?? (await next());
+
+  const legacy = resourceMetadataSchema.parse(await sts.clone().json());
+  const user = resourceMetadataSchema.parse(await uts.clone().json());
+  // Different local resources each serve their own RFC 9728 document. Neither
+  // document derives its resource from the request URL.
+  if (legacy.resource !== user.resource) {
+    return new URL(c.req.url).origin === user.resource ? uts : sts;
+  }
+  return c.json(
+    {
+      ...legacy,
+      authorization_servers: [...legacy.authorization_servers, ...user.authorization_servers],
+      scopes_supported: [...legacy.scopes_supported, ...user.scopes_supported],
+    },
+    200,
+    { 'cache-control': 'public, max-age=300' }
+  );
+});
+
+app.get(webRouteCredentialMetadataPath, async (c, next) => {
+  return webRouteCredentialMetadata(c.env) ?? (await next());
+});
+
+// Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
+app.on('POST', '/api/session', selectUtsUserRoute('write'));
+app.on(
+  'GET',
+  [
+    '/api/session/:sessionId/export',
+    '/api/session/:sessionId/diff',
+    '/api/session/:sessionId/messages',
+  ],
+  selectUtsUserRoute('read')
+);
+app.on(
+  'POST',
+  ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
+  selectUtsUserRoute('share')
+);
+app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
+app.on(
+  'POST',
+  '/api/session/:sessionId/rename-notify',
+  requireWebRouteCredential('rename', 'POST')
+);
+app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', api);
 
-// Scoped session routes are internet-reachable through this Worker hostname. The
-// internal secret authenticates the proxy; the JWT identifies the owning user.
+// Scoped session routes are internet-reachable. The caller credential authenticates the
+// proxy; the JWT identifies the owning user.
+app.use('/internal/cloud-agent/v1/*', rejectUnscopedUtsBearer);
+app.use(
+  '/internal/cloud-agent/v1/*',
+  createMiddleware<AppEnv>((c, next) =>
+    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
+      ? next()
+      : requireCloudAgentCaller(c, next)
+  )
+);
 app.use('/internal/cloud-agent/v1/*', kiloJwtAuthMiddleware);
-app.use('/internal/cloud-agent/v1/*', requireValidInternalSecret);
+app.use(
+  '/internal/cloud-agent/v1/*',
+  createMiddleware<AppEnv>((c, next) =>
+    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
+      ? requireValidInternalSecret(c, next)
+      : next()
+  )
+);
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
 
 // Public session endpoint: resolve the purpose-bound share token, then return
 // the public transcript for the current session generation.
 app.get('/session/:shareToken', async c => {
-  const sharedSession = await resolveSessionShareToken(c.env, c.req.param('shareToken'));
+  const sharedSession = await resolveSessionShareToken(
+    c.env,
+    c.req.param('shareToken'),
+    undefined,
+    requestContext(c)
+  );
   if (!sharedSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404, {
       'cache-control': 'no-store',
@@ -103,7 +230,12 @@ app.get('/session/:shareToken', async c => {
 });
 
 app.get('/session/:shareToken/metadata', async c => {
-  const sharedSession = await resolveSessionShareToken(c.env, c.req.param('shareToken'));
+  const sharedSession = await resolveSessionShareToken(
+    c.env,
+    c.req.param('shareToken'),
+    undefined,
+    requestContext(c)
+  );
   if (!sharedSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404, {
       'cache-control': 'no-store',
@@ -124,33 +256,42 @@ app.get('/session/:shareToken/metadata', async c => {
   );
 });
 
-app.post('/internal/session-access/invalidate', requireValidInternalSecret, async c => {
-  const parsed = invalidateSessionAccessSchema.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) {
-    return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
+app.post(
+  '/internal/session-access/invalidate',
+  rejectUtsBearerOnInvalidation,
+  requireSessionAccessInvalidate,
+  async c => {
+    const parsed = invalidateSessionAccessSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
+    }
+
+    await withDORetry(
+      () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
+      sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
+      'SessionAccessCacheDO.invalidateOrganization'
+    );
+
+    await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
+
+    return c.body(null, 204);
   }
+);
 
-  await withDORetry(
-    () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
-    sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
-    'SessionAccessCacheDO.invalidateOrganization'
-  );
+app.get(
+  '/internal/session/:sessionId/export',
+  rejectUnscopedUtsBearer,
+  requireCloudAgentCaller,
+  async c => {
+    const kiloUserId = c.req.header('X-Kilo-User-Id');
+    if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);
 
-  await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
+    const parsed = sessionIdSchema.safeParse(c.req.param('sessionId'));
+    if (!parsed.success) return c.json({ success: false, error: 'Invalid sessionId' }, 400);
 
-  return c.body(null, 204);
-});
+    const result = await getSessionExport(c.env, parsed.data, kiloUserId);
+    if (result.status !== 'ok') return c.json({ success: false, error: 'Session not found' }, 404);
 
-// Internal route for service-binding HTTP fetch (secret-protected)
-app.get('/internal/session/:sessionId/export', requireValidInternalSecret, async c => {
-  const kiloUserId = c.req.header('X-Kilo-User-Id');
-  if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);
-
-  const parsed = sessionIdSchema.safeParse(c.req.param('sessionId'));
-  if (!parsed.success) return c.json({ success: false, error: 'Invalid sessionId' }, 400);
-
-  const result = await getSessionExport(c.env, parsed.data, kiloUserId);
-  if (result.status !== 'ok') return c.json({ success: false, error: 'Session not found' }, 404);
-
-  return c.body(result.stream, 200, { 'content-type': 'application/json; charset=utf-8' });
-});
+    return c.body(result.stream, 200, { 'content-type': 'application/json; charset=utf-8' });
+  }
+);

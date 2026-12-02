@@ -2,33 +2,25 @@
   "generic": {
     "title": "Kilo",
     "body": {
-      "cloudAgentSession": "Misy fanavaozana ny session agent anao",
-      "chatMessage": "Manana hafatra vaovao ianao",
-      "instanceLifecycle": "Misy fanavaozana ny instance anao",
-      "scheduledAction": "Misy fanavaozana ny hetsika voalahatra",
-      "lowBalance": "Mila jerena ny balan-nao",
+      "cloudAgentSession": "Misy fanavaozana ny session mpandraharahanao",
+      "lowBalance": "Mila jerena ny ambim-bolanao",
       "spendAlert": "Mila jerena ny fandaniana",
       "securityFinding": "Misy hitan'ny fiarovana mila jerena",
       "securityUpdate": "Misy fanavaozana ny fisavana fiarovana",
-      "activeAgentsGlanceable": "Misy fanavaozana ny agent mavitrika"
+      "agentBriefing": "Vonona ny tatitry ny agentanao",
+      "activeAgentsGlanceable": "Misy fanavaozana ny mpandraharaha mavitrika",
+      "accountSecurity": "Nisy hetsika momba ny fiarovana tao amin’ny kaontinao"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Tsy misy anarana",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
     "lowBalance": {
-      "title": "Fampandrenesana balan ambany",
-      "body": "Ny balan’ny {{organizationName}} dia latsaka ambany ny ${{minimumBalanceUsd}}"
+      "title": "Fampandrenesana ambim-bola kely",
+      "body": "Ny ambim-bolan'ny {{organizationName}} dia latsaka ambany ny ${{minimumBalanceUsd}}"
     },
     "spendAlert": {
       "title": "Fampandrenesana fandaniana",
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Hitan'ny fiarovana vaovao ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Tena avo",
+      "high": "Avo",
+      "medium": "Antonony",
+      "low": "Ambany"
+    },
     "securityFindingSlaWarning": {
       "title": "Fampitandremana SLA"
     },
     "securityFindingSlaBreach": {
       "title": "Fanitsakitsahana SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Misy fanavaozana ny fisavana fiarovana"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "Vonona ny {{instanceName}}",
-      "body": "Tsindrio raha hanomboka resaka."
-    },
-    "startFailed": {
-      "title": "Tsy nahomby ny fanombohana ny {{instanceName}}",
-      "body": "Tsy nahomby ny fanombohana."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "Hoverina tsy ho ela ny {{instanceName}}",
-      "body": "Voalahatra hoverina amin'ny {{when}}."
-    },
-    "restartCancelled": {
-      "title": "Nofoanana ny hoverina ny {{instanceName}}",
-      "body": "Nofoanana ny hoverina voalahatra taloha."
-    },
-    "versionChangeNotice": {
-      "title": "Havoavaina tsy ho ela ny {{instanceName}}",
-      "bodyWithTag": "Havaozina ho {{targetImageTag}} amin'ny {{when}}.",
-      "bodyWithoutTag": "Fanavaozana voalahatra amin'ny {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "Nofoanana ny fanavaozana ny {{instanceName}}",
-      "body": "Nofoanana ny fanavaozana voalahatra taloha."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Nampiana passkey ny kaontinao"
+      },
+      "passkeyRemoved": {
+        "title": "Nesorina tamin’ny kaontinao ny passkey iray"
+      },
+      "signInMethodLinked": {
+        "title": "Nampiana fomba fidirana ny kaontinao"
+      },
+      "signInMethodUnlinked": {
+        "title": "Nesorina tamin’ny kaontinao ny fomba fidirana iray"
+      },
+      "deviceSignInApproved": {
+        "title": "Nankatoavina ny fidirana avy amin’ny fitaovana"
+      },
+      "apiKeyReset": {
+        "title": "Naverina ho voalohany ny token API"
+      },
+      "browserSessionsRevoked": {
+        "title": "Nivoaka tamin’ny mpitety rehetra"
+      },
+      "deviceSessionRevoked": {
+        "title": "Nivoahana tamin’ny kaontinao ny fitaovana iray"
+      },
+      "signInResetBySupport": {
+        "title": "Naverin’ny mpanohana Kilo ho voalohany ny fidirana"
+      },
+      "newSignIn": {
+        "title": "Fidirana vaovao ao amin’ny kaontinao"
+      },
+      "body": {
+        "deviceAndLocation": "Avy amin’ny {{device}} akaikin’i {{location}}. Tsy ianao ve? Jereo izao ny fiarovana ny kaontinao.",
+        "device": "Avy amin’ny {{device}}. Tsy ianao ve? Jereo izao ny fiarovana ny kaontinao.",
+        "location": "Akaikin’i {{location}}. Tsy ianao ve? Jereo izao ny fiarovana ny kaontinao.",
+        "unknown": "Tsy ianao ve? Jereo izao ny fiarovana ny kaontinao.",
+        "selfNamedDevice": "Avy amin’ny fitaovana nanome ny tenany anarana hoe \"{{name}}\". Tsy ianao ve? Jereo izao ny fiarovana ny kaontinao.",
+        "support": "Nataon’ny mpanohana Kilo. Raha tsy nangataka izany ianao, mifandraisa amin’ny mpanohana."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Vonona fehezina avy amin'ny findainao ny session Kilo anao"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

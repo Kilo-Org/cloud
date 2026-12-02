@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, type OperationLedgerRow } from '@kilocode/db/schema';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +11,7 @@ import {
 
 import { t } from '../auth.js';
 import { parseSessionMetadata, type SessionMetadata } from '../../persistence/session-metadata.js';
+import { shouldCaptureCloudAgentException } from '../../sentry.js';
 import type * as SessionPlane from '../../session-identity.js';
 import type { TRPCContext } from '../../types.js';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
@@ -202,6 +204,9 @@ function sourceMetadataWithPreset(sandboxAllocation: SandboxAllocation): Session
       sandboxId,
       sandboxProvider,
       ...(sandboxProvider === 'vercel' ? { sandboxProviderBinding: BYOC_PROVIDER_BINDING } : {}),
+      ...(sandboxProvider === 'aws'
+        ? { sandboxProviderBinding: { ...BYOC_PROVIDER_BINDING, kind: 'aws' as const } }
+        : {}),
       sandboxAllocation,
       sandboxRoute:
         sandboxAllocation === 'cloudflare-shared'
@@ -412,7 +417,11 @@ beforeEach(() => {
   verifyKiloTokenForPolicyMock.mockResolvedValue({ claims: {} });
   createRuntimeAuthorizationMock.mockResolvedValue({
     authorization: { id: 'destination-authorization', state: 'active' },
-    token: 'destination-delegated-token',
+    tokens: {
+      'kilo-api': 'destination-delegated-token',
+      'kilo-gateway': 'destination-gateway-token',
+      'session-ingest': 'destination-ingest-token',
+    },
   });
   sealRuntimeAuthorizationMock.mockResolvedValue('destination-seal');
   createSessionForCloudAgentMock.mockResolvedValue({
@@ -995,6 +1004,63 @@ describe('createWorktreeChat sandbox preset inheritance', () => {
     expect(settleOperationMock).not.toHaveBeenCalled();
   });
 
+  it('inherits the hosted repository set and rejects a replaced member on reconciliation', async () => {
+    const metadata = sourceMetadataWithPreset('vercel-small');
+    const integrationId = '123e4567-e89b-42d3-a456-426614174022';
+    const hostedGitHubRepositories = {
+      integrationId,
+      primary: { id: 101, fullName: 'acme/repo' },
+      additional: [{ id: 102, fullName: 'acme/docs' }],
+    };
+    metadata.repository = {
+      type: 'github',
+      repo: 'Acme/Repo',
+      upstreamBranch: 'feature/shared',
+      githubIntegrationId: integrationId,
+    };
+    metadata.hostedGitHubRepositories = hostedGitHubRepositories;
+    metadata.workspace = { ...metadata.workspace, generatedBranchName: 'kilo/quiet-river-abc' };
+    const source = ownershipRow({ organizationId: ORGANIZATION_ID });
+    const { caller, input, destinationStub } = fixture({
+      metadata,
+      organizationId: ORGANIZATION_ID,
+      ownershipResults: [[source], [source]],
+    });
+    destinationStub.registerSessionFromMetadata.mockRejectedValueOnce(
+      new Error('registration response lost')
+    );
+    await expect(caller.createWorktreeChat(input)).rejects.toThrow('registration response lost');
+    expect(destinationStub.registerSessionFromMetadata.mock.calls[0]?.[0]?.metadata).toMatchObject({
+      hostedGitHubRepositories,
+      workspace: {
+        worktreeId: WORKTREE_ID,
+        branchName: 'feature/shared',
+        generatedBranchName: 'kilo/quiet-river-abc',
+      },
+    });
+    const progress = recordOperationProgressMock.mock.calls[0]?.[2] as Record<string, unknown>;
+    const registered = destinationMetadata(metadata);
+    registered.hostedGitHubRepositories = {
+      ...hostedGitHubRepositories,
+      additional: [{ id: 103, fullName: 'acme/docs' }],
+    };
+    destinationStub.getMetadata.mockResolvedValueOnce(registered);
+    admitOperationMock.mockResolvedValueOnce({
+      admission: 'duplicate_reconcile_pending',
+      row: ledgerRow({
+        organization_id: ORGANIZATION_ID,
+        status: 'reconcile_pending',
+        canonical_result: progress,
+      }),
+    });
+    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'operation_key_reuse_mismatch',
+    });
+    expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledTimes(1);
+    expect(settleOperationMock).not.toHaveBeenCalled();
+  });
+
   it('refuses a ledger admission stored in another organization scope', async () => {
     const metadata = sourceMetadataWithPreset('vercel-small');
     const { caller, input, destinationStub } = fixture({
@@ -1138,6 +1204,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
         token: controlToken,
         resourceKind: 'cloud-agent-next',
         resourceId: DESTINATION_WORKSPACE_ID,
+        audienceMode: 'combined',
       })
     );
     expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledWith(
@@ -1146,6 +1213,11 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
           auth: {
             kiloSessionId: DESTINATION_KILO_SESSION_ID,
             kilocodeToken: 'destination-delegated-token',
+            runtimeTokens: {
+              'kilo-api': 'destination-delegated-token',
+              'kilo-gateway': 'destination-gateway-token',
+              'session-ingest': 'destination-ingest-token',
+            },
           },
         }),
         runtimeAuthorizationSeal: 'destination-seal',
@@ -1430,7 +1502,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
     );
   });
 
-  it('derives sibling spawn permission from the interactive origin and never copies delegated lineage', async () => {
+  it('does not copy delegated lineage to a user-created sibling', async () => {
     for (const scope of [
       { allowSubagentSessions: true },
       { parentCloudAgentSessionId: SOURCE_WORKSPACE_ID },
@@ -1445,11 +1517,15 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
     }
   });
 
-  it('grants sibling spawn permission when the interactive source is isolated', async () => {
+  it('inherits sibling spawn permission from an MCP-enabled child in an isolated workspace', async () => {
     verifyKiloTokenForPolicyMock.mockResolvedValue({
       claims: { aud: 'cloud-agent-next', runtimeAdmission: {} },
     });
-    const metadata = sourceMetadataWithPreset('cloudflare-containers-standard-3');
+    const metadata = {
+      ...sourceMetadataWithPreset('cloudflare-containers-standard-3'),
+      allowSubagentSessions: true,
+      parentCloudAgentSessionId: SOURCE_WORKSPACE_ID,
+    };
     const { caller, input, destinationStub } = fixture({
       metadata,
       organizationId: ORGANIZATION_ID,
@@ -1570,6 +1646,66 @@ describe('createWorktreeChat operation-ledger replay and conflict handling', () 
   });
 });
 
+describe('createWorktreeChat ownership failures', () => {
+  it.each([
+    { delivery: 'a thrown error', outcome: new Error('worktree_deleting') },
+    { delivery: 'a rejected result', outcome: { status: 'rejected', code: 'worktree_deleting' } },
+  ])(
+    'returns a conflict when ingest reports worktree deletion as $delivery',
+    async ({ outcome }) => {
+      const { context, input, db, destinationStub } = fixture();
+      if (outcome instanceof Error) {
+        createSessionForCloudAgentMock.mockRejectedValueOnce(outcome);
+      } else {
+        createSessionForCloudAgentMock.mockResolvedValueOnce(outcome);
+      }
+      const req = new Request('https://worktree.test/trpc/createWorktreeChat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      const shouldCapture = vi.fn(({ error }: { error: TRPCError }) =>
+        shouldCaptureCloudAgentException(error)
+      );
+
+      const response = await fetchRequestHandler({
+        endpoint: '/trpc',
+        req,
+        router,
+        createContext: () => ({ ...context, request: req }),
+        onError: shouldCapture,
+      });
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        error: { message: 'workspace_deleting', data: { code: 'CONFLICT' } },
+      });
+      expect(shouldCapture).toHaveReturnedWith(false);
+      expect(settleOperationMock).toHaveBeenCalledExactlyOnceWith(db, {
+        rowId: LEDGER_ROW_ID,
+        status: 'failed',
+        outcomeCode: 'ownership_row_rejected',
+      });
+      expect(markReconcilePendingMock).not.toHaveBeenCalled();
+      expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+    }
+  );
+
+  it('propagates unexpected ingest errors as internal errors', async () => {
+    const { caller, input, db, destinationStub } = fixture();
+    const error = new Error('ingest unavailable');
+    createSessionForCloudAgentMock.mockRejectedValueOnce(error);
+
+    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      cause: error,
+    });
+    expect(markReconcilePendingMock).toHaveBeenCalledExactlyOnceWith(db, { rowId: LEDGER_ROW_ID });
+    expect(settleOperationMock).not.toHaveBeenCalled();
+    expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+  });
+});
+
 describe('createWorktreeChat registration rollback and unknown-outcome reconciliation', () => {
   it('recreates a fresh destination seal after a lost response', async () => {
     const controlToken = 'header.payload.signature';
@@ -1644,29 +1780,70 @@ describe('createWorktreeChat registration rollback and unknown-outcome reconcili
     expect(destinationStub.registerSessionFromMetadata).not.toHaveBeenCalled();
   });
 
-  it('rolls back only the empty ownership row after an explicit registration rejection', async () => {
-    const { caller, input, destinationStub } = fixture();
-    destinationStub.registerSessionFromMetadata.mockResolvedValueOnce({
-      success: false,
-      error: 'sensitive internal registration detail',
-    });
+  it.each([
+    ['intent_mismatch', 'intent_mismatch'],
+    ['authorization_unavailable', 'authorization_unavailable'],
+    [undefined, 'unknown'],
+    ['unexpected_internal_detail', 'unknown'],
+    [{ detail: 'unexpected_internal_detail' }, 'unknown'],
+  ])(
+    'logs a safe reason for a registration rejection (%j) and preserves the failure behavior',
+    async (rejectionReason, expectedReason) => {
+      const { context, input, db, destinationStub } = fixture();
+      const rawError = 'sensitive internal registration detail';
+      destinationStub.registerSessionFromMetadata.mockResolvedValueOnce({
+        success: false,
+        code: 'BAD_REQUEST',
+        error: rawError,
+        ...(rejectionReason === undefined ? {} : { rejectionReason }),
+      });
 
-    await expect(caller.createWorktreeChat(input)).rejects.toMatchObject({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'worktree_chat_registration_failed',
-    });
-    expect(deleteSessionForCloudAgentMock).toHaveBeenCalledWith({
-      sessionId: DESTINATION_KILO_SESSION_ID,
-      kiloUserId: USER_ID,
-      onlyIfEmpty: true,
-    });
-    expect(settleOperationMock).toHaveBeenCalledWith(expect.anything(), {
-      rowId: LEDGER_ROW_ID,
-      status: 'failed',
-      outcomeCode: 'registration_rejected',
-    });
-    expect(markReconcilePendingMock).not.toHaveBeenCalled();
-  });
+      const req = new Request('https://example.com/trpc/createWorktreeChat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      const response = await fetchRequestHandler({
+        endpoint: '/trpc',
+        req,
+        router,
+        createContext: () => ({ ...context, request: req }),
+      });
+
+      expect(response.status).toBe(500);
+      const body: unknown = await response.json();
+      expect(body).toMatchObject({
+        error: {
+          message: 'worktree_chat_registration_failed',
+          data: { code: 'INTERNAL_SERVER_ERROR' },
+        },
+      });
+      expect(logControlDiagnosticMock).toHaveBeenCalledWith(
+        'worktree_chat_result',
+        expect.objectContaining({
+          result: 'rejected',
+          stage: 'registration',
+          reason: 'registration_rejected',
+          rejectionReason: expectedReason,
+        }),
+        'warn'
+      );
+      const output = JSON.stringify([body, logControlDiagnosticMock.mock.calls]);
+      expect(output).not.toContain(rawError);
+      expect(output).not.toContain('unexpected_internal_detail');
+      expect(deleteSessionForCloudAgentMock).toHaveBeenCalledExactlyOnceWith({
+        sessionId: DESTINATION_KILO_SESSION_ID,
+        kiloUserId: USER_ID,
+        onlyIfEmpty: true,
+      });
+      expect(settleOperationMock).toHaveBeenCalledExactlyOnceWith(db, {
+        rowId: LEDGER_ROW_ID,
+        status: 'failed',
+        outcomeCode: 'registration_rejected',
+      });
+      expect(markReconcilePendingMock).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([true, false, undefined])(
     'reconciles ambiguous registration without changing stored autoCommit=%s',

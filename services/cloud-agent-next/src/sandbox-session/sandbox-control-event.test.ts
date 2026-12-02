@@ -96,7 +96,7 @@ describe('session event public projection', () => {
     expect(JSON.stringify(projected)).not.toContain('private-provider');
   });
 
-  it('names a native model catalog 404 on the public execution failure event', () => {
+  it.each([undefined, 200, 429])('projects a typed ChatGPT limit with status %s', status => {
     const projected = publicEventProperties({
       type: 'conversation.event',
       properties: {
@@ -105,27 +105,89 @@ describe('session event public projection', () => {
           id: 'evt_native',
           type: 'session.execution.failed',
           data: {
-            sessionID: 'ses_native',
-            error: {
-              type: 'provider.no-route',
-              message:
-                'Failed to load the Kilo model catalog (HTTP 404). Check your connection and credentials.',
-            },
+            error: { type: 'provider.chatgpt-limit', message: 'fixture provider error', status },
           },
         },
       },
     });
+
     expect(projected).toMatchObject({
       event: {
         data: {
           error: {
-            type: 'provider.no-route',
-            message: 'The Kilo model catalog could not be loaded',
+            type: 'provider.chatgpt-limit',
+            message: 'The ChatGPT usage limit was reached; check usage in ChatGPT settings',
           },
         },
       },
     });
   });
+
+  it.each([
+    [
+      'Failed to load the Kilo model catalog (HTTP 404). Check your connection and credentials.',
+      'The Kilo model catalog could not be loaded',
+    ],
+    [
+      'Failed to load the Kilo model catalog (HTTP 503). Check your connection and credentials.',
+      'Assistant service is unavailable',
+    ],
+    [
+      'Model unavailable: kilo/nvidia/nemotron-3-ultra-550b-a55b:free',
+      'Assistant request failed: model not found',
+    ],
+    [
+      'Variant unavailable for kilo/nvidia/nemotron-3.5-super-vl:free: instant',
+      'The selected model does not support the selected variant',
+    ],
+    [
+      'SessionRunnerModel.ModelUnavailableError: Model unavailable: kilo/example',
+      'Assistant request failed: model not found',
+    ],
+    [
+      'SessionRunnerModel.VariantUnavailableError: Variant unavailable for kilo/example: instant',
+      'The selected model does not support the selected variant',
+    ],
+    [
+      'SessionRunnerModel.ModelUnavailableError: The selected Kilo team is no longer available. Select another team or clear the team selection.',
+      'The organization for this session is not available to this account',
+    ],
+    [
+      'Not signed in to Kilo Gateway. Sign in to load the team model catalog.',
+      'The Kilo model catalog could not be loaded',
+    ],
+  ])(
+    'sanitizes the native no-route error %s on the public execution failure event',
+    (message, expected) => {
+      const projected = publicEventProperties({
+        type: 'conversation.event',
+        properties: {
+          sessionID: 'ses_native',
+          event: {
+            id: 'evt_native',
+            type: 'session.execution.failed',
+            data: {
+              sessionID: 'ses_native',
+              error: {
+                type: 'provider.no-route',
+                message,
+              },
+            },
+          },
+        },
+      });
+      expect(projected).toMatchObject({
+        event: {
+          data: {
+            error: {
+              type: 'provider.no-route',
+              message: expected,
+            },
+          },
+        },
+      });
+    }
+  );
 
   describe.each(carriers)('$type', carrier => {
     it.each([

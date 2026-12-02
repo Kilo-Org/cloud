@@ -1,0 +1,670 @@
+import { DurableObject } from 'cloudflare:workers';
+import { AUDIT_BATCH_MAX_COMPRESSED_BYTES, decodeAuditBatch } from '@kilocode/sts-contracts';
+import type { AuditBatch } from '@kilocode/sts-contracts';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
+import type { Env } from '../env';
+import { archiveObjectKey, readArchivedObjectBounded, type ArchivedRead } from '../relay/archive';
+import { canonicalJson } from '../relay/canonical';
+import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
+import { errorName } from '../relay/error-name';
+import * as backup from './stream/dead-letter-backup';
+
+/** Legacy custody rows one alarm delivers before it re-arms at once. */
+export const LEGACY_DRAIN_ROWS_PER_ALARM = 10;
+/** One alarm stops starting legacy rows after about this long and re-arms at once. */
+export const LEGACY_DRAIN_BUDGET_MS = 5_000;
+/** The safety-net wake kept while any legacy row remains, so a kill mid-run cannot strand it. */
+export const LEGACY_DRAIN_WATCHDOG_MS = 5 * 60 * 1000;
+/** A failed legacy delivery is retried from the alarm this long after the failed run. */
+export const LEGACY_DRAIN_RETRY_MS = 60 * 1000;
+
+const HOT_STATE_KEY = 'hot_state';
+const UNREADABLE_KEY = 'unreadable';
+const HOT_COPY_PREFIX = 'hot_copy:';
+const PENDING_STATE_KEY = 'pending_state';
+const PENDING_CURSOR_KEY = 'pending_cursor';
+const PENDING_COUNTERS_KEY = 'pending_counters';
+const PENDING_PREFIX = 'pending:';
+const LEGACY_CURSOR_KEY = 'legacy_cursor';
+const LEGACY_STREAM_KEY = 'legacy_stream';
+const LEGACY_DRAINED_KEY = 'legacy_drained';
+
+/**
+ * One batch a previous build held because it arrived ahead of a missing range, keyed
+ * `pending:<fromSeq, 12 digits>`: its exact envelope, range, content digest and admission time.
+ */
+type PendingRow = {
+  fromSeq: number;
+  toSeq: number;
+  stream: string;
+  digest: string;
+  envelope: Uint8Array;
+  admittedAt: number;
+};
+
+/** Rows and envelope bytes in the legacy pending store, as the previous build accounted them. */
+type PendingCounters = { rows: number; bytes: number };
+
+/** Why a previous build could mark one hot-copy row, or `pending` before its first ingest. */
+export type HotCopyFailureReason =
+  | 'axiom_rejected'
+  | 'axiom_refused'
+  | 'axiom_unavailable'
+  | 'secrets_denied'
+  | 'secrets_unavailable'
+  | 'archive_unreadable'
+  | 'archive_unavailable';
+
+/** One archived range whose Axiom delivery a previous build still owed, keyed by its `toSeq`. */
+export type HotStoreGap = {
+  stream: string;
+  fromSeq: number;
+  toSeq: number;
+  reason: 'pending' | HotCopyFailureReason;
+  recordedAt: string;
+};
+
+/**
+ * The fate `acceptBatch` reports to a previous-build caller: exactly the `accepted` and `retry`
+ * shapes that build was written against, now meaning direct delivery to both sinks succeeded or
+ * failed.
+ */
+export type StreamOutcome =
+  | {
+      kind: 'accepted';
+      stream: string;
+      fromSeq: number;
+      toSeq: number;
+      hash: string;
+      archive: 'written' | 'existing';
+      hotCopy: 'delivered' | 'owed';
+    }
+  | {
+      kind: 'retry';
+      stream: string;
+      fromSeq: number;
+      reason: 'gap' | 'archive';
+      delaySeconds: number;
+      headAdvancedAt: number | null;
+    };
+
+type DrainLane = { remaining: boolean; failed: boolean };
+
+/**
+ * Where each legacy lane's next slice starts: the last key the previous slice attempted, per
+ * lane, persisted after every slice. A slice that finds nothing after its cursor wraps to the
+ * first key, so rows a slice could not deliver are retried on a later pass without ever hiding
+ * the rows behind them. `next` is which lane the next alarm runs first, flipped and persisted
+ * at the start of every alarm: one lane's slow first row can spend one alarm's shared deadline,
+ * but never two in a row.
+ */
+type LegacyLane = 'pending' | 'hot';
+type LegacyCursor = { pending: string | null; hot: string | null; next: LegacyLane };
+
+/** The durable drained marker: written and logged once, after legacy work reaches zero. */
+type LegacyDrained = { stream: string; at: number };
+
+/**
+ * The one-way drain of the state the previous relay build left in this object. New queue and DLQ
+ * deliveries no longer come here: they write directly to R2 and Axiom and ack only after both.
+ * What remains is three kinds of legacy custody, each finished on its own original terms and then
+ * deleted from this object's storage (never from R2):
+ *
+ * - `pending:` rows, batches held whole because they arrived out of order. Each is validated
+ *   (envelope, stream and range identity, canonical content hash) and delivered to both sinks
+ *   with `deliverBatch`, in storage order and regardless of sequence order: the missing range a
+ *   row once waited for no longer matters. The row is deleted only after both sinks confirm.
+ * - `hot_copy:` rows, ranges already in the legacy chain archive whose Axiom copy was still
+ *   owed. Each is delivered from its original chain archive object, which is read but never
+ *   rewritten or deleted. `hot_copy_parked:` rows are a manual-resend record of the previous
+ *   build: they are left exactly as stored and never resent here.
+ * - dead-letter backup rows already held, drained to their existing immutable keys by
+ *   `stream/dead-letter-backup`. No new backup is admitted.
+ *
+ * Failures are logged and retried from the alarm; nothing here pages, orders, or stores a new
+ * batch. The class keeps its name so every existing actor, including streams no registry lists,
+ * is this code after deploy and drains itself from its stored alarm, its constructor watchdog,
+ * or `resumeLegacyDrain`.
+ *
+ * Quarantined old evidence is never disposed of here: an invalid held row, a `hot_copy_parked:`
+ * row and a parked dead-letter backup row keep their exact retained bytes. The one-time
+ * `legacy_drained` marker therefore means only that no deliverable legacy work remains — while
+ * any parked retained bytes remain in an actor, they bar removing this class (and its storage)
+ * until an operator has dealt with them.
+ */
+export class StreamDO extends DurableObject<Env> {
+  // Serialises alarm runs and stray previous-build calls inside the instance: R2 and fetch
+  // awaits open the input gate, so without it two runs could deliver and delete the same row.
+  private tail: Promise<unknown> = Promise.resolve();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Any legacy row must keep a wake across eviction: the alarm that would serve it may have
+    // been consumed by an unrelated run before this instance was evicted. One bounded listing
+    // per lane on cold initialisation only, never trusting a counter a crash could strand.
+    void ctx.blockConcurrencyWhile(async () => {
+      if (await this.hasLegacyWork()) {
+        if ((await this.ctx.storage.getAlarm()) === null) {
+          await this.ctx.storage.setAlarm(Date.now());
+        }
+      } else {
+        // A crash between the last row's deletion and its marker heals here.
+        await this.noteDrainedIfDone();
+      }
+    });
+  }
+
+  /**
+   * Previous-build queue workers still in flight during the deploy call this RPC and must get a
+   * proper `accepted` outcome. It performs the same direct delivery as the new queue path (both
+   * sinks, no ordering, nothing stored here); `hash` is the batch's canonical content digest.
+   * A failed delivery answers `retry`, so that worker retries the message as it always did.
+   */
+  acceptBatch(batch: AuditBatch, _custody = false): Promise<StreamOutcome> {
+    return this.serialised(async () => {
+      const retry: StreamOutcome = {
+        kind: 'retry',
+        stream: batch.stream,
+        fromSeq: batch.fromSeq,
+        reason: 'archive',
+        delaySeconds: LEGACY_DRAIN_RETRY_MS / 1000,
+        headAdvancedAt: null,
+      };
+      // Only this stream's owner writes for it, as under the previous build: a misrouted call
+      // writes nothing and the caller retries the message.
+      if (!this.ownsStream(batch.stream)) {
+        console.error(
+          JSON.stringify({
+            event: 'audit_relay.legacy_accept_misrouted',
+            stream: batch.stream,
+            fromSeq: batch.fromSeq,
+            toSeq: batch.toSeq,
+          })
+        );
+        return retry;
+      }
+      try {
+        const { archive } = await deliverBatch(this.env, batch);
+        return {
+          kind: 'accepted',
+          stream: batch.stream,
+          fromSeq: batch.fromSeq,
+          toSeq: batch.toSeq,
+          hash: await sha256Hex(canonicalJson(batch)),
+          archive,
+          hotCopy: 'delivered',
+        } satisfies StreamOutcome;
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: 'audit_relay.legacy_accept_failed',
+            stream: batch.stream,
+            fromSeq: batch.fromSeq,
+            toSeq: batch.toSeq,
+            error: errorName(error),
+          })
+        );
+        return retry;
+      }
+    });
+  }
+
+  /**
+   * Re-arms this actor's drain for the hourly coordinator: an actor whose alarm was lost (or
+   * that no listing discovered at deploy) gets a wake now when it still holds legacy work. An
+   * actor with no work — for example one the coordinator found only through its old R2 keys,
+   * with zero rows ever held — records its one-time drained marker instead. `stream` is
+   * optional so previous-build fixtures keep calling it bare; when supplied it must name this
+   * object, and a misrouted call changes and marks nothing.
+   */
+  resumeLegacyDrain(stream?: string): Promise<void> {
+    return this.serialised(async () => {
+      if (stream !== undefined) {
+        if (!this.ownsStream(stream)) {
+          console.error(JSON.stringify({ event: 'audit_relay.legacy_resume_misrouted', stream }));
+          return;
+        }
+        await this.noteStream(stream);
+      }
+      if (await this.hasLegacyWork()) {
+        // A retry of this wake must not replace a failed delivery's scheduled backoff.
+        if ((await this.ctx.storage.getAlarm()) === null) {
+          await this.ctx.storage.setAlarm(Date.now());
+        }
+      } else {
+        await this.noteDrainedIfDone(stream);
+      }
+    });
+  }
+
+  async alarm(): Promise<void> {
+    await this.serialised(async () => {
+      // Before any I/O, keep a watchdog wake while rows remain: the alarm that woke this run is
+      // already consumed, and a kill mid-run must not strand custody.
+      if (await this.hasLegacyWork()) {
+        await this.armAt(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
+      }
+
+      try {
+        const deadline = Date.now() + LEGACY_DRAIN_BUDGET_MS;
+        const stored = await this.ctx.storage.get<Partial<LegacyCursor>>(LEGACY_CURSOR_KEY);
+        const cursor: LegacyCursor = {
+          pending: stored?.pending ?? null,
+          hot: stored?.hot ?? null,
+          next: stored?.next ?? 'pending',
+        };
+        const firstLane = cursor.next;
+        cursor.next = firstLane === 'pending' ? 'hot' : 'pending';
+        await this.ctx.storage.put(LEGACY_CURSOR_KEY, cursor);
+        const runPending = (): Promise<DrainLane> =>
+          this.drainLane<PendingRow>(
+            'pending',
+            PENDING_PREFIX,
+            cursor,
+            deadline,
+            (key, row) => this.deliverPendingRow(key, row),
+            () => this.clearPendingBookkeeping()
+          );
+        const runHot = (): Promise<DrainLane> =>
+          this.drainLane<HotStoreGap>(
+            'hot',
+            HOT_COPY_PREFIX,
+            cursor,
+            deadline,
+            (key, row) => this.deliverHotRow(key, row),
+            () =>
+              Promise.all([
+                this.ctx.storage.delete(HOT_STATE_KEY),
+                this.ctx.storage.delete(UNREADABLE_KEY),
+              ]).then(() => undefined)
+          );
+        let pending: DrainLane;
+        let hot: DrainLane;
+        if (firstLane === 'pending') {
+          pending = await runPending();
+          hot = await runHot();
+        } else {
+          hot = await runHot();
+          pending = await runPending();
+        }
+        const lanes = [pending, hot];
+        const dues: number[] = [];
+        if (lanes.some(lane => lane.remaining && !lane.failed)) dues.push(Date.now());
+        if (lanes.some(lane => lane.failed)) dues.push(Date.now() + LEGACY_DRAIN_RETRY_MS);
+        if (lanes.some(lane => lane.remaining)) dues.push(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
+        if (dues.length > 0) await this.armAt(Math.min(...dues));
+      } finally {
+        // The backup lane is retention only and runs even when a drain lane threw, so a stuck
+        // stream never holds a dead letter's bytes back from R2.
+        const retained = await this.ctx.storage.get<backup.BackupCounters>(
+          backup.DEAD_LETTER_BACKUP_COUNTERS_KEY
+        );
+        const due = await backup.drain(this.backupContext(), retained);
+        if (due !== null) await this.armAt(due);
+      }
+      await this.noteDrainedIfDone();
+    });
+  }
+
+  private backupContext(): backup.BackupContext {
+    return {
+      storage: this.ctx.storage,
+      bucket: this.env.AUDIT_ARCHIVE,
+      ownsStream: name => this.ownsStream(name),
+      backoffMs,
+    };
+  }
+
+  private serialised<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.tail.then(work, work);
+    this.tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  /**
+   * One bounded slice of one legacy lane, shared by the pending and hot-copy drains. The slice
+   * starts after the lane's persisted cursor (the last key the previous slice attempted) and
+   * attempts at most `LEGACY_DRAIN_ROWS_PER_ALARM` rows within the alarm's deadline, always
+   * attempting its first row. The cursor is persisted after the slice — as the last attempted
+   * key, or null once the lane is empty — so a slice full of corrupt or rejected rows advances
+   * past them and the next alarm reaches their successors; a slice that finds nothing after
+   * its cursor wraps to the first key, where those rows are retried. A row counts delivered
+   * only once `deliver` has removed it; everything else stays exactly as stored.
+   */
+  private async drainLane<Row extends { stream: string }>(
+    lane: LegacyLane,
+    prefix: string,
+    cursor: LegacyCursor,
+    deadline: number,
+    deliver: (key: string, row: Row) => Promise<boolean>,
+    clearBookkeeping: () => Promise<void>
+  ): Promise<DrainLane> {
+    const after = cursor[lane];
+    let listed = await this.ctx.storage.list<Row>({
+      prefix,
+      limit: LEGACY_DRAIN_ROWS_PER_ALARM + 1,
+      ...(after !== null ? { startAfter: after } : {}),
+    });
+    if (listed.size === 0 && after !== null) {
+      listed = await this.ctx.storage.list<Row>({
+        prefix,
+        limit: LEGACY_DRAIN_ROWS_PER_ALARM + 1,
+      });
+    }
+    const entries = [...listed.entries()];
+    if (entries.length === 0) {
+      cursor[lane] = null;
+      await this.ctx.storage.put(LEGACY_CURSOR_KEY, cursor);
+      await clearBookkeeping();
+      return { remaining: false, failed: false };
+    }
+
+    let failed = false;
+    let attempted = 0;
+    let lastAttempted: string | null = null;
+    for (const [key, row] of entries.slice(0, LEGACY_DRAIN_ROWS_PER_ALARM)) {
+      if (attempted > 0 && Date.now() >= deadline) break;
+      attempted += 1;
+      lastAttempted = key;
+      if (!(await deliver(key, row))) failed = true;
+    }
+    cursor[lane] = lastAttempted;
+    await this.ctx.storage.put(LEGACY_CURSOR_KEY, cursor);
+
+    const remaining = (await this.ctx.storage.list({ prefix, limit: 1 })).size > 0;
+    if (!remaining) {
+      cursor[lane] = null;
+      await this.ctx.storage.put(LEGACY_CURSOR_KEY, cursor);
+      await clearBookkeeping();
+    }
+    return { remaining, failed };
+  }
+
+  /**
+   * Delivers one held `pending:` row to both sinks with no sequence condition: a row the
+   * previous build held behind a gap migrates now. True only once `deliverBatch` has proved
+   * both sinks and the row is deleted; any failure or invalid row stays exactly as stored for
+   * the retry wake.
+   */
+  private async deliverPendingRow(key: string, row: PendingRow): Promise<boolean> {
+    const batch = await this.validPendingBatch(key, row);
+    if (batch === null) return false;
+    await this.noteStream(row.stream);
+    try {
+      const { archive } = await deliverBatch(this.env, batch, row.envelope);
+      await this.removePendingRow(key, row);
+      console.log(
+        JSON.stringify({
+          event: 'audit_relay.legacy_pending_delivered',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          archive,
+        })
+      );
+      return true;
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.legacy_pending_failed',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          error: errorName(error),
+        })
+      );
+      return false;
+    }
+  }
+
+  /**
+   * The batch a held row may deliver, or null when the row is not intact: its key must be its own
+   * `fromSeq` key in this (the owning) object, the envelope must decode to the row's stream and
+   * range, and that batch's canonical hash must equal the digest stored with the row. An invalid
+   * row is logged and kept byte for byte, never delivered and never dropped.
+   */
+  private async validPendingBatch(key: string, row: PendingRow): Promise<AuditBatch | null> {
+    const invalid = (reason: string): null => {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.legacy_pending_invalid',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          reason,
+        })
+      );
+      return null;
+    };
+    if (
+      !(row.envelope instanceof Uint8Array) ||
+      row.envelope.byteLength > AUDIT_BATCH_MAX_COMPRESSED_BYTES ||
+      key !== pendingKey(row.fromSeq) ||
+      !Number.isSafeInteger(row.fromSeq) ||
+      !Number.isSafeInteger(row.toSeq)
+    ) {
+      return invalid('payload');
+    }
+    let batch: AuditBatch;
+    try {
+      batch = await decodeAuditBatch(row.envelope);
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.legacy_pending_invalid',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          reason: 'undecodable',
+          error: errorName(error),
+        })
+      );
+      return null;
+    }
+    if (batch.stream !== row.stream || batch.fromSeq !== row.fromSeq || batch.toSeq !== row.toSeq) {
+      return invalid('identity');
+    }
+    if (!this.ownsStream(row.stream)) return invalid('identity');
+    if ((await sha256Hex(canonicalJson(batch))) !== row.digest) return invalid('digest');
+    return batch;
+  }
+
+  /**
+   * Removes one delivered row and its accounting in one atomic write. Only the row's own key is
+   * deleted: R2 objects are evidence and are never deleted by this drain.
+   */
+  private async removePendingRow(key: string, row: PendingRow): Promise<void> {
+    const counters = (await this.ctx.storage.get<PendingCounters>(PENDING_COUNTERS_KEY)) ?? {
+      rows: 0,
+      bytes: 0,
+    };
+    await Promise.all([
+      this.ctx.storage.delete(key),
+      this.ctx.storage.put<PendingCounters>(PENDING_COUNTERS_KEY, {
+        rows: Math.max(0, counters.rows - 1),
+        bytes: Math.max(0, counters.bytes - row.envelope.byteLength),
+      }),
+    ]);
+  }
+
+  /** Deletes the previous build's pending bookkeeping once no held row remains. */
+  private async clearPendingBookkeeping(): Promise<void> {
+    await Promise.all([
+      this.ctx.storage.delete(PENDING_COUNTERS_KEY),
+      this.ctx.storage.delete(PENDING_STATE_KEY),
+      this.ctx.storage.delete(PENDING_CURSOR_KEY),
+    ]);
+  }
+
+  /**
+   * Delivers one owed `hot_copy:` row from its original legacy chain archive object. The
+   * archive object is only read; its bytes stay as the previous build wrote them. True only
+   * once Axiom has proved the ingest and the row is deleted; a missing, corrupt or mismatched
+   * archive object keeps the row for the retry wake (logged, never parked here).
+   * `hot_copy_parked:` rows are not listed by the lane and never resent.
+   */
+  private async deliverHotRow(key: string, row: HotStoreGap): Promise<boolean> {
+    const batch = await this.legacyHotBatch(key, row);
+    if (batch === null) return false;
+    await this.noteStream(row.stream);
+    try {
+      // Axiom only: the range is already archived in its legacy chain object, and no new R2
+      // object is written for it.
+      await deliverAxiom(this.env, batch.events);
+      await this.ctx.storage.delete(key);
+      console.log(
+        JSON.stringify({
+          event: 'audit_relay.legacy_hot_copy_delivered',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+        })
+      );
+      return true;
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.legacy_hot_copy_failed',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          error: errorName(error),
+        })
+      );
+      return false;
+    }
+  }
+
+  /**
+   * The archived batch one owed row may deliver, or null: the row must be stored under its own
+   * `toSeq` key in this (the owning) object, and the bounded read of its legacy chain archive
+   * object must decode to the row's exact stream and range. A read failure is logged and the
+   * row stays for the retry wake.
+   */
+  private async legacyHotBatch(key: string, row: HotStoreGap): Promise<AuditBatch | null> {
+    const invalid = (reason: string): null => {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.legacy_hot_copy_invalid',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          reason,
+        })
+      );
+      return null;
+    };
+    if (
+      key !== hotCopyKey(row.toSeq) ||
+      !Number.isSafeInteger(row.fromSeq) ||
+      !Number.isSafeInteger(row.toSeq) ||
+      !this.ownsStream(row.stream)
+    ) {
+      return invalid('identity');
+    }
+    let read: ArchivedRead;
+    try {
+      read = await readArchivedObjectBounded(
+        this.env.AUDIT_ARCHIVE,
+        archiveObjectKey(row.stream, row.toSeq)
+      );
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.legacy_hot_copy_invalid',
+          stream: row.stream,
+          fromSeq: row.fromSeq,
+          toSeq: row.toSeq,
+          reason: 'archive_unavailable',
+          error: errorName(error),
+        })
+      );
+      return null;
+    }
+    if (read.kind !== 'ok') return invalid(read.kind);
+    const { batch } = read.object;
+    if (batch.stream !== row.stream || batch.fromSeq !== row.fromSeq || batch.toSeq !== row.toSeq) {
+      return invalid('identity');
+    }
+    return batch;
+  }
+
+  /**
+   * Remembers which stream this actor drains, from a validated row or an ownership-checked
+   * resume call. The object's id cannot be reversed to a name, so without this an actor that
+   * deleted its last row could no longer say whose drain finished.
+   */
+  private async noteStream(stream: string): Promise<void> {
+    if ((await this.ctx.storage.get<string>(LEGACY_STREAM_KEY)) !== stream) {
+      await this.ctx.storage.put(LEGACY_STREAM_KEY, stream);
+    }
+  }
+
+  /**
+   * The one-time drained marker. Written (durably, before the log line) only once legacy work
+   * is zero and the stream is known — from `streamHint`, a validated row recorded by
+   * `noteStream`, in that order. An actor with old R2 keys but no rows ever held is covered by
+   * the coordinator's `resumeLegacyDrain(stream)`; an actor that held only pending rows is
+   * covered by the stream its last delivered row recorded. Parked retained bytes do not block
+   * the marker and are never deleted to earn it: they bar later class removal, not this log.
+   */
+  private async noteDrainedIfDone(streamHint?: string): Promise<void> {
+    if ((await this.ctx.storage.get<LegacyDrained>(LEGACY_DRAINED_KEY)) !== undefined) return;
+    if (await this.hasLegacyWork()) return;
+    const stream = streamHint ?? (await this.ctx.storage.get<string>(LEGACY_STREAM_KEY));
+    if (stream === undefined) return;
+    await this.ctx.storage.put<LegacyDrained>(LEGACY_DRAINED_KEY, {
+      stream,
+      at: Date.now(),
+    });
+    console.log(JSON.stringify({ event: 'audit_relay.legacy_drained', stream, count: 0 }));
+  }
+
+  /** True while this actor holds any legacy row the alarm still owes work to. */
+  private async hasLegacyWork(): Promise<boolean> {
+    const [pending, hot, retained] = await Promise.all([
+      this.ctx.storage.list({ prefix: PENDING_PREFIX, limit: 1 }),
+      this.ctx.storage.list({ prefix: HOT_COPY_PREFIX, limit: 1 }),
+      this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
+    ]);
+    return pending.size > 0 || hot.size > 0 || backup.needsWake(retained);
+  }
+
+  /** This object is the namespace's stable id for `stream`; no network. */
+  private ownsStream(stream: string): boolean {
+    return this.ctx.id.equals(this.env.AUDIT_STREAM.idFromName(stream));
+  }
+
+  /** Moves the one alarm earlier when `due` is sooner; never delays an earlier wake. */
+  private async armAt(due: number): Promise<void> {
+    if (!Number.isFinite(due)) return;
+    const scheduled = await this.ctx.storage.getAlarm();
+    if (scheduled === null || scheduled > due) await this.ctx.storage.setAlarm(due);
+  }
+}
+
+/** One held row's key: zero-padded so a listing is sequence order, as the previous build wrote it. */
+function pendingKey(fromSeq: number): string {
+  return `${PENDING_PREFIX}${String(fromSeq).padStart(12, '0')}`;
+}
+
+/** One owed hot-copy row's key, keyed by its `toSeq` as the previous build wrote it. */
+function hotCopyKey(toSeq: number): string {
+  return `${HOT_COPY_PREFIX}${String(toSeq).padStart(12, '0')}`;
+}
+
+/** 30 s, 60 s, 120 s … capped at 15 minutes, each scaled by a jitter in [0.5, 1). */
+export function backoffMs(attempts: number): number {
+  const capped = Math.min(30_000 * 2 ** Math.max(attempts - 1, 0), 15 * 60 * 1000);
+  return Math.floor(capped * (0.5 + Math.random() / 2));
+}
+
+export function getStreamDOStub(
+  env: Pick<Env, 'AUDIT_STREAM'>,
+  stream: string
+): DurableObjectStub<StreamDO> {
+  return env.AUDIT_STREAM.getByName(stream);
+}

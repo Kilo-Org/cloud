@@ -39,6 +39,8 @@ After startup or reuse, obtain actual ports from `.dev-port`, `pnpm dev:status -
 
 A worktree on a port offset runs its own database container and starts empty. Run `pnpm test:db` for migrations, then seed the data the task needs. Read the connection string from this worktree's `.env.local`; never assume port 5432.
 
+The model catalog also starts empty, so gateway routing, model lists, and admin custom LLM saves fail until it is filled (the web log shows `[getGatewayModels] no OpenRouter models found in the database`). Sign in as an admin (see "Fake login"), open `/admin/gateway`, and on the Sync Providers tab run **Metadata cache refresh**, then **Provider and model sync**. These syncs fetch live upstream catalogs, so they are not a `pnpm dev:seed` topic. The crons in `apps/web/vercel.json` run every 5 minutes only on Vercel, and nothing schedules them locally, so run these by hand.
+
 Run `pnpm test:db` before `pnpm test` in a worktree. It writes this worktree's database to `apps/web/.env.test.local`, which is the only file the Jest setup loads that can hold it. Without that file, Jest runs against port 5432 and drops a sibling worktree's test databases.
 
 ## Fake login
@@ -50,6 +52,16 @@ http://localhost:<reported-port>/users/sign_in?fakeUser=<fake-email>&callbackPat
 ```
 
 Always set `callbackPath` to destination page. Build `<fake-email>` as `kilo-<username>-<time including seconds>@example.com`, where username comes from home directory. For admin access, email must end in `@admin.example.com`. Wait for account-creation spinner to finish. Open admin panel from top-right account menu.
+
+A fake-login URL keeps an existing session. To switch users, sign out at `http://localhost:<reported-port>/api/auth/signout` first.
+
+Admin pages ask for a passkey when `ADMIN_STEP_UP_ENABLED=true`. Exporting the variable in the shell does not reach running services. To browse admin pages locally, add `ADMIN_STEP_UP_ENABLED=false` to `apps/web/.env.development.local`, run `pnpm dev:restart nextjs`, and remove the line when done.
+
+## Browser testing
+
+Run Playwright headless. Open a visible browser window only when the user asks for one.
+
+Organization request log details show provider routing only when `R2_ACCOUNT_ID` and the `R2_AI_PROVIDER_METADATA_*` variables in `.env.local` are set; there is no local emulator.
 
 ## Service management
 

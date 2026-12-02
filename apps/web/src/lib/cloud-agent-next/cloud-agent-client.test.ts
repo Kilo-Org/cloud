@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as TrpcClientModule from '@trpc/client';
 import type * as CloudAgentClientModule from './cloud-agent-client';
 import {
@@ -23,7 +23,13 @@ import type {
 
 const mockCreateTRPCClient = jest.fn(() => ({}));
 const mockHttpLink =
-  jest.fn<(options: { url: string; headers: () => Record<string, string> }) => undefined>();
+  jest.fn<
+    (options: {
+      url: string;
+      headers: (input: { op: { path: string } }) => Promise<Record<string, string>>;
+      fetch: typeof fetch;
+    }) => undefined
+  >();
 const mockCaptureException = jest.fn();
 const mockGetWorktreeChanges =
   jest.fn<(input: { cloudAgentSessionId: string }) => Promise<unknown>>();
@@ -36,11 +42,9 @@ import type * as SentryModule from '@sentry/nextjs';
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: jest.fn(() => 'http://cloud-agent-next'),
-}));
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
+  getEnvVariable: jest.fn((name: string) =>
+    name === 'CLOUD_AGENT_NEXT_API_URL' ? 'http://cloud-agent-next' : (process.env[name] ?? '')
+  ),
 }));
 
 jest.mock('@trpc/client', () => ({
@@ -90,6 +94,17 @@ const {
   createCloudAgentNextClientForModel,
 } = clientModule;
 
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
+
 beforeEach(() => {
   mockCreateCloudAgentNextClient.mockClear();
   mockCreateSkippedBalanceCheckCloudAgentNextClient.mockClear();
@@ -104,6 +119,27 @@ const realCloudAgentClientModule =
   jest.requireActual<typeof CloudAgentClientModule>('./cloud-agent-client');
 const { CloudAgentNextClient, createSkippedBalanceCheckCloudAgentNextClient } =
   realCloudAgentClientModule;
+
+describe('CloudAgentNextClient interruptSession', () => {
+  it.each([
+    ['CONFLICT', 'Could not stop workspace preparation. Try Stop again.', 0],
+    ['CONFLICT', 'Unexpected conflict', 1],
+    ['INTERNAL_SERVER_ERROR', 'Stop failed', 1],
+  ] as const)('captures %s (%s) in Sentry %i times', async (code, message, captures) => {
+    const error = Object.assign(new TRPCClientError(message), { data: { code } });
+    const mutate = jest.fn<() => Promise<never>>().mockRejectedValueOnce(error);
+    mockCreateTRPCClient.mockReturnValueOnce({ interruptSession: { mutate } });
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const client = new CloudAgentNextClient('control-token');
+      await expect(client.interruptSession('workspace-test')).rejects.toBe(error);
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      expect(captureException).toHaveBeenCalledTimes(captures);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+});
 
 describe('CloudAgentNextClient DO session history', () => {
   const input = {
@@ -173,8 +209,8 @@ describe('CloudAgentNextClient review message results', () => {
     mockCreateTRPCClient.mockReturnValueOnce({ getMessageResult: { query } });
   });
 
-  it('returns terminal assistant text and timestamps', async () => {
-    query.mockResolvedValue({
+  it('returns terminal assistant text, timestamps, branch, and preparation', async () => {
+    const result = {
       ...input,
       status: 'completed',
       createdAt: 1,
@@ -183,40 +219,37 @@ describe('CloudAgentNextClient review message results', () => {
       terminalAt: 4,
       completionSource: 'assistant_message_event',
       gateResult: 'pass',
+      branch: '',
+      preparation: { status: 'completed' },
       assistant: { messageId: 'msg_abcdef123456ABCDEF123456', text: 'terminal text' },
-    });
-    await expect(new CloudAgentNextClient('token').getMessageResult(input)).resolves.toEqual({
-      ...input,
-      status: 'completed',
-      createdAt: 1,
-      queuedAt: 2,
-      acceptedAt: 3,
-      terminalAt: 4,
-      completionSource: 'assistant_message_event',
-      gateResult: 'pass',
-      assistant: { messageId: 'msg_abcdef123456ABCDEF123456', text: 'terminal text' },
-    });
+    };
+    query.mockResolvedValue(result);
+    await expect(new CloudAgentNextClient('token').getMessageResult(input)).resolves.toEqual(
+      result
+    );
     expect(query).toHaveBeenCalledWith(input);
   });
 
-  it('tolerates a newer Worker field without dropping the known result', async () => {
+  it('tolerates newer Worker fields at the top level and inside preparation', async () => {
     query.mockResolvedValue({
       ...input,
       status: 'completed',
       createdAt: 1,
       assistant: { messageId: 'msg_abcdef123456ABCDEF123456', text: 'terminal text' },
       futureLifecycleField: 'added by a newer Worker',
+      preparation: { status: 'completed', futurePreparationField: 'added by a newer Worker' },
     });
     await expect(new CloudAgentNextClient('token').getMessageResult(input)).resolves.toEqual({
       ...input,
       status: 'completed',
       createdAt: 1,
       assistant: { messageId: 'msg_abcdef123456ABCDEF123456', text: 'terminal text' },
+      preparation: { status: 'completed' },
     });
   });
 
-  it('preserves a terminal failure without stripping it to status', async () => {
-    query.mockResolvedValue({
+  it('preserves a legacy failure without a stage and returns safe preparation details', async () => {
+    const result = {
       ...input,
       status: 'failed',
       createdAt: 1,
@@ -228,20 +261,16 @@ describe('CloudAgentNextClient review message results', () => {
         message: 'safe failure',
         retryable: true,
       },
-    });
-    await expect(new CloudAgentNextClient('token').getMessageResult(input)).resolves.toEqual({
-      ...input,
-      status: 'failed',
-      createdAt: 1,
-      terminalAt: 2,
-      completionSource: 'wrapper_failure',
-      failure: {
-        code: 'workspace_setup_failed',
-        subtype: 'git_clone_timeout',
-        message: 'safe failure',
-        retryable: true,
+      preparation: {
+        status: 'failed',
+        failedStepLabel: 'Clone repository',
+        reason: 'Clone timed out',
       },
-    });
+    };
+    query.mockResolvedValue(result);
+    await expect(new CloudAgentNextClient('token').getMessageResult(input)).resolves.toEqual(
+      result
+    );
   });
 
   it('distinguishes the exact message-not-found response from missing sessions', async () => {
@@ -349,6 +378,19 @@ describe('CloudAgentNextClient getEgressAudit', () => {
       records: audit.records.map(record => ({ ...record, url: 'https://example.com/private' })),
     });
     await expect(new CloudAgentNextClient('token').getEgressAudit(input)).resolves.toEqual(audit);
+  });
+
+  it('sends only the session, pagination and organization pin', async () => {
+    query.mockResolvedValue(audit);
+    await new CloudAgentNextClient('token').getEgressAudit({
+      ...input,
+      organizationId: '87654321-4321-4321-8321-cba987654321',
+      unexpected: 'dropped',
+    } as CloudAgentClientModule.GetEgressAuditInput);
+    expect(query).toHaveBeenCalledWith({
+      ...input,
+      organizationId: '87654321-4321-4321-8321-cba987654321',
+    });
   });
 
   it.each([
@@ -770,8 +812,11 @@ describe('createSkippedBalanceCheckCloudAgentNextClient', () => {
     expect(mockHttpLink).toHaveBeenCalledWith({
       url: 'http://cloud-agent-next/trpc',
       headers: expect.any(Function),
+      fetch: expect.any(Function),
     });
-    expect(mockHttpLink.mock.calls[0]?.[0].headers()).toEqual({
+    expect(
+      await mockHttpLink.mock.calls[0]?.[0].headers({ op: { path: 'prepareSession' } })
+    ).toEqual({
       Authorization: `Bearer ${token}`,
       'x-skip-balance-check': 'true',
       'x-internal-api-key': 'test-secret',
@@ -1205,7 +1250,9 @@ describe('CloudAgentNextClient.deleteWorktree', () => {
         cleanup: 'complete',
       });
       expect(mutate).toHaveBeenCalledWith(input);
-      expect(mockHttpLink.mock.calls[0]?.[0].headers()).toEqual({
+      expect(
+        await mockHttpLink.mock.calls[0]?.[0].headers({ op: { path: 'deleteWorktree' } })
+      ).toEqual({
         Authorization: 'Bearer auth-token',
         'x-internal-api-key': 'test-secret',
       });
@@ -1524,5 +1571,44 @@ describe('CloudAgentNextClient.getPendingInteractions', () => {
     await expect(client.getPendingInteractions(cloudAgentSessionId)).resolves.toEqual(pending);
     expect(query).toHaveBeenCalledWith({ cloudAgentSessionId });
     expect(captureException).not.toHaveBeenCalled();
+  });
+});
+
+describe('CloudAgentNextClient endpoint capture', () => {
+  it('reports a failing endpoint without an extra payload when it has none', async () => {
+    const error = new Error('Worker unavailable');
+    const query = jest.fn(async () => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ health: { query } });
+
+    await expect(new CloudAgentNextClient('auth-token').health()).rejects.toBe(error);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledTimes(1);
+    const [capturedError, context] = captureException.mock.calls[0] ?? [];
+    expect(capturedError).toBe(error);
+    // A present `extra: undefined` passes toHaveBeenCalledWith, so compare the keys.
+    expect(Object.keys(context ?? {})).toEqual(['tags']);
+    expect(context).toEqual({
+      tags: { source: 'cloud-agent-next-client', endpoint: 'health' },
+    });
+  });
+
+  it('passes the endpoint extra payload through unchanged', async () => {
+    const error = new Error('Worker unavailable');
+    const createTerminal = jest.fn(async (_input: { cloudAgentSessionId: string }) => {
+      throw error;
+    });
+    mockCreateTRPCClient.mockReturnValueOnce({ createTerminal: { mutate: createTerminal } });
+    const cloudAgentSessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
+
+    await expect(
+      new CloudAgentNextClient('auth-token').createTerminal({ cloudAgentSessionId })
+    ).rejects.toBe(error);
+    expect(createTerminal).toHaveBeenCalledWith({ cloudAgentSessionId });
+    expect(captureException).toHaveBeenCalledWith(error, {
+      tags: { source: 'cloud-agent-next-client', endpoint: 'createTerminal' },
+      extra: { cloudAgentSessionId },
+    });
   });
 });

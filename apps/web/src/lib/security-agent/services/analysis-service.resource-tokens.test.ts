@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, type SecurityFinding } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 import { getSecurityFindingById } from '../db/security-findings';
 import { triageSecurityFinding } from './triage-service';
@@ -125,11 +125,11 @@ it.each([
     expect(persisted.api_token_pepper).toBeNull();
     const gatewayClaims = jwt.verify(
       jest.mocked(triageSecurityFinding).mock.calls[0][0].authToken,
-      NEXTAUTH_SECRET
+      getEnvVariable('NEXTAUTH_SECRET')
     ) as jwt.JwtPayload;
     const cloudClaims = jwt.verify(
       jest.mocked(createCloudAgentNextClient).mock.calls[0][0],
-      NEXTAUTH_SECRET
+      getEnvVariable('NEXTAUTH_SECRET')
     ) as jwt.JwtPayload;
     expect(gatewayClaims.aud).toBe(gateway ? 'kilo-gateway' : undefined);
     expect(gatewayClaims.tokenPurpose).toBe(gateway ? 'delegated-workload' : undefined);

@@ -1,5 +1,6 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import type {
+  EnvironmentBuildInput,
   EnvironmentReference,
   EnvironmentRepositoryIdentity,
 } from '@kilocode/cloud-agent-profile';
@@ -13,6 +14,7 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
 import { z } from 'zod';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   ByocCredentialMissingError,
   fetchByocVercelCredential,
@@ -173,15 +175,20 @@ function allowedByocOwner(
 /**
  * Resolve the saved environment, repository and context allocation once, then
  * validate the provider it names. A missing saved choice falls back to the
- * native builder exactly as before.
+ * native builder exactly as before. The environment's saved allowlist skips
+ * the same saved defaults as a session of this environment, so the build and
+ * the session resolve the same provider.
  */
 export async function resolveEnvironmentBuildTarget(args: {
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   db: WorkerDb;
   reference: EnvironmentReference;
   repoFullName: string | undefined;
   commands: readonly string[];
   sandboxAllocation: string | null;
+  egressMode: EnvironmentBuildInput['egressMode'];
 }): Promise<BuildTargetResolution> {
   const { env, reference } = args;
   const repository = selectionRepository(reference, args.repoFullName);
@@ -192,15 +199,16 @@ export async function resolveEnvironmentBuildTarget(args: {
   const allocation = await resolveSavedSandboxAllocation({
     db: args.db,
     env,
+    ...(args.ctx === undefined ? {} : { ctx: args.ctx }),
     owner: selectionOwner(reference),
     repositoryType: repository.identity.platform,
-    environment: reference,
     ...(args.sandboxAllocation ? { environmentAllocation: args.sandboxAllocation } : {}),
     ...(target ? { target } : {}),
+    ...(args.egressMode === 'allowlist' ? { runtime: { egressMode: 'allowlist' } } : {}),
   });
 
   if (allocation !== undefined && getSandboxAllocationProvider(allocation) === 'vercel') {
-    return resolveVercelTarget(env, reference, allocation);
+    return resolveVercelTarget(env, reference, allocation, args.ctx);
   }
 
   if (!allowedNativeBuild(env)) {
@@ -219,7 +227,8 @@ export async function resolveEnvironmentBuildTarget(args: {
 async function resolveVercelTarget(
   env: Env,
   reference: EnvironmentReference,
-  allocation: SandboxAllocation
+  allocation: SandboxAllocation,
+  ctx?: SecretsExecutionContext
 ): Promise<BuildTargetResolution> {
   if (!allowedByocOwner(env, reference)) {
     return { ok: false, provider: 'vercel', reason: 'Vercel BYOC is not enabled for this owner' };
@@ -229,11 +238,12 @@ async function resolveVercelTarget(
     // ready base snapshot. It is decrypted only in the operation that uses it.
     const enrollment =
       reference.owner.type === 'organization'
-        ? await fetchByocVercelEnrollment(env, reference.owner.id)
-        : await fetchByocVercelEnrollmentForUser(env, reference.owner.id);
+        ? await fetchByocVercelEnrollment(env, reference.owner.id, ctx)
+        : await fetchByocVercelEnrollmentForUser(env, reference.owner.id, ctx);
     const credential = await fetchByocVercelCredential(
       env,
-      credentialInput(reference, enrollment.credentialId)
+      credentialInput(reference, enrollment.credentialId),
+      ctx
     );
     if (
       credential.setupStatus !== 'ready' ||

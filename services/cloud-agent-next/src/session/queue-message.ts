@@ -32,12 +32,18 @@ import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol
 import { preflightExistingPromptModel, preflightSessionRuntime } from './model-preflight.js';
 import {
   createRuntimeAuthorization,
+  RuntimeAuthorizationRevokedError,
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
-import { resolveSecret } from '../auth.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { fetchSessionMetadata } from './metadata.js';
 import jwt from 'jsonwebtoken';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
+import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
+import { runtimeTokenAudienceMode } from './runtime-authorization-persistence.js';
+import { renewWorkspaceAuthorityForUserSend } from './workspace-authority-renewal.js';
+import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 
 /** Retryable error codes that should map to 503 Service Unavailable. */
 const RETRYABLE_CODES: readonly RetryableResultCode[] = [
@@ -123,15 +129,37 @@ export type QueueMessageInput = {
 
 export type QueueMessageContext = {
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  executionCtx?: SecretsExecutionContext;
   userId: string;
   botId?: string;
   authToken?: string;
 };
 
+/**
+ * Checks this chat's own runtime authorization and recovers it when it has
+ * expired. A user send then also renews its workspace's expired Cloud Agent
+ * authority; the chat's authorization never stands in for the workspace's.
+ */
 export async function preflightRuntimeAuthorizationRecovery(
   cloudAgentSessionId: string,
   ctx: QueueMessageContext
 ): Promise<void> {
+  const workspaceSessionId = await preflightChatRuntimeAuthorization(cloudAgentSessionId, ctx);
+  await renewWorkspaceAuthorityForUserSend({
+    env: ctx.env,
+    ctx: ctx.executionCtx,
+    userId: ctx.userId,
+    authToken: ctx.authToken,
+    workspaceSessionId,
+  });
+}
+
+/** Returns the chat's workspace when the send may proceed on its authorization. */
+async function preflightChatRuntimeAuthorization(
+  cloudAgentSessionId: string,
+  ctx: QueueMessageContext
+): Promise<string | undefined> {
   if (!ctx.authToken) return;
   const claims = jwt.decode(ctx.authToken);
   if (
@@ -150,7 +178,7 @@ export async function preflightRuntimeAuthorizationRecovery(
   );
   // `legacy` is a credential-compatibility status for a stored authorization,
   // not the retired `agent_*` session plane.
-  if (state.state === 'legacy' || state.state === 'active') return;
+  if (state.state === 'legacy' || state.state === 'active') return state.workspaceSessionId;
   if (state.state === 'revoked') {
     logRuntimeAuthorizationDiagnostic(
       cloudAgentSessionId,
@@ -163,11 +191,13 @@ export async function preflightRuntimeAuthorizationRecovery(
     logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'delegation_expired');
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization expired' });
   }
-  if (!state.id) return;
+  if (!state.id) return state.workspaceSessionId;
   const expectedOldId = state.id;
   const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, cloudAgentSessionId);
-  if (!metadata || metadata.identity.userId !== ctx.userId) return;
-  const secret = await resolveSecret(ctx.env.NEXTAUTH_SECRET);
+  if (!metadata || metadata.identity.userId !== ctx.userId) return state.workspaceSessionId;
+  const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
+    () => null
+  );
   if (!secret)
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
   const created = await createRuntimeAuthorization({
@@ -176,7 +206,19 @@ export async function preflightRuntimeAuthorizationRecovery(
     connectionString: ctx.env.HYPERDRIVE.connectionString,
     resourceKind: 'cloud-agent-next',
     resourceId: metadata.identity.sessionId,
+    environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
+    ...runtimeAuthorizationLifetime(ctx.env),
+    audienceMode: runtimeTokenAudienceMode(ctx.env),
+    onAdmissionRejected: reason =>
+      logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'admission', reason),
     ...(metadata.identity.orgId ? { organizationId: metadata.identity.orgId } : {}),
+    onBindingRejected: reason =>
+      logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', reason),
+  }).catch((error: unknown) => {
+    if (error instanceof RuntimeAuthorizationRevokedError) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+    }
+    throw error;
   });
   const runtimeAuthorizationSeal = await sealRuntimeAuthorization(created.authorization, secret);
   const result = await withDORetry(
@@ -186,7 +228,8 @@ export async function preflightRuntimeAuthorizationRecovery(
         ownerId: ctx.userId,
         expectedOldId,
         runtimeAuthorizationSeal,
-        runtimeToken: created.token,
+        runtimeToken: created.tokens['kilo-api'],
+        runtimeTokens: created.tokens,
       }),
     'recoverExpiredRuntimeAuthorization'
   );
@@ -200,6 +243,7 @@ export async function preflightRuntimeAuthorizationRecovery(
       message: 'Runtime authorization recovery is waiting for the session runtime to become idle',
     });
   }
+  return state.workspaceSessionId;
 }
 
 /**
@@ -227,6 +271,7 @@ export async function preflightAndAdmitPromptMessage<T>(
 ): Promise<T> {
   await preflightSessionRuntime({
     env: ctx.env,
+    ctx: ctx.executionCtx,
     userId: ctx.userId,
     cloudAgentSessionId: input.cloudAgentSessionId,
     procedure,
@@ -234,6 +279,7 @@ export async function preflightAndAdmitPromptMessage<T>(
   await preflightRuntimeAuthorizationRecovery(input.cloudAgentSessionId, ctx);
   await preflightExistingPromptModel({
     env: ctx.env,
+    ctx: ctx.executionCtx,
     userId: ctx.userId,
     cloudAgentSessionId: input.cloudAgentSessionId,
     requestedModel: input.agent?.model,
@@ -269,6 +315,7 @@ async function queueControlPlaneMessage(
   try {
     payload = await buildControlPlaneMessagePayload({
       env: ctx.env,
+      ctx: ctx.executionCtx,
       userId: ctx.userId,
       sessionId,
       metadata,

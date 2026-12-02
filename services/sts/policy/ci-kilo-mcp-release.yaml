@@ -1,0 +1,18 @@
+# Kilo-Org/cloud's kilo-mcp release: the `tag` job of kilo-mcp-release.yml, called by
+# deploy-production.yml and run in GitHub environment release-kilo-mcp when the repository
+# variable CLOUD_MCP_RELEASE_KEY_SOURCE is `sts`. It reads the Kilo Maintainer app key, the one
+# private key that pushes the release tag; the release job installs nothing and runs no candidate
+# code before it. The production event exception is scoped to this workload (M64,
+# usesKiloMcpReleaseBundleException in src/policy/schema.ts).
+workload: ci-kilo-mcp-release
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: release-kilo-mcp
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: [KILOCODE_MAINTAINER_APP_KEY]

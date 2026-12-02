@@ -1,0 +1,136 @@
+name: kilo-app Changelog History
+
+# Rewrite the already-shipped changelog sections with the same notes rewrite the
+# Release workflow runs for a new build, and land the result through a PR.
+#
+# Manual because it spends model calls on history: the app already renders those
+# versions, and only a human decides that the curated wording is worth the diff.
+# The script is idempotent and writes no file when every version is already
+# curated, so a re-dispatch after a partial failure retries only the versions
+# that still carry commit subjects. `apps/mobile/CHANGELOG.md` is otherwise the
+# Release workflow's file; this is the one job allowed to rewrite it.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: kilo-app-changelog-history
+  cancel-in-progress: false
+
+jobs:
+  rewrite:
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 30
+    environment:
+      name: release-catalog-notes
+      deployment: false
+    permissions:
+      contents: write # push the rewrite branch
+      pull-requests: write # open or refresh its PR
+      issues: write # assign the PR
+      id-token: write
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+
+      - name: Read the changelog mint key from STS
+        id: sts-notes
+        if: vars.RELEASE_CATALOG_SECRET_SOURCE == 'sts'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-kilo-app-changelog-history
+          secrets: MCP_CATALOG_TOKEN_SECRET
+
+      # The token belongs to the internal benchmarking bot account. The rewrite
+      # step reports a missing token if minting fails. The service-token arm
+      # never retries with the shared secret.
+      - name: Mint changelog token
+        id: mint
+        continue-on-error: true
+        env:
+          MCP_CATALOG_MINT_AUTH: ${{ vars.RELEASE_CATALOG_SECRET_SOURCE == 'service-token' && vars.RELEASE_CATALOG_SECRET_SOURCE || 'legacy' }}
+          MCP_CATALOG_TOKEN_SECRET: ${{ vars.RELEASE_CATALOG_SECRET_SOURCE != 'service-token' && (steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}
+        run: bash scripts/ci/mcp-catalog-token.sh
+
+      - name: Rewrite the shipped sections
+        env:
+          KILO_CHANGELOG_API_KEY: ${{ steps.mint.outputs.token }}
+        run: |
+          set +e
+          env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL node scripts/kilo-app-changelog-rewrite-history.mjs 2>&1 | tee "$RUNNER_TEMP/kilo-app-history.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -eq 0 ]; then
+            exit 0
+          fi
+          # 3 is partial success: the versions it rewrote are in the file, and
+          # the PR below lands them. Only a run that rewrote nothing (1) or
+          # could not start (2) fails the job, so a dispatch never spends its
+          # model calls and then throws the result away.
+          if [ "$status" -ne 3 ]; then
+            exit "$status"
+          fi
+          {
+            echo '### Versions still carrying commit subjects'
+            echo ''
+            grep 'still need the rewrite' "$RUNNER_TEMP/kilo-app-history.log" || true
+            echo ''
+            echo 'They were left as they were; a re-dispatch retries only those.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or refresh the changelog PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- apps/mobile/CHANGELOG.md; then
+            echo "The shipped notes are already curated; nothing to land."
+            exit 0
+          fi
+          BRANCH=kilo-app-changelog-history
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -B "$BRANCH"
+          git add apps/mobile/CHANGELOG.md
+          git commit -m 'docs(kilo-app): curate the shipped changelog notes'
+          # The rewrite is idempotent, so the branch is replaced rather than
+          # appended: a re-dispatch after a partial failure lands the whole file
+          # once, not the failed versions twice.
+          git push --force origin "$BRANCH"
+          cat > "$RUNNER_TEMP/kilo-app-changelog-pr.md" <<EOF
+          ## What
+
+          Rewrites the shipped sections of apps/mobile/CHANGELOG.md as the release
+          notes the app renders: user outcomes under \`### New\`, policy changes under
+          \`### Changes\`, and the fix areas \`### Fixes\` names.
+
+          ## Why
+
+          The Release workflow now asks the gateway to rewrite a build's notes, so
+          history carries commit subjects while new builds carry outcomes. This is
+          the one-time rewrite of the versions that already shipped (run:
+          $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+
+          ## What to do
+
+          1. Required checks show as pending: PRs opened with the default GITHUB_TOKEN
+             do not trigger workflow runs. Close and reopen this PR to start CI.
+          2. Review and merge. Only apps/mobile/CHANGELOG.md changed; the app renders
+             the same two blocks either way, and a version whose rewrite failed kept
+             its commit subjects.
+          EOF
+          # A fork PR can name its head branch kilo-app-changelog-history too; only
+          # a PR from this repository is the changelog PR.
+          PR=$(gh pr list --head "$BRANCH" --state open --json number,isCrossRepository \
+            --jq '[.[] | select(.isCrossRepository | not)][0].number // empty')
+          if [ -n "$PR" ]; then
+            gh pr edit "$PR" --body-file "$RUNNER_TEMP/kilo-app-changelog-pr.md"
+            echo "Refreshed the changelog PR #$PR"
+          else
+            gh pr create --base main \
+              --head "$BRANCH" \
+              --title "docs(kilo-app): curate the shipped changelog notes" \
+              --body-file "$RUNNER_TEMP/kilo-app-changelog-pr.md" \
+              --assignee iscekic
+          fi

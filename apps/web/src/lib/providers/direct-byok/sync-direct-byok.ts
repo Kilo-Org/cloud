@@ -1,9 +1,6 @@
 import * as z from 'zod';
-import type {
-  DirectByokModel,
-  DirectByokProvider,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
-import DIRECT_BYOK_PROVIDERS from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
+import type { DirectByokModel } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
+import { directByokProviderList } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/direct-byok-definitions';
 import type { DirectUserByokInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { direct_byok_model_lists } from '@kilocode/db/schema';
@@ -18,18 +15,14 @@ import {
   loadModelsDevCatalog,
   modelsDevCatalogSource,
   isUsableModelsDevModel,
+  normalizeRawModel,
   shortenDisplayName,
   toRawModel,
   type ModelsDevCatalog,
   type ModelsDevProvider,
   type RawModel,
 } from './models-dev';
-import { parseAwsBedrockModelsDevModels } from './bedrock-models';
-import { parseGcpVertexModelsDevModels } from './vertex-models';
-import { recordSyncCompleted } from '@/lib/providers/openrouter/sync-providers-stale-alert';
-
-const DEFAULT_CONTENT_LENGTH = 200_000;
-const DEFAULT_MAX_COMPLETION_TOKENS = 32_000;
+import { recordSyncCompleted } from '@/lib/providers/sync-state';
 
 const OpenAICompatibleModelsResponseSchema = z.object({
   data: z.array(
@@ -127,8 +120,7 @@ export function parseModelsDevProviderModels(
 }
 
 function getModelsDevId(providerId: DirectUserByokInferenceProviderId): string | undefined {
-  const providers: ReadonlyArray<DirectByokProvider> = DIRECT_BYOK_PROVIDERS;
-  return providers.find(provider => provider.id === providerId)?.models_dev_id;
+  return directByokProviderList.find(provider => provider.id === providerId)?.models_dev_id;
 }
 
 function isPreferredCatalogModelId(candidate: string, current: string, canonicalId: string) {
@@ -159,21 +151,31 @@ export function indexCatalogModelIdsByCanonicalId(
   return index;
 }
 
-async function getCatalogModelIds(
-  providerId: DirectUserByokInferenceProviderId,
-  ctx: SyncContext
-): Promise<ReadonlyMap<string, string>> {
+/** Maps each model of a models.dev provider entry to the Kilo catalog model id it serves, if any. */
+export function mapModelsDevModelsToCatalogIds(
+  provider: ModelsDevProvider,
+  byCanonicalId: ReadonlyMap<string, string>
+): Map<string, string> {
   const catalogModelIds = new Map<string, string>();
-  const modelsDevId = getModelsDevId(providerId);
-  if (!modelsDevId) return catalogModelIds;
-  const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
-  if (!entry) return catalogModelIds;
-  const byCanonicalId = await ctx.getCatalogModelIdsByCanonicalId();
-  for (const model of Object.values(ModelsDevProviderSchema.parse(entry).models)) {
+  for (const model of Object.values(provider.models)) {
     const catalogModelId = model.canonical_model_id && byCanonicalId.get(model.canonical_model_id);
     if (catalogModelId) catalogModelIds.set(model.id, catalogModelId);
   }
   return catalogModelIds;
+}
+
+async function getCatalogModelIds(
+  providerId: DirectUserByokInferenceProviderId,
+  ctx: SyncContext
+): Promise<ReadonlyMap<string, string>> {
+  const modelsDevId = getModelsDevId(providerId);
+  if (!modelsDevId) return new Map();
+  const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
+  if (!entry) return new Map();
+  return mapModelsDevModelsToCatalogIds(
+    ModelsDevProviderSchema.parse(entry),
+    await ctx.getCatalogModelIdsByCanonicalId()
+  );
 }
 
 function getModelsDevEntry(
@@ -189,21 +191,6 @@ function getModelsDevEntry(
     throw new Error(`models.dev catalog missing ${catalogKey} entry`);
   }
   return entry;
-}
-
-/** Parses a provider's models.dev entry with a provider-specific selection. */
-function customModelsDevFetcher(
-  providerId: DirectUserByokInferenceProviderId,
-  parse: (provider: ModelsDevProvider) => RawModel[]
-): ProviderFetcher {
-  return {
-    providerId,
-    metadataSources: [modelsDevCatalogSource],
-    async fetch(ctx) {
-      const entry = getModelsDevEntry(providerId, await ctx.getModelsDevCatalog());
-      return parse(ModelsDevProviderSchema.parse(entry));
-    },
-  };
 }
 
 function modelsDevFetcher(
@@ -249,10 +236,6 @@ const FETCHERS: ReadonlyArray<ProviderFetcher> = [
     url: 'https://api.inceptron.io/v1/models',
   }),
   openAICompatibleFetcher({
-    providerId: 'martian',
-    url: 'https://api.withmartian.com/v1/models',
-  }),
-  openAICompatibleFetcher({
     providerId: 'synthetic',
     url: 'https://api.synthetic.new/v1/models',
   }),
@@ -267,8 +250,6 @@ const FETCHERS: ReadonlyArray<ProviderFetcher> = [
   modelsDevFetcher('opencode-go', 'https://opencode.ai/zen/go/v1/models'),
   modelsDevFetcher('xiaomi-token-plan-ams'),
   modelsDevFetcher('xiaomi-token-plan-sgp'),
-  customModelsDevFetcher('bedrock-byok', parseAwsBedrockModelsDevModels),
-  customModelsDevFetcher('vertex-byok', parseGcpVertexModelsDevModels),
 ];
 
 export const directByokMetadataSources: ReadonlyArray<MetadataSource<unknown>> = [
@@ -285,23 +266,9 @@ async function syncProvider(fetcher: ProviderFetcher, ctx: SyncContext): Promise
   const models: DirectByokModel[] = [];
 
   for (const raw of fetched) {
-    const name = raw.name ?? shortenDisplayName(raw.id);
-    const context_length = raw.context_length ?? DEFAULT_CONTENT_LENGTH;
-    const flags = new Set(raw.flags);
-    if (raw.input_modalities?.includes('image')) flags.add('vision');
-    const max_completion_tokens = Math.min(
-      raw.max_completion_tokens ?? DEFAULT_MAX_COMPLETION_TOKENS,
-      context_length
-    );
     models.push({
-      id: raw.id,
-      name,
-      flags: flags.size > 0 ? [...flags] : undefined,
-      context_length,
-      max_completion_tokens,
-      reasoning_options: raw.reasoning_options,
+      ...normalizeRawModel(raw),
       catalog_model_id: catalogModelIds.get(raw.id),
-      ...(raw.endpoint && { endpoint: raw.endpoint }),
     });
   }
 

@@ -17,7 +17,8 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 // Dynamic import to avoid a circular dependency with @/lib/bot (which imports
 // the bot-platform registry, which imports this router's service layer).
 async function getInitializedBot() {
-  const { bot } = await import('@/lib/bot');
+  const { getBot } = await import('@/lib/bot');
+  const bot = await getBot(PLATFORM.LINEAR);
   await bot.initialize();
   return bot;
 }
@@ -86,6 +87,7 @@ export const linearRouter = createTRPCRouter({
         actor_id: ctx.user.id,
         actor_email: ctx.user.google_user_email,
         actor_name: ctx.user.google_user_name,
+        details: { id: 'integration.disconnected', integration: 'linear' },
         message: 'Disconnected Linear integration',
       });
     }
@@ -115,6 +117,11 @@ export const linearRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'integration.modelUpdated',
+            integration: 'linear',
+            model: input.modelSlug,
+          },
           message: `Updated Linear integration model to ${input.modelSlug}`,
         });
       }

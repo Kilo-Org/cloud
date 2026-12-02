@@ -1,12 +1,8 @@
 import 'server-only';
 
 import type { User } from '@kilocode/db/schema';
-import {
-  device_sessions,
-  kilocode_users,
-  organization_memberships,
-  organizations,
-} from '@kilocode/db/schema';
+import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { and, eq, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
@@ -15,7 +11,6 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import {
   AI_ATTRIBUTION_AUDIENCE,
   CLOUD_AGENT_NEXT_AUDIENCE,
-  HTML_DEPLOY_AUDIENCE,
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
   PAGES_AUDIENCE,
@@ -25,34 +20,30 @@ import {
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
+  type ModernKiloTokenClaims,
+  type VerifiedKiloAuthContext,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
-import {
-  isResourceTokenIssuanceEnabled,
-  NEXTAUTH_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { generateApiToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 
 const ONE_HOUR_SECONDS = 60 * 60;
 /**
- * Lifetimes a device-bound credential may carry: the one-hour access lifetime
- * and the fixed long-term lifetime. Both require an active session.
+ * Lifetimes a device-bound credential may carry: the one-hour access lifetime,
+ * the 30-day long-term lifetime, and the five-year lifetime minted before the
+ * 30-day cap. All require an active session.
  */
 const LEGACY_DEVICE_SESSION_LIFETIMES_SECONDS: readonly number[] = [
   ONE_HOUR_SECONDS,
-  TOKEN_EXPIRY.default,
+  TOKEN_EXPIRY.thirtyDays,
+  157_680_000,
 ];
 
-export type DelegableResource =
-  | 'api'
-  | 'gateway'
-  | 'attribution'
-  | 'html-deploy'
-  | 'pages'
-  | 'pages-dev';
+export type DelegableResource = 'api' | 'gateway' | 'attribution' | 'pages' | 'pages-dev';
 type PagesResource = Extract<DelegableResource, 'pages' | 'pages-dev'>;
 const PAGES_TOKEN_MAX_SECONDS = 5 * 60;
 
@@ -121,7 +112,6 @@ function resourceAudience(resource: Resource): string {
     api: KILO_API_AUDIENCE,
     gateway: KILO_GATEWAY_AUDIENCE,
     attribution: AI_ATTRIBUTION_AUDIENCE,
-    'html-deploy': HTML_DEPLOY_AUDIENCE,
     pages: PAGES_AUDIENCE,
     'pages-dev': PAGES_DEV_AUDIENCE,
     'cloud-agent-next': CLOUD_AGENT_NEXT_AUDIENCE,
@@ -133,7 +123,6 @@ export function isDelegableResource(value: unknown): value is DelegableResource 
     value === 'api' ||
     value === 'gateway' ||
     value === 'attribution' ||
-    value === 'html-deploy' ||
     value === 'pages' ||
     value === 'pages-dev'
   );
@@ -148,14 +137,9 @@ export async function canIssueLegacyOrganizationToken(
   const bearer = tokenFromHeaders(requestHeaders);
   if (!bearer) return false;
   try {
-    const verified = await verifyKiloTokenForPolicy(bearer, NEXTAUTH_SECRET, {
-      audience: KILO_API_AUDIENCE,
-      mode: 'allow-legacy',
-    });
+    const verified = await verifyApiBearer(bearer);
     if (
-      verified.userId !== user.id ||
-      verified.claims.env !== process.env.NODE_ENV ||
-      verified.claims.apiTokenPepper !== user.api_token_pepper ||
+      !bearerBoundToUser(verified, user.id, user.api_token_pepper) ||
       hasUnsafeLegacyClaims(verified.claimNames)
     ) {
       return false;
@@ -171,6 +155,65 @@ export async function canIssueLegacyOrganizationToken(
 
 function tokenFromHeaders(requestHeaders: Headers): string | null {
   return extractBearerToken(requestHeaders.get('authorization'));
+}
+
+type VerifiedBearer = Extract<VerifiedKiloAuthContext, { type: 'bearer' }>;
+
+/**
+ * Verifies a bearer under the one claim policy the delegation entry points accept. Callers own the
+ * failure policy: some return false, some throw unauthorized(), some rethrow.
+ */
+async function verifyApiBearer(bearer: string): Promise<VerifiedBearer> {
+  return await verifyKiloTokenForPolicy(bearer, await readNextAuthSecret(), {
+    audience: KILO_API_AUDIENCE,
+    mode: 'allow-legacy',
+  });
+}
+
+/**
+ * The fields a delegated bearer must match. The user id and the pepper come from separate arguments
+ * because one caller compares the id it was given with the pepper of the freshly loaded user row.
+ */
+function bearerBoundToUser(
+  verified: VerifiedBearer,
+  userId: string,
+  apiTokenPepper: string | null
+): boolean {
+  return (
+    verified.userId === userId &&
+    verified.claims.env === process.env.NODE_ENV &&
+    verified.claims.apiTokenPepper === apiTokenPepper
+  );
+}
+
+function userAdmission(user: Pick<User, 'id' | 'api_token_pepper'>): RuntimeAdmission {
+  return {
+    source: 'user',
+    authorizationUserId: user.id,
+    authorizationPepper: user.api_token_pepper,
+  };
+}
+
+function clampLifetimeSeconds(args: {
+  requested?: number;
+  cap: number;
+  authorityExpiresAt?: number;
+  now: number;
+}): number {
+  const requested = args.requested ?? args.cap;
+  const expiresIn = Math.min(
+    requested,
+    args.cap,
+    args.authorityExpiresAt ? args.authorityExpiresAt - args.now : requested
+  );
+  if (expiresIn <= 0) unauthorized('Resource delegation authority has expired');
+  return expiresIn;
+}
+
+async function signModernPayload(payload: ModernKiloTokenClaims): Promise<string> {
+  return jwt.sign(payload, await readNextAuthSecret(), {
+    algorithm: 'HS256',
+  });
 }
 
 function hasUnsafeLegacyClaims(claimNames: readonly string[]): boolean {
@@ -197,11 +240,7 @@ async function currentUser(expectedUser: User): Promise<User> {
 
 async function assertActiveDeviceSession(id: string, userId: string): Promise<void> {
   const session = await db.query.device_sessions.findFirst({
-    where: and(
-      eq(device_sessions.id, id),
-      eq(device_sessions.kilo_user_id, userId),
-      isNull(device_sessions.revoked_at)
-    ),
+    where: liveDeviceSessionCondition({ deviceSessionId: id, userId }),
   });
   if (!session) unauthorized();
 }
@@ -264,29 +303,18 @@ export async function getResourceDelegationAuthority(
       user,
       credentialKind: 'human-api',
       isModern: false,
-      runtimeAdmission: {
-        source: 'user',
-        authorizationUserId: user.id,
-        authorizationPepper: user.api_token_pepper,
-      },
+      runtimeAdmission: userAdmission(user),
     };
   }
 
-  let verified: Awaited<ReturnType<typeof verifyKiloTokenForPolicy>>;
+  let verified: VerifiedBearer;
   try {
-    verified = await verifyKiloTokenForPolicy(bearer, NEXTAUTH_SECRET, {
-      audience: KILO_API_AUDIENCE,
-      mode: 'allow-legacy',
-    });
+    verified = await verifyApiBearer(bearer);
   } catch {
     unauthorized();
   }
   const claims = verified.claims;
-  if (
-    verified.userId !== expectedUser.id ||
-    claims.env !== process.env.NODE_ENV ||
-    claims.apiTokenPepper !== user.api_token_pepper
-  ) {
+  if (!bearerBoundToUser(verified, expectedUser.id, user.api_token_pepper)) {
     unauthorized();
   }
 
@@ -310,11 +338,7 @@ export async function getResourceDelegationAuthority(
       tokenSource: claims.tokenSource,
       deviceSessionId: claims.deviceSessionId,
       isModern: true,
-      runtimeAdmission: {
-        source: 'user',
-        authorizationUserId: user.id,
-        authorizationPepper: user.api_token_pepper,
-      },
+      runtimeAdmission: userAdmission(user),
     };
   }
 
@@ -336,21 +360,14 @@ export async function getResourceDelegationAuthority(
     expiresAt: claims.exp,
     isModern: false,
     deviceSessionId: claims.deviceSessionId,
-    runtimeAdmission: {
-      source: 'user',
-      authorizationUserId: user.id,
-      authorizationPepper: user.api_token_pepper,
-    },
+    runtimeAdmission: userAdmission(user),
   };
 }
 
 export async function isModernResourceDelegationRequest(requestHeaders: Headers): Promise<boolean> {
   const bearer = tokenFromHeaders(requestHeaders);
   if (!bearer) return false;
-  const verified = await verifyKiloTokenForPolicy(bearer, NEXTAUTH_SECRET, {
-    audience: KILO_API_AUDIENCE,
-    mode: 'allow-legacy',
-  });
+  const verified = await verifyApiBearer(bearer);
   return verified.claims.tokenPurpose !== undefined;
 }
 
@@ -360,13 +377,12 @@ async function createModernControlToken(
   options?: CreateControlTokenOptions
 ): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
   const now = Math.floor(Date.now() / 1000);
-  const requested = options?.expiresIn ?? ONE_HOUR_SECONDS;
-  const expiresIn = Math.min(
-    requested,
-    ONE_HOUR_SECONDS,
-    authority.expiresAt ? authority.expiresAt - now : requested
-  );
-  if (expiresIn <= 0) unauthorized('Resource delegation authority has expired');
+  const expiresIn = clampLifetimeSeconds({
+    requested: options?.expiresIn,
+    cap: ONE_HOUR_SECONDS,
+    authorityExpiresAt: authority.expiresAt,
+    now,
+  });
   const payload = buildModernKiloTokenPayload({
     userId: authority.user.id,
     pepper: authority.user.api_token_pepper,
@@ -385,7 +401,7 @@ async function createModernControlToken(
       runtimeAdmission: authority.runtimeAdmission,
     },
   });
-  const token = jwt.sign(payload, NEXTAUTH_SECRET, { algorithm: 'HS256' });
+  const token = await signModernPayload(payload);
   return {
     token,
     expiresAt: new Date((now + expiresIn) * 1000).toISOString(),
@@ -402,12 +418,9 @@ export async function createControlTokenForRequest(
   const requestHeaders = options?.headers ?? (await nextHeaders());
   const bearer = tokenFromHeaders(requestHeaders);
   if (bearer) {
-    let verified: Awaited<ReturnType<typeof verifyKiloTokenForPolicy>>;
+    let verified: VerifiedBearer;
     try {
-      verified = await verifyKiloTokenForPolicy(bearer, NEXTAUTH_SECRET, {
-        audience: KILO_API_AUDIENCE,
-        mode: 'allow-legacy',
-      });
+      verified = await verifyApiBearer(bearer);
     } catch {
       unauthorized();
     }
@@ -420,11 +433,7 @@ export async function createControlTokenForRequest(
         forbidden('Cloud Agent authority cannot broaden its resource or organization');
       }
       const current = await currentUser(user);
-      if (
-        verified.userId !== current.id ||
-        verified.claims.env !== process.env.NODE_ENV ||
-        verified.claims.apiTokenPepper !== current.api_token_pepper
-      ) {
+      if (!bearerBoundToUser(verified, current.id, current.api_token_pepper)) {
         unauthorized();
       }
       await assertCurrentOrganizationMembership(current.id, scope.organizationId ?? undefined);
@@ -447,7 +456,7 @@ export async function createControlTokenForRequest(
         },
       });
       return {
-        token: jwt.sign(payload, NEXTAUTH_SECRET, { algorithm: 'HS256' }),
+        token: await signModernPayload(payload),
         expiresAt: new Date(verified.claims.exp * 1000).toISOString(),
         user: current,
       };
@@ -468,8 +477,8 @@ export async function createControlTokenForRequest(
         'Shared resource token migration is unavailable'
       );
     }
-    const expiresIn = options?.legacyExpiresIn ?? TOKEN_EXPIRY.default;
-    const token = generateApiToken(
+    const expiresIn = options?.legacyExpiresIn ?? TOKEN_EXPIRY.thirtyDays;
+    const token = await generateApiToken(
       authority.user,
       {
         ...options?.extra,
@@ -502,9 +511,12 @@ export async function createDelegatedResourceToken(
   }
   let organizationRole = options?.organizationRole;
   if (options?.organizationId) {
-    // Explicit delegation follows REST organization access, including inherited and global-admin access.
+    // Explicit delegation follows real organization membership, direct or inherited; a platform-admin
+    // or support grant never stands in for the role a credential carries.
     // Control-token callers retain the direct-membership check in getResourceDelegationAuthority.
-    const context = await getAuthorizedOrgContext(options.organizationId);
+    const context = await getAuthorizedOrgContext(options.organizationId, undefined, {
+      membershipOnly: true,
+    });
     if (!context.success || context.data.user.id !== authority.user.id) {
       forbidden('Unauthorized organization resource delegation request');
     }
@@ -533,13 +545,12 @@ export async function createDelegatedResourceToken(
   }
   const now = Math.floor(Date.now() / 1000);
   const maxLifetime = forPages ? PAGES_TOKEN_MAX_SECONDS : 15 * 60;
-  const requested = options?.expiresIn ?? maxLifetime;
-  const expiresIn = Math.min(
-    requested,
-    maxLifetime,
-    authority.expiresAt ? authority.expiresAt - now : requested
-  );
-  if (expiresIn <= 0) unauthorized('Resource delegation authority has expired');
+  const expiresIn = clampLifetimeSeconds({
+    requested: options?.expiresIn,
+    cap: maxLifetime,
+    authorityExpiresAt: authority.expiresAt,
+    now,
+  });
   if (forPages) {
     // Pages holds the token only as an opaque bearer and trades it at the exchange for identity,
     // so it carries no pepper, organization context or token source.
@@ -553,7 +564,7 @@ export async function createDelegatedResourceToken(
       credentialExchange: false,
     });
     return {
-      token: jwt.sign(payload, NEXTAUTH_SECRET, { algorithm: 'HS256' }),
+      token: await signModernPayload(payload),
       expiresAt: new Date((now + expiresIn) * 1000).toISOString(),
       user: authority.user,
     };
@@ -574,7 +585,7 @@ export async function createDelegatedResourceToken(
     },
   });
   return {
-    token: jwt.sign(payload, NEXTAUTH_SECRET, { algorithm: 'HS256' }),
+    token: await signModernPayload(payload),
     expiresAt: new Date((now + expiresIn) * 1000).toISOString(),
     user: authority.user,
     tokenSource: options?.tokenSource ?? authority.tokenSource,

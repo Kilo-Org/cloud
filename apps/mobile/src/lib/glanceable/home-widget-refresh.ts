@@ -6,7 +6,7 @@ import {
 import {
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
-  EMPTY_HOME_WIDGET_DETAILS,
+  emptyHomeWidgetDetails,
   homeWidgetDataSchema,
   homeWidgetRefreshAt,
   homeWidgetResponseSchema,
@@ -14,8 +14,13 @@ import {
 import { requireOptionalNativeModule } from 'expo';
 import { z } from 'zod';
 
+import {
+  deferUnavailableKeychain,
+  type HomeWidgetRefreshModule,
+} from '../../../modules/home-widget-refresh/bridge';
 import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/live-update';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
 import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
 import { API_BASE_URL } from '@/lib/config';
@@ -41,29 +46,6 @@ type NativeRefreshContext = {
   scopeKey: string;
   accountEpoch: number;
   generation: string;
-};
-
-type HomeWidgetRefreshModule = {
-  /**
-   * The same fields `syncHomeWidgetRefresh` builds, as JSON text. Native parses
-   * it, so null fields survive the bridge: Expo's Kotlin and Swift argument
-   * converters reject a null inside an object argument.
-   */
-  configure(payload: string): Promise<void>;
-  clear(operationEpoch: number): Promise<void>;
-  getOperationEpoch(): number;
-  setFixtureMode(enabled: boolean): Promise<void>;
-  /**
-   * iOS only: mirror the active app language into the app-group locale key the
-   * widget chrome reads for its direction. The fixture path never runs
-   * `configure`, so it is the one writer that can keep the chrome in step.
-   */
-  setFixtureLocale?(locale: string): Promise<void>;
-  // oxlint-disable-next-line anti-slop/no-unknown-returns -- raw native payload, parsed by homeWidgetDataSchema in restoreNativeHomeWidgetData
-  getData(): Promise<unknown>;
-  getWidgetPushToken(): Promise<string | null>;
-  widgetsChanged(): Promise<void>;
-  isCurrent(scopeKey: string, accountEpoch: number, generation: string): Promise<boolean>;
 };
 
 export const HomeWidgetRefresh =
@@ -129,12 +111,12 @@ async function handleRefreshFailure(
     await clearHomeWidgetRefresh();
     if (reportedRevocationAuthEpoch !== state.authEpoch) {
       reportedRevocationAuthEpoch = state.authEpoch;
-      Sentry.captureException(error, {
+      // The latch already handled the revocation: breadcrumb, not an issue.
+      Sentry.addBreadcrumb({
+        category: 'home_widget',
         level: 'warning',
-        tags: {
-          'error.subsystem': 'home_widget',
-          'error.operation': 'widget_credential_revoked',
-        },
+        message: 'Widget credential is no longer authorized',
+        data: { 'error.subsystem': 'home_widget', 'error.operation': 'widget_credential_revoked' },
       });
     }
     return;
@@ -185,7 +167,7 @@ export async function syncHomeWidgetRefresh(context: {
   userId: string;
   organizationId: string | null;
 }): Promise<void> {
-  if (HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
+  if (MOBILE_USES_UTS || HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
     return;
   }
   if (clearPromise !== null) {
@@ -228,10 +210,11 @@ export async function syncHomeWidgetRefresh(context: {
   try {
     epoch = Math.max(epoch, HomeWidgetRefresh.getOperationEpoch() + 1);
     configurationEpoch = epoch;
+    let configuredCredential = credential;
     if (
-      credential?.scopeKey !== scopeKey ||
-      credential.accountEpoch !== authEpoch ||
-      credential.expiresAt <= Date.now() + 86_400_000
+      configuredCredential?.scopeKey !== scopeKey ||
+      configuredCredential.accountEpoch !== authEpoch ||
+      configuredCredential.expiresAt <= Date.now() + 86_400_000
     ) {
       const issued = await trpcClient.activeSessions.widgetCredential.query({
         organizationId: context.organizationId,
@@ -239,9 +222,9 @@ export async function syncHomeWidgetRefresh(context: {
       if (superseded()) {
         return;
       }
-      credential = { ...issued, scopeKey, accountEpoch: authEpoch };
+      configuredCredential = { ...issued, scopeKey, accountEpoch: authEpoch };
+      credential = configuredCredential;
     }
-    const configuredCredential = credential;
     if (superseded()) {
       return;
     }
@@ -252,26 +235,30 @@ export async function syncHomeWidgetRefresh(context: {
     // approval key — otherwise fails Expo's Kotlin/Swift argument conversion
     // with "Cannot convert '[object Object]' to a Kotlin type", which rejects
     // every `configure` and leaves the widget with no credential to refresh.
-    await HomeWidgetRefresh.configure(
-      JSON.stringify({
-        endpoint: `${API_BASE_URL}/api/mobile/widgets`,
-        token: configuredCredential.token,
-        organizationId: context.organizationId,
-        scopeKey,
-        accountEpoch: authEpoch,
-        operationEpoch: epoch,
-        copy,
-        locale: copy.locale,
-        data,
-        home: buildHomeWidgetPresentation(data, now),
-        refreshAt: homeWidgetRefreshAt(data, now),
-        presentationTimeline: buildHomeWidgetPresentationTimeline(data, now),
-      })
-    );
+    const payload = JSON.stringify({
+      endpoint: `${API_BASE_URL}/api/mobile/widgets`,
+      token: configuredCredential.token,
+      organizationId: context.organizationId,
+      scopeKey,
+      accountEpoch: authEpoch,
+      operationEpoch: epoch,
+      copy,
+      locale: copy.locale,
+      data,
+      home: buildHomeWidgetPresentation(data, now),
+      refreshAt: homeWidgetRefreshAt(data, now),
+      presentationTimeline: buildHomeWidgetPresentationTimeline(data, now),
+    });
+    try {
+      await HomeWidgetRefresh.configure(payload);
+    } catch (error) {
+      if (!superseded() && !deferUnavailableKeychain(error)) {
+        report(error, 'configure_native_refresh');
+      }
+    }
   } catch (error) {
-    // A locked keychain and a refused session credential are expected states,
-    // not a refusal of the widget credential: nothing is latched, dropped or
-    // filed for them, and the next unlocked sync asks again.
+    // These are session credential failures, not a refusal of the widget
+    // credential. The next unlocked sync asks again.
     if (!superseded() && !isExpectedAuthFailure(error)) {
       await handleRefreshFailure(error, { scopeKey, authEpoch });
     }
@@ -316,7 +303,7 @@ export async function applyHomeWidgetResponse(
       accountEpoch: authEpoch,
       status: 'privacy',
     });
-    rememberHomeWidgetData({ snapshot, details: EMPTY_HOME_WIDGET_DETAILS });
+    rememberHomeWidgetData({ snapshot, details: emptyHomeWidgetDetails() });
     setWidgetSnapshot(snapshot);
     endLiveUpdate();
     return true;

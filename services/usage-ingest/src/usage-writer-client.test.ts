@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { usage } from './usage.test-fixture';
+import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
+import { usage, wireUsage } from './usage.test-fixture';
 import { enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaRecord } from './exa-usage.test-fixture';
 import {
@@ -15,6 +16,7 @@ const config = {
   secret: 'synthetic-writer-secret',
   protectionBypass: 'synthetic-vercel-bypass',
 };
+const serviceToken = 'synthetic-sts-service-token';
 const result = {
   usageId: usage.core.id,
   createdAt: usage.core.created_at,
@@ -36,7 +38,8 @@ afterEach(() => {
     config.url,
     config.secret,
     config.protectionBypass,
-    usage.metadata.user_prompt_prefix,
+    serviceToken,
+    usage.metadata.http_user_agent,
     enkryptRecord.kiloUserId,
     enkryptRecord.sessionId,
     enkryptRecord.organizationId,
@@ -226,11 +229,50 @@ describe('usage writer client', () => {
         'x-internal-api-key': config.secret,
         'x-vercel-protection-bypass': config.protectionBypass,
       },
-      body: JSON.stringify(event),
+      body: JSON.stringify(toUsageRecordWireBody(event)),
       signal: expect.any(AbortSignal),
+    });
+    const sent = JSON.parse(fetchMock.mock.calls[0][1]?.body as string);
+    expect(sent.metadata).toMatchObject({
+      http_x_vercel_ip_latitude: null,
+      http_x_vercel_ip_longitude: null,
+      has_middle_out_transform: null,
+      upstream_id: null,
+      moderation_latency: null,
     });
     pending.resolve(Response.json({ status: 'recorded', result }));
     expect(await outcome).toEqual({ kind: 'recorded', result });
+  });
+
+  it('sends only the STS bearer credential when a service token is configured', async () => {
+    fetchMock.mockResolvedValue(Response.json({ status: 'recorded', result }));
+    const stsConfig = {
+      url: config.url,
+      serviceToken,
+      protectionBypass: config.protectionBypass,
+    };
+    expect(await recordLlmUsage(usage, stsConfig)).toEqual({ kind: 'recorded', result });
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(config.url, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${serviceToken}`,
+        'x-vercel-protection-bypass': config.protectionBypass,
+      },
+      body: JSON.stringify(wireUsage),
+      signal: expect.any(AbortSignal),
+    });
+    const headers = fetchMock.mock.calls[0]?.[1]?.headers;
+    expect(headers).not.toHaveProperty('x-internal-api-key');
+  });
+
+  it('treats an empty service token as missing configuration before any network I/O', async () => {
+    expect(await recordLlmUsage(usage, { url: config.url, serviceToken: '' })).toEqual({
+      kind: 'unavailable',
+      reason: 'missing_config',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('marks explicitly queued requests without changing the event or acknowledgement', async () => {
@@ -248,8 +290,51 @@ describe('usage writer client', () => {
         'x-usage-write-source': 'queue',
         'x-vercel-protection-bypass': config.protectionBypass,
       },
-      body: JSON.stringify(usage),
+      body: JSON.stringify(wireUsage),
       signal: expect.any(AbortSignal),
+    });
+  });
+
+  it.each(['recorded', 'duplicate'] as const)(
+    'omits the helper acknowledgement log for a queue %s, which the consumer logs',
+    async status => {
+      const acknowledged =
+        status === 'recorded' ? result : { ...result, newMicrodollarsUsed: null };
+      fetchMock.mockResolvedValue(Response.json({ status, result: acknowledged }));
+      expect(await recordLlmUsage(usage, { ...config, source: 'queue' })).toEqual({
+        kind: status,
+        result: acknowledged,
+      });
+      expect(console.info).not.toHaveBeenCalled();
+      expect(console.warn).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the helper acknowledgement log for an unclassified caller', async () => {
+    fetchMock.mockResolvedValue(Response.json({ status: 'recorded', result }));
+    expect(await recordLlmUsage(usage, config)).toEqual({
+      kind: 'recorded',
+      result,
+    });
+    expect(console.info).toHaveBeenCalledExactlyOnceWith('usage writer acknowledged', {
+      usageId: usage.core.id,
+      outcome: 'recorded',
+    });
+  });
+
+  it('does not let a throwing info sink turn a queue acknowledgement into invalid_response', async () => {
+    vi.mocked(console.info).mockImplementation(() => {
+      throw new Error('info sink failed');
+    });
+    fetchMock.mockResolvedValue(Response.json({ status: 'recorded', result }));
+    expect(await recordLlmUsage(usage, { ...config, source: 'queue' })).toEqual({
+      kind: 'recorded',
+      result,
+    });
+    fetchMock.mockResolvedValue(Response.json({ status: 'recorded', result }));
+    expect(await recordLlmUsage(usage, config)).toEqual({
+      kind: 'unavailable',
+      reason: 'invalid_response',
     });
   });
 
@@ -367,7 +452,7 @@ describe('usage writer client', () => {
   it('contains transport failures and logs only the usage ID, safe outcome and error name', async () => {
     fetchMock.mockRejectedValue(
       new Error(
-        `${config.url} ${config.secret} ${config.protectionBypass} ${usage.metadata.user_prompt_prefix}`
+        `${config.url} ${config.secret} ${config.protectionBypass} ${usage.metadata.http_user_agent}`
       )
     );
     expect(await recordLlmUsage(usage, config)).toEqual({
@@ -408,11 +493,8 @@ describe('Enkrypt usage writer client', () => {
         body: JSON.stringify(enkryptRecord),
         signal: expect.any(AbortSignal),
       });
-      expect(console.info).toHaveBeenCalledExactlyOnceWith('usage writer acknowledged', {
-        usageId: enkryptRecord.id,
-        usageKind: 'enkrypt_usage',
-        outcome: status,
-      });
+      expect(console.info).not.toHaveBeenCalled();
+      expect(console.warn).not.toHaveBeenCalled();
     }
   );
 
@@ -499,7 +581,7 @@ describe('Exa usage writer client', () => {
     source: 'queue' as const,
   };
 
-  it.each(['recorded', 'duplicate'] as const)(
+  it.each(['recorded', 'duplicate', 'rejected'] as const)(
     'posts the record unchanged and accepts a %s echo of its id',
     async status => {
       fetchMock.mockResolvedValue(Response.json({ status, usageId: exaRecord.id }));
@@ -518,16 +600,17 @@ describe('Exa usage writer client', () => {
         body: JSON.stringify(exaRecord),
         signal: expect.any(AbortSignal),
       });
-      expect(console.info).toHaveBeenCalledExactlyOnceWith('usage writer acknowledged', {
-        usageId: exaRecord.id,
-        usageKind: 'exa_usage',
-        outcome: status,
-      });
+      expect(console.info).not.toHaveBeenCalled();
+      expect(console.warn).not.toHaveBeenCalled();
     }
   );
 
   it.each([
     ['another usage id', { status: 'recorded', usageId: '7b2d3f4a-5c6e-4f7a-9b8c-0d1e2f3a4b5c' }],
+    [
+      'another usage id on a rejection',
+      { status: 'rejected', usageId: '7b2d3f4a-5c6e-4f7a-9b8c-0d1e2f3a4b5c' },
+    ],
     ['a missing usage id', { status: 'duplicate' }],
     ['an LLM acknowledgement', { status: 'recorded', result: { usageId: exaRecord.id } }],
     ['not_recorded', { status: 'not_recorded', usageId: exaRecord.id }],

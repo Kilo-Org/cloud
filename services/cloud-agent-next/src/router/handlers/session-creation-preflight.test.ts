@@ -1,9 +1,11 @@
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import { BuiltinAgentSettingsSchema } from '@kilocode/cloud-agent-profile';
+import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import jwt from 'jsonwebtoken';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '../../logger.js';
+import { serviceToken, stubKeySet, testSigner } from '../../internal-service-auth.test-fixture.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
 import type { TRPCContext } from '../../types.js';
 
@@ -11,7 +13,10 @@ const {
   db,
   mergeProfileConfigurationMock,
   getBuiltinAgentSettingsMock,
+  getModelContextLimitsMock,
+  getWebSearchPreferenceMock,
   loadEnvironmentForSessionMock,
+  loadSetupRunForSessionMock,
   assertKiloModelAvailableMock,
   assertRepositoryAccessMock,
   assertEnvironmentRepositoriesAccessMock,
@@ -23,7 +28,10 @@ const {
   db: { mockedDb: true },
   mergeProfileConfigurationMock: vi.fn(),
   getBuiltinAgentSettingsMock: vi.fn(),
+  getModelContextLimitsMock: vi.fn(),
+  getWebSearchPreferenceMock: vi.fn(async () => 'default'),
   loadEnvironmentForSessionMock: vi.fn(),
+  loadSetupRunForSessionMock: vi.fn(),
   assertKiloModelAvailableMock: vi.fn(),
   assertRepositoryAccessMock: vi.fn(),
   assertEnvironmentRepositoriesAccessMock: vi.fn(),
@@ -39,7 +47,10 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
     getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
+    getModelContextLimits: getModelContextLimitsMock,
+    getWebSearchPreference: getWebSearchPreferenceMock,
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
+    loadSetupRunForSession: loadSetupRunForSessionMock,
   };
 });
 
@@ -60,12 +71,26 @@ vi.mock('./organization-membership.js', () => ({
   assertOrganizationMembership: assertOrganizationMembershipMock,
 }));
 
-vi.mock('../../sandbox-session/session-stub.js', () => ({
-  getSandboxSessionStub: () => ({
-    getCloudAgentSpawnContext: parentSpawnContextMock,
-    getMetadata: parentMetadataMock,
-  }),
-}));
+// The workspace records its policy from the chat that created it; the fake
+// derives it from that chat's metadata through the production helper.
+vi.mock('../../control-plane/workspace/workspace-stub.js', async () => {
+  const { workspaceEgressFromMetadata } = await import('../../cloud-agent-authority.js');
+  const { CurrentSessionMetadataSchema } = await import('../../persistence/session-metadata.js');
+  return {
+    getWorkspaceStub: () => ({
+      getSpawnContext: async (authority: unknown) => {
+        const context = await parentSpawnContextMock(authority);
+        const metadata = await parentMetadataMock();
+        return {
+          ...context,
+          egress: metadata
+            ? workspaceEgressFromMetadata(CurrentSessionMetadataSchema.parse(metadata))
+            : undefined,
+        };
+      },
+    }),
+  };
+});
 vi.mock('../../balance-validation.js', () => ({ validateBalanceOnly: balanceMock }));
 
 import {
@@ -127,7 +152,9 @@ describe('session creation preflight', () => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
     getBuiltinAgentSettingsMock.mockResolvedValue({});
+    getModelContextLimitsMock.mockResolvedValue({});
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
+    loadSetupRunForSessionMock.mockResolvedValue(null);
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
     assertRepositoryAccessMock.mockResolvedValue(undefined);
     assertEnvironmentRepositoriesAccessMock.mockResolvedValue(undefined);
@@ -160,7 +187,12 @@ describe('session creation preflight', () => {
     };
     const resolved = await preflightSessionCreation(creation, scopedContext, 'prepareSession');
     expect(parentSpawnContextMock).toHaveBeenCalledWith(authority);
-    expect(balanceMock).toHaveBeenCalledWith('trusted-parent-model-token', undefined, context.env);
+    expect(balanceMock).toHaveBeenCalledWith(
+      'trusted-parent-model-token',
+      undefined,
+      context.env,
+      undefined
+    );
     expect(assertRepositoryAccessMock).toHaveBeenCalled();
     expect(mergeProfileConfigurationMock).toHaveBeenCalled();
     expect(assertKiloModelAvailableMock).not.toHaveBeenCalled();
@@ -190,12 +222,106 @@ describe('session creation preflight', () => {
       'prepareSession'
     );
     expect(balanceMock).toHaveBeenCalledOnce();
+    balanceMock.mockClear();
+    const bindingContext = {
+      ...scopedContext,
+      codeReviewBindingAction: 'prepareSession' as const,
+      request: new Request('https://fixture.invalid/trpc/prepareSession', {
+        headers: { 'x-skip-balance-check': 'true' },
+      }),
+    };
+    await preflightSessionCreation(creation, bindingContext, 'prepareSession');
+    expect(balanceMock).not.toHaveBeenCalled();
+    const executionCtx = { props: { caller: 'kilo-code-review-worker' }, waitUntil: vi.fn() };
+    await preflightSessionCreation(
+      creation,
+      {
+        ...bindingContext,
+        codeReviewBindingAction: undefined,
+        executionCtx,
+      },
+      'prepareSession'
+    );
+    expect(balanceMock).toHaveBeenCalledOnce();
     parentSpawnContextMock.mockRejectedValueOnce(new Error('parent revoked'));
     assertRepositoryAccessMock.mockClear();
     await expect(
       preflightSessionCreation(creation, scopedContext, 'prepareSession')
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(assertRepositoryAccessMock).not.toHaveBeenCalled();
+  });
+
+  it('skips the parent balance under STS only with a bypass token of the admitting workload', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const signer = await testSigner();
+    const otherSigner = await testSigner();
+    stubKeySet(signer);
+    const authority = {
+      version: 1 as const,
+      ownerId: context.userId,
+      parentSessionId: PARENT_SESSION_ID,
+      organizationId: null,
+      authorizationId: '12345678-1234-4234-8234-123456789abc',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
+    };
+    const creation = request({ parentCloudAgentSessionId: authority.parentSessionId });
+    const bypass = (workload: string, by = signer) =>
+      serviceToken(by, { workload, scope: 'cloud-agent-next:balance.bypass' });
+    const stsContext = (headers: Record<string, string>, internalServiceWorkload?: string) => ({
+      ...context,
+      env: {
+        ...context.env,
+        INTERNAL_API_SECRET: 'fixture-internal-secret',
+        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        STS_ENVIRONMENT: 'production',
+      },
+      authToken: jwt.sign({ aud: 'cloud-agent-next' }, 'fixture'),
+      cloudAgentAuthority: authority,
+      internalServiceWorkload,
+      request: new Request('https://fixture.invalid/trpc/prepareSession', {
+        headers: { 'x-skip-balance-check': 'true', ...headers },
+      }),
+    });
+
+    await preflightSessionCreation(
+      creation,
+      stsContext({ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypass('web') }, 'web'),
+      'prepareSession'
+    );
+    expect(balanceMock).not.toHaveBeenCalled();
+
+    for (const [headers, workload] of [
+      [{ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypass('kilo-code-review-worker') }, 'web'],
+      [{ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypass('web', otherSigner) }, 'web'],
+      [{ 'x-internal-api-key': 'fixture-internal-secret' }, 'web'],
+      [
+        {
+          'x-kilo-service-authorization': 'Bearer unverified-action',
+          [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypass('web'),
+        },
+        undefined,
+      ],
+      [{ [BALANCE_BYPASS_AUTHORIZATION_HEADER]: await bypass('web') }, undefined],
+    ] as const) {
+      balanceMock.mockClear();
+      await preflightSessionCreation(creation, stsContext(headers, workload), 'prepareSession');
+      expect(balanceMock).toHaveBeenCalledOnce();
+    }
+    expect(
+      warn.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('cloud_agent_next_balance_bypass_refused'))
+        .map(line => JSON.parse(line))
+        .map(line => [line.site, line.reason])
+    ).toEqual([
+      ['authority_preflight', 'workload_mismatch'],
+      ['authority_preflight', 'signature'],
+      ['authority_preflight', 'missing_bypass_credential'],
+      ['authority_preflight', 'unverified_action_credential'],
+      ['authority_preflight', 'delegated_authority'],
+    ]);
+    vi.unstubAllGlobals();
+    warn.mockRestore();
   });
 
   it.each(['cloud-agent-web', 'agent-manager', 'desktop'])(
@@ -232,15 +358,19 @@ describe('session creation preflight', () => {
       expect(balanceMock).toHaveBeenCalledWith(
         'trusted-parent-model-token',
         undefined,
-        context.env
+        context.env,
+        undefined
       );
     }
   );
 
-  it('rejects a non-interactive parent origin before billing or profile resolution', async () => {
+  it('inherits resolved configuration from a non-interactive parent and rechecks access', async () => {
+    const environment = environmentLoad({}, 'c78fbb23-49b8-4d57-8cdf-d93863ed26a1').reference;
+    const profile = { envVars: { PROFILE_MARKER: 'inherited' } };
     parentSpawnContextMock.mockResolvedValue({
       token: 'trusted-parent-model-token',
-      createdOnPlatform: 'slack',
+      createdOnPlatform: 'code-review',
+      configuration: { environment, profile },
     });
     const authority = {
       version: 1 as const,
@@ -257,11 +387,23 @@ describe('session creation preflight', () => {
         { ...context, cloudAgentAuthority: authority },
         'prepareSession'
       )
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).resolves.toMatchObject({
+      options: { createdOnPlatform: 'code-review' },
+      profile: { resolved: profile },
+      environment,
+    });
 
-    expect(balanceMock).not.toHaveBeenCalled();
+    expect(balanceMock).toHaveBeenCalledWith(
+      'trusted-parent-model-token',
+      undefined,
+      context.env,
+      undefined
+    );
+    expect(assertRepositoryAccessMock).toHaveBeenCalled();
+    expect(assertEnvironmentRepositoriesAccessMock).toHaveBeenCalledWith(
+      expect.objectContaining({ environment })
+    );
     expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
-    expect(assertRepositoryAccessMock).not.toHaveBeenCalled();
   });
 
   it('does not bypass existing billing or accept mismatched lineage', async () => {
@@ -668,13 +810,18 @@ describe('session creation preflight', () => {
       }
     );
 
-    it('drops a client-supplied environment reference and allocation', async () => {
+    it('drops a client-supplied environment reference, allocation and setup binding', async () => {
       const resolved = await preflightSessionCreation(
         request({
           repository: githubRepository,
           options: webOptions,
           environment: environmentLoad({}, environmentId).reference,
           environmentSandboxAllocation: 'vercel-large',
+          environmentSetup: {
+            runId: '22222222-2222-4222-8222-222222222222',
+            environmentId,
+            role: 'setup',
+          },
         }),
         context,
         'prepareSession'
@@ -682,6 +829,7 @@ describe('session creation preflight', () => {
 
       expect(resolved.environment).toBeUndefined();
       expect(resolved.environmentSandboxAllocation).toBeUndefined();
+      expect(resolved).not.toHaveProperty('environmentSetup');
     });
 
     it('runs without an environment when the repository has none', async () => {
@@ -1279,6 +1427,7 @@ describe('user built-in agent overrides', () => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
     getBuiltinAgentSettingsMock.mockResolvedValue({});
+    getModelContextLimitsMock.mockResolvedValue({});
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
     assertRepositoryAccessMock.mockResolvedValue(undefined);
@@ -1365,6 +1514,566 @@ describe('user built-in agent overrides', () => {
   });
 });
 
+describe('user model context limits', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mergeProfileConfigurationMock.mockResolvedValue({});
+    getBuiltinAgentSettingsMock.mockResolvedValue({});
+    getModelContextLimitsMock.mockResolvedValue({});
+    loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
+    assertKiloModelAvailableMock.mockResolvedValue(undefined);
+    assertRepositoryAccessMock.mockResolvedValue(undefined);
+    assertEnvironmentRepositoriesAccessMock.mockResolvedValue(undefined);
+    parentSpawnContextMock.mockResolvedValue({
+      token: 'trusted-parent-model-token',
+      createdOnPlatform: 'cloud-agent-web',
+    });
+    parentMetadataMock.mockResolvedValue(parentMetadata());
+    balanceMock.mockResolvedValue({ success: true });
+  });
+
+  it('injects the user caps into a web session profile resolution', async () => {
+    getModelContextLimitsMock.mockResolvedValue({ 'openai/gpt-6.1-sol': 300_000 });
+
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
+      context,
+      'prepareSession'
+    );
+
+    expect(getModelContextLimitsMock).toHaveBeenCalledWith(db, context.userId);
+    expect(resolved.profile?.resolved?.modelContextLimits).toEqual({
+      'openai/gpt-6.1-sol': 300_000,
+    });
+  });
+
+  it('carries the saved web search opt-out into personal workspace creation', async () => {
+    getWebSearchPreferenceMock.mockResolvedValueOnce('off');
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
+      context,
+      'prepareSession'
+    );
+    expect(getWebSearchPreferenceMock).toHaveBeenCalledWith(db, context.userId);
+    expect(resolved.profile?.resolved?.webSearchDisabled).toBe(true);
+  });
+
+  it('carries an explicit web search provider into personal workspace creation', async () => {
+    getWebSearchPreferenceMock.mockResolvedValueOnce('parallel');
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
+      context,
+      'prepareSession'
+    );
+    expect(resolved.profile?.resolved?.webSearchProvider).toBe('parallel');
+    expect(resolved.profile?.resolved?.webSearchDisabled).toBeUndefined();
+  });
+
+  it('does not read the personal web search setting for organization workspaces', async () => {
+    const resolved = await preflightSessionCreation(
+      request({
+        options: {
+          createdOnPlatform: 'cloud-agent-web',
+          kilocodeOrganizationId: 'f47ac10b-58cc-4372-a567-0e02b2c3d479',
+        },
+      }),
+      context,
+      'prepareSession'
+    );
+    expect(getWebSearchPreferenceMock).not.toHaveBeenCalled();
+    expect(resolved.profile?.resolved?.webSearchDisabled).toBeUndefined();
+  });
+
+  it('uses the web search default when the preference read fails', async () => {
+    getWebSearchPreferenceMock.mockRejectedValueOnce(new Error('database unavailable'));
+    const childLogger = logger.withFields({});
+    const warn = vi.spyOn(childLogger, 'warn').mockImplementation(() => {});
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(childLogger);
+
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
+      context,
+      'prepareSession'
+    );
+
+    expect(resolved.profile?.resolved?.webSearchDisabled).toBeUndefined();
+    expect(resolved.profile?.resolved?.webSearchProvider).toBeUndefined();
+    expect(withFields).toHaveBeenCalledWith({ userId: context.userId, errorClass: 'Error' });
+    expect(warn).toHaveBeenCalledWith('Unable to load web search preferences; using defaults');
+  });
+
+  it('injects the user caps even when the origin skips default profile resolution', async () => {
+    getModelContextLimitsMock.mockResolvedValue({ 'openai/gpt-6.1-sol': 300_000 });
+
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'code-review' } }),
+      context,
+      'prepareSession'
+    );
+
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
+    expect(resolved.profile?.resolved?.modelContextLimits).toEqual({
+      'openai/gpt-6.1-sol': 300_000,
+    });
+  });
+
+  it('uses defaults when the preference read fails', async () => {
+    getModelContextLimitsMock.mockRejectedValueOnce(new Error('database unavailable'));
+    const childLogger = logger.withFields({});
+    const warn = vi.spyOn(childLogger, 'warn').mockImplementation(() => {});
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(childLogger);
+
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
+      context,
+      'prepareSession'
+    );
+
+    expect(resolved.profile?.resolved?.modelContextLimits).toBeUndefined();
+    expect(withFields).toHaveBeenCalledWith({ userId: context.userId, errorClass: 'Error' });
+    expect(warn).toHaveBeenCalledWith(
+      'Unable to load model context limit preferences; using defaults'
+    );
+  });
+});
+
+describe('environment setup sessions', () => {
+  const draftEnvironmentId = '123e4567-e89b-12d3-a456-426614174088';
+  const otherEnvironmentId = '123e4567-e89b-12d3-a456-426614174077';
+  const runId = '22222222-2222-4222-8222-222222222222';
+  const githubRepository = { type: 'github' as const, repo: 'acme/repo' };
+  const webOptions = { createdOnPlatform: 'cloud-agent-web' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mergeProfileConfigurationMock.mockResolvedValue({});
+    loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
+    loadSetupRunForSessionMock.mockResolvedValue(null);
+    assertKiloModelAvailableMock.mockResolvedValue(undefined);
+    assertRepositoryAccessMock.mockResolvedValue(undefined);
+    assertEnvironmentRepositoriesAccessMock.mockResolvedValue(undefined);
+    assertOrganizationMembershipMock.mockResolvedValue(undefined);
+    parentSpawnContextMock.mockResolvedValue({
+      token: 'trusted-parent-model-token',
+      createdOnPlatform: 'cloud-agent-web',
+    });
+    parentMetadataMock.mockResolvedValue(parentMetadata());
+    balanceMock.mockResolvedValue({ success: true });
+  });
+
+  function setupRequest(overrides: Partial<SessionCreateRequest> = {}): SessionCreateRequest {
+    return request({
+      repository: githubRepository,
+      options: webOptions,
+      requestedEnvironment: { id: draftEnvironmentId },
+      environmentSetupRunId: runId,
+      ...overrides,
+    });
+  }
+
+  function matchedEnvironment(
+    egress: {
+      egressMode: 'allowlist' | 'unrestricted' | null;
+      egressAllowlist: string[] | null;
+      egressRequiredHosts?: string[];
+    } = { egressMode: null, egressAllowlist: null }
+  ) {
+    return {
+      status: 'match' as const,
+      environment: {
+        ...environmentLoad({}, draftEnvironmentId),
+        ...egress,
+      },
+    };
+  }
+
+  it('binds a setup session to the starting run and resolves the draft', async () => {
+    loadSetupRunForSessionMock.mockResolvedValueOnce({
+      status: 'starting',
+      draftEnvironmentId,
+    });
+    loadEnvironmentForSessionMock.mockResolvedValueOnce(matchedEnvironment());
+
+    const resolved = await preflightSessionCreation(setupRequest(), context, 'prepareSession');
+
+    expect(loadSetupRunForSessionMock).toHaveBeenCalledWith(db, {
+      runId,
+      owner: { type: 'user', id: 'user-123' },
+    });
+    expect(loadEnvironmentForSessionMock).toHaveBeenCalledWith(db, {
+      owner: { type: 'user', id: 'user-123' },
+      repository: { platform: 'github', repoFullName: 'acme/repo' },
+      environmentId: draftEnvironmentId,
+      allowDraft: { setupRunId: runId },
+    });
+    expect(resolved.environmentSetup).toEqual({
+      runId,
+      environmentId: draftEnvironmentId,
+      role: 'setup',
+    });
+    expect(resolved.environment?.environmentId).toBe(draftEnvironmentId);
+  });
+
+  it('gives only the admitted setup session full audited access for discovery', async () => {
+    loadSetupRunForSessionMock.mockResolvedValueOnce({ status: 'starting', draftEnvironmentId });
+    loadEnvironmentForSessionMock.mockResolvedValueOnce(
+      matchedEnvironment({
+        egressMode: 'allowlist',
+        egressAllowlist: ['existing.example.com'],
+        egressRequiredHosts: ['approved.example.com'],
+      })
+    );
+
+    const resolved = await preflightSessionCreation(
+      setupRequest({
+        runtime: { sandboxAllocation: 'cloudflare-containers-standard-3' },
+      }),
+      context,
+      'prepareSession'
+    );
+
+    expect(resolved.runtime).toEqual({
+      sandboxAllocation: 'cloudflare-containers-standard-3',
+      egressMode: 'unrestricted',
+      egressAudit: true,
+    });
+  });
+
+  it.each([
+    { name: 'a wrong draft', run: { status: 'starting', draftEnvironmentId: otherEnvironmentId } },
+    { name: 'an already running run', run: { status: 'running', draftEnvironmentId } },
+    { name: 'a missing run', run: null },
+  ])('rejects a setup session for $name', async ({ run }) => {
+    loadSetupRunForSessionMock.mockResolvedValueOnce(run);
+
+    await expect(
+      preflightSessionCreation(setupRequest(), context, 'prepareSession')
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Environment setup run is not available',
+    });
+
+    expect(loadEnvironmentForSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a setup session under an authority token', async () => {
+    const authority = {
+      version: 1 as const,
+      ownerId: context.userId,
+      parentSessionId: PARENT_SESSION_ID,
+      organizationId: null,
+      authorizationId: '12345678-1234-4234-8234-123456789abc',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
+    };
+
+    await expect(
+      preflightSessionCreation(
+        setupRequest({ parentCloudAgentSessionId: PARENT_SESSION_ID }),
+        { ...context, cloudAgentAuthority: authority },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(loadSetupRunForSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects a resolved environment that does not match the binding', async () => {
+    loadSetupRunForSessionMock.mockResolvedValueOnce({
+      status: 'starting',
+      draftEnvironmentId,
+    });
+    loadEnvironmentForSessionMock.mockResolvedValueOnce({
+      status: 'match',
+      environment: environmentLoad({}, otherEnvironmentId),
+    });
+
+    await expect(
+      preflightSessionCreation(setupRequest(), context, 'prepareSession')
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Environment setup run is not available',
+    });
+  });
+
+  it.each([
+    {
+      name: 'both fields',
+      overrides: {
+        environmentSetupRunId: runId,
+        verificationOf: { runId },
+      },
+    },
+    {
+      name: 'a setup run without a requested environment',
+      overrides: {
+        environmentSetupRunId: runId,
+        requestedEnvironment: undefined,
+      },
+    },
+  ])('rejects $name', async ({ overrides }) => {
+    await expect(
+      preflightSessionCreation(setupRequest(overrides), context, 'prepareSession')
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  describe('verification children', () => {
+    const authority = {
+      version: 1 as const,
+      ownerId: context.userId,
+      parentSessionId: PARENT_SESSION_ID,
+      organizationId: null,
+      authorizationId: '12345678-1234-4234-8234-123456789abc',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 3600,
+      environmentSetup: { runId, environmentId: draftEnvironmentId },
+    };
+    const parentSetupBinding = {
+      runId,
+      environmentId: draftEnvironmentId,
+    };
+
+    function verificationRequest(
+      overrides: Partial<SessionCreateRequest> = {}
+    ): SessionCreateRequest {
+      return request({
+        repository: githubRepository,
+        parentCloudAgentSessionId: PARENT_SESSION_ID,
+        options: { createdOnPlatform: 'cloud-agent' },
+        requestedEnvironment: { id: draftEnvironmentId },
+        verificationOf: { runId },
+        ...overrides,
+      });
+    }
+
+    function scopedContext(): TRPCContext {
+      return { ...context, cloudAgentAuthority: authority } as TRPCContext;
+    }
+
+    it('runs draft setup in the verification session under the draft policy', async () => {
+      parentSpawnContextMock.mockResolvedValueOnce({
+        token: 'trusted-parent-model-token',
+        createdOnPlatform: 'cloud-agent-web',
+        environmentSetup: parentSetupBinding,
+      });
+      mergeProfileConfigurationMock.mockResolvedValueOnce({
+        setupCommands: ['install-dependencies'],
+        environmentSetupCommandCount: 1,
+      });
+      loadSetupRunForSessionMock.mockResolvedValueOnce({
+        status: 'running',
+        draftEnvironmentId,
+      });
+      loadEnvironmentForSessionMock.mockResolvedValueOnce(
+        matchedEnvironment({
+          egressMode: 'allowlist',
+          egressAllowlist: ['draft.example.com'],
+          egressRequiredHosts: ['required.example.com'],
+        })
+      );
+      parentMetadataMock.mockResolvedValue(
+        parentMetadata({
+          sandboxProvider: 'cloudflare-containers',
+          sandboxId: 'ses-0123456789abcdef',
+          egressMode: 'allowlist',
+          egressAllowlist: ['parent.example.com'],
+          egressAudit: true,
+        })
+      );
+
+      const resolved = await preflightSessionCreation(
+        verificationRequest(),
+        scopedContext(),
+        'prepareSession'
+      );
+
+      expect(loadEnvironmentForSessionMock).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          environmentId: draftEnvironmentId,
+          allowDraft: { setupRunId: runId },
+        })
+      );
+      expect(resolved.environmentSetup).toEqual({
+        runId,
+        environmentId: draftEnvironmentId,
+        role: 'verification',
+      });
+      expect(resolved.runtime).toEqual({
+        egressMode: 'allowlist',
+        egressAllowlist: ['draft.example.com', 'required.example.com'],
+        egressAudit: true,
+      });
+      expect(resolved.profile?.resolved?.setupCommands).toEqual(['install-dependencies']);
+      expect(resolved.profile?.resolved?.environmentSetupCommandCount).toBeUndefined();
+    });
+
+    it('keeps the default restricted policy for ordinary children of a setup session', async () => {
+      parentSpawnContextMock.mockResolvedValueOnce({
+        token: 'trusted-parent-model-token',
+        createdOnPlatform: 'cloud-agent-web',
+        environmentSetup: parentSetupBinding,
+      });
+      loadEnvironmentForSessionMock.mockResolvedValueOnce(
+        matchedEnvironment({ egressMode: 'allowlist', egressAllowlist: ['default.example.com'] })
+      );
+      parentMetadataMock.mockResolvedValue(
+        parentMetadata({
+          sandboxProvider: 'cloudflare-containers',
+          sandboxId: 'ses-0123456789abcdef',
+          egressMode: 'unrestricted',
+          egressAudit: true,
+        })
+      );
+      const resolved = await preflightSessionCreation(
+        verificationRequest({ requestedEnvironment: undefined, verificationOf: undefined }),
+        scopedContext(),
+        'prepareSession'
+      );
+      expect(resolved.runtime).toMatchObject({
+        egressMode: 'allowlist',
+        egressAllowlist: ['default.example.com'],
+      });
+    });
+
+    it('does not copy the parent audit onto another sandbox provider', async () => {
+      parentSpawnContextMock.mockResolvedValueOnce({
+        token: 'trusted-parent-model-token',
+        createdOnPlatform: 'cloud-agent-web',
+        environmentSetup: parentSetupBinding,
+      });
+      parentMetadataMock.mockResolvedValue(
+        parentMetadata({
+          sandboxProvider: 'cloudflare-containers',
+          sandboxId: 'ses-0123456789abcdef',
+          egressAudit: true,
+        })
+      );
+      loadSetupRunForSessionMock.mockResolvedValueOnce({
+        status: 'running',
+        draftEnvironmentId,
+      });
+      loadEnvironmentForSessionMock.mockResolvedValueOnce(matchedEnvironment());
+
+      const resolved = await preflightSessionCreation(
+        verificationRequest({ runtime: { sandboxAllocation: 'vercel-large' } }),
+        scopedContext(),
+        'prepareSession'
+      );
+
+      expect(resolved.runtime).toEqual({ sandboxAllocation: 'vercel-large' });
+    });
+
+    it.each([
+      {
+        name: 'a claim mismatch',
+        authoritySetup: {
+          runId: '33333333-3333-4333-8333-333333333333',
+          environmentId: draftEnvironmentId,
+        },
+        parentSetup: parentSetupBinding,
+      },
+      {
+        name: 'a parent without the setup binding',
+        authoritySetup: { runId, environmentId: draftEnvironmentId },
+        parentSetup: undefined,
+      },
+    ])('rejects $name', async ({ authoritySetup, parentSetup }) => {
+      parentSpawnContextMock.mockResolvedValueOnce({
+        token: 'trusted-parent-model-token',
+        createdOnPlatform: 'cloud-agent-web',
+        ...(parentSetup ? { environmentSetup: parentSetup } : {}),
+      });
+      loadSetupRunForSessionMock.mockResolvedValueOnce({
+        status: 'running',
+        draftEnvironmentId,
+      });
+
+      await expect(
+        preflightSessionCreation(
+          verificationRequest(),
+          {
+            ...context,
+            cloudAgentAuthority: { ...authority, environmentSetup: authoritySetup },
+          } as TRPCContext,
+          'prepareSession'
+        )
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      expect(loadEnvironmentForSessionMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('required hosts', () => {
+    it('merges the environment hosts into an allowlist session', async () => {
+      loadEnvironmentForSessionMock.mockResolvedValueOnce(
+        matchedEnvironment({
+          egressMode: 'allowlist',
+          egressAllowlist: ['api.example.com'],
+          egressRequiredHosts: ['api.example.com', 'required.example.com'],
+        })
+      );
+
+      const resolved = await preflightSessionCreation(
+        request({ repository: githubRepository, options: webOptions }),
+        context,
+        'start'
+      );
+
+      expect(resolved.runtime).toEqual({
+        egressMode: 'allowlist',
+        egressAllowlist: ['api.example.com', 'required.example.com'],
+      });
+    });
+
+    it('does not add required hosts to an unrestricted session', async () => {
+      loadEnvironmentForSessionMock.mockResolvedValueOnce(
+        matchedEnvironment({
+          egressMode: 'unrestricted',
+          egressAllowlist: null,
+          egressRequiredHosts: ['required.example.com'],
+        })
+      );
+
+      const resolved = await preflightSessionCreation(
+        request({ repository: githubRepository, options: webOptions }),
+        context,
+        'start'
+      );
+
+      expect(resolved).not.toHaveProperty('runtime');
+    });
+
+    it('rejects an effective allowlist that exceeds 100 hosts', async () => {
+      const allowlist = Array.from({ length: 60 }, (_, index) => `saved-${index}.example.com`);
+      const requiredHosts = Array.from(
+        { length: 50 },
+        (_, index) => `required-${index}.example.com`
+      );
+      loadEnvironmentForSessionMock.mockResolvedValueOnce(
+        matchedEnvironment({
+          egressMode: 'allowlist',
+          egressAllowlist: allowlist,
+          egressRequiredHosts: requiredHosts,
+        })
+      );
+
+      await expect(
+        preflightSessionCreation(
+          request({ repository: githubRepository, options: webOptions }),
+          context,
+          'start'
+        )
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: "The allowlist and the environment's required hosts together exceed 100 hostnames",
+      });
+    });
+  });
+});
+
 describe('scoped child network policy', () => {
   const authority = {
     version: 1 as const,
@@ -1401,7 +2110,9 @@ describe('scoped child network policy', () => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
     getBuiltinAgentSettingsMock.mockResolvedValue({});
+    getModelContextLimitsMock.mockResolvedValue({});
     loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
+    loadSetupRunForSessionMock.mockResolvedValue(null);
     assertRepositoryAccessMock.mockResolvedValue(undefined);
     assertOrganizationMembershipMock.mockResolvedValue(undefined);
     parentSpawnContextMock.mockResolvedValue({
@@ -1533,71 +2244,7 @@ describe('scoped child network policy', () => {
     expect(resolved.runtime).toEqual({ egressMode: 'unrestricted' });
   });
 
-  it.each([
-    { name: 'missing metadata', configure: () => parentMetadataMock.mockResolvedValue(null) },
-    {
-      name: 'malformed metadata',
-      configure: () => parentMetadataMock.mockResolvedValue({ metadataSchemaVersion: 2 }),
-    },
-    {
-      name: 'unavailable metadata read',
-      configure: () => parentMetadataMock.mockRejectedValue(new Error('DO unavailable')),
-    },
-    {
-      name: 'session binding mismatch',
-      configure: () =>
-        parentMetadataMock.mockResolvedValue(
-          parentMetadata(undefined, { sessionId: 'workspace_other' })
-        ),
-    },
-    {
-      name: 'user binding mismatch',
-      configure: () =>
-        parentMetadataMock.mockResolvedValue(
-          parentMetadata(undefined, { userId: 'oauth/another-user' })
-        ),
-    },
-  ])('fails closed for $name', async ({ configure }) => {
-    configure();
-
-    const error: unknown = await preflightSessionCreation(
-      childRequest(),
-      scopedContext,
-      'prepareSession'
-    ).catch(caught => caught);
-
-    expect(error).toMatchObject({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Cloud Agent parent policy unavailable',
-    });
-    expect((error as Error).message).not.toContain('workspace_');
-  });
-
-  it('rejects parent metadata bound to another organization', async () => {
-    const organizationId = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
-    parentMetadataMock.mockResolvedValue(
-      parentMetadata(undefined, { orgId: 'f47ac10b-58cc-4372-a567-0e02b2c3d479-other' })
-    );
-
-    await expect(
-      preflightSessionCreation(
-        request({
-          parentCloudAgentSessionId: PARENT_SESSION_ID,
-          options: { createdOnPlatform: 'cloud-agent', kilocodeOrganizationId: organizationId },
-        }),
-        {
-          ...scopedContext,
-          cloudAgentAuthority: { ...authority, organizationId },
-        },
-        'prepareSession'
-      )
-    ).rejects.toMatchObject({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Cloud Agent parent policy unavailable',
-    });
-  });
-
-  it('stops before reading parent policy when authority is revoked', async () => {
+  it('stops before reading workspace policy when authority is revoked', async () => {
     parentSpawnContextMock.mockRejectedValueOnce(new Error('authority revoked'));
 
     await expect(

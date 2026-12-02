@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Ձեր գործակալի նիստն ունի թարմացում",
-      "chatMessage": "Դուք ունեք նոր հաղորդագրություն",
-      "instanceLifecycle": "Ձեր օրինակն ունի թարմացում",
-      "scheduledAction": "Պլանավորված գործողությունն ունի թարմացում",
       "lowBalance": "Ձեր մնացորդն ուշադրության կարիք ունի",
       "spendAlert": "Ձեր ծախսն ուշադրության կարիք ունի",
       "securityFinding": "Անվտանգության հայտնաբերումն ուշադրության կարիք ունի",
       "securityUpdate": "Անվտանգության ստուգումն ունի թարմացում",
-      "activeAgentsGlanceable": "Ակտիվ գործակալներն ունեն թարմացում"
+      "agentBriefing": "Ձեր ագենտի հաշվետվությունը պատրաստ է",
+      "activeAgentsGlanceable": "Ակտիվ գործակալներն ունեն թարմացում",
+      "accountSecurity": "Ձեր հաշվում անվտանգության գործողություն է եղել"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Անվերնագիր",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Նոր անվտանգության հայտնաբերում ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Կրիտիկական",
+      "high": "Բարձր",
+      "medium": "Միջին",
+      "low": "Ցածր"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA նախազգուշացում"
     },
     "securityFindingSlaBreach": {
       "title": "SLA խախտում"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Անվտանգության ստուգումն ունի թարմացում"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}}-ը պատրաստ է",
-      "body": "Հպեք՝ զրույց սկսելու համար։"
-    },
-    "startFailed": {
-      "title": "{{instanceName}}-ը չհաջողվեց գործարկել",
-      "body": "Գործարկումը ձախողվեց։"
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}}-ը շուտով կվերագործարկվի",
-      "body": "Նախատեսված է վերագործարկվել {{when}}-ին։"
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}}-ի վերագործարկումը չեղարկված է",
-      "body": "Նախկինում նախատեսված վերագործարկումը չեղարկված է։"
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}}-ը շուտով կթարմացվի",
-      "bodyWithTag": "Թարմացնել {{targetImageTag}}-ին {{when}}-ին։",
-      "bodyWithoutTag": "Նախատեսված թարմացում {{when}}-ին։"
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}}-ի թարմացումը չեղարկված է",
-      "body": "Նախկինում նախատեսված թարմացումը չեղարկված է։"
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Ձեր հաշվին ավելացվել է մուտքի բանալի"
+      },
+      "passkeyRemoved": {
+        "title": "Ձեր հաշվից հեռացվել է մուտքի բանալի"
+      },
+      "signInMethodLinked": {
+        "title": "Ձեր հաշվին ավելացվել է մուտքի եղանակ"
+      },
+      "signInMethodUnlinked": {
+        "title": "Ձեր հաշվից հեռացվել է մուտքի եղանակ"
+      },
+      "deviceSignInApproved": {
+        "title": "Սարքից մուտքը հաստատվել է"
+      },
+      "apiKeyReset": {
+        "title": "API տոկենը վերակայվել է"
+      },
+      "browserSessionsRevoked": {
+        "title": "Դուք դուրս եք եկել բոլոր դիտարկիչներից"
+      },
+      "deviceSessionRevoked": {
+        "title": "Սարքը դուրս է եկել ձեր հաշվից"
+      },
+      "signInResetBySupport": {
+        "title": "Մուտքը վերակայվել է Kilo-ի աջակցության կողմից"
+      },
+      "newSignIn": {
+        "title": "Նոր մուտք ձեր հաշիվ"
+      },
+      "body": {
+        "deviceAndLocation": "{{device}}-ից՝ {{location}}-ի մոտակայքում։ Դուք չէի՞ք։ Հիմա ստուգեք ձեր հաշվի անվտանգությունը։",
+        "device": "{{device}}-ից։ Դուք չէի՞ք։ Հիմա ստուգեք ձեր հաշվի անվտանգությունը։",
+        "location": "{{location}}-ի մոտակայքից։ Դուք չէի՞ք։ Հիմա ստուգեք ձեր հաշվի անվտանգությունը։",
+        "unknown": "Դուք չէի՞ք։ Հիմա ստուգեք ձեր հաշվի անվտանգությունը։",
+        "selfNamedDevice": "Մի սարքից, որն իրեն անվանել է «{{name}}»։ Դուք չէի՞ք։ Հիմա ստուգեք ձեր հաշվի անվտանգությունը։",
+        "support": "Կատարվել է Kilo-ի աջակցության կողմից։ Եթե դա չեք խնդրել, դիմեք աջակցությանը։"
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Ձեր Kilo նիստը պատրաստ է կառավարվելու ձեր հեռախոսից"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

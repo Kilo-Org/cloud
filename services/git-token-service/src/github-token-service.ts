@@ -2,7 +2,12 @@ import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { createHash } from 'node:crypto';
 import * as z from 'zod';
-import type { GitHubBrokerRejectionProvenance } from '@kilocode/worker-utils/github-authorization';
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
+  type GitHubBrokerRejectionProvenance,
+} from '@kilocode/worker-utils/github-authorization';
+import { readGitTokenServiceSecret } from './secrets';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 type Token = z.infer<typeof Token>;
 const Token = z.object({
@@ -61,7 +66,6 @@ const CACHE_KEY_PREFIX = 'gh-token:';
 const MIN_TTL_SECONDS = 60;
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const INSTALLATION_LOGIN_REFRESH_CACHE_KEY_PREFIX = 'gh-installation-login-refresh:v1:';
-const INSTALLATION_LOGIN_REFRESH_TTL_SECONDS = 15 * 60;
 
 const GitHubInstallationAccountSchema = z.object({
   account: z.object({
@@ -96,15 +100,18 @@ export class GitHubRepositoryPermissionsUnavailableError extends Error {
   }
 }
 
-export class GitHubTokenService {
-  constructor(private env: CloudflareEnv) {}
-
-  isConfigured(appType: GitHubAppType = 'standard'): boolean {
-    if (appType === 'lite') {
-      return Boolean(this.env.GITHUB_LITE_APP_ID && this.env.GITHUB_LITE_APP_PRIVATE_KEY);
-    }
-    return Boolean(this.env.GITHUB_APP_ID && this.env.GITHUB_APP_PRIVATE_KEY);
+export class GitHubInstallationLoginRepairIncompleteError extends Error {
+  constructor() {
+    super('GitHub installation account login refresh did not complete');
+    this.name = 'GitHubInstallationLoginRepairIncompleteError';
   }
+}
+
+export class GitHubTokenService {
+  constructor(
+    private env: CloudflareEnv,
+    private readonly ctx?: SecretsExecutionContext
+  ) {}
 
   /**
    * Get a token scoped to a specific repository.
@@ -126,8 +133,10 @@ export class GitHubTokenService {
       return cached;
     }
 
-    const credentials = this.getCredentials(appType);
-    const { token, expiresAt } = await this.generateToken(numericId, credentials, [repoName]);
+    const credentials = await this.getCredentials(appType);
+    const { token, expiresAt } = await this.generateToken(numericId, credentials, {
+      repositoryNames: [repoName],
+    });
     await this.cacheToken(cacheKey, token, expiresAt);
 
     return token;
@@ -142,7 +151,7 @@ export class GitHubTokenService {
     const numericId = this.validateInstallationId(installationId);
     if (installationPermissions === null || Object.keys(installationPermissions).length === 0) {
       try {
-        const credentials = this.getCredentials(appType);
+        const credentials = await this.getCredentials(appType);
         const auth = createAppAuth(credentials);
         const { token } = await auth({ type: 'app' });
         const octokit = new Octokit({ auth: token });
@@ -163,9 +172,11 @@ export class GitHubTokenService {
     if (cached) return cached;
     const { token, expiresAt } = await this.generateToken(
       numericId,
-      this.getCredentials(appType),
-      [repoName],
-      permissions
+      await this.getCredentials(appType),
+      {
+        repositoryNames: [repoName],
+        permissions,
+      }
     );
     await this.cacheToken(cacheKey, token, expiresAt);
     return token;
@@ -185,62 +196,101 @@ export class GitHubTokenService {
     if (cached) return cached;
     const { token, expiresAt } = await this.generateToken(
       numericId,
-      this.getCredentials(appType),
-      undefined,
-      undefined,
-      ids
+      await this.getCredentials(appType),
+      {
+        repositoryIds: ids,
+      }
     );
     await this.cacheToken(cacheKey, token, expiresAt);
     return token;
   }
 
+  async getFreshTokenForRepositorySelection(
+    installationId: string,
+    appType: GitHubAppType,
+    selection: { repositoryNames: string[] } | { repositoryIds: number[] },
+    signal: AbortSignal
+  ): Promise<string> {
+    const { token } = await this.generateToken(
+      this.validateInstallationId(installationId),
+      await this.getCredentials(appType),
+      { ...selection, permissions: { metadata: 'read' }, signal, refresh: true }
+    );
+    return token;
+  }
+
   async refreshInstallationAccountLoginIfDue(
     installationId: string,
-    appType: GitHubAppType = 'standard'
+    appType: GitHubAppType = 'standard',
+    requestTimeoutMs?: number
   ): Promise<string | null> {
+    const cache = this.env.TOKEN_CACHE;
+    if (!cache)
+      return this.fetchInstallationAccountLogin(installationId, appType, requestTimeoutMs);
+
     const cooldownKey = `${INSTALLATION_LOGIN_REFRESH_CACHE_KEY_PREFIX}${appType}:${installationId}`;
-    if (this.env.TOKEN_CACHE) {
-      const cooldownMarker = await this.env.TOKEN_CACHE.get(cooldownKey);
-      if (cooldownMarker !== null) {
-        return null;
-      }
-      // Cool down failed attempts too, so repeated lookup misses cannot hammer GitHub.
-      await this.env.TOKEN_CACHE.put(cooldownKey, new Date().toISOString(), {
-        expirationTtl: INSTALLATION_LOGIN_REFRESH_TTL_SECONDS,
-      });
+    const attempt = await cache.get(cooldownKey);
+    if (attempt !== null) {
+      const login = await cache.get(`${cooldownKey}:result:${attempt}`);
+      if (login === null) throw new GitHubInstallationLoginRepairIncompleteError();
+      return login || null;
     }
 
+    const attemptId = crypto.randomUUID();
+    const expirationTtl = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
+    await cache.put(cooldownKey, attemptId, { expirationTtl });
+    const login = await this.fetchInstallationAccountLogin(
+      installationId,
+      appType,
+      requestTimeoutMs
+    );
+    // KV allows one write per key per second. Tie the result to this attempt on a separate key.
+    await cache.put(`${cooldownKey}:result:${attemptId}`, login ?? '', { expirationTtl });
+    return login;
+  }
+
+  private async fetchInstallationAccountLogin(
+    installationId: string,
+    appType: GitHubAppType,
+    requestTimeoutMs?: number
+  ): Promise<string | null> {
     try {
       const numericId = this.validateInstallationId(installationId);
-      const credentials = this.getCredentials(appType);
+      const credentials = await this.getCredentials(appType);
       const auth = createAppAuth({
         appId: credentials.appId,
         privateKey: credentials.privateKey,
       });
       const { token } = await auth({ type: 'app' });
-      const octokit = new Octokit({ auth: token });
-      const { data } = await octokit.apps.getInstallation({ installation_id: numericId });
-      const parsed = GitHubInstallationAccountSchema.safeParse(data);
-      if (!parsed.success) {
-        console.warn(
-          JSON.stringify({
-            message: 'Invalid GitHub installation account metadata response',
-            appType,
-          })
-        );
-        return null;
-      }
-
-      return parsed.data.account.login;
+      const silent = () => {};
+      const octokit = new Octokit({
+        auth: token,
+        log: { debug: silent, info: silent, warn: silent, error: silent },
+      });
+      const installation = await octokit.apps
+        .getInstallation({
+          installation_id: numericId,
+          ...(requestTimeoutMs === undefined
+            ? {}
+            : { request: { signal: AbortSignal.timeout(requestTimeoutMs) } }),
+        })
+        .catch((error: unknown) => {
+          if (GitHubTokenErrorSchema.pick({ status: true }).safeParse(error).data?.status === 404)
+            return null;
+          throw error;
+        });
+      return installation
+        ? GitHubInstallationAccountSchema.parse(installation.data).account.login
+        : null;
     } catch (error) {
       console.warn(
         JSON.stringify({
           message: 'Failed to refresh GitHub installation account login',
-          errorType: error instanceof Error ? error.name : 'UnknownError',
+          reason: error instanceof z.ZodError ? 'invalid_response' : 'request_failed',
           appType,
         })
       );
-      return null;
+      throw new GitHubInstallationLoginRepairIncompleteError();
     }
   }
 
@@ -248,7 +298,11 @@ export class GitHubTokenService {
    * Get a token for the entire installation (not scoped to a specific repo).
    * Use getTokenForRepo when you know the specific repository.
    */
-  async getToken(installationId: string, appType: GitHubAppType = 'standard'): Promise<string> {
+  async getToken(
+    installationId: string,
+    appType: GitHubAppType = 'standard',
+    signal?: AbortSignal
+  ): Promise<string> {
     const numericId = this.validateInstallationId(installationId);
 
     const cacheKey = `${installationId}:${appType}`;
@@ -257,17 +311,21 @@ export class GitHubTokenService {
       return cached;
     }
 
-    const credentials = this.getCredentials(appType);
-    const { token, expiresAt } = await this.generateToken(numericId, credentials);
+    const credentials = await this.getCredentials(appType);
+    const { token, expiresAt } = await this.generateToken(numericId, credentials, { signal });
     await this.cacheToken(cacheKey, token, expiresAt);
 
     return token;
   }
 
-  private getCredentials(appType: GitHubAppType): GitHubAppCredentials {
+  private async getCredentials(appType: GitHubAppType): Promise<GitHubAppCredentials> {
     if (appType === 'lite') {
       const appId = this.env.GITHUB_LITE_APP_ID;
-      const privateKeyRaw = this.env.GITHUB_LITE_APP_PRIVATE_KEY;
+      const privateKeyRaw = await readGitTokenServiceSecret(
+        this.env,
+        'GITHUB_LITE_APP_PRIVATE_KEY',
+        this.ctx
+      );
       if (!appId || !privateKeyRaw) {
         throw new Error('GitHub Lite App credentials not configured');
       }
@@ -278,7 +336,11 @@ export class GitHubTokenService {
     }
 
     const appId = this.env.GITHUB_APP_ID;
-    const privateKeyRaw = this.env.GITHUB_APP_PRIVATE_KEY;
+    const privateKeyRaw = await readGitTokenServiceSecret(
+      this.env,
+      'GITHUB_APP_PRIVATE_KEY',
+      this.ctx
+    );
     if (!appId || !privateKeyRaw) {
       throw new Error('GitHub App credentials not configured');
     }
@@ -321,15 +383,26 @@ export class GitHubTokenService {
   private async generateToken(
     installationId: number,
     credentials: GitHubAppCredentials,
-    repositoryNames?: string[],
-    permissions?: RepositoryPermissions,
-    repositoryIds?: number[]
+    {
+      repositoryNames,
+      permissions,
+      repositoryIds,
+      signal,
+      refresh,
+    }: {
+      repositoryNames?: string[];
+      permissions?: RepositoryPermissions;
+      repositoryIds?: number[];
+      signal?: AbortSignal;
+      refresh?: true;
+    }
   ): Promise<Token> {
     try {
       const auth = createAppAuth({
         appId: credentials.appId,
         privateKey: credentials.privateKey,
         installationId,
+        ...(signal ? { request: new Octokit({ request: { signal } }).request } : {}),
       });
 
       const result = await auth({
@@ -337,6 +410,7 @@ export class GitHubTokenService {
         repositoryNames,
         ...(permissions ? { permissions } : {}),
         ...(repositoryIds ? { repositoryIds } : {}),
+        ...(refresh ? { refresh } : {}),
       });
       return {
         token: result.token,

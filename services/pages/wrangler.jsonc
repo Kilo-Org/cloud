@@ -75,5 +75,15 @@
     "PAGES_KILO_AUDIENCE": "pages-dev",
     "NOTEBOOK_CLOUD_OIDC_FLOW": "server",
     "PAGES_OAUTH_METADATA_EGRESS": "public-https",
+    // The link-preview card, a PNG in PAGES_ASSETS. The 12 hex digits in its
+    // key version /social-card.png, so a new card needs a new key.
+    "PAGES_SOCIAL_CARD": "brand/social-card-bd333d89160d.png",
+    // Body-text search epoch label. "false" turns search off. Turning it back
+    // on, or deploying again after a rollback, takes a label this deployment
+    // has never used, so every index re-checks its Pages.
+    "PAGES_SEARCH_INDEX": "1",
+    // Per-account comment inbox. "false" turns it off; a Page deleted while it
+    // is off still leaves the inboxes it reached.
+    "PAGES_COMMENT_INBOX": "true",
   },
 }

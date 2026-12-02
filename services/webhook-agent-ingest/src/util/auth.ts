@@ -7,11 +7,23 @@
  */
 
 import { createMiddleware } from 'hono/factory';
+import type { Context } from 'hono';
+import { STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  createInternalServiceReceiver,
+  type InternalReceiverEnv,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import type { HonoContext } from '../index';
 import { logger } from './logger';
 import { resError } from '@kilocode/worker-utils';
-import { getSecretValue } from './secret';
+import { expectedSecret, secretUnavailableResponse } from '../secrets';
 
 /** Header name for internal API key */
 export const INTERNAL_API_KEY_HEADER = 'X-Internal-API-Key';
@@ -37,7 +49,8 @@ export function validateInternalApiKey(
 
 /**
  * Hono middleware for authenticating internal API requests.
- * Validates X-Internal-API-Key header against INTERNAL_API_SECRET.
+ * Validates X-Internal-API-Key header against INTERNAL_API_SECRET from the source that
+ * `ENVIRONMENT` fixes (src/secrets.ts).
  * Does NOT set user context - routes extract userId/orgId from URL path.
  */
 export const internalApiMiddleware = createMiddleware<HonoContext>(async (c, next) => {
@@ -51,23 +64,71 @@ export const internalApiMiddleware = createMiddleware<HonoContext>(async (c, nex
   if (c.req.path.startsWith('/api/callbacks/')) {
     return next();
   }
+  // `INTERNAL_CREDENTIAL_ACCEPT` selects the shared secret, an STS token or either; the callback
+  // subtree above never reaches it.
+  const receiverEnv: Env & InternalReceiverEnv = c.env;
+  const refusal = await internalReceiver.admit(
+    c.req.raw,
+    receiverEnv,
+    API_ROUTE,
+    () => legacyRefusal(c),
+    { waitUntil: promise => c.executionCtx.waitUntil(promise) }
+  );
+  if (refusal !== null) return refusal;
 
-  const apiKeyHeader = c.req.header(INTERNAL_API_KEY_HEADER);
-  const secret = await getSecretValue(c.env.INTERNAL_API_SECRET);
+  await next();
+});
 
-  if (!secret) {
+/** `/api/*` but the callbacks: the web app's trigger routes, one scope, sent only by `web`. */
+const API_ROUTE: InternalRouteContract = {
+  label: 'api',
+  scope: STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL.scope,
+  workloads: ['web'],
+  legacyHeader: INTERNAL_API_KEY_HEADER,
+};
+
+export const internalReceiver = createInternalServiceReceiver({
+  receiver: 'webhook-agent-ingest',
+  audience: STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL.audience,
+  routes: [API_ROUTE],
+});
+
+/** The legacy check, unchanged: the shared secret in `X-Internal-API-Key`. */
+async function legacyRefusal(c: Context<HonoContext>): Promise<Response | null> {
+  const apiKeyHeader = c.req.header(INTERNAL_API_KEY_HEADER) ?? null;
+  const expected = await expectedSecret(c.env, 'INTERNAL_API_SECRET', apiKeyHeader);
+  if (expected.status === 'refused') {
+    return secretUnavailableResponse('internal-api', expected.reason);
+  }
+
+  if (expected.status === 'read' && !expected.secret) {
     logger.error('INTERNAL_API_SECRET not configured');
     return c.json(resError('Internal server error'), 500);
   }
 
-  const result = validateInternalApiKey(apiKeyHeader ?? null, secret);
+  // A keyless request in production read no secret; validation refuses it as missing.
+  const result = validateInternalApiKey(
+    apiKeyHeader,
+    expected.status === 'read' ? expected.secret : ''
+  );
 
   if (!result.success) {
-    logger.warn('Internal API authentication failed', { error: result.error });
+    logger.warn('Internal API authentication failed', {
+      error: result.error,
+      route: 'internal-api',
+      secret: 'INTERNAL_API_SECRET',
+      source: expected.source,
+      reason: apiKeyHeader ? 'invalid' : 'missing',
+    });
     return c.json(resError('Unauthorized'), 401);
   }
 
   logger.info('Internal API request authenticated');
-
-  await next();
-});
+  observeInternalAuth(
+    'webhook-agent-ingest',
+    API_ROUTE.label,
+    'legacy_shared_secret',
+    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+  );
+  return null;
+}

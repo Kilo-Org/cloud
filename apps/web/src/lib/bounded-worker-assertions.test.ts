@@ -33,13 +33,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
     get USER_DATA_EXPORT_WORKER_URL() {
       return mockConfig.exportWorkerUrl;
     },
-    get INTERNAL_API_SECRET() {
-      return mockConfig.internalApiSecret;
-    },
   };
 });
 
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   deleteBitbucketWorkspaceWebhooksFromTokenService,
   ensureBitbucketWorkspaceWebhookFromTokenService,
@@ -313,6 +310,17 @@ const operations: WorkerOperation[] = [
 ];
 
 describe('bounded Worker assertions', () => {
+  const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+  beforeEach(() => {
+    process.env.INTERNAL_API_SECRET = mockConfig.internalApiSecret;
+  });
+
+  afterEach(() => {
+    if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+    else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+  });
+
   afterEach(async () => {
     jest.restoreAllMocks();
     await __resetGitHubUserAccessTokenClientForTests();
@@ -354,7 +362,9 @@ describe('bounded Worker assertions', () => {
         }
 
         const token = authorizationFrom(init);
-        const claims = jwt.verify(token, NEXTAUTH_SECRET, { algorithms: ['HS256'] });
+        const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), {
+          algorithms: ['HS256'],
+        });
         if (
           typeof claims === 'string' ||
           typeof claims.exp !== 'number' ||
@@ -375,19 +385,19 @@ describe('bounded Worker assertions', () => {
             credentialExchange: false,
           });
           await expect(
-            verifyKiloTokenForResource(token, NEXTAUTH_SECRET, {
+            verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
               audience: operation.audience,
               mode: 'required',
             })
           ).resolves.toMatchObject({ kiloUserId: userId });
-          const auth = await verifyKiloTokenForPolicy(token, NEXTAUTH_SECRET, {
+          const auth = await verifyKiloTokenForPolicy(token, getEnvVariable('NEXTAUTH_SECRET'), {
             audience: operation.audience,
             mode: 'required',
           });
           expect(isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' })).toBe(false);
           for (const otherAudience of ['kilo-api', 'kilo-gateway']) {
             await expect(
-              verifyKiloTokenForResource(token, NEXTAUTH_SECRET, {
+              verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
                 audience: otherAudience,
                 mode: 'allow-legacy',
               })
@@ -399,12 +409,14 @@ describe('bounded Worker assertions', () => {
           if (operation.legacyAudience) {
             expect(claims.aud).toBe(operation.audience);
             await expect(
-              verifyKiloToken(token, NEXTAUTH_SECRET, { audience: operation.audience })
+              verifyKiloToken(token, getEnvVariable('NEXTAUTH_SECRET'), {
+                audience: operation.audience,
+              })
             ).resolves.toMatchObject({ kiloUserId: userId });
           } else {
             expect(claims.aud).toBeUndefined();
             await expect(
-              verifyKiloTokenForResource(token, NEXTAUTH_SECRET, {
+              verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
                 audience: operation.audience,
                 mode: 'allow-legacy',
               })

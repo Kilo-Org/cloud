@@ -1,7 +1,13 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { platform_integrations, type GitHubInstallState, type User } from '@kilocode/db/schema';
+import {
+  APP_SHELL_ACCOUNT_UNAVAILABLE_PATH,
+  APP_SHELL_EXPIRED_PATH,
+} from '@/lib/app-shell/shell-paths';
+import { loadAppShellUser } from '@/lib/app-shell/session';
+import { oauthCallbackRedirectPath } from '@/lib/integrations/oauth/common';
+import { platform_integrations, type GitHubInstallState } from '@kilocode/db/schema';
 import { Octokit } from '@octokit/rest';
 import { createAppAuth } from '@octokit/auth-app';
 import {
@@ -14,6 +20,7 @@ import {
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/app-selector';
 import { verifyGitHubInstallationAuthorization } from '@/lib/integrations/github/installation-authorization';
+import { isInstallationAdministrationListingOverflow } from '@/lib/integrations/platforms/github/listing-budget';
 import { isGitHubConnectionManagementEnabled } from '@/lib/integrations/github/multiple-installations';
 import { connectVerifiedGitHubInstallation } from '@/lib/integrations/db/github-installations';
 import {
@@ -23,7 +30,7 @@ import {
   updateGitHubInstallationRepositories,
 } from '@/lib/integrations/db/github-installations';
 import { effectiveAppTypeCondition } from '@/lib/integrations/db/predicates';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   createPendingIntegration,
   findGitHubBotLinkIntegrations,
@@ -40,7 +47,7 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { linkKiloUser } from '@/lib/bot-identity';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -48,6 +55,7 @@ import {
   consumeInstallState,
   type InstallStateRejectionReason,
 } from '@/lib/integrations/github/install-state';
+import { verifyAppShellFlowToken } from '@/lib/integrations/oauth/app-shell-flow';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { isGitHubSharedInstallationAdmissionEnabled } from '@/lib/integrations/github/multiple-installations';
 
@@ -86,7 +94,7 @@ function htmlPage(title: string, message: string, status = 200): Response {
 async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: string }) {
   const searchParams = request.nextUrl.searchParams;
   const code = searchParams.get('code');
-  const state = verifyGitHubBotLinkState(searchParams.get('state'));
+  const state = await verifyGitHubBotLinkState(searchParams.get('state'));
 
   if (!code || !state) {
     return htmlPage(
@@ -138,6 +146,7 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
   const appType = (integration.github_app_type ?? stateAppType) as GitHubAppType;
   const githubUser = await exchangeGitHubOAuthCode(code, appType);
 
+  const bot = await getBot(PLATFORM.GITHUB);
   await bot.initialize();
   await linkKiloUser(
     bot.getState(),
@@ -163,25 +172,44 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
  */
 export async function GET(request: NextRequest) {
   try {
-    // 1. Verify user authentication
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
-      return NextResponse.redirect(new URL('/', APP_URL));
-    }
-
-    // 2. Extract parameters
+    // 1. Extract parameters
     const searchParams = request.nextUrl.searchParams;
     const installationId = searchParams.get('installation_id') ?? '';
     const setupAction = searchParams.get('setup_action');
     const rawState = searchParams.get('state');
     let rejectionReason: InstallStateRejectionReason | 'missing' = 'missing';
 
+    // A flow cookie for this state selects shell authority. The state consume
+    // also checks the flow family, so a web session alone cannot spend shell state.
+    const flow = rawState ? await verifyAppShellFlowToken(request, rawState) : null;
+    let user;
+    if (flow) {
+      const lookup = await loadAppShellUser(flow, { cookieHeader: request.headers.get('cookie') });
+      if (lookup.status === 'restricted') {
+        return NextResponse.redirect(new URL(APP_SHELL_ACCOUNT_UNAVAILABLE_PATH, APP_URL));
+      }
+      if (lookup.status !== 'active') {
+        return NextResponse.redirect(new URL(APP_SHELL_EXPIRED_PATH, APP_URL));
+      }
+      user = lookup.user;
+    } else {
+      ({ user } = await getUserFromAuth({ adminOnly: false }));
+      if (!user) {
+        return NextResponse.redirect(new URL(oauthCallbackRedirectPath(request, '/'), APP_URL));
+      }
+    }
+
     // 3. Atomically consume a database-backed install state before attempting
     // bot-link parsing. Database tokens are opaque and unambiguous once found.
     if (rawState) {
-      const result = await consumeInstallState(rawState, user.id);
+      const result = flow
+        ? await consumeInstallState(rawState, user.id, 'shell')
+        : await consumeInstallState(rawState, user.id);
       if (result.status === 'success') {
         return await handleNewInstallFlow(request, user, result.state, installationId, setupAction);
+      }
+      if (flow || (result.status === 'unusable' && result.reason === 'shell_required')) {
+        return NextResponse.redirect(new URL(APP_SHELL_EXPIRED_PATH, APP_URL));
       }
       if (result.status === 'user_mismatch') {
         captureMessage('GitHub install state presented by different user', {
@@ -194,7 +222,9 @@ export async function GET(request: NextRequest) {
           query.set('fromApp', '1');
           if (result.organizationId) query.set('organizationId', result.organizationId);
         }
-        return NextResponse.redirect(new URL(`/github-app?${query}`, APP_URL));
+        return NextResponse.redirect(
+          new URL(oauthCallbackRedirectPath(request, `/github-app?${query}`), APP_URL)
+        );
       }
 
       rejectionReason = result.reason;
@@ -202,7 +232,7 @@ export async function GET(request: NextRequest) {
       // 4. Bot-link callback hand-off. Bot-link state tokens use a signed
       // dot-separated format and never collide with database tokens, which are
       // base64url (no dots).
-      const botLinkState = verifyGitHubBotLinkState(rawState);
+      const botLinkState = await verifyGitHubBotLinkState(rawState);
       if (botLinkState) {
         return await handleGitHubBotLinkCallback(request, user);
       }
@@ -225,7 +255,11 @@ export async function GET(request: NextRequest) {
         },
       }
     );
-    return NextResponse.redirect(new URL('/github-app?error=install_state_invalid', APP_URL));
+    const invalidStatePath = oauthCallbackRedirectPath(
+      request,
+      '/github-app?error=install_state_invalid'
+    );
+    return NextResponse.redirect(new URL(invalidStatePath, APP_URL));
   } catch (error) {
     console.error('Error handling GitHub App callback:', error);
 
@@ -245,7 +279,9 @@ export async function GET(request: NextRequest) {
       },
     });
 
-    return NextResponse.redirect(new URL('/?error=installation_failed', APP_URL));
+    return NextResponse.redirect(
+      new URL(oauthCallbackRedirectPath(request, '/?error=installation_failed'), APP_URL)
+    );
   }
 }
 
@@ -289,13 +325,10 @@ async function handleCoreInstallFlow(params: {
   const { user, owner, ownerId, returnTo, installationId, setupAction, githubAppType } = params;
   const searchParams = params.request.nextUrl.searchParams;
 
-  // Verify user has access to the owner
+  // Storing an organization installation is membership-only: the install state
+  // and staff grants never stand in for a manage membership.
   if (owner.type === 'org') {
-    await ensureOrganizationAccess(
-      { user: user as unknown as User },
-      owner.id,
-      ORGANIZATION_MANAGE_ROLES
-    );
+    await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
   } else {
     if (user.id !== owner.id) {
       return NextResponse.redirect(new URL('/', APP_URL));
@@ -319,7 +352,7 @@ async function handleCoreInstallFlow(params: {
     return `/github-app?fromApp=1&${query}${organizationParam}`;
   };
 
-  const credentials = getGitHubAppCredentials(githubAppType);
+  const credentials = await getGitHubAppCredentials(githubAppType);
 
   // Handle uninstall/suspend actions
   if (setupAction === 'delete' || setupAction === 'suspend') {
@@ -496,12 +529,12 @@ async function handleCoreInstallFlow(params: {
   let exchangedGitHubUserId: string | null = null;
   if (setupAction === 'install' || setupAction === 'update') {
     const code = searchParams.get('code');
-    const rejectUnauthorizedInstallation = () =>
+    const rejectWithReason = (reason: string) =>
       NextResponse.redirect(
         new URL(
           isAppInitiated
-            ? appFallbackPath('error=not_installation_admin')
-            : appendQueryParam(redirectPath, 'error=not_installation_admin'),
+            ? appFallbackPath(`error=${reason}`)
+            : appendQueryParam(redirectPath, `error=${reason}`),
           APP_URL
         )
       );
@@ -511,7 +544,7 @@ async function handleCoreInstallFlow(params: {
         installation_id: installationId,
         setup_action: setupAction,
       });
-      return rejectUnauthorizedInstallation();
+      return rejectWithReason('not_installation_admin');
     }
 
     try {
@@ -535,7 +568,7 @@ async function handleCoreInstallFlow(params: {
           github_user_login: exchangeResult.login,
           installation_id: installationId,
         });
-        return rejectUnauthorizedInstallation();
+        return rejectWithReason('not_installation_admin');
       }
       if (typeof authorization !== 'boolean') {
         verifiedGitHubUserId = authorization.identity.id;
@@ -559,7 +592,10 @@ async function handleCoreInstallFlow(params: {
         },
         extra: { installationId },
       });
-      return rejectUnauthorizedInstallation();
+      if (isInstallationAdministrationListingOverflow(error)) {
+        return rejectWithReason('installation_listing_too_large');
+      }
+      return rejectWithReason('not_installation_admin');
     }
   }
 
@@ -623,6 +659,29 @@ async function handleCoreInstallFlow(params: {
       return NextResponse.redirect(new URL(appFallbackPath('error=installation_failed'), APP_URL));
     }
     throw error;
+  }
+
+  // A suspended installation reaches no repository, so this request records
+  // nothing: it answers with the unavailable-installation outcome, and the
+  // recorded state stays as the provider's own webhooks wrote it until GitHub
+  // reports the installation active again.
+  if (
+    (setupAction === 'install' || setupAction === 'update') &&
+    installation.suspended_at != null
+  ) {
+    captureMessage('GitHub callback for a suspended installation', {
+      level: 'warning',
+      tags: { endpoint: 'github/callback', source: 'github_app_installation' },
+      extra: { installationId, suspendedAt: installation.suspended_at },
+    });
+    if (isAppInitiated) {
+      return NextResponse.redirect(
+        new URL(appFallbackPath('error=installation_unavailable'), APP_URL)
+      );
+    }
+    return NextResponse.redirect(
+      new URL(appendQueryParam(redirectPath, 'error=installation_unavailable'), APP_URL)
+    );
   }
 
   // Get selected repositories

@@ -3,8 +3,7 @@ import { setTag, startInactiveSpan, type Span } from '@sentry/nextjs';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
@@ -15,6 +14,7 @@ import type {
   PromptInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { ByokKeysUnreadable } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type {
   OrganizationPlan,
@@ -29,21 +29,28 @@ import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gatewa
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import {
   extractHeaderAndLimitLength,
   makeErrorReadable,
   modelDoesNotExistResponse,
+  credentialUnreadableResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
   freeModelRateLimitRejection,
   gatewayAccountRateLimitRejection,
+  gatewaySettingsRejection,
   gatewayUsageContextBase,
-  organizationGatewayPolicy,
   organizationProviderPreferences,
   paidUsageRejection,
   readGatewayBalance,
   resolveGatewayCaller,
+  resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import {
+  getRouteInferenceRegion,
+  type OrganizationGatewaySettings,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import {
   bareIpLiteral,
   bouncerDecideTier,
@@ -89,6 +96,7 @@ type UsageEndpointUpstreamBodyInput<Body> = {
   /** The organization's provider preferences, merged with the request's privacy. */
   organizationProvider: OpenRouterProviderConfig | undefined;
   organizationSettings: OrganizationSettings | undefined;
+  /** The region to pin the route's inference to: set only for Kilo's Vercel AI Gateway route. */
   dataRegion: OrganizationDataRegion | null;
 };
 
@@ -129,14 +137,22 @@ export type UsageEndpoint<Body> = {
     user: User | AnonymousUserContext;
     organizationId: string | undefined;
     organizationDecision: () => Promise<EffectiveModelDecision | undefined>;
-  }): Promise<{ provider: Provider; userByok: BYOKResult[] | null; isFree: boolean }>;
+    /** The organization's gateway settings; the pipeline checks the chosen route against them. */
+    gatewaySettings: OrganizationGatewaySettings;
+  }): Promise<
+    { provider: Provider; userByok: BYOKResult[] | null; isFree: boolean } | ByokKeysUnreadable
+  >;
   /** A request rejection after the account checks, before bouncer decides. */
   validate?(body: Body, requestedModelLowerCased: string): NextResponse | null;
-  buildUpstreamBody(input: UsageEndpointUpstreamBodyInput<Body>): Promise<{
-    body: Record<string, unknown> | FormData;
-    /** The data region the upstream request pins inference to, if any. */
-    inferenceRegion?: OrganizationDataRegion | null;
-  }>;
+  buildUpstreamBody(input: UsageEndpointUpstreamBodyInput<Body>): Promise<
+    | {
+        body: Record<string, unknown> | FormData;
+        /** The data region the upstream request pins inference to, if any. */
+        inferenceRegion?: OrganizationDataRegion | null;
+      }
+    /** The route cannot serve the request, such as when no eligible provider remains. */
+    | { rejection: NextResponse }
+  >;
   /** Accounts for a response the upstream error policy let through, and answers the client. */
   accountAndRespond(upstream: UsageEndpointUpstreamResponse): Promise<NextResponseType<unknown>>;
 };
@@ -153,8 +169,13 @@ export async function handleUsageEndpointRequest<Body>(
   const requestStartedAtMs = Date.now();
 
   const ipAddress = rawClientIp(request);
-  // Like chat, cap the account before reading the body or authenticating.
-  const accountRateLimited = await gatewayAccountRateLimitRejection(request, ipAddress);
+  // Like chat, cap the account before reading the body or resolving the account.
+  const gatewayBearer = await resolveGatewayBearer(request.headers);
+  const accountRateLimited = await gatewayAccountRateLimitRejection(
+    request,
+    ipAddress,
+    gatewayBearer
+  );
   if (accountRateLimited) return accountRateLimited;
 
   const parsed = await endpoint.parse(request);
@@ -173,7 +194,7 @@ export async function handleUsageEndpointRequest<Body>(
   }
 
   const authSpan = startInactiveSpan({ name: 'auth-check' });
-  const auth = await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE });
+  const auth = await getGatewayUserFromAuth(request.headers, gatewayBearer);
   const caller = endpoint.allowAnonymousFreeModels
     ? resolveGatewayCaller(auth, {
         allowAnonymous: isFreeModel(requestedModelLowerCased),
@@ -185,9 +206,12 @@ export async function handleUsageEndpointRequest<Body>(
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
 
-  // Custom LLMs are served only through chat routes; never forward their ids
+  // Custom LLMs and private providers are served only through chat routes; never forward their ids
   // elsewhere. Checked after auth so anonymous callers cannot probe for them.
-  if (await isCustomLlm(requestedModelLowerCased)) {
+  if (
+    isByokPrivateModelId(requestedModelLowerCased) ||
+    (await isCustomLlm(requestedModelLowerCased))
+  ) {
     return modelDoesNotExistResponse();
   }
 
@@ -218,12 +242,26 @@ export async function handleUsageEndpointRequest<Body>(
           }).then(({ decision }) => decision)
         : Promise.resolve(undefined));
 
-  const { provider, userByok, isFree } = await endpoint.resolveProvider({
+  // Anonymous callers can only use free models, so they have no balance or organization to check.
+  const account =
+    caller.kind === 'signed-in'
+      ? await readGatewayBalance(caller.user, organizationId, requestedModelLowerCased)
+      : undefined;
+  const gatewaySettings = await resolveOrganizationGatewaySettings({
+    organizationId,
+    plan: account?.plan,
+    settings: account?.settings,
+  });
+
+  const resolved = await endpoint.resolveProvider({
     requestedModelLowerCased,
     user,
     organizationId,
     organizationDecision,
+    gatewaySettings,
   });
+  if ('kind' in resolved) return credentialUnreadableResponse('byok');
+  const { provider, userByok, isFree } = resolved;
 
   const bouncerIp = bareIpLiteral(ipAddress);
   const ja4Digest = usageBase.context.fraudHeaders.http_x_vercel_ja4_digest;
@@ -268,18 +306,16 @@ export async function handleUsageEndpointRequest<Body>(
   let accountPayer: BalancePayer | undefined;
   let dataRegion: OrganizationDataRegion | null = null;
 
-  // Anonymous callers can only use free models, so they have no balance or organization to check.
-  if (caller.kind === 'signed-in') {
-    const account = await readGatewayBalance(caller.user, organizationId, requestedModelLowerCased);
+  if (caller.kind === 'signed-in' && account) {
     const { balance, settings, plan, payer } = account;
     accountBalance = balance;
     accountPlan = plan;
     accountPayer = payer;
     organizationSettings = settings;
 
-    const gatewayPolicy = await organizationGatewayPolicy({ organizationId, settings, provider });
-    if (gatewayPolicy.kind === 'rejected') return gatewayPolicy.response;
-    dataRegion = gatewayPolicy.dataRegion;
+    const gatewayRejection = gatewaySettingsRejection(gatewaySettings, { provider, userByok });
+    if (gatewayRejection) return gatewayRejection;
+    dataRegion = getRouteInferenceRegion(gatewaySettings, { provider, userByok });
 
     // Free models are Kilo- or partner-funded: a zero balance never blocks them.
     const creditsBlocked = paidUsageRejection({
@@ -313,6 +349,24 @@ export async function handleUsageEndpointRequest<Body>(
   const validationError = endpoint.validate?.(parsed.body, requestedModelLowerCased);
   if (validationError) return validationError;
 
+  // Built before bouncer decides, so a request the route cannot serve is rejected without a decide
+  // or a usage row: it never reaches the provider.
+  const upstreamBody = await endpoint.buildUpstreamBody({
+    body: parsed.body,
+    requestedModel,
+    requestedModelLowerCased,
+    provider,
+    userByok,
+    // Always set the hashed identifier for upstream abuse attribution / safety scoping.
+    safetyIdentifier: generateProviderSpecificHash(user.id, provider),
+    requestProvider: parsed.requestProvider,
+    organizationProvider,
+    organizationSettings,
+    dataRegion,
+  });
+  if ('rejection' in upstreamBody) return upstreamBody.rejection;
+  usageContext.inference_region = upstreamBody.inferenceRegion ?? null;
+
   // The one decide for this request, awaited just before the upstream call within its 500 ms
   // budget. Only an enforced verdict rejects; every other outcome sends the request.
   const bouncerVerdictPromise =
@@ -327,21 +381,6 @@ export async function handleUsageEndpointRequest<Body>(
     name: `${endpoint.spanPrefix}-request-start`,
     op: 'http.client',
   });
-
-  const upstreamBody = await endpoint.buildUpstreamBody({
-    body: parsed.body,
-    requestedModel,
-    requestedModelLowerCased,
-    provider,
-    userByok,
-    // Always set the hashed identifier for upstream abuse attribution / safety scoping.
-    safetyIdentifier: generateProviderSpecificHash(user.id, provider),
-    requestProvider: parsed.requestProvider,
-    organizationProvider,
-    organizationSettings,
-    dataRegion,
-  });
-  usageContext.inference_region = upstreamBody.inferenceRegion ?? null;
 
   const bouncerVerdict = await bouncerVerdictPromise;
   const bouncerRejection = bouncer.apply(bouncerVerdict, usageContext.bouncer);

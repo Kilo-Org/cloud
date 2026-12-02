@@ -4,15 +4,19 @@ import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-aut
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import type * as TrpcInitModule from '@kilocode/web-shared/lib/trpc/init';
+import type * as OrganizationUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
+import { TRPCError } from '@trpc/server';
 import type * as ZodModule from 'zod';
 
 type VerifyResult = { kiloSessionId: string };
 
 const mockListChildSessions = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockGetMessageResult = jest.fn<(input: unknown) => Promise<unknown>>();
+const mockSendMessage = jest.fn<(input: unknown) => Promise<unknown>>();
 const mockClient = {
   listChildSessions: mockListChildSessions,
   getMessageResult: mockGetMessageResult,
+  sendMessage: mockSendMessage,
 };
 const mockCreateCloudAgentNextClient = jest.fn<(token: string) => typeof mockClient>();
 const mockCreateCloudAgentNextClientForModel =
@@ -35,12 +39,29 @@ const mockAssertSessionWorktree = jest.fn<(db: unknown, input: unknown) => Promi
 const mockEnsureOrganizationAccess = jest.fn<
   (ctx: unknown, organizationId: string) => Promise<string>
 >(async () => 'member');
+// No case here holds a real membership, so the membership-only gate refuses
+// unless a test grants it.
+const mockEnsureMemberOrganizationAccess = jest.fn<
+  typeof OrganizationUtilsModule.ensureMemberOrganizationAccess
+>(async () => {
+  throw new TRPCError({
+    code: 'UNAUTHORIZED',
+    message: 'You do not have access to this organization',
+  });
+});
 const mockCreateControlTokenForRequest = jest.fn<
   (user: User, audience: string, options: unknown) => Promise<{ token: string }>
 >(async () => ({ token: 'scoped-worker-token' }));
 
 jest.mock('@/lib/auth/resource-delegation', () => ({
   createControlTokenForRequest: mockCreateControlTokenForRequest,
+}));
+
+jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({
+  computeCloudAgentNextBalanceCheckEligibility: async () => ({
+    isFree: true,
+    hasUserByokAvailable: false,
+  }),
 }));
 
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
@@ -72,6 +93,12 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
     ensureOrganizationAccess: mockEnsureOrganizationAccess,
     organizationMemberProcedure: organizationProcedure,
     organizationMemberMutationProcedure: organizationProcedure,
+    organizationMemberOnlyMutationProcedure: trpcInit.baseProcedure
+      .input(z.object({ organizationId: z.uuid() }))
+      .use(async ({ ctx, input, next }) => {
+        await mockEnsureMemberOrganizationAccess(ctx.user, input.organizationId);
+        return next();
+      }),
   };
 });
 
@@ -262,6 +289,38 @@ describe('cloudAgentNext child lifecycle web adapters', () => {
     expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
     expect(mockGetMessageResult).not.toHaveBeenCalled();
   });
+
+  it.each(['personal', 'organization'] as const)(
+    'preserves the verified delegated context when dispatching a %s eligible follow-up',
+    async scope => {
+      const output = {
+        cloudAgentSessionId: childSessionId,
+        messageId,
+        status: 'started',
+        streamUrl: '/stream',
+        delivery: 'sent',
+      };
+      mockSendMessage.mockResolvedValueOnce(output);
+      const input = {
+        cloudAgentSessionId: childSessionId,
+        messageId,
+        payload: { type: 'prompt', prompt: 'Continue', mode: 'code', model: 'free-model' } as const,
+      };
+      const pending =
+        scope === 'personal'
+          ? callerFor(personalAuthority).cloudAgentNext.sendMessage(input)
+          : callerFor(organizationAuthority).organizations.cloudAgentNext.sendMessage({
+              ...input,
+              organizationId,
+            });
+      await expect(pending).resolves.toEqual(output);
+      expect(mockCreateCloudAgentNextClientForModel).toHaveBeenCalledWith('scoped-worker-token', {
+        isFree: true,
+        hasUserByokAvailable: false,
+        delegatedAuthority: true,
+      });
+    }
+  );
 
   it('rejects a command payload for a scoped personal send before dispatch', async () => {
     await expect(

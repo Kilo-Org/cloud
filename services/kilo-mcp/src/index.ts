@@ -1,5 +1,10 @@
+import {
+  ENVIRONMENT_SETUP_INSTRUCTIONS,
+  ENVIRONMENT_SETUP_TOOL_NAMES,
+  environmentSetupTools,
+  runEnvironmentSetupTool,
+} from './environment-setup-tools';
 import catalogJson from '../catalog.json';
-import { cloudAgentAuthorityProcedures } from '../../../packages/worker-utils/src/cloud-agent-authority';
 import {
   CHILD_SESSION_INSTRUCTIONS,
   CHILD_SESSION_TOOL_NAMES,
@@ -25,6 +30,7 @@ import {
   callCatalogEndpoint,
   executeProtectedCall,
   MAX_RESULT_BYTES,
+  MCP_DELEGATED_READ_PATHS,
   requestProtectedCall,
 } from './call';
 import { createDefaultHandler } from './oauth/consent';
@@ -36,6 +42,7 @@ import {
   forwardable,
   isTokenRequest,
   readTokenBody,
+  type TokenRequestContext,
 } from './oauth/refresh-reuse';
 import {
   CLIENT_REGISTRATION_TTL_SECONDS,
@@ -61,6 +68,16 @@ import {
 import { createSemanticCandidates } from './search-knn';
 import { getKiloMcpOAuthStoreStub, KiloMcpOAuthStore as OAuthStore } from './store/oauth-store';
 import {
+  mcpAuthorizationRoute,
+  readUtsRequest,
+  delegationRefusalResponse,
+  usesUts,
+  utsChallenge,
+  type McpUtsEnv,
+} from './uts/runtime';
+import { isUtsBearer } from './uts/bearer';
+import { DelegationRefused } from './uts/delegation';
+import {
   JsonRpcFailure,
   type Catalog,
   type ForwardedAuth,
@@ -80,9 +97,18 @@ import OAuthProvider, {
   type ResolveExternalTokenResult,
 } from '@cloudflare/workers-oauth-provider';
 import type { ZodError } from 'zod';
+import {
+  SECRET_EXPORT_PATH,
+  exportSecrets,
+} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
 
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
 const catalog = catalogJson as unknown as Catalog;
+const utsCatalog: Catalog = {};
+for (const path of Object.keys(MCP_DELEGATED_READ_PATHS)) {
+  const row = catalog[path];
+  if (row?.kind === 'query') utsCatalog[path] = row;
+}
 
 /** JSON-RPC 2.0 error codes (https://www.jsonrpc.org/specification). */
 const PARSE_ERROR = -32700;
@@ -109,13 +135,14 @@ const PUBLISHED_TOOL_NAMES = new Set([
   'call_protected',
   'submit_otp',
   ...CHILD_SESSION_TOOL_NAMES,
+  ...ENVIRONMENT_SETUP_TOOL_NAMES,
 ]);
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept, Mcp-Session-Id',
-  'Access-Control-Expose-Headers': 'Mcp-Session-Id',
+  'Access-Control-Expose-Headers': 'Mcp-Session-Id, WWW-Authenticate, Retry-After',
 };
 
 function withCorsHeaders(response: Response): Response {
@@ -499,8 +526,13 @@ async function runTool(
   ) {
     throw new JsonRpcFailure(UNAUTHORIZED, 'Cloud Agent authority has expired');
   }
-  // Running clients can retain the old tool list until their next MCP connection.
-  if (auth.cloudAgentAuthority && name !== 'search' && name !== 'call') {
+  if (auth.cloudAgentAuthority?.environmentSetup && (name === 'call' || name === 'search')) {
+    throw new JsonRpcFailure(INVALID_PARAMS, 'Environment setup requires its dedicated tools');
+  }
+  if (auth.cloudAgentAuthority && ENVIRONMENT_SETUP_TOOL_NAMES.has(name)) {
+    return toolResult(await runEnvironmentSetupTool({ name, args, auth, ...deps }));
+  }
+  if (auth.cloudAgentAuthority) {
     return toolResult(await runChildSessionTool({ name, args, auth, ...deps }));
   }
   if (name === 'search') {
@@ -527,12 +559,6 @@ async function runTool(
       // Fail-closed: only a grant that ticked the admin opt-in sees admin or
       // debug rows.
       includeGuarded: auth.adminEnabled === true,
-      ...(auth.cloudAgentAuthority
-        ? {
-            allowedPaths: cloudAgentAuthorityProcedures(auth.cloudAgentAuthority),
-            cloudAgentAuthority: auth.cloudAgentAuthority,
-          }
-        : {}),
     });
     // The query's shape only — never the raw text (it can carry personal data).
     analytics.searchPerformed({
@@ -587,7 +613,7 @@ async function runTool(
     // A connection without the opt-in, the live admin eligibility and a
     // sessionId never learns these tools exist: the same unknown-tool answer as
     // any unpublished name.
-    if (!canUseProtectedActions(auth)) {
+    if (auth.credential === 'uts' || !canUseProtectedActions(auth)) {
       throw unknownTool(name);
     }
     const parsed = callArgsSchema.safeParse(args);
@@ -613,7 +639,7 @@ async function runTool(
     };
   }
   if (name === 'submit_otp') {
-    if (!canUseProtectedActions(auth)) {
+    if (auth.credential === 'uts' || !canUseProtectedActions(auth)) {
       throw unknownTool(name);
     }
     const parsed = submitOtpArgsSchema.safeParse(args);
@@ -781,7 +807,7 @@ async function handleRpcMessage(
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
           instructions: auth.cloudAgentAuthority
-            ? `${CHILD_SESSION_INSTRUCTIONS} ${feedback}`
+            ? `${CHILD_SESSION_INSTRUCTIONS} ${auth.cloudAgentAuthority.environmentSetup ? ENVIRONMENT_SETUP_INSTRUCTIONS : ''} ${feedback}`
             : canUseProtectedActions(auth)
               ? `This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying. This connection may also run admin and debug endpoints: use call_protected to submit one, then submit_otp with the code the user reads from their authenticator app to approve it. The endpoint and payload are fixed once call_protected returns. ${feedback}`
               : `This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying. ${feedback}`,
@@ -792,7 +818,10 @@ async function handleRpcMessage(
       case 'tools/list':
         return jsonRpcResult(id ?? 0, {
           tools: auth.cloudAgentAuthority
-            ? childSessionTools(auth.cloudAgentAuthority)
+            ? [
+                ...childSessionTools(auth.cloudAgentAuthority),
+                ...environmentSetupTools(auth.cloudAgentAuthority),
+              ]
             : canUseProtectedActions(auth)
               ? [...TOOLS, ...PROTECTED_TOOLS]
               : TOOLS,
@@ -914,7 +943,14 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         'Expected a JSON-RPC 2.0 request with a string "method".'
       );
     }
-    return handleRpcMessage(parsed.data, auth, deps);
+    try {
+      return await handleRpcMessage(parsed.data, auth, deps);
+    } catch (error) {
+      if (auth.credential === 'uts' && error instanceof DelegationRefused) {
+        return withCorsHeaders(delegationRefusalResponse(request, error.refusal));
+      }
+      throw error;
+    }
   };
 }
 
@@ -1049,6 +1085,7 @@ export function clientRegistrationCallback(
 export async function resolveExternalToken(
   input: ResolveExternalTokenInput<Env>
 ): Promise<ResolveExternalTokenResult | null> {
+  if (usesUts(input.env) && isUtsBearer(input.token)) return null;
   const identity = await verifyKiloSessionToken({
     webBaseUrl: input.env.WEB_BASE_URL,
     token: input.token,
@@ -1123,11 +1160,16 @@ const providerOptions: OAuthProviderOptions<Env> = {
   tokenExchangeCallback: options => tokenExchangeCallback(options),
 };
 
-function fetchWithProvider(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+function fetchWithProvider(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  attribution: TokenRequestContext = { tokenUserId: null, unverifiedTokenUserId: null }
+): Promise<Response> {
   const analytics = createMcpAnalytics({ env, ctx });
   const provider = new OAuthProvider<Env>({
     ...providerOptions,
-    onError: error => onError(error, { analytics }),
+    onError: error => onError(error, { analytics, ...attribution }),
   });
   return provider.fetch(request, env, ctx);
 }
@@ -1151,17 +1193,41 @@ export class KiloMcpOAuthStore extends OAuthStore {
     // The provider's token route never dispatches a handler or uses ctx beyond
     // our analytics waitUntil. The DO state supplies that request lifetime.
     const tokenContext: Pick<ExecutionContext, 'waitUntil' | 'props'> = this.ctx;
-    return this.forwardToken(request, req =>
-      fetchWithProvider(req, this.env, tokenContext as ExecutionContext)
+    return this.forwardToken(request, (req, context) =>
+      fetchWithProvider(req, this.env, tokenContext as ExecutionContext, context)
     );
   }
 }
 
+async function serve(
+  request: Request,
+  env: Env & McpUtsEnv,
+  ctx: ExecutionContext
+): Promise<Response> {
+  const authorizationRoute = mcpAuthorizationRoute(request, env);
+  if (authorizationRoute !== null) return withCorsHeaders(authorizationRoute);
+  if (usesUts(env) && request.method !== 'OPTIONS' && new URL(request.url).pathname === '/mcp') {
+    const auth = await readUtsRequest(request, env, ctx);
+    if (auth instanceof Response) return withCorsHeaders(auth);
+    if (auth !== null) {
+      return createMcpHandler({ catalog: utsCatalog, webBaseUrl: env.WEB_BASE_URL })(request, auth);
+    }
+    const response = await fetchWithProvider(request, env, ctx);
+    return response.status === 401
+      ? withCorsHeaders(utsChallenge(request, env, response))
+      : response;
+  }
+  if (!isTokenRequest(request)) return fetchWithProvider(request, env, ctx);
+  const body = await readTokenBody(request);
+  if (body.kind === 'too_large') return bodyTooLargeResponse(request);
+  return getKiloMcpOAuthStoreStub(env).fetch(forwardable(request, body.body));
+}
+
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    if (!isTokenRequest(request)) return fetchWithProvider(request, env, ctx);
-    const body = await readTokenBody(request);
-    if (body.kind === 'too_large') return bodyTooLargeResponse(request);
-    return getKiloMcpOAuthStoreStub(env).fetch(forwardable(request, body.body));
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    if (!request.url.endsWith(SECRET_EXPORT_PATH)) return serve(request, env, ctx);
+    return exportSecrets(request, env, 'workers/kilo-mcp').then(
+      response => response ?? serve(request, env, ctx)
+    );
   },
 } satisfies ExportedHandler<Env>;

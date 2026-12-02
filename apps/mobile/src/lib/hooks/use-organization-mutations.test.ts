@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as ReactQuery from '@tanstack/react-query';
 
 import { i18n } from '@/i18n';
+import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
+import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { useOrganizationMutations } from './use-organization-mutations';
 
 type MutationOptions = {
@@ -23,29 +25,58 @@ const getQueryDataMock = vi.fn();
 const setQueryDataMock = vi.fn();
 const cancelQueriesMock = vi.fn();
 const toastErrorMock = vi.fn();
+const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+
+// One object for every `useQueryClient` call, so an assertion can name the
+// client the hook handed the reconcile.
+const queryClientMock = {
+  invalidateQueries: (...args: unknown[]) => {
+    invalidateQueriesMock(...args);
+  },
+  getQueryData: (...args: unknown[]) => getQueryDataMock(...args),
+  setQueryData: (...args: unknown[]) => setQueryDataMock(...args),
+  cancelQueries: (...args: unknown[]) => cancelQueriesMock(...args),
+};
 
 vi.mock('@tanstack/react-query', () => ({
   useMutation: (opts: MutationOptions) => {
     capturedMutations.push(opts);
     return { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false };
   },
-  useQueryClient: () => ({
-    invalidateQueries: (...args: unknown[]) => {
-      invalidateQueriesMock(...args);
-    },
-    getQueryData: (...args: unknown[]) => getQueryDataMock(...args),
-    setQueryData: (...args: unknown[]) => setQueryDataMock(...args),
-    cancelQueries: (...args: unknown[]) => cancelQueriesMock(...args),
-  }),
+  useQueryClient: () => queryClientMock,
   hashKey: (key: unknown) => JSON.stringify(key),
 }));
 
+// The real module stays loaded (its probe never runs here); only the reconcile
+// is replaced, so it records the call instead of touching a query cache this
+// suite never builds.
+vi.mock('@/lib/query/infinite-retention', async importOriginal => {
+  const actual = await importOriginal<typeof InfiniteRetentionModule>();
+  return { ...actual, reconcileFirstPage: reconcileFirstPageMock };
+});
+
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: {
-    error: (msg: string) => toastErrorMock(msg),
+    // Like the adapter: no second argument when the caller passed no options,
+    // so a bare-copy assertion keeps matching only for a bare call.
+    error: (msg: string, options?: unknown) =>
+      options === undefined ? toastErrorMock(msg) : toastErrorMock(msg, options),
     success: vi.fn(),
     warning: vi.fn(),
   },
+}));
+
+// The role read lives beside the refusal hooks, whose module pulls in the
+// router and the boundary query. This suite drives the role directly, so the
+// toast's copy and its optional step are the only things under test.
+const role = vi.hoisted(() => ({
+  canManageBilling: false,
+  action: undefined as { label: string; onPress: () => void } | undefined,
+}));
+
+vi.mock('@/lib/trial-refusal', () => ({
+  useCanManageBilling: () => role.canManageBilling,
+  useBillingAction: () => role.action,
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -87,6 +118,9 @@ describe('useOrganizationMutations (generation guard + scope)', () => {
     setQueryDataMock.mockReset();
     cancelQueriesMock.mockReset();
     toastErrorMock.mockReset();
+    reconcileFirstPageMock.mockReset();
+    role.canManageBilling = false;
+    role.action = undefined;
   });
 
   afterEach(() => {
@@ -186,6 +220,74 @@ describe('useOrganizationMutations (generation guard + scope)', () => {
     updateMinimumBalanceAlert?.onError?.(new Error('boom'), { enabled: true }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
     expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it('rename reconciles the audit log page one beside the two invalidations', async () => {
+    useOrganizationMutations(ORG_ID);
+    // rename's onSettled is the shared invalidateAll.
+    await capturedMutations[0]?.onSettled?.();
+
+    expect(reconcileFirstPageMock).toHaveBeenCalledWith(queryClientMock, [
+      'organizations.auditLogs.list',
+      ORG_ID,
+    ]);
+    // The two invalidations this hook already made stay exactly as they were.
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'withMembers', { organizationId: ORG_ID }],
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({ queryKey: ['organizations', 'list'] });
+  });
+
+  it('a minimum-balance alert save reconciles the same audit log key', async () => {
+    useOrganizationMutations(ORG_ID);
+    // updateMinimumBalanceAlert settles through the same invalidateAll.
+    await capturedMutations[5]?.onSettled?.();
+
+    expect(reconcileFirstPageMock).toHaveBeenCalledWith(queryClientMock, [
+      'organizations.auditLogs.list',
+      ORG_ID,
+    ]);
+  });
+
+  const trialRefusal = () =>
+    Object.assign(new Error(ORGANIZATION_TRIAL_EXPIRED_MESSAGE), {
+      data: { code: 'FORBIDDEN', message: ORGANIZATION_TRIAL_EXPIRED_MESSAGE },
+    });
+
+  it('toasts the plan refusal with the billing step for a role that can change the plan', async () => {
+    getQueryDataMock.mockReturnValue({ members: [] });
+    const onPress = vi.fn<() => void>();
+    role.canManageBilling = true;
+    role.action = { label: i18n.t('organization.hub.manageBilling'), onPress };
+    useOrganizationMutations(ORG_ID);
+    const removeMember = capturedMutations[3];
+    const context = await removeMember?.onMutate?.({ memberId: 'm1' });
+
+    removeMember?.onError?.(trialRefusal(), { memberId: 'm1' }, context);
+
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.organizationTrialEndedBilling'), {
+      action: { label: i18n.t('organization.hub.manageBilling'), onClick: expect.any(Function) },
+    });
+    const options = toastErrorMock.mock.calls[0]?.[1] as
+      | { action: { onClick: () => void } }
+      | undefined;
+    if (!options) {
+      throw new Error('the toast carried no step');
+    }
+    options.action.onClick();
+    expect(onPress).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a member on the owner-naming copy with no step', async () => {
+    getQueryDataMock.mockReturnValue({ members: [] });
+    useOrganizationMutations(ORG_ID);
+    const removeMember = capturedMutations[3];
+    const context = await removeMember?.onMutate?.({ memberId: 'm1' });
+
+    removeMember?.onError?.(trialRefusal(), { memberId: 'm1' }, context);
+
+    // One argument: a reader who cannot end the refusal is offered nothing.
+    expect(toastErrorMock.mock.calls[0]).toEqual([i18n.t('common.organizationTrialEnded')]);
   });
 });
 

@@ -2,36 +2,28 @@
   "generic": {
     "title": "Kilo",
     "body": {
-      "cloudAgentSession": "He whakahoutanga tā tō wātū kaihoko",
-      "chatMessage": "He karere hōu tāu",
-      "instanceLifecycle": "He whakahoutanga tā tō wae",
-      "scheduledAction": "He whakahoutanga tā tētahi mahi kua whakaritea",
+      "cloudAgentSession": "He whakahoutanga tā tō wātū māngai",
       "lowBalance": "Me aro ki tō toenga",
       "spendAlert": "Me aro ki tō whakapaunga",
       "securityFinding": "Me aro ki tētahi kitenga haumaru",
       "securityUpdate": "He whakahoutanga tā tētahi whakamātautau haumaru",
-      "activeAgentsGlanceable": "He whakahoutanga tā ngā māngai hohe"
+      "agentBriefing": "Kua reri tō pūrongo mahi a te māngai",
+      "activeAgentsGlanceable": "He whakahoutanga tā ngā māngai hohe",
+      "accountSecurity": "I puta he mahi haumaru ki tō pūkete"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Kāore he taitara",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
     "lowBalance": {
       "title": "Te whakatūpato toenga iti",
-      "body": "Kua heke te toenga {{organizationName}} ki raro i te ${{minimumBalanceUsd}}"
+      "body": "Kua heke te toenga o {{organizationName}} ki raro i te ${{minimumBalanceUsd}}"
     },
     "spendAlert": {
-      "title": "He whakatūpato whakapaunga",
+      "title": "Te whakatūpato whakapaunga",
       "body": "Kua eke te whakapaunga a {{scopeName}} ki runga ake i te ${{amountUsd}}"
     },
     "securityFinding": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "He kitenga haumaru hōu ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Tino kino",
+      "high": "Teitei",
+      "medium": "Waenga",
+      "low": "Iti"
+    },
     "securityFindingSlaWarning": {
       "title": "Te whakatūpato SLA"
     },
     "securityFindingSlaBreach": {
       "title": "Te takahitanga SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "He whakahoutanga tā tētahi whakamātautau haumaru"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "Kua rite a {{instanceName}}",
-      "body": "Pāwhiri kia tīmata te kōrero."
-    },
-    "startFailed": {
-      "title": "I rahua te tīmata a {{instanceName}}",
-      "body": "I rahua te tīmata."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "Ka tīmata anō a {{instanceName}} ākuanei",
-      "body": "Kua whakaritea kia tīmata anō i {{when}}."
-    },
-    "restartCancelled": {
-      "title": "Kua whakakorea te tīmatanga anō a {{instanceName}}",
-      "body": "Kua whakakorea te tīmatanga anō i whakaritea i mua."
-    },
-    "versionChangeNotice": {
-      "title": "Ka whakamohoatia a {{instanceName}} ākuanei",
-      "bodyWithTag": "Whakamohoa ki {{targetImageTag}} i {{when}}.",
-      "bodyWithoutTag": "Kua whakaritea te whakamohoatanga i {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "Kua whakakorea te whakamohoatanga a {{instanceName}}",
-      "body": "Kua whakakorea te whakamohoatanga i whakaritea i mua."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Kua tāpiritia he kī uru ki tō pūkete"
+      },
+      "passkeyRemoved": {
+        "title": "Kua tangohia he kī uru i tō pūkete"
+      },
+      "signInMethodLinked": {
+        "title": "Kua tāpiritia he tikanga takiuru ki tō pūkete"
+      },
+      "signInMethodUnlinked": {
+        "title": "Kua tangohia he tikanga takiuru i tō pūkete"
+      },
+      "deviceSignInApproved": {
+        "title": "Kua whakaaetia te takiuru a tētahi pūrere"
+      },
+      "apiKeyReset": {
+        "title": "Kua tautuhia anōtia te tohu API"
+      },
+      "browserSessionsRevoked": {
+        "title": "Kua takiputaina i ngā pūtirotiro katoa"
+      },
+      "deviceSessionRevoked": {
+        "title": "Kua takiputaina tētahi pūrere i tō pūkete"
+      },
+      "signInResetBySupport": {
+        "title": "Kua tautuhia anōtia te takiuru e te tautoko o Kilo"
+      },
+      "newSignIn": {
+        "title": "He takiuru hou ki tō pūkete"
+      },
+      "body": {
+        "deviceAndLocation": "Mai i {{device}} e tata ana ki {{location}}. Ehara i a koe? Arotakehia te haumaru o tō pūkete ināianei.",
+        "device": "Mai i {{device}}. Ehara i a koe? Arotakehia te haumaru o tō pūkete ināianei.",
+        "location": "E tata ana ki {{location}}. Ehara i a koe? Arotakehia te haumaru o tō pūkete ināianei.",
+        "unknown": "Ehara i a koe? Arotakehia te haumaru o tō pūkete ināianei.",
+        "selfNamedDevice": "Mai i tētahi pūrere i tapa i a ia anō ko \"{{name}}\". Ehara i a koe? Arotakehia te haumaru o tō pūkete ināianei.",
+        "support": "Nā te tautoko o Kilo i mahi. Ki te kore koe i tono, whakapā atu ki te tautoko."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Kua rite tō wātū Kilo kia whakahaere mai i tō waea"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

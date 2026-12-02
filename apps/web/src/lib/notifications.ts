@@ -10,6 +10,7 @@ import {
 } from '@kilocode/web-shared/lib/creditTransactions';
 
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
+import { hadAutocompleteUsageInNovember2026 } from '@/lib/autocomplete-november-usage';
 
 /** Pre-fetched data shared across notification generators to avoid duplicate DB queries. */
 type NotificationContext = {
@@ -50,6 +51,18 @@ export function passesLegacyExtensionGate(
   return isLegacyExtension;
 }
 
+// Returned instead of a 401 so clients holding a revoked or expired credential
+// tell the user to sign in again rather than silently showing nothing. Clients
+// persist dismissed and read ids indefinitely, so the id rotates daily to keep
+// the notice from being suppressed for good after one dismissal.
+export function reauthenticateNotification(now = new Date()): KiloNotification {
+  return {
+    id: `reauthenticate-${now.toISOString().slice(0, 10)}`,
+    title: 'Authentication failed',
+    message: 'Please reauthenticate to Kilo.',
+  };
+}
+
 export const normalUnconditionalNotifications: KiloNotification[] = [
   //If you need to check or personalize the notification, see examples at the bottom of this file
   //if you just want a simple straightforward global message, add it here.
@@ -72,14 +85,6 @@ export const normalUnconditionalNotifications: KiloNotification[] = [
       actionURL: 'https://app.kilo.ai/cloud',
     },
     showIn: ['extension', 'cli'],
-  },
-  {
-    id: 'mercury-autocomplete-retired-nov-12',
-    title: 'Mercury Autocomplete Is Being Retired',
-    message:
-      'Autocomplete with Inception Mercury is being retired. Autocomplete will switch to Codestral automatically; no action needed.',
-    showIn: ['extension'],
-    expiresAt: '2026-12-12T08:00:00Z',
   },
 ];
 
@@ -111,6 +116,7 @@ export async function generateUserNotifications(
     generateAutoTopUpNotification,
     generateAutoTopUpOrgsNotification,
     generateKiloPassNotification,
+    generateAutocompleteRemovedNotification,
   ];
 
   const resolvedConditionalNotifications = (
@@ -253,4 +259,24 @@ async function generateKiloPassNotification(
       showIn: ['cli', 'extension'],
     },
   ];
+}
+
+const AUTOCOMPLETE_REMOVED_NOTIFICATION: KiloNotification = {
+  id: 'autocomplete-removed-dec-2026',
+  title: 'Autocomplete Is Being Removed',
+  message:
+    'Autocomplete is being removed from Kilo because Mistral and Inception are ending support for the models it relies on.',
+  showIn: ['extension'],
+  expiresAt: '2027-01-15T00:00:00Z',
+};
+
+async function generateAutocompleteRemovedNotification(
+  user: User,
+  _ctx: NotificationContext
+): Promise<KiloNotification[]> {
+  const { expiresAt } = AUTOCOMPLETE_REMOVED_NOTIFICATION;
+  if (expiresAt && new Date(expiresAt) <= new Date()) return [];
+  return (await hadAutocompleteUsageInNovember2026(user.id))
+    ? [AUTOCOMPLETE_REMOVED_NOTIFICATION]
+    : [];
 }

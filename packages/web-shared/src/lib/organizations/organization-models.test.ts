@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import type { ModelStats, Organization } from '@kilocode/db/schema';
 import type { EnkryptBenchmark } from '@kilocode/db/schema-types';
-import type { OpenRouterModel, OpenRouterModelsResponse } from './organization-types';
+import type {
+  OpenRouterCatalogModel,
+  OpenRouterModelsResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import type {
+  DirectByokCatalogServing,
+  DirectByokCatalogServingKey,
+} from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type {
   OrganizationGroupPolicyContext,
   OrganizationPolicySubject,
@@ -36,7 +43,7 @@ const mockEvaluatePolicy = jest.fn(
 );
 const ALLOWED_MODEL_ROUTES: ReadonlySet<string> = new Set(['groq']);
 const DENIAL_SOURCES: Record<string, string> = {
-  'provider/blocked': 'group_model',
+  'provider/blocked': 'no_grant',
   'provider/ceiling-inference': 'organization_provider',
   'provider/ceiling-catalog': 'organization_provider',
   'provider/ceiling-gateway': 'organization_provider',
@@ -61,31 +68,40 @@ const mockInferenceProviderUserByok = jest.fn(
   async (modelId: string, _providers: readonly string[]) =>
     INFERENCE_PROVIDER_BYOK_MODELS.has(modelId)
 );
-const mockByok = jest.fn<Promise<OpenRouterModel[]>, [string]>();
+type MockByokKey = { providerId: string; serveCatalogModels: boolean };
+const mockByok = jest.fn<Promise<OpenRouterCatalogModel[]>, [readonly MockByokKey[]]>();
 const mockCustom = jest.fn<
-  Promise<OpenRouterModel[]>,
+  Promise<OpenRouterCatalogModel[]>,
   [string, readonly string[], string | null]
 >();
-const mockProviderIds = jest.fn(async (_db: unknown, _organizationId: string) => ['openai']);
+const mockEnabledKeys = jest.fn(async (_db: unknown, _owner: unknown): Promise<MockByokKey[]> => [
+  { providerId: 'openai', serveCatalogModels: false },
+]);
 /** Replica snapshot loads a test expects; anything else fails the test teardown. */
 let expectedReplicaLoads = 0;
-const mockCatalogModelIds = new Set(['provider/allowed']);
-const mockDirectByokCatalogModelIds = jest.fn(
-  async (_organizationId: string, _policy: unknown): Promise<ReadonlySet<string>> =>
-    mockCatalogModelIds
+const CHAT_COMPLETIONS_KEYS: DirectByokCatalogServingKey[] = [
+  { chatApis: ['chat_completions'], clientApi: 'chat_completions' },
+];
+function catalogServing(modelIds: string[]): DirectByokCatalogServing {
+  return new Map(modelIds.map(modelId => [modelId, CHAT_COMPLETIONS_KEYS]));
+}
+const mockCatalogServing = catalogServing(['provider/allowed']);
+const mockDirectByokCatalogServing = jest.fn(
+  async (_organizationId: string, _policy: unknown): Promise<DirectByokCatalogServing> =>
+    mockCatalogServing
 );
 const mockCatalogAvailability = jest.fn(
-  (models: OpenRouterModel[], _catalogModelIds: ReadonlySet<string>) => models
+  (models: OpenRouterCatalogModel[], _serving: DirectByokCatalogServing) => models
 );
 const mockAvailability = jest.fn(
   async (
-    models: OpenRouterModel[],
+    models: OpenRouterCatalogModel[],
     _providers: string[],
     _getAllowedProviders?: (modelId: string) => ReadonlySet<string> | undefined
   ) => models.map(model => ({ ...model, hasUserByokAvailable: model.id === 'provider/allowed' }))
 );
-const mockTagChatGpt = jest.fn(async (_owner: unknown, models: OpenRouterModel[]) => models);
-const mockTagClaude = jest.fn(async (_owner: unknown, models: OpenRouterModel[]) => models);
+const mockTagChatGpt = jest.fn(async (_owner: unknown, models: OpenRouterCatalogModel[]) => models);
+const mockTagClaude = jest.fn(async (_owner: unknown, models: OpenRouterCatalogModel[]) => models);
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
   requireCustomLlmsById: async () => new Map(),
@@ -127,11 +143,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/listAvailableCustomLlm
   listAvailableCustomLlms: mockCustom,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
-  getDirectByokModelsForOrganization: mockByok,
+  getDirectByokModels: mockByok,
 }));
 jest.mock(
   '@kilocode/web-shared/lib/ai-gateway/byok/organization-inference-provider-user-byok',
-  () => ({ getAllowedDirectByokCatalogModelIds: mockDirectByokCatalogModelIds })
+  () => ({ getAllowedDirectByokCatalogServing: mockDirectByokCatalogServing })
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/ai-gateway/auto-model'),
@@ -143,7 +159,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-auto-model', () =
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   addDirectByokCatalogAvailability: mockCatalogAvailability,
   addUserByokAvailability: mockAvailability,
-  getOrganizationByokProviderIds: mockProviderIds,
+  getEnabledByokProviders: mockEnabledKeys,
   hasInferenceProviderUserByokForModel: mockInferenceProviderUserByok,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => ({
@@ -172,7 +188,10 @@ const verification = { checkedAt, scoreHash: fingerprintEnkryptScore(benchmark) 
 const subject: OrganizationPolicySubject = { type: 'member', kiloUserId: 'fixture-user' };
 const terminalBench = { overallScore: 0.7, avgAttemptCostUsd: 12 };
 
-function catalogModel(id: string, overrides: Partial<OpenRouterModel> = {}): OpenRouterModel {
+function catalogModel(
+  id: string,
+  overrides: Partial<OpenRouterCatalogModel> = {}
+): OpenRouterCatalogModel {
   return {
     id,
     name: id,
@@ -232,6 +251,8 @@ function organization(): Organization {
     directory_group_id: null,
     directory_idp_id: null,
     external_org_id: null,
+    anthropic_user_profile_id: null,
+    organization_numeric_id: 1,
   };
 }
 
@@ -252,19 +273,21 @@ beforeEach(async () => {
   mockAutoEnabled = false;
   mockContext = {
     organization: organization(),
-    groupIds: ['fixture-group'],
     defaultPolicies: [{ type: 'model_access', data: { mode: 'none' } }],
-    groupPolicies: [
-      [
-        {
-          type: 'model_access',
-          data: {
-            mode: 'selected',
-            model_allow_list: ['provider/allowed'],
-            provider_allow_list: [],
+    groups: [
+      {
+        id: 'fixture-group',
+        policies: [
+          {
+            type: 'model_access',
+            data: {
+              mode: 'selected',
+              model_allow_list: ['provider/allowed'],
+              provider_allow_list: [],
+            },
           },
-        },
-      ],
+        ],
+      },
     ],
     policyRevision: 7,
   };
@@ -421,15 +444,18 @@ describe('organization model producer publication', () => {
     );
     expect(mockEvaluatePolicy).toHaveBeenCalledWith(mockContext);
     expect(mockCustom).toHaveBeenCalledWith('fixture-org', ['fixture-group'], null);
-    expect(mockByok).toHaveBeenCalledWith('fixture-org');
-    expect(mockProviderIds).toHaveBeenCalledWith(expect.anything(), 'fixture-org');
-    expect(mockDirectByokCatalogModelIds).toHaveBeenCalledWith('fixture-org', mockPolicy);
+    expect(mockByok).toHaveBeenCalledWith([{ providerId: 'openai', serveCatalogModels: false }]);
+    expect(mockEnabledKeys).toHaveBeenCalledWith(expect.anything(), {
+      type: 'organization',
+      id: 'fixture-org',
+    });
+    expect(mockDirectByokCatalogServing).toHaveBeenCalledWith('fixture-org', mockPolicy);
     expect(mockAvailability).toHaveBeenCalledWith(
       [mockCatalog.data[0], mockCatalog.data[2]],
       ['openai'],
       expect.any(Function)
     );
-    expect(mockCatalogAvailability).toHaveBeenCalledWith(expect.any(Array), mockCatalogModelIds);
+    expect(mockCatalogAvailability).toHaveBeenCalledWith(expect.any(Array), mockCatalogServing);
     const getAllowedProviders = mockAvailability.mock.calls[0][2];
     expect(getAllowedProviders?.('provider/allowed')).toEqual(ALLOWED_MODEL_ROUTES);
     expect(getAllowedProviders?.('provider/training')).toBeUndefined();
@@ -481,6 +507,19 @@ describe('organization model producer publication', () => {
       expect(mockReadRows).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('lists a private provider model with a free name for a Teams organization that denies data collection', async () => {
+    mockContext.organization.plan = 'teams';
+    mockContext.organization.settings = { data_collection: 'deny' };
+    mockByok.mockResolvedValue([
+      catalogModel('private-a1b2c3d4e5/acme/coder-free', { hasUserByokAvailable: true }),
+    ]);
+
+    const result = await resultFor();
+
+    expect(result.data.map(model => model.id)).toContain('private-a1b2c3d4e5/acme/coder-free');
+    expect(result.data.some(model => model.id === 'provider/training')).toBe(false);
+  });
 
   it('reads the snapshot through the read client a gateway caller passes', async () => {
     const { readDb } = jest.requireMock<typeof Drizzle>('@kilocode/web-shared/lib/drizzle');
@@ -540,7 +579,7 @@ describe('organization model producer publication', () => {
   });
 
   it('tags the member ChatGPT connection and skips the default-access subject', async () => {
-    mockTagChatGpt.mockImplementation(async (_owner, models: OpenRouterModel[]) =>
+    mockTagChatGpt.mockImplementation(async (_owner, models: OpenRouterCatalogModel[]) =>
       models.map(model =>
         model.id === 'provider/training' ? { ...model, hasUserByokAvailable: true } : model
       )
@@ -565,7 +604,7 @@ describe('organization model producer publication', () => {
 
   it('marks a shared-services list only from the shared-services ChatGPT connection', async () => {
     const connected = { member: true, sharedServices: false };
-    mockTagChatGpt.mockImplementation(async (owner, models: OpenRouterModel[]) => {
+    mockTagChatGpt.mockImplementation(async (owner, models: OpenRouterCatalogModel[]) => {
       const isShared =
         typeof owner === 'object' &&
         owner !== null &&
@@ -612,14 +651,49 @@ describe('organization model producer publication', () => {
     expect(mockTagClaude).toHaveBeenLastCalledWith(owner, expect.any(Array));
   });
 
+  it('tags Claude billing models on the list the ChatGPT tagger returned', async () => {
+    const tagIds = (ids: string[]) => async (_owner: unknown, models: OpenRouterCatalogModel[]) =>
+      models.map(model =>
+        ids.includes(model.id) ? { ...model, hasUserByokAvailable: true, isFree: false } : model
+      );
+    const chatGptResults: OpenRouterCatalogModel[][] = [];
+    mockTagChatGpt.mockImplementation(async (owner, models: OpenRouterCatalogModel[]) => {
+      const tagged = await tagIds(['provider/training'])(owner, models);
+      chatGptResults.push(tagged);
+      return tagged;
+    });
+    mockTagClaude.mockImplementation(async (owner, models: OpenRouterCatalogModel[]) =>
+      tagIds(['morph-byok/private'])(owner, models)
+    );
+
+    const result = await resultFor();
+
+    expect(chatGptResults).toHaveLength(1);
+    expect(mockTagClaude).toHaveBeenCalledTimes(1);
+    expect(mockTagClaude.mock.calls[0][1]).toBe(chatGptResults[0]);
+    for (const id of ['provider/training', 'morph-byok/private']) {
+      expect(result.data.find(model => model.id === id)).toMatchObject({
+        hasUserByokAvailable: true,
+        isFree: false,
+      });
+    }
+    const untagged = result.data.find(model => model.id === 'kilo-internal/private');
+    expect(untagged).toBeDefined();
+    expect(untagged?.hasUserByokAvailable).not.toBe(true);
+    expect(untagged?.isFree).toBeUndefined();
+  });
+
   it('lists denied models only when an inference provider key the policy admits serves them', async () => {
-    const catalogModelIds = new Set([
+    const serving = catalogServing([
       'provider/allowed',
       'provider/ceiling-catalog',
       'provider/ungranted-catalog',
     ]);
-    mockDirectByokCatalogModelIds.mockResolvedValueOnce(catalogModelIds);
-    mockProviderIds.mockResolvedValueOnce(['moonshotai', 'openrouter']);
+    mockDirectByokCatalogServing.mockResolvedValueOnce(serving);
+    mockEnabledKeys.mockResolvedValueOnce([
+      { providerId: 'moonshotai', serveCatalogModels: false },
+      { providerId: 'openrouter', serveCatalogModels: false },
+    ]);
     mockCatalog = {
       ...mockCatalog,
       data: [
@@ -643,8 +717,8 @@ describe('organization model producer publication', () => {
       'morph-byok/private',
       'kilo-internal/private',
     ]);
-    expect(mockDirectByokCatalogModelIds).toHaveBeenCalledWith('fixture-org', mockPolicy);
-    expect(mockCatalogAvailability).toHaveBeenCalledWith(expect.any(Array), catalogModelIds);
+    expect(mockDirectByokCatalogServing).toHaveBeenCalledWith('fixture-org', mockPolicy);
+    expect(mockCatalogAvailability).toHaveBeenCalledWith(expect.any(Array), serving);
     expect(mockInferenceProviderUserByok).toHaveBeenCalledWith('provider/ceiling-gateway', [
       'moonshotai',
       'openrouter',
@@ -659,6 +733,29 @@ describe('organization model producer publication', () => {
     );
     const getAllowedProviders = mockAvailability.mock.calls[0][2];
     expect(getAllowedProviders?.('provider/ceiling-inference')).toBeUndefined();
+  });
+
+  it("lists the models of the organization's direct BYOK keys and private providers from its keys", async () => {
+    const keys = [
+      { providerId: 'morph-byok', serveCatalogModels: false },
+      { providerId: 'private-aaaaaaaaaa', serveCatalogModels: false },
+    ];
+    mockEnabledKeys.mockResolvedValueOnce(keys);
+    mockByok.mockResolvedValueOnce([
+      catalogModel('morph-byok/private'),
+      catalogModel('private-aaaaaaaaaa/my-model'),
+    ]);
+
+    const result = await resultFor();
+
+    expect(result.data.map(model => model.id)).toEqual([
+      'provider/allowed',
+      'provider/training',
+      'morph-byok/private',
+      'private-aaaaaaaaaa/my-model',
+      'kilo-internal/private',
+    ]);
+    expect(mockByok).toHaveBeenCalledWith(keys);
   });
 
   it('logs one aggregated record for a catalog wider than the allowed models', async () => {

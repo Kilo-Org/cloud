@@ -1,3 +1,4 @@
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
@@ -6,21 +7,40 @@ import {
   organization_memberships,
   user_activity_tokens,
   user_notification_preferences,
-  user_push_tokens,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  internalAuthAnalyticsSink,
+  observeInternalAuth,
+  type InternalAuthAnalyticsBinding,
+} from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  STS_NOTIFICATIONS_INTERNAL_CALL,
+  STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
+} from '@kilocode/sts-contracts';
+import {
+  createInternalServiceReceiver,
+  internalCredentialAcceptance,
+  inspectBearerScope,
+  type BearerInspection,
+  type InternalReceiverEnv,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import { useWorkersLogger } from 'workers-tagged-logger';
 
-import { presenceContextForConversation } from '@kilocode/event-service';
 import {
-  badgeBucketForConversation,
   glanceableScopeRefreshRequestSchema,
   internalDispatchRequestSchema,
   markBadgeReadInputSchema,
   refreshGlanceableSessionsInputSchema,
+  sendAgentSessionNotificationInputSchema,
+  sendCloudAgentSessionNotificationInputSchema,
+  sendSessionReadyNotificationInputSchema,
   type RefreshGlanceableSessionsParams,
   type ClearBadgeBucketForUserInput,
   type ClearBadgeBucketForUserOutput,
@@ -32,16 +52,11 @@ import {
   type SendCloudAgentSessionNotificationResult,
   type SendSessionReadyNotificationParams,
   type SendSessionReadyNotificationResult,
-  type SendInstanceLifecycleNotificationParams,
-  type SendInstanceLifecycleNotificationResult,
   type ListBadgesResponse,
   type MarkBadgeReadResponse,
-  type PerRecipientResult,
-  type SendPushForConversationInput,
-  type SendPushForConversationOutput,
 } from '@kilocode/notifications';
 
-import { authMiddleware, type AuthContext } from './auth';
+import { authMiddleware, notificationsUserGate, userBearerEnv, type AuthContext } from './auth';
 import {
   dispatchAgentSessionNotificationPush,
   type DispatchAgentSessionNotificationPushDeps,
@@ -52,36 +67,36 @@ import {
   type DispatchCloudAgentSessionPushDeps,
   type UserNotificationPreferences,
 } from './lib/cloud-agent-session-push';
-import type { TicketTokenPair } from './lib/expo-push';
-import { sendPushNotifications } from './lib/expo-push';
-import { dispatchInstanceLifecyclePush } from './lib/instance-lifecycle-push';
+import { diagnosticMessageAcrossRpc, withDiagnosticStage } from './lib/diagnostic-error';
 import { dispatchInternalPushCore } from './lib/internal-dispatch-push';
 import {
   NOTIFICATION_HISTORY_PRUNE_CRON,
   pruneNotificationHistory,
 } from './lib/notification-history-prune';
-import {
-  dispatchScheduledActionPush,
-  type SendScheduledActionNoticeParams,
-  type SendScheduledActionNoticeResult,
-} from './lib/scheduled-action-push';
+import { skipProviderPush } from './lib/push-gate';
 import { queue } from './queue-consumer';
+import {
+  logCredentialRefused,
+  logSecretUnavailable,
+  readNotificationsSecret,
+  secretRefusal,
+  secretsSourceLabel,
+  type GuardRoute,
+} from './secrets';
 
 export { NotificationChannelDO } from './dos/NotificationChannelDO';
-export type {
-  InstanceLifecycleEvent,
-  SendInstanceLifecycleNotificationParams,
-  SendInstanceLifecycleNotificationResult,
-} from '@kilocode/notifications';
-export type {
-  ScheduledActionEvent,
-  SendScheduledActionNoticeParams,
-  SendScheduledActionNoticeResult,
-} from './lib/scheduled-action-push';
 
 const ALLOWED_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://localhost:3000'];
 
-const app = new Hono<{ Bindings: Env; Variables: AuthContext }>();
+// The production overlay supplies these optional settings. Session Ingest tests
+// also compile this Worker with their own ambient Env, without the overlay.
+type NotificationsReceiverEnv = Env &
+  InternalReceiverEnv & {
+    LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT?: string;
+    INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding;
+  };
+
+const app = new Hono<{ Bindings: NotificationsReceiverEnv; Variables: AuthContext }>();
 
 // ── Structured logging context ──────────────────────────────────────────
 // Establishes AsyncLocalStorage context so all downstream logs (including
@@ -90,6 +105,11 @@ const app = new Hono<{ Bindings: Env; Variables: AuthContext }>();
 app.use('*', useWorkersLogger('notifications') as unknown as MiddlewareHandler);
 
 app.get('/', c => c.json({ ok: true }));
+
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+app.get('/.well-known/oauth-protected-resource', c =>
+  notificationsUserGate.metadata(userBearerEnv(c.env))
+);
 
 app.use(
   '/v1/*',
@@ -122,24 +142,179 @@ app.post('/v1/badges/mark-read', async c => {
   return c.json(response);
 });
 
-async function hasValidInternalSecret(c: {
-  req: { header(name: string): string | undefined };
-  env: Env;
-}): Promise<boolean> {
+async function hasValidInternalSecret(
+  c: {
+    req: { header(name: string): string | undefined };
+    /** The counter dataset is optional: a deployment without it writes no data points. */
+    env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
+    executionCtx: SecretsExecutionContext;
+  },
+  route: Extract<GuardRoute, 'dispatch' | 'low_balance_dispatch' | 'glanceable_refresh'>
+): Promise<boolean> {
   const provided = c.req.header('X-Internal-Secret');
-  const expected = await c.env.INTERNAL_API_SECRET.get();
-  if (!provided || !expected) return false;
-
-  return timingSafeEqual(provided, expected);
+  const labels = {
+    route,
+    secret: 'INTERNAL_API_SECRET',
+    source: secretsSourceLabel(c.env),
+  } as const;
+  // A deployment that binds no internal secret (the closed staging environment)
+  // has no caller to authorize: refuse it as unauthorized, not as a failed read.
+  if (labels.source === 'secrets-store' && c.env.INTERNAL_API_SECRET === undefined) {
+    logSecretUnavailable({ ...labels, reason: 'binding_missing' });
+    return false;
+  }
+  let expected: string;
+  try {
+    expected = await readNotificationsSecret(c.env, 'INTERNAL_API_SECRET', c.executionCtx);
+  } catch (error) {
+    // Fixed labels only, then the same failure as before reaches the route.
+    logSecretUnavailable({ ...labels, reason: secretRefusal(c.env, 'INTERNAL_API_SECRET', error) });
+    throw error;
+  }
+  if (!expected) {
+    logSecretUnavailable({ ...labels, reason: 'empty' });
+    return false;
+  }
+  if (!provided) {
+    logCredentialRefused({ ...labels, reason: 'missing' });
+    return false;
+  }
+  if (!timingSafeEqual(provided, expected)) {
+    logCredentialRefused({ ...labels, reason: 'invalid' });
+    return false;
+  }
+  // Each counter line also becomes one Analytics Engine data point that o11y relays into Axiom
+  // (design section 9.4, item 9). This receiver's totals use only the relay lines, not this
+  // Worker's own Logpush copies (services/o11y/src/internal-auth-counter.ts).
+  const counter = c.env.INTERNAL_AUTH_COUNTER;
+  observeInternalAuth(
+    'notifications',
+    route,
+    'legacy_shared_secret',
+    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null),
+    internalAuthAnalyticsSink(counter)
+  );
+  return true;
 }
+
+/** The routes the web app calls here: one scope, sent only by the `web` workload. */
+const WEB_ROUTES = {
+  dispatch: {
+    label: 'dispatch',
+    scope: STS_NOTIFICATIONS_INTERNAL_CALL.scope,
+    workloads: ['web'],
+    legacyHeader: 'X-Internal-Secret',
+  },
+  glanceableRefresh: {
+    label: 'glanceable_refresh',
+    scope: STS_NOTIFICATIONS_INTERNAL_CALL.scope,
+    workloads: ['web'],
+    legacyHeader: 'X-Internal-Secret',
+  },
+} as const satisfies Record<string, InternalRouteContract>;
+
+/**
+ * The AI gateway's organization low-balance push (`dispatchLowBalancePush` in
+ * `packages/web-shared/src/lib/notifications-worker-client.ts`): the same
+ * `/internal/v1/dispatch` path and request shape the web app sends every kind on, but a
+ * different registered scope and caller. It is admitted for `kind: 'low_balance'` only, and
+ * only when `LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT` explicitly enables it.
+ */
+const LOW_BALANCE_DISPATCH_ROUTE = {
+  label: 'low_balance_dispatch',
+  scope: STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope,
+  workloads: ['ai-gateway'],
+  legacyHeader: 'X-Internal-Secret',
+} as const satisfies InternalRouteContract;
+
+const WEB_INTERNAL_ROUTES = [WEB_ROUTES.dispatch, WEB_ROUTES.glanceableRefresh];
+
+const receiverConfig = {
+  receiver: 'notifications',
+  audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+  // The root metadata is for UTS user tokens. STS discovery has its own resource path.
+  resourcePath: '/internal',
+} as const;
+const internalReceiver = createInternalServiceReceiver({
+  ...receiverConfig,
+  routes: WEB_INTERNAL_ROUTES,
+});
+const gatewayDiscovery = createInternalServiceReceiver({
+  ...receiverConfig,
+  routes: [LOW_BALANCE_DISPATCH_ROUTE],
+});
+const combinedDiscovery = createInternalServiceReceiver({
+  ...receiverConfig,
+  routes: [...WEB_INTERNAL_ROUTES, LOW_BALANCE_DISPATCH_ROUTE],
+});
+
+// Only the exact Gateway overlay enables its contract. The Web mode still governs requests
+// without that scope hint, including legacy dispatch and all glanceable refreshes.
+function gatewayReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv | null {
+  const mode = env.LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT;
+  if (mode !== 'legacy-and-sts') return null;
+  return {
+    INTERNAL_CREDENTIAL_ACCEPT: mode,
+    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
+    STS_RESOURCE_ORIGIN: env.STS_RESOURCE_ORIGIN,
+  };
+}
+
+async function internalAdmission(
+  c: {
+    req: { raw: Request; header(name: string): string | undefined };
+    env: NotificationsReceiverEnv;
+    executionCtx: SecretsExecutionContext;
+  },
+  route: (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES] | typeof LOW_BALANCE_DISPATCH_ROUTE,
+  receiverEnv: InternalReceiverEnv = c.env,
+  bearerInspection?: BearerInspection,
+  onStsVerified?: (workload: string) => void
+): Promise<Response | null> {
+  return internalReceiver.admit(
+    c.req.raw,
+    receiverEnv,
+    route,
+    async () => {
+      if (!(await hasValidInternalSecret(c, route.label))) {
+        return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    {
+      waitUntil: promise => c.executionCtx.waitUntil(promise),
+      sink: onStsVerified ? undefined : internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER),
+      bearerInspection,
+      onStsVerified,
+    }
+  );
+}
+
+app.get(internalReceiver.metadataPath, c => {
+  const gatewayEnv = gatewayReceiverEnv(c.env);
+  if (gatewayEnv === null) {
+    return internalReceiver.protectedResourceMetadata(c.env) ?? c.notFound();
+  }
+  const webSts = internalCredentialAcceptance(c.env.INTERNAL_CREDENTIAL_ACCEPT)?.sts === true;
+  const discovery = webSts ? combinedDiscovery : gatewayDiscovery;
+  return discovery.protectedResourceMetadata(gatewayEnv) ?? c.notFound();
+});
 
 // Internal service-to-service dispatch (low-balance + spend-alert +
 // security-finding). Intentionally outside `/v1/*` so user-JWT auth
 // middleware does not apply.
 app.post('/internal/v1/dispatch', async c => {
-  if (!(await hasValidInternalSecret(c))) {
-    return c.json({ error: 'Unauthorized' }, 401);
-  }
+  const gatewayEnv = gatewayReceiverEnv(c.env);
+  const inspection =
+    gatewayEnv === null ? null : inspectBearerScope(c.req.header('authorization') ?? null);
+  const gateway = gatewayEnv !== null && inspection?.scopeHint === LOW_BALANCE_DISPATCH_ROUTE.scope;
+  let gatewayWorkload: string | undefined;
+  const refusal = gateway
+    ? await internalAdmission(c, LOW_BALANCE_DISPATCH_ROUTE, gatewayEnv, inspection, workload => {
+        gatewayWorkload = workload;
+      })
+    : await internalAdmission(c, WEB_ROUTES.dispatch, c.env, inspection ?? undefined);
+  if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);
   if (body === null) {
@@ -151,11 +326,43 @@ app.post('/internal/v1/dispatch', async c => {
     return c.json({ error: 'Invalid body' }, 400);
   }
 
-  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  // The AI gateway's registered scope names one alert, not the dispatch route: its token
+  // authorizes the organization low-balance push and nothing else.
+  if (gateway && parsed.data.kind !== 'low_balance') {
+    console.warn(
+      JSON.stringify({
+        event: 'notifications_dispatch_kind_refused',
+        route: LOW_BALANCE_DISPATCH_ROUTE.label,
+        kind: parsed.data.kind,
+      })
+    );
+    return c.json(
+      { error: 'insufficient_scope', scope: LOW_BALANCE_DISPATCH_ROUTE.scope },
+      { status: 403, headers: { 'cache-control': 'no-store' } }
+    );
+  }
+  if (gatewayWorkload !== undefined) {
+    observeInternalAuth(
+      'notifications',
+      LOW_BALANCE_DISPATCH_ROUTE.label,
+      'sts',
+      gatewayWorkload,
+      internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER)
+    );
+  }
+
+  // Staging push gate (`lib/push-gate.ts`): no database client and no
+  // preference read. Each recipient still takes the shared dedupe and result
+  // mapping through its user DO, whose own gate records the refusal and
+  // answers `no_tokens`; a missing row means default preferences, which let
+  // every kind reach it.
+  const db = skipProviderPush(c.env, 'push_entrypoint')
+    ? null
+    : getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await dispatchInternalPushCore(parsed.data, {
     getRecipientDOStub: (userId: string) =>
       c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId)),
-    readPreferences: async userId => readPreferencesRow(db, userId),
+    readPreferences: async userId => (db === null ? null : readPreferencesRow(db, userId)),
   });
   const failedRecipients = result.perRecipient.filter(r => r.outcome === 'failed').length;
   if (failedRecipients > 0) {
@@ -179,9 +386,8 @@ app.post('/internal/v1/dispatch', async c => {
 // internal-secret auth as the dispatch route; the DO owns the rate limit, so a
 // refresh inside the delivery window is deferred rather than dropped.
 app.post('/internal/v1/glanceable-refresh', async c => {
-  if (!(await hasValidInternalSecret(c))) {
-    return c.json({ error: 'Unauthorized' }, 401);
-  }
+  const refusal = await internalAdmission(c, WEB_ROUTES.glanceableRefresh);
+  if (refusal !== null) return refusal;
 
   const body: unknown = await c.req.json().catch(() => null);
   const parsed = glanceableScopeRefreshRequestSchema.safeParse(body);
@@ -199,90 +405,6 @@ type RecipientDOStub = {
   dispatchPush: (input: DispatchPushInput) => Promise<DispatchPushOutcome>;
 };
 
-type ReceiptCheckMessage = {
-  ticketTokenPairs: TicketTokenPair[];
-};
-
-/** Pure core for unit testability. */
-export async function sendPushForConversationCore(
-  input: SendPushForConversationInput,
-  deps: {
-    getRecipientDOStub: (userId: string) => RecipientDOStub;
-    /**
-     * Read the per-recipient notification preferences. Throw = fail-closed
-     * (suppress the recipient). `null` = successful read with no row →
-     * default-on for every category.
-     */
-    readPreferences: (userId: string) => Promise<UserNotificationPreferences | null>;
-  }
-): Promise<SendPushForConversationOutput> {
-  const recipients: string[] = [];
-  const seen = new Set<string>();
-  for (const id of input.recipientUserIds) {
-    if (id === input.senderUserId) continue;
-    if (seen.has(id)) continue;
-    seen.add(id);
-    recipients.push(id);
-  }
-
-  const results = await Promise.allSettled(
-    recipients.map(async userId => {
-      // Per-recipient chat preference gate. Fail-closed: a read throw
-      // suppresses the recipient. `null` row is default-on.
-      let enabled: boolean;
-      try {
-        const prefs = await deps.readPreferences(userId);
-        enabled = (prefs ?? null)?.chatMessagesEnabled ?? true;
-      } catch {
-        return 'failed' as const;
-      }
-      if (!enabled) {
-        return 'suppressed_preference' as const;
-      }
-
-      const stub = deps.getRecipientDOStub(userId);
-      const dispatchInput = {
-        userId,
-        presenceContext: presenceContextForConversation(input.sandboxId, input.conversationId),
-        idempotencyKey: `chat:${input.messageId}:${userId}`,
-        badge: {
-          badgeBucket: badgeBucketForConversation(input.sandboxId, input.conversationId),
-          delta: 1,
-        },
-        push: {
-          title: input.title,
-          body: input.bodyPreview,
-          ...(input.i18nKey !== undefined && {
-            i18nKey: input.i18nKey,
-            i18nParams: input.i18nParams,
-          }),
-          data: {
-            type: 'chat.message',
-            sandboxId: input.sandboxId,
-            conversationId: input.conversationId,
-            messageId: input.messageId,
-          },
-          sound: 'default',
-          priority: 'high',
-        },
-      } satisfies DispatchPushInput;
-      const outcome = await stub.dispatchPush(dispatchInput);
-      // The old conversation RPC never passes a rate limit, but narrow the
-      // DO outcome to the legacy recipient enum anyway (§9.6: do not widen
-      // the existing RPC with `suppressed_rate_limit`).
-      return outcome.kind === 'suppressed_rate_limit' ? 'failed' : outcome.kind;
-    })
-  );
-  const perRecipient: PerRecipientResult[] = recipients.map((userId, index) => {
-    const result = results[index];
-    return {
-      userId,
-      outcome: result?.status === 'fulfilled' ? result.value : 'failed',
-    };
-  });
-  return { perRecipient } satisfies SendPushForConversationOutput;
-}
-
 /**
  * HTTP and RPC entrypoint for the notifications Worker.
  *
@@ -296,7 +418,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   }
 
   override async queue(batch: MessageBatch): Promise<void> {
-    return queue(batch as Parameters<typeof queue>[0], this.env);
+    return queue(batch as Parameters<typeof queue>[0], this.env, this.ctx);
   }
 
   /**
@@ -313,17 +435,6 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     console.log('notification_history_prune_complete', { deleted, hasMore });
   }
 
-  async sendPushForConversation(
-    input: SendPushForConversationInput
-  ): Promise<SendPushForConversationOutput> {
-    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-    return sendPushForConversationCore(input, {
-      getRecipientDOStub: (userId: string) =>
-        this.env.NOTIFICATION_CHANNEL_DO.get(this.env.NOTIFICATION_CHANNEL_DO.idFromName(userId)),
-      readPreferences: async userId => readPreferencesRow(db, userId),
-    });
-  }
-
   async clearBadgeBucketForUser(
     input: ClearBadgeBucketForUserInput
   ): Promise<ClearBadgeBucketForUserOutput> {
@@ -334,44 +445,12 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     return { badgeCount } satisfies ClearBadgeBucketForUserOutput;
   }
 
-  async sendInstanceLifecycleNotification(
-    params: SendInstanceLifecycleNotificationParams
-  ): Promise<SendInstanceLifecycleNotificationResult> {
-    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-
-    return dispatchInstanceLifecyclePush(params, {
-      readPreference: async userId => {
-        const [row] = await db
-          .select({ enabled: user_notification_preferences.kiloclaw_activity_enabled })
-          .from(user_notification_preferences)
-          .where(eq(user_notification_preferences.user_id, userId))
-          .limit(1);
-        return row?.enabled ?? null;
-      },
-      getTokens: async userId => {
-        const rows = await db
-          .select({ token: user_push_tokens.token, locale: user_push_tokens.locale })
-          .from(user_push_tokens)
-          .where(eq(user_push_tokens.user_id, userId));
-        return rows.map(r => ({ token: r.token, locale: r.locale }));
-      },
-      deleteStaleTokens: async tokens => {
-        await db.delete(user_push_tokens).where(inArray(user_push_tokens.token, tokens));
-      },
-      sendPush: async messages => {
-        const accessToken = await this.env.EXPO_ACCESS_TOKEN.get();
-        return sendPushNotifications(messages, accessToken);
-      },
-      enqueueReceipts: async ticketTokenPairs => {
-        const receiptMsg = { ticketTokenPairs } satisfies ReceiptCheckMessage;
-        await this.env.RECEIPTS_QUEUE.send(receiptMsg, { delaySeconds: 900 });
-      },
-    });
-  }
-
   async sendCloudAgentSessionNotification(
     params: SendCloudAgentSessionNotificationParams
   ): Promise<SendCloudAgentSessionNotificationResult> {
+    if (refusedByPushGate(this.env, sendCloudAgentSessionNotificationInputSchema, params)) {
+      return { dispatched: false };
+    }
     return dispatchCloudAgentSessionPush(params, this.cloudAgentSessionPushDeps());
   }
 
@@ -379,36 +458,47 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async refreshGlanceableSessions(params: RefreshGlanceableSessionsParams): Promise<void> {
     const { userId, cliSessionIds, approvalChangedSessionIds, cardFollowSessionIds } =
       refreshGlanceableSessionsInputSchema.parse(params);
+    // Staging push gate: no session or token read and no DO refresh.
+    if (skipProviderPush(this.env, 'glanceable_refresh')) return;
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     // A caller that only refreshes the session card names the sessions whose
     // new content must reach a card. One indexed read decides whether any of
     // them is followed; when none is, the whole build and device wake is
     // pointless, so skip this call. The notifications refresh stays rate
     // limited per scope, which coalesces the callers that do pass the gate.
+    // Both reads bind the user and session ids: a failure leaves this RPC with a
+    // fixed label, never the database message with its params.
     if (cardFollowSessionIds !== undefined && cardFollowSessionIds.length > 0) {
-      const followed = await db
-        .select({ sessionId: user_activity_tokens.session_id })
-        .from(user_activity_tokens)
-        .where(
-          and(
-            eq(user_activity_tokens.user_id, userId),
-            inArray(user_activity_tokens.session_id, cardFollowSessionIds),
-            isNull(user_activity_tokens.superseded_at),
-            inArray(user_activity_tokens.kind, ['ios_session_activity', 'android_session_ongoing'])
+      const followed = await withDiagnosticStage('session_follow_lookup', () =>
+        db
+          .select({ sessionId: user_activity_tokens.session_id })
+          .from(user_activity_tokens)
+          .where(
+            and(
+              eq(user_activity_tokens.user_id, userId),
+              inArray(user_activity_tokens.session_id, cardFollowSessionIds),
+              isNull(user_activity_tokens.superseded_at),
+              inArray(user_activity_tokens.kind, [
+                'ios_session_activity',
+                'android_session_ongoing',
+              ])
+            )
           )
-        )
-        .limit(1);
+          .limit(1)
+      );
       if (followed.length === 0) return;
     }
     // Read ownership too: an absent row is personal, but a foreign row is not authorized.
-    const rows = await db
-      .select({
-        sessionId: cli_sessions_v2.session_id,
-        userId: cli_sessions_v2.kilo_user_id,
-        organizationId: cli_sessions_v2.organization_id,
-      })
-      .from(cli_sessions_v2)
-      .where(inArray(cli_sessions_v2.session_id, cliSessionIds));
+    const rows = await withDiagnosticStage('session_ownership_lookup', () =>
+      db
+        .select({
+          sessionId: cli_sessions_v2.session_id,
+          userId: cli_sessions_v2.kilo_user_id,
+          organizationId: cli_sessions_v2.organization_id,
+        })
+        .from(cli_sessions_v2)
+        .where(inArray(cli_sessions_v2.session_id, cliSessionIds))
+    );
     const byId = new Map(rows.map(row => [row.sessionId, row]));
     const scopesOf = (sessionIds: readonly string[]): Set<string | null> => {
       const scopes = new Set<string | null>();
@@ -442,7 +532,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     for (const result of results) {
       if (result.status === 'rejected') {
         console.warn('Glanceable aggregate delivery failed', {
-          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          error: diagnosticMessageAcrossRpc('glanceable_refresh', result.reason),
         });
       }
     }
@@ -462,10 +552,15 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendAgentSessionNotification(
     params: SendAgentSessionNotificationParams
   ): Promise<SendAgentSessionNotificationResult> {
-    const result = await dispatchAgentSessionNotificationPush(
-      params,
-      this.agentSessionNotificationPushDeps()
-    );
+    let result: SendAgentSessionNotificationResult;
+    if (refusedByPushGate(this.env, sendAgentSessionNotificationInputSchema, params)) {
+      result = { dispatched: false, reason: 'no_tokens' };
+    } else {
+      result = await dispatchAgentSessionNotificationPush(
+        params,
+        this.agentSessionNotificationPushDeps()
+      );
+    }
     // Deterministic outcome observer (§4.15). Identifiers and outcome only;
     // never the user-supplied message content.
     console.log({
@@ -482,35 +577,43 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
+      // Each read binds the user, session or organization id: a failure leaves
+      // the RPC with a fixed label, never the database message with its params.
       getSession: async (userId, cliSessionId) => {
-        const [session] = await getDbForCall()
-          .select({
-            title: cli_sessions_v2.title,
-            organizationId: cli_sessions_v2.organization_id,
-            status: cli_sessions_v2.status,
-            statusUpdatedAt: cli_sessions_v2.status_updated_at,
-          })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, cliSessionId),
-              eq(cli_sessions_v2.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [session] = await withDiagnosticStage('session_lookup', () =>
+          db
+            .select({
+              title: cli_sessions_v2.title,
+              organizationId: cli_sessions_v2.organization_id,
+              status: cli_sessions_v2.status,
+              statusUpdatedAt: cli_sessions_v2.status_updated_at,
+            })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, cliSessionId),
+                eq(cli_sessions_v2.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return session ?? null;
       },
       hasOrganizationAccess: async (userId, organizationId) => {
-        const [membership] = await getDbForCall()
-          .select({ id: organization_memberships.id })
-          .from(organization_memberships)
-          .where(
-            and(
-              eq(organization_memberships.organization_id, organizationId),
-              eq(organization_memberships.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [membership] = await withDiagnosticStage('organization_access_lookup', () =>
+          db
+            .select({ id: organization_memberships.id })
+            .from(organization_memberships)
+            .where(
+              and(
+                eq(organization_memberships.organization_id, organizationId),
+                eq(organization_memberships.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
@@ -526,6 +629,9 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendSessionReadyNotification(
     params: SendSessionReadyNotificationParams
   ): Promise<SendSessionReadyNotificationResult> {
+    if (refusedByPushGate(this.env, sendSessionReadyNotificationInputSchema, params)) {
+      return { dispatched: false };
+    }
     return dispatchSessionReadyPush(params, this.cloudAgentSessionPushDeps());
   }
 
@@ -534,36 +640,44 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
+      // Each read binds the user, session or organization id: a failure leaves
+      // the RPC with a fixed label, never the database message with its params.
       getSession: async (userId, cliSessionId) => {
-        const [session] = await getDbForCall()
-          .select({
-            title: cli_sessions_v2.title,
-            organizationId: cli_sessions_v2.organization_id,
-            prUrl: cli_sessions_v2.pr_url,
-            status: cli_sessions_v2.status,
-            statusUpdatedAt: cli_sessions_v2.status_updated_at,
-          })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, cliSessionId),
-              eq(cli_sessions_v2.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [session] = await withDiagnosticStage('session_lookup', () =>
+          db
+            .select({
+              title: cli_sessions_v2.title,
+              organizationId: cli_sessions_v2.organization_id,
+              prUrl: cli_sessions_v2.pr_url,
+              status: cli_sessions_v2.status,
+              statusUpdatedAt: cli_sessions_v2.status_updated_at,
+            })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, cliSessionId),
+                eq(cli_sessions_v2.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return session ?? null;
       },
       hasOrganizationAccess: async (userId, organizationId) => {
-        const [membership] = await getDbForCall()
-          .select({ id: organization_memberships.id })
-          .from(organization_memberships)
-          .where(
-            and(
-              eq(organization_memberships.organization_id, organizationId),
-              eq(organization_memberships.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [membership] = await withDiagnosticStage('organization_access_lookup', () =>
+          db
+            .select({ id: organization_memberships.id })
+            .from(organization_memberships)
+            .where(
+              and(
+                eq(organization_memberships.organization_id, organizationId),
+                eq(organization_memberships.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
@@ -575,41 +689,6 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
       },
     };
   }
-
-  async sendScheduledActionNotice(
-    params: SendScheduledActionNoticeParams
-  ): Promise<SendScheduledActionNoticeResult> {
-    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-
-    return dispatchScheduledActionPush(params, {
-      readPreference: async userId => {
-        const [row] = await db
-          .select({ enabled: user_notification_preferences.kiloclaw_activity_enabled })
-          .from(user_notification_preferences)
-          .where(eq(user_notification_preferences.user_id, userId))
-          .limit(1);
-        return row?.enabled ?? null;
-      },
-      getTokens: async userId => {
-        const rows = await db
-          .select({ token: user_push_tokens.token, locale: user_push_tokens.locale })
-          .from(user_push_tokens)
-          .where(eq(user_push_tokens.user_id, userId));
-        return rows.map(r => ({ token: r.token, locale: r.locale }));
-      },
-      deleteStaleTokens: async tokens => {
-        await db.delete(user_push_tokens).where(inArray(user_push_tokens.token, tokens));
-      },
-      sendPush: async messages => {
-        const accessToken = await this.env.EXPO_ACCESS_TOKEN.get();
-        return sendPushNotifications(messages, accessToken);
-      },
-      enqueueReceipts: async ticketTokenPairs => {
-        const receiptMsg = { ticketTokenPairs } satisfies ReceiptCheckMessage;
-        await this.env.RECEIPTS_QUEUE.send(receiptMsg, { delaySeconds: 900 });
-      },
-    });
-  }
 }
 
 export default NotificationsService;
@@ -618,10 +697,8 @@ export default NotificationsService;
  * Read the full per-category preference row. Returns `null` when the user
  * has no row yet (default-on for every category). A thrown DB error
  * propagates so each call site can choose fail-closed semantics
- * (`agent_push_enabled` swallows it to `failed`; chat suppresses the
- * recipient; lifecycle/scheduled return the zero-count shape with
- * `suppressedByPreference: true`; cloud-agent-session surfaces it as
- * `dispatch_failed`).
+ * (`agent_push_enabled` swallows it to `failed`; cloud-agent-session
+ * surfaces it as `dispatch_failed`).
  */
 async function readPreferencesRow(
   db: ReturnType<typeof getWorkerDb>,
@@ -630,10 +707,8 @@ async function readPreferencesRow(
   const [row] = await db
     .select({
       agentPushEnabled: user_notification_preferences.agent_push_enabled,
-      chatMessagesEnabled: user_notification_preferences.chat_messages_enabled,
       agentAttentionEnabled: user_notification_preferences.agent_attention_enabled,
       sessionStatusEnabled: user_notification_preferences.session_status_enabled,
-      kiloclawActivityEnabled: user_notification_preferences.kiloclaw_activity_enabled,
       balanceAlertsEnabled: user_notification_preferences.balance_alerts_enabled,
       spendAlertsEnabled: user_notification_preferences.spend_alerts_enabled,
       securityFindingsEnabled: user_notification_preferences.security_findings_enabled,
@@ -643,4 +718,19 @@ async function readPreferencesRow(
     .limit(1);
   if (!row) return null;
   return row;
+}
+
+/**
+ * Staging push gate for a push-only RPC (`lib/push-gate.ts`), checked before
+ * the RPC's first database read. Input is still validated, so a malformed call
+ * throws whether or not the gate is closed. A refused RPC reports no delivery.
+ */
+function refusedByPushGate(
+  env: Env,
+  inputSchema: { parse(value: unknown): unknown },
+  params: unknown
+): boolean {
+  if (!skipProviderPush(env, 'push_entrypoint')) return false;
+  inputSchema.parse(params);
+  return true;
 }

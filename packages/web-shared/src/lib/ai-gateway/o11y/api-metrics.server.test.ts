@@ -6,7 +6,12 @@ import type {
   GatewayResponsesRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { emitApiMetricsForResponse, getToolsAvailable, getToolsUsed } from './api-metrics.server';
+import {
+  emitApiMetricsForResponse,
+  emitGatewayApiMetrics,
+  getToolsAvailable,
+  getToolsUsed,
+} from './api-metrics.server';
 import { parseMessagesMicrodollarUsageFromStream } from '../processUsage.messages';
 import { parseResponsesMicrodollarUsageFromStream } from '../processUsage.responses';
 import type { ProviderType } from '../providers/types';
@@ -17,7 +22,6 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   O11Y_SERVICE_URL: 'https://o11y.test',
-  O11Y_KILO_GATEWAY_CLIENT_SECRET: 'test-secret',
 }));
 
 function chatRequest(overrides: Partial<OpenRouterChatCompletionRequest> = {}): GatewayRequest {
@@ -210,6 +214,10 @@ describe('emitApiMetricsForResponse', () => {
   };
 
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      O11Y_KILO_GATEWAY_CLIENT_SECRET: 'test-secret',
+    });
     mockedFetch.mockReset();
     mockedFetch.mockResolvedValue(new Response(null, { status: 204 }));
     globalThis.fetch = mockedFetch;
@@ -358,18 +366,25 @@ describe('emitApiMetricsForResponse', () => {
     expect(body).not.toHaveProperty('inferenceProvider');
   });
 
-  test('sends nothing when the ingest credential is unset', async () => {
+  test('sends nothing when the ingest credential is unset', () => {
+    delete process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET;
+    emitApiMetricsForResponse(params, Promise.resolve(null), 100);
+    emitGatewayApiMetrics({ ...params, completeRequestMs: 20 });
+    expect(after).not.toHaveBeenCalled();
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  test('sends nothing for an endpoint that is not https or loopback', async () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      O11Y_SERVICE_URL: 'https://o11y.test',
-      O11Y_KILO_GATEWAY_CLIENT_SECRET: undefined,
+      O11Y_SERVICE_URL: 'http://o11y.example.test',
     }));
-    // The credential is read when the module loads, so the guard needs a second module instance.
-    const moduleWithoutSecret = await import('./api-metrics.server');
+    // The endpoint is read when the module loads, so the check needs a second module instance.
+    const moduleWithRejectedEndpoint = await import('./api-metrics.server');
     jest.dontMock('@kilocode/web-shared/lib/config.server');
 
-    moduleWithoutSecret.emitApiMetricsForResponse(params, Promise.resolve(null), 100);
-    moduleWithoutSecret.emitGatewayApiMetrics({ ...params, completeRequestMs: 20 });
+    moduleWithRejectedEndpoint.emitApiMetricsForResponse(params, Promise.resolve(null), 100);
+    moduleWithRejectedEndpoint.emitGatewayApiMetrics({ ...params, completeRequestMs: 20 });
     await new Promise(resolve => setImmediate(resolve));
 
     // Run whatever the emitters deferred, so a missing guard would reach the fetch mock.

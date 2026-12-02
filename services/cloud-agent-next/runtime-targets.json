@@ -3,7 +3,8 @@
     "mode": "downloaded",
     "image": "runtime-free",
     "kilo2": {
-      "orgIds": "*"
+      "orgIds": "*",
+      "allSessionOrgIds": "*"
     }
   },
   "targets": {}

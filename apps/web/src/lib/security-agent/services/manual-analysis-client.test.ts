@@ -3,12 +3,22 @@ import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import { submitManualAnalysisStart } from './manual-analysis-client';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test',
 }));
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch;
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('submitManualAnalysisStart', () => {
   beforeEach(() => {
@@ -131,27 +141,162 @@ describe('submitManualAnalysisStart', () => {
   });
 
   it('keeps a 4xx Worker rejection definitive', async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 400,
-      json: () => Promise.resolve({ error: 'Invalid manual analysis command' }),
-    });
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mockFetch.mockResolvedValue({
+        ok: false,
+        status: 400,
+        json: () => Promise.resolve({ error: 'Invalid manual analysis command' }),
+      });
 
-    await expect(submitManualAnalysisStart(startParams())).rejects.toThrow(
-      'Invalid manual analysis command'
-    );
+      const error = await submitManualAnalysisStart(startParams()).catch(
+        (caught: unknown) => caught
+      );
+
+      expect(error).toBeInstanceOf(TRPCError);
+      expect((error as TRPCError).code).toBe('PRECONDITION_FAILED');
+      expect((error as TRPCError).message).toBe('Security analysis service request was rejected');
+      expect((error as TRPCError).message).not.toContain('Invalid manual analysis command');
+      expect(errorSpy).toHaveBeenCalledWith('Security analysis Worker rejected the request', {
+        route: 'analysis/manual-analysis-start',
+        status: 400,
+        notes: 'Invalid manual analysis command',
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('keeps the known disabled-routing 503 definitive', async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 503,
-      json: () => Promise.resolve({ error: 'Manual analysis Worker routing is disabled' }),
-    });
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mockFetch.mockResolvedValue({
+        ok: false,
+        status: 503,
+        json: () => Promise.resolve({ error: 'Manual analysis Worker routing is disabled' }),
+      });
 
-    await expect(submitManualAnalysisStart(startParams())).rejects.toThrow(
-      'Manual analysis Worker routing is disabled'
-    );
+      const error = await submitManualAnalysisStart(startParams()).catch(
+        (caught: unknown) => caught
+      );
+
+      expect((error as TRPCError).code).toBe('PRECONDITION_FAILED');
+      expect((error as Error).message).toBe('Security analysis service request was rejected');
+      expect((error as Error).message).not.toContain('Manual analysis Worker routing is disabled');
+      expect(errorSpy).toHaveBeenCalledWith('Security analysis Worker rejected the request', {
+        route: 'analysis/manual-analysis-start',
+        status: 503,
+        notes: 'Manual analysis Worker routing is disabled',
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('keeps the known disabled-routing 503 definitive even with success true (no success requirement)', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mockFetch.mockResolvedValue({
+        ok: false,
+        status: 503,
+        json: () =>
+          Promise.resolve({
+            error: 'Manual analysis Worker routing is disabled',
+            success: true,
+          }),
+      });
+
+      const error = await submitManualAnalysisStart(startParams()).catch(
+        (caught: unknown) => caught
+      );
+
+      expect((error as TRPCError).code).toBe('PRECONDITION_FAILED');
+      expect((error as Error).message).toBe('Security analysis service request was rejected');
+      expect(errorSpy).toHaveBeenCalledWith('Security analysis Worker rejected the request', {
+        route: 'analysis/manual-analysis-start',
+        status: 503,
+        notes: 'Manual analysis Worker routing is disabled',
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('classifies a 401 Worker rejection as not-configured and caps the logged body note', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const workerBody = `${'internal secret mismatch '.repeat(20)}end`;
+    try {
+      mockFetch.mockResolvedValue({
+        ok: false,
+        status: 401,
+        json: () => Promise.resolve({ error: workerBody }),
+      });
+
+      const error = await submitManualAnalysisStart(startParams()).catch(
+        (caught: unknown) => caught
+      );
+
+      expect(error).toBeInstanceOf(TRPCError);
+      expect((error as TRPCError).code).toBe('PRECONDITION_FAILED');
+      expect((error as TRPCError).message).toBe('Security service is not configured');
+      expect((error as TRPCError).message).not.toContain('internal secret mismatch');
+      expect(workerBody.length).toBeGreaterThan(200);
+      expect(errorSpy).toHaveBeenCalledWith('Security analysis Worker rejected the request', {
+        route: 'analysis/manual-analysis-start',
+        status: 401,
+        notes: workerBody.slice(0, 200),
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
+describe('submitManualAnalysisStart env configuration', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+  // `jest.doMock` only affects modules loaded after it, and the top-level
+  // static import already loaded the subject, so each test re-imports it
+  // dynamically to exercise the mocked-env loading boundary.
+
+  it('throws a stable PRECONDITION_FAILED TRPCError when SECURITY_AUTO_ANALYSIS_WORKER_URL is empty (not a raw Error)', async () => {
+    jest.resetModules();
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      SECURITY_AUTO_ANALYSIS_WORKER_URL: '',
+    }));
+    const mod = await import('./manual-analysis-client');
+    let captured: unknown;
+    try {
+      await mod.submitManualAnalysisStart(startParams());
+    } catch (e) {
+      captured = e;
+    }
+    expect(captured).toBeDefined();
+    expect((captured as { name?: string }).name).toBe('TRPCError');
+    expect((captured as { code?: string }).code).toBe('PRECONDITION_FAILED');
+    expect((captured as Error).message).toBe('Security service is not configured');
+    expect((captured as Error).message).not.toContain('test-internal-secret');
+  });
+
+  it('throws a stable PRECONDITION_FAILED TRPCError when INTERNAL_API_SECRET is empty (not a raw Error)', async () => {
+    jest.resetModules();
+    process.env.INTERNAL_API_SECRET = '';
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test',
+    }));
+    const mod = await import('./manual-analysis-client');
+    let captured: unknown;
+    try {
+      await mod.submitManualAnalysisStart(startParams());
+    } catch (e) {
+      captured = e;
+    }
+    expect(captured).toBeDefined();
+    expect((captured as { name?: string }).name).toBe('TRPCError');
+    expect((captured as { code?: string }).code).toBe('PRECONDITION_FAILED');
+    expect((captured as Error).message).toBe('Security service is not configured');
+    expect((captured as Error).message).not.toContain('test-internal-secret');
   });
 });
 

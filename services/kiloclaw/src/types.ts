@@ -1,10 +1,10 @@
+import type { BundleBinding } from '@kilocode/secrets-client';
 import type { KiloClawInstance } from './durable-objects/kiloclaw-instance';
 import type { KiloClawApp } from './durable-objects/kiloclaw-app';
 import type { KiloClawRegistry } from './durable-objects/kiloclaw-registry';
 import type { SnapshotRestoreMessage } from './schemas/snapshot-restore';
 import type { KiloClawBillingBinding } from './kiloclaw-billing-binding';
 import type { KiloChatBinding } from './kilo-chat-binding';
-import type { NotificationsBinding } from './notifications-binding';
 
 /**
  * Environment bindings for the KiloClaw Worker
@@ -14,12 +14,14 @@ export type KiloClawEnv = {
   KILOCLAW_APP: DurableObjectNamespace<KiloClawApp>;
   KILOCLAW_REGISTRY: DurableObjectNamespace<KiloClawRegistry>;
   KILOCLAW_BILLING?: KiloClawBillingBinding;
-  NOTIFICATIONS?: NotificationsBinding;
   KILOCLAW_AE?: AnalyticsEngineDataset;
   KILOCLAW_CONTROLLER_AE: AnalyticsEngineDataset;
   HYPERDRIVE?: Hyperdrive;
   KV_CLAW_CACHE: KVNamespace;
   SNAPSHOT_RESTORE_QUEUE?: Queue<SnapshotRestoreMessage>;
+
+  STS?: BundleBinding;
+  SECRETS_COMPARE_ENABLED?: string;
 
   // Backend app origin for internal API calls (e.g. instance-ready email)
   BACKEND_API_URL?: string;

@@ -7,8 +7,10 @@ import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
-import { SLACK_CLIENT_ID, SLACK_CLIENT_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { SLACK_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { WebClient } from '@slack/web-api';
+import { createSlackApiLogger } from '@/lib/integrations/platforms/slack/api-logger';
 import type { SlackInstallation } from '@chat-adapter/slack';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
@@ -19,7 +21,12 @@ import {
   getSlackCredentialByIntegrationId,
   writeSlackCredential,
 } from '@/lib/integrations/platforms/slack/credential-store';
+import {
+  SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
+  SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
+} from '@kilocode/app-shared/integrations-errors';
 import { SlackCredentialDecryptionError } from '@/lib/integrations/platforms/slack/credential-encryption';
+import { SlackCredentialKeysetReadError } from '@/lib/integrations/platforms/slack/credential-keyset';
 import { captureException } from '@sentry/nextjs';
 
 export class SlackWorkspaceAlreadyConnectedError extends Error {
@@ -119,16 +126,23 @@ export type SlackOAuthExchangeResult = {
  * installs are keyed on the enterprise ID, matching the adapter.
  */
 export async function exchangeSlackOAuthCode(code: string): Promise<SlackOAuthExchangeResult> {
-  if (!SLACK_CLIENT_ID || !SLACK_CLIENT_SECRET) {
+  const clientSecret = await readServerSecret('SLACK_CLIENT_SECRET').catch(() => {
+    throw new Error('Slack OAuth credentials unavailable');
+  });
+  if (!SLACK_CLIENT_ID || !clientSecret) {
     throw new Error('SLACK_CLIENT_ID / SLACK_CLIENT_SECRET are not configured');
   }
 
-  const result = await new WebClient().oauth.v2.access({
-    client_id: SLACK_CLIENT_ID,
-    client_secret: SLACK_CLIENT_SECRET,
-    code,
-    redirect_uri: SLACK_REDIRECT_URI,
-  });
+  const result = await new WebClient(undefined, { logger: createSlackApiLogger() }).oauth.v2
+    .access({
+      client_id: SLACK_CLIENT_ID,
+      client_secret: clientSecret,
+      code,
+      redirect_uri: SLACK_REDIRECT_URI,
+    })
+    .catch(() => {
+      throw new Error('Slack OAuth token exchange failed');
+    });
 
   const isEnterpriseInstall = Boolean(result.is_enterprise_install);
   const enterpriseId = result.enterprise?.id;
@@ -157,17 +171,112 @@ export async function exchangeSlackOAuthCode(code: string): Promise<SlackOAuthEx
 }
 
 /**
- * Revoke Slack access token
+ * Outcome of asking Slack to revoke a token.
+ * `already_invalid` means Slack no longer honours the token, so nothing is left to revoke.
+ * `temporary_failure` means the call did not settle the question and is worth retrying.
  */
-export async function revokeSlackToken(accessToken: string): Promise<boolean> {
-  const client = new WebClient(accessToken);
+export type SlackTokenRevocation =
+  | { status: 'revoked' }
+  | { status: 'already_invalid'; slackError: string }
+  | { status: 'temporary_failure'; reason: SlackTokenRevocationFailureReason };
+
+export type SlackTokenRevocationFailureReason =
+  | 'rate_limited'
+  | 'http_error'
+  | 'network'
+  | 'unknown';
+
+/** Slack error codes that mean the token is already gone, so revocation is complete. */
+const SLACK_TOKEN_ALREADY_INVALID_ERRORS: Record<string, true> = {
+  token_revoked: true,
+  invalid_auth: true,
+  not_authed: true,
+  account_inactive: true,
+  token_expired: true,
+};
+
+/**
+ * Read the `code` (and the platform error string, when present) out of a thrown value.
+ * The `@slack/web-api` errors are plain objects with these fields; nothing else is read,
+ * so an unrecognised value simply yields the `unknown` shape.
+ */
+function readSlackApiError(error: unknown): { code: string | null; slackError: string | null } {
+  if (typeof error !== 'object' || error === null) {
+    return { code: null, slackError: null };
+  }
+
+  const code = 'code' in error && typeof error.code === 'string' ? error.code : null;
+
+  if (!('data' in error)) {
+    return { code, slackError: null };
+  }
+
+  const data = error.data;
+  const slackError =
+    typeof data === 'object' && data !== null && 'error' in data && typeof data.error === 'string'
+      ? data.error
+      : null;
+
+  return { code, slackError };
+}
+
+function getRevocationFailureReason(code: string | null): SlackTokenRevocationFailureReason {
+  switch (code) {
+    case 'slack_webapi_rate_limited_error':
+      return 'rate_limited';
+    case 'slack_webapi_http_error':
+      return 'http_error';
+    case 'slack_webapi_request_error':
+      return 'network';
+    default:
+      return 'unknown';
+  }
+}
+
+function reportRevocationFailure(reason: SlackTokenRevocationFailureReason): SlackTokenRevocation {
+  // Never hand the SDK error to Sentry: its payload can carry the request config.
+  captureException(new Error(`Slack token revocation failed: ${reason}`), {
+    tags: { component: 'slack-service', op: 'revoke-slack-token' },
+    extra: { reason },
+  });
+
+  return { status: 'temporary_failure', reason };
+}
+
+/**
+ * Revoke Slack access token.
+ * Never throws: a Slack refusal is reported in the result, because the caller has to tell
+ * "Slack says the token is already dead" apart from "Slack did not answer".
+ */
+export async function revokeSlackToken(accessToken: string): Promise<SlackTokenRevocation> {
+  // The SDK's default policy retries for about thirty minutes, well past the tRPC
+  // route's 800 s budget; one bounded retry covers a single blip, and a 429 answers
+  // at once as a rate-limit result instead of sleeping out the retry-after.
+  const client = new WebClient(accessToken, {
+    retryConfig: { retries: 1, minTimeout: 500, maxTimeout: 2_000 },
+    rejectRateLimitedCalls: true,
+    logger: createSlackApiLogger(),
+  });
 
   try {
     const result = await client.auth.revoke();
-    return result.ok === true;
+    // The SDK throws on `ok:false`, so a resolved non-ok body only comes from a stand-in.
+    if (result.ok === true) {
+      return { status: 'revoked' };
+    }
+    return reportRevocationFailure('unknown');
   } catch (error) {
-    console.error('Failed to revoke Slack token:', error);
-    return false;
+    const { code, slackError } = readSlackApiError(error);
+
+    if (
+      code === 'slack_webapi_platform_error' &&
+      slackError !== null &&
+      SLACK_TOKEN_ALREADY_INVALID_ERRORS[slackError] === true
+    ) {
+      return { status: 'already_invalid', slackError };
+    }
+
+    return reportRevocationFailure(getRevocationFailureReason(code));
   }
 }
 
@@ -317,21 +426,39 @@ export function getOwnerFromInstallation(integration: PlatformIntegration): Owne
 }
 
 /**
- * Load the bot token for an integration from the encrypted credential store.
- *
- * Returns null when no credential row exists, the row is revoked, or the row cannot
- * be read. Failures are reported to the error tracker with the integration id only;
- * callers treat null as "no access token" and surface their own user-facing error.
+ * A credential-store read that keeps "nothing is stored" apart from "something is
+ * stored but this code cannot use it". Only `absent` means no Slack grant can be
+ * reached through the row.
  */
-export async function getSlackBotToken(integration: PlatformIntegration): Promise<string | null> {
+export type SlackBotTokenRead =
+  | { status: 'available'; token: string }
+  | { status: 'absent' }
+  | { status: 'unavailable'; reason: 'read_failed' | 'owner_missing' | 'decrypt_failed' };
+
+/**
+ * Load the bot token for an integration from the encrypted credential store,
+ * reporting why a token is not available.
+ *
+ * Failures are reported to the error tracker with the integration id only. An
+ * integration with no exclusive owner reports `owner_missing`: the row records a
+ * connection this code cannot address, which is not the same as having none, and
+ * no retry of this read changes that.
+ *
+ * A credential row already marked revoked reports `absent`: the store refuses to
+ * decrypt it, and Slack has already given up that token.
+ */
+export async function readSlackBotToken(
+  integration: PlatformIntegration
+): Promise<SlackBotTokenRead> {
   const owner = getOwnerFromInstallation(integration);
   if (!owner) {
+    // Terminal for this read path: re-reading the same row cannot produce an owner.
     captureException(new Error('Slack integration has no exclusive owner'), {
       level: 'error',
       tags: { component: 'slack-service', op: 'read-slack-credential' },
       extra: { integrationId: integration.id },
     });
-    return null;
+    return { status: 'unavailable', reason: 'owner_missing' };
   }
 
   let credential: SlackOAuthCredential | null;
@@ -343,13 +470,18 @@ export async function getSlackBotToken(integration: PlatformIntegration): Promis
       tags: { component: 'slack-service', op: 'read-slack-credential' },
       extra: { integrationId: integration.id },
     });
-    return null;
+    return { status: 'unavailable', reason: 'read_failed' };
   }
-  if (!credential) return null;
+  if (!credential) return { status: 'absent' };
 
   try {
-    return decryptSlackBotToken(credential, owner);
+    // A revoked row decrypts to null: Slack already dropped that token, so nothing
+    // is live and the row is safe to remove.
+    const token = await decryptSlackBotToken(credential, owner);
+    if (!token) return { status: 'absent' };
+    return { status: 'available', token };
   } catch (error) {
+    if (error instanceof SlackCredentialKeysetReadError) throw error;
     captureException(error, {
       level: 'error',
       tags: { component: 'slack-service', op: 'read-slack-credential' },
@@ -358,8 +490,21 @@ export async function getSlackBotToken(integration: PlatformIntegration): Promis
         kind: error instanceof SlackCredentialDecryptionError ? error.kind : 'unknown',
       },
     });
-    return null;
+    return { status: 'unavailable', reason: 'decrypt_failed' };
   }
+}
+
+/**
+ * Load the bot token for an integration from the encrypted credential store.
+ *
+ * Returns null when no credential row exists, the row is revoked, or the row cannot
+ * be read. Failures are reported to the error tracker with the integration id only;
+ * callers treat null as "no access token" and surface their own user-facing error.
+ * A transient keyset read failure rejects instead of appearing to be a missing token.
+ */
+export async function getSlackBotToken(integration: PlatformIntegration): Promise<string | null> {
+  const read = await readSlackBotToken(integration);
+  return read.status === 'available' ? read.token : null;
 }
 
 /**
@@ -542,13 +687,39 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
   const shouldDeleteSlackInstallation =
     integration.integration_status === INTEGRATION_STATUS.ACTIVE;
 
-  // Revoke the stored credential if we have one
-  const botToken = await getSlackBotToken(integration);
-  if (shouldDeleteSlackInstallation && botToken) {
-    try {
-      await revokeSlackToken(botToken);
-    } catch (error) {
-      console.error('Failed to revoke Slack token:', error);
+  if (shouldDeleteSlackInstallation) {
+    const tokenRead = await readSlackBotToken(integration).catch((error: unknown) => {
+      if (!(error instanceof SlackCredentialKeysetReadError)) throw error;
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
+      });
+    });
+    if (tokenRead.status === 'unavailable') {
+      // Only a transient read failure can end differently on a retry, so only
+      // `read_failed` offers one. A credential the keyset cannot decrypt, and a
+      // row with no usable owner, stay the same on every attempt, so their copy
+      // names the support step instead.
+      //
+      // `read_failed` is the credential-store read throwing (a database or
+      // connection failure), not a decryption failure: the decrypt has its own
+      // outcome below, so the retry branch is not a bug.
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message:
+          tokenRead.reason === 'read_failed'
+            ? SLACK_DISCONNECT_UNCONFIRMED_MESSAGE
+            : SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
+      });
+    }
+    if (tokenRead.status === 'available') {
+      const revocation = await revokeSlackToken(tokenRead.token);
+      if (revocation.status === 'temporary_failure') {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
+        });
+      }
     }
   }
 
@@ -629,17 +800,29 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
   }
 
   try {
-    const client = new WebClient(botToken);
+    const client = new WebClient(botToken, { logger: createSlackApiLogger() });
     const result = await client.auth.test();
 
     if (!result.ok) {
-      return { success: false, error: result.error || 'Unknown error' };
+      return {
+        success: false,
+        error:
+          result.error && SLACK_TOKEN_ALREADY_INVALID_ERRORS[result.error] === true
+            ? result.error
+            : 'Slack connection check failed',
+      };
     }
 
     return { success: true };
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    return { success: false, error: errorMessage };
+    const { slackError } = readSlackApiError(error);
+    return {
+      success: false,
+      error:
+        slackError && SLACK_TOKEN_ALREADY_INVALID_ERRORS[slackError] === true
+          ? slackError
+          : 'Slack connection check failed',
+    };
   }
 }
 
@@ -722,6 +905,20 @@ export type SlackPostMessageResponse = {
   error?: string;
 };
 
+function slackActionFailure(message: string, error: unknown): string {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    error.code === 'slack_webapi_http_error' &&
+    'statusCode' in error &&
+    typeof error.statusCode === 'number'
+  ) {
+    return `${message}: HTTP ${error.statusCode}`;
+  }
+  return message;
+}
+
 /**
  * Post a message to Slack using an access token directly
  */
@@ -730,7 +927,7 @@ export async function postSlackMessageByAccessToken(
   params: PostSlackMessageParams
 ): Promise<SlackPostMessageResponse> {
   try {
-    const client = new WebClient(accessToken);
+    const client = new WebClient(accessToken, { logger: createSlackApiLogger() });
     const result = await client.chat.postMessage({
       channel: params.channel,
       text: params.text,
@@ -739,14 +936,12 @@ export async function postSlackMessageByAccessToken(
     });
 
     if (!result.ok) {
-      return { ok: false, error: result.error || 'Unknown error' };
+      return { ok: false, error: 'Slack message post failed' };
     }
 
     return { ok: true, ts: result.ts };
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error('[SlackService] Error posting message:', errorMessage);
-    return { ok: false, error: errorMessage };
+    return { ok: false, error: slackActionFailure('Slack message post failed', error) };
   }
 }
 
@@ -766,7 +961,7 @@ export async function addSlackReactionByAccessToken(
   params: { channel: string; timestamp: string; name: string }
 ): Promise<SlackReactionResponse> {
   try {
-    const client = new WebClient(accessToken);
+    const client = new WebClient(accessToken, { logger: createSlackApiLogger() });
     const result = await client.reactions.add({
       channel: params.channel,
       timestamp: params.timestamp,
@@ -774,14 +969,12 @@ export async function addSlackReactionByAccessToken(
     });
 
     if (!result.ok) {
-      return { ok: false, error: result.error || 'Unknown error' };
+      return { ok: false, error: 'Slack add reaction failed' };
     }
 
     return { ok: true };
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error('[SlackService] Error adding reaction:', errorMessage);
-    return { ok: false, error: errorMessage };
+    return { ok: false, error: slackActionFailure('Slack add reaction failed', error) };
   }
 }
 
@@ -793,7 +986,7 @@ export async function removeSlackReactionByAccessToken(
   params: { channel: string; timestamp: string; name: string }
 ): Promise<SlackReactionResponse> {
   try {
-    const client = new WebClient(accessToken);
+    const client = new WebClient(accessToken, { logger: createSlackApiLogger() });
     const result = await client.reactions.remove({
       channel: params.channel,
       timestamp: params.timestamp,
@@ -801,13 +994,11 @@ export async function removeSlackReactionByAccessToken(
     });
 
     if (!result.ok) {
-      return { ok: false, error: result.error || 'Unknown error' };
+      return { ok: false, error: 'Slack remove reaction failed' };
     }
 
     return { ok: true };
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error('[SlackService] Error removing reaction:', errorMessage);
-    return { ok: false, error: errorMessage };
+    return { ok: false, error: slackActionFailure('Slack remove reaction failed', error) };
   }
 }

@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
-import { hasInheritedOrganizationAccess } from '@kilocode/worker-utils';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { z } from 'zod';
 
 import type { Env } from '../env';
@@ -13,6 +13,7 @@ import {
 } from '../services/session-access';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
+import { errorClass } from '../util/error-class';
 import {
   CLIOutboundMessageSchema,
   heartbeatSessionCount,
@@ -908,10 +909,10 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (attachment.kiloUserId) {
       const changedSessionIds = new Set<string>();
       // `needsApproval` gates the Approve control on the locked surfaces, so a
-      // move into or out of `permission` must bypass the delivery window. Only
-      // the sessions that moved are named: this batch aggregates every
-      // connection, so it can span the personal scope and several orgs, and the
-      // exemption must not reach a scope that had no approval change.
+      // move into or out of `permission` is delivered on the shorter approval
+      // interval. Only the sessions that moved are named: this batch aggregates
+      // every connection, so it can span the personal scope and several orgs,
+      // and the shorter interval belongs only to the scope with the move.
       const approvalChangedSessionIds = new Set<string>();
       for (const session of this.aggregateSessions()) {
         const previous = previousStatuses.get(session.id);
@@ -1037,9 +1038,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         prefix: READY_PUSH_KEY_PREFIX,
       });
     } catch (error: unknown) {
-      console.error('Failed to list readyPush entries', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      console.error('Failed to list readyPush entries', { errorClass: errorClass(error) });
       return;
     }
 
@@ -1067,19 +1066,17 @@ export class UserConnectionDO extends DurableObject<Env> {
           await this.ctx.storage.delete(key);
           this.readyPushFireAt.delete(sessionId);
           console.error('Dropping session-ready push after max attempts', {
-            sessionId,
             attempts,
-            error: error instanceof Error ? error.message : String(error),
+            errorClass: errorClass(error),
           });
         } else {
           const fireAt = now + READY_PUSH_RETRY_BACKOFF_MS;
           await this.ctx.storage.put(key, { ...entry, attempts, fireAt });
           this.readyPushFireAt.set(sessionId, fireAt);
           console.error('Session-ready push claim failed; will retry', {
-            sessionId,
             attempts,
             fireAt,
-            error: error instanceof Error ? error.message : String(error),
+            errorClass: errorClass(error),
           });
         }
       }
@@ -1722,7 +1719,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         UUID_RE.test(organizationId) &&
         (accessibleSession !== null
           ? accessibleSession.organizationId === organizationId
-          : await hasInheritedOrganizationAccess(
+          : await hasEffectiveOrganizationAccess(
               getWorkerDb(this.env.HYPERDRIVE.connectionString),
               {
                 kiloUserId,
@@ -2165,15 +2162,14 @@ export class UserConnectionDO extends DurableObject<Env> {
           cliSessionIds: rootSessionIds,
           // A disconnecting CLI leaves the live aggregate, so the snapshot the
           // locked surfaces build no longer carries its permission: the Approve
-          // control clears now rather than behind the delivery window. The
-          // attention reset above does not write the stored status — it holds
-          // the clear for the CLI absence window — so this exemption covers the
-          // aggregate drop, and the deferred write fires its own exemption in
-          // `resetAttentionStatusOnCliDisconnect` for a session that stays
-          // snapshot-visible (a cloud agent merged from Postgres, not the live
-          // list). Only the scopes whose roots moved are named: this batch
-          // aggregates every connection, so a request-level flag would exempt
-          // scopes that had no approval change.
+          // control clears on the shorter approval interval. The attention reset
+          // above does not write the stored status — it holds the clear for the
+          // CLI absence window — so this hint covers the aggregate drop, and
+          // `resetAttentionStatusOnCliDisconnect` names the session on the same
+          // path for a session that stays snapshot-visible (a cloud agent merged
+          // from Postgres, not the live list). Only the scopes whose roots moved
+          // are named: this batch aggregates every connection, so a
+          // request-level flag would name scopes with no approval move.
           approvalChangedSessionIds: rootSessionIds.filter(id => permissionRootIds.has(id)),
         })
       );
@@ -2267,9 +2263,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         prefix: ATTENTION_RESET_KEY_PREFIX,
       });
     } catch (error: unknown) {
-      console.error('Failed to list held attention resets', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      console.error('Failed to list held attention resets', { errorClass: errorClass(error) });
       return;
     }
 
@@ -2300,8 +2294,8 @@ export class UserConnectionDO extends DurableObject<Env> {
         await this.ctx.storage.put(key, { ...entry, dueAt });
         this.pendingAttentionResetAt.set(sessionId, dueAt);
         console.error('Failed to reset attention status after the CLI absence window', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
+          dueAt,
+          errorClass: errorClass(error),
         });
       }
     }
@@ -3309,13 +3303,12 @@ export class UserConnectionDO extends DurableObject<Env> {
                 state: 'done',
                 error: COMMAND_EXPIRED_ERROR,
               });
-            } catch (_error: unknown) {
+            } catch (error: unknown) {
               // On storage failure: release the claim so a retry or another
               // concurrent path can deliver.
               this.completedCorrelationIds.delete(correlationId);
               console.error('Failed to persist expirePendingCommands terminal outcome', {
-                correlationId,
-                error: _error instanceof Error ? _error.message : String(_error),
+                errorClass: errorClass(error),
               });
               continue;
             }
@@ -3341,7 +3334,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
       })().catch((error: unknown) => {
         console.error('Failed to sweep durable pending commands', {
-          error: error instanceof Error ? error.message : String(error),
+          errorClass: errorClass(error),
         });
       })
     );
@@ -3366,9 +3359,7 @@ export class UserConnectionDO extends DurableObject<Env> {
             this.scheduleNextAlarm(Date.now());
           } catch (error: unknown) {
             // Leave readyPushRebuilt false so the next schedule retries.
-            console.error('Failed to rebuild readyPush mirror', {
-              error: error instanceof Error ? error.message : String(error),
-            });
+            console.error('Failed to rebuild readyPush mirror', { errorClass: errorClass(error) });
           }
         })()
       );
@@ -3394,7 +3385,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           } catch (error: unknown) {
             // Leave attentionResetsRebuilt false so the next schedule retries.
             console.error('Failed to rebuild held attention reset mirror', {
-              error: error instanceof Error ? error.message : String(error),
+              errorClass: errorClass(error),
             });
           }
         })()

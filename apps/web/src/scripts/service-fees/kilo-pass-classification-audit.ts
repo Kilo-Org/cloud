@@ -23,7 +23,7 @@ import {
   type StripeSubscriptionSnapshot,
 } from '@/lib/service-fees/kilo-pass-classification-audit';
 import { assertServiceFeeAuditReadOnly } from '@/lib/service-fees/read-only';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 
 export function createDatabaseKiloPassClassificationStore(): KiloPassClassificationAuditStore {
   return {
@@ -69,6 +69,7 @@ export function createDatabaseKiloPassClassificationStore(): KiloPassClassificat
 export async function retrieveStripeSubscriptionSnapshot(
   subscriptionId: string
 ): Promise<StripeSubscriptionSnapshot | null> {
+  const stripe = await getStripeClient();
   try {
     const subscription = await stripe.subscriptions.retrieve(subscriptionId);
     const items: Stripe.SubscriptionItem[] = [];

@@ -342,6 +342,49 @@ test('applies an explicit worker override even when root and existing dev vars d
   }
 });
 
+test('syncs the meter payer list to an empty list, whatever the local value', () => {
+  const meterDir = 'services/container-usage-meter';
+  const example = fs.readFileSync(
+    new URL('../../../services/container-usage-meter/.dev.vars.example', import.meta.url),
+    'utf-8'
+  );
+  const meterPlan = (envLocal: string, devVars: string) => {
+    const repo = createRepo({
+      '.env.local': envLocal,
+      [`${meterDir}/.dev.vars.example`]: example,
+      [`${meterDir}/.dev.vars`]: devVars,
+    });
+    try {
+      const meter = computePlan(repo.root, new Set(['container-usage-meter'])).devVarsChanges.find(
+        change => change.workerDir === meterDir
+      );
+      assert.ok(meter, 'expected a meter .dev.vars plan');
+      assert.equal(meter.isNew, false);
+      assert.ok(!meter.missingValues.includes('CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'));
+      return meter.keyChanges.find(
+        change => change.key === 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'
+      );
+    } finally {
+      repo.cleanup();
+    }
+  };
+
+  // An existing .dev.vars without the key gets it.
+  assert.deepEqual(meterPlan('', 'KILOCODE_BACKEND_BASE_URL=http://localhost:3000\n'), {
+    key: 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS',
+    oldValue: undefined,
+    newValue: '',
+  });
+  // A local enrolment is reset, and .env.local does not set one.
+  assert.deepEqual(
+    meterPlan(
+      'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=user-from-env-local\n',
+      'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=local-user\n'
+    ),
+    { key: 'CONTAINER_BILLING_CLOUD_AGENT_USER_IDS', oldValue: 'local-user', newValue: '' }
+  );
+});
+
 test('auto-creates blank shared callback secrets before syncing worker dev vars', () => {
   const repo = createRepo({
     '.env.local': 'CALLBACK_TOKEN_SECRET=\n',
@@ -407,6 +450,40 @@ test('prepares native session sync secrets without reusing the authentication si
     assert.deepEqual(change.missingValues, []);
     assert.match(change.newFileContent ?? '', /SESSION_SYNC_SECRET=synthetic-sync-key/);
     assert.match(change.newFileContent ?? '', /INTERNAL_API_SECRET_PROD=synthetic-internal-key/);
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('generates a blank cron secret and writes it to the web development env', () => {
+  const repo = createRepo({
+    '.env.local': 'CRON_SECRET=\n',
+    'apps/web/.env.development.local.example': fs.readFileSync(
+      new URL('../../../apps/web/.env.development.local.example', import.meta.url),
+      'utf-8'
+    ),
+  });
+  try {
+    const plan = computePlan(repo.root, new Set(['nextjs']));
+    assert.deepEqual(
+      plan.envLocalAutoCreates.find(create => create.key === 'CRON_SECRET'),
+      { key: 'CRON_SECRET', command: 'openssl', args: ['rand', '-base64', '32'] }
+    );
+    assert.equal(
+      plan.envDevLocalChanges.find(change => change.key === 'CRON_SECRET'),
+      undefined
+    );
+
+    writeFile(repo.root, '.env.local', 'CRON_SECRET=synthetic-cron-secret\n');
+    const ready = computePlan(repo.root, new Set(['nextjs']));
+    assert.equal(
+      ready.envLocalAutoCreates.find(create => create.key === 'CRON_SECRET'),
+      undefined
+    );
+    assert.deepEqual(
+      ready.envDevLocalChanges.find(change => change.key === 'CRON_SECRET'),
+      { key: 'CRON_SECRET', oldValue: undefined, newValue: 'synthetic-cron-secret' }
+    );
   } finally {
     repo.cleanup();
   }
@@ -560,6 +637,37 @@ test('generates an annotated secret instead of copying a plaintext env source', 
       assert.ok(create);
       assert.equal(create.sourceKey, '@dev-generate base64 32');
       assert.notEqual(create.value, 'plaintext-source');
+      assert.equal(Buffer.from(create.value, 'base64').length, 32);
+    });
+  } finally {
+    repo.cleanup();
+  }
+});
+
+test('generates the session share signing secret for the local session ingest Worker', () => {
+  const sessionIngestDir = 'services/session-ingest';
+  const repo = createRepo({
+    '.env.local':
+      'NEXTAUTH_SECRET=synthetic-auth-key\nINTERNAL_API_SECRET=synthetic-internal-key\n',
+    [`${sessionIngestDir}/package.json`]: fs.readFileSync(
+      new URL(`../../../${sessionIngestDir}/package.json`, import.meta.url),
+      'utf-8'
+    ),
+    [`${sessionIngestDir}/wrangler.jsonc`]: fs.readFileSync(
+      new URL(`../../../${sessionIngestDir}/wrangler.jsonc`, import.meta.url),
+      'utf-8'
+    ),
+  });
+  try {
+    withFakePnpm('', () => {
+      const plan = computePlan(repo.root, new Set(['cloudflare-session-ingest']));
+      assert.deepEqual(plan.secretStoreWarnings, []);
+      const create = plan.secretStoreAutoCreates.find(
+        item => item.binding.secret_name === 'SESSION_SHARE_JWT_SECRET_PROD'
+      );
+      assert.ok(create);
+      assert.equal(create.workerDir, sessionIngestDir);
+      assert.equal(create.sourceKey, '@dev-generate base64 32');
       assert.equal(Buffer.from(create.value, 'base64').length, 32);
     });
   } finally {
@@ -881,7 +989,7 @@ test('auto-creates kilo-chat gateway Secrets Store binding from kiloclaw dev var
   }
 });
 
-test('auto-creates Secrets Store binding from exact suffixed local dev vars before base fallback', () => {
+test('only provisions the selected local chat binding, not the production binding', () => {
   const repo = createRepo({
     '.env.local': 'GATEWAY_TOKEN_SECRET=base-secret\n',
     'services/kiloclaw/.dev.vars.example': [
@@ -889,15 +997,28 @@ test('auto-creates Secrets Store binding from exact suffixed local dev vars befo
       'GATEWAY_TOKEN_SECRET_DEV=dev-gateway-secret-kiloclaw-dev',
       '',
     ].join('\n'),
-    'services/kilo-chat/package.json': JSON.stringify({ scripts: { dev: 'wrangler dev' } }),
+    'services/kilo-chat/package.json': JSON.stringify({
+      scripts: { dev: 'wrangler dev --env local --name kilo-chat' },
+    }),
     'services/kilo-chat/wrangler.jsonc': `{
       "secrets_store_secrets": [
         {
           "binding": "GATEWAY_TOKEN_SECRET",
           "store_id": "store-id",
-          "secret_name": "GATEWAY_TOKEN_SECRET_DEV"
+          "secret_name": "GATEWAY_TOKEN_SECRET"
         }
-      ]
+      ],
+      "env": {
+        "local": {
+          "secrets_store_secrets": [
+            {
+              "binding": "GATEWAY_TOKEN_SECRET",
+              "store_id": "store-id",
+              "secret_name": "GATEWAY_TOKEN_SECRET_DEV"
+            }
+          ]
+        }
+      }
     }`,
   });
   try {

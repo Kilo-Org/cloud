@@ -30,7 +30,7 @@ export async function startOpenAiChatGptConnect(
   await createLinkingSession();
   await signIn(
     'openai',
-    { callbackUrl: openAiChatGptByokPath(organizationId) },
+    { callbackUrl: openAiChatGptByokPath(organizationId), openAiIntent: 'connect' },
     { scope: OPENAI_TOKEN_SHARING_SCOPE, force_reconsent: 'true' }
   );
 }

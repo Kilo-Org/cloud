@@ -46,6 +46,12 @@ export const ROOT_ROUTER_PATH = join(__dirname, '..', '..', 'routers', 'root-rou
  * agent could otherwise mint the estimate token itself and bypass that consent.
  */
 const NATIVE_ONLY_PATHS: Record<string, true> = {
+  // Setup launch accepts credentials. Approval, force-publish and revert require app confirmation.
+  'cloudEnvironments.setupRuns.start': true,
+  'cloudEnvironments.setupRuns.resolveNetworkRequests': true,
+  'cloudEnvironments.setupRuns.resolveSecretRequests': true,
+  'cloudEnvironments.setupRuns.publish': true,
+  'cloudEnvironments.setupRuns.revert': true,
   // Vercel connection uses raw credentials; teardown and builds require app confirmation.
   'vercelCompute.add': true,
   'vercelCompute.discoverProjects': true,
@@ -71,16 +77,30 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   // Disabling a gateway or pinning a data region changes routing for every member, so org admins
   // set it in the app only.
   'organizations.settings.updateGatewaySettings': true,
+  // Browser control decides whether agents get browser tools at all and which origins they act on
+  // without asking. An MCP caller must not widen its own authorization, so org admins set it in
+  // the app only; clients read the policy from /api/organizations/[id]/browser-policy.
+  'organizations.settings.updateBrowserControl': true,
   'activeSessions.widgetCredential': true,
   'agentBriefing.updateContextPreferences': true,
+  // Starting a benchmark requires the pool owner's confirmation of the estimate in the app.
+  'customRouterBenchmarks.start': true,
   // Stores a raw GitHub credential as the user's personal identity.
   'githubApps.provideUserToken': true,
   // "Start fresh" irreversibly discards a workspace's changes behind an in-app confirmation.
   'cloudAgentNext.removeWorkspaceSnapshot': true,
   'organizations.cloudAgentNext.removeWorkspaceSnapshot': true,
+  // Artifact deletion confirms per file and treats the expected hash as a staleness guard,
+  // so an MCP caller must not bypass that in-app confirmation.
+  'cloudAgentNext.deleteWorkspaceArtifact': true,
+  'organizations.cloudAgentNext.deleteWorkspaceArtifact': true,
   // Sharing a Claude payer binds a paid Claude organization to another Kilo scope.
   'claudeBilling.share': true,
   'claudeBilling.sharePersonal': true,
+  // Mints a one-time token for a page the native app opens in its in-app browser. The
+  // token is only useful with the browser that receives the shell cookie, so it is an
+  // app-internal hand-off, not an API for agents.
+  'appShell.mintHandoff': true,
 };
 
 /**

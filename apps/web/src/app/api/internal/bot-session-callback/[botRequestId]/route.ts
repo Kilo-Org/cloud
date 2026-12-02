@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { after, NextResponse } from 'next/server';
 import { isLegacyBotCallbackTokenAllowed, matchBotCallbackToken } from '@/lib/bot/callback-token';
+import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   bot_requests,
@@ -9,7 +10,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { MAX_ITERATIONS } from '@/lib/bot/constants';
 import {
   claimBotRequestCloudAgentSessionGroupContinuation,
@@ -23,7 +24,7 @@ import {
 import { parseBotCallbackStep } from '@/lib/bot/step-budget';
 import { escapeClosingTag, truncate } from '@/lib/bot/platforms/shared';
 import { runBotAgent, type BotAgentMessageLike } from '@/lib/bot/agent-runner';
-import { botPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import {
   getPlatformIntegrationById,
   PlatformIntegrationNotFoundError,
@@ -165,7 +166,8 @@ async function postBotThreadMessage(params: {
     platformIntegrationId: params.platformIntegration.id,
   });
 
-  const posted = await botPlatforms.require(params.platformIntegration.platform).withAuthContext({
+  const platform = await getBotPlatform(params.thread.adapter);
+  const posted = await platform.withAuthContext({
     platformIntegration: params.platformIntegration,
     fn: async () => await params.thread.post({ markdown: params.markdown }),
   });
@@ -180,7 +182,8 @@ async function startBotThreadTyping(params: {
   thread: Thread;
   platformIntegration: PlatformIntegration;
 }): Promise<void> {
-  await botPlatforms.require(params.platformIntegration.platform).withAuthContext({
+  const platform = await getBotPlatform(params.thread.adapter);
+  await platform.withAuthContext({
     platformIntegration: params.platformIntegration,
     fn: async () => await params.thread.startTyping('Processing Cloud Agent result...'),
   });
@@ -200,7 +203,8 @@ async function continueBotAgentAfterCallback(params: {
     throw new Error(`Bot callback could not find user ${params.requestRow.created_by}`);
   }
 
-  return await botPlatforms.require(params.platformIntegration.platform).withAuthContext({
+  const platform = await getBotPlatform(params.thread.adapter);
+  return await platform.withAuthContext({
     platformIntegration: params.platformIntegration,
     fn: async () => {
       const originalMessage = await Promise.resolve(
@@ -208,9 +212,8 @@ async function continueBotAgentAfterCallback(params: {
           params.thread.id,
           params.requestRow.platform_message_id
         ) ?? null
-      ).catch(error => {
+      ).catch(() => {
         console.warn('[BotSessionCallback] Failed to fetch original platform message:', {
-          error,
           platform: params.platformIntegration.platform,
           threadId: params.thread.id,
           messageId: params.requestRow.platform_message_id,
@@ -825,6 +828,18 @@ export async function POST(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    if (tokenMatch === 'legacy') {
+      // The compatibility derivation authenticates under the same `CALLBACK_TOKEN_SECRET`, so it is
+      // an internal shared secret (design section 9.4, item 9); counted only after the cutoff gate
+      // above accepted it.
+      observeInternalAuth(
+        'web',
+        'bot_session_callback',
+        'legacy_shared_secret',
+        callerLabel(req.headers.get('x-kilo-caller'))
+      );
+    }
+
     const completedStepCount = Math.max(callbackStepCount, requestRow.steps?.length ?? 0);
 
     logCallback('Loaded bot request for callback', {
@@ -940,10 +955,11 @@ export async function POST(
           });
           return;
         }
+        const bot = await getBot(platformIntegration.platform);
         await bot.initialize();
         const thread = bot.thread(requestRow.platform_thread_id);
 
-        const botPlatform = botPlatforms.require(platformIntegration.platform);
+        const botPlatform = await getBotPlatform(thread.adapter);
         const stopIndicator = await botPlatform.withAuthContext({
           platformIntegration,
           fn: async () =>

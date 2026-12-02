@@ -13,9 +13,9 @@ public class HomeWidgetRefreshModule: Module {
     defer { operationLock.unlock() }
     guard !destroyed, epoch > operationEpoch else { return false }
     operationEpoch = epoch
-    // A newer configure supersedes any in-flight clear; teardown must not erase the new scope.
-    pendingClearEpoch = nil
     try body()
+    // Only a successful configure replaces the scope an admitted clear retires.
+    pendingClearEpoch = nil
     return true
   }
 
@@ -43,8 +43,6 @@ public class HomeWidgetRefreshModule: Module {
     defer { operationLock.unlock() }
     guard pendingClearEpoch == epoch else { return }
     pendingClearEpoch = nil
-    // A newer configure supersedes this clear; it already replaced (and fenced) the old scope.
-    guard !destroyed, operationEpoch == epoch else { return }
     HomeWidgetRefreshStore.clear()
   }
   public func definition() -> ModuleDefinition {
@@ -60,8 +58,16 @@ public class HomeWidgetRefreshModule: Module {
       guard let epoch = config["operationEpoch"] as? Int else {
         throw NSError(domain: HomeWidgetRefreshStore.service, code: 2, userInfo: [NSLocalizedDescriptionKey: "Missing widget operation epoch"])
       }
-      let applied = try self.performOperation(epoch) { try HomeWidgetRefreshStore.configure(config) }
-      if applied { await HomeWidgetRefreshStore.registerStoredPushToken() }
+      do {
+        let applied = try self.performOperation(epoch) { try HomeWidgetRefreshStore.configure(config) }
+        if applied { await HomeWidgetRefreshStore.registerStoredPushToken() }
+      } catch let error as HomeWidgetRefreshStore.KeychainError {
+        throw Exception(
+          name: "HomeWidgetKeychainException",
+          description: "Cannot protect widget authentication (\(error.status))",
+          code: error.isUnavailable ? "ERR_HOME_WIDGET_KEYCHAIN_UNAVAILABLE" : "ERR_HOME_WIDGET_KEYCHAIN"
+        )
+      }
     }
     AsyncFunction("clear") { (epoch: Int) in
       guard let captured = self.admitClear(epoch) else { return }

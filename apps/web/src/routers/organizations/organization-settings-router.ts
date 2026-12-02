@@ -3,7 +3,10 @@ import {
   mutateOrganizationSettings,
   setOrganizationRecommendationsDigestEnabled,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type {
+  OrganizationPlan,
+  OrganizationSettings,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   OrganizationIdInputSchema,
@@ -15,14 +18,34 @@ import { listAvailableModelsProcedure } from '@kilocode/web-shared/routers/organ
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type { AuditDataCollectionTag } from '@kilocode/app-shared/organizations';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
+import {
+  modelAccessListsForUpdate,
+  modelDenyListForUpdateWithoutCatalog,
+  type ModelAccessRequest,
+  readCurrentModelCatalog,
+  readModelCatalogUnderLock,
+  withModelAllowList,
+} from '@/lib/organizations/model-allow-list';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { OrganizationDataRegionSchema } from '@kilocode/db/schema-types';
+import {
+  MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS,
+  OrganizationBrowserAllowedOriginSchema,
+  OrganizationBrowserControlSchema,
+  OrganizationDataRegionSchema,
+  normalizeOrganizationBrowserOrigin,
+} from '@kilocode/db/schema-types';
+import {
+  resolveOrganizationBrowserPolicy,
+  type OrganizationBrowserPolicy,
+} from '@/lib/organizations/browser-policy';
 import {
   isOrganizationFeatureEnabled,
   readOrganizationFeatures,
@@ -72,8 +95,10 @@ function createAccessListsDiffMessage(
   }
 
   if (old.provider_allow_list !== newSettings.provider_allow_list) {
-    const oldProviders = new Set(old.provider_allow_list || []);
-    const newProviders = new Set(newSettings.provider_allow_list || []);
+    const oldProviders = new Set(normalizeInferenceProviderIds(old.provider_allow_list || []));
+    const newProviders = new Set(
+      normalizeInferenceProviderIds(newSettings.provider_allow_list || [])
+    );
 
     const added = [...newProviders].filter(provider => !oldProviders.has(provider));
     const removed = [...oldProviders].filter(provider => !newProviders.has(provider));
@@ -126,6 +151,19 @@ function createDataCollectionMessage(
   return 'Data collection: follow extension setting';
 }
 
+/** The stored `allow`/`deny`/unset becomes the audit reader's own tag. */
+function dataCollectionAuditMode(
+  dataCollection: OrganizationSettings['data_collection']
+): AuditDataCollectionTag {
+  if (dataCollection === 'allow') {
+    return 'allowed';
+  }
+  if (dataCollection === 'deny') {
+    return 'denied';
+  }
+  return 'followSetting';
+}
+
 function assertOrganizationAutoRouteCount(routes: Record<string, string>): void {
   if (Object.keys(routes).length > MAX_ORGANIZATION_AUTO_ROUTES) {
     throw new TRPCError({
@@ -138,7 +176,7 @@ function assertOrganizationAutoRouteCount(routes: Record<string, string>): void 
 async function assertActiveOrganizationAutoTargetsAllowed(
   organization: Pick<NonNullable<Awaited<ReturnType<typeof getOrganizationById>>>, 'id' | 'plan'>,
   settings: OrganizationSettings,
-  dbClient: typeof db | DrizzleTransaction
+  tx: DrizzleTransaction
 ): Promise<void> {
   if (settings.default_model !== ORG_AUTO_MODEL.id || !settings.org_auto_model) {
     return;
@@ -153,7 +191,7 @@ async function assertActiveOrganizationAutoTargetsAllowed(
 
   for (const [slug, targetModelId] of Object.entries(settings.org_auto_model.routes)) {
     const validation = await validateOrganizationAutoTarget(validationOrganization, targetModelId, {
-      dbClient,
+      read: { tx },
     });
     if (validation.kind === 'error') {
       throw new TRPCError({
@@ -166,7 +204,7 @@ async function assertActiveOrganizationAutoTargetsAllowed(
   const fallbackValidation = await validateOrganizationAutoTarget(
     validationOrganization,
     settings.org_auto_model.fallback_model,
-    { dbClient }
+    { read: { tx } }
   );
   if (fallbackValidation.kind === 'error') {
     throw new TRPCError({
@@ -176,17 +214,24 @@ async function assertActiveOrganizationAutoTargetsAllowed(
   }
 }
 
+// At most one model input applies, in this order: `model_changes` (the web and mobile forms),
+// `model_allow_list` (API callers), `model_deny_list` (obsolete, sent by older mobile builds). A
+// client may send a lower one too, for servers that predate the higher one. See
+// `modelAccessListsForUpdate` for how each is applied.
 const UpdateAllowListsInputSchema = OrganizationIdInputSchema.extend({
   provider_allow_list: z.array(z.string()).optional(),
+  model_changes: z.object({ enable: z.array(z.string()), disable: z.array(z.string()) }).optional(),
+  model_allow_list: z.array(z.string()).optional(),
   model_deny_list: z.array(z.string()).optional(),
 });
 
-function dedupeModels(values: string[]): string[] {
-  return [...new Set(values.map(value => normalizeModelId(value)))];
-}
-
-function dedupeStrings(values: string[]): string[] {
-  return [...new Set(values)];
+function modelAccessRequest(
+  input: z.infer<typeof UpdateAllowListsInputSchema>
+): ModelAccessRequest | undefined {
+  if (input.model_changes) return { kind: 'changes', ...input.model_changes };
+  if (input.model_allow_list) return { kind: 'allow', modelAllowList: input.model_allow_list };
+  if (input.model_deny_list) return { kind: 'deny', modelDenyList: input.model_deny_list };
+  return undefined;
 }
 
 async function validateOrganizationDefaultModel(
@@ -253,7 +298,7 @@ async function validateOrganizationDefaultReplacement(
         'Replacement default model could not be validated against the current model catalog.',
     });
   }
-  const availableModel = availableModels?.data.find(
+  const availableModel = availableModels.data.find(
     model => model.id.trim().toLowerCase() === validatedReplacementModel.toLowerCase()
   );
   if (!availableModel) {
@@ -331,22 +376,62 @@ const SettingsResponseSchema = z.object({
   settings: z.custom<OrganizationSettings>(),
 });
 
+const UpdateBrowserControlInputSchema = OrganizationIdInputSchema.extend({
+  browserControl: OrganizationBrowserControlSchema,
+  browserAllowedOrigins: z
+    .array(OrganizationBrowserAllowedOriginSchema)
+    .max(MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS),
+});
+
+const BrowserControlResponseSchema = z.object({
+  browserControl: OrganizationBrowserControlSchema,
+  browserAllowedOrigins: z.array(OrganizationBrowserAllowedOriginSchema),
+});
+
+function normalizeBrowserOrigins(values: readonly string[]): string[] {
+  const origins = new Set<string>();
+  for (const value of values) {
+    const origin = normalizeOrganizationBrowserOrigin(value);
+    if (origin !== null) {
+      origins.add(origin);
+    }
+  }
+  return [...origins];
+}
+
+function createBrowserControlMessage(policy: OrganizationBrowserPolicy): string {
+  const origins =
+    policy.browserAllowedOrigins.length > 0 ? policy.browserAllowedOrigins.join(', ') : 'none';
+  return `Browser control: ${policy.browserControl} (allowed origins: ${origins})`;
+}
+
 const UpdateGatewaySettingsInputSchema = OrganizationIdInputSchema.extend({
   disable_openrouter: z.boolean().optional(),
   data_region: OrganizationDataRegionSchema.nullable().optional(),
 });
 
 const GatewaySettingsResponseSchema = z.object({
+  /** Whether the `gateway_settings` feature makes the OpenRouter and region policies available. */
   available: z.boolean(),
   disable_openrouter: z.boolean(),
   data_region: OrganizationDataRegionSchema.nullable(),
+  disable_new_models: z.boolean(),
+});
+
+const UpdateNewModelsPolicyInputSchema = OrganizationIdInputSchema.extend({
+  disable_new_models: z.boolean(),
 });
 
 const ModelGatewayAvailabilityResponseSchema = z.object({
-  gateways: z.array(z.enum(['vercel', 'openrouter'])),
+  gateways: z.array(z.enum(['vercel', 'openrouter', 'direct'])),
 });
 
-async function isGatewaySettingsAvailable(organizationId: string) {
+/**
+ * The advanced gateway policies are an enterprise feature, rolled out per organization through the
+ * `gateway_settings` organization feature. The gateway ignores them on any other plan.
+ */
+async function isGatewaySettingsAvailable(organizationId: string, plan: OrganizationPlan) {
+  if (plan !== 'enterprise') return false;
   return isOrganizationFeatureEnabled(
     await readOrganizationFeatures(db),
     'gateway_settings',
@@ -364,12 +449,12 @@ function createGatewaySettingsDiffMessage(
   }
   if ((oldSettings.data_region ?? null) !== (newSettings.data_region ?? null)) {
     changes.push(
-      `Data region: ${newSettings.data_region ? ORGANIZATION_DATA_REGION_NAMES[newSettings.data_region] : 'Global'}`
+      `Inference region: ${newSettings.data_region ? ORGANIZATION_DATA_REGION_NAMES[newSettings.data_region] : 'Global'}`
     );
   }
   return changes.length > 0
-    ? `Updated gateway settings: ${changes.join('; ')}`
-    : 'Updated gateway settings: no changes';
+    ? `Updated advanced policies: ${changes.join('; ')}`
+    : 'Updated advanced policies: no changes';
 }
 
 export const organizationsSettingsRouter = createTRPCRouter({
@@ -383,9 +468,10 @@ export const organizationsSettingsRouter = createTRPCRouter({
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
       }
       return {
-        available: await isGatewaySettingsAvailable(input.organizationId),
+        available: await isGatewaySettingsAvailable(input.organizationId, organization.plan),
         disable_openrouter: organization.settings.disable_openrouter ?? false,
         data_region: organization.settings.data_region ?? null,
+        disable_new_models: organization.settings.disable_new_models ?? false,
       };
     }),
 
@@ -393,10 +479,14 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .input(OrganizationIdInputSchema.extend({ modelId: z.string().min(1) }))
     .output(ModelGatewayAvailabilityResponseSchema)
     .query(async ({ input }) => {
-      if (!(await isGatewaySettingsAvailable(input.organizationId))) {
+      const organization = await getOrganizationById(input.organizationId);
+      if (!organization) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+      if (!(await isGatewaySettingsAvailable(input.organizationId, organization.plan))) {
         throw new TRPCError({
           code: 'FORBIDDEN',
-          message: 'Gateway settings are not available for this organization.',
+          message: 'Advanced policies are not available for this organization.',
         });
       }
       return { gateways: await getModelGateways(input.modelId) };
@@ -407,10 +497,14 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_openrouter, data_region } = input;
-      if (!(await isGatewaySettingsAvailable(organizationId))) {
+      const organization = await getOrganizationById(organizationId);
+      if (!organization) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+      if (!(await isGatewaySettingsAvailable(organizationId, organization.plan))) {
         throw new TRPCError({
           code: 'FORBIDDEN',
-          message: 'Gateway settings are not available for this organization.',
+          message: 'Advanced policies are not available for this organization.',
         });
       }
 
@@ -431,12 +525,72 @@ export const organizationsSettingsRouter = createTRPCRouter({
           },
           tx
         );
+        // One row records both advanced gateway policies, so the detail names
+        // whichever of them changed. A region-only save leaves `openRouter`
+        // out, and an OpenRouter-only save leaves `region` out. Clearing the
+        // region back to global has no `RegionTag`, so that save carries no detail.
+        const openRouterChanged =
+          !!previousSettings.disable_openrouter !== !!settings.disable_openrouter;
+        const regionChanged =
+          (previousSettings.data_region ?? null) !== (settings.data_region ?? null);
         await createAuditLog({
           action: 'organization.settings.change',
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details:
+            openRouterChanged || (regionChanged && settings.data_region)
+              ? {
+                  id: 'setting.advancedPolicies',
+                  ...(openRouterChanged ? { openRouter: !settings.disable_openrouter } : {}),
+                  ...(regionChanged && settings.data_region
+                    ? { region: settings.data_region }
+                    : {}),
+                }
+              : undefined,
           message: createGatewaySettingsDiffMessage(previousSettings, settings),
+          organization_id: organizationId,
+          tx,
+        });
+        return settings;
+      });
+      return { settings: updatedSettings };
+    }),
+
+  // Unlike the gateway policies above, this policy is available to every enterprise
+  // organization, whether or not the `gateway_settings` feature is enabled for it.
+  updateNewModelsPolicy: organizationAdminMutationProcedure
+    .input(UpdateNewModelsPolicyInputSchema)
+    .output(SettingsResponseSchema)
+    .mutation(async ({ input, ctx }) => {
+      const { organizationId, disable_new_models } = input;
+      const updatedSettings = await db.transaction(async tx => {
+        let previousSettings: OrganizationSettings = {};
+        // Both policy states store the model lists the same way; the policy only decides how the
+        // next writer classifies models new to the catalog (see `model-allow-list.ts`).
+        const settings = await mutateOrganizationSettings(
+          organizationId,
+          async organization => {
+            if (organization.plan !== 'enterprise') {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Advanced policies are not available for this organization.',
+              });
+            }
+            previousSettings = organization.settings;
+            return { ...organization.settings, disable_new_models };
+          },
+          tx
+        );
+        const changed = !!previousSettings.disable_new_models !== disable_new_models;
+        await createAuditLog({
+          action: 'organization.settings.change',
+          actor_email: ctx.user.google_user_email,
+          actor_id: ctx.user.id,
+          actor_name: ctx.user.google_user_name,
+          message: changed
+            ? `Updated advanced policies: New models ${disable_new_models ? 'disabled' : 'enabled'} by default`
+            : 'Updated advanced policies: no changes',
           organization_id: organizationId,
           tx,
         });
@@ -449,7 +603,8 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .input(UpdateAllowListsInputSchema)
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
-      const { organizationId, provider_allow_list, model_deny_list } = input;
+      const { organizationId, provider_allow_list } = input;
+      const modelRequest = modelAccessRequest(input);
       const existingOrg = await getOrganizationById(organizationId);
       if (!existingOrg) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
@@ -461,6 +616,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         });
       }
 
+      const prefetchedCatalog = modelRequest ? await readCurrentModelCatalog(db) : null;
       let previousSettings: OrganizationSettings | undefined;
       const updatedSettings = await db.transaction(async tx => {
         await bumpOrganizationGroupPolicyRevision(tx, organizationId, ctx.user.id);
@@ -475,24 +631,44 @@ export const organizationsSettingsRouter = createTRPCRouter({
             }
             previousSettings = organization.settings;
             const currentSettings = organization.settings || {};
-            const settingsUpdate: OrganizationSettings = { ...currentSettings };
+            let settingsUpdate: OrganizationSettings = { ...currentSettings };
             if (provider_allow_list !== undefined) {
-              settingsUpdate.provider_allow_list = dedupeStrings(provider_allow_list);
+              settingsUpdate.provider_allow_list =
+                normalizeInferenceProviderIds(provider_allow_list);
             }
-            if (model_deny_list !== undefined) {
-              settingsUpdate.model_deny_list = dedupeModels(model_deny_list);
+            if (modelRequest) {
+              const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
+              // Without a snapshot the allow list can't be computed; the deny list applies until
+              // the first sync initializes it.
+              const modelDenyListWithoutCatalog = catalog
+                ? undefined
+                : modelDenyListForUpdateWithoutCatalog(currentSettings, modelRequest);
+              if (catalog) {
+                const lists = modelAccessListsForUpdate({
+                  settings: currentSettings,
+                  catalog: catalog.modelIds,
+                  request: modelRequest,
+                });
+                settingsUpdate.model_deny_list = lists.modelDenyList;
+                settingsUpdate = withModelAllowList(settingsUpdate, lists.modelAllowList);
+              } else if (modelDenyListWithoutCatalog) {
+                settingsUpdate.model_deny_list = modelDenyListWithoutCatalog;
+                settingsUpdate = withModelAllowList(settingsUpdate, undefined);
+              } else {
+                throw new TRPCError({
+                  code: 'PRECONDITION_FAILED',
+                  message: 'Model and provider catalog has not been synchronized.',
+                });
+              }
             }
             if (
-              (provider_allow_list !== undefined || model_deny_list !== undefined) &&
+              (provider_allow_list !== undefined || modelRequest) &&
               currentSettings.default_model &&
               currentSettings.default_model !== ORG_AUTO_MODEL.id
             ) {
-              const isAllowed = createAllowPredicateFromRestrictions({
-                requireModelInCurrentSnapshot: true,
-                providerAllowList: settingsUpdate.provider_allow_list,
-                modelDenyList: settingsUpdate.model_deny_list ?? [],
-                customLlmGrantee: { organizationId: organization.id, groupIds: [] },
-              });
+              const isAllowed = createAllowPredicateFromRestrictions(
+                getEffectiveModelRestrictions({ ...organization, settings: settingsUpdate })
+              );
               if (!(await isAllowed(currentSettings.default_model))) {
                 settingsUpdate.default_model = undefined;
               }
@@ -507,6 +683,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: { id: 'setting.accessLists' },
           message: createAccessListsDiffMessage(previousSettings, settings),
           organization_id: organizationId,
           tx,
@@ -577,6 +754,11 @@ export const organizationsSettingsRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'setting.defaultModel',
+            previous: previousSettings?.default_model,
+            next: settings.default_model,
+          },
           message: createDefaultModelDiffMessage(previousSettings, settings),
           organization_id: organizationId,
           tx,
@@ -607,7 +789,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
           async organization => {
             assertOrganizationAutoEligible(organization);
             const validation = await validateOrganizationAutoTarget(organization, model_id, {
-              dbClient: tx,
+              read: { tx },
             });
             if (validation.kind === 'error') {
               throw new TRPCError({ code: 'BAD_REQUEST', message: validation.message });
@@ -640,6 +822,12 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: {
+              id: 'setting.autoRoute',
+              mode: mode_slug,
+              previous: previousRoute,
+              next: validatedModelId,
+            },
             message:
               previousRoute === undefined
                 ? `Set Organization Auto route for mode "${mode_slug}" to "${validatedModelId}"`
@@ -697,6 +885,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: { id: 'setting.autoRoute', mode: mode_slug, previous: removedRoute },
             message: `Cleared Organization Auto route for mode "${mode_slug}" (was "${removedRoute}")`,
             organization_id: organizationId,
             tx,
@@ -772,7 +961,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
                 const routeValidation = await validateOrganizationAutoTarget(
                   organization,
                   targetModelId,
-                  { dbClient: tx }
+                  { read: { tx } }
                 );
                 if (routeValidation.kind === 'error') {
                   throw new TRPCError({
@@ -788,9 +977,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
             const validation = await validateOrganizationAutoTarget(
               organization,
               requestedFallback,
-              {
-                dbClient: tx,
-              }
+              { read: { tx } }
             );
             if (validation.kind === 'error') {
               throw new TRPCError({ code: 'BAD_REQUEST', message: validation.message });
@@ -813,6 +1000,10 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details:
+              behavior === 'specific'
+                ? { id: 'setting.defaultBehavior', behavior, model: settings.default_model }
+                : { id: 'setting.defaultBehavior', behavior },
             message:
               behavior === 'auto'
                 ? 'Configured Organization Auto default behavior.'
@@ -862,6 +1053,10 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: {
+              id: 'setting.dataCollection',
+              mode: dataCollectionAuditMode(dataCollection),
+            },
             message: createDataCollectionMessage(dataCollection),
             organization_id: organizationId,
             tx,
@@ -918,6 +1113,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: { id: 'setting.projectsUi', enabled: projects_ui_enabled },
             message: `Projects UI: ${projects_ui_enabled ? 'enabled' : 'disabled'}`,
             organization_id: organizationId,
             tx,
@@ -979,6 +1175,14 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: enabled
+              ? {
+                  id: 'setting.minimumBalanceAlert',
+                  enabled,
+                  threshold: minimum_balance,
+                  emails: minimum_balance_alert_email,
+                }
+              : { id: 'setting.minimumBalanceAlert', enabled },
             message: enabled
               ? `Minimum balance alert: enabled (threshold: $${minimum_balance}, emails: ${minimum_balance_alert_email?.join(', ')})`
               : 'Minimum balance alert: disabled',
@@ -1035,6 +1239,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: { id: 'setting.recommendationsDigest', enabled },
           message: enabled ? 'Recommendations digest: enabled' : 'Recommendations digest: disabled',
           organization_id: organizationId,
         });
@@ -1043,5 +1248,73 @@ export const organizationsSettingsRouter = createTRPCRouter({
       return {
         settings: updatedSettings,
       };
+    }),
+
+  // Browser automation policy: owners and admins decide whether members get browser
+  // tools, whether the bundled browser is the only backend, and which origins every
+  // member's client treats as already granted.
+  updateBrowserControl: organizationAdminMutationProcedure
+    .input(UpdateBrowserControlInputSchema)
+    .output(BrowserControlResponseSchema)
+    .mutation(async ({ input, ctx }) => {
+      const { organizationId, browserControl, browserAllowedOrigins } = input;
+
+      const existingOrg = await getOrganizationById(organizationId);
+      if (!existingOrg) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+      }
+
+      const nextPolicy: OrganizationBrowserPolicy = {
+        browserControl,
+        browserAllowedOrigins: normalizeBrowserOrigins(browserAllowedOrigins),
+      };
+
+      const updatedSettings = await db.transaction(async tx => {
+        let previousPolicy = resolveOrganizationBrowserPolicy(existingOrg);
+        const settings = await mutateOrganizationSettings(
+          organizationId,
+          organization => {
+            previousPolicy = resolveOrganizationBrowserPolicy(organization);
+            if (
+              previousPolicy.browserControl === nextPolicy.browserControl &&
+              previousPolicy.browserAllowedOrigins.join('\n') ===
+                nextPolicy.browserAllowedOrigins.join('\n')
+            ) {
+              return organization.settings;
+            }
+            return {
+              ...organization.settings,
+              browserControl: nextPolicy.browserControl,
+              browserAllowedOrigins: nextPolicy.browserAllowedOrigins,
+            };
+          },
+          tx
+        );
+
+        if (
+          previousPolicy.browserControl !== nextPolicy.browserControl ||
+          previousPolicy.browserAllowedOrigins.join('\n') !==
+            nextPolicy.browserAllowedOrigins.join('\n')
+        ) {
+          await createAuditLog({
+            action: 'organization.settings.change',
+            actor_email: ctx.user.google_user_email,
+            actor_id: ctx.user.id,
+            actor_name: ctx.user.google_user_name,
+            details: {
+              id: 'setting.browserControl',
+              policy: nextPolicy.browserControl,
+              origins: nextPolicy.browserAllowedOrigins,
+            },
+            message: createBrowserControlMessage(nextPolicy),
+            organization_id: organizationId,
+            tx,
+          });
+        }
+
+        return settings;
+      });
+
+      return resolveOrganizationBrowserPolicy({ settings: updatedSettings });
     }),
 });

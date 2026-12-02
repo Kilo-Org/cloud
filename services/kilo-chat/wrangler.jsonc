@@ -5,15 +5,24 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-04-25",
   "compatibility_flags": ["nodejs_compat"],
-  "observability": { "enabled": true },
+  // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+  // (services/sts/test/repo/worker-configs.ts).
+  "observability": { "enabled": true, "traces": { "enabled": false } },
   "logpush": true,
   "placement": { "mode": "smart" },
   "dev": { "port": 8808 },
   "vars": {
     "WORKER_ENV": "production",
+    "INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
     "R2_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "R2_BUCKET_NAME": "kilo-chat-media",
     "KEY_PREFIX": "",
+    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
+    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
+    // value refuses every read. The `sts` source never falls back to the Secrets Store.
+    "SECRETS_SOURCE": "sts",
+    "USER_BEARER_ACCEPT": "legacy-and-uts",
   },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
 
@@ -56,6 +65,22 @@
       "service": "notifications",
       "entrypoint": "NotificationsService",
     },
+    // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
+    // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
+    // kilo-chat.yaml grants the five secrets below. The Secrets Store bindings remain available
+    // for rollback.
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "kilo-chat" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
+      "props": { "caller": "kilo-chat" },
+    },
   ],
 
   "secrets_store_secrets": [
@@ -85,4 +110,73 @@
       "secret_name": "INTERNAL_API_SECRET_PROD",
     },
   ],
+  "env": {
+    "local": {
+      "name": "kilo-chat-local",
+      "logpush": true,
+      "routes": [],
+      "workers_dev": false,
+      "preview_urls": false,
+      "vars": {
+        "WORKER_ENV": "production",
+        "R2_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
+        "R2_BUCKET_NAME": "kilo-chat-media",
+        "KEY_PREFIX": "",
+        "SECRETS_SOURCE": "secrets-store",
+      },
+      "r2_buckets": [
+        { "binding": "MEDIA_BUCKET", "bucket_name": "kilo-chat-media", "remote": true },
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "CONVERSATION_DO", "class_name": "ConversationDO" },
+          { "name": "MEMBERSHIP_DO", "class_name": "MembershipDO" },
+          { "name": "SANDBOX_STATUS_DO", "class_name": "SandboxStatusDO" },
+        ],
+      },
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE",
+          "id": "kilo-chat-local",
+          "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
+        },
+      ],
+      "services": [
+        { "binding": "KILOCLAW", "service": "kiloclaw" },
+        { "binding": "EVENT_SERVICE", "service": "event-service" },
+        {
+          "binding": "NOTIFICATIONS",
+          "service": "notifications",
+          "entrypoint": "NotificationsService",
+        },
+      ],
+      "secrets_store_secrets": [
+        {
+          "binding": "NEXTAUTH_SECRET",
+          "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
+          "secret_name": "NEXTAUTH_SECRET_DEV",
+        },
+        {
+          "binding": "GATEWAY_TOKEN_SECRET",
+          "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
+          "secret_name": "GATEWAY_TOKEN_SECRET_DEV",
+        },
+        {
+          "binding": "R2_ACCESS_KEY_ID",
+          "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
+          "secret_name": "R2_ACCESS_KEY_ID_KILOCHAT_MEDIA_DEV",
+        },
+        {
+          "binding": "R2_SECRET_ACCESS_KEY",
+          "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
+          "secret_name": "R2_SECRET_ACCESS_KEY_KILOCHAT_MEDIA_DEV",
+        },
+        {
+          "binding": "INTERNAL_API_SECRET",
+          "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
+          "secret_name": "INTERNAL_API_SECRET_DEV",
+        },
+      ],
+    },
+  },
 }

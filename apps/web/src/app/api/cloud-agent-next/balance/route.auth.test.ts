@@ -29,21 +29,19 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
   };
   return { db: { query }, readDb: { query } };
 });
-jest.mock('@kilocode/worker-utils/account-access', () => ({
-  ...jest.requireActual('@kilocode/worker-utils/account-access'),
-  isOrganizationMember: (...args: unknown[]) => mockMembership(...args),
+jest.mock('@kilocode/worker-utils/organization-membership', () => ({
+  ...jest.requireActual<object>('@kilocode/worker-utils/organization-membership'),
+  hasEffectiveOrganizationAccess: (...args: unknown[]) => mockMembership(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: (...args: unknown[]) => mockBalance(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'balance-test-secret',
   isResourceTokenIssuanceEnabled: () => true,
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ORGANIZATION_ID_HEADER: 'X-KiloCode-OrganizationId',
 }));
-jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({ getEnvVariable: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
   isEmailBlacklisted: async () => false,
 }));
@@ -105,6 +103,7 @@ function controlToken(overrides: Record<string, unknown> = {}, secret = 'balance
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, NEXTAUTH_SECRET: 'balance-test-secret' });
   jest.clearAllMocks();
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
@@ -128,7 +127,10 @@ it.each(['human-api', 'device-access'])(
       })
     );
     expect((await GET()).status).toBe(200);
-    expect(mockMembership).toHaveBeenCalledWith(expect.anything(), organizationId, user.id);
+    expect(mockMembership).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: user.id,
+      organizationId,
+    });
     expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
     mockBalance.mockClear();
     expect((await getGenericBalance()).status).toBe(401);

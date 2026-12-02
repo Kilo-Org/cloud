@@ -16,7 +16,6 @@ import {
   findIntegrationByInstallationId,
   getIntegrationForOwner,
   getGitHubIntegrationById,
-  getPrimaryGitHubIntegrationForOrganization,
   upsertPlatformIntegrationForOwner,
   updateRepositoriesForIntegration,
   syncIntegrationInstallationDetails,
@@ -25,18 +24,27 @@ import {
   fetchGitHubInstallationDetails,
   fetchGitHubRepositories,
 } from '@/lib/integrations/platforms/github/adapter';
+import {
+  GITHUB_LISTING_BUDGET_MESSAGE,
+  GitHubListingBudgetExceededError,
+} from '@/lib/integrations/platforms/github/listing-budget';
 import { TRPCError } from '@trpc/server';
 import {
   resolveOwner,
   resolveAuthorizedOwner,
   optionalOrgInput,
 } from '@/lib/integrations/resolve-owner';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  ensureMemberOrganizationAccess,
+  ensureOrganizationAccess,
+  requireOrganizationStaffAuthority,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   getGitHubAppCredentials,
   getGitHubAppTypeForOrganization,
+  type GitHubAppType,
 } from '@/lib/integrations/platforms/github/app-selector';
 import { requireNumericPlatformRepositories } from '@/lib/integrations/core/types';
 import { createGitHubUserAuthorizationState } from '@/lib/integrations/platforms/github/user-authorization-state';
@@ -51,7 +59,7 @@ import {
   getGitHubUserAuthorizationStatus,
 } from '@/lib/integrations/platforms/github/user-authorization';
 import { seedUserGithubToken } from '@/lib/github-pr-review/dev-seed';
-import { createInstallState } from '@/lib/integrations/github/install-state';
+import { beginGitHubAppInstall } from '@/lib/integrations/github/install-start';
 import {
   canOrganizationCreateSharedGitHubConnection,
   canOrganizationUseMultipleGitHubInstallations,
@@ -76,6 +84,30 @@ const PROVIDED_TOKEN_ERROR_CODES = {
   rate_limited: 'TOO_MANY_REQUESTS',
   temporarily_unavailable: 'BAD_GATEWAY',
 } as const satisfies Record<ProvidedGitHubTokenError['reason'], TRPCError['code']>;
+
+/**
+ * Reads the installation's repositories, answering a listing that passed the
+ * adapter's pagination budget as a permanent `PAYLOAD_TOO_LARGE` instead of a
+ * generic failure. Every other error is rethrown unchanged.
+ */
+async function fetchRepositoriesWithinBudget(
+  installationId: string,
+  appType: GitHubAppType,
+  integrationId: string
+) {
+  try {
+    return await fetchGitHubRepositories(installationId, appType, integrationId, 'management');
+  } catch (error) {
+    if (error instanceof GitHubListingBudgetExceededError) {
+      throw new TRPCError({
+        code: 'PAYLOAD_TOO_LARGE',
+        message: GITHUB_LISTING_BUDGET_MESSAGE,
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
 
 export const githubAppsRouter = createTRPCRouter({
   disconnectConnection: baseProcedure
@@ -116,11 +148,13 @@ export const githubAppsRouter = createTRPCRouter({
           code: 'FORBIDDEN',
           message: 'GitHub connection management is not available yet',
         });
-      const owner = await resolveAuthorizedOwner(
-        ctx,
+      // OAuth connections never take a staff or support grant.
+      await ensureMemberOrganizationAccess(
+        ctx.user,
         input.organizationId,
         ORGANIZATION_MANAGE_ROLES
       );
+      const owner = resolveOwner(ctx, input.organizationId);
       const githubAppType = await getGitHubAppTypeForOrganization(owner.id);
       const attemptId = await createGitHubConnectionAttempt({
         kiloUserId: ctx.user.id,
@@ -133,7 +167,7 @@ export const githubAppsRouter = createTRPCRouter({
         userId: ctx.user.id,
         stage: 'discover',
       });
-      const credentials = getGitHubAppCredentials(githubAppType);
+      const credentials = await getGitHubAppCredentials(githubAppType);
       if (!credentials.clientId)
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
@@ -170,7 +204,7 @@ export const githubAppsRouter = createTRPCRouter({
         stage: 'confirm',
         selectedInstallationId: input.installationId,
       });
-      const credentials = getGitHubAppCredentials(attempt.github_app_type);
+      const credentials = await getGitHubAppCredentials(attempt.github_app_type);
       if (!credentials.clientId)
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
@@ -318,7 +352,7 @@ export const githubAppsRouter = createTRPCRouter({
         message: 'Disconnect your current GitHub identity before connecting another account',
       });
     }
-    const credentials = getGitHubAppCredentials('standard');
+    const credentials = await getGitHubAppCredentials('standard');
     if (!credentials.clientId) {
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
@@ -393,38 +427,12 @@ export const githubAppsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const owner = await resolveAuthorizedOwner(
-        ctx,
-        input.organizationId,
-        input.organizationId ? ORGANIZATION_MANAGE_ROLES : undefined
-      );
-      if (owner.type === 'org' && !canOrganizationUseMultipleGitHubInstallations(owner.id)) {
-        // The single-installation slot belongs to the organization's live
-        // workflow connection. Anything else still leaves the slot free to
-        // start an installation from: a pending request awaiting a GitHub
-        // organization admin's approval carries no installation id yet, and a
-        // suspended association is a connection GitHub will not serve until it
-        // is restored, so neither is a reason to refuse the install page. A
-        // locally disconnected row keeps relinquishing its slot, which the
-        // connection's health predicate already expresses.
-        const workflowConnection = await getPrimaryGitHubIntegrationForOrganization(owner.id);
-        if (workflowConnection) {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'This organization already has a GitHub installation',
-          });
-        }
-      }
-      const appType = await getGitHubAppTypeForOrganization(input.organizationId ?? null);
-
-      const token = await createInstallState({
-        kiloUserId: ctx.user.id,
-        ownerType: owner.type,
-        ownerId: owner.id,
-        githubAppType: appType,
+      // The app shell's own start route mints through the same helper, so both
+      // entry points enforce the same owner check and installation slot rule.
+      const { token } = await beginGitHubAppInstall(ctx, {
+        organizationId: input.organizationId,
         returnTo: input.returnTo ?? null,
       });
-
       return { token };
     }),
 
@@ -500,6 +508,11 @@ export const githubAppsRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'integration.modelUpdated',
+            integration: 'github',
+            model: input.modelSlug,
+          },
           message: input.integrationId
             ? `Updated GitHub App installation ${input.integrationId} model to ${input.modelSlug}`
             : `Updated GitHub App integration model to ${input.modelSlug}`,
@@ -572,6 +585,7 @@ export const githubAppsRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
           actor_name: ctx.user.google_user_name,
+          details: { id: 'integration.uninstalled', integration: 'github' },
           message: `Uninstalled Kilo GitHub App installation ${input.integrationId}`,
         });
       }
@@ -631,14 +645,17 @@ export const githubAppsRouter = createTRPCRouter({
       if (!integration) {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Pending installation not found' });
       }
-      const canCancel =
+      const ordinaryCanCancel =
         !input.organizationId ||
-        (ctx.user.is_admin && !isSupportAccessEnabled()) ||
         role === 'owner' ||
         role === 'admin' ||
         integration.kilo_requester_user_id === ctx.user.id;
-      if (!canCancel) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
+      if (!ordinaryCanCancel) {
+        if (!input.organizationId || !ctx.user.is_admin || isSupportAccessEnabled()) {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'Cannot cancel this request' });
+        }
+        // Staff cancelling another requester's install needs a verified grant.
+        await requireOrganizationStaffAuthority(ctx, input.organizationId);
       }
       const result = await githubAppsService.cancelPendingInstallation(owner, input.integrationId);
 
@@ -649,6 +666,7 @@ export const githubAppsRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
           actor_name: ctx.user.google_user_name,
+          details: { id: 'integration.cancelled', integration: 'github' },
           message: 'Cancelled pending GitHub App installation request',
         });
       }
@@ -723,11 +741,10 @@ export const githubAppsRouter = createTRPCRouter({
         repositoryAccess: installationDetails.repository_selection,
         installedAt: installationDetails.created_at,
       });
-      const repositories = await fetchGitHubRepositories(
+      const repositories = await fetchRepositoriesWithinBudget(
         installationId,
         appType,
-        integration.id,
-        'management'
+        integration.id
       );
       await updateRepositoriesForIntegration(integration.id, repositories);
 
@@ -738,6 +755,7 @@ export const githubAppsRouter = createTRPCRouter({
           actor_id: ctx.user.id,
           actor_email: ctx.user.google_user_email,
           actor_name: ctx.user.google_user_name,
+          details: { id: 'integration.refreshed', integration: 'github' },
           message: `Refreshed GitHub App installation ${integration.id}`,
         });
       }
@@ -811,11 +829,10 @@ export const githubAppsRouter = createTRPCRouter({
         ((owner.type === 'org' && integration.owned_by_organization_id === owner.id) ||
           (owner.type === 'user' && integration.owned_by_user_id === owner.id));
       if (integration && belongsToOwner) {
-        const repositories = await fetchGitHubRepositories(
+        const repositories = await fetchRepositoriesWithinBudget(
           input.installationId,
           appType,
-          integration.id,
-          'management'
+          integration.id
         );
         await updateRepositoriesForIntegration(integration.id, repositories);
       }

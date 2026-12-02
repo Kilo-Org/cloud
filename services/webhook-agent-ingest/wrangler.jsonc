@@ -1,12 +1,16 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   // NOTE: Base config is for PRODUCTION environment
-  // Use --env dev for development deployments
+  // `env.dev` is local-only: run it with `pnpm dev`
   "name": "cloudflare-webhook-agent-ingest",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2025-09-27",
-  "compatibility_flags": ["nodejs_compat"],
+  // The execution callback's STS check verifies with jose (@kilocode/verify). Before 2026-03-03
+  // workerd reports a caught jose verification failure as an unhandled rejection unless this flag
+  // defers rejection processing to the microtask checkpoint (panva/jose#892). `env.dev` inherits
+  // the date and flags. Drop the flag when the date reaches 2026-03-03: workerd refuses it there.
+  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
   "workers_dev": true,
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "dev": {
@@ -17,6 +21,14 @@
   // Observability - enables Workers Logs
   "observability": {
     "enabled": true,
+    // Traces stay off: a trace records outbound URLs and Durable Object SQL
+    // bindings, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts). `env.dev` inherits this
+    // block. Cloudflare records no traces without `traces.enabled: true`, so
+    // this pins the current setting.
+    "traces": {
+      "enabled": false,
+    },
   },
   "logpush": true,
   "version_metadata": {
@@ -30,7 +42,18 @@
     },
   ],
   "vars": {
+    // Fixes where every INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and
+    // NEXTAUTH_SECRET read goes (src/secrets.ts): `production` reads the STS
+    // bundle over the `STS` binding and never falls back; `development`
+    // (`env.dev`) reads its own bindings. Any other value refuses every read.
     "ENVIRONMENT": "production",
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://hooks.kilosessions.ai",
+    // `POST /api/callbacks/execution` also admits an STS service token
+    // (`webhook-agent-ingest:execution.callback`) beside the legacy request-bound callback token
+    // (src/util/callback-sts.ts). Unset it to return that route to legacy-only (rollback).
+    "EXECUTION_CALLBACK_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     "WEBHOOK_AGENT_URL": "https://hooks.kilosessions.ai",
     "KILOCLAW_API_URL": "https://claw.kilosessions.ai",
@@ -46,6 +69,18 @@
       "binding": "KILO_CHAT",
       "service": "kilo-chat",
       "entrypoint": "KiloChatService",
+    },
+    // STS serves the runtime secret bundle over the account-internal binding.
+    // `props.caller` is what STS authorizes on and must equal this Worker's
+    // top-level name. This block deploys production only, so it binds the
+    // production `sts`; services/sts/policy/cloudflare-webhook-agent-ingest.yaml
+    // grants INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and NEXTAUTH_SECRET,
+    // each resolved from /shared. Production reads its secrets only here.
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "cloudflare-webhook-agent-ingest" },
     },
   ],
   // PRODUCTION Queue for webhook delivery
@@ -103,7 +138,9 @@
       "new_sqlite_classes": [],
     },
   ],
-  // PRODUCTION Secrets Store (shared Kilo secrets store)
+  // PRODUCTION Secrets Store (shared Kilo secrets store). Production never
+  // reads these bindings (src/secrets.ts); they stay bound so reverting the
+  // change that fixed production on STS needs no binding change.
   "secrets_store_secrets": [
     {
       "binding": "INTERNAL_API_SECRET",
@@ -123,13 +160,18 @@
   ],
   // ============================================
   // DEVELOPMENT ENVIRONMENT
-  // Deploy with: wrangler deploy --env dev
-  // This creates a SEPARATE worker: cloudflare-webhook-agent-dev
+  // Local-only: run with `pnpm dev` (wrangler dev). Never deploy it; it has
+  // no hosted route, workers.dev URL or schedule, and a local-only database.
   // ============================================
   "env": {
     "dev": {
       "name": "cloudflare-webhook-agent-ingest-dev",
-      "workers_dev": true,
+      "logpush": true,
+      // Fence: named envs inherit top-level routes; never publish dev to prod hosts.
+      "routes": [],
+      "workers_dev": false,
+      "preview_urls": false,
+      "triggers": { "crons": [] },
       "version_metadata": {
         "binding": "CF_VERSION_METADATA",
       },
@@ -206,7 +248,7 @@
       "hyperdrive": [
         {
           "binding": "HYPERDRIVE",
-          "id": "624ec80650dd414199349f4e217ddb10",
+          "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
         },
       ],

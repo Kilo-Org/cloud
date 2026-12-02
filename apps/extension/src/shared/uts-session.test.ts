@@ -1,0 +1,265 @@
+import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
+import { describe, expect, it, vi } from 'vitest';
+import type { TestContext } from 'vitest';
+import { checkUtsSession, signInUts, signOutUts } from './uts-session';
+import type { UtsSessionStatus } from './uts-session';
+import { generateDeviceKey } from './uts-auth-wire';
+import type { readSession, writeSession } from './uts-session-store';
+import { UTS_TARGETS } from './uts-target';
+
+const store = vi.hoisted(() => ({
+  readSession: vi.fn<typeof readSession>(),
+  writeSession: vi.fn<typeof writeSession>(),
+}));
+vi.mock(import('./uts-session-store'), async original => ({ ...(await original()), ...store }));
+
+const { dev, production } = UTS_TARGETS;
+const { issuer } = dev;
+const redirect = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
+const scope = 'kilo-api:profile.read';
+const subject = 'synthetic-browser-account';
+const canonical = `${UTS_REFRESH_TOKEN_PREFIX}${'A'.repeat(65)}`;
+
+const identity = {
+  getRedirectURL: () => redirect,
+  launchWebAuthFlow: ({ url }: { url: string }): Promise<string> => {
+    const callback = new URL(redirect);
+    callback.searchParams.set('code', 'A'.repeat(43));
+    callback.searchParams.set('iss', issuer);
+    callback.searchParams.set('state', String(new URL(url).searchParams.get('state')));
+    return Promise.resolve(callback.href);
+  },
+};
+
+function accessToken(environment = 'development', sid: string = crypto.randomUUID()): string {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    aud: 'kilo-api',
+    client_id: 'kilo-extension',
+    env: environment,
+    exp: now + 600,
+    iat: now,
+    iss: issuer,
+    jti: crypto.randomUUID(),
+    scope,
+    sid,
+    sub: subject,
+  };
+  const payload = encodeBase64Url(new TextEncoder().encode(JSON.stringify(claims)));
+  return `header.${payload}.signature`;
+}
+
+function tokenResponse(
+  refreshToken: string | undefined,
+  sid: string = crypto.randomUUID()
+): Response {
+  const token = {
+    access_token: accessToken('development', sid),
+    expires_in: 600,
+    scope,
+    token_type: 'Bearer',
+  };
+  return Response.json({
+    ...token,
+    issued_tokens: [{ ...token, audience: 'kilo-api' }],
+    ...(refreshToken === undefined
+      ? {}
+      : { refresh_token: refreshToken, refresh_token_expires_in: 3600 }),
+  });
+}
+
+function installNetwork(revokeStatus = 200) {
+  const arrived = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const revocations: string[] = [];
+  const urls: string[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    urls.push(request.url);
+    switch (new URL(request.url).pathname) {
+      case '/token': {
+        arrived.resolve();
+        return response.promise;
+      }
+      case '/api/profile': {
+        return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+      }
+      case '/revoke': {
+        const value = new URLSearchParams(await request.text()).get('token');
+        revocations.push(String(value));
+        return new Response(null, { status: revokeStatus });
+      }
+      default: {
+        throw new Error('Unexpected request');
+      }
+    }
+  };
+  vi.stubGlobal('fetch', fetcher);
+  return { arrived: arrived.promise, respond: response.resolve, revocations, urls };
+}
+
+function refreshFetcher(urls: string[], grantId: string): typeof fetch {
+  return input => {
+    const url = input instanceof Request ? input.url : String(input);
+    urls.push(url);
+    if (new URL(url).pathname === '/token') {
+      return Promise.resolve(tokenResponse(undefined, grantId));
+    }
+    return Promise.resolve(
+      Response.json({ user: { email: 'synthetic@example.test', id: subject } })
+    );
+  };
+}
+
+function expectSignedIn(status: UtsSessionStatus, email: string): void {
+  expect(status).toMatchObject({ email, kind: 'signedIn' });
+  if (status.kind !== 'signedIn') {
+    throw new Error('Expected a signed-in status');
+  }
+  expect(status.recheckAt).toBeGreaterThan(Date.now());
+}
+
+function lockRequest(
+  _name: string,
+  input: { signal: AbortSignal } | (() => Promise<unknown>),
+  work?: () => Promise<unknown>
+): Promise<unknown> {
+  if (typeof input === 'function') {
+    return input();
+  }
+  input.signal.throwIfAborted();
+  if (work === undefined) {
+    throw new Error('Expected a lock function');
+  }
+  return work();
+}
+
+const sessions = new Map<string, Awaited<ReturnType<typeof readSession>>>();
+
+function setup(context: TestContext): void {
+  vi.resetAllMocks();
+  sessions.clear();
+  store.readSession.mockImplementation(environment => Promise.resolve(sessions.get(environment)));
+  store.writeSession.mockImplementation((environment, record) => {
+    if (record === undefined) {
+      sessions.delete(environment);
+    } else {
+      sessions.set(environment, record);
+    }
+    return Promise.resolve();
+  });
+  vi.stubGlobal('navigator', { locks: { request: lockRequest } });
+  context.onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+}
+
+describe('extension account session commitment', () => {
+  it('refuses noncanonical refresh bytes even when the access claims are valid', async context => {
+    setup(context);
+    const network = installNetwork();
+    const signingIn = signInUts(dev, identity, new AbortController().signal);
+    await network.arrived;
+    network.respond(tokenResponse(`${canonical.slice(0, -1)}B`));
+    await expect(signingIn).resolves.toStrictEqual({ kind: 'signedOut', reason: 'issuer' });
+    expect(store.writeSession).not.toHaveBeenCalled();
+    expect(network.revocations).toStrictEqual([]);
+  });
+
+  it('revokes the issued grant without committing a session when exchange finishes after abort', async context => {
+    setup(context);
+    const network = installNetwork();
+    const controller = new AbortController();
+    const signingIn = signInUts(dev, identity, controller.signal);
+    await network.arrived;
+    controller.abort();
+    network.respond(tokenResponse(canonical));
+    await expect(signingIn).resolves.toStrictEqual({ kind: 'signedOut' });
+    expect(store.writeSession).not.toHaveBeenCalled();
+    expect(network.revocations).toStrictEqual([canonical]);
+  });
+
+  it('retains only the abandoned credential for revocation retry when the issuer is unavailable', async context => {
+    setup(context);
+    const offline = installNetwork(503);
+    const controller = new AbortController();
+    const signingIn = signInUts(dev, identity, controller.signal);
+    await offline.arrived;
+    controller.abort();
+    offline.respond(tokenResponse(canonical));
+    await expect(signingIn).resolves.toStrictEqual({ kind: 'revocationPending' });
+    const pending = { kind: 'revoking', refreshToken: canonical } satisfies Parameters<
+      typeof writeSession
+    >[1];
+    expect(store.writeSession.mock.calls).toStrictEqual([['development', pending]]);
+    const online = installNetwork();
+    await expect(signOutUts(dev)).resolves.toStrictEqual({ kind: 'signedOut' });
+    expect(online.revocations).toStrictEqual([canonical]);
+    expect(store.writeSession.mock.calls).toStrictEqual([
+      ['development', pending],
+      ['development'],
+    ]);
+  });
+
+  it('stores a signed-in grant in the selected environment only', async context => {
+    setup(context);
+    const network = installNetwork();
+    const signingIn = signInUts(dev, identity, new AbortController().signal);
+    await network.arrived;
+    network.respond(tokenResponse(canonical));
+    await expect(signingIn).resolves.toMatchObject({ kind: 'signedIn' });
+    expect(store.readSession.mock.calls).toStrictEqual([['development']]);
+    expect(store.writeSession.mock.calls.map(([environment]) => environment)).toStrictEqual([
+      'development',
+    ]);
+    expect(sessions.has('production')).toBe(false);
+  });
+
+  it('refreshes at the selected environment’s issuer only', async context => {
+    setup(context);
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', refreshFetcher(urls, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    expect(urls).toStrictEqual([`${dev.issuer}/token`, `${dev.resource}/api/profile`]);
+    expect(store.writeSession).not.toHaveBeenCalled();
+  });
+
+  it('cannot see or refresh the other environment’s grant', async context => {
+    setup(context);
+    const keys = await generateDeviceKey();
+    sessions.set('production', {
+      account: { grantId: crypto.randomUUID(), subject },
+      keys,
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const network = installNetwork();
+    await expect(checkUtsSession(dev, new AbortController().signal)).resolves.toStrictEqual({
+      kind: 'signedOut',
+    });
+    expect(store.readSession.mock.calls).toStrictEqual([['development']]);
+    expect(network.urls).toStrictEqual([]);
+    expect(sessions.has('production')).toBe(true);
+  });
+
+  it('revokes through the selected environment’s issuer only', async context => {
+    setup(context);
+    sessions.set('development', { kind: 'revoking', refreshToken: canonical });
+    sessions.set('production', { kind: 'revoking', refreshToken: canonical });
+    const network = installNetwork();
+    await expect(signOutUts(production)).resolves.toStrictEqual({ kind: 'signedOut' });
+    expect(network.urls).toStrictEqual([`${production.issuer}/revoke`]);
+    expect(sessions.has('production')).toBe(false);
+    expect(sessions.has('development')).toBe(true);
+  });
+});

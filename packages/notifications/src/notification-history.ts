@@ -1,4 +1,4 @@
-import { type PushData } from './push-data';
+import { classifyCloudAgentSessionPush, type PushData } from './push-data';
 
 /**
  * Notification-settings categories a recorded push can belong to. These are the
@@ -6,7 +6,6 @@ import { type PushData } from './push-data';
  * exactly the category whose switch governs that push.
  */
 export const NOTIFICATION_HISTORY_CATEGORIES = [
-  'chatMessages',
   'agentAttention',
   'sessionStatus',
   'balanceAlerts',
@@ -35,10 +34,8 @@ const NOT_RECORDED = Symbol('notificationHistory.notRecorded');
 /** Resolve the settings category that gates one push kind. */
 type PushHistoryRule = (data: PushData) => NotificationHistoryCategory | null;
 
-/** A rule for a recorded kind, or the sentinel for a kind that is not recorded. */
 type PushHistoryDecision = PushHistoryRule | typeof NOT_RECORDED;
 
-/** One decision per push kind, keyed by kind. */
 type PushHistoryDecisions = Record<PushData['type'], PushHistoryDecision>;
 
 /**
@@ -58,22 +55,20 @@ type PushHistoryDecisions = Record<PushData['type'], PushHistoryDecision>;
  * resolver both derive from it, so adding a kind here is the whole change.
  */
 const PUSH_HISTORY_DECISIONS = {
-  'chat.message': () => 'chatMessages',
   // A needs-input raise is gated by `agentAttention`; a status/ready push by
-  // `sessionStatus`, and an omitted tag is a status push (the rolling-deploy
-  // default the dispatch gate applies).
+  // `sessionStatus`. The shared classifier applies the schema default, so an
+  // omitted category is a status push here too.
   cloud_agent_session: (data: PushData) =>
-    data.type === 'cloud_agent_session' && data.category === 'attention'
-      ? 'agentAttention'
-      : 'sessionStatus',
+    classifyCloudAgentSessionPush(data) === 'attention' ? 'agentAttention' : 'sessionStatus',
   low_balance: () => 'balanceAlerts',
   spend_alert: () => 'spendAlerts',
   security_finding: () => 'securityFindings',
   security_lifecycle: () => 'securityFindings',
   // Briefings have no settings category; they appear under All only.
   agent_briefing: () => null,
-  'instance-lifecycle': NOT_RECORDED,
-  'scheduled-action': NOT_RECORDED,
+  // The notice email is the durable record of an account-security event, and
+  // the push has no settings category: it cannot be turned off.
+  account_security: NOT_RECORDED,
   active_agents_glanceable: NOT_RECORDED,
   session_live_update: NOT_RECORDED,
 } satisfies PushHistoryDecisions;
@@ -81,8 +76,7 @@ const PUSH_HISTORY_DECISIONS = {
 /**
  * The same table read by an arbitrary string. A payload reaches the worker
  * unparsed, so its kind may be one this build does not hold; the open map
- * answers `undefined` for it. The sentinel keys are present in the table, so a
- * key check alone would call them recorded: the value test answers both.
+ * answers `undefined` for it.
  */
 const PUSH_HISTORY_DECISION_BY_TYPE: Readonly<Record<string, PushHistoryDecision | undefined>> =
   PUSH_HISTORY_DECISIONS;

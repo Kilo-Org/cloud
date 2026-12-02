@@ -1,16 +1,21 @@
 /**
- * Internal API: mint a short-lived Kilo API token for the MCP catalog dump.
+ * Internal API: mint a short-lived Kilo API token for internal CI jobs that need
+ * the gateway.
  *
- * Called by `.github/workflows/kilo-mcp-catalog.yml`. The catalog dump shells
- * out to `kilo run` to generate missing search summaries, and the CLI
- * authenticates against the gateway with a user API token. The workflow holds
- * `MCP_CATALOG_TOKEN_SECRET`, a shared secret whose only purpose is this mint,
- * and exchanges it for a token that belongs to the benchmarking service
- * account instead of a maintainer's personal login.
+ * Called by `.github/workflows/kilo-mcp-catalog.yml`, whose dump shells out to
+ * `kilo run` to generate missing search summaries, and by the kilo-app changelog
+ * workflows (`.github/workflows/kilo-app-release.yml` for a new build and
+ * `.github/workflows/kilo-app-changelog-history.yml` for the one-time rewrite),
+ * which ask the gateway for reader-facing release notes. The CLI and the notes
+ * script authenticate against the gateway with a user API token for the benchmarking
+ * service account, not a maintainer's login. The mint accepts the legacy shared secret
+ * or, with `MCP_CATALOG_TOKEN_RECEIVER_AUTH=dual`, the scoped STS bearer of one of the
+ * three trusted CI jobs.
  *
  * The minted token is a full user API token (includes `apiTokenPepper`) so the
- * gateway accepts it as a real user token. It expires in 1 hour — a single
- * catalog dump run — and is scoped to the benchmarking organization.
+ * gateway accepts it as a real user token. It expires in 1 hour — one catalog
+ * dump run or one changelog rewrite — and is scoped to the benchmarking
+ * organization.
  *
  * Because the token carries that account's pepper and organization claims, the
  * identity is held to the same rules as the sibling bot-token mint: an
@@ -30,18 +35,24 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { and, eq } from 'drizzle-orm';
 import { resolveBenchmarkIdentity } from '@kilocode/auto-routing-contracts';
 import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
 import { getBenchmarkConfig } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
-import { MCP_CATALOG_TOKEN_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { generateApiToken } from '@/lib/auth/kilo-token-signing';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   internalBotAccountIssue,
   isInternalBotOrganizationRole,
   type InternalBotAccountIssue,
 } from '@/lib/bot-users/eligibility';
+import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
 const ONE_HOUR_IN_SECONDS = 60 * 60;
 
@@ -88,11 +99,31 @@ async function resolveCatalogServiceAccount(): Promise<
   }
 }
 
-export async function POST(req: NextRequest) {
+async function authorizeLegacy(req: NextRequest): Promise<NextResponse | null> {
   const secret = extractBearerToken(req.headers.get('authorization'));
-  if (!MCP_CATALOG_TOKEN_SECRET || !secret || !timingSafeEqual(secret, MCP_CATALOG_TOKEN_SECRET)) {
+  const catalogSecret = secret
+    ? await readServerSecret('MCP_CATALOG_TOKEN_SECRET').catch(() => '')
+    : '';
+  if (!catalogSecret || !secret || !timingSafeEqual(secret, catalogSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  observeInternalAuth(
+    'web',
+    'mcp_catalog_token',
+    'legacy_shared_secret',
+    callerLabel(req.headers.get(INTERNAL_CALLER_HEADER))
+  );
+  return null;
+}
+
+export async function POST(req: NextRequest) {
+  const auth = await authorizeInternalServiceRequest(
+    req,
+    'mcp_catalog_token',
+    'mcp_catalog_token',
+    () => authorizeLegacy(req)
+  );
+  if (auth instanceof Response) return auth;
 
   const account = await resolveCatalogServiceAccount();
   if (!account.ok) {
@@ -153,7 +184,7 @@ export async function POST(req: NextRequest) {
   }
 
   const organizationRole = membership.role;
-  const apiToken = generateApiToken(
+  const apiToken = await generateApiToken(
     user,
     {
       tokenSource: 'mcp-catalog',

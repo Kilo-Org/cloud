@@ -132,7 +132,10 @@ function enkryptOutcome(
   return decision === 'allowed' && detectors.length > 0 ? 'flagged' : decision;
 }
 
-/** Guardrail calls with their user and, when inference was recorded, the request's model. */
+/**
+ * Guardrail calls with their user. Joining `microdollar_usage` for the model made cold replica
+ * reads slow enough to hit the statement timeout, so the request sheet loads the model instead.
+ */
 function selectEnkryptCalls(tx: typeof readDb, where: SQL | undefined) {
   return tx
     .select({
@@ -143,8 +146,6 @@ function selectEnkryptCalls(tx: typeof readDb, where: SQL | undefined) {
       user_email: kilocode_users.google_user_email,
       session_id: enkrypt_usage.session_id,
       request_id: enkrypt_usage.microdollar_usage_id,
-      model: microdollar_usage.model,
-      requested_model: microdollar_usage.requested_model,
       api_kind: api_kind.api_kind,
       decision: enkrypt_usage_decision.decision,
       fired_detectors: firedDetectors,
@@ -163,13 +164,6 @@ function selectEnkryptCalls(tx: typeof readDb, where: SQL | undefined) {
       eq(enkrypt_usage_guardrail.guardrail_id, enkrypt_usage.guardrail_id)
     )
     .leftJoin(kilocode_users, eq(kilocode_users.id, enkrypt_usage.kilo_user_id))
-    .leftJoin(
-      microdollar_usage,
-      and(
-        eq(microdollar_usage.id, enkrypt_usage.microdollar_usage_id),
-        eq(microdollar_usage.organization_id, enkrypt_usage.organization_id)
-      )
-    )
     .where(where);
 }
 
@@ -182,7 +176,6 @@ function toEnkryptCall(row: EnkryptCallRow) {
     user: { id: row.kilo_user_id, name: row.user_name, email: row.user_email },
     session_id: row.session_id,
     request_id: row.request_id,
-    model: row.requested_model ?? row.model,
     api_kind: row.api_kind,
     outcome: enkryptOutcome(row.decision, row.fired_detectors),
     fired_detectors: row.fired_detectors,

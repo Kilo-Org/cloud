@@ -6,9 +6,11 @@ import {
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { resolveSecret } from './auth.js';
+import { readCloudAgentNextSecret } from './secrets.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import { logger } from './logger.js';
+import { modelValidationAudience } from './model-validation-audience.js';
 import { dispatchedKilocodeModelId } from './persistence/model-utils.js';
 import type { PersistenceEnv } from './persistence/types.js';
 
@@ -22,7 +24,13 @@ type ModelValidationEnv = Pick<
   PersistenceEnv,
   'KILOCODE_BACKEND_BASE_URL' | 'KILO_OPENROUTER_BASE' | 'KILOCODE_ORG_ID_OVERRIDE'
 > &
-  Partial<Pick<PersistenceEnv, 'NEXTAUTH_SECRET'>>;
+  Partial<Pick<PersistenceEnv, 'NEXTAUTH_SECRET'>> & {
+    /**
+     * E2E only: the fake Worker serves the catalogue that stands in for the
+     * official backend. Absent in production; rendered into the e2e Worker.
+     */
+    E2E_MODEL_VALIDATION_BASE_URL?: string;
+  };
 
 type EffectiveCatalogContext = {
   token?: string;
@@ -41,6 +49,8 @@ type ModelValidationResult =
 
 export type AssertKiloModelAvailableInput = {
   env: ModelValidationEnv;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   submittedModel: string | undefined | null;
   originalToken?: string;
   originalOrganizationId?: string;
@@ -144,11 +154,27 @@ function anonymousCatalogContext(feature: string): EffectiveCatalogContext {
   return { feature };
 }
 
+/**
+ * The e2e catalogue base, honoured only when it has the same origin as
+ * `KILO_OPENROUTER_BASE`. This keeps a session bearer and an attestation proof
+ * on the origin that already receives the model traffic.
+ */
+function e2eValidationBaseUrl(env: ModelValidationEnv): string | undefined {
+  const value = env.E2E_MODEL_VALIDATION_BASE_URL;
+  if (!value || !env.KILO_OPENROUTER_BASE) return undefined;
+  try {
+    return new URL(value).origin === new URL(env.KILO_OPENROUTER_BASE).origin ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function officialValidationUrl(
   env: ModelValidationEnv,
   organizationId: string | undefined
 ): string {
-  const backendUrl = (env.KILOCODE_BACKEND_BASE_URL ?? DEFAULT_BACKEND_URL).replace(/\/+$/, '');
+  const configured = e2eValidationBaseUrl(env) ?? env.KILOCODE_BACKEND_BASE_URL;
+  const backendUrl = (configured ?? DEFAULT_BACKEND_URL).replace(/\/+$/, '');
   return organizationId
     ? `${backendUrl}/api/organizations/${encodeURIComponent(organizationId)}/models/validate`
     : `${backendUrl}/api/openrouter/models/validate`;
@@ -193,11 +219,12 @@ export function buildKiloOverrideValidationUrl(
   let modelsBaseUrl: string;
   if (organizationId) {
     const encodedOrganizationId = encodeURIComponent(organizationId);
-    modelsBaseUrl = trimmed.includes('/api/organizations/')
-      ? trimmed
-      : trimmed.endsWith('/api')
-        ? `${trimmed}/organizations/${encodedOrganizationId}`
-        : `${trimmed}/api/organizations/${encodedOrganizationId}`;
+    const apiBase = trimmed.replace(/\/api\/openrouter$/, '/api');
+    modelsBaseUrl = apiBase.includes('/api/organizations/')
+      ? apiBase
+      : apiBase.endsWith('/api')
+        ? `${apiBase}/organizations/${encodedOrganizationId}`
+        : `${apiBase}/api/organizations/${encodedOrganizationId}`;
   } else {
     modelsBaseUrl = trimmed.includes('/openrouter')
       ? trimmed
@@ -257,7 +284,8 @@ async function validateFromOverrideSource(
 async function attestCatalogContext(
   env: ModelValidationEnv,
   context: EffectiveCatalogContext,
-  selectedUrl: string
+  selectedUrl: string,
+  ctx?: SecretsExecutionContext
 ): Promise<void> {
   if (!context.token) return;
   const encodedBase = catalogBaseUrlEncodedInToken(context.token);
@@ -272,10 +300,10 @@ async function attestCatalogContext(
   // Only the exact configured backend route may receive a runtime proof or bearer.
   if (encodedBase || selectedUrl !== officialValidationUrl(env, context.organizationId))
     throw deny();
-  const secret = await resolveSecret(env.NEXTAUTH_SECRET);
+  const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   if (!secret) throw deny();
   try {
-    const audience = context.organizationId ? 'kilo-api' : 'kilo-gateway';
+    const audience = modelValidationAudience(env, context.organizationId);
     const verified = await verifyKiloTokenForPolicy(token, secret, { audience, mode: 'required' });
     if (verified.claims.organizationId !== context.organizationId) throw deny();
     const authorization = verified.claims.runtimeAuthorization;
@@ -312,7 +340,7 @@ export async function assertKiloModelAvailable(
     : input.env.KILO_OPENROUTER_BASE
       ? buildKiloOverrideValidationUrl(input.env.KILO_OPENROUTER_BASE, context.organizationId)
       : officialValidationUrl(input.env, context.organizationId);
-  await attestCatalogContext(input.env, context, selectedUrl);
+  await attestCatalogContext(input.env, context, selectedUrl, input.ctx);
   const result = tokenSelectedBaseUrl
     ? await validateFromOverrideSource(input.env, tokenSelectedBaseUrl, modelId, context, true)
     : input.env.KILO_OPENROUTER_BASE

@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Your agent session has an update",
-      "chatMessage": "You have a new message",
-      "instanceLifecycle": "Your instance has an update",
-      "scheduledAction": "A scheduled action has an update",
       "lowBalance": "Your balance needs attention",
       "spendAlert": "Your spend needs attention",
       "securityFinding": "A security finding needs attention",
       "securityUpdate": "A security check has an update",
-      "activeAgentsGlanceable": "Active agents have an update"
+      "agentBriefing": "Your agent brief is ready",
+      "activeAgentsGlanceable": "Active agents have an update",
+      "accountSecurity": "There was security activity on your account"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Untitled",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "New security finding ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Critical",
+      "high": "High",
+      "medium": "Medium",
+      "low": "Low"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA warning"
     },
     "securityFindingSlaBreach": {
       "title": "SLA breach"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "A security check has an update"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} is ready",
-      "body": "Tap to start chatting."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} failed to start",
-      "body": "Start failed."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} will restart soon",
-      "body": "Scheduled to restart at {{when}}."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} restart cancelled",
-      "body": "The previously scheduled restart has been cancelled."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} will upgrade soon",
-      "bodyWithTag": "Upgrade to {{targetImageTag}} at {{when}}.",
-      "bodyWithoutTag": "Scheduled upgrade at {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} upgrade cancelled",
-      "body": "The previously scheduled upgrade has been cancelled."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Passkey added to your account"
+      },
+      "passkeyRemoved": {
+        "title": "Passkey removed from your account"
+      },
+      "signInMethodLinked": {
+        "title": "Sign-in method added to your account"
+      },
+      "signInMethodUnlinked": {
+        "title": "Sign-in method removed from your account"
+      },
+      "deviceSignInApproved": {
+        "title": "Device sign-in approved"
+      },
+      "apiKeyReset": {
+        "title": "API token reset"
+      },
+      "browserSessionsRevoked": {
+        "title": "Signed out of all browsers"
+      },
+      "deviceSessionRevoked": {
+        "title": "Device signed out of your account"
+      },
+      "signInResetBySupport": {
+        "title": "Sign-in reset by Kilo support"
+      },
+      "newSignIn": {
+        "title": "New sign-in to your account"
+      },
+      "body": {
+        "deviceAndLocation": "From {{device}} near {{location}}. Not you? Review your account security now.",
+        "device": "From {{device}}. Not you? Review your account security now.",
+        "location": "Near {{location}}. Not you? Review your account security now.",
+        "unknown": "Not you? Review your account security now.",
+        "selfNamedDevice": "From a device that named itself \"{{name}}\". Not you? Review your account security now.",
+        "support": "Done by Kilo support. If you did not ask for this, contact support."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Your Kilo session is ready to control from your phone"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

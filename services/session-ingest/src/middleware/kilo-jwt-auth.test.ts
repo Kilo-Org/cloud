@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
 import { SignJWT } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createUtsFixture, FIXTURE_REVOKED_SESSION } from '@kilocode/worker-uts-auth/testing';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import {
   clearSecretCacheForTest,
   signKiloToken,
@@ -15,7 +17,11 @@ import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 
-import { kiloJwtAuthMiddleware, type KiloJwtAuthVariables } from './kilo-jwt-auth';
+import {
+  kiloJwtAuthMiddleware,
+  selectUtsUserRoute,
+  type KiloJwtAuthVariables,
+} from './kilo-jwt-auth';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 
@@ -92,6 +98,9 @@ type TestEnv = {
     connectionString: string;
   };
   CONNECTION_TICKET_DO: TicketStore['namespace'];
+  USER_BEARER_ACCEPT?: string;
+  WORKER_ENV?: string;
+  UTS_FEED?: UtsFeedBinding;
 };
 
 function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketStore()): TestEnv {
@@ -106,6 +115,7 @@ function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketSto
 
 function makeApp() {
   const app = new Hono<{ Bindings: TestEnv; Variables: KiloJwtAuthVariables }>();
+  app.on('GET', '/api/me', selectUtsUserRoute('read'));
   app.use('/api/*', kiloJwtAuthMiddleware);
   app.get('/api/me', c => {
     dbState.downstreamCalls++;
@@ -244,6 +254,82 @@ describe('kiloJwtAuthMiddleware', () => {
     dbState.queries = 0;
     dbState.downstreamCalls = 0;
     getWorkerDbMock.mockClear();
+  });
+
+  it('continues to use only the legacy verifier while the route is dormant', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const env: TestEnv = {
+      ...makeEnv(TEST_JWT_SECRET),
+      get UTS_FEED(): UtsFeedBinding {
+        throw new Error('dormant routes must not read the feed binding');
+      },
+    };
+    const response = await request(await signUserToken('pepper-current'), { env }).response;
+    expect(response.status).toBe(200);
+    expect(dbState.queries).toBe(1);
+  });
+
+  it('uses one signed UTS bootstrap, verifies warm locally and never falls back to legacy', async () => {
+    const fixture = await createUtsFixture();
+    const legacySecret = vi.fn(async () => {
+      throw new Error('UTS must not reach the legacy verifier');
+    });
+    const env = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: legacySecret },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+    };
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:sessions.read',
+    };
+    const token = await fixture.mint(claims);
+    userRowByUserId.set('usr_123', { pepper: 'an-unrelated-legacy-pepper', blockedReason: null });
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await request(token, { env }).response;
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ user_id: 'usr_123' });
+    }
+    expect(fixture.calls).toEqual({ bootstrap: 1, jwks: 0, head: 0, list: 0 });
+    expect(dbState.queries).toBe(2);
+
+    for (const [expected, denied] of [
+      [403, { scope: 'session-ingest:sessions.write' }],
+      [403, { aud: 'kilo-chat' }],
+      [401, { env: 'production' }],
+      [403, { org: '11111111-1111-4111-8111-111111111111' }],
+      [401, { sid: FIXTURE_REVOKED_SESSION }],
+    ] as const) {
+      const response = await request(await fixture.mint({ ...claims, ...denied }), { env })
+        .response;
+      expect(response.status).toBe(expected);
+    }
+    expect(dbState.queries).toBe(2);
+
+    userRowByUserId.set('usr_123', { blockedReason: 'disabled' });
+    expect((await request(token, { env }).response).status).toBe(401);
+    dbState.fails = true;
+    const unavailable = await request(token, { env }).response;
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get('Retry-After')).toBe('5');
+    expect(dbState.downstreamCalls).toBe(2);
+    expect(legacySecret).not.toHaveBeenCalled();
+  });
+
+  it('leaves unlisted legacy auth reachable when the configured routes are disabled', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const env = { ...makeEnv(TEST_JWT_SECRET), USER_BEARER_ACCEPT: 'disabled' };
+    const token = await signUserToken('pepper-current');
+
+    expect((await request(token, { env }).response).status).toBe(401);
+    const response = await request(token, { env, path: '/api/session/ses_abc', method: 'DELETE' })
+      .response;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ user_id: 'usr_123', deletionAudience: false });
   });
 
   it('returns a retryable 503 when the secret store fails', async () => {
@@ -389,6 +475,25 @@ describe('kiloJwtAuthMiddleware', () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ user_id: 'usr_123' });
+  });
+
+  it('rejects a long-lived token without a pepper claim after a pepper rotation', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-rotated', blockedReason: null });
+    const { token } = await signKiloToken({
+      userId: 'usr_123',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 30 * 24 * 60 * 60,
+    });
+
+    const res = await makeApp().fetch(
+      new Request('http://local/api/me', {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      makeEnv(TEST_JWT_SECRET)
+    );
+
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ success: false, error: 'Invalid or expired token' });
   });
 
   it('rejects an internal token (no pepper) for a blocked account', async () => {
@@ -761,34 +866,79 @@ describe('kiloJwtAuthMiddleware', () => {
     ).toBe(401);
   });
 
-  it.each(['cloud-agent-next', 'kilo-api', null])(
-    'rejects a %s audience in a legacy CLI websocket query token before lookup',
-    async audience => {
-      userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
-      const token = await signAudienceToken(audience);
-      const { response } = request(null, {
-        path: '/api/user/cli',
-        websocket: true,
-        query: `?token=${token}`,
-      });
-
-      expect((await response).status).toBe(401);
-      expect(getWorkerDbMock).not.toHaveBeenCalled();
-      expect(dbState.downstreamCalls).toBe(0);
-    }
-  );
-
-  it('does not fall back from an invalid bearer to a valid websocket query token', async () => {
+  // A CLI websocket upgrade closes with 4401 only for a credential that can never
+  // become valid. These failures keep their HTTP status so the CLI keeps retrying.
+  it.each([
+    [
+      'the secret store rejects',
+      (env: TestEnv) => {
+        env.NEXTAUTH_SECRET_PROD.get = async () => {
+          throw new Error('secrets store unavailable');
+        };
+      },
+    ],
+    [
+      'the secret is missing',
+      (env: TestEnv) => {
+        env.NEXTAUTH_SECRET_PROD.get = async () => null;
+      },
+    ],
+    [
+      'the database fails',
+      () => {
+        dbState.fails = true;
+      },
+    ],
+  ])('keeps a retryable 503 on a CLI websocket upgrade when %s', async (_name, alter) => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
-    const validToken = await signAudienceToken(SESSION_INGEST_AUDIENCE);
-    const { response } = request('not-a-jwt', {
+    const env = makeEnv(TEST_JWT_SECRET);
+    alter(env);
+    const token = await signAudienceToken(SESSION_INGEST_AUDIENCE);
+
+    const response = await request(null, {
       path: '/api/user/cli',
       websocket: true,
-      query: `?token=${validToken}`,
-    });
+      query: `?token=${token}`,
+      env,
+    }).response;
 
-    expect((await response).status).toBe(401);
-    expect(dbState.queries).toBe(0);
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'Service temporarily unavailable',
+    });
+  });
+
+  it('keeps the 403 for a deletion-audience token on a CLI websocket upgrade', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const token = await signModernInternalToken(SESSION_INGEST_USER_DELETION_AUDIENCE);
+
+    const response = await request(null, {
+      path: '/api/user/cli',
+      websocket: true,
+      query: `?token=${token}`,
+    }).response;
+
+    expect(response.status).toBe(403);
+    expect(dbState.downstreamCalls).toBe(0);
+  });
+
+  it('keeps the 401 for a runtime bearer without attestation on a CLI websocket upgrade', async () => {
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const token = await signCloudAgentRuntimeToken();
+
+    const response = await request(null, {
+      path: '/api/user/cli',
+      websocket: true,
+      query: `?token=${token}`,
+    }).response;
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'Invalid runtime proxy attestation',
+    });
+    expect(dbState.downstreamCalls).toBe(0);
   });
 
   it('keeps web websocket tickets opaque and cannot fall back to JWT credentials', async () => {

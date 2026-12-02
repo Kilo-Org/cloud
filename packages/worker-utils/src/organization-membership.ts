@@ -1,6 +1,10 @@
-import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_PARENT_ACCESS_ROLES,
+  ORGANIZATION_ROLE_PRIORITY,
+} from '@kilocode/app-shared/organizations';
 import type { WorkerDb } from '@kilocode/db/client';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
+import type { OrganizationRole } from '@kilocode/db/schema-types';
 import { and, eq, inArray, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 
@@ -27,27 +31,27 @@ const activeTargetOrganization = alias(organizations, 'active_target_organizatio
 const activeParentOrganization = alias(organizations, 'active_parent_organization');
 const activeParentMembership = alias(organization_memberships, 'active_parent_membership');
 
-type OrganizationColumns = {
+export type OrganizationColumns = {
   id: AnyPgColumn;
   parent_organization_id: AnyPgColumn;
   deleted_at: AnyPgColumn;
 };
 
-type OrganizationMembershipColumns = {
+export type OrganizationMembershipColumns = {
   organization_id: AnyPgColumn;
   kilo_user_id: AnyPgColumn;
   role: AnyPgColumn;
 };
 
 /** The organization is live: an "active" decision ignores soft-deleted rows. */
-function liveOrganizationCondition(organization: OrganizationColumns): SQL {
+export function liveOrganizationCondition(organization: OrganizationColumns): SQL {
   return isNull(organization.deleted_at);
 }
 
 /** The caller holds a membership row in the organization. */
 function membershipCondition(
   membership: OrganizationMembershipColumns,
-  organizationIdColumn: OrganizationIdColumn,
+  organizationIdColumn: string | AnyPgColumn,
   kiloUserId: string | AnyPgColumn
 ): SQL {
   return (
@@ -58,8 +62,19 @@ function membershipCondition(
   );
 }
 
-/** The caller holds a membership row in the target organization's parent. */
-function inheritingParentMembershipCondition(
+/**
+ * Condition that the caller holds a permitted role in the target
+ * organization's parent organization. It matches only
+ * `ORGANIZATION_PARENT_ACCESS_ROLES`, so a plain `member` of the parent inherits
+ * nothing.
+ *
+ * This is the one definition of inherited organization access. Callers join
+ * their own membership table and their own target organization, so the
+ * condition works for the aliased joins here and for a caller's unaliased
+ * tables. Add {@link parentOrganizationJoinCondition} so a soft-deleted parent
+ * never matches.
+ */
+export function inheritedParentMembershipJoinCondition(
   membership: OrganizationMembershipColumns,
   targetOrganization: OrganizationColumns,
   kiloUserId: string | AnyPgColumn
@@ -76,13 +91,18 @@ function inheritingParentMembershipCondition(
 /**
  * Join condition for the caller's membership in the row's organization.
  * Pair it with {@link activeOrganizationJoinCondition} so a soft-deleted
- * organization cannot satisfy the membership join.
+ * organization cannot satisfy the membership join. Both parameters admit a
+ * column, so the names state which role each one plays.
  */
-export function organizationMembershipJoinCondition(
-  kiloUserId: string | AnyPgColumn,
-  organizationIdColumn: OrganizationIdColumn
-): SQL {
-  return membershipCondition(organization_memberships, organizationIdColumn, kiloUserId);
+export function organizationMembershipJoinCondition(params: {
+  kiloUserId: string | AnyPgColumn;
+  organizationIdColumn: OrganizationIdColumn;
+}): SQL {
+  return membershipCondition(
+    organization_memberships,
+    params.organizationIdColumn,
+    params.kiloUserId
+  );
 }
 
 /**
@@ -95,6 +115,20 @@ export function activeOrganizationJoinCondition(organizationIdColumn: Organizati
     and(eq(organizations.id, organizationIdColumn), liveOrganizationCondition(organizations)) ??
     sql`false`
   );
+}
+
+/**
+ * Equality filters for the caller's own membership in a given organization,
+ * for a `.where()` clause rather than a join. {@link organizationMembershipJoinCondition}
+ * builds the same predicate against a column; both delegate to one definition.
+ * The arguments are named because both are strings: a swapped call would still
+ * compile.
+ */
+export function directOrganizationMembershipCondition(params: {
+  organizationId: string;
+  kiloUserId: string;
+}): SQL {
+  return membershipCondition(organization_memberships, params.organizationId, params.kiloUserId);
 }
 
 /**
@@ -114,13 +148,19 @@ export function parentOrganizationJoinCondition(): SQL {
 /**
  * Join condition for the caller's parent-organization membership. Add it after
  * {@link parentOrganizationJoinCondition}; only the roles allowed to inherit
- * child-organization access match.
+ * child-organization access match, and only while the parent join found the
+ * live parent row.
  */
 export function parentOrganizationMembershipJoinCondition(kiloUserId: string | AnyPgColumn): SQL {
-  return inheritingParentMembershipCondition(
-    parentOrganizationMembershipsTable,
-    organizations,
-    kiloUserId
+  return (
+    and(
+      inheritedParentMembershipJoinCondition(
+        parentOrganizationMembershipsTable,
+        organizations,
+        kiloUserId
+      ),
+      isNotNull(parentOrganizationsTable.id)
+    ) ?? sql`false`
   );
 }
 
@@ -196,7 +236,7 @@ export function activeOrganizationAccessSql(
           liveOrganizationCondition(activeParentOrganization)
         )}
       INNER JOIN ${organization_memberships} AS ${activeParentMembership}
-        ON ${inheritingParentMembershipCondition(
+        ON ${inheritedParentMembershipJoinCondition(
           activeParentMembership,
           activeTargetOrganization,
           kiloUserId
@@ -222,10 +262,10 @@ export function organizationAccessQuery(
       activeOrganizationJoinCondition(organization_memberships.organization_id)
     )
     .where(
-      and(
-        eq(organization_memberships.organization_id, params.organizationId),
-        eq(organization_memberships.kilo_user_id, params.kiloUserId)
-      )
+      directOrganizationMembershipCondition({
+        organizationId: params.organizationId,
+        kiloUserId: params.kiloUserId,
+      })
     )
     .limit(1);
 }
@@ -254,25 +294,74 @@ export async function hasOrganizationAccess(
 }
 
 /**
+ * The caller's role for acting for the organization. One statement reads the
+ * direct membership role in the live organization and the inherited role from
+ * its live parent organization, then {@link ORGANIZATION_ROLE_PRIORITY} picks
+ * the stronger of the two. A caller with no membership yields `null`.
+ * {@link activeOrganizationAccessSql} holds the same conditions in predicate
+ * form. This role is the role for reads: every direct role qualifies, and an
+ * inherited parent role qualifies when it is listed in
+ * {@link ORGANIZATION_PARENT_ACCESS_ROLES}. Runtime delegation and
+ * organization-scoped session creation define their own role sets.
+ */
+export async function findEffectiveOrganizationMemberRole(
+  db: OrganizationMembershipDb,
+  params: { kiloUserId: string; organizationId: string }
+): Promise<OrganizationRole | null> {
+  const rows = await db
+    .select({
+      directRole: organization_memberships.role,
+      inheritedRole: parentOrganizationMembershipsTable.role,
+    })
+    .from(organizations)
+    .leftJoin(
+      organization_memberships,
+      organizationMembershipJoinCondition({
+        kiloUserId: params.kiloUserId,
+        organizationIdColumn: organizations.id,
+      })
+    )
+    .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+    .leftJoin(
+      parentOrganizationMembershipsTable,
+      parentOrganizationMembershipJoinCondition(params.kiloUserId)
+    )
+    .where(
+      and(eq(organizations.id, params.organizationId), liveOrganizationCondition(organizations))
+    )
+    .limit(1);
+
+  const row = rows[0];
+  if (!row) return null;
+
+  const heldRoles = [row.directRole, row.inheritedRole];
+  return ORGANIZATION_ROLE_PRIORITY.find(role => heldRoles.includes(role)) ?? null;
+}
+
+/**
  * True when the user may act for the organization through any membership the
  * read paths honour: a direct membership in the live organization, or a
- * permitted role in its live parent organization. Session reads gate on
- * {@link activeOrganizationAccessSql}, so a user who can read a session in an
- * organization can also create one there.
+ * permitted role in its live parent organization. Read predicates gate on
+ * {@link activeOrganizationAccessSql}. They accept a direct membership of any
+ * role, and an inherited parent role from
+ * {@link ORGANIZATION_PARENT_ACCESS_ROLES}.
+ *
+ * Read access, organization-scoped session creation, and runtime delegation
+ * each define their own role set:
+ * - Reads: every direct role, plus the inherited parent roles above.
+ * - Organization-scoped session creation:
+ *   `assertOrganizationMembership` in
+ *   `services/cloud-agent-next/src/router/handlers/organization-membership.ts`
+ *   requires a direct membership in the organization, whatever its role. The
+ *   Discord bot session surface in
+ *   `apps/web/src/lib/discord-bot/discord-session-authorization.ts` also
+ *   accepts an inherited parent `owner` or `admin`.
+ * - Runtime delegation: a direct membership whose role is `owner`, `admin` or
+ *   `member`, the enum beside `membershipRole` in `./runtime-authorization.ts`.
  */
-export async function hasInheritedOrganizationAccess(
+export async function hasEffectiveOrganizationAccess(
   db: OrganizationMembershipDb,
   params: { kiloUserId: string; organizationId: string }
 ): Promise<boolean> {
-  const rows = await db
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(
-      and(
-        eq(organizations.id, params.organizationId),
-        activeOrganizationAccessSql(organizations.id, params.kiloUserId)
-      )
-    )
-    .limit(1);
-  return rows[0] !== undefined;
+  return (await findEffectiveOrganizationMemberRole(db, params)) !== null;
 }

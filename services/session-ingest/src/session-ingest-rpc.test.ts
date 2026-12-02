@@ -80,8 +80,11 @@ import {
   validateCloudAgentRootSessionsCursor,
   validateCloudAgentWorkspacesCursor,
   validateKiloSdkMessagesCursor,
+  type CanGenerateTitleForCloudAgentParams,
+  type SessionIngestRpcMethods,
+  type SetGeneratedTitleForCloudAgentParams,
 } from '@kilocode/session-ingest-contracts';
-import { desc, gte, isNotNull, lt, or, sql, SQL } from 'drizzle-orm';
+import { desc, DrizzleQueryError, gte, isNotNull, lt, or, sql, SQL } from 'drizzle-orm';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { SessionIngestRPC } from './session-ingest-rpc';
@@ -101,33 +104,131 @@ describe('publishCloudAgentSessionStatus', () => {
   const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
   const env = { HYPERDRIVE: { connectionString: 'postgres://unused' } };
 
-  it('forwards only the validated status projection with an immutable runtime-owner fence', async () => {
-    const rpc = new SessionIngestRPC(ctx, env as never);
-    await rpc.publishCloudAgentSessionStatus(input);
-    expect(applyMetadataChanges).toHaveBeenCalledWith(
-      env,
-      input.kiloUserId,
-      input.sessionId,
-      new Map([
-        ['status', 'busy'],
-        ['statusOccurredAt', input.occurredAt],
-        ['statusTransitionId', input.transitionId],
-      ]),
-      ctx,
-      input.cloudAgentSessionId
-    );
-  });
+  it.each([undefined, 'open', 'binding-only'])(
+    'forwards the validated status projection with the runtime-owner fence under %j',
+    async mode => {
+      const runtimeCtx =
+        mode === 'binding-only' ? { ...ctx, props: { caller: 'cloud-agent-next' } } : ctx;
+      const runtimeEnv = { ...env, SESSION_INGEST_RPC_CALLER_ACCEPT: mode };
+      const rpc = new SessionIngestRPC(runtimeCtx, runtimeEnv as never);
+      const rename = { title: 'Renamed by the agent', transitionId: input.transitionId };
+      const liveSummary = {
+        step: { verb: 'editing', target: 'index.ts' },
+        plan: null,
+        changes: null,
+        failure: null,
+      } as const;
+      await rpc.publishCloudAgentSessionStatus({ ...input, rename, liveSummary });
+      expect(applyMetadataChanges).toHaveBeenCalledWith(
+        runtimeEnv,
+        input.kiloUserId,
+        input.sessionId,
+        new Map([
+          ['status', 'busy'],
+          ['statusOccurredAt', input.occurredAt],
+          ['statusTransitionId', input.transitionId],
+        ]),
+        runtimeCtx,
+        input.cloudAgentSessionId,
+        { rename, liveSummary }
+      );
+    }
+  );
 
   it.each([
     { status: 'invented' },
     { transitionId: 'invalid' },
     { occurredAt: 'not-a-date' },
     { transcript: 'not metadata' },
+    { totalCostMicrodollars: -1 },
+    { totalCostMicrodollars: 1.5 },
+    {
+      liveSummary: {
+        step: { verb: 'dancing', target: null },
+        plan: null,
+        changes: null,
+        failure: null,
+      },
+    },
   ])('rejects invalid publication %j', async invalid => {
     const rpc = new SessionIngestRPC(ctx, env as never);
     await expect(
       rpc.publishCloudAgentSessionStatus({ ...input, ...invalid } as never)
     ).rejects.toThrow();
+  });
+});
+
+describe('SessionIngestRPC caller authorization', () => {
+  const methods = Object.getOwnPropertyNames(SessionIngestRPC.prototype).filter(
+    (name): name is keyof SessionIngestRpcMethods => name !== 'constructor' && name !== 'fetch'
+  );
+
+  it.each([undefined, {}, { caller: 'web' }, { caller: 'cloud-agent-next', extra: true }])(
+    'refuses %j on every RPC method before processing input',
+    async props => {
+      const rpc = new SessionIngestRPC(
+        { props } as ExecutionContext,
+        { SESSION_INGEST_RPC_CALLER_ACCEPT: 'binding-only' } as never
+      );
+      expect(methods).toHaveLength(22);
+      for (const method of methods) {
+        await expect(rpc[method]({} as never)).rejects.toThrow('Session Ingest RPC caller refused');
+      }
+    }
+  );
+});
+
+describe('worktree deletion RPC diagnostics', () => {
+  const params = {
+    worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+    kiloUserId: 'user-1',
+  } as const;
+
+  it('logs only safe database diagnostics and rethrows the original failure', async () => {
+    const cause = Object.assign(new Error('fixture database message'), {
+      code: '57P01',
+      detail: 'fixture database detail',
+    });
+    const failure = new DrizzleQueryError('select $1 as fixture', ['fixture-param'], cause);
+    const transaction = vi.fn().mockRejectedValueOnce(failure);
+    vi.mocked(getWorkerDb).mockReturnValueOnce({ transaction } as never);
+    const rpc = new SessionIngestRPC(
+      {} as ExecutionContext,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+      } as never
+    );
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await expect(rpc.beginCloudAgentWorktreeDeletion(params)).rejects.toBe(failure);
+      expect(transaction).toHaveBeenCalledOnce();
+      expect(errorLog.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'cloud_agent_worktree_deletion_failed',
+            method: 'beginCloudAgentWorktreeDeletion',
+            worktreeId: params.worktreeId,
+            errorClass: 'DrizzleQueryError',
+            sqlState: '57P01',
+          },
+        ],
+      ]);
+      const logged = JSON.stringify([...errorLog.mock.calls, ...warnLog.mock.calls]);
+      for (const excluded of [
+        cause.message,
+        cause.detail,
+        failure.query,
+        failure.params[0],
+        params.kiloUserId,
+      ]) {
+        expect(logged).not.toContain(excluded);
+      }
+    } finally {
+      errorLog.mockRestore();
+      warnLog.mockRestore();
+    }
   });
 });
 
@@ -181,7 +282,8 @@ type WorkspaceRow = {
   organizationId: string | null;
   name: string | null;
   gitUrl: string | null;
-  gitBranch: string | null;
+  worktreeGitBranch: string | null;
+  rootSessionGitBranch: string | null;
   profileId: string | null;
   deletionStartedAt: string | null;
   createdAt: string;
@@ -1085,7 +1187,8 @@ describe('setGeneratedTitleForCloudAgent', () => {
         rpc.setGeneratedTitleForCloudAgent({
           sessionId: badSessionId,
           kiloUserId: 'usr_owner',
-          cloudAgentSessionId: badCloudId,
+          cloudAgentSessionId:
+            badCloudId as SetGeneratedTitleForCloudAgentParams['cloudAgentSessionId'],
           title,
         })
       ).rejects.toThrow();
@@ -1112,12 +1215,8 @@ describe('canGenerateTitleForCloudAgent', () => {
   };
 
   function makeParams(
-    overrides: Partial<{
-      sessionId: string;
-      kiloUserId: string;
-      cloudAgentSessionId: string;
-    }> = {}
-  ) {
+    overrides: Partial<CanGenerateTitleForCloudAgentParams> = {}
+  ): CanGenerateTitleForCloudAgentParams {
     return { sessionId, kiloUserId, cloudAgentSessionId, ...overrides };
   }
 
@@ -1299,7 +1398,11 @@ describe('canGenerateTitleForCloudAgent', () => {
 
     await expect(
       rpc.canGenerateTitleForCloudAgent(
-        makeParams({ sessionId: badSessionId, cloudAgentSessionId: badCloudId })
+        makeParams({
+          sessionId: badSessionId,
+          cloudAgentSessionId:
+            badCloudId as CanGenerateTitleForCloudAgentParams['cloudAgentSessionId'],
+        })
       )
     ).rejects.toThrow();
 
@@ -2843,8 +2946,16 @@ describe('deleteSessionForCloudAgent clone rollback', () => {
 });
 
 describe('Kilo SDK persisted identity schemas', () => {
-  it('accepts generated message IDs and rejects non-message, slash-bearing, or NUL-bearing IDs', () => {
+  it('accepts every stored message id family and rejects non-message, slash-bearing, or NUL-bearing IDs', () => {
+    // The stored rule checks the shared stem, not the canonical shape: a row the
+    // store already holds keeps the id its sender supplied. Tightening this to
+    // MESSAGE_ID_PATTERN would fail the whole stored page for these ids.
+    expect(messageIdSchema.safeParse('msg_8bcfe5680000ABZa012ABCDEFp').success).toBe(true);
     expect(messageIdSchema.safeParse('msg_storage').success).toBe(true);
+    expect(messageIdSchema.safeParse('msgsynthetic1').success).toBe(true);
+    expect(messageIdSchema.safeParse('msg_1b4e28ba-2fa1-11d2-883f-0016d3cca427').success).toBe(
+      true
+    );
     expect(messageIdSchema.safeParse('other_storage').success).toBe(false);
     expect(messageIdSchema.safeParse('msg_storage/child').success).toBe(false);
     expect(messageIdSchema.safeParse('msg_storage\u0000child').success).toBe(false);
@@ -4056,7 +4167,7 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
     vi.resetAllMocks();
   });
 
-  it('groups distinct workspace IDs with root-derived metadata and bounded nested roots', async () => {
+  it('groups distinct workspace IDs with workspace and root metadata and bounded nested roots', async () => {
     const firstWorkspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
     const secondWorkspaceId = 'worktree_22222222-2222-4222-8222-222222222222';
     const createdAt = '2026-05-27 20:53:24.190157+00';
@@ -4068,7 +4179,8 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
         organizationId: null,
         name: 'First workspace',
         gitUrl: 'https://github.com/acme/repo',
-        gitBranch: 'feature/first',
+        worktreeGitBranch: 'kilo/first',
+        rootSessionGitBranch: 'feature/first',
         profileId: null,
         deletionStartedAt: null,
         createdAt,
@@ -4081,7 +4193,8 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
         organizationId: null,
         name: null,
         gitUrl: 'https://gitlab.com/acme/repo',
-        gitBranch: 'feature/second',
+        worktreeGitBranch: null,
+        rootSessionGitBranch: 'feature/second',
         profileId: '11111111-1111-4111-8111-111111111111',
         deletionStartedAt: updatedAt,
         createdAt,
@@ -4097,7 +4210,7 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
       organizationId: workspace.organizationId,
       title: `Root ${index}`,
       gitUrl: workspace.gitUrl,
-      gitBranch: workspace.gitBranch,
+      gitBranch: workspace.rootSessionGitBranch,
       profileId: workspace.profileId,
       createdOnPlatform: 'cloud-agent-web',
       createdAt,
@@ -4122,12 +4235,16 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
         workspaceId: firstWorkspaceId,
         repositoryProvider: 'github',
         gitUrl: 'https://github.com/acme/repo',
+        gitBranch: 'kilo/first',
         deletionState: 'active',
-        sessions: [expect.objectContaining({ workspaceId: firstWorkspaceId })],
+        sessions: [
+          expect.objectContaining({ workspaceId: firstWorkspaceId, gitBranch: 'feature/first' }),
+        ],
       }),
       expect.objectContaining({
         workspaceId: secondWorkspaceId,
         repositoryProvider: 'gitlab',
+        gitBranch: 'feature/second',
         deletionState: 'deleting',
         sessions: [expect.objectContaining({ workspaceId: secondWorkspaceId })],
       }),
@@ -4154,7 +4271,8 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
       organizationId: null,
       name: null,
       gitUrl: null,
-      gitBranch: null,
+      worktreeGitBranch: null,
+      rootSessionGitBranch: null,
       profileId: null,
       deletionStartedAt: null,
       createdAt: updatedAt,
@@ -4240,7 +4358,8 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
       organizationId: null,
       name: null,
       gitUrl: null,
-      gitBranch: null,
+      worktreeGitBranch: null,
+      rootSessionGitBranch: null,
       profileId: null,
       deletionStartedAt: null,
       createdAt: timestamp,
@@ -4349,7 +4468,8 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
       organizationId: null,
       name: null,
       gitUrl: null,
-      gitBranch: null,
+      worktreeGitBranch: null,
+      rootSessionGitBranch: null,
       profileId: null,
       deletionStartedAt: timestamp,
       createdAt: timestamp,

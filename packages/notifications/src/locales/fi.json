@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Agentti-istunnossasi on päivitys",
-      "chatMessage": "Sinulla on uusi viesti",
-      "instanceLifecycle": "Instanssissasi on päivitys",
-      "scheduledAction": "Ajoitetussa toiminnossa on päivitys",
       "lowBalance": "Saldosi vaatii huomiota",
       "spendAlert": "Kulutuksesi vaatii huomiota",
       "securityFinding": "Tietoturvalöydös vaatii huomiota",
       "securityUpdate": "Tietoturvatarkistuksella on päivitys",
-      "activeAgentsGlanceable": "Aktiivisilla agenteilla on päivitys"
+      "agentBriefing": "Agenttikatsauksesi on valmis",
+      "activeAgentsGlanceable": "Aktiivisilla agenteilla on päivitys",
+      "accountSecurity": "Tililläsi oli tietoturvaan liittyvää toimintaa"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Nimetön",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Uusi tietoturvalöydös ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kriittinen",
+      "high": "Korkea",
+      "medium": "Keskitaso",
+      "low": "Matala"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA-varoitus"
     },
     "securityFindingSlaBreach": {
       "title": "SLA-rikkomus"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Tietoturvatarkistuksella on päivitys"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} on valmis",
-      "body": "Napauta aloittaaksesi keskustelun."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} käynnistys epäonnistui",
-      "body": "Käynnistys epäonnistui."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} käynnistyy uudelleen pian",
-      "body": "Ajoitettu käynnistymään uudelleen {{when}}."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} uudelleenkäynnistys peruutettu",
-      "body": "Aiemmin ajoitettu uudelleenkäynnistys on peruutettu."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} päivittyy pian",
-      "bodyWithTag": "Päivitys versioon {{targetImageTag}} {{when}}.",
-      "bodyWithoutTag": "Ajoitettu päivitys {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} päivitys peruutettu",
-      "body": "Aiemmin ajoitettu päivitys on peruutettu."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Tilillesi lisättiin pääsyavain"
+      },
+      "passkeyRemoved": {
+        "title": "Tililtäsi poistettiin pääsyavain"
+      },
+      "signInMethodLinked": {
+        "title": "Tilillesi lisättiin kirjautumistapa"
+      },
+      "signInMethodUnlinked": {
+        "title": "Tililtäsi poistettiin kirjautumistapa"
+      },
+      "deviceSignInApproved": {
+        "title": "Laitteen kirjautuminen hyväksyttiin"
+      },
+      "apiKeyReset": {
+        "title": "API-tunnus nollattiin"
+      },
+      "browserSessionsRevoked": {
+        "title": "Kirjauduttiin ulos kaikista selaimista"
+      },
+      "deviceSessionRevoked": {
+        "title": "Laite kirjattiin ulos tililtäsi"
+      },
+      "signInResetBySupport": {
+        "title": "Kilon tuki nollasi kirjautumisen"
+      },
+      "newSignIn": {
+        "title": "Uusi kirjautuminen tilillesi"
+      },
+      "body": {
+        "deviceAndLocation": "Laitteelta {{device}} läheltä sijaintia {{location}}. Etkö se ollut sinä? Tarkista tilisi tietoturva nyt.",
+        "device": "Laitteelta {{device}}. Etkö se ollut sinä? Tarkista tilisi tietoturva nyt.",
+        "location": "Läheltä sijaintia {{location}}. Etkö se ollut sinä? Tarkista tilisi tietoturva nyt.",
+        "unknown": "Etkö se ollut sinä? Tarkista tilisi tietoturva nyt.",
+        "selfNamedDevice": "Laitteelta, joka kutsui itseään nimellä \"{{name}}\". Etkö se ollut sinä? Tarkista tilisi tietoturva nyt.",
+        "support": "Kilon tuen tekemä. Jos et pyytänyt tätä, ota yhteyttä tukeen."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Kilo-istuntosi on valmis hallittavaksi puhelimestasi"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

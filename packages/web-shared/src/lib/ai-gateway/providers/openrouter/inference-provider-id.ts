@@ -1,6 +1,9 @@
 import { DIRECT_BYOK_PROVIDER_IDS } from '@kilocode/worker-utils/direct-byok-model';
 import * as z from 'zod';
-import { GoogleServiceAccountSigningKeySchema } from '@kilocode/db/schema-types';
+import { ByokPrivateProviderIdSchema, type ByokPrivateProviderId } from '@kilocode/db/schema-types';
+// The canonical provider-slug rule lives in app-shared so the mobile editor and
+// every web read path compare with the same rule.
+import { normalizeInferenceProviderId as normalizeInferenceProviderIdFromAppShared } from '@kilocode/app-shared/organizations/model-access-providers';
 
 export const OpenRouterInferenceProviderIdSchema = z.enum([
   'ai21',
@@ -77,6 +80,7 @@ export const OpenRouterInferenceProviderIdSchema = z.enum([
   'streamlake',
   'tencent',
   'together',
+  'typesafe',
   'upstage',
   'venice',
   'wafer',
@@ -94,7 +98,6 @@ export const VercelUserByokInferenceProviderIdSchema = z.enum([
   'fireworks',
   'gmicloud',
   'google', // Google AI Studio
-  'inception',
   'openai',
   'minimax',
   'mistral',
@@ -117,23 +120,6 @@ export const DirectUserByokInferenceProviderIdSchema = z.enum([
   'codestral',
 ]);
 
-/**
- * Direct BYOK providers in proof of concept. Keys for them can only be added
- * where `isExperimentalByokEnabled` allows it.
- */
-export const ExperimentalByokProviderIdSchema = DirectUserByokInferenceProviderIdSchema.extract([
-  'bedrock-byok',
-  'vertex-byok',
-]);
-
-export type ExperimentalByokProviderId = z.infer<typeof ExperimentalByokProviderIdSchema>;
-
-export function isExperimentalByokProviderId(
-  providerId: string
-): providerId is ExperimentalByokProviderId {
-  return ExperimentalByokProviderIdSchema.safeParse(providerId).success;
-}
-
 export type DirectUserByokInferenceProviderId = z.infer<
   typeof DirectUserByokInferenceProviderIdSchema
 >;
@@ -153,9 +139,14 @@ export function isGatewayUserByokProviderId(
   return GatewayUserByokProviderIdSchema.safeParse(providerId).success;
 }
 
+/** An organization's own private provider (`ByokPrivateProviderDefinition`) under its random provider id. */
+export { ByokPrivateProviderIdSchema, type ByokPrivateProviderId };
+
 export const UserByokProviderIdSchema = VercelUserByokInferenceProviderIdSchema.or(
   DirectUserByokInferenceProviderIdSchema
-).or(GatewayUserByokProviderIdSchema);
+)
+  .or(GatewayUserByokProviderIdSchema)
+  .or(ByokPrivateProviderIdSchema);
 
 export type UserByokProviderId = z.infer<typeof UserByokProviderIdSchema>;
 
@@ -167,7 +158,6 @@ export const UserByokTestModels = {
   [VercelUserByokInferenceProviderIdSchema.enum.deepseek]: 'deepseek/deepseek-v3.2',
   [VercelUserByokInferenceProviderIdSchema.enum.fireworks]: 'openai/gpt-oss-20b',
   [VercelUserByokInferenceProviderIdSchema.enum.gmicloud]: 'zai/glm-5.3-flash',
-  [VercelUserByokInferenceProviderIdSchema.enum.inception]: 'inception/mercury-2',
   [VercelUserByokInferenceProviderIdSchema.enum.moonshotai]: 'moonshotai/kimi-k2.5',
   [VercelUserByokInferenceProviderIdSchema.enum.nebius]: 'openai/gpt-oss-120b',
   [VercelUserByokInferenceProviderIdSchema.enum.novita]: 'openai/gpt-oss-20b',
@@ -181,14 +171,12 @@ export const UserByokTestModels = {
   [VercelUserByokInferenceProviderIdSchema.enum.xiaomi]: 'xiaomi/mimo-v2-flash',
   [VercelUserByokInferenceProviderIdSchema.enum.zai]: 'zai/glm-4.7-flash',
   [DirectUserByokInferenceProviderIdSchema.enum['alibaba-token-plan']]: 'deepseek-v3.2',
-  [DirectUserByokInferenceProviderIdSchema.enum['bedrock-byok']]: 'openai.gpt-oss-120b-1:0',
   [DirectUserByokInferenceProviderIdSchema.enum['byteplus-coding']]: 'bytedance-seed-code',
   [DirectUserByokInferenceProviderIdSchema.enum['chutes-byok']]: 'Qwen/Qwen3-30B-A3B',
   [DirectUserByokInferenceProviderIdSchema.enum.codestral]: 'mistral/codestral',
   [DirectUserByokInferenceProviderIdSchema.enum.edenai]: 'openai/gpt-5.6-luna',
   [DirectUserByokInferenceProviderIdSchema.enum['kimi-coding']]: 'kimi-for-coding',
   [DirectUserByokInferenceProviderIdSchema.enum['inceptron-byok']]: 'moonshotai/Kimi-K2.6',
-  [DirectUserByokInferenceProviderIdSchema.enum.martian]: 'google/gemini-3.5-flash',
   [DirectUserByokInferenceProviderIdSchema.enum['morph-byok']]: 'morph-qwen35-397b',
   [DirectUserByokInferenceProviderIdSchema.enum.neuralwatt]: 'Qwen/Qwen3.5-35B-A3B',
   [DirectUserByokInferenceProviderIdSchema.enum['nvidia-byok']]:
@@ -197,13 +185,12 @@ export const UserByokTestModels = {
   [DirectUserByokInferenceProviderIdSchema.enum['synthetic']]: 'hf:zai-org/GLM-5.1',
   [DirectUserByokInferenceProviderIdSchema.enum['ollama-cloud']]: 'kimi-k2.6:cloud',
   [DirectUserByokInferenceProviderIdSchema.enum['opencode-go']]: 'qwen3.7-plus',
-  [DirectUserByokInferenceProviderIdSchema.enum['vertex-byok']]: 'google/gemini-3.5-flash-lite',
   [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-ams']]: 'mimo-v2-flash',
   [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-sgp']]: 'mimo-v2-flash',
   [DirectUserByokInferenceProviderIdSchema.enum['zai-coding']]: 'glm-4.7',
   [GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']]: 'openai/gpt-5-nano',
   [GatewayUserByokProviderIdSchema.enum.openrouter]: 'openai/gpt-5-nano',
-} satisfies Record<UserByokProviderId, string>;
+} satisfies Record<Exclude<UserByokProviderId, ByokPrivateProviderId>, string>;
 
 // This is a registry of provider IDs referenced explicitly in our mappings, not
 // an exhaustive schema for the open-ended provider IDs returned by Vercel.
@@ -238,6 +225,7 @@ export const VercelNonUserByokInferenceProviderIdSchema = z.enum([
   'stepfun',
   'streamlake',
   'togetherai',
+  'typesafe-ai',
   'vertexAnthropic',
   'voyage',
   'wafer',
@@ -268,19 +256,35 @@ const openRouterToVercelInferenceProviderMapping = {
     VercelUserByokInferenceProviderIdSchema.enum.zai,
   [OpenRouterInferenceProviderIdSchema.enum.together]:
     VercelNonUserByokInferenceProviderIdSchema.enum.togetherai,
-} as Record<string, VercelInferenceProviderId | undefined>;
+  [OpenRouterInferenceProviderIdSchema.enum.typesafe]:
+    VercelNonUserByokInferenceProviderIdSchema.enum['typesafe-ai'],
+} satisfies Partial<Record<OpenRouterInferenceProviderId, VercelInferenceProviderId>>;
 
+const vercelInferenceProviderIdByOpenRouterId = new Map<string, VercelInferenceProviderId>(
+  Object.entries(openRouterToVercelInferenceProviderMapping)
+);
+
+// The rule itself lives in app-shared; this wrapper keeps the `undefined`
+// overload that callers pass an optional provider tag through.
 export function normalizeInferenceProviderId(providerId: string): string;
 export function normalizeInferenceProviderId(providerId: string | undefined): string | undefined;
 export function normalizeInferenceProviderId(providerId: string | undefined) {
   if (!providerId) return providerId;
-  const slashIndex = providerId.indexOf('/');
-  return (slashIndex >= 0 ? providerId.slice(0, slashIndex) : providerId).toLowerCase();
+  return normalizeInferenceProviderIdFromAppShared(providerId);
 }
+
+/**
+ * The canonical form of an allow list of provider slugs: each entry trimmed and
+ * through `normalizeInferenceProviderId`, entries that name no provider dropped,
+ * and the first occurrence of a slug kept. Writers store this form and every
+ * comparison against catalog slugs builds its set from it, so one stored value
+ * means the same provider whatever wrote it.
+ */
+export { normalizeInferenceProviderIds } from '@kilocode/app-shared/organizations/model-access-providers';
 
 export function openRouterToVercelInferenceProviderId(providerId: string): string {
   const normalizedProviderId = normalizeInferenceProviderId(providerId);
-  return openRouterToVercelInferenceProviderMapping[normalizedProviderId] ?? normalizedProviderId;
+  return vercelInferenceProviderIdByOpenRouterId.get(normalizedProviderId) ?? normalizedProviderId;
 }
 
 /** The Vercel provider a user BYOK key is sent to. Vercel serves Codestral keys as Mistral keys. */
@@ -344,68 +348,15 @@ export function normalizeVercelInferenceProviderIdForRouting(providerId: string 
     : providerId;
 }
 
-export const AwsCredentialsSchema = z.object({
-  accessKeyId: z.string(),
-  secretAccessKey: z.string(),
-  region: z.string(),
-});
-
-export const BedrockCredentialsSchema = z.union([
-  AwsCredentialsSchema.extend({ apiKey: z.never().optional() }),
-  z.object({
-    apiKey: z.string().trim().min(1),
-    region: z.string().trim().min(1),
-    accessKeyId: z.never().optional(),
-    secretAccessKey: z.never().optional(),
-  }),
-]);
-
-export type BedrockCredentials = z.infer<typeof BedrockCredentialsSchema>;
-
-export const AzureCredentialsSchema = z.object({
-  apiKey: z.string().trim().min(1),
-  resourceName: z.string().trim().min(1),
-  modelMappings: z
-    .array(
-      z.object({
-        gatewayModelSlug: z.string().trim().min(1),
-        customModelId: z.string().trim().min(1),
-      })
-    )
-    .optional(),
-});
-
-export type AzureCredentials = z.infer<typeof AzureCredentialsSchema>;
-
-export const VertexCredentialsSchema = z.object({
-  project: z.string().min(1),
-  location: z.string().min(1),
-  googleCredentials: z.object({
-    privateKey: z.string().min(1),
-    clientEmail: z.string().min(1),
-  }),
-});
-
-export type VertexCredentials = z.infer<typeof VertexCredentialsSchema>;
-
-/**
- * A Google Cloud service account key file, as downloaded from the console, with
- * an optional Vertex AI `location`. Only the fields needed to sign token
- * requests and address the project are required.
- */
-export const GoogleServiceAccountKeyFileSchema = GoogleServiceAccountSigningKeySchema.extend({
-  type: z.literal('service_account'),
-  project_id: z.string().min(1),
-  location: z.string().trim().min(1).optional(),
-});
-
-/**
- * Direct Vertex AI BYOK accepts the Vercel-shaped credentials above, or a
- * service account key file with an optional `location` (default `global`).
- */
-export const DirectVertexCredentialsSchema = z.union([
+// The credential shapes live in app-shared so the mobile key form validates a
+// credential with exactly the rule this file's callers apply. They are
+// re-exported here because every existing web import reads them from this path.
+export {
+  AwsCredentialsSchema,
+  BedrockCredentialsSchema,
+  AzureCredentialsSchema,
   VertexCredentialsSchema,
-  GoogleServiceAccountKeyFileSchema,
-]);
-
-export type DirectVertexCredentials = z.infer<typeof DirectVertexCredentialsSchema>;
+  type BedrockCredentials,
+  type AzureCredentials,
+  type VertexCredentials,
+} from '@kilocode/app-shared/byok-credentials';

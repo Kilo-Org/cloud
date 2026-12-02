@@ -12,13 +12,15 @@ export function usageQueryOutcome(query: {
   return 'success';
 }
 
+export type UsageDashboardState = 'error' | 'pending' | 'ready';
+
 export function resolveUsageDashboardState(args: {
   period: string;
   hasActiveFilters: boolean;
   summary: { requestCount: number } | undefined;
   tableRowCount: number | undefined;
   queries: readonly UsageQueryOutcome[];
-}): 'error' | 'pending' | 'ready' {
+}): UsageDashboardState {
   if (args.queries.includes('error')) return 'error';
 
   const usageDataPending =

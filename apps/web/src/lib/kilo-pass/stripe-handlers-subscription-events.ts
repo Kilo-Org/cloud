@@ -11,7 +11,7 @@ import { appendKiloPassAuditLog } from '@kilocode/web-shared/lib/kilo-pass/issua
 import { openPauseEvent, closePauseEvent } from '@kilocode/web-shared/lib/kilo-pass/pause-events';
 import { getKiloPassSubscriptionMetadata } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-metadata';
 import { getStripeEndedAtIso } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-utils';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import type Stripe from 'stripe';
 import {
   KiloPassAuditLogAction,
@@ -48,6 +48,7 @@ export async function handleKiloPassSubscriptionEvent(params: {
   }
 
   let wasDuplicateDelivery = false;
+  const stripe = await getStripeClient();
 
   try {
     await db.transaction(async tx => {

@@ -1,4 +1,4 @@
-import { bot } from '@/lib/bot';
+import { getBot, getBotState, restoreBotThread } from '@/lib/bot';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { captureException } from '@sentry/nextjs';
 import { after } from 'next/server';
@@ -13,9 +13,9 @@ import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
 } from '@/lib/bot/platform-helpers';
-import { botPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import { processLinkedMessage } from '@/lib/bot/run';
-import { Message, ThreadImpl, type Thread } from 'chat';
+import { Message, type Thread } from 'chat';
 import type { User } from '@kilocode/db';
 
 const LINK_ACCOUNT_PATH = '/api/chat/link-account';
@@ -97,8 +97,9 @@ async function verifyLinkRequest(token: string | null) {
     };
   }
 
-  await bot.initialize();
-  const linkPayload = await verifyLinkToken(bot.getState(), token);
+  const state = getBotState();
+  await state.connect();
+  const linkPayload = await verifyLinkToken(state, token);
 
   if (!linkPayload) {
     return {
@@ -113,7 +114,7 @@ async function verifyLinkRequest(token: string | null) {
 
   const { identity } = linkPayload;
 
-  if (!botPlatforms.require(identity.platform).usesGenericLinkAccountRoute) {
+  if (!(await getBotPlatform(identity.platform)).usesGenericLinkAccountRoute) {
     return {
       ok: false as const,
       response: errorPage(
@@ -124,7 +125,7 @@ async function verifyLinkRequest(token: string | null) {
     };
   }
 
-  return { ok: true as const, token, linkPayload };
+  return { ok: true as const, token, linkPayload, state };
 }
 
 /**
@@ -243,7 +244,7 @@ export async function POST(request: Request) {
     return checked.response;
   }
 
-  const { token, linkPayload } = checked;
+  const { token, linkPayload, state } = checked;
   const { contextKey, identity, thread, message } = linkPayload;
 
   const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
@@ -263,9 +264,13 @@ export async function POST(request: Request) {
     return errorPage('Access Denied', access.error, 403);
   }
 
+  const bot = await getBot(identity.platform);
+  await bot.initialize();
+  const linkedThread = restoreBotThread(bot, thread);
+
   // Consume before writing so a link completes exactly once, even when two
   // requests for the same token arrive together.
-  if (!(await consumeLinkAccountContext(bot.getState(), contextKey))) {
+  if (!(await consumeLinkAccountContext(state, contextKey))) {
     return errorPage(
       'Link Already Used',
       'This link has already been used. Please go back to your chat and mention Kilo again to get a new link.',
@@ -273,11 +278,9 @@ export async function POST(request: Request) {
     );
   }
 
-  await linkKiloUser(bot.getState(), identity, user.id);
+  await linkKiloUser(state, identity, user.id);
 
-  after(() =>
-    reprocessLinkedMessage(identity, ThreadImpl.fromJSON(thread), Message.fromJSON(message), user)
-  );
+  after(() => reprocessLinkedMessage(identity, linkedThread, Message.fromJSON(message), user));
 
   return page(
     'Account linked',
@@ -296,7 +299,9 @@ async function reprocessLinkedMessage(
     const platformIntegration = await getPlatformIntegration(identity);
     if (!platformIntegration) return;
 
-    await botPlatforms.require(platformIntegration.platform).withAuthContext({
+    await (
+      await getBotPlatform(thread.adapter)
+    ).withAuthContext({
       platformIntegration,
       fn: async () => {
         await processLinkedMessage({

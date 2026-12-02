@@ -3,9 +3,8 @@ import type { chatWebhookRpcSchema, KiloChatEventName, KiloChatEventOf } from '@
 import type {
   ClearBadgeBucketForUserInput,
   ClearBadgeBucketForUserOutput,
-  SendPushForConversationInput,
-  SendPushForConversationOutput,
 } from '@kilocode/notifications';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 
 // Augment the wrangler-generated Env with RPC method signatures for service
 // bindings. `worker-configuration.d.ts` types these as plain Fetcher; this
@@ -30,13 +29,15 @@ declare global {
       ): Promise<boolean>;
     };
     NOTIFICATIONS: Fetcher & {
-      sendPushForConversation(
-        input: SendPushForConversationInput
-      ): Promise<SendPushForConversationOutput>;
       clearBadgeBucketForUser(
         input: ClearBadgeBucketForUserInput
       ): Promise<ClearBadgeBucketForUserOutput>;
     };
+    // Which user bearer families `/v1/*` accepts (`@kilocode/worker-uts-auth`); unset is
+    // `legacy-only`. The feed binding (entrypoint `FeedReader`, `props.caller` "kilo-chat") joins
+    // wrangler.jsonc with the activation change, once the UTS feed Worker is deployed.
+    USER_BEARER_ACCEPT?: string;
+    UTS_FEED?: UtsFeedBinding;
   }
 }
 

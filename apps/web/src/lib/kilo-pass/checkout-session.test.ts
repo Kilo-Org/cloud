@@ -28,14 +28,15 @@ import {
 } from '@kilocode/db/schema';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     checkout: {
       sessions: { list: jest.fn(), expire: jest.fn() },
     },
     subscriptions: { list: jest.fn() },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
 
 type StripeClientMock = {
   client: {

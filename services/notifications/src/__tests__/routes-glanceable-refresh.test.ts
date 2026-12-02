@@ -10,6 +10,7 @@ type Scope = { userId: string; organizationId: string | null };
 function setupRoute() {
   const refreshes: Scope[] = [];
   const serviceEnv = {
+    WORKER_ENV: 'development',
     INTERNAL_API_SECRET: { get: async () => TEST_INTERNAL_SECRET },
     NOTIFICATION_CHANNEL_DO: {
       idFromName: (userId: string) => userId,

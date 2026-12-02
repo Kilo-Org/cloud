@@ -10,11 +10,13 @@ import { z } from 'zod';
 import { getPgDb } from './db/pg.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { verifyRuntimeCredentialProxyHandle } from './runtime-credential-proxy.js';
+import { parseRuntimeProxyOriginProof } from './runtime-credential-proxy-origin.js';
 import { withDORetry } from './utils/do-retry.js';
 import type { Env } from './types.js';
 
 const requestSchema = z.strictObject({
   handle: z.string().min(1).max(4096),
+  originProof: z.string().max(256).optional(),
   sessionID: z
     .string()
     .regex(/^ses_[A-Za-z0-9_-]+$/)
@@ -43,15 +45,23 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     const parsed = requestSchema.safeParse(input);
     if (!parsed.success) return null;
     const { handle, sessionID } = parsed.data;
-    const claims = await verifyRuntimeCredentialProxyHandle(this.env, handle);
+    const originProof = parseRuntimeProxyOriginProof(parsed.data.originProof);
+    const claims = await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx);
     if (!claims) return null;
     const credential = await withDORetry(
       () => getSandboxSessionStub(this.env, claims.userId, claims.sessionId),
-      stub => stub.resolveRuntimeCredentialProxyGrant(handle),
+      // The token is not forwarded: this reads only the grant's identity.
+      async stub => stub.resolveRuntimeCredentialProxyGrant(handle, originProof, 'session-ingest'),
       'resolveSessionSyncUploadAuthorization',
       retryConfig
     );
-    if (!credential || credential.runtimeAuthorization.userId !== claims.userId) return null;
+    if (
+      !credential ||
+      'type' in credential ||
+      credential.runtimeAuthorization.userId !== claims.userId
+    ) {
+      return null;
+    }
     // The handle signature binds its own root; scope members only add roots.
     const roots = [
       ...new Set([claims.kiloSessionId, ...(credential.scopeView?.memberRootKiloSessionIds ?? [])]),

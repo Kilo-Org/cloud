@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { signOut } from 'next-auth/react';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { z } from 'zod';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -10,14 +10,26 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Checkbox } from '@/components/ui/checkbox';
 import { CheckCircle2, XCircle, Loader2, Shield, LogOut } from 'lucide-react';
 import {
+  closeDeviceAuthWindow,
   closeDeviceAuthWindowIfAppMode,
   getDeviceAuthOutcomeHeaderClassName,
   getDeviceAuthShellClassName,
   getDeviceAuthSignInUrl,
 } from './device-auth-url';
 import type { RequestingClient } from '@/lib/device-auth/requesting-client';
+import { deviceAuthRefusalCopy } from '@/lib/device-auth/refusal-codes';
+import { displaySafeText } from '@kilocode/app-shared/display-text';
 import type { DeviceAuthPendingLink } from '@/lib/device-auth/device-auth';
 import { getProviderById } from '@/lib/auth/provider-metadata';
+import {
+  SignInMethodCodeDialog,
+  type SignInMethodChallenge,
+} from '@/components/profile/SignInMethodCodeDialog';
+import {
+  SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES,
+  SignInMethodChangeRefusedError,
+  isSignInMethodChangeRefusalCode,
+} from '@/lib/auth/sign-in-method-change-codes';
 
 type DeviceAuthClientProps = {
   code: string;
@@ -36,12 +48,41 @@ type DeviceAuthClientProps = {
 
 const apiErrorSchema = z.object({
   error: z.string().optional(),
+  message: z.string().optional(),
 });
 
-async function getApiErrorMessage(response: Response, fallback: string): Promise<string> {
+/**
+ * The refusal a route answered with: the stable code and the diagnostic copy.
+ * The code decides the page's copy, so the same refusal reads the same way here
+ * whatever sentence the server happened to carry.
+ */
+export type ApiRefusal = { code?: string; message?: string };
+
+type ApprovalResult = { ok: true } | { ok: false; status: number; refusal: ApiRefusal };
+
+async function readApiRefusal(response: Response): Promise<ApiRefusal> {
   const data: unknown = await response.json().catch(() => null);
   const parsed = apiErrorSchema.safeParse(data);
-  return parsed.success ? (parsed.data.error ?? fallback) : fallback;
+  if (!parsed.success) return {};
+  return {
+    ...(parsed.data.error ? { code: parsed.data.error } : {}),
+    ...(parsed.data.message ? { message: parsed.data.message } : {}),
+  };
+}
+
+/**
+ * The sentence the error card shows for a route refusal. The shared copy for a
+ * known code wins, so the same refusal always reads the same way; a route that
+ * still answers prose in `error` keeps its own sentence.
+ */
+export function refusalMessage(refusal: ApiRefusal, fallback: string): string {
+  if (refusal.code) {
+    const copy = deviceAuthRefusalCopy(refusal.code);
+    if (copy) return copy;
+  }
+  // A route that still answers prose in `error` has no code to map, so show the
+  // sentence it sent before falling back to the caller's own copy.
+  return refusal.message ?? refusal.code ?? fallback;
 }
 
 function getUserInitials(name: string): string {
@@ -52,6 +93,24 @@ function getUserInitials(name: string): string {
     return `${first}${last}`.toUpperCase();
   }
   return name.slice(0, 2).toUpperCase();
+}
+
+/**
+ * The end of an app-mode outcome. The request came from the Kilo app, which
+ * opened this page in a browser, so closing it returns the person to where they
+ * started. A browser is free to ignore `window.close()` on a tab that a script
+ * did not open, so the control stays on screen: it retries the close, and it
+ * tells the person they can dismiss the page themselves.
+ */
+export function DeviceAuthAppReturn() {
+  return (
+    <CardContent className="flex flex-col items-center gap-2">
+      <Button variant="outline" className="pointer-coarse:min-h-11" onClick={closeDeviceAuthWindow}>
+        Return to the app
+      </Button>
+      <p className="text-muted-foreground text-sm">You can close this window</p>
+    </CardContent>
+  );
 }
 
 export function DeviceAuthClient({
@@ -72,75 +131,110 @@ export function DeviceAuthClient({
   // No preselected attach: the approver chooses whether the pending link is
   // added, and Authorize stays disabled until they do.
   const [addPendingLink, setAddPendingLink] = useState<boolean | null>(null);
+  const [isCodeDialogOpen, setIsCodeDialogOpen] = useState(false);
+  const [codeChallenge, setCodeChallenge] = useState<SignInMethodChallenge | null>(null);
 
   const displayName = user.name.trim() || user.email;
   const shellClassName = getDeviceAuthShellClassName(isAppMode);
   const outcomeHeaderClassName = getDeviceAuthOutcomeHeaderClassName();
 
-  const handleSignOut = async () => {
-    setIsSigningOut(true);
+  const signOutBrowser = useBrowserSignOut();
 
-    try {
-      await fetch('/api/auth/revoke-web-session', { method: 'POST' });
-    } finally {
-      await signOut({ callbackUrl: getDeviceAuthSignInUrl(code, { app: isAppMode }) });
-    }
-  };
+  const handleSignOut = () =>
+    signOutBrowser({
+      callbackUrl: getDeviceAuthSignInUrl(code, { app: isAppMode }),
+      revokeAllBrowsers: true,
+      onStart: () => setIsSigningOut(true),
+      onUnfinished: () => setIsSigningOut(false),
+    });
 
   const redirectToSignIn = () => {
     window.location.assign(getDeviceAuthSignInUrl(code, { app: isAppMode }));
   };
 
+  const postApproval = async (emailedCode?: {
+    code: string;
+    challengeId: string;
+  }): Promise<ApprovalResult> => {
+    const response = await fetch('/api/device-auth/tokens', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        code,
+        ...(requestingClient ? { confirmed_client_id: requestingClient.clientId } : {}),
+        ...(pendingLink ? { add_pending_link: addPendingLink === true } : {}),
+        ...(emailedCode
+          ? {
+              pending_link_code: emailedCode.code,
+              pending_link_challenge_id: emailedCode.challengeId,
+            }
+          : {}),
+      }),
+    });
+    if (response.ok) return { ok: true };
+    return { ok: false, status: response.status, refusal: await readApiRefusal(response) };
+  };
+
+  const showApproval = (result: ApprovalResult) => {
+    if (result.ok) {
+      setStatus('success');
+      closeDeviceAuthWindowIfAppMode(isAppMode);
+      return;
+    }
+    if (result.status === 401) {
+      redirectToSignIn();
+      return;
+    }
+    setStatus('error');
+    setErrorMessage(refusalMessage(result.refusal, 'Failed to authorize device'));
+  };
+
+  // Adding a pending link to an existing account is a sign-in method link, so
+  // the approval carries the code emailed for it, like Connected accounts.
+  const needsEmailedCode = pendingLink?.needsEmailedCode === true && addPendingLink === true;
+
+  const approveWithEmailedCode = async (emailedCode: string, challengeId: string) => {
+    const result = await postApproval({ code: emailedCode, challengeId });
+    // A code refusal goes back to the dialog, which shows it there.
+    const refusalCode = result.ok ? undefined : result.refusal.code;
+    if (refusalCode && isSignInMethodChangeRefusalCode(refusalCode)) {
+      throw new SignInMethodChangeRefusedError(refusalCode);
+    }
+    showApproval(result);
+  };
+
   const handleAuthorize = async (approved: boolean) => {
+    if (approved && needsEmailedCode) {
+      setIsCodeDialogOpen(true);
+      return;
+    }
     setStatus('loading');
     setErrorMessage('');
 
     if (approved) {
-      // Approve: POST to /api/device-auth/tokens
-      const response = await fetch('/api/device-auth/tokens', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          code,
-          ...(requestingClient ? { confirmed_client_id: requestingClient.clientId } : {}),
-          ...(pendingLink ? { add_pending_link: addPendingLink === true } : {}),
-        }),
-      });
-
-      if (!response.ok) {
-        if (response.status === 401) {
-          redirectToSignIn();
-          return;
-        }
-        setStatus('error');
-        setErrorMessage(await getApiErrorMessage(response, 'Failed to authorize device'));
-        return;
-      }
-    } else {
-      // Deny: DELETE to /api/device-auth/codes/:code
-      const response = await fetch(`/api/device-auth/codes/${code}`, {
-        method: 'DELETE',
-        headers: {
-          'x-device-auth-viewer-token': viewerToken,
-        },
-      });
-
-      if (!response.ok) {
-        if (response.status === 401) {
-          redirectToSignIn();
-          return;
-        }
-        setStatus('error');
-        setErrorMessage(await getApiErrorMessage(response, 'Failed to deny device'));
-        return;
-      }
-      setStatus('denied');
-      closeDeviceAuthWindowIfAppMode(isAppMode);
+      showApproval(await postApproval());
       return;
     }
-    setStatus('success');
+    // Deny: DELETE to /api/device-auth/codes/:code
+    const response = await fetch(`/api/device-auth/codes/${code}`, {
+      method: 'DELETE',
+      headers: {
+        'x-device-auth-viewer-token': viewerToken,
+      },
+    });
+
+    if (!response.ok) {
+      if (response.status === 401) {
+        redirectToSignIn();
+        return;
+      }
+      setStatus('error');
+      setErrorMessage(refusalMessage(await readApiRefusal(response), 'Failed to deny device'));
+      return;
+    }
+    setStatus('denied');
     closeDeviceAuthWindowIfAppMode(isAppMode);
   };
 
@@ -153,8 +247,11 @@ export function DeviceAuthClient({
               <CheckCircle2 className="h-10 w-10 text-green-600 dark:text-green-400" />
             </div>
             <CardTitle>Authorization Successful</CardTitle>
-            <CardDescription>You can now close this window</CardDescription>
+            <CardDescription>
+              {isAppMode ? 'Return to the app to continue.' : 'You can now close this window'}
+            </CardDescription>
           </CardHeader>
+          {isAppMode ? <DeviceAuthAppReturn /> : null}
         </Card>
       </div>
     );
@@ -169,8 +266,11 @@ export function DeviceAuthClient({
               <XCircle className="h-10 w-10 text-red-600 dark:text-red-400" />
             </div>
             <CardTitle>Authorization Denied</CardTitle>
-            <CardDescription>You can now close this window</CardDescription>
+            <CardDescription>
+              {isAppMode ? 'Return to the app to try again.' : 'You can now close this window'}
+            </CardDescription>
           </CardHeader>
+          {isAppMode ? <DeviceAuthAppReturn /> : null}
         </Card>
       </div>
     );
@@ -187,6 +287,7 @@ export function DeviceAuthClient({
             <CardTitle>Authorization Failed</CardTitle>
             <CardDescription>{errorMessage}</CardDescription>
           </CardHeader>
+          {isAppMode ? <DeviceAuthAppReturn /> : null}
         </Card>
       </div>
     );
@@ -258,15 +359,19 @@ export function DeviceAuthClient({
               data-testid="requesting-client"
             >
               <p className="text-sm font-medium">Requesting app</p>
-              <p className="text-sm break-words">{requestingClient.clientName}</p>
+              <p className="text-sm break-words">{displaySafeText(requestingClient.clientName)}</p>
               <dl className="text-muted-foreground space-y-1 text-xs">
                 <div className="flex gap-2">
                   <dt className="shrink-0">Redirects to</dt>
-                  <dd className="font-mono break-all">{requestingClient.redirectOrigin}</dd>
+                  <dd className="font-mono break-all">
+                    {displaySafeText(requestingClient.redirectOrigin)}
+                  </dd>
                 </div>
                 <div className="flex gap-2">
                   <dt className="shrink-0">Client ID</dt>
-                  <dd className="font-mono break-all">{requestingClient.clientId}</dd>
+                  <dd className="font-mono break-all">
+                    {displaySafeText(requestingClient.clientId)}
+                  </dd>
                 </div>
               </dl>
               <p className="text-muted-foreground text-xs">
@@ -299,6 +404,11 @@ export function DeviceAuthClient({
                 This app also asks to add {getProviderById(pendingLink.provider).name} (
                 {pendingLink.displayName || pendingLink.email}) to your account
               </p>
+              {pendingLink.needsEmailedCode ? (
+                <p className="text-muted-foreground text-xs">
+                  To add it, enter the code we email to {user.email}.
+                </p>
+              ) : null}
               <div className="space-y-2">
                 <div className="flex items-start gap-2 pointer-coarse:min-h-11">
                   <input
@@ -388,6 +498,25 @@ export function DeviceAuthClient({
           </div>
         </CardContent>
       </Card>
+      {/* Mounted only while open, like the Connected accounts cards; the page
+          keeps the last code, so reopening reuses it. */}
+      {pendingLink?.needsEmailedCode && isCodeDialogOpen ? (
+        <SignInMethodCodeDialog
+          open
+          change="link"
+          provider={pendingLink.provider}
+          challenge={codeChallenge}
+          onChallengeChange={setCodeChallenge}
+          onOpenChange={setIsCodeDialogOpen}
+          onError={pageError => {
+            setStatus('error');
+            setErrorMessage(
+              SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[pageError] ?? 'Failed to authorize device'
+            );
+          }}
+          onVerified={approveWithEmailedCode}
+        />
+      ) : null}
     </div>
   );
 }

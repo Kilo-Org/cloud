@@ -10,11 +10,11 @@ export type DateRange = {
 };
 
 /**
- * Snowflake date-granularity buckets are aligned to UTC calendar days. The
- * server slices `startDate`/`endDate` to `YYYY-MM-DD` for the daily/monthly
- * tiers, so snapping boundaries to UTC midnight keeps the filter window
- * consistent with the buckets the UI will display. Using local midnight would
- * let a negative-offset viewer's "today" span two UTC days.
+ * Day buckets are aligned to UTC calendar days, and the server widens day and
+ * month windows to whole UTC days and months, so snapping boundaries to UTC
+ * midnight keeps the filter window consistent with the buckets the UI will
+ * display. Using local midnight would let a negative-offset viewer's "today"
+ * span two UTC days.
  */
 export function periodToDateRange(period: PeriodOption): DateRange {
   const now = new Date();
@@ -48,6 +48,60 @@ export function periodToDateRange(period: PeriodOption): DateRange {
       break;
   }
   return { startDate: start.toISOString(), endDate: end };
+}
+
+/** The window of built usage history, which the server clamps every query to. */
+export type UsageCoverage = DateRange;
+
+/**
+ * Whether a window starts before built usage history does, so part of it is
+ * not shown. A window whose recent end is not built yet does not count,
+ * because those hours are only delayed. With no history built at all, every
+ * window does.
+ */
+export function rangeStartsBeforeCoverage(
+  range: DateRange,
+  coverage: UsageCoverage | null
+): boolean {
+  if (!coverage) return true;
+  return Date.parse(range.startDate) < Date.parse(coverage.startDate);
+}
+
+export type UsageCoverageState = {
+  coverage: UsageCoverage | null;
+  /** The scope existed before coverage starts, so earlier usage is likely not built yet. */
+  historyIncomplete: boolean;
+};
+
+/**
+ * Built usage history for the dashboard's scope: the caller's account, one
+ * organization, or the "All Organizations" aggregate.
+ */
+export function useUsageCoverage(scope: {
+  organizationId: string | null;
+  organizationIds: string[] | null;
+}) {
+  const trpc = useTRPC();
+  const organizationIds =
+    scope.organizationIds && scope.organizationIds.length > 0 ? scope.organizationIds : undefined;
+  return useQuery({
+    ...trpc.usageAnalytics.getCoverage.queryOptions(
+      organizationIds
+        ? { organizationIds }
+        : scope.organizationId
+          ? { organizationId: scope.organizationId }
+          : undefined
+    ),
+    // The server caches coverage for 5 minutes and new hours land every 15.
+    staleTime: 5 * 60 * 1000,
+    select: (data): UsageCoverageState => ({
+      coverage:
+        data.startDate && data.endDate
+          ? { startDate: data.startDate, endDate: data.endDate }
+          : null,
+      historyIncomplete: data.historyIncomplete,
+    }),
+  });
 }
 
 /**
@@ -132,6 +186,12 @@ type CommonArgs = {
   filters: UsageFilters;
   /** Personal-context narrowing; ignored when `organizationId` is set. */
   personalScope?: PersonalScope;
+  /**
+   * Accept totals that leave out history not built yet. Only for views that
+   * say so themselves, such as the dashboard's backfill notice; without it a
+   * range starting before built history fails instead of looking complete.
+   */
+  allowPartialHistory?: boolean;
   /** Org-scope narrowing; ignored when `organizationId` is not set. */
   viewAs?: ViewAs;
 };
@@ -168,6 +228,7 @@ function commonFilters(args: CommonArgs) {
     organizationIds,
     personalScope: args.personalScope ?? 'personal-only',
     viewAs: args.viewAs ?? 'self',
+    allowPartialHistory: args.allowPartialHistory,
     ...pickFiltersInput(args.filters),
   };
 }
@@ -232,6 +293,17 @@ export function useUsageTable(
       groupBy: args.groupBy,
       limit: args.limit ?? 1000,
     }),
+    enabled: args.enabled ?? true,
+  });
+}
+
+export function useBenchmarkCharges(args: CommonArgs & { enabled?: boolean }) {
+  const trpc = useTRPC();
+  // Every sidebar filter applies, including the project filter. A project
+  // filter that names a real workspace therefore leaves this view empty
+  // instead of showing pools that the filter excluded.
+  return useQuery({
+    ...trpc.usageAnalytics.getBenchmarkCharges.queryOptions(commonFilters(args)),
     enabled: args.enabled ?? true,
   });
 }

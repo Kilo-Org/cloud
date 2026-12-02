@@ -3,32 +3,24 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Zaman wakilin naka yana da sabuntawa",
-      "chatMessage": "Kana da sabon saƙo",
-      "instanceLifecycle": "Misalin naka yana da sabuntawa",
-      "scheduledAction": "Wani aiki da aka tsara yana da sabuntawa",
-      "lowBalance": "Ma'auninka yana buƙatar kulawa",
-      "spendAlert": "Kashewar ku na buƙatar kulawa",
+      "lowBalance": "Ragowar kuɗinka tana buƙatar kulawa",
+      "spendAlert": "Kashewarka tana buƙatar kulawa",
       "securityFinding": "Wani binciken tsaro yana buƙatar kulawa",
       "securityUpdate": "Wani duban tsaro yana da sabuntawa",
-      "activeAgentsGlanceable": "Wakilai da ke aiki suna da sabuntawa"
+      "agentBriefing": "Rahoton ayyukan wakilin coding naka ya shirya",
+      "activeAgentsGlanceable": "Wakilai da ke aiki suna da sabuntawa",
+      "accountSecurity": "An sami ayyukan tsaro a asusunka"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Babu Suna",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
     "lowBalance": {
-      "title": "Faɗakarwar ƙarancin ma'auni",
-      "body": "Ma'aunin {{organizationName}} ya faɗi ƙasa da ${{minimumBalanceUsd}}"
+      "title": "Faɗakarwar ƙarancin kuɗi",
+      "body": "Ragowar kuɗin {{organizationName}} ta faɗi ƙasa da ${{minimumBalanceUsd}}"
     },
     "spendAlert": {
       "title": "Faɗakarwar kashewa",
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Sabon binciken tsaro ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Mai tsanani",
+      "high": "Babba",
+      "medium": "Matsakaici",
+      "low": "Ƙarami"
+    },
     "securityFindingSlaWarning": {
       "title": "Faɗakarwar SLA"
     },
     "securityFindingSlaBreach": {
       "title": "Ƙetare SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Wani duban tsaro yana da sabuntawa"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} a shirye",
-      "body": "Danna don fara tattaunawa."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} ya gaza farawa",
-      "body": "Farkawa ta gaza."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} za a sake kunna shi ba da daɗewa ba",
-      "body": "An tsara sake kunnawa a {{when}}."
-    },
-    "restartCancelled": {
-      "title": "An soke sake kunnawa na {{instanceName}}",
-      "body": "An soke sake kunnawar da aka tsara a baya."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} za a haɓaka shi ba da daɗewa ba",
-      "bodyWithTag": "Haɓaka zuwa {{targetImageTag}} a {{when}}.",
-      "bodyWithoutTag": "Haɓakawa da aka tsara a {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "An soke haɓakawar {{instanceName}}",
-      "body": "An soke haɓakawar da aka tsara a baya."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "An ƙara maɓallin shiga a asusunka"
+      },
+      "passkeyRemoved": {
+        "title": "An cire maɓallin shiga daga asusunka"
+      },
+      "signInMethodLinked": {
+        "title": "An ƙara hanyar shiga a asusunka"
+      },
+      "signInMethodUnlinked": {
+        "title": "An cire hanyar shiga daga asusunka"
+      },
+      "deviceSignInApproved": {
+        "title": "An amince da shiga daga na’ura"
+      },
+      "apiKeyReset": {
+        "title": "An sake saita alamar API"
+      },
+      "browserSessionsRevoked": {
+        "title": "An fita daga dukkan masu bincike"
+      },
+      "deviceSessionRevoked": {
+        "title": "An fitar da na’ura daga asusunka"
+      },
+      "signInResetBySupport": {
+        "title": "Tallafin Kilo ya sake saita shiga"
+      },
+      "newSignIn": {
+        "title": "Sabon shiga a asusunka"
+      },
+      "body": {
+        "deviceAndLocation": "Daga {{device}} kusa da {{location}}. Ba kai ba ne? Duba tsaron asusunka yanzu.",
+        "device": "Daga {{device}}. Ba kai ba ne? Duba tsaron asusunka yanzu.",
+        "location": "Kusa da {{location}}. Ba kai ba ne? Duba tsaron asusunka yanzu.",
+        "unknown": "Ba kai ba ne? Duba tsaron asusunka yanzu.",
+        "selfNamedDevice": "Daga na'urar da ta kira kanta \"{{name}}\". Ba kai ba ne? Duba tsaron asusunka yanzu.",
+        "support": "Tallafin Kilo ne ya yi wannan. Idan ba kai ka nema ba, tuntuɓi tallafi."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Zaman Kilo naka a shirye don sarrafawa daga wayarka"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

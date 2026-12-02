@@ -2,14 +2,13 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   buildAppReturnOutcomeView,
+  INSTALLATION_LISTING_TOO_LARGE_MESSAGE,
+} from './github-app-outcome';
+import {
   buildGitHubManagementInput,
   getGitHubUserConnectionErrorMessage,
   GitHubIntegrationDetails,
 } from './GitHubIntegrationDetails';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-oauth-signing-secret',
-}));
 
 describe('GitHub user-connect recovery copy', () => {
   test.each([
@@ -276,6 +275,31 @@ describe('GitHubIntegrationDetails fromApp outcome CTA behavior', () => {
     expect(view.href).toBe('/cloud/sessions?error=github_authorization_required');
   });
 
+  it('retryable listing over the bound: Try again with the listing-bound copy', () => {
+    expect(buildAppReturnOutcomeView({ error: 'installation_listing_too_large' })).toEqual({
+      kind: 'retryable',
+      title: 'Installation failed',
+      description: INSTALLATION_LISTING_TOO_LARGE_MESSAGE,
+      cta: 'Try again',
+      href: '/cloud/sessions?error=installation_listing_too_large',
+    });
+  });
+
+  it('retryable listing over the bound: return href carries organizationId for app retry', () => {
+    expect(
+      buildAppReturnOutcomeView({
+        error: 'installation_listing_too_large',
+        organizationId: 'org-123',
+      })
+    ).toEqual({
+      kind: 'retryable',
+      title: 'Installation failed',
+      description: INSTALLATION_LISTING_TOO_LARGE_MESSAGE,
+      cta: 'Try again',
+      href: '/cloud/sessions?error=installation_listing_too_large&organizationId=org-123',
+    });
+  });
+
   it('non-retryable admin error: Back and no retry', () => {
     expect(buildAppReturnOutcomeView({ error: 'not_installation_admin' })).toEqual({
       kind: 'blocked',
@@ -319,6 +343,18 @@ describe('GitHubIntegrationDetails fromApp outcome CTA behavior', () => {
     expect(view.kind).toBe('blocked');
     expect(view.cta).toBe('Back');
     expect(view.description).toContain('different account');
+  });
+
+  it('non-retryable start refusal: Back, no retry, names who can start the install', () => {
+    const view = buildAppReturnOutcomeView({ error: 'installation_start_refused' });
+    expect(view.kind).toBe('blocked');
+    expect(view.cta).toBe('Back');
+    expect(view.title).toBe('Cannot complete installation');
+    expect(view.description).toBe(
+      'This installation could not be started from this account. An organization owner or admin can start it; if the organization already holds its installation, they can manage it in GitHub.'
+    );
+    expect(view.description).not.toContain('Try again');
+    expect(view.href).toBe('/cloud/sessions?error=installation_start_refused');
   });
 
   it('success takes precedence over error, and pending over error (callback ordering)', () => {

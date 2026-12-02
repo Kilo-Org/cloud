@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Din agentsession har en opdatering",
-      "chatMessage": "Du har en ny besked",
-      "instanceLifecycle": "Din instans har en opdatering",
-      "scheduledAction": "En planlagt handling har en opdatering",
       "lowBalance": "Din saldo kræver opmærksomhed",
       "spendAlert": "Dit forbrug kræver opmærksomhed",
       "securityFinding": "Et sikkerhedsfund kræver opmærksomhed",
       "securityUpdate": "En sikkerhedskontrol har en opdatering",
-      "activeAgentsGlanceable": "Aktive agenter har en opdatering"
+      "agentBriefing": "Din agentbriefing er klar",
+      "activeAgentsGlanceable": "Aktive agenter har en opdatering",
+      "accountSecurity": "Der har været sikkerhedsaktivitet på din konto"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Uden titel",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Nyt sikkerhedsfund ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritisk",
+      "high": "Høj",
+      "medium": "Middel",
+      "low": "Lav"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA-advarsel"
     },
     "securityFindingSlaBreach": {
       "title": "SLA-overtrædelse"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "En sikkerhedskontrol har en opdatering"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} er klar",
-      "body": "Tryk for at starte chatten."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} kunne ikke startes",
-      "body": "Start mislykkedes."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} genstarter snart",
-      "body": "Planlagt til genstart kl. {{when}}."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} genstart annulleret",
-      "body": "Den tidligere planlagte genstart er blevet annulleret."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} opgraderes snart",
-      "bodyWithTag": "Opgrader til {{targetImageTag}} kl. {{when}}.",
-      "bodyWithoutTag": "Planlagt opgradering kl. {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} opgradering annulleret",
-      "body": "Den tidligere planlagte opgradering er blevet annulleret."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Adgangsnøgle tilføjet til din konto"
+      },
+      "passkeyRemoved": {
+        "title": "Adgangsnøgle fjernet fra din konto"
+      },
+      "signInMethodLinked": {
+        "title": "Loginmetode tilføjet til din konto"
+      },
+      "signInMethodUnlinked": {
+        "title": "Loginmetode fjernet fra din konto"
+      },
+      "deviceSignInApproved": {
+        "title": "Login fra enhed godkendt"
+      },
+      "apiKeyReset": {
+        "title": "API-token nulstillet"
+      },
+      "browserSessionsRevoked": {
+        "title": "Logget ud af alle browsere"
+      },
+      "deviceSessionRevoked": {
+        "title": "Enhed logget ud af din konto"
+      },
+      "signInResetBySupport": {
+        "title": "Login nulstillet af Kilo-support"
+      },
+      "newSignIn": {
+        "title": "Nyt login på din konto"
+      },
+      "body": {
+        "deviceAndLocation": "Fra {{device}} nær {{location}}. Var det ikke dig? Gennemgå din kontosikkerhed nu.",
+        "device": "Fra {{device}}. Var det ikke dig? Gennemgå din kontosikkerhed nu.",
+        "location": "Nær {{location}}. Var det ikke dig? Gennemgå din kontosikkerhed nu.",
+        "unknown": "Var det ikke dig? Gennemgå din kontosikkerhed nu.",
+        "selfNamedDevice": "Fra en enhed, der kaldte sig selv \"{{name}}\". Var det ikke dig? Gennemgå din kontosikkerhed nu.",
+        "support": "Udført af Kilo-support. Har du ikke bedt om det, så kontakt support."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Din Kilo-session er klar til at blive styret fra din telefon"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Is-sessjoni tal-aġent tiegħek għandha aġġornament",
-      "chatMessage": "Għandek messaġġ ġdid",
-      "instanceLifecycle": "L-instance tiegħek għandha aġġornament",
-      "scheduledAction": "Azzjoni skedata għandha aġġornament",
       "lowBalance": "Il-bilanċ tiegħek għandu bżonn attenzjoni",
       "spendAlert": "L-infiq tiegħek għandu bżonn attenzjoni",
       "securityFinding": "Seba ta' sigurtà għandu bżonn attenzjoni",
       "securityUpdate": "Verifika tas-sigurtà għandha aġġornament",
-      "activeAgentsGlanceable": "L-aġenti attivi għandhom aġġornament"
+      "agentBriefing": "Il-briefing tal-aġent tiegħek huwa lest",
+      "activeAgentsGlanceable": "L-aġenti attivi għandhom aġġornament",
+      "accountSecurity": "Kien hemm attività ta’ sigurtà fuq il-kont tiegħek"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Mingħajr titlu",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Seba ta' sigurtà ġdid ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritiku",
+      "high": "Għoli",
+      "medium": "Medju",
+      "low": "Baxx"
+    },
     "securityFindingSlaWarning": {
       "title": "Twissija tal-SLA"
     },
     "securityFindingSlaBreach": {
       "title": "Ksur tal-SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Verifika tas-sigurtà għandha aġġornament"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} lest",
-      "body": "Tektek biex tibda tħaddet."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} fallejt jibda",
-      "body": "Il-bidu fallejt."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} dalwaqt jerġa' jibda",
-      "body": "Skedat biex jerġa' jibda fil-{{when}}."
-    },
-    "restartCancelled": {
-      "title": "Ir-restart ta' {{instanceName}} ġie kkanċellat",
-      "body": "Ir-restart li kien skedat qabel ġie kkanċellat."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} dalwaqt jitjieb",
-      "bodyWithTag": "Aġġorna għal {{targetImageTag}} fil-{{when}}.",
-      "bodyWithoutTag": "Aġġornament skedat fil-{{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "L-aġġornament ta' {{instanceName}} ġie kkanċellat",
-      "body": "L-aġġornament li kien skedat qabel ġie kkanċellat."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Ġiet miżjuda passkey mal-kont tiegħek"
+      },
+      "passkeyRemoved": {
+        "title": "Tneħħiet passkey mill-kont tiegħek"
+      },
+      "signInMethodLinked": {
+        "title": "Ġie miżjud metodu ta’ dħul mal-kont tiegħek"
+      },
+      "signInMethodUnlinked": {
+        "title": "Tneħħa metodu ta’ dħul mill-kont tiegħek"
+      },
+      "deviceSignInApproved": {
+        "title": "Id-dħul minn apparat ġie approvat"
+      },
+      "apiKeyReset": {
+        "title": "It-token tal-API ġie ssettjat mill-ġdid"
+      },
+      "browserSessionsRevoked": {
+        "title": "Ħriġt minn kull browser"
+      },
+      "deviceSessionRevoked": {
+        "title": "Apparat ħareġ mill-kont tiegħek"
+      },
+      "signInResetBySupport": {
+        "title": "Is-servizz ta’ appoġġ ta’ Kilo ssettja d-dħul mill-ġdid"
+      },
+      "newSignIn": {
+        "title": "Dħul ġdid fil-kont tiegħek"
+      },
+      "body": {
+        "deviceAndLocation": "Minn {{device}} qrib {{location}}. Ma kontx int? Iċċekkja s-sigurtà tal-kont tiegħek issa.",
+        "device": "Minn {{device}}. Ma kontx int? Iċċekkja s-sigurtà tal-kont tiegħek issa.",
+        "location": "Qrib {{location}}. Ma kontx int? Iċċekkja s-sigurtà tal-kont tiegħek issa.",
+        "unknown": "Ma kontx int? Iċċekkja s-sigurtà tal-kont tiegħek issa.",
+        "selfNamedDevice": "Minn apparat li sejjaħ lilu nnifsu \"{{name}}\". Ma kontx int? Iċċekkja s-sigurtà tal-kont tiegħek issa.",
+        "support": "Sar mis-servizz ta’ appoġġ ta’ Kilo. Jekk ma tlabtx dan, ikkuntattja s-servizz ta’ appoġġ."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Is-sessjoni ta' Kilo tiegħek hi lesta biex tikkontrollaha mit-telefon tiegħek"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

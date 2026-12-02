@@ -185,11 +185,12 @@ test(
         assert.equal((await connection.next('error')).body.code, 'invalid_ticket');
         connection.socket.close();
       }
-      const expired = await mint(a, 'runner', true, 1);
-      await sleep(Math.max(0, Date.parse(expired.expiresAt) - Date.now()) + 30);
+      const expired = await mint(a);
+      await setClock(121000);
       const connection = await connect(a, await mint(a));
       connection.send({ type: 'reauth', ticket: expired.ticket });
       assert.equal((await connection.next('error')).body.code, 'invalid_ticket');
+      await setClock(0);
       const late = await connect(a, await mint(a));
       await setClock(121000);
       const replacement = await mint(a);

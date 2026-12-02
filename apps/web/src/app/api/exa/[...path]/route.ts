@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server';
 import { type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { EXA_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { after } from 'next/server';
 import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
@@ -15,7 +17,7 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { captureException } from '@sentry/nextjs';
 import { describeDatabaseError } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
-import { buildExaUsageRecord } from '@/lib/exa-usage-record';
+import { buildExaUsageRecord, ExaCostAbovePerCallMaximumError } from '@/lib/exa-usage-record';
 import {
   isExaUsageQueueFallbackAvailable,
   queueExaUsageAfterFailedWrite,
@@ -119,7 +121,14 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (!EXA_API_KEY) {
+  let exaApiKey: string;
+  try {
+    exaApiKey = await readServerSecret('EXA_API_KEY');
+  } catch {
+    captureException(new Error('Exa API key read failed'));
+    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+  }
+  if (!exaApiKey) {
     captureException(new Error('EXA_API_KEY is not configured'));
 
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
@@ -169,31 +178,45 @@ export async function POST(request: NextRequest) {
   const featureId = validateFeatureHeader(request.headers.get(FEATURE_HEADER)) ?? undefined;
   const type = typeof requestBody.type === 'string' ? requestBody.type : undefined;
 
-  const response = await fetch(`${EXA_BASE_URL}${exaPath}`, {
-    method: 'POST',
-    headers: {
+  let headers: Headers;
+  try {
+    headers = new Headers({
       'Content-Type': 'application/json',
-      'x-api-key': EXA_API_KEY,
-    },
-    body: JSON.stringify(requestBody),
-    signal: request.signal,
-  });
+      'x-api-key': providerApiKeyHeaderValue(exaApiKey, 'raw'),
+    });
+  } catch {
+    captureException(new Error('Exa authorization header is invalid'));
+    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${EXA_BASE_URL}${exaPath}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(requestBody),
+      signal: request.signal,
+    });
+  } catch {
+    captureException(new Error('Exa upstream request could not be completed'));
+    return NextResponse.json({ error: 'Exa upstream unavailable' }, { status: 502 });
+  }
 
   if (response.status >= 400) {
     console.error(
       `[exa] upstream error: status=${response.status} user=${user.id} path=${exaPath}`
     );
+    void response.body?.cancel().catch(() => {});
+    return wrapInSafeNextResponse(
+      Response.json({ error: 'Exa upstream request failed' }, { status: response.status })
+    );
   }
 
   // Record cost asynchronously after sending the response
   const cloned = response.clone();
-  const usageId = crypto.randomUUID();
+  const usageId = createUsageId();
   const occurredAt = new Date().toISOString();
   after(async () => {
-    if (response.status >= 400) {
-      return;
-    }
-
     let record: ExaUsageRecord | undefined;
     try {
       const body: unknown = await cloned.json();
@@ -212,17 +235,27 @@ export async function POST(request: NextRequest) {
         featureId,
         type,
       });
-      const publicationReserveMs = isExaUsageQueueFallbackAvailable()
+      const publicationReserveMs = (await isExaUsageQueueFallbackAvailable())
         ? EXA_PUBLICATION_RESERVE_MS
         : 0;
       const writeBudgetMs =
         maxDuration * 1_000 - publicationReserveMs - (performance.now() - invocationStartedAt);
       await recordExaUsageWithinDeadline(record, writeBudgetMs);
     } catch (error) {
-      captureException(error, {
+      const stage =
+        error instanceof ExaCostAbovePerCallMaximumError
+          ? 'cost_above_max'
+          : record === undefined
+            ? 'cost_parse'
+            : error instanceof ExaUsageWriteSkippedError
+              ? 'write_skipped'
+              : 'record_write';
+      // The stage is a tag, so alerting keys on `cost_above_max` directly.
+      captureException(stage === 'cost_parse' ? new Error('Exa usage cost parse failed') : error, {
         tags: {
           route: '/api/exa/[...path]',
           exaPath,
+          usage_failure_stage: stage,
         },
         extra: {
           userId: user.id,
@@ -231,15 +264,9 @@ export async function POST(request: NextRequest) {
       });
       const fallback =
         record === undefined ? undefined : await queueExaUsageAfterFailedWrite(record);
-      const described = describeDatabaseError(error);
+      const describedCode = stage === 'cost_parse' ? null : describeDatabaseError(error).code;
       const code =
-        described.code !== null && /^[0-9A-Z]{5}$/.test(described.code) ? described.code : null;
-      const stage =
-        record === undefined
-          ? 'cost_parse'
-          : error instanceof ExaUsageWriteSkippedError
-            ? 'write_skipped'
-            : 'record_write';
+        describedCode !== null && /^[0-9A-Z]{5}$/.test(describedCode) ? describedCode : null;
       console.error('[exa] usage record failed; charge may be unrecorded', {
         exa_path: exaPath,
         payer_kind: organizationId ? 'organization' : 'personal',

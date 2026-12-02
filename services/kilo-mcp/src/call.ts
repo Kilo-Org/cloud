@@ -1,4 +1,5 @@
 import { Validator, type OutputUnit, type SchemaDraft } from '@cfworker/json-schema';
+import { ENVIRONMENT_SETUP_PROCEDURE_PREFIX } from '../../../packages/worker-utils/src/environment-setup-authority';
 import { ORGANIZATION_ID_HEADER } from './auth';
 import { isGuardedRow } from './search';
 import {
@@ -17,6 +18,11 @@ import {
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32000;
+
+export const MCP_DELEGATED_READ_PATHS = {
+  'models.preferred': true,
+  'models.providerNames': true,
+};
 
 /**
  * The one refusal a scoped grant gets for a denied call: a bad authority
@@ -355,8 +361,9 @@ export async function forwardCatalogCall(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  maxResultBytes?: number;
 }): Promise<{ text: string; truncated: boolean }> {
-  return serializeWithCap(await fetchCatalogCall(options));
+  return serializeWithCap(await fetchCatalogCall(options), options.maxResultBytes);
 }
 
 export async function fetchCatalogCall(options: {
@@ -367,6 +374,15 @@ export async function fetchCatalogCall(options: {
   fetchImpl?: typeof fetch;
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
+  if (
+    auth.credential === 'uts' &&
+    (row.kind !== 'query' ||
+      !Object.hasOwn(MCP_DELEGATED_READ_PATHS, row.path) ||
+      isGuardedRow(row) ||
+      input !== undefined)
+  ) {
+    throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
+  }
   assertScopedCall(auth, row.path, input, row.kind);
   const path = row.path;
   const sendInput = input !== undefined && input !== null;
@@ -376,7 +392,8 @@ export async function fetchCatalogCall(options: {
   }
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    Authorization: auth.authorization,
+    Authorization:
+      auth.credential === 'uts' ? await auth.kiloApiAuthorization() : auth.authorization,
   };
   if (auth.organizationId) {
     headers[ORGANIZATION_ID_HEADER] = auth.organizationId;
@@ -394,7 +411,7 @@ export async function fetchCatalogCall(options: {
           headers: { ...headers, 'Content-Type': 'application/json' },
           body: JSON.stringify(sendInput ? input : {}),
         }
-      : { method: 'GET', headers };
+      : { method: 'GET', headers, ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}) };
 
   let response: Response;
   try {
@@ -486,6 +503,7 @@ export async function callCatalogEndpoint(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  maxResultBytes?: number;
 }): Promise<{ text: string; truncated: boolean }> {
   const { catalog, path, input, auth } = options;
   const row = catalogRowFor(catalog, path);
@@ -505,7 +523,7 @@ export async function callCatalogEndpoint(options: {
   }
 
   let inputSchema: Record<string, unknown>;
-  if (scopedSchema !== undefined) {
+  if (scopedSchema !== undefined && !path.startsWith(ENVIRONMENT_SETUP_PROCEDURE_PREFIX)) {
     inputSchema = scopedSchema;
   } else {
     if (!row) {
@@ -543,6 +561,7 @@ export async function callCatalogEndpoint(options: {
     auth,
     webBaseUrl: options.webBaseUrl,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.maxResultBytes ? { maxResultBytes: options.maxResultBytes } : {}),
   });
 }
 

@@ -8,7 +8,8 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   warnExceptInTest: (...args: unknown[]) => mockWarnExceptInTest(...args),
 }));
 
-import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
+import { ai_gateway_config, ai_gateway_metadata_cache } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
 import { db, readDb, sql } from '@kilocode/web-shared/lib/drizzle';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
@@ -24,10 +25,13 @@ import {
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
   extractVercelInferenceProviderIdsFromModel,
+  extractVercelInferenceRegionsByProvider,
   getCachedVercelInferenceProviderIdsForModel,
-  getLanguageModelIds,
+  getCachedVercelInferenceRegionsForModel,
+  getOpenRouterChatModelIds,
   getOpenRouterModelsMetadataFromDatabase,
   getSystemOneModelIds,
+  getVercelLanguageModelIds,
   getVercelModelsMetadataFromDatabase,
   isValidOpenRouterModelId,
   resolveOpenRouterModelAlias,
@@ -139,10 +143,10 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-describe('getLanguageModelIds', () => {
+describe('getVercelLanguageModelIds', () => {
   it('includes Vercel language models even when they have no endpoints', () => {
     expect(
-      getLanguageModelIds({
+      getVercelLanguageModelIds({
         'vendor/with-endpoints': gatewayModel({ id: 'vendor/with-endpoints', type: 'language' }),
         'vendor/no-endpoints': gatewayModel({
           id: 'vendor/no-endpoints',
@@ -157,14 +161,17 @@ describe('getLanguageModelIds', () => {
         }),
         'vendor/realtime': gatewayModel({ id: 'vendor/realtime', type: 'realtime' }),
         'vendor/evaluation': gatewayModel({ id: 'vendor/evaluation', type: 'evaluation' }),
+        'vendor/image-gen': gatewayModel({ id: 'vendor/image-gen', type: 'image' }),
       })
     ).toEqual(['vendor/with-endpoints', 'vendor/no-endpoints']);
   });
+});
 
-  it('includes only OpenRouter models that output text', () => {
+describe('getOpenRouterChatModelIds', () => {
+  it('includes only OpenRouter models that output text or images', () => {
     const outputs = (output_modalities: string[]) => ({ architecture: { output_modalities } });
     expect(
-      getLanguageModelIds({
+      getOpenRouterChatModelIds({
         'vendor/text': gatewayModel({ id: 'vendor/text', ...outputs(['text']) }),
         'vendor/image-text': gatewayModel({
           id: 'vendor/image-text',
@@ -174,7 +181,7 @@ describe('getLanguageModelIds', () => {
         'vendor/embed': gatewayModel({ id: 'vendor/embed', ...outputs(['embeddings']) }),
         'vendor/image': gatewayModel({ id: 'vendor/image', ...outputs(['image']) }),
       })
-    ).toEqual(['vendor/text', 'vendor/image-text']);
+    ).toEqual(['vendor/text', 'vendor/image-text', 'vendor/image']);
   });
 });
 
@@ -224,6 +231,77 @@ describe('extractVercelInferenceProviderIdsFromModel', () => {
     };
 
     expect(extractVercelInferenceProviderIdsFromModel(model)).toEqual(['anthropic', 'bedrock']);
+  });
+});
+
+describe('extractVercelInferenceRegionsByProvider', () => {
+  it('lists the pinnable regions of each inference provider separately', () => {
+    const model = gatewayModel({
+      id: 'vendor/regional',
+      endpoints: [
+        {
+          provider_name: 'openai',
+          inference_regions: [{ geo_region: 'eu' }, { geo_region: 'us' }],
+        },
+        { provider_name: 'bedrock', inference_regions: [{ geo_region: 'us' }] },
+      ],
+    });
+
+    expect(extractVercelInferenceRegionsByProvider(model)).toEqual(
+      new Map([
+        ['openai', new Set(['eu', 'us'])],
+        ['bedrock', new Set(['us'])],
+      ])
+    );
+  });
+
+  it('unions the endpoints of one provider', () => {
+    const model = gatewayModel({
+      id: 'vendor/regional',
+      endpoints: [
+        { provider_name: 'vertex', inference_regions: [{ geo_region: 'eu' }] },
+        { provider_name: 'vertex', inference_regions: [{ geo_region: 'jp' }] },
+      ],
+    });
+
+    expect(extractVercelInferenceRegionsByProvider(model)).toEqual(
+      new Map([['vertex', new Set(['eu', 'jp'])]])
+    );
+  });
+
+  it('ignores unknown and missing geo regions, and skips endpoints without a provider', () => {
+    const model = gatewayModel({
+      id: 'vendor/regional',
+      endpoints: [
+        {
+          provider_name: 'bedrock',
+          inference_regions: [
+            {},
+            { geo_region: 'mars' },
+            { geo_region: 'au' },
+            { geo_region: 'EU' },
+          ],
+        },
+        { provider_name: 'vertex', inference_regions: [] },
+        { provider_name: 'anthropic' },
+        { tag: 'fallback-without-provider-name', inference_regions: [{ geo_region: 'eu' }] },
+      ],
+    });
+
+    expect(extractVercelInferenceRegionsByProvider(model)).toEqual(
+      new Map([
+        ['bedrock', new Set(['au'])],
+        ['vertex', new Set()],
+        ['anthropic', new Set()],
+      ])
+    );
+  });
+
+  it('returns an empty map for a model without endpoints', () => {
+    expect(
+      extractVercelInferenceRegionsByProvider(gatewayModel({ id: 'vendor/none', endpoints: [] }))
+        .size
+    ).toBe(0);
   });
 });
 
@@ -493,6 +571,7 @@ describe('isValidOpenRouterModelId', () => {
     'inclusionai/ling-3.0-flash-fin',
     'minimax-m3',
     'minimax/minimax-m2.5-20260211',
+    'nvidia/nemotron-3.5-lightning-free',
     'poolside/laguna-s-2.1',
     'qwen/qwen3.8-max',
     'zai/glm-5.3',
@@ -554,6 +633,18 @@ describe('isValidOpenRouterModelId', () => {
     await storeOpenRouterModels([textModel('openai/gpt-4o')]);
 
     await expect(isValidOpenRouterModelId('openai/gpt-4o')).resolves.toBe(true);
+  });
+
+  it('accepts image-only models present in the database catalog', async () => {
+    await storeOpenRouterModels([
+      textModel('openai/gpt-4o'),
+      gatewayModel({
+        id: 'microsoft/mai-image-2.5',
+        architecture: { output_modalities: ['image'] },
+      }),
+    ]);
+
+    await expect(isValidOpenRouterModelId('microsoft/mai-image-2.5')).resolves.toBe(true);
   });
 
   it('rejects ids missing from a non-empty database catalog', async () => {
@@ -623,6 +714,87 @@ describe('isValidOpenRouterModelId', () => {
     ).resolves.toEqual(['anthropic', 'bedrock']);
   });
 
+  it('reads Vercel inference regions per provider of language models from the database catalog', async () => {
+    await storeVercelModels([
+      gatewayModel({
+        id: 'anthropic/claude-sonnet-4.5',
+        type: 'language',
+        endpoints: [
+          { provider_name: 'anthropic', inference_regions: [{ geo_region: 'us' }] },
+          { provider_name: 'bedrock', inference_regions: [{ geo_region: 'eu' }, {}] },
+        ],
+      }),
+      gatewayModel({
+        id: 'vendor/embedding',
+        type: 'embedding',
+        endpoints: [{ provider_name: 'test', inference_regions: [{ geo_region: 'us' }] }],
+      }),
+      gatewayModel({ id: 'vendor/unpinnable', type: 'language' }),
+    ]);
+
+    await expect(
+      getCachedVercelInferenceRegionsForModel('anthropic/claude-sonnet-4.5')
+    ).resolves.toEqual(
+      new Map([
+        ['anthropic', new Set(['us'])],
+        ['bedrock', new Set(['eu'])],
+      ])
+    );
+    await expect(getCachedVercelInferenceRegionsForModel('vendor/unpinnable')).resolves.toEqual(
+      new Map([['test', new Set()]])
+    );
+    await expect(getCachedVercelInferenceRegionsForModel('vendor/embedding')).resolves.toBeNull();
+    await expect(getCachedVercelInferenceRegionsForModel('vendor/unlisted')).resolves.toBeNull();
+  });
+
+  describe('Vercel inference regions follow the metadata snapshot', () => {
+    const regional = (region: 'eu' | 'us') =>
+      gatewayModel({
+        id: 'vendor/regional',
+        type: 'language',
+        endpoints: [{ provider_name: 'openai', inference_regions: [{ geo_region: region }] }],
+      });
+
+    it('projects each snapshot once', async () => {
+      await storeVercelModels([regional('eu')]);
+
+      const first = await getCachedVercelInferenceRegionsForModel('vendor/regional');
+      const second = await getCachedVercelInferenceRegionsForModel('vendor/regional');
+
+      expect(first).toBe(second);
+    });
+
+    it('serves a new snapshot as soon as the metadata refreshes, not after a cache window of its own', async () => {
+      await storeVercelModels([regional('eu')]);
+      await getVercelModelsMetadataFromDatabase();
+      // A region lookup half a window later starts no cache of its own that could outlive the metadata.
+      clockOffsetMs += CACHE_TTL_MS / 2;
+      await expect(getCachedVercelInferenceRegionsForModel('vendor/regional')).resolves.toEqual(
+        new Map([['openai', new Set(['eu'])]])
+      );
+      await storeVercelModels([regional('us')]);
+      clockOffsetMs += CACHE_TTL_MS / 2 + 1;
+
+      await expect(getCachedVercelInferenceRegionsForModel('vendor/regional')).resolves.toEqual(
+        new Map([['openai', new Set(['us'])]])
+      );
+    });
+
+    it('replaces the empty fallback of a failed cold read once the metadata recovers', async () => {
+      const coldCache = await loadColdGatewayModelsCache();
+      await expect(
+        coldCache.getCachedVercelInferenceRegionsForModel('vendor/regional')
+      ).resolves.toBeNull();
+
+      await storeVercelModels([regional('eu')]);
+      startNextCacheWindow();
+
+      await expect(
+        coldCache.getCachedVercelInferenceRegionsForModel('vendor/regional')
+      ).resolves.toEqual(new Map([['openai', new Set(['eu'])]]));
+    });
+  });
+
   it('answers every queried id from one catalog snapshot per window', async () => {
     const execute = jest.spyOn(readDb, 'execute');
     await storeVercelModels([
@@ -675,6 +847,31 @@ describe('isValidOpenRouterModelId', () => {
     await expect(resolveOpenRouterModelAlias('~deepseek/deepseek-pro-latest')).resolves.toBe(
       'deepseek/deepseek-v4-pro-0813'
     );
+  });
+
+  it('resolves an OpenRouter alias to its stored target, falling back to the live target', async () => {
+    const alias = '~vendor/pinned-latest';
+    await storeOpenRouterModels([
+      gatewayModel({ id: alias, alias_target: { slug: 'vendor/pinned-new' } }),
+      gatewayModel({ id: 'vendor/pinned-old' }),
+      gatewayModel({ id: 'vendor/pinned-new' }),
+    ]);
+    await db.insert(ai_gateway_config).values({
+      latest_alias_targets: { aliases: [{ alias, target: 'vendor/pinned-old' }] },
+    });
+    try {
+      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe('vendor/pinned-old');
+
+      await db
+        .update(ai_gateway_config)
+        .set({ latest_alias_targets: null })
+        .where(eq(ai_gateway_config.id, 1));
+      startNextCacheWindow();
+
+      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe('vendor/pinned-new');
+    } finally {
+      await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
+    }
   });
 
   it('returns an unresolved OpenRouter alias unchanged', async () => {

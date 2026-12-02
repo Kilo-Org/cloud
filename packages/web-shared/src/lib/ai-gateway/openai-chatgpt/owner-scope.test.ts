@@ -1,6 +1,14 @@
 jest.mock('./served-models', () => ({
   isOpenAiModelServed: jest.fn(async () => true),
 }));
+// The real walk resolves the stored credential through refresh.ts, which reads
+// the OpenAI client configuration (the client secret per call, from this
+// environment). The fixture's `expires_at` is far in the future, so the resolver
+// takes its fast path and never contacts the network; the values only satisfy
+// the config guard.
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  OPENAI_CLIENT_ID: 'test-client-id',
+}));
 
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
@@ -8,21 +16,25 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { openai_chatgpt_connections, organizations } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { useFakeByokKmsForSuite } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getOpenAiChatGptStoredConnection, saveOpenAiChatGptConnection } from './store';
-import { getOpenAiChatGptByokModelIds, isOpenAiChatGptEligible } from './routing';
+import { getOpenAiChatGptByokModelIds, checkOpenAiChatGptByok } from './routing';
 import type { OpenAiChatGptConnection } from './types';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 const REQUESTED_MODEL = 'openai/gpt-5-nano';
 const originalPartnerKey = process.env.OPENAI_CHATGPT_API_KEY;
+const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
 
 function connection(email: string): OpenAiChatGptConnection {
   return {
     access_token: 'access-token',
     refresh_token: 'refresh-token',
-    expires_at: 1_800_000_000,
+    // Far beyond the refresh window at test time, whatever year the suite runs:
+    // the stored token must always take refresh.ts's no-network fast path.
+    expires_at: Math.floor(Date.now() / 1000) + 365 * 24 * 60 * 60,
     scope: 'openid profile email offline_access',
     token_type: 'Bearer',
     issuer: 'https://auth.openai.com',
@@ -45,8 +57,11 @@ describe('openai-chatgpt owner scope (real database)', () => {
   let orgA: { id: string };
   let orgB: { id: string };
 
+  useFakeByokKmsForSuite();
+
   beforeAll(async () => {
     process.env.OPENAI_CHATGPT_API_KEY = 'partner-project-key';
+    process.env.OPENAI_CLIENT_SECRET = 'test-client-secret';
     user = await insertTestUser({
       google_user_email: `chatgpt-owner-${randomUUID()}@example.com`,
     });
@@ -81,6 +96,8 @@ describe('openai-chatgpt owner scope (real database)', () => {
     } else {
       process.env.OPENAI_CHATGPT_API_KEY = originalPartnerKey;
     }
+    if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+    else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
     await db
       .delete(openai_chatgpt_connections)
       .where(inArray(openai_chatgpt_connections.organization_id, [orgA.id, orgB.id]));
@@ -121,6 +138,40 @@ describe('openai-chatgpt owner scope (real database)', () => {
     expect(orgRow?.created_by).toBe(user.id);
   });
 
+  it('advances updated_at when a reconnect replaces the connection', async () => {
+    const org = await createTestOrganization(`ChatGPT Org C ${randomUUID()}`, user.id, 0);
+    const owner = { kiloUserId: user.id, organizationId: org.id };
+    const ownRow = and(
+      eq(openai_chatgpt_connections.kilo_user_id, user.id),
+      eq(openai_chatgpt_connections.organization_id, org.id)
+    );
+    // A fixed older value, so the assertion does not depend on how far apart the two saves run.
+    const staleUpdatedAt = '2000-01-01T00:00:00.000Z';
+    try {
+      await saveOpenAiChatGptConnection(
+        owner,
+        connection(`first-${randomUUID()}@example.com`),
+        user.id
+      );
+      await db.update(openai_chatgpt_connections).set({ updated_at: staleUpdatedAt }).where(ownRow);
+      await saveOpenAiChatGptConnection(
+        owner,
+        connection(`second-${randomUUID()}@example.com`),
+        user.id
+      );
+      const [row] = await db
+        .select({ updated_at: openai_chatgpt_connections.updated_at })
+        .from(openai_chatgpt_connections)
+        .where(ownRow);
+      expect(new Date(row.updated_at).getTime()).toBeGreaterThan(
+        new Date(staleUpdatedAt).getTime()
+      );
+    } finally {
+      // Deleting the organization cascades to its connection rows.
+      await db.delete(organizations).where(eq(organizations.id, org.id));
+    }
+  });
+
   it('reads each account its own connection', async () => {
     await expect(
       getOpenAiChatGptStoredConnection({ kiloUserId: user.id, organizationId: null })
@@ -142,13 +193,13 @@ describe('openai-chatgpt owner scope (real database)', () => {
 
   it('routes an organization request to the member connection for that organization', async () => {
     await expect(
-      isOpenAiChatGptEligible({
+      checkOpenAiChatGptByok({
         request: responsesRequest(),
         requestedModel: REQUESTED_MODEL,
         userId: user.id,
         organizationId: orgA.id,
       })
-    ).resolves.toBe(true);
+    ).resolves.toMatchObject({ kind: 'provider' });
   });
 
   it('keeps two members of the same organization on their own connections', async () => {
@@ -169,13 +220,13 @@ describe('openai-chatgpt owner scope (real database)', () => {
 
   it('does not route an account without a connection, even when another account has one', async () => {
     await expect(
-      isOpenAiChatGptEligible({
+      checkOpenAiChatGptByok({
         request: responsesRequest(),
         requestedModel: REQUESTED_MODEL,
         userId: user.id,
         organizationId: orgB.id,
       })
-    ).resolves.toBe(false);
+    ).resolves.toBeNull();
 
     await expect(
       getOpenAiChatGptByokModelIds({ kiloUserId: user.id, organizationId: orgB.id }, [

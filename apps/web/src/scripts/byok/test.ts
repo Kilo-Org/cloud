@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import OpenAI from 'openai';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import type { Stream } from 'openai/streaming';
 import type { ChatCompletionChunk } from 'openai/resources';
 
@@ -18,7 +19,7 @@ async function main() {
   }
 
   const openai = new OpenAI({
-    apiKey: VERCEL_AI_GATEWAY.apiKey,
+    apiKey: await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey),
     baseURL: VERCEL_AI_GATEWAY.apiUrl,
   });
 

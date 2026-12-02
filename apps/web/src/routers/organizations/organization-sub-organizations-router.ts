@@ -77,6 +77,7 @@ const SubOrganizationPeopleOutputSchema = z.object({
       name: z.string(),
       memberCount: z.number().int().nonnegative(),
       pendingInvitationCount: z.number().int().nonnegative(),
+      requireSeats: z.boolean(),
       seatCount: SeatCountSchema,
       roleBreakdown: RoleBreakdownSchema,
       owners: z.array(PersonSchema),
@@ -195,6 +196,7 @@ const EffectiveSsoPolicySchema = z.discriminatedUnion('status', [
       'conflicting_child_policy',
       'unsupported_nested_parent',
       'invalid_domain',
+      'domain_unclaimed',
       'ambiguous_domain',
     ]),
   }),
@@ -743,6 +745,7 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
             name: child.name,
             memberCount,
             pendingInvitationCount: invitationCounts.pending.get(child.id) ?? 0,
+            requireSeats: child.requireSeats,
             seatCount: {
               used:
                 roleBreakdown.owner +

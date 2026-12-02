@@ -1,4 +1,3 @@
-import { debugSaveProxyResponseStream } from '../../debugUtils';
 import { fetchWithBackoff } from '../../fetchWithBackoff';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -18,6 +17,10 @@ import { after, NextResponse } from 'next/server';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
 import { buildSecureProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/secure-proxy';
+import {
+  secureProxyCredential,
+  type SecureProxySenderFailure,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/secure-proxy-sender';
 import { signBedrockRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/aws-bedrock-signing';
 import type { CustomLlmAwsBedrockCredentials } from '@kilocode/db/schema-types';
 import {
@@ -25,7 +28,18 @@ import {
   rejectDisallowedUpstreamUrls,
   rejectUpstreamRedirect,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy';
+import {
+  UpstreamAddressUnverifiedError,
+  upstreamDispatcherFor,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-connection';
+import type { Dispatcher } from 'undici';
 import { fetchClaudeWithRetry } from '@kilocode/web-shared/lib/auth/claude/http';
+import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
+import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 
 type UpstreamFetchFailureFamily =
   | 'request_timeout'
@@ -91,11 +105,7 @@ export class UpstreamTimeoutError extends Error {
 
 // fetchWithBackoff reserves the next delay before retrying, so 75s yields about one minute.
 const GENERATION_FETCH_MAX_DELAY_MS = 75 * 1000;
-const CHAT_API_PATHS = {
-  chat_completions: '/chat/completions',
-  responses: '/responses',
-  messages: '/messages',
-} as const satisfies Record<GatewayChatApiKind, string>;
+export { CHAT_API_PATHS };
 
 function appendQueryString(apiUrl: string, search: string): string {
   if (!search) return apiUrl;
@@ -108,6 +118,14 @@ function appendQueryString(apiUrl: string, search: string): string {
 function getProviderTargetHost(apiUrl: string): string {
   try {
     return new URL(apiUrl).host;
+  } catch {
+    return 'invalid_provider_api_url';
+  }
+}
+
+function getProviderOrigin(apiUrl: string): string {
+  try {
+    return new URL(apiUrl).origin;
   } catch {
     return 'invalid_provider_api_url';
   }
@@ -185,6 +203,27 @@ function createLoggedFetchFailure(errorName: string, errorMessage: string): Erro
   const loggedError = new Error(errorMessage);
   loggedError.name = errorName;
   return loggedError;
+}
+
+/**
+ * The gateway refuses a connection whose target it could not verify (see
+ * `upstream-connection.ts`): before the fetch, or inside the connection when the
+ * pinned address is gone. undici reports the second as a fetch error whose cause
+ * is the refusal, so the cause chain is followed.
+ */
+function findUpstreamAddressUnverified(error: unknown): UpstreamAddressUnverifiedError | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && typeof current === 'object' && current !== null; depth += 1) {
+    if (current instanceof UpstreamAddressUnverifiedError) return current;
+    try {
+      current = 'cause' in current ? current.cause : undefined;
+    } catch {
+      // A cause that a wrapped error refuses to read is not a refusal; the fetch
+      // failure handling below then reports the error it already reports.
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 function classifyUpstreamFetchFailure({
@@ -273,6 +312,60 @@ function upstreamFetchFailureResponse(
   );
 }
 
+/**
+ * No usable credential for the secure-proxy forward, so the proxy was never dialled: no request
+ * left the gateway and no provider was billed. Two of the sender's reasons clear themselves and a
+ * retry then succeeds: `credential_not_held` while the cold-instance mint finishes, and
+ * `token_unavailable` while STS is unreachable or in backoff. Those answer 503
+ * `temporarily_unavailable`. The rest are a configuration or a refused grant that a retry never
+ * fixes, so they answer 500 `secure_proxy_credential_misconfigured` and say nothing about retrying.
+ * The sender logged the reason once (`secure-proxy-sender.ts`).
+ */
+function secureProxyCredentialResponse(
+  reason: SecureProxySenderFailure,
+  vercelRequestId: string | null | undefined
+) {
+  const retryable = reason === 'credential_not_held' || reason === 'token_unavailable';
+  const error = withRequestId(
+    retryable
+      ? 'The gateway could not authenticate its secure proxy yet, so the request was not sent upstream. Retry the request.'
+      : 'The gateway is misconfigured for its secure proxy, so the request was not sent upstream.',
+    vercelRequestId
+  );
+  return NextResponse.json(
+    {
+      error,
+      error_type: retryable
+        ? ProxyErrorType.temporarily_unavailable
+        : ProxyErrorType.secure_proxy_credential_misconfigured,
+      message: error,
+      ...(vercelRequestId && { vercel_request_id: vercelRequestId }),
+    },
+    { status: retryable ? 503 : 500 }
+  );
+}
+
+/**
+ * The gateway could not read its own key for this provider (the Kilo gateway key, read per
+ * request), so nothing was sent and no provider was billed. The reader reported the failure; a
+ * retry reads it again.
+ */
+function upstreamCredentialUnavailableResponse(vercelRequestId: string | null | undefined) {
+  const error = withRequestId(
+    'The gateway could not read its credential for the upstream provider, so the request was not sent upstream. Retry the request.',
+    vercelRequestId
+  );
+  return NextResponse.json(
+    {
+      error,
+      error_type: ProxyErrorType.temporarily_unavailable,
+      message: error,
+      ...(vercelRequestId && { vercel_request_id: vercelRequestId }),
+    },
+    { status: 503 }
+  );
+}
+
 async function buildSignedBedrockRequest({
   url,
   method,
@@ -310,6 +403,14 @@ export type UpstreamFetchResult =
        * when the URL policy refused the request or its redirect.
        */
       fetchFailure?: { timedOut: boolean };
+      /**
+       * Affirmative proof that nothing was dialled: the gateway refused the target before it
+       * opened a connection. The URL-policy refusal, a missing secure-proxy credential and an
+       * unreadable or interrupted provider key read set it. A redirect refusal and every fetch
+       * failure leave it unset because the request reached the network, so "no `fetchFailure`"
+       * alone never means "the provider was not called".
+       */
+      notInvoked?: true;
     };
 
 type UpstreamFetchInput = {
@@ -326,6 +427,7 @@ type UpstreamFetchInput = {
   /** Incoming `x-vercel-id`, used to correlate failures with the platform logs. */
   vercelRequestId?: string | null;
   reasoningEffort?: string | null;
+  requestErrorMessage?: string;
   /**
    * Hard cap on the call, from the fetch through the last body byte. It must leave the route's
    * `maxDuration` room for the deferred usage work; see `UPSTREAM_DURATION_BUDGET_MS`.
@@ -344,6 +446,7 @@ async function sendUpstreamFetch({
   signal,
   vercelRequestId,
   reasoningEffort = null,
+  requestErrorMessage,
   durationBudgetMs,
 }: UpstreamFetchInput & {
   /** Reported with fetch failures, along with `path`. */
@@ -355,28 +458,12 @@ async function sendUpstreamFetch({
   if (isMultipartBody && (provider.secureProxy || provider.awsBedrock)) {
     throw new Error(`Provider ${provider.type} cannot send a multipart upstream body`);
   }
-
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(ATTRIBUTION_HEADERS)) {
-    headers.set(key, value);
-  }
-  if (provider.secureProxy) {
-    for (const [key, value] of Object.entries(provider.secureProxy.upstreamAuthHeaders)) {
-      headers.set(key, value);
-    }
-  } else if (provider.apiKeyHeader === 'x-api-key') {
-    headers.set('x-api-key', provider.apiKey);
-  } else if (!provider.awsBedrock) {
-    headers.set('Authorization', `Bearer ${provider.apiKey}`);
-  }
-  if (!isMultipartBody) {
-    headers.set('Content-Type', 'application/json');
+  if (signal?.aborted) {
+    return { type: 'error', response: clientDisconnectResponse(vercelRequestId), notInvoked: true };
   }
 
-  Object.entries(extraHeaders).forEach(([key, value]) => {
-    headers.set(key, value);
-  });
-
+  // The budget starts before the provider key is read, so a stalled read spends this attempt's
+  // budget rather than escaping it, and a client that goes away ends the wait.
   const fetchStartedAt = performance.now();
   let headersReceivedAfterMs: number | null = null;
   // AbortSignal.timeout keeps its timer unref'd; re-aborting through our own
@@ -399,35 +486,109 @@ async function sendUpstreamFetch({
     ? AbortSignal.any([signal, timeoutController.signal])
     : timeoutController.signal;
 
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(ATTRIBUTION_HEADERS)) {
+    headers.set(key, value);
+  }
+  try {
+    if (provider.secureProxy) {
+      for (const [key, value] of Object.entries(provider.secureProxy.upstreamAuthHeaders)) {
+        headers.set(key, value);
+      }
+    } else if (!provider.awsBedrock) {
+      const format = provider.apiKeyHeader === 'x-api-key' ? 'raw' : 'bearer';
+      // The read itself is left to finish when the wait ends, since other requests may share it.
+      const value =
+        typeof provider.apiKey === 'string'
+          ? providerApiKeyHeaderValue(provider.apiKey, format)
+          : await untilAborted(resolveProviderApiKey(provider.apiKey, format), combinedSignal);
+      combinedSignal.throwIfAborted();
+      headers.set(provider.apiKeyHeader ?? 'Authorization', value);
+    }
+  } catch {
+    budgetSignal.removeEventListener('abort', onBudgetExceeded);
+    const abortedByClient = signal !== undefined && combinedSignal.reason === signal.reason;
+    return {
+      type: 'error',
+      response: !combinedSignal.aborted
+        ? upstreamCredentialUnavailableResponse(vercelRequestId)
+        : abortedByClient
+          ? clientDisconnectResponse(vercelRequestId)
+          : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
+      notInvoked: true,
+    };
+  }
+  if (!isMultipartBody) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  Object.entries(extraHeaders).forEach(([key, value]) => {
+    headers.set(key, value);
+  });
+
   try {
     const targetUrl = resolveUrl();
-
-    const outgoing = provider.secureProxy
-      ? buildSecureProxyRequest({
-          proxyUrl: provider.secureProxy.url,
-          secret: provider.apiKey,
-          upstreamUrl: targetUrl,
-          upstreamHeaders: headers,
-          body,
-        })
-      : provider.awsBedrock
-        ? await buildSignedBedrockRequest({
-            url: targetUrl,
-            method,
-            headers,
-            body,
-            credentials: provider.awsBedrock,
-          })
-        : {
-            url: targetUrl,
-            headers,
-            body: body instanceof FormData ? body : JSON.stringify(body),
+    let outgoing: { url: string; headers: Headers; body: string | FormData };
+    let credentialMode: 'legacy' | 'sts' | null = null;
+    if (provider.secureProxy) {
+      const credential = await secureProxyCredential({
+        legacySecret: () =>
+          typeof provider.apiKey === 'string'
+            ? provider.apiKey
+            : resolveProviderApiKey(provider.apiKey),
+        proxyUrl: provider.secureProxy.url,
+        signal: combinedSignal,
+      });
+      if (credential.kind === 'unavailable') {
+        budgetSignal.removeEventListener('abort', onBudgetExceeded);
+        // The wait ends early when the client goes away or the budget runs out, so nothing was
+        // dialled and nothing was billed either way.
+        if (combinedSignal.aborted) {
+          return {
+            type: 'error',
+            response:
+              signal?.aborted && combinedSignal.reason === signal.reason
+                ? clientDisconnectResponse(vercelRequestId)
+                : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
+            notInvoked: true,
           };
+        }
+        return {
+          type: 'error',
+          response: secureProxyCredentialResponse(credential.reason, vercelRequestId),
+          // The credential is read before any connection is opened, so the provider was never
+          // dialled and was not billed.
+          notInvoked: true,
+        };
+      }
+      credentialMode = credential.mode;
+      outgoing = buildSecureProxyRequest({
+        proxyUrl: provider.secureProxy.url,
+        authorization: credential.authorization,
+        upstreamUrl: targetUrl,
+        upstreamHeaders: headers,
+        body,
+      });
+    } else if (provider.awsBedrock) {
+      outgoing = await buildSignedBedrockRequest({
+        url: targetUrl,
+        method,
+        headers,
+        body,
+        credentials: provider.awsBedrock,
+      });
+    } else {
+      outgoing = {
+        url: targetUrl,
+        headers,
+        body: body instanceof FormData ? body : JSON.stringify(body),
+      };
+    }
 
     // SSRF guard: see upstream-url-policy.ts. The secure proxy fetches the
     // upstream URL from the relay body, so both hops are checked.
     const enforceUrlPolicy = isUpstreamUrlPolicyEnforced();
-    const urlRejection = enforceUrlPolicy
+    const urlPolicy = enforceUrlPolicy
       ? await rejectDisallowedUpstreamUrls({
           urls: provider.secureProxy ? [outgoing.url, targetUrl] : [outgoing.url],
           providerId: provider.type,
@@ -435,19 +596,51 @@ async function sendUpstreamFetch({
           signal: combinedSignal,
         })
       : null;
-    if (urlRejection) {
+    if (urlPolicy?.rejected) {
       budgetSignal.removeEventListener('abort', onBudgetExceeded);
-      return { type: 'error', response: urlRejection };
+      // The policy answers before any connection is opened, so the provider was never dialled.
+      return { type: 'error', response: urlPolicy.rejected, notInvoked: true };
     }
 
-    const requestOptions: RequestInit & { duplex: 'half' } = {
+    // The request below dials the hop this process opens, so it connects to the
+    // addresses the policy checked for that exact URL. The secure-proxy
+    // `targetUrl` is a body field the relay dials itself, so only the policy
+    // check applies to it.
+    const dispatcher = urlPolicy
+      ? upstreamDispatcherFor(
+          urlPolicy.dialed.hostname,
+          urlPolicy.dialed.addresses,
+          urlPolicy.dialed.expiresAt
+        )
+      : undefined;
+
+    const requestOptions: RequestInit & { duplex: 'half'; dispatcher?: Dispatcher } = {
       method,
       headers: outgoing.headers,
       body: outgoing.body,
-      redirect: enforceUrlPolicy ? 'manual' : 'follow',
+      // The URL policy runs on every built deployment and answers a proxy redirect itself; its
+      // `'manual'` never forwards the token to the redirect target. Without the policy (local
+      // development and tests) an `sts` hop refuses a redirect outright. The legacy bearer keeps
+      // its behaviour.
+      redirect: enforceUrlPolicy ? 'manual' : credentialMode === 'sts' ? 'error' : 'follow',
       duplex: 'half',
       signal: combinedSignal,
+      ...(dispatcher ? { dispatcher } : {}),
     };
+    // An abort that is already signalled here has dialled nothing: the check runs before the
+    // fetch call, so the provider cannot have been reached. Reporting it as such is what lets a
+    // caller distinguish "never called" from "fetch threw after it was attempted".
+    if (combinedSignal.aborted) {
+      budgetSignal.removeEventListener('abort', onBudgetExceeded);
+      return {
+        type: 'error',
+        response:
+          signal?.aborted && combinedSignal.reason === signal.reason
+            ? clientDisconnectResponse(vercelRequestId)
+            : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
+        notInvoked: true,
+      };
+    }
     const response =
       provider.type === 'claude-billing'
         ? await fetchClaudeWithRetry(
@@ -475,6 +668,40 @@ async function sendUpstreamFetch({
     // No response body to bound; a later fallback attempt must not be blamed
     // for this attempt's budget.
     budgetSignal.removeEventListener('abort', onBudgetExceeded);
+    const reportedErrorMessage =
+      provider.type === 'openrouter' ? 'OpenRouter upstream request failed' : requestErrorMessage;
+    // A refused connection is the gateway's own decision, not a provider fault,
+    // so it is reported apart from the upstream fetch failures. The client
+    // answer stays the generic upstream failure response.
+    const unverified = findUpstreamAddressUnverified(error);
+    if (unverified) {
+      try {
+        const metadata = {
+          providerId: provider.type,
+          targetHost: getProviderTargetHost(apiUrl),
+          path,
+          code: unverified.code,
+          ...(vercelRequestId && { vercelRequestId }),
+        };
+        errorExceptInTest('AI gateway upstream connection refused', metadata);
+        const reportedError = reportedErrorMessage ? new Error(reportedErrorMessage) : unverified;
+        captureException(reportedError, {
+          level: 'error',
+          tags: {
+            source: 'ai-gateway-upstream-connection',
+            provider: provider.type,
+            code: unverified.code,
+          },
+          extra: metadata,
+        });
+      } catch {
+        // The failure must remain caller-visible even when reporting fails.
+      }
+      return {
+        type: 'error',
+        response: upstreamFetchFailureResponse('unknown', vercelRequestId, reasoningEffort),
+      };
+    }
     // The caller passes the incoming request signal, so a client that goes away
     // aborts this fetch as well. Those aborts are client-side cancellations and
     // must not be reported (or alerted on) as upstream failures.
@@ -488,13 +715,14 @@ async function sendUpstreamFetch({
     try {
       const cause = error instanceof Error ? error.cause : undefined;
       const errorName = getErrorName(error);
-      const errorMessage = getErrorMessage(error);
+      const errorMessage = reportedErrorMessage ?? getErrorMessage(error);
       const causeCode = getCauseCode(cause);
       const causeName = getCauseName(cause);
-      const causeMessage = getCauseMessage(cause);
+      const causeMessage = reportedErrorMessage === undefined ? getCauseMessage(cause) : undefined;
       failureFamily = abortedByClient
         ? 'abort'
         : classifyUpstreamFetchFailure({ errorName, causeCode, causeName });
+      const reportedName = reportedErrorMessage === undefined ? errorName : 'Error';
       const failureMetadata = {
         providerId: provider.type,
         targetHost: getProviderTargetHost(apiUrl),
@@ -503,17 +731,19 @@ async function sendUpstreamFetch({
         }),
         path,
         failureFamily,
-        errorName,
+        errorName: reportedName,
         errorMessage,
         ...(vercelRequestId && { vercelRequestId }),
-        ...(causeCode && { causeCode }),
-        ...(causeName && { causeName }),
-        ...(causeMessage && { causeMessage }),
+        ...(reportedErrorMessage === undefined && {
+          ...(causeCode && { causeCode }),
+          ...(causeName && { causeName }),
+          ...(causeMessage && { causeMessage }),
+        }),
       };
 
       if (!(failureFamily === 'abort' && clientDisconnected)) {
         errorExceptInTest('AI gateway upstream fetch failed', failureMetadata);
-        captureException(createLoggedFetchFailure(errorName, errorMessage), {
+        captureException(createLoggedFetchFailure(reportedName, errorMessage), {
           level: 'error',
           tags: {
             source: 'ai-gateway-upstream-fetch',
@@ -607,18 +837,37 @@ export async function upstreamRequest({
   });
 }
 
+/**
+ * Origins whose generation endpoint `fetchGeneration` may call. The request
+ * skips the upstream URL policy and carries the provider key, so it only goes
+ * to these fixed hosts.
+ */
+const GENERATION_LOOKUP_ORIGINS: ReadonlySet<string> = new Set(
+  [OPENROUTER.apiUrl, VERCEL_AI_GATEWAY.apiUrl].map(apiUrl => new URL(apiUrl).origin)
+);
+
 export async function fetchGeneration(messageId: string, provider: Provider) {
+  if (!GENERATION_LOOKUP_ORIGINS.has(getProviderOrigin(provider.apiUrl))) {
+    captureMessage('Skipped generation lookup for a provider outside the gateway origins', {
+      level: 'warning',
+      tags: { source: `${provider.type}_generation_fetch` },
+      extra: { targetHost: getProviderTargetHost(provider.apiUrl) },
+    });
+    return;
+  }
   // We have to delay, openrouter doesn't have the cost immediately
   await new Promise(res => setTimeout(res, 200));
   //ref: https://openrouter.ai/docs/api-reference/get-a-generation
   let response: Response;
   try {
+    // A failed key read is reported like a failed lookup: the generation cost is not fetched.
+    const authorization = await resolveProviderApiKey(provider.apiKey, 'bearer');
     response = await fetchWithBackoff(
-      `${provider.apiUrl}/generation?id=${messageId}`,
+      `${provider.apiUrl}/generation?id=${encodeURIComponent(messageId)}`,
       {
         method: 'GET',
         headers: {
-          Authorization: `Bearer ${provider.apiKey}`,
+          Authorization: authorization,
           ...ATTRIBUTION_HEADERS,
         },
       },
@@ -626,33 +875,30 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
         baseDelayMs: 5_000,
         maxDelayMs: GENERATION_FETCH_MAX_DELAY_MS,
         retryResponse: r => r.status >= 400,
+        requestErrorMessage: 'Generation lookup request failed',
       }
     );
-  } catch (error) {
-    captureException(error, {
+  } catch {
+    captureException(new Error('Generation lookup request failed'), {
       level: 'info',
       tags: { source: `${provider.type}_generation_fetch` },
-      extra: { messageId },
     });
     return;
   }
 
   if (!response.ok) {
-    const responseText = await response.text();
+    void response.body?.cancel().catch(() => {});
     captureMessage(`Timed out fetching openrouter generation`, {
       level: 'info',
       tags: { source: `${provider.type}_generation_fetch` },
-      extra: {
-        messageId,
-        status: response.status,
-        statusText: response.statusText,
-        responseText,
-      },
+      extra: { status: response.status },
     });
     return;
   }
 
-  debugSaveProxyResponseStream(response, `-${messageId}.log.generation.json`);
-
-  return (await response.json()) as OpenRouterGeneration;
+  try {
+    return (await response.json()) as OpenRouterGeneration;
+  } catch {
+    throw new Error('Generation lookup returned invalid JSON');
+  }
 }

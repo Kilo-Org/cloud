@@ -19,6 +19,7 @@ import {
   getOwnerFromInstallation,
   getModel,
 } from '@/lib/integrations/discord-service';
+import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import { runBot } from '@/lib/bots/core/run-bot';
 import {
   formatGitHubRepositoriesForPrompt,
@@ -40,7 +41,7 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import { formatPlatformConversationContext } from '@/lib/bot/platforms/shared';
 import type { PlatformIntegration } from '@kilocode/db';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
+import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 
 // Version string for API requests
@@ -221,13 +222,16 @@ async function spawnCloudAgentSession(
   if (!user) {
     return { response: 'Error: The Discord integration account is unavailable.' };
   }
-  const authToken = generateCloudAgentWorkflowToken(await prepareCloudAgentWorkflowUser(user), {
-    organizationId: kilocodeOrganizationId,
-    tokenSource: 'discord-bot',
-    botId: owner.type === 'org' ? 'discord-bot' : undefined,
-    createdOnPlatform: 'discord',
-    expiresIn: TOKEN_EXPIRY.oneHour,
-  });
+  const authToken = await generateCloudAgentWorkflowToken(
+    await prepareCloudAgentWorkflowUser(user),
+    {
+      organizationId: kilocodeOrganizationId,
+      tokenSource: 'discord-bot',
+      botId: owner.type === 'org' ? 'discord-bot' : undefined,
+      createdOnPlatform: 'discord',
+      expiresIn: TOKEN_EXPIRY.oneHour,
+    }
+  );
 
   const promptWithSignature = requesterInfo
     ? args.prompt + buildPrSignature(requesterInfo)
@@ -297,6 +301,22 @@ export async function processDiscordBotMessage(
       toolCallsMade: [],
       error: 'No Discord installation found',
       installation: null,
+    };
+  }
+
+  // A suspended connection keeps its row, so the message must not reach the model.
+  if (!isPlatformIntegrationActive(installation)) {
+    console.log('[DiscordBot] Refused message for inactive installation', {
+      guildId,
+      integrationStatus: installation.integration_status,
+      suspendedAt: installation.suspended_at,
+    });
+    return {
+      response: '',
+      modelUsed: '',
+      toolCallsMade: [],
+      error: 'installation_not_active',
+      installation,
     };
   }
 

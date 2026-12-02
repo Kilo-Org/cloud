@@ -2,27 +2,19 @@
   "generic": {
     "title": "Kilo",
     "body": {
-      "cloudAgentSession": "Tavas aģenta sesijas ir atjauninājums",
-      "chatMessage": "Tev ir jauns ziņojums",
-      "instanceLifecycle": "Tavas instances ir atjauninājums",
-      "scheduledAction": "Plānotajai darbībai ir atjauninājums",
-      "lowBalance": "Tava bilancei nepieciešama uzmanība",
+      "cloudAgentSession": "Tavai aģenta sesijai ir atjauninājums",
+      "lowBalance": "Tavai bilancei nepieciešama uzmanība",
       "spendAlert": "Taviem izdevumiem nepieciešama uzmanība",
       "securityFinding": "Drošības atradumam nepieciešama uzmanība",
       "securityUpdate": "Drošības pārbaudei ir atjauninājums",
-      "activeAgentsGlanceable": "Aktīvajiem aģentiem ir atjauninājums"
+      "agentBriefing": "Tava aģenta atskaite ir gatava",
+      "activeAgentsGlanceable": "Aktīvajiem aģentiem ir atjauninājums",
+      "accountSecurity": "Jūsu kontā notika ar drošību saistītas darbības"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Bez nosaukuma",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Jauns drošības atradums ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritisks",
+      "high": "Augsts",
+      "medium": "Vidējs",
+      "low": "Zems"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA brīdinājums"
     },
     "securityFindingSlaBreach": {
       "title": "SLA pārkāpums"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Drošības pārbaudei ir atjauninājums"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} ir gatava",
-      "body": "Pieskarieties, lai sāktu tērzēšanu."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} neizdevās startēt",
-      "body": "Startēšana neizdevās."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} drīz tiks restartēta",
-      "body": "Plānots restartēt {{when}}."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} restartēšana atcelta",
-      "body": "Iepriekš plānotā restartēšana ir atcelta."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} drīz tiks jaunināta",
-      "bodyWithTag": "Jauninājums uz {{targetImageTag}} {{when}}.",
-      "bodyWithoutTag": "Plānots jauninājums {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} jauninājums atcelts",
-      "body": "Iepriekš plānotais jauninājums ir atcelts."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Jūsu kontam pievienota piekļuves atslēga"
+      },
+      "passkeyRemoved": {
+        "title": "No jūsu konta noņemta piekļuves atslēga"
+      },
+      "signInMethodLinked": {
+        "title": "Jūsu kontam pievienota pierakstīšanās metode"
+      },
+      "signInMethodUnlinked": {
+        "title": "No jūsu konta noņemta pierakstīšanās metode"
+      },
+      "deviceSignInApproved": {
+        "title": "Pierakstīšanās no ierīces apstiprināta"
+      },
+      "apiKeyReset": {
+        "title": "API marķieris atiestatīts"
+      },
+      "browserSessionsRevoked": {
+        "title": "Izrakstīts no visām pārlūkprogrammām"
+      },
+      "deviceSessionRevoked": {
+        "title": "Ierīce izrakstīta no jūsu konta"
+      },
+      "signInResetBySupport": {
+        "title": "Kilo atbalsts atiestatīja pierakstīšanos"
+      },
+      "newSignIn": {
+        "title": "Jauna pierakstīšanās jūsu kontā"
+      },
+      "body": {
+        "deviceAndLocation": "No {{device}} netālu no {{location}}. Tas nebijāt jūs? Tagad pārskatiet sava konta drošību.",
+        "device": "No {{device}}. Tas nebijāt jūs? Tagad pārskatiet sava konta drošību.",
+        "location": "Netālu no {{location}}. Tas nebijāt jūs? Tagad pārskatiet sava konta drošību.",
+        "unknown": "Tas nebijāt jūs? Tagad pārskatiet sava konta drošību.",
+        "selfNamedDevice": "No ierīces, kas sevi nosauca par \"{{name}}\". Tas nebijāt jūs? Tagad pārskatiet sava konta drošību.",
+        "support": "To izdarīja Kilo atbalsts. Ja jūs to nepieprasījāt, sazinieties ar atbalstu."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Tava Kilo sesija ir gatava vadīšanai no tālruņa"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

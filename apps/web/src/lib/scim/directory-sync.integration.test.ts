@@ -5,16 +5,36 @@ import {
   organization_membership_removals,
   organization_memberships,
   organizations,
+  transactional_email_log,
   user_auth_provider,
 } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import type { DirectorySyncDeleteResult } from '@kilocode/scim-contracts';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import { NextRequest } from 'next/server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { createAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
+import { ensureAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/ensure';
 
-import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  addUserToOrganization,
+  markOrganizationAsDeleted,
+} from '@kilocode/web-shared/lib/organizations/organizations';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import { deleteTransactionalEmailLogForUsers } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { createOrUpdateUser } from '@/lib/user';
+import { PUT as putOrganization } from '@/app/api/internal/scim/organizations/[directoryId]/route';
+import { PUT as putSubOrganization } from '@/app/api/internal/scim/sub-organizations/[directoryGroupId]/route';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api', () => ({
+  createAnthropicUserProfile: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => ({
+  isClaudeOperatorConfigured: jest.fn(() => true),
+}));
 
 // Stripe is not reachable in tests (`.env.test` sets a deliberately invalid
 // key), so the two entry points that provision a customer are stubbed. Both are
@@ -101,6 +121,8 @@ beforeEach(() => {
   // cannot leak into the next and silently admit a bind it asserts is refused.
   verifiedDomains.listDnsVerifiedDomains.mockReset();
   verifiedDomains.listDnsVerifiedDomains.mockResolvedValue([]);
+  organizationBilling.getOrCreateStripeCustomerIdForOrganization.mockClear();
+  jest.mocked(createAnthropicUserProfile).mockReset();
 });
 
 afterEach(async () => {
@@ -122,10 +144,27 @@ afterEach(async () => {
     createdOrganizationIds.length = 0;
   }
   if (createdUserIds.length > 0) {
+    // A takeover links WorkOS over the account's other sign-in methods, which
+    // sends the owner a security notice whose outbox row references the user.
+    await deleteTransactionalEmailLogForUsers(createdUserIds);
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, createdUserIds));
     createdUserIds.length = 0;
   }
 });
+
+/** The security notices claimed for a user, by their outbox keys. */
+async function securityNoticeKeys(userId: string): Promise<(string | null)[]> {
+  const rows = await db
+    .select({ key: transactional_email_log.idempotency_key })
+    .from(transactional_email_log)
+    .where(
+      and(
+        eq(transactional_email_log.user_id, userId),
+        eq(transactional_email_log.email_type, 'security_notice')
+      )
+    );
+  return rows.map(row => row.key);
+}
 
 async function seedOrganization(): Promise<string> {
   const result = await upsertDirectoryOrganization(directoryId, {
@@ -172,6 +211,60 @@ async function seedOrganizationWithDomain(domain: string): Promise<string> {
   return organizationId;
 }
 
+async function backendPid(tx: DrizzleTransaction): Promise<number> {
+  const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+  return rows[0].pid;
+}
+
+async function blockedBackend(blocker: number): Promise<number> {
+  for (let attempt = 0; attempt < 2000; attempt++) {
+    const { rows } = await db.execute<{ pid: number }>(sql`
+      SELECT pid FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock'
+        AND ${blocker} = ANY(pg_blocking_pids(pid))
+    `);
+    if (rows[0]) return rows[0].pid;
+  }
+  throw new Error(`No PostgreSQL backend queued behind ${blocker}`);
+}
+
+function directoryRequest(body: unknown) {
+  return new NextRequest('http://localhost/api/internal/scim/test', {
+    method: 'PUT',
+    headers: {
+      'content-type': 'application/json',
+      'x-internal-api-key': getEnvVariable('INTERNAL_API_SECRET'),
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+async function expectMissingDirectory(response: Response | undefined) {
+  expect(response?.status).toBe(409);
+  expect(await response?.json()).toEqual({
+    code: 'directory_not_found',
+    error: `No live organization is bound to directory ${directoryId}`,
+  });
+}
+
+async function seedDirectoryProfileHierarchy(profileId: string | null) {
+  const [groupId, rootId] = [randomUUID(), randomUUID()].sort();
+  await db.insert(organizations).values({
+    id: trackOrganization(rootId),
+    name: `Profile root ${suffix}`,
+    directory_id: directoryId,
+    anthropic_user_profile_id: profileId,
+  });
+  await db.insert(organizations).values({
+    id: trackOrganization(groupId),
+    name: `Profile group ${suffix}`,
+    parent_organization_id: rootId,
+    directory_id: directoryId,
+    directory_group_id: directoryGroupId,
+  });
+  return { rootId, groupId };
+}
+
 describe('upsertDirectoryOrganization', () => {
   test('creates an organization bound to the directory and the WorkOS organization', async () => {
     const organizationId = await seedOrganization();
@@ -210,6 +303,80 @@ describe('upsertDirectoryOrganization', () => {
     expect(bound.id).toBe(adopted.id);
     expect(bound.created).toBe(false);
   });
+
+  test.each(['tombstoned', 'parented during adoption', 'rebound'] as const)(
+    'refuses activation selected before its organization was %s',
+    async state => {
+      const adoption = state === 'parented during adoption';
+      const originalDirectoryId = adoption ? `directory_original_${suffix}` : directoryId;
+      const organizationId = trackOrganization(
+        (
+          await upsertDirectoryOrganization(originalDirectoryId, {
+            workOSOrganizationId,
+            name: `Activation root ${suffix}`,
+          })
+        ).id
+      );
+      const newParentId = adoption ? trackOrganization(randomUUID()) : null;
+      if (newParentId) {
+        await db.insert(organizations).values({ id: newParentId, name: `Parent ${suffix}` });
+      }
+      const reboundDirectoryId = `directory_rebound_${suffix}`;
+      const domain = `stale-activation-${suffix}.test`;
+
+      let pending: Promise<Response> | undefined;
+      try {
+        await db.transaction(async tx => {
+          await tx
+            .select()
+            .from(organizations)
+            .where(eq(organizations.id, organizationId))
+            .for('update');
+          pending = putOrganization(
+            directoryRequest({
+              workOSOrganizationId,
+              name: 'Activation',
+              capturedDomains: [domain],
+            }),
+            { params: Promise.resolve({ directoryId }) }
+          );
+          void pending.catch(() => undefined);
+          await blockedBackend(await backendPid(tx));
+
+          if (state === 'tombstoned') {
+            await markOrganizationAsDeleted(organizationId, tx);
+          } else {
+            await tx
+              .update(organizations)
+              .set(
+                newParentId
+                  ? { parent_organization_id: newParentId }
+                  : { directory_id: reboundDirectoryId }
+              )
+              .where(eq(organizations.id, organizationId));
+          }
+        });
+        await expectMissingDirectory(await pending);
+      } finally {
+        await pending?.catch(() => undefined);
+      }
+
+      const [row] = await db
+        .select()
+        .from(organizations)
+        .where(eq(organizations.id, organizationId));
+      expect(row.directory_id).toBe(state === 'rebound' ? reboundDirectoryId : originalDirectoryId);
+      expect(row.parent_organization_id).toBe(newParentId);
+      expect(row.deleted_at !== null).toBe(state === 'tombstoned');
+      expect(row.sso_domain).toBeNull();
+      await expect(
+        db
+          .select({ id: organization_audit_logs.id })
+          .from(organization_audit_logs)
+          .where(eq(organization_audit_logs.organization_id, organizationId))
+      ).resolves.toEqual([]);
+    }
+  );
 
   test('captures the event domain as the SSO domain, and re-audits nothing on replay', async () => {
     const domain = `integrator-${suffix}.okta.com`;
@@ -393,6 +560,41 @@ describe('upsertDirectorySubOrganization', () => {
     ).rejects.toThrow(DirectorySyncConflictError);
   });
 
+  test('a first group queued behind disconnect returns a retryable conflict without billing', async () => {
+    const domain = `disconnect-before-group-${suffix}.test`;
+    const rootId = await seedOrganizationWithDomain(domain);
+    const name = `Group not created ${suffix}`;
+    let disconnect: Promise<DirectorySyncDeleteResult> | undefined;
+    let pending: Promise<Response> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await lockSsoDomainAuthorities(tx, [domain]);
+        disconnect = deleteDirectoryOrganization(directoryId);
+        void disconnect.catch(() => undefined);
+        const disconnectPid = await blockedBackend(await backendPid(tx));
+
+        pending = putSubOrganization(directoryRequest({ directoryId, directoryIdpId, name }), {
+          params: Promise.resolve({ directoryGroupId }),
+        });
+        void pending.catch(() => undefined);
+        await blockedBackend(disconnectPid);
+      });
+
+      await expect(disconnect).resolves.toEqual({ id: rootId, deleted: true });
+      await expectMissingDirectory(await pending);
+    } finally {
+      await Promise.allSettled([disconnect, pending]);
+    }
+
+    await expect(
+      db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.parent_organization_id, rootId))
+    ).resolves.toEqual([]);
+    expect(organizationBilling.getOrCreateStripeCustomerIdForOrganization).not.toHaveBeenCalled();
+  });
+
   test('refuses to nest a group under a sub-organization', async () => {
     // The hierarchy is one level deep.
     await seedOrganization();
@@ -498,6 +700,9 @@ describe('upsertDirectoryUser', () => {
     // `createOrUpdateUser` owns this, so a directory user is billable like any
     // other account rather than carrying a placeholder.
     expect(row.stripe_customer_id).toBeTruthy();
+    // A brand-new account has no other sign-in method for the link to replace,
+    // and no owner yet to warn, so provisioning sends no security notice.
+    expect(await securityNoticeKeys(userId)).toEqual([]);
   });
 
   test('creates a user at a second domain the organization verified through DNS', async () => {
@@ -775,6 +980,11 @@ describe('upsertDirectoryUser', () => {
       .from(user_auth_provider)
       .where(eq(user_auth_provider.kilo_user_id, taken.id));
     expect(providers.map(provider => provider.provider)).toEqual(['workos']);
+
+    // The owner is told that the SSO link replaced their other sign-in methods.
+    const noticeKeys = await securityNoticeKeys(taken.id);
+    expect(noticeKeys).toHaveLength(1);
+    expect(noticeKeys[0]).toMatch(/^sign_in_method_linked:/);
   });
 
   test('refuses to take over an account whose domain the organization never captured', async () => {
@@ -1680,6 +1890,126 @@ describe('deleteDirectorySubOrganization', () => {
     const [row] = await db.select().from(organizations).where(eq(organizations.id, rebound.id));
     expect(row.parent_organization_id).toBe(parentId);
   });
+});
+
+describe('directory disconnect and gateway organization profiles', () => {
+  test('profile publication and disconnect follow UUID order with a lower-id group', async () => {
+    const { rootId, groupId } = await seedDirectoryProfileHierarchy(null);
+    jest.mocked(createAnthropicUserProfile).mockResolvedValueOnce('uprof_published');
+    let publication: Promise<string | null> | undefined;
+    let disconnect: Promise<DirectorySyncDeleteResult> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await tx.select().from(organizations).where(eq(organizations.id, groupId)).for('update');
+        publication = ensureAnthropicUserProfile({
+          kind: 'organization',
+          organizationId: rootId,
+          rootOrganizationId: rootId,
+        });
+        void publication.catch(() => undefined);
+        const publisherPid = await blockedBackend(await backendPid(tx));
+
+        // The old publisher holds the root while it waits on the lower UUID.
+        // The disconnect writer uses the opposite order. NOWAIT exposes that
+        // inversion without letting the test itself force a deadlock victim.
+        await tx
+          .select()
+          .from(organizations)
+          .where(eq(organizations.id, rootId))
+          .for('update', { noWait: true });
+
+        disconnect = deleteDirectoryOrganization(directoryId);
+        void disconnect.catch(() => undefined);
+        await blockedBackend(publisherPid);
+      });
+      await expect(publication).resolves.toBe('uprof_published');
+      await expect(disconnect).resolves.toEqual({ id: rootId, deleted: true });
+    } finally {
+      await Promise.allSettled([publication, disconnect]);
+    }
+
+    const rows = await db
+      .select()
+      .from(organizations)
+      .where(inArray(organizations.id, [rootId, groupId]));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.deleted_at).not.toBeNull();
+      expect(row.anthropic_user_profile_id).toBeNull();
+    }
+  });
+
+  test('profile sharing re-reads the root after waiting on a lower-id group', async () => {
+    const { rootId, groupId } = await seedDirectoryProfileHierarchy('uprof_old');
+    let pending: Promise<string | null> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await tx.select().from(organizations).where(eq(organizations.id, groupId)).for('update');
+        pending = ensureAnthropicUserProfile({
+          kind: 'organization',
+          organizationId: groupId,
+          rootOrganizationId: rootId,
+        });
+        void pending.catch(() => undefined);
+        await blockedBackend(await backendPid(tx));
+        await tx
+          .update(organizations)
+          .set({ anthropic_user_profile_id: 'uprof_current' })
+          .where(eq(organizations.id, rootId));
+      });
+      await expect(pending).resolves.toBe('uprof_current');
+    } finally {
+      await pending?.catch(() => undefined);
+    }
+    expect(createAnthropicUserProfile).not.toHaveBeenCalled();
+    const [group] = await db.select().from(organizations).where(eq(organizations.id, groupId));
+    expect(group.anthropic_user_profile_id).toBe('uprof_current');
+  });
+
+  test('a waiting profile publication does not block another directory create or disconnect', async () => {
+    const { rootId } = await seedDirectoryProfileHierarchy(null);
+    // A second, unrelated tenant with its own directory.
+    const otherDirectoryId = `directory_other_${suffix}`;
+    const otherRootId = trackOrganization(randomUUID());
+    await db.insert(organizations).values({
+      id: otherRootId,
+      name: `Other root ${suffix}`,
+      directory_id: otherDirectoryId,
+    });
+    jest.mocked(createAnthropicUserProfile).mockResolvedValueOnce('uprof_waiting');
+
+    const { promise: locked, resolve: signalLocked } = Promise.withResolvers<void>();
+    const { promise: release, resolve: allowRelease } = Promise.withResolvers<void>();
+    let holderPid = 0;
+    const holder = db.transaction(async tx => {
+      await tx.select().from(organizations).where(eq(organizations.id, rootId)).for('update');
+      holderPid = await backendPid(tx);
+      signalLocked();
+      await release;
+    });
+    await locked;
+
+    const publishing = ensureAnthropicUserProfile({
+      kind: 'organization',
+      organizationId: rootId,
+      rootOrganizationId: rootId,
+    });
+    try {
+      await blockedBackend(holderPid);
+      // Neither the SCIM group create nor the disconnect needs the waiting
+      // tenant's root; only the publisher's own rows are held.
+      const child = await createChildOrganization(`other group ${suffix}`, otherRootId);
+      trackOrganization(child.id);
+      await expect(deleteDirectoryOrganization(otherDirectoryId)).resolves.toEqual({
+        id: otherRootId,
+        deleted: true,
+      });
+    } finally {
+      allowRelease();
+      await holder;
+    }
+    await expect(publishing).resolves.toBe('uprof_waiting');
+  }, 15_000);
 });
 
 describe('deleteDirectoryOrganization', () => {

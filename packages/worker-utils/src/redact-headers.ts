@@ -1,3 +1,8 @@
+import {
+  BALANCE_BYPASS_AUTHORIZATION_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+} from './internal-auth-observation';
+
 const SENSITIVE_HEADERS = new Set([
   'authorization',
   'proxy-authorization',
@@ -5,6 +10,8 @@ const SENSITIVE_HEADERS = new Set([
   'set-cookie',
   'x-api-key',
   'x-kilo-briefing-settlement',
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+  BALANCE_BYPASS_AUTHORIZATION_HEADER,
   'x-gitlab-token',
   'x-hub-signature',
   'x-hub-signature-256',

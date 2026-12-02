@@ -33,10 +33,13 @@ import { cn } from '@/lib/utils';
 import { BuiltinAgentsSection } from './BuiltinAgentsSection';
 import { DefaultSandboxSection } from './DefaultSandboxSection';
 import { EnvironmentsSection } from './EnvironmentsSection';
+import { ModelContextLimitsSection } from './ModelContextLimitsSection';
 import { RepositoryOverridesSection } from './RepositoryOverridesSection';
 import { SidebarSettingsSection } from './SidebarSettingsSection';
+import { SoundPreferencesSection } from './SoundPreferencesSection';
 import { TranscriptPreferencesSection } from './TranscriptPreferencesSection';
 import { VercelComputeSettings } from './VercelComputeSettings';
+import { WebSearchSection } from './WebSearchSection';
 
 export type SettingsSection =
   | 'general'
@@ -51,6 +54,7 @@ type CloudAgentSettingsDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   initialSection?: SettingsSection;
+  onSetupStarted?: () => void;
   onSectionChange?: (section: SettingsSection) => void;
   onProfileSelect?: (profileId: string) => void;
   openToNewProfile?: boolean;
@@ -70,6 +74,7 @@ export function CloudAgentSettingsDialog({
           key={organizationId ?? 'personal'}
           organizationId={organizationId}
           {...profileOptions}
+          onSetupStarted={() => onOpenChange(false)}
           onProfileSelect={
             profileOptions.onProfileSelect
               ? profileId => {
@@ -87,6 +92,7 @@ export function CloudAgentSettingsDialog({
 function CloudAgentSettings({
   organizationId,
   initialSection = 'general',
+  onSetupStarted,
   onSectionChange,
   onProfileSelect,
   openToNewProfile,
@@ -262,8 +268,13 @@ function CloudAgentSettings({
               </Badge>
             </div>
             <TranscriptPreferencesSection />
+            <SoundPreferencesSection />
+            {!organizationId && <WebSearchSection />}
             {settings ? (
-              <BuiltinAgentsSection organizationId={organizationId} settings={settings} />
+              <>
+                <BuiltinAgentsSection organizationId={organizationId} settings={settings} />
+                <ModelContextLimitsSection organizationId={organizationId} settings={settings} />
+              </>
             ) : settingsQuery.isError ? (
               <LoadError onRetry={() => void settingsQuery.refetch()} />
             ) : (
@@ -281,6 +292,7 @@ function CloudAgentSettings({
               organizationId={organizationId}
               canManage={canManage}
               active={activeSection === 'environments'}
+              onSetupStarted={onSetupStarted}
             />
           )}
         </TabsContent>

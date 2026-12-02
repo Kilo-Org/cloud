@@ -144,8 +144,9 @@ export type DirectorySyncConflictCode =
    */
   | 'sub_organization_cannot_nest'
   /**
-   * Membership add: no live sub-organization is bound to the directory group.
-   * Retryable — the group's create event may still be behind the cursor.
+   * No live sub-organization is bound to the directory group. Retryable —
+   * a group upsert can race with deletion, or a membership can arrive before
+   * its group's create event.
    */
   | 'sub_organization_not_found'
   /**

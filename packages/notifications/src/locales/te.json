@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "మీ ఏజెంట్ సెషన్కు నవీకరణ ఉంది",
-      "chatMessage": "మీకు కొత్త సందేశం ఉంది",
-      "instanceLifecycle": "మీ ఇన్స్టాన్స్కు నవీకరణ ఉంది",
-      "scheduledAction": "షెడ్యూల్ చేసిన చర్యకు నవీకరణ ఉంది",
       "lowBalance": "మీ బ్యాలెన్స్కు శ్రద్ధ అవసరం",
       "spendAlert": "మీ ఖర్చుకు శ్రద్ధ అవసరం",
       "securityFinding": "భద్రతా ఫైండింగ్కు శ్రద్ధ అవసరం",
       "securityUpdate": "భద్రతా తనిఖీకి నవీకరణ ఉంది",
-      "activeAgentsGlanceable": "చురుకైన ఏజెంట్లకు నవీకరణ ఉంది"
+      "agentBriefing": "మీ ఏజెంట్ బ్రీఫింగ్ సిద్ధంగా ఉంది",
+      "activeAgentsGlanceable": "చురుకైన ఏజెంట్లకు నవీకరణ ఉంది",
+      "accountSecurity": "మీ ఖాతాలో భద్రతా కార్యకలాపం జరిగింది"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · శీర్షిక లేదు",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "కొత్త భద్రతా ఫైండింగ్ ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "అత్యంత తీవ్రమైనది",
+      "high": "అధికం",
+      "medium": "మధ్యస్థం",
+      "low": "తక్కువ"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA హెచ్చరిక"
     },
     "securityFindingSlaBreach": {
       "title": "SLA ఉల్లంఘన"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "భద్రతా తనిఖీకి నవీకరణ ఉంది"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} సిద్ధంగా ఉంది",
-      "body": "చాటింగ్ ప్రారంభించడానికి నొక్కండి."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} ప్రారంభించడంలో విఫలమైంది",
-      "body": "ప్రారంభించడం విఫలమైంది."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} త్వరలో పునఃప్రారంభించబడుతుంది",
-      "body": "{{when}}న పునఃప్రారంభించడానికి షెడ్యూల్ చేయబడింది."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} పునఃప్రారంభం రద్దు చేయబడింది",
-      "body": "ముందుగా షెడ్యూల్ చేసిన పునఃప్రారంభం రద్దు చేయబడింది."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} త్వరలో అప్గ్రేడ్ చేయబడుతుంది",
-      "bodyWithTag": "{{when}}న {{targetImageTag}}కి అప్గ్రేడ్ చేయండి.",
-      "bodyWithoutTag": "{{when}}న షెడ్యూల్ చేసిన అప్గ్రేడ్."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} అప్గ్రేడ్ రద్దు చేయబడింది",
-      "body": "ముందుగా షెడ్యూల్ చేసిన అప్గ్రేడ్ రద్దు చేయబడింది."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "మీ ఖాతాకు పాస్‌కీ జోడించబడింది"
+      },
+      "passkeyRemoved": {
+        "title": "మీ ఖాతా నుండి పాస్‌కీ తీసివేయబడింది"
+      },
+      "signInMethodLinked": {
+        "title": "మీ ఖాతాకు సైన్-ఇన్ పద్ధతి జోడించబడింది"
+      },
+      "signInMethodUnlinked": {
+        "title": "మీ ఖాతా నుండి సైన్-ఇన్ పద్ధతి తీసివేయబడింది"
+      },
+      "deviceSignInApproved": {
+        "title": "పరికర సైన్-ఇన్ ఆమోదించబడింది"
+      },
+      "apiKeyReset": {
+        "title": "API టోకెన్ రీసెట్ చేయబడింది"
+      },
+      "browserSessionsRevoked": {
+        "title": "అన్ని బ్రౌజర్‌ల నుండి సైన్ అవుట్ చేయబడింది"
+      },
+      "deviceSessionRevoked": {
+        "title": "మీ ఖాతా నుండి ఒక పరికరం సైన్ అవుట్ చేయబడింది"
+      },
+      "signInResetBySupport": {
+        "title": "Kilo సపోర్ట్ సైన్-ఇన్‌ను రీసెట్ చేసింది"
+      },
+      "newSignIn": {
+        "title": "మీ ఖాతాకు కొత్త సైన్-ఇన్"
+      },
+      "body": {
+        "deviceAndLocation": "{{location}} సమీపంలోని {{device}} నుండి. ఇది మీరు కాదా? ఇప్పుడే మీ ఖాతా భద్రతను సమీక్షించండి.",
+        "device": "{{device}} నుండి. ఇది మీరు కాదా? ఇప్పుడే మీ ఖాతా భద్రతను సమీక్షించండి.",
+        "location": "{{location}} సమీపం నుండి. ఇది మీరు కాదా? ఇప్పుడే మీ ఖాతా భద్రతను సమీక్షించండి.",
+        "unknown": "ఇది మీరు కాదా? ఇప్పుడే మీ ఖాతా భద్రతను సమీక్షించండి.",
+        "selfNamedDevice": "తనకు తాను \"{{name}}\" అని పేరు పెట్టుకున్న పరికరం నుండి. ఇది మీరు కాదా? ఇప్పుడే మీ ఖాతా భద్రతను సమీక్షించండి.",
+        "support": "Kilo సపోర్ట్ దీన్ని చేసింది. మీరు దీన్ని అభ్యర్థించకపోతే, సపోర్ట్‌ను సంప్రదించండి."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "మీ Kilo సెషన్ మీ ఫోన్ నుండి నియంత్రించడానికి సిద్ధంగా ఉంది"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

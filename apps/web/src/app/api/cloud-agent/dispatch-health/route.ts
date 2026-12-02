@@ -2,7 +2,7 @@ import { captureException } from '@sentry/nextjs';
 import { NextResponse } from 'next/server';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { CLOUD_AGENT_DISPATCH_HEALTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { evaluateDispatchHealth } from '@/lib/cloud-agent/dispatch-health/detector';
 import {
@@ -22,11 +22,10 @@ export async function GET(
 ): Promise<NextResponse<DispatchHealthResponse | UnauthorizedResponse>> {
   const token = extractBearerToken(request.headers.get('authorization'));
 
-  if (
-    !CLOUD_AGENT_DISPATCH_HEALTH_SECRET ||
-    !token ||
-    !timingSafeEqual(token, CLOUD_AGENT_DISPATCH_HEALTH_SECRET)
-  ) {
+  const secret = token
+    ? await readServerSecret('CLOUD_AGENT_DISPATCH_HEALTH_SECRET').catch(() => '')
+    : '';
+  if (!token || !secret || !timingSafeEqual(token, secret)) {
     return NextResponse.json({ healthy: false }, { status: 401, headers: NO_STORE_HEADERS });
   }
 

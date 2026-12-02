@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "לסשן הסוכן שלך יש עדכון",
-      "chatMessage": "יש לך הודעה חדשה",
-      "instanceLifecycle": "למופע שלך יש עדכון",
-      "scheduledAction": "לפעולה מתוזמנת יש עדכון",
       "lowBalance": "היתרה שלך דורשת תשומת לב",
       "spendAlert": "ההוצאה שלך דורשת תשומת לב",
       "securityFinding": "ממצא אבטחה דורש תשומת לב",
       "securityUpdate": "לבדיקת אבטחה יש עדכון",
-      "activeAgentsGlanceable": "לסוכנים הפעילים יש עדכון"
+      "agentBriefing": "דוח פעילות הסוכן שלך מוכן",
+      "activeAgentsGlanceable": "לסוכנים הפעילים יש עדכון",
+      "accountSecurity": "הייתה פעילות אבטחה בחשבון שלך"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · ללא כותרת",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "ממצא אבטחה חדש ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "קריטית",
+      "high": "גבוהה",
+      "medium": "בינונית",
+      "low": "נמוכה"
+    },
     "securityFindingSlaWarning": {
       "title": "אזהרת SLA"
     },
     "securityFindingSlaBreach": {
       "title": "הפרת SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "לבדיקת אבטחה יש עדכון"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} מוכן",
-      "body": "הקש כדי להתחיל לשוחח."
-    },
-    "startFailed": {
-      "title": "לא ניתן היה להפעיל את {{instanceName}}",
-      "body": "ההפעלה נכשלה."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} יופעל מחדש בקרוב",
-      "body": "הפעלה מחדש מתוזמנת ל-{{when}}."
-    },
-    "restartCancelled": {
-      "title": "ההפעלה מחדש של {{instanceName}} בוטלה",
-      "body": "ההפעלה מחדש שתוזמנה קודם בוטלה."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} ישודרג בקרוב",
-      "bodyWithTag": "שדרוג ל-{{targetImageTag}} ב-{{when}}.",
-      "bodyWithoutTag": "שדרוג מתוזמן ב-{{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "השדרוג של {{instanceName}} בוטל",
-      "body": "השדרוג שתוזמן קודם בוטל."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "מפתח גישה נוסף לחשבון שלך"
+      },
+      "passkeyRemoved": {
+        "title": "מפתח גישה הוסר מהחשבון שלך"
+      },
+      "signInMethodLinked": {
+        "title": "שיטת כניסה נוספה לחשבון שלך"
+      },
+      "signInMethodUnlinked": {
+        "title": "שיטת כניסה הוסרה מהחשבון שלך"
+      },
+      "deviceSignInApproved": {
+        "title": "כניסה ממכשיר אושרה"
+      },
+      "apiKeyReset": {
+        "title": "אסימון ה-API אופס"
+      },
+      "browserSessionsRevoked": {
+        "title": "התנתקת מכל הדפדפנים"
+      },
+      "deviceSessionRevoked": {
+        "title": "מכשיר נותק מהחשבון שלך"
+      },
+      "signInResetBySupport": {
+        "title": "צוות התמיכה של Kilo איפס את הכניסה"
+      },
+      "newSignIn": {
+        "title": "כניסה חדשה לחשבון שלך"
+      },
+      "body": {
+        "deviceAndLocation": "מ-{{device}} ליד {{location}}. זה לא היית את/ה? בדוק/י עכשיו את אבטחת החשבון שלך.",
+        "device": "מ-{{device}}. זה לא היית את/ה? בדוק/י עכשיו את אבטחת החשבון שלך.",
+        "location": "ליד {{location}}. זה לא היית את/ה? בדוק/י עכשיו את אבטחת החשבון שלך.",
+        "unknown": "זה לא היית את/ה? בדוק/י עכשיו את אבטחת החשבון שלך.",
+        "selfNamedDevice": "ממכשיר שקרא לעצמו \"{{name}}\". זה לא היית את/ה? בדוק/י עכשיו את אבטחת החשבון שלך.",
+        "support": "בוצע על ידי התמיכה של Kilo. אם לא ביקשת זאת, פנה/י לתמיכה."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "סשן ה-Kilo שלך מוכן לשליטה מהטלפון"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

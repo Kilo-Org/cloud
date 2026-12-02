@@ -6,8 +6,10 @@ import {
 import { PAID_CREDIT_EXPIRATION_EFFECTIVE_AT } from '@kilocode/web-shared/lib/config.server';
 import { getPaidCreditPolicyPresentation } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { enqueueUserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   assertUserCanBeSoftDeleted,
+  checkAuthProviderUnlink,
   getUserAuthProviders,
   SoftDeletePreconditionError,
   unlinkAuthProviderFromUser,
@@ -16,7 +18,22 @@ import {
   sendAccountDeletionConfirmationEmail,
   sendAccountDeletionSupportNotification,
   sendSignInCodeEmail,
+  sendSignInMethodChangeCodeEmail,
 } from '@kilocode/web-shared/lib/email';
+import { AUTH_PROVIDER_DISPLAY_NAMES } from '@kilocode/web-shared/lib/auth/constants';
+import type { AuthProviderId } from '@kilocode/db/schema-types';
+import {
+  consumeSignInMethodChangeCode,
+  createSignInMethodChangeCode,
+  deleteSignInMethodChangeCode,
+  SIGN_IN_METHOD_CHANGE_CODE_EXPIRY_MINUTES,
+  type SignInMethodChangeCodeBinding,
+} from '@/lib/auth/sign-in-method-change-email-code';
+import {
+  currentSecurityNoticeRequest,
+  recognisedClientLabel,
+  scheduleSecurityNotice,
+} from '@/lib/security-notices';
 import {
   consumeSignInCode,
   createSignInCode,
@@ -32,6 +49,24 @@ import {
 import { consumePasskeyManagementAuthorization } from '@/lib/auth/passkey-management';
 import { performGdprRemoval } from '@/lib/user/gdpr-removal';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
+import {
+  authorizeSignInMethodChange,
+  recordSignInMethodChange,
+  type SignInMethodChange,
+} from '@/lib/auth/sign-in-method-change';
+import {
+  SIGN_IN_METHOD_CHANGE_REFUSAL_CODES,
+  SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES,
+  type SignInMethodChangeRefusal,
+} from '@/lib/auth/sign-in-method-change-codes';
+import {
+  auditAuthProcedure,
+  markAuthAuditLockout,
+  type AuthAuditAttempt,
+} from '@/lib/auth/auth-audit';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
@@ -57,15 +92,18 @@ import {
   agent_configs,
   passkey_credentials,
   cli_sessions_v2,
+  coding_plan_subscriptions,
 } from '@kilocode/db/schema';
 import { eq, and, isNull, inArray, or, sql, gte, gt, desc, isNotNull, ne } from 'drizzle-orm';
 import crypto from 'crypto';
 import { checkDiscordGuildMembership } from '@/lib/integrations/discord-guild-membership';
 import { AuthProviderIdSchema, isAccountLinkingProvider } from '@/lib/auth/provider-metadata';
 import { classifyDeviceSessionClient } from '@/lib/auth/device-session-client';
-import { isClaudePlatformOAuthEnabled } from '@kilocode/web-shared/lib/auth/claude/feature-flag.server';
 import { AUTOCOMPLETE_MODEL } from '@kilocode/web-shared/lib/constants';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  ensureMemberOrganizationAccess,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -79,16 +117,26 @@ import {
   AutoTopUpAmountCentsSchema,
   DEFAULT_AUTO_TOP_UP_AMOUNT_CENTS,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
-import { getCreditBlocks } from '@/lib/getCreditBlocks';
+import {
+  getCreditBlocks,
+  creditGrantReasonOf,
+  CreditGrantReasonSchema,
+  CreditDeductionReasonSchema,
+} from '@/lib/getCreditBlocks';
+import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
+import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
 
 const ACCOUNT_DELETION_COOLDOWN_MS = 60 * 60 * 1000; // 1 hour
 const CREDIT_PURCHASE_HISTORY_PAGE_SIZE = 25;
+const CREDIT_GRANT_HISTORY_LIMIT = 100;
 /** The description a Stripe automatic top-up writes on its own grant row. */
 const AUTO_TOP_UP_DESCRIPTION = 'Auto top-up via stripe';
 const PERSONAL_TOP_UP_DESCRIPTIONS = ['Top-up via stripe', AUTO_TOP_UP_DESCRIPTION];
@@ -140,15 +188,16 @@ async function assertSelfServiceAccountDeletionAllowed(userId: string): Promise<
  * One conditional UPDATE does the whole job: the ownership filter means a
  * caller can never revoke another user's session, and the `revoked_at` filter
  * keeps the first revocation's timestamp and reason. A missing, foreign, or
- * already-revoked session is a silent no-op — no caller reads the difference,
- * and staying silent stops a caller probing for other users' session ids.
+ * already-revoked session is a silent no-op to the client, which stops a
+ * caller probing for other users' session ids. Returns the revoked session's
+ * recorded user agent when this call revoked a live session, else null.
  */
 async function revokeOwnedDeviceSession(
   sessionId: string,
   userId: string,
   reason: 'user_revoked' | 'logout'
-): Promise<void> {
-  await db
+): Promise<{ userAgent: string | null } | null> {
+  const [revoked] = await db
     .update(device_sessions)
     .set({ revoked_at: sql`now()`, revoked_reason: reason })
     .where(
@@ -157,8 +206,34 @@ async function revokeOwnedDeviceSession(
         eq(device_sessions.kilo_user_id, userId),
         isNull(device_sessions.revoked_at)
       )
-    );
+    )
+    .returning({ userAgent: device_sessions.user_agent });
   invalidateDeviceSession(sessionId);
+  return revoked ?? null;
+}
+
+/**
+ * Revokes a device session as one audited attempt. The caller is answered
+ * the same whether or not a session changed, but the audit row records a
+ * session that was missing, foreign, or already revoked as a failure. Returns
+ * what {@link revokeOwnedDeviceSession} returns.
+ */
+async function auditedRevokeOwnedDeviceSession(
+  ctx: TRPCContext & { user: { id: string } },
+  sessionId: string,
+  reason: 'user_revoked' | 'logout'
+): Promise<{ userAgent: string | null } | null> {
+  const attempt: AuthAuditAttempt = {
+    action: 'auth.device_session.revoke',
+    userId: ctx.user.id,
+    method: reason,
+    metadata: { deviceSessionId: sessionId },
+  };
+  return auditAuthProcedure(ctx, attempt, async () => {
+    const revoked = await revokeOwnedDeviceSession(sessionId, ctx.user.id, reason);
+    if (!revoked) attempt.failureReason = 'session_not_active';
+    return revoked;
+  });
 }
 
 const ViewTypeSchema = z.union([z.literal('personal'), z.literal('all'), z.uuid()]);
@@ -195,14 +270,31 @@ const AutocompleteMetricsOutputSchema = z.object({
   tokens: z.number(),
 });
 
+/**
+ * The emailed code that authorizes one link or unlink. Optional in the schema
+ * only so that clients which can not send it get the refusal that says why.
+ */
+const SignInMethodChangeCodeInput = {
+  code: z.string().trim().max(32).optional(),
+  challengeId: z.uuid().optional(),
+};
+
 const LinkAuthProviderInputSchema = z.object({
   provider: AuthProviderIdSchema,
   organizationId: z.uuid().optional(),
   /** Set when the person connects the organization's shared-services account. */
   chatGptScope: z.literal('shared_services').optional(),
+  openAiIntent: z.literal('connect').optional(),
+  ...SignInMethodChangeCodeInput,
 });
 
 const UnlinkAuthProviderInputSchema = z.object({
+  provider: AuthProviderIdSchema,
+  ...SignInMethodChangeCodeInput,
+});
+
+const RequestSignInMethodChangeCodeInputSchema = z.object({
+  change: z.enum(['link', 'unlink']),
   provider: AuthProviderIdSchema,
 });
 
@@ -225,6 +317,12 @@ const CreditDeductionSchema = z.object({
   description: z.string(),
   amount_mUsd: z.number(),
   kind: CreditDeductionKindSchema,
+  /**
+   * Why the row closed a grant, from its own category: an expiry or a
+   * voidance, null for every other deduction. A client titles such a row from
+   * it, so the title reads in the reader's language.
+   */
+  expiry: z.enum(['expired', 'voided']).nullable(),
   /** The grant this deduction closed, present for an expiry row. */
   purchase: z
     .object({
@@ -236,8 +334,27 @@ const CreditDeductionSchema = z.object({
       is_free: z.boolean(),
       /** The recorded purchase channel, null for legacy and internal grants. */
       credit_source: z.string().nullable(),
+      /** How the grant was earned; the client's row title is built from it. */
+      kind: CreditGrantReasonSchema,
     })
     .nullable(),
+  /** Why the row drew credit, from its own category: a usage charge, a coding plan, a store refund, a dispute, an administrator action or a balance correction. Null when the row's category carries no reason the app can name, so a client keeps the stored description. */
+  reason: CreditDeductionReasonSchema.nullable(),
+  /** The coding plan this row charged, verbatim from the plan catalog, so the client can name it inside its own template. Null for every other reason. */
+  planName: z.string().nullable(),
+});
+
+const CreditGrantSchema = z.object({
+  id: z.string(),
+  date: z.string(),
+  amount_mUsd: z.number().positive(),
+  kind: CreditGrantReasonSchema,
+  /**
+   * When the grant runs out, null for a category that never expires. A client
+   * prints it as the caption the purchase list already uses, so a reader can
+   * tell a grant that closes on a date from one that stays.
+   */
+  expiryDate: z.iso.datetime().nullable(),
 });
 
 const GetCreditBlocksOutputSchema = z.object({
@@ -246,6 +363,11 @@ const GetCreditBlocksOutputSchema = z.object({
   totalBalance_mUsd: z.number(),
   isFirstPurchase: z.boolean(),
   autoTopUpEnabled: z.boolean(),
+});
+
+const CreditGrantHistoryOutputSchema = z.object({
+  grants: z.array(CreditGrantSchema),
+  hasMore: z.boolean(),
 });
 
 const CreditPurchaseHistoryInputSchema = z.object({
@@ -309,6 +431,9 @@ type RawDeduction = {
   description: string;
   credit_category: string | null;
   amount_mUsd: number;
+  expiry: 'expired' | 'voided' | null;
+  reason: z.infer<typeof CreditDeductionReasonSchema> | null;
+  planName: string | null;
   purchase: {
     id: string;
     date: string;
@@ -316,6 +441,7 @@ type RawDeduction = {
     amount_mUsd: number;
     is_free: boolean;
     credit_source: string | null;
+    kind: z.infer<typeof CreditGrantReasonSchema>;
   } | null;
 };
 
@@ -425,6 +551,41 @@ function getTopUpConditions(userId: string, organizationId?: string) {
 }
 
 /**
+ * Map each coding-plan subscription a renewal charged to the plan it bought, as
+ * "<Provider> <Plan>", so the deduction row can name the plan when its category
+ * names only the subscription. Ids whose plan the catalog does not know are
+ * left out, so their rows keep the stored description.
+ */
+async function getCodingPlanNamesBySubscription(
+  userId: string,
+  transactions: { credit_category: string | null }[]
+): Promise<Map<string, string>> {
+  const subscriptionIds = new Set<string>();
+  for (const transaction of transactions) {
+    const subscriptionId = transaction.credit_category?.match(/^coding-plan:renewal:([^:]+):/)?.[1];
+    if (subscriptionId) subscriptionIds.add(subscriptionId);
+  }
+
+  const namesBySubscription = new Map<string, string>();
+  if (subscriptionIds.size === 0) return namesBySubscription;
+
+  const rows = await db
+    .select({ id: coding_plan_subscriptions.id, plan_id: coding_plan_subscriptions.plan_id })
+    .from(coding_plan_subscriptions)
+    .where(
+      and(
+        eq(coding_plan_subscriptions.user_id, userId),
+        inArray(coding_plan_subscriptions.id, [...subscriptionIds])
+      )
+    );
+  for (const row of rows) {
+    const plan = getCodingPlanPrice(row.plan_id);
+    if (plan) namesBySubscription.set(row.id, `${plan.providerName} ${plan.name}`);
+  }
+  return namesBySubscription;
+}
+
+/**
  * Enrich KiloClaw deduction descriptions with instance names so users
  * can distinguish charges across multiple instances.
  */
@@ -438,6 +599,9 @@ async function enrichDeductionsWithInstanceNames(
     description: string;
     amount_mUsd: number;
     kind: z.infer<typeof CreditDeductionKindSchema>;
+    expiry: RawDeduction['expiry'];
+    reason: RawDeduction['reason'];
+    planName: RawDeduction['planName'];
     purchase: RawDeduction['purchase'];
   }[]
 > {
@@ -529,6 +693,9 @@ async function enrichDeductionsWithInstanceNames(
       description,
       amount_mUsd: d.amount_mUsd,
       kind: getDeductionKind(d.credit_category),
+      expiry: d.expiry,
+      reason: d.reason,
+      planName: d.planName,
       purchase: d.purchase,
     };
   });
@@ -630,6 +797,74 @@ async function computeNotificationCapabilities(userId: string): Promise<Notifica
   };
 }
 
+const SIGN_IN_METHOD_CHANGE_REFUSAL_STATUS: Record<SignInMethodChangeRefusal, TRPCError['code']> = {
+  browserSessionRequired: 'FORBIDDEN',
+  sessionReauthRequired: 'FORBIDDEN',
+  ssoLinkNotAllowed: 'FORBIDDEN',
+  codeInvalid: 'BAD_REQUEST',
+  codeLocked: 'TOO_MANY_REQUESTS',
+  codeCooldown: 'TOO_MANY_REQUESTS',
+  codeSendFailed: 'INTERNAL_SERVER_ERROR',
+};
+
+function signInMethodChangeRefused(refusal: SignInMethodChangeRefusal): TRPCError {
+  return new TRPCError({
+    code: SIGN_IN_METHOD_CHANGE_REFUSAL_STATUS[refusal],
+    message: SIGN_IN_METHOD_CHANGE_REFUSAL_MESSAGES[refusal],
+    cause: new UpstreamApiError(SIGN_IN_METHOD_CHANGE_REFUSAL_CODES[refusal]),
+  });
+}
+
+// A sign-in method is a way into the account, so adding or removing one needs
+// the browser session of the account and a code sent to the account's primary
+// email address. A bearer credential (API key, CLI or app session) or an
+// app-shell session is refused. A copied session cookie alone can not change
+// how the account signs in, because the code proves control of the mailbox.
+async function signInMethodChangeBinding(
+  ctx: TRPCContext,
+  change: SignInMethodChange,
+  provider: AuthProviderId
+): Promise<SignInMethodChangeCodeBinding> {
+  if (ctx.credential !== 'session') {
+    throw signInMethodChangeRefused('browserSessionRequired');
+  }
+  const session = await getUserFromSessionForCredentialIssuance();
+  if (!session.user || session.user.id !== ctx.user.id) {
+    throw signInMethodChangeRefused('browserSessionRequired');
+  }
+  // A session signed in before browser sessions had ids can not bind a code;
+  // signing in again gives it one.
+  if (!session.webSessionId) {
+    throw signInMethodChangeRefused('sessionReauthRequired');
+  }
+  const refusal = await authorizeSignInMethodChange({ user: session.user, change, provider });
+  if (refusal) {
+    throw signInMethodChangeRefused(refusal);
+  }
+  return {
+    userId: session.user.id,
+    email: session.user.google_user_email,
+    change,
+    provider,
+    webSessionId: session.webSessionId,
+  };
+}
+
+/** Uses the emailed code for the change, or refuses the change. */
+async function spendSignInMethodChangeCode(
+  binding: SignInMethodChangeCodeBinding,
+  code: string | undefined,
+  challengeId: string | undefined
+): Promise<void> {
+  if (!code || !challengeId) {
+    throw signInMethodChangeRefused('codeInvalid');
+  }
+  const result = await consumeSignInMethodChangeCode(binding, code, challengeId);
+  if (result === 'invalid') throw signInMethodChangeRefused('codeInvalid');
+  if (result === 'locked_now') throw markAuthAuditLockout(signInMethodChangeRefused('codeLocked'));
+  if (result === 'locked') throw signInMethodChangeRefused('codeLocked');
+}
+
 // Passkey enrollment and management change which authenticators can sign in
 // as this account, so they are never authorized by a bare bearer token. A
 // browser session keeps its existing rules; a native app session must present
@@ -678,6 +913,12 @@ async function runWithPasskeyManagement(
     });
   }
 }
+
+// The `uuid` column stores any 8-4-4-4-12 hex value, so the version-strict
+// RFC validator `z.uuid()` refuses ids the database can hold. `z.guid()`
+// matches the column, so the device-session list and revoke agree on the same
+// ids.
+const DeviceSessionIdSchema = z.guid();
 
 export const userRouter = createTRPCRouter({
   getPaidCreditPolicy: baseProcedure.query(() =>
@@ -766,24 +1007,40 @@ export const userRouter = createTRPCRouter({
         managementAuthorization: z.string().trim().min(1).max(512).optional(),
       })
     )
-    .mutation(async ({ ctx, input }) => {
-      const credentialId = await findOwnedPasskeyCredentialId(ctx.user.id, input.id);
-      if (!credentialId) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
-      }
-
-      await runWithPasskeyManagement(
+    .mutation(async ({ ctx, input }) =>
+      auditAuthProcedure(
         ctx,
-        { operation: 'rename', authorization: input.managementAuthorization },
-        async fromDb => {
-          const renamed = await renameOwnedPasskey(ctx.user.id, credentialId, input.name, fromDb);
-          if (!renamed) {
+        {
+          action: 'auth.passkey.rename',
+          userId: ctx.user.id,
+          method: ctx.credential,
+          metadata: { passkeyId: input.id },
+        },
+        async () => {
+          const credentialId = await findOwnedPasskeyCredentialId(ctx.user.id, input.id);
+          if (!credentialId) {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
           }
+
+          await runWithPasskeyManagement(
+            ctx,
+            { operation: 'rename', authorization: input.managementAuthorization },
+            async fromDb => {
+              const renamed = await renameOwnedPasskey(
+                ctx.user.id,
+                credentialId,
+                input.name,
+                fromDb
+              );
+              if (!renamed) {
+                throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
+              }
+            }
+          );
+          return successResult();
         }
-      );
-      return successResult();
-    }),
+      )
+    ),
 
   deletePasskey: baseProcedure
     .input(
@@ -793,113 +1050,306 @@ export const userRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const credentialId = await findOwnedPasskeyCredentialId(ctx.user.id, input.id);
-      if (!credentialId) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
-      }
-
-      await runWithPasskeyManagement(
+      // Set inside the management transaction; read once it has committed.
+      const removed: { passkey: { id: string; name: string | null } | null } = { passkey: null };
+      await auditAuthProcedure(
         ctx,
-        { operation: 'remove', authorization: input.managementAuthorization },
-        async fromDb => {
-          const deleted = await deleteOwnedPasskey(ctx.user.id, credentialId, fromDb);
-          if (!deleted) {
+        {
+          action: 'auth.passkey.remove',
+          userId: ctx.user.id,
+          method: ctx.credential,
+          metadata: { passkeyId: input.id },
+        },
+        async () => {
+          const credentialId = await findOwnedPasskeyCredentialId(ctx.user.id, input.id);
+          if (!credentialId) {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
           }
+
+          await runWithPasskeyManagement(
+            ctx,
+            { operation: 'remove', authorization: input.managementAuthorization },
+            async fromDb => {
+              removed.passkey = await deleteOwnedPasskey(ctx.user.id, credentialId, fromDb);
+              if (!removed.passkey) {
+                throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
+              }
+            }
+          );
         }
       );
+      // Scheduled after the audited attempt, so the notice and the audit row
+      // never decide each other.
+      if (removed.passkey) {
+        await scheduleSecurityNotice(
+          ctx.user,
+          {
+            type: 'passkey_removed',
+            passkeyId: removed.passkey.id,
+            passkeyName: removed.passkey.name,
+          },
+          await currentSecurityNoticeRequest()
+        );
+      }
       return successResult();
     }),
 
   linkAuthProvider: baseProcedure
     .input(LinkAuthProviderInputSchema)
-    .mutation(async ({ ctx, input }) => {
-      // Account linking requires the web session that started it. A
-      // provider whose callback cannot carry that session (Apple) completes
-      // through the pending-link bounce instead. Refuse every provider the
-      // metadata does not offer for linking here instead of letting the
-      // round trip end in a failure on /connected-accounts.
-      if (!isAccountLinkingProvider(input.provider)) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'This sign-in method cannot be added to an account.',
-        });
-      }
-      if (
-        input.provider === 'claude' &&
-        !(await isClaudePlatformOAuthEnabled(ctx.user.google_user_email))
-      ) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'This sign-in method cannot be added to an account.',
-        });
-      }
-      // An organization-scoped link records the organization on the linking
-      // session so the callback can store the BYOK connection for it. Only the
-      // OpenAI (ChatGPT) provider has an organization-scoped connection, so any
-      // other provider must not carry the organization into its callback. The
-      // connection is the member's own, so membership is enough. The access
-      // denial must surface as-is, so it stays outside the try.
-      if (input.organizationId) {
-        if (input.provider !== 'openai') {
-          throw new TRPCError({
-            code: 'BAD_REQUEST',
-            message: 'Organization connections are only supported for OpenAI.',
-          });
-        }
-        const role = await ensureOrganizationAccess(ctx, input.organizationId);
-        // The shared-services connection is an organization setting, so
-        // membership alone is not enough to connect it.
-        if (input.chatGptScope === 'shared_services' && role !== 'owner' && role !== 'admin') {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'Only an organization owner or admin can connect shared services.',
-          });
-        }
-      } else if (input.chatGptScope === 'shared_services') {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'A shared-services connection needs an organization.',
-        });
-      }
+    .mutation(async ({ ctx, input }) =>
+      // Only a refusal is recorded here: the link itself happens in the
+      // provider callback, which records it through recordSignInMethodChange.
+      auditAuthProcedure(
+        ctx,
+        {
+          action: 'auth.sign_in_method.link',
+          userId: ctx.user.id,
+          method: input.provider,
+          email: ctx.user.google_user_email,
+          skipSuccessRow: true,
+        },
+        async () => {
+          // Account linking requires the web session that started it. A
+          // provider whose callback cannot carry that session (Apple) completes
+          // through the pending-link bounce instead. Refuse every provider the
+          // metadata does not offer for linking here instead of letting the
+          // round trip end in a failure on /connected-accounts.
+          if (!isAccountLinkingProvider(input.provider)) {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'This sign-in method cannot be added to an account.',
+            });
+          }
+          // An organization-scoped link records the organization on the linking
+          // session so the callback can store the BYOK connection for it. Only the
+          // OpenAI (ChatGPT) provider has an organization-scoped connection, so any
+          // other provider must not carry the organization into its callback. The
+          // connection is the member's own credential, so only real (direct or
+          // inherited) membership counts; a platform-admin or support grant never
+          // stands in. The access denial must surface as-is, so it stays outside
+          // the try.
+          const scopedOpenAi = utsBrowserSessionEnvironment() !== null;
+          if (scopedOpenAi && input.openAiIntent && input.provider !== 'openai') {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'This is not a ChatGPT connection.',
+            });
+          }
+          if (input.organizationId) {
+            if (input.provider !== 'openai') {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Organization connections are only supported for OpenAI.',
+              });
+            }
+            if (scopedOpenAi && input.openAiIntent !== 'connect') {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Start from the ChatGPT BYOK settings.',
+              });
+            }
+            const role = await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
+            // The shared-services connection is an organization setting, so
+            // membership alone is not enough to connect it.
+            if (input.chatGptScope === 'shared_services' && role !== 'owner' && role !== 'admin') {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Only an organization owner or admin can connect shared services.',
+              });
+            }
+          } else if (input.chatGptScope === 'shared_services') {
+            throw new TRPCError({
+              code: 'BAD_REQUEST',
+              message: 'A shared-services connection needs an organization.',
+            });
+          }
 
-      try {
-        // Create a secure linking session
-        await createAccountLinkingSession(
-          ctx.user.id,
-          input.provider,
-          input.organizationId,
-          input.chatGptScope
-        );
+          const binding = await signInMethodChangeBinding(ctx, 'link', input.provider);
+          await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
 
-        return successResult();
-      } catch (error) {
-        console.error('Error initiating account link:', error);
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Failed to initiate account linking',
-        });
-      }
-    }),
+          try {
+            // Create a secure linking session, bound to this browser session
+            await createAccountLinkingSession({
+              existingUserId: ctx.user.id,
+              webSessionId: binding.webSessionId,
+              targetProvider: input.provider,
+              organizationId: input.organizationId,
+              chatGptScope: input.chatGptScope,
+              ...(scopedOpenAi && input.provider === 'openai'
+                ? { openAiIntent: input.openAiIntent ?? 'link' }
+                : {}),
+            });
+
+            return successResult();
+          } catch (error) {
+            console.error('Error initiating account link:', error);
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'Failed to initiate account linking',
+            });
+          }
+        }
+      )
+    ),
 
   unlinkAuthProvider: baseProcedure
     .input(UnlinkAuthProviderInputSchema)
     .mutation(async ({ ctx, input }) => {
-      return assertNoTrpcError(await unlinkAuthProviderFromUser(ctx.user.id, input.provider));
+      // recordSignInMethodChange records the unlink; a refusal is recorded here.
+      const { removedLinkCreatedAt } = await auditAuthProcedure(
+        ctx,
+        {
+          action: 'auth.sign_in_method.unlink',
+          userId: ctx.user.id,
+          method: input.provider,
+          email: ctx.user.google_user_email,
+          skipSuccessRow: true,
+        },
+        async () => {
+          const binding = await signInMethodChangeBinding(ctx, 'unlink', input.provider);
+          // A refused unlink must not spend the code.
+          assertNoTrpcError(await checkAuthProviderUnlink(ctx.user.id, input.provider));
+          await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
+          const unlinked = assertNoTrpcError(
+            await unlinkAuthProviderFromUser(ctx.user.id, input.provider)
+          );
+          await recordSignInMethodChange({
+            user: ctx.user,
+            change: 'unlink',
+            provider: input.provider,
+            request: { ip: ctx.ip, route: ctx.trpcPath },
+          });
+          return unlinked;
+        }
+      );
+      // Only the call that removed the link rows reports them, after the
+      // audited attempt so the notice and the audit row never decide each other.
+      const [firstRemoved, ...otherRemoved] = removedLinkCreatedAt;
+      if (firstRemoved !== undefined) {
+        await scheduleSecurityNotice(
+          ctx.user,
+          {
+            type: 'sign_in_method_unlinked',
+            provider: input.provider,
+            removedLinkCreatedAt: [firstRemoved, ...otherRemoved],
+          },
+          await currentSecurityNoticeRequest()
+        );
+      }
+      return successResult();
+    }),
+
+  // Emails a one-time code that authorizes one link or unlink from this
+  // browser session. The code goes to the account's primary email address.
+  requestSignInMethodChangeCode: baseProcedure
+    .input(RequestSignInMethodChangeCodeInputSchema)
+    .mutation(async ({ ctx, input }) => {
+      if (input.change === 'link' && !isAccountLinkingProvider(input.provider)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'This sign-in method cannot be added to an account.',
+        });
+      }
+      const binding = await signInMethodChangeBinding(ctx, input.change, input.provider);
+      if (input.change === 'unlink') {
+        // No code is sent for an unlink that would be refused.
+        assertNoTrpcError(await checkAuthProviderUnlink(ctx.user.id, input.provider));
+      }
+      const created = await createSignInMethodChangeCode(binding);
+      if (created.status === 'locked') throw signInMethodChangeRefused('codeLocked');
+      if (created.status === 'cooldown') throw signInMethodChangeRefused('codeCooldown');
+
+      let delivered = false;
+      try {
+        const sent = await sendSignInMethodChangeCodeEmail(binding.email, {
+          code: created.code,
+          change: input.change,
+          providerName: AUTH_PROVIDER_DISPLAY_NAMES[input.provider],
+          expiresInMinutes: SIGN_IN_METHOD_CHANGE_CODE_EXPIRY_MINUTES,
+        });
+        delivered = sent.sent;
+      } catch (error) {
+        captureException(error, { tags: { operation: 'sign_in_method_change_code' } });
+      }
+      if (!delivered) {
+        // A code that never reached the mailbox would only block the next
+        // request with the resend cooldown.
+        try {
+          await deleteSignInMethodChangeCode(created.challengeId);
+        } catch (error) {
+          captureException(error, { tags: { operation: 'sign_in_method_change_code' } });
+        }
+        throw signInMethodChangeRefused('codeSendFailed');
+      }
+      return {
+        challengeId: created.challengeId,
+        expiresInMinutes: SIGN_IN_METHOD_CHANGE_CODE_EXPIRY_MINUTES,
+      };
     }),
 
   resetAPIKey: baseProcedure.mutation(async ({ ctx }) => {
-    await db
-      .update(kilocode_users)
-      .set({ api_token_pepper: crypto.randomUUID() })
-      .where(eq(kilocode_users.id, ctx.user.id));
+    const attempt: AuthAuditAttempt = {
+      action: 'auth.api_key.reset',
+      userId: ctx.user.id,
+      method: ctx.credential,
+    };
+    const apiTokenRotation = newPepperRotation();
+    await auditAuthProcedure(ctx, attempt, async () => {
+      // A reset has to evict whoever may already hold a credential for the
+      // account, so it rotates both peppers and closes the device sessions in
+      // one transaction: a stolen token or browser session cannot survive it,
+      // and a failure part-way leaves the old credentials intact rather than
+      // half-evicted.
+      const revokedSessionIds = await db.transaction(async tx => {
+        await tx
+          .update(kilocode_users)
+          .set({
+            api_token_pepper: apiTokenRotation.pepper,
+            web_session_pepper: crypto.randomUUID(),
+          })
+          .where(eq(kilocode_users.id, ctx.user.id));
+
+        const revoked = await revokeUserSessions(tx, ctx.user.id, {
+          stepUp: 'api_key_reset',
+          deviceSession: 'api_key_reset',
+        });
+        await enqueueUserAuthority(tx, ctx.user.id, {
+          kind: 'revoke',
+          body: { actor: `user:${ctx.user.id}`, reason: 'account_reset' },
+        });
+        return revoked;
+      });
+
+      for (const sessionId of revokedSessionIds) {
+        invalidateDeviceSession(sessionId);
+      }
+      attempt.metadata = { revokedDeviceSessionCount: revokedSessionIds.length };
+    });
+
+    // Scheduled after the audited attempt, so the notice and the audit row
+    // never decide each other.
+    await scheduleSecurityNotice(
+      ctx.user,
+      { type: 'api_key_reset', rotationId: apiTokenRotation.rotationId },
+      await currentSecurityNoticeRequest()
+    );
 
     return successResult();
   }),
 
   signOutBrowserSessions: baseProcedure.mutation(async ({ ctx }) => {
-    await revokeWebSessions(ctx.user.id);
-
+    const revocation = await auditAuthProcedure(
+      ctx,
+      { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
+      () => revokeWebSessions(ctx.user.id)
+    );
+    if (revocation) {
+      await scheduleSecurityNotice(
+        revocation.user,
+        { type: 'browser_sessions_revoked', rotationId: revocation.rotationId },
+        await currentSecurityNoticeRequest()
+      );
+    }
     return successResult();
   }),
 
@@ -918,7 +1368,7 @@ export const userRouter = createTRPCRouter({
       .orderBy(desc(device_sessions.last_seen_at));
 
     return rows.map(row => ({
-      id: row.id,
+      id: DeviceSessionIdSchema.parse(row.id),
       ...classifyDeviceSessionClient(row.user_agent),
       // Normalize PostgreSQL timestamp text (e.g. `2026-04-29 01:16:12.945+00`)
       // to UTC ISO before returning it over the tRPC JSON boundary.
@@ -929,15 +1379,29 @@ export const userRouter = createTRPCRouter({
   }),
 
   revokeDeviceSessionById: baseProcedure
-    .input(z.object({ sessionId: z.uuid() }))
+    .input(z.object({ sessionId: DeviceSessionIdSchema }))
     .mutation(async ({ ctx, input }) => {
-      await revokeOwnedDeviceSession(input.sessionId, ctx.user.id, 'user_revoked');
+      const revoked = await auditedRevokeOwnedDeviceSession(ctx, input.sessionId, 'user_revoked');
+      // Only the call that revoked a live session reports it.
+      if (revoked) {
+        await scheduleSecurityNotice(
+          ctx.user,
+          {
+            type: 'device_session_revoked',
+            deviceSessionId: input.sessionId,
+            revokedDevice: recognisedClientLabel(revoked.userAgent),
+          },
+          await currentSecurityNoticeRequest()
+        );
+      }
       return successResult();
     }),
 
   revokeCurrentDeviceSession: baseProcedure.mutation(async ({ ctx }) => {
+    // A browser session has no device session, so its call changes nothing
+    // and records nothing.
     if (ctx.deviceSessionId) {
-      await revokeOwnedDeviceSession(ctx.deviceSessionId, ctx.user.id, 'logout');
+      await auditedRevokeOwnedDeviceSession(ctx, ctx.deviceSessionId, 'logout');
     }
     return successResult();
   }),
@@ -955,7 +1419,18 @@ export const userRouter = createTRPCRouter({
         ),
       });
 
-      const result = getCreditBlocks(transactions, now, ctx.user, ctx.user.id);
+      const codingPlanNamesBySubscription = await getCodingPlanNamesBySubscription(
+        ctx.user.id,
+        transactions
+      );
+
+      const result = await getCreditBlocks(
+        transactions,
+        now,
+        ctx.user,
+        ctx.user.id,
+        codingPlanNamesBySubscription
+      );
 
       // Enrich KiloClaw deduction descriptions with instance names.
       const enrichedDeductions = await enrichDeductionsWithInstanceNames(
@@ -968,6 +1443,49 @@ export const userRouter = createTRPCRouter({
         deductions: enrichedDeductions,
         autoTopUpEnabled: ctx.user.auto_top_up_enabled,
       };
+    }),
+
+  // The positive free rows a purchase history cannot list: its predicate
+  // requires `is_free = false`, so a balance funded by a welcome grant or a
+  // referral bonus has a row here instead.
+  getCreditGrantHistory: baseProcedure
+    .input(z.object({}))
+    .output(CreditGrantHistoryOutputSchema)
+    .query(async ({ ctx }) => {
+      const rows = await db
+        .select({
+          id: credit_transactions.id,
+          date: credit_transactions.created_at,
+          amount_mUsd: credit_transactions.amount_microdollars,
+          creditCategory: credit_transactions.credit_category,
+          expiryDate: credit_transactions.expiry_date,
+        })
+        .from(credit_transactions)
+        .where(
+          and(
+            eq(credit_transactions.kilo_user_id, ctx.user.id),
+            isNull(credit_transactions.organization_id),
+            gt(credit_transactions.amount_microdollars, 0),
+            eq(credit_transactions.is_free, true),
+            isNull(credit_transactions.source_transaction_id)
+          )
+        )
+        .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
+        // One newest page, so the payload does not grow with the account's age.
+        .limit(CREDIT_GRANT_HISTORY_LIMIT + 1);
+
+      const hasMore = rows.length > CREDIT_GRANT_HISTORY_LIMIT;
+      const lookupPromoCategory = createPromoCreditCategoryDisplayLookup();
+      const grants = await Promise.all(
+        rows.slice(0, CREDIT_GRANT_HISTORY_LIMIT).map(async row => ({
+          id: row.id,
+          date: new Date(row.date).toISOString(),
+          amount_mUsd: row.amount_mUsd,
+          kind: await creditGrantReasonOf(row.creditCategory, lookupPromoCategory),
+          expiryDate: row.expiryDate ? new Date(row.expiryDate).toISOString() : null,
+        }))
+      );
+      return { grants, hasMore };
     }),
 
   getCreditPurchaseHistory: baseProcedure

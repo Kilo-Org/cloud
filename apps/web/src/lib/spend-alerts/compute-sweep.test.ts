@@ -14,8 +14,10 @@ import {
 } from '@kilocode/db/schema';
 import { backfillComputeSpendAlerts } from './compute-backfill';
 import { createSpendAlertSweepStore, runSpendAlertSweep, sweepHourlyBuckets } from './sweep';
+import { provisionComputeUsageChargePartitions } from '@/lib/usage-partitions';
 
 const HOUR_MS = 3_600_000;
+const BACKFILL_LOOKBACK_HOURS = 719;
 
 async function fixture() {
   const user = await insertTestUser();
@@ -28,6 +30,12 @@ async function fixture() {
   });
   const now = new Date();
   now.setUTCMinutes(30, 0, 0);
+  // The rollup looks back past the current month, but the partitioned ledger
+  // only starts with the current month and the next two from the worker setup.
+  await provisionComputeUsageChargePartitions(
+    db,
+    new Date(now.getTime() - BACKFILL_LOOKBACK_HOURS * HOUR_MS)
+  );
   return { user, skuId, now };
 }
 
@@ -132,7 +140,7 @@ describe('compute spend alert PostgreSQL rollup', () => {
           created_by_kilo_user_id: user.id,
         });
       const scopeKey = orgId ? `org:${orgId}` : `user:${user.id}`;
-      const historical = new Date(now.getTime() - 719 * HOUR_MS);
+      const historical = new Date(now.getTime() - BACKFILL_LOOKBACK_HOURS * HOUR_MS);
       const hour = new Date(historical);
       hour.setUTCMinutes(0, 0, 0);
       await db.insert(microdollar_usage).values([

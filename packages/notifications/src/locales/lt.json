@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Jūsų agento sesija turi atnaujinimą",
-      "chatMessage": "Turite naują žinutę",
-      "instanceLifecycle": "Jūsų egzempliorius turi atnaujinimą",
-      "scheduledAction": "Suplanuotas veiksmas turi atnaujinimą",
       "lowBalance": "Jūsų balansui reikia dėmesio",
       "spendAlert": "Jūsų išlaidoms reikia dėmesio",
       "securityFinding": "Saugumo radiniui reikia dėmesio",
       "securityUpdate": "Saugumo patikra turi atnaujinimą",
-      "activeAgentsGlanceable": "Aktyvūs agentai turi atnaujinimą"
+      "agentBriefing": "Jūsų agento suvestinė yra paruošta",
+      "activeAgentsGlanceable": "Aktyvūs agentai turi atnaujinimą",
+      "accountSecurity": "Jūsų paskyroje buvo saugos veiksmų"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Be pavadinimo",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Naujas saugumo radinys ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritinis",
+      "high": "Aukštas",
+      "medium": "Vidutinis",
+      "low": "Žemas"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA įspėjimas"
     },
     "securityFindingSlaBreach": {
       "title": "SLA pažeidimas"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Saugumo patikra turi atnaujinimą"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} paruoštas",
-      "body": "Bakstelėkite, kad pradėtumėte pokalbį."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} nepavyko paleisti",
-      "body": "Paleisti nepavyko."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} netrukus bus iš naujo paleistas",
-      "body": "Suplanuota paleisti iš naujo {{when}}."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} perkrovimas atšauktas",
-      "body": "Anksčiau suplanuotas perkrovimas atšauktas."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} netrukus bus atnaujintas",
-      "bodyWithTag": "Atnaujinti į {{targetImageTag}} {{when}}.",
-      "bodyWithoutTag": "Suplanuotas atnaujinimas {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} atnaujinimas atšauktas",
-      "body": "Anksčiau suplanuotas atnaujinimas atšauktas."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Prie jūsų paskyros pridėtas prieigos raktas"
+      },
+      "passkeyRemoved": {
+        "title": "Iš jūsų paskyros pašalintas prieigos raktas"
+      },
+      "signInMethodLinked": {
+        "title": "Prie jūsų paskyros pridėtas prisijungimo būdas"
+      },
+      "signInMethodUnlinked": {
+        "title": "Iš jūsų paskyros pašalintas prisijungimo būdas"
+      },
+      "deviceSignInApproved": {
+        "title": "Prisijungimas iš įrenginio patvirtintas"
+      },
+      "apiKeyReset": {
+        "title": "API žetonas atkurtas"
+      },
+      "browserSessionsRevoked": {
+        "title": "Atsijungta nuo visų naršyklių"
+      },
+      "deviceSessionRevoked": {
+        "title": "Įrenginys atjungtas nuo jūsų paskyros"
+      },
+      "signInResetBySupport": {
+        "title": "Prisijungimą atkūrė Kilo pagalba"
+      },
+      "newSignIn": {
+        "title": "Naujas prisijungimas prie jūsų paskyros"
+      },
+      "body": {
+        "deviceAndLocation": "Iš {{device}} netoli {{location}}. Tai ne jūs? Dabar peržiūrėkite savo paskyros saugą.",
+        "device": "Iš {{device}}. Tai ne jūs? Dabar peržiūrėkite savo paskyros saugą.",
+        "location": "Netoli {{location}}. Tai ne jūs? Dabar peržiūrėkite savo paskyros saugą.",
+        "unknown": "Tai ne jūs? Dabar peržiūrėkite savo paskyros saugą.",
+        "selfNamedDevice": "Iš įrenginio, kuris save pavadino „{{name}}“. Tai ne jūs? Dabar peržiūrėkite savo paskyros saugą.",
+        "support": "Atliko Kilo pagalba. Jei to neprašėte, susisiekite su pagalba."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Jūsų Kilo sesija paruošta valdyti iš telefono"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

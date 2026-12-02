@@ -1,10 +1,6 @@
 import { NextRequest } from 'next/server';
 import { send as sendEmail, RawHtml } from '@kilocode/web-shared/lib/email';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'kc-internal-secret',
-}));
-
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   send: jest.fn(),
   RawHtml: jest.requireActual('@kilocode/web-shared/lib/email').RawHtml,
@@ -56,6 +52,17 @@ function createRequest(body: unknown, headers: Record<string, string> = {}) {
     }
   );
 }
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'kc-internal-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('POST /api/internal/kiloclaw/scheduled-action-side-effects', () => {
   beforeEach(() => {

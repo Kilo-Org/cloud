@@ -2,13 +2,18 @@ import { GLANCEABLE_STALE_MS } from '@kilocode/app-shared/glanceable-agents-snap
 import { getWorkerDb } from '@kilocode/db/client';
 import { user_activity_tokens, user_push_tokens } from '@kilocode/db/schema';
 import { pushDataSchema, SESSION_LIVE_ACTIVITY_MAX_AGE_MS } from '@kilocode/notifications';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
+import { readNotificationsSecret, secretsSource } from '../secrets';
+import { withDiagnosticStage } from './diagnostic-error';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
+import { glanceableSnapshotAuth } from './glanceable-snapshot-auth';
 import { sendPushNotifications } from './expo-push';
 import type { GlanceableDeliveryDeps, IosActivityToken } from './glanceable-delivery';
+import { skipProviderPush } from './push-gate';
 import { sessionCardSourceSchema, sessionLiveUpdateExpoMessage } from './session-card-delivery';
 
 const deliveryExtrasSchema = z.object({
@@ -16,8 +21,14 @@ const deliveryExtrasSchema = z.object({
   sessionCards: sessionCardSourceSchema.array().optional(),
 });
 
-/** Per-refresh I/O dependencies, shared by every entrypoint through the user DO. */
-export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
+/**
+ * Per-refresh I/O dependencies, shared by every entrypoint through the user DO. `ctx` is that
+ * Durable Object's state: secret reads run under its lifetime.
+ */
+export function glanceableDeliveryDeps(
+  env: Env,
+  ctx: SecretsExecutionContext
+): GlanceableDeliveryDeps {
   let db: ReturnType<typeof getWorkerDb> | undefined;
   const getDbForCall = () => (db ??= getWorkerDb(env.HYPERDRIVE.connectionString));
   const iosTargets = new Map<
@@ -30,16 +41,18 @@ export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
   const retireIosTarget = async (token: string) => {
     const target = iosTargets.get(token);
     if (!target) return;
-    await getDbForCall()
-      .delete(user_activity_tokens)
-      .where(
-        and(
-          eq(user_activity_tokens.id, target.id),
-          eq(user_activity_tokens.token, token),
-          eq(user_activity_tokens.kind, target.kind),
-          eq(user_activity_tokens.updated_at, target.updated_at)
+    await withDiagnosticStage('activity_token_cleanup', () =>
+      getDbForCall()
+        .delete(user_activity_tokens)
+        .where(
+          and(
+            eq(user_activity_tokens.id, target.id),
+            eq(user_activity_tokens.token, token),
+            eq(user_activity_tokens.kind, target.kind),
+            eq(user_activity_tokens.updated_at, target.updated_at)
+          )
         )
-      );
+    );
   };
 
   return {
@@ -49,14 +62,16 @@ export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
         console.warn('KILO_WEB_API_BASE_URL missing; skipping glanceable aggregate delivery');
         return null;
       }
-      let internalApiSecret: string | undefined;
-      try {
-        internalApiSecret = await env.INTERNAL_API_SECRET.get();
-      } catch {
-        internalApiSecret = undefined;
-      }
-      if (!internalApiSecret) {
-        console.warn('INTERNAL_API_SECRET missing; skipping glanceable aggregate delivery');
+      const auth = await glanceableSnapshotAuth(env, baseUrl, ctx);
+      if (auth.kind === 'unavailable') {
+        if (auth.reason === 'internal_secret_missing') {
+          console.warn('INTERNAL_API_SECRET missing; skipping glanceable aggregate delivery');
+        } else {
+          console.warn('Glanceable snapshot credential unavailable; skipping aggregate delivery', {
+            reason: auth.reason,
+            ...(auth.deniedReason === undefined ? {} : { deniedReason: auth.deniedReason }),
+          });
+        }
         return null;
       }
 
@@ -65,15 +80,22 @@ export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
         headers: {
           accept: 'application/json',
           'content-type': 'application/json',
-          'x-internal-secret': internalApiSecret,
+          ...auth.headers,
         },
         body: JSON.stringify({ userId, organizationId }),
+        // A redirect would carry the credential to wherever it points; a 3xx is a failed read
+        // below (not `ok`, not a 403), so the cards stay.
+        redirect: 'manual',
       });
       if (!response.ok) {
         console.warn('Glanceable snapshot route failed', { status: response.status });
         // The route rechecks organization membership: a 403 means the user
-        // lost the scope, so its session cards must end at once.
-        return response.status === 403 ? 'access_denied' : null;
+        // lost the scope, so its session cards must end at once. A 403 with a
+        // `WWW-Authenticate` challenge refuses this Worker's credential
+        // instead and says nothing about the user, so the cards stay.
+        return response.status === 403 && !response.headers.has('www-authenticate')
+          ? 'access_denied'
+          : null;
       }
       if (response.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
         console.warn('Glanceable snapshot route returned a non-JSON response');
@@ -142,20 +164,22 @@ export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
       // An expired row can no longer reach a card: drop it, so its session
       // counts as unfollowed again. The age check repeats in the delete, so a
       // row renewed meanwhile stays.
-      await Promise.all(
-        rows
-          .filter(row => row.expired)
-          .map(row =>
-            getDbForCall()
-              .delete(user_activity_tokens)
-              .where(
-                and(
-                  eq(user_activity_tokens.id, row.id),
-                  eq(user_activity_tokens.kind, 'ios_session_activity'),
-                  expired
+      await withDiagnosticStage('activity_token_cleanup', () =>
+        Promise.all(
+          rows
+            .filter(row => row.expired)
+            .map(row =>
+              getDbForCall()
+                .delete(user_activity_tokens)
+                .where(
+                  and(
+                    eq(user_activity_tokens.id, row.id),
+                    eq(user_activity_tokens.kind, 'ios_session_activity'),
+                    expired
+                  )
                 )
-              )
-          )
+            )
+        )
       );
       const live = rows.filter(row => !row.expired);
       for (const row of live) {
@@ -166,7 +190,7 @@ export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
       );
     },
     sendIosSessionLiveActivity: async (send, timestampSeconds, isCurrent) => {
-      const credentials = await readApnsCredentials(env);
+      const credentials = await readApnsCredentials(env, ctx);
       if (credentials === null || (isCurrent && !(await isCurrent()))) return false;
       const nowSeconds = Math.floor(Date.now() / 1000);
       const result = await sendLiveActivityApns({
@@ -208,7 +232,12 @@ export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
       );
     },
     sendAndroidSessionLiveUpdate: async (send, isCurrent) => {
-      const accessToken = await env.EXPO_ACCESS_TOKEN.get();
+      if (skipProviderPush(env, 'expo_push')) return false;
+      const accessToken = await readNotificationsSecret(
+        env,
+        'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
+        ctx
+      );
       if (isCurrent && !(await isCurrent())) return false;
       const result = await sendPushNotifications(
         [sessionLiveUpdateExpoMessage(send)],
@@ -219,15 +248,17 @@ export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
       // An accepted end and an unregistered device both leave nothing to
       // update: retire this one session row. The device's other rows stay.
       if ((accepted && send.event === 'end') || result.staleTokens.includes(send.token)) {
-        await getDbForCall()
-          .delete(user_activity_tokens)
-          .where(
-            and(
-              eq(user_activity_tokens.token, send.token),
-              eq(user_activity_tokens.kind, 'android_session_ongoing'),
-              eq(user_activity_tokens.session_id, send.sessionId)
+        await withDiagnosticStage('activity_token_cleanup', () =>
+          getDbForCall()
+            .delete(user_activity_tokens)
+            .where(
+              and(
+                eq(user_activity_tokens.token, send.token),
+                eq(user_activity_tokens.kind, 'android_session_ongoing'),
+                eq(user_activity_tokens.session_id, send.sessionId)
+              )
             )
-          );
+        );
       }
       return accepted;
     },
@@ -279,7 +310,7 @@ export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
       onStarted,
       relevanceScore
     ) => {
-      const credentials = await readApnsCredentials(env);
+      const credentials = await readApnsCredentials(env, ctx);
       if (credentials === null || (isCurrent && !(await isCurrent()))) return;
       const result = await sendLiveActivityApns({
         credentials,
@@ -324,7 +355,7 @@ export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
             eq(user_activity_tokens.kind, 'ios_widget')
           )
         );
-      const credentials = await readApnsCredentials(env);
+      const credentials = await readApnsCredentials(env, ctx);
       if (!credentials || (isCurrent && !(await isCurrent()))) return;
       await sendWidgetApns({
         credentials,
@@ -333,15 +364,17 @@ export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
         onGone: async token => {
           const row = rows.find(candidate => candidate.token === token);
           if (!row) return;
-          await getDbForCall()
-            .delete(user_activity_tokens)
-            .where(
-              and(
-                eq(user_activity_tokens.id, row.id),
-                eq(user_activity_tokens.updated_at, row.updated_at),
-                eq(user_activity_tokens.kind, 'ios_widget')
+          await withDiagnosticStage('activity_token_cleanup', () =>
+            getDbForCall()
+              .delete(user_activity_tokens)
+              .where(
+                and(
+                  eq(user_activity_tokens.id, row.id),
+                  eq(user_activity_tokens.updated_at, row.updated_at),
+                  eq(user_activity_tokens.kind, 'ios_widget')
+                )
               )
-            );
+          );
         },
       });
     },
@@ -384,23 +417,38 @@ export function glanceableDeliveryDeps(env: Env): GlanceableDeliveryDeps {
       return row !== undefined;
     },
     sendExpoPush: async (messages, isCurrent) => {
-      const accessToken = await env.EXPO_ACCESS_TOKEN.get();
+      if (skipProviderPush(env, 'expo_push')) return;
+      const accessToken = await readNotificationsSecret(
+        env,
+        'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
+        ctx
+      );
       if (isCurrent && !(await isCurrent())) return;
       await sendPushNotifications(messages, accessToken, isCurrent);
     },
   };
 }
 
-async function readApnsCredentials(env: Env): Promise<ApnsCredentials | null> {
+/**
+ * `null` skips the APNs send. The staging push gate answers before any
+ * credential binding is read, so its skip never logs a missing credential.
+ */
+async function readApnsCredentials(
+  env: Env,
+  ctx: SecretsExecutionContext
+): Promise<ApnsCredentials | null> {
+  if (skipProviderPush(env, 'apns')) return null;
   const { APNS_TEAM_ID: teamId, APNS_KEY_ID: keyId, APNS_TOPIC: topic } = env;
-  const privateKeyBinding = env.APNS_PRIVATE_KEY;
-  if (!teamId || !keyId || !topic || !privateKeyBinding) {
+  // The Secrets Store binding is optional; the STS bundle holds the key or reports it unavailable,
+  // which skips delivery below like a failed Secrets Store read.
+  const keyBound = secretsSource(env) === 'sts' || env.APNS_PRIVATE_KEY !== undefined;
+  if (!teamId || !keyId || !topic || !keyBound) {
     console.warn('APNs Live Activity credentials missing; skipping Live Activity delivery');
     return null;
   }
   let privateKeyPem: string;
   try {
-    privateKeyPem = await privateKeyBinding.get();
+    privateKeyPem = await readNotificationsSecret(env, 'NOTIFICATIONS_APNS_PRIVATE_KEY', ctx);
   } catch {
     console.warn('APNs Live Activity private key read failed; skipping Live Activity delivery');
     return null;

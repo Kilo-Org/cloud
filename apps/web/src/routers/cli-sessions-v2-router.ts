@@ -1,6 +1,10 @@
 import 'server-only';
 import { createHash, randomUUID } from 'node:crypto';
-import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  baseProcedure,
+  createTRPCRouter,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -35,11 +39,19 @@ import {
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
+import { deleteScopedSoleWorktree } from '@/lib/cloud-agent-next/scoped-sole-worktree-delete';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, withinBudget } from '@/lib/bounded-service-fetch';
 import {
   readFirstPageStreamState,
   type FirstPageStreamState,
 } from '@/lib/cloud-agent-next/first-page-stream-state';
+import {
+  readPersonalUtsSession,
+  readPersonalUtsSessionParent,
+  usesPersonalUtsRuntimeRead,
+} from '@/lib/cloud-agent-next/personal-session-read';
 import {
   fetchSessionSnapshot,
   fetchSessionMessagesPage,
@@ -47,6 +59,8 @@ import {
   deleteSession as deleteSessionIngest,
   fetchSharedSession,
   shareSession as shareSessionIngest,
+  SessionIngestAuthDeniedError,
+  SessionIngestUnavailableError,
   SessionShareTooLargeError,
   sessionIngestTrpcError,
   unshareSession as unshareSessionIngest,
@@ -64,14 +78,10 @@ import {
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
 import { projectSessionGoal } from '@kilocode/cloud-agent-sdk';
 import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
+import { encodePercentEncodedSegments } from '@kilocode/app-shared/percent-encoded-segments';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
-import {
-  recordKiloAdminElevation,
-  UNSCOPED_TARGET,
-} from '@kilocode/web-shared/lib/admin/admin-access-log';
 import {
   fetchPullRequestByNumber,
   toGitHubRateLimitError,
@@ -135,6 +145,19 @@ function isSessionConflictError(err: unknown): boolean {
 
 function isParentLookupUnavailableError(err: unknown): boolean {
   return sessionTrpcErrorCode(err) === 'FORBIDDEN' || isSessionNotFoundError(err);
+}
+
+async function readLegacyRuntimeSession(
+  ctx: TRPCContext,
+  organizationId: string | null,
+  cloudAgentSessionId: string
+) {
+  const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+    headers: ctx.headersList,
+    organizationId: organizationId ?? undefined,
+    tokenSource: 'cloud-agent',
+  });
+  return createCloudAgentNextClient(token).getSession(cloudAgentSessionId);
 }
 
 const privateTranscriptPathFields = new Set([
@@ -785,19 +808,10 @@ async function addOrganizationCondition(
   organizationId: string | null | undefined
 ): Promise<void> {
   if (organizationId === undefined) {
-    if (ctx.user.is_admin && !isSupportAccessEnabled()) {
-      // No membership predicate is added at all, so the query spans every
-      // organization's sessions. This is the broadest read in the file and it
-      // never touches `adminProcedure`, so it must be recorded here.
-      await recordKiloAdminElevation(ctx, {
-        reason: 'cli_session_cross_org_query',
-        target: UNSCOPED_TARGET,
-      });
-    } else {
-      whereConditions.push(
-        activeOrganizationAccessSql(cli_sessions_v2.organization_id, ctx.user.id)
-      );
-    }
+    // Staff included: a session in an organization the caller does not belong
+    // to is listed only through an explicit `organizationId`, which the
+    // organization access check admits.
+    whereConditions.push(activeOrganizationAccessSql(cli_sessions_v2.organization_id, ctx.user.id));
     return;
   }
 
@@ -847,6 +861,27 @@ function addHideUningestedPlaceholderCondition(whereConditions: SQL[]): void {
 
 function joinWithAnd(fragments: SQL[]): SQL {
   return sql.join(fragments, sql` AND `);
+}
+
+/**
+ * The percent-encoded form of a search needle, for the arm that matches a
+ * stored branch. A ref is stored percent-encoded while the row paints the
+ * decoded branch, so the encoded needle finds the row a person reads.
+ *
+ * This is the inverse of the decoder that paints those rows
+ * (`decodePercentEncodedSegments`), so every escape the decoder can undo is
+ * found: a stored branch that escapes `&`, `;`, `+`, `$`, `,`, `=` or `@`
+ * (`fix/a%26b` for `fix/a&b`) matches the text a person types, which
+ * `encodeURI` misses because it leaves those characters literal. A plain
+ * needle is unchanged, because none of those characters has an escape. `/`
+ * stays literal, so the encoded needle keeps the segment boundaries the stored
+ * ref has.
+ */
+function encodedBranchNeedle(needle: string): string {
+  // Lowercase after encoding: `encodeURIComponent` writes hex digits in upper
+  // case while the SQL compares against `lower(git_branch)`, so lowercasing
+  // first would break the non-ASCII arm that the stored branch already matched.
+  return encodePercentEncodedSegments(needle).toLowerCase();
 }
 
 /**
@@ -1079,20 +1114,21 @@ export const cliSessionsV2Router = createTRPCRouter({
 
     if (!anchor) return null;
 
+    const useUts = usesPersonalUtsRuntimeRead(ctx, input.organizationId);
+
     let parentCloudAgentSessionId: string | undefined;
     try {
-      const authToken = (
-        await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-          headers: ctx.headersList,
-          organizationId: input.organizationId ?? undefined,
-          tokenSource: 'cloud-agent',
-        })
-      ).token;
-      const anchorMetadata =
-        await createCloudAgentNextClient(authToken).getSession(anchorSessionId);
-      parentCloudAgentSessionId = anchorMetadata.parentCloudAgentSessionId;
+      parentCloudAgentSessionId = useUts
+        ? await readPersonalUtsSessionParent(ctx, anchorSessionId)
+        : (await readLegacyRuntimeSession(ctx, input.organizationId, anchorSessionId))
+            .parentCloudAgentSessionId;
     } catch (error) {
-      if (isParentLookupUnavailableError(error)) return null;
+      if (
+        (useUts && error instanceof TRPCError && error.code === 'FORBIDDEN') ||
+        isParentLookupUnavailableError(error)
+      ) {
+        return null;
+      }
       throw error;
     }
 
@@ -1139,6 +1175,7 @@ export const cliSessionsV2Router = createTRPCRouter({
   listWorkspaces: baseProcedure.input(WorkspaceListInputSchema).query(async ({ ctx, input }) => {
     const rawSearch = input.search?.trim().toLowerCase() ?? '';
     const needle = rawSearch.startsWith('#') ? rawSearch.slice(1) : rawSearch;
+    const encodedNeedle = encodedBranchNeedle(needle);
     const searchActive = needle.length > 0;
     const sortMode = await resolveWorkspaceSortMode(ctx.user.id, input.sortMode);
     const limit = input.limit ?? 100;
@@ -1443,10 +1480,18 @@ export const cliSessionsV2Router = createTRPCRouter({
         )
     );
 
+    // The branch is stored percent-encoded while the row paints the decoded
+    // branch, so the branch also matches the decoder's inverse of the needle
+    // and a person searching the branch they read (`fix/請求書`) finds the row.
+    // The inverse escapes `&`, `;`, `+`, `$`, `,`, `=`, `@` as well as
+    // non-ASCII, so a stored escape of any of them matches too, while `/` stays
+    // literal and a plain needle is unchanged; the raw arm above still matches
+    // someone typing the stored form.
     const searchCondition = searchActive
       ? sql`(
             position(${needle} in lower(coalesce(${base.name}, ''))) > 0
             OR position(${needle} in lower(coalesce(${base.branch}, ''))) > 0
+            OR position(${encodedNeedle} in lower(coalesce(${base.branch}, ''))) > 0
             OR position(${needle} in lower(coalesce(${base.firstTitle}, ''))) > 0
             OR position(${needle} in lower(coalesce(${base.pr_title}, ''))) > 0
             OR cast(${base.pr_number} as text) = ${needle}
@@ -1661,22 +1706,29 @@ export const cliSessionsV2Router = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
-      const client = createCloudAgentNextClient(
-        (
-          await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-            headers: ctx.headersList,
-            organizationId: input.organizationId ?? undefined,
-            tokenSource: 'cloud-agent',
-          })
-        ).token
-      );
+      const { organizationId, worktreeId, onlyIfSoleSessionId } = input;
       try {
+        if (
+          process.env.CLOUD_AGENT_SOLE_WORKTREE_DELETE_TOKEN_ISSUER === 'uts' &&
+          ctx.scopedUtsBrowserSession === true &&
+          organizationId === null &&
+          onlyIfSoleSessionId !== undefined
+        ) {
+          return await deleteScopedSoleWorktree(ctx, { worktreeId, onlyIfSoleSessionId });
+        }
+        const client = createCloudAgentNextClient(
+          (
+            await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+              headers: ctx.headersList,
+              organizationId: organizationId ?? undefined,
+              tokenSource: 'cloud-agent',
+            })
+          ).token
+        );
         return await client.deleteWorktree({
-          worktreeId: input.worktreeId,
-          ...(input.onlyIfSoleSessionId ? { onlyIfSoleSessionId: input.onlyIfSoleSessionId } : {}),
-          ...(input.organizationId === null
-            ? {}
-            : { kilocodeOrganizationId: input.organizationId }),
+          worktreeId,
+          ...(onlyIfSoleSessionId ? { onlyIfSoleSessionId } : {}),
+          ...(organizationId === null ? {} : { kilocodeOrganizationId: organizationId }),
         });
       } catch (error) {
         if (error instanceof TRPCClientError) {
@@ -1836,6 +1888,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     // literally without any escaping dance.
     const trimmed = search_string.trim().toLowerCase();
     const needle = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+    const encodedNeedle = encodedBranchNeedle(needle);
     // `SearchInputSchema` only enforces `min(1)`, so `'#'` and `'  '` reduce
     // to an empty needle after the trim and leading-`#` strip. In PostgreSQL
     // `position('' in …)` is always > 0, so an empty needle would match every
@@ -1848,6 +1901,13 @@ export const cliSessionsV2Router = createTRPCRouter({
         sql`position(${needle} in lower(${cli_sessions_v2.session_id}::text)) > 0`,
         sql`position(${needle} in lower(COALESCE(${cli_sessions_v2.git_url}, ''))) > 0`,
         sql`position(${needle} in lower(COALESCE(${cli_sessions_v2.git_branch}, ''))) > 0`,
+        // The ref is stored percent-encoded while the row paints the decoded
+        // branch, so a person searching the branch they read (`fix/請求書`,
+        // `fix/a&b`) must still find the row. This arm is the decoder's
+        // inverse: it escapes `&`, `;`, `+`, `$`, `,`, `=`, `@` along with
+        // non-ASCII, keeps `/` literal, and leaves a plain needle unchanged;
+        // the arm above still matches the stored form.
+        sql`position(${encodedNeedle} in lower(COALESCE(${cli_sessions_v2.git_branch}, ''))) > 0`,
         sql`position(${needle} in lower(COALESCE(${sessionAssociatedPr.pr_title}, ''))) > 0`,
         sql`EXISTS (
           SELECT 1 FROM ${cloud_agent_worktrees}
@@ -2034,9 +2094,10 @@ export const cliSessionsV2Router = createTRPCRouter({
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
+      const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'read');
 
       try {
-        const snapshot = await fetchSessionSnapshot(input.session_id, ctx.user.id);
+        const snapshot = await fetchSessionSnapshot(input.session_id, credential);
         if (!snapshot) {
           return { info: {}, messages: [] };
         }
@@ -2072,40 +2133,52 @@ export const cliSessionsV2Router = createTRPCRouter({
       // event-log watermark, so the transport can use `fromId` on its first
       // WebSocket connect instead of `replay=false`, and the preparation
       // attempts, so the transcript shows those rows before the stream does.
-      // Cursor pages skip the Cloud Agent reads. Each read fails open to an
-      // empty value, so these optional reads never block the page, and they
-      // run concurrently with the worker page fetch rather than serially.
+      // Cursor pages skip Cloud Agent. Legacy reads fall back to empty values;
+      // opted-in UTS reads fail the request rather than falling back to legacy.
       const cloudAgentSessionId = !input.cursor ? session.cloud_agent_session_id : null;
       const streamStatePromise: Promise<FirstPageStreamState> = cloudAgentSessionId
         ? readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId)
         : Promise.resolve({ watermarkEventId: null, preparationAttempts: [] });
 
-      // Start the page fetch first so it is in flight before the optional
-      // stream-state reads above resolve.
+      // One upstream deadline covers the credential mint and the transcript
+      // fetch: a cold UTS mint spends the same budget as the fetch, and the two
+      // serialized would each get a fresh one and break the live CLI's 15s
+      // replay deadline. The stream-state read above is independent and starts
+      // beside them, not after the mint.
+      const fetchDeadlineAt = Date.now() + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+
       const pagePromise = (async () => {
         try {
-          return await fetchSessionMessagesPage(input.session_id, ctx.user.id, {
+          const credential = await withinBudget(
+            sessionIngestUserCredential(ctx, session.organization_id, 'read'),
+            fetchDeadlineAt - Date.now()
+          );
+          return await fetchSessionMessagesPage(input.session_id, credential, {
             limit: input.limit,
             ...(input.cursor !== undefined ? { before: input.cursor } : {}),
+            ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
+            budgetMs: fetchDeadlineAt - Date.now(),
           });
         } catch (error) {
+          // A refusal from the credential helper already carries its own
+          // stable code (UNAUTHORIZED, FORBIDDEN, SERVICE_UNAVAILABLE).
+          if (error instanceof TRPCError) throw error;
           // Match the existing `getSessionMessages` error contract: surface a
-          // stable code the mobile client can map without inferring retry
-          // semantics from the worker's text — the budget expiry as the
-          // retryable `SERVICE_UNAVAILABLE`, anything else as
-          // `INTERNAL_SERVER_ERROR`. The client already calls
+          // stable code the client can map without inferring retry semantics
+          // from the worker's text — a budget expiry or a worker 503 as the
+          // retryable `SERVICE_UNAVAILABLE`, a worker 401 as `UNAUTHORIZED`,
+          // anything else as `INTERNAL_SERVER_ERROR`. The client already calls
           // `captureException`; we do not double-capture here.
           console.error(
             `Failed to fetch session messages page for session ${input.session_id}:`,
             error instanceof Error ? error.message : error
           );
           throw sessionIngestTrpcError('Failed to fetch session messages page', error);
+        } finally {
+          if (ctx.controlPlaneProgress) ctx.controlPlaneProgress.pendingPhase = undefined;
         }
       })();
 
-      // The stream-state promise never rejects (each read resolves to an empty
-      // value on failure), so a rejecting page promise cannot leave it as an
-      // unhandled rejection.
       const [result, { watermarkEventId, preparationAttempts }] = await Promise.all([
         pagePromise,
         streamStatePromise,
@@ -2277,17 +2350,17 @@ export const cliSessionsV2Router = createTRPCRouter({
       let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
 
       if (session.cloud_agent_session_id && SESSION_ID_RE.test(session.cloud_agent_session_id)) {
+        const useUts = usesPersonalUtsRuntimeRead(ctx, session.organization_id);
         try {
-          const authToken = (
-            await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-              headers: ctx.headersList,
-              organizationId: session.organization_id ?? undefined,
-              tokenSource: 'cloud-agent',
-            })
-          ).token;
-          const client = createCloudAgentNextClient(authToken);
-          runtimeState = await client.getSession(session.cloud_agent_session_id);
+          runtimeState = useUts
+            ? await readPersonalUtsSession(ctx, session.cloud_agent_session_id)
+            : await readLegacyRuntimeSession(
+                ctx,
+                session.organization_id,
+                session.cloud_agent_session_id
+              );
         } catch (error) {
+          if (useUts && error instanceof TRPCError) throw error;
           // Only swallow "not found" errors - these indicate legacy sessions
           // For transient errors (network, timeout, 5xx), re-throw so the client can retry
           if (isSessionNotFoundError(error)) {
@@ -3063,10 +3136,11 @@ export const cliSessionsV2Router = createTRPCRouter({
    */
   share: baseProcedure.input(ShareSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id, ...shareOptions } = input;
-    await getSessionWithAccessCheck(session_id, ctx);
+    const session = await getSessionWithAccessCheck(session_id, ctx);
+    const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
 
     try {
-      const result = await shareSessionIngest(session_id, ctx.user.id, shareOptions);
+      const result = await shareSessionIngest(session_id, credential, shareOptions);
       /* Both the token and the capability: the app compares the capability it
          created with the one a later read reports, so a client can tell its own
          link from one made elsewhere. */
@@ -3074,6 +3148,14 @@ export const cliSessionsV2Router = createTRPCRouter({
     } catch (error) {
       if (error instanceof SessionShareTooLargeError) {
         throw new TRPCError({ code: 'PAYLOAD_TOO_LARGE', message: error.message, cause: error });
+      }
+      // The selected UTS arm keeps the worker's meaning: an auth denial is
+      // UNAUTHORIZED and a 503 is retryable with its Retry-After.
+      if (
+        error instanceof SessionIngestAuthDeniedError ||
+        error instanceof SessionIngestUnavailableError
+      ) {
+        throw sessionIngestTrpcError('Failed to share session', error);
       }
       captureException(error, {
         tags: { source: 'cli-sessions-v2-router', endpoint: 'share' },
@@ -3095,14 +3177,23 @@ export const cliSessionsV2Router = createTRPCRouter({
    */
   unshare: baseProcedure.input(UnshareSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id } = input;
-    await getSessionWithAccessCheck(session_id, ctx);
+    const session = await getSessionWithAccessCheck(session_id, ctx);
+    const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
 
     try {
-      await unshareSessionIngest(session_id, ctx.user.id);
+      await unshareSessionIngest(session_id, credential);
       return { success: true as const };
     } catch (error) {
       if (error instanceof Error && error.message === 'Session not found') {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+      }
+      // The selected UTS arm keeps the worker's meaning: an auth denial is
+      // UNAUTHORIZED and a 503 is retryable with its Retry-After.
+      if (
+        error instanceof SessionIngestAuthDeniedError ||
+        error instanceof SessionIngestUnavailableError
+      ) {
+        throw sessionIngestTrpcError('Failed to unshare session', error);
       }
       captureException(error, {
         tags: { source: 'cli-sessions-v2-router', endpoint: 'unshare' },

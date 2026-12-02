@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import { eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { GET as getCloudAgentBalance } from '@/app/api/cloud-agent-next/balance/route';
 import { GET as getBalance } from '@/app/api/profile/balance/route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -10,7 +10,8 @@ import {
   generateApiToken,
   generateWorkflowGatewayToken,
   generateCloudAgentWorkflowToken,
-} from '@kilocode/web-shared/lib/tokens';
+  TOKEN_EXPIRY,
+} from '@/lib/auth/kilo-token-signing';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { prepareCloudAgentWorkflowUser } from './cloud-agent-workflow-user';
 
@@ -32,7 +33,11 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 
 test('preparing modern workflows preserves authentication for an existing null-pepper CLI token', async () => {
   const user = await insertTestUser({ api_token_pepper: null });
-  const token = generateApiToken(user, { createdOnPlatform: 'cli' });
+  const token = await generateApiToken(
+    user,
+    { createdOnPlatform: 'cli' },
+    { expiresIn: TOKEN_EXPIRY.thirtyDays }
+  );
   mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${token}` }));
 
   const before = await getUserFromAuth({ adminOnly: false });
@@ -51,11 +56,15 @@ test('preparing modern workflows preserves authentication for an existing null-p
 
 test('null-pepper modern credentials enforce audiences and genuine rotation revokes every old credential', async () => {
   const user = await insertTestUser({ api_token_pepper: null });
-  const cliToken = generateApiToken(user, { createdOnPlatform: 'cli' });
+  const cliToken = await generateApiToken(
+    user,
+    { createdOnPlatform: 'cli' },
+    { expiresIn: TOKEN_EXPIRY.thirtyDays }
+  );
   const prepared = await prepareCloudAgentWorkflowUser(user);
   expect(prepared.api_token_pepper).toBeNull();
-  const gatewayToken = generateWorkflowGatewayToken(prepared, { tokenSource: 'reviewer' });
-  const controlToken = generateCloudAgentWorkflowToken(prepared, {
+  const gatewayToken = await generateWorkflowGatewayToken(prepared, { tokenSource: 'reviewer' });
+  const controlToken = await generateCloudAgentWorkflowToken(prepared, {
     tokenSource: 'reviewer',
     expiresIn: 3600,
   });
@@ -64,7 +73,7 @@ test('null-pepper modern credentials enforce audiences and genuine rotation revo
     [gatewayToken, 'kilo-gateway', 'delegated-workload'],
     [controlToken, 'cloud-agent-next', 'internal-service'],
   ]) {
-    const claims = jwt.verify(token, NEXTAUTH_SECRET);
+    const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'));
     expect(claims).toMatchObject({
       aud: audience,
       apiTokenPepper: null,

@@ -1,4 +1,6 @@
-jest.mock('next-auth/react', () => ({ useSession: () => mockSession }));
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ status: mockSession.status, isAdmin: mockSession.data?.isAdmin }),
+}));
 jest.mock('./StepUpProvider', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
   return {

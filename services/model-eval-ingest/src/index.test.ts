@@ -86,7 +86,7 @@ it('does not emit a scheduled-job event for manual sync requests', async () => {
       method: 'POST',
       headers: { 'x-internal-api-key': 'internal-secret' },
     }),
-    env()
+    { ...env(), ENVIRONMENT: 'development' }
   );
 
   expect(response.status).toBe(200);

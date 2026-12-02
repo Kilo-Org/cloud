@@ -16,9 +16,7 @@ import {
 } from './home-widget-credential';
 
 jest.mock('./resource-delegation', () => ({ getResourceDelegationAuthority: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'widget-contract-test-secret',
-}));
+const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     query: {
@@ -52,6 +50,7 @@ function headers(token: string): Headers {
 }
 
 beforeEach(() => {
+  process.env = { ...originalEnv, NEXTAUTH_SECRET: 'widget-contract-test-secret' };
   jest.clearAllMocks();
   currentUser.mockResolvedValue(user);
   session.mockResolvedValue({ id: deviceSessionId } as DeviceSession);
@@ -69,6 +68,10 @@ beforeEach(() => {
       authorizationPepper: user.api_token_pepper,
     },
   });
+});
+
+afterEach(() => {
+  process.env = originalEnv;
 });
 
 describe('dedicated Home widget credential', () => {
@@ -93,7 +96,9 @@ describe('dedicated Home widget credential', () => {
       userId: user.id,
       organizationId,
     });
-    expect(validateAuthorizationHeader(headers(issued.token))).toHaveProperty('error');
+    await expect(validateAuthorizationHeader(headers(issued.token))).resolves.toHaveProperty(
+      'error'
+    );
   });
 
   it('refuses browser or human API principals without a native device session', async () => {
@@ -178,4 +183,17 @@ describe('dedicated Home widget credential', () => {
       expect(currentUser).not.toHaveBeenCalled();
     }
   );
+
+  it('rejects a credential that carries no device session before database access', async () => {
+    const issued = await issueHomeWidgetCredential(user, null);
+    const claims = jwt.verify(issued.token, 'widget-contract-test-secret');
+    if (typeof claims === 'string') throw new Error('claims missing');
+    delete claims.deviceSessionId;
+    const token = jwt.sign(claims, 'widget-contract-test-secret');
+    currentUser.mockClear();
+    await expect(authenticateHomeWidget(headers(token))).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(currentUser).not.toHaveBeenCalled();
+  });
 });

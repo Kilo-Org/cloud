@@ -1,5 +1,8 @@
 import * as z from 'zod';
 
+import { taggedQueueMessageSchema } from './queue-envelope';
+import { GatewayApiKindSchema, KiloOrganizationIdSchema } from './schema-types';
+
 /**
  * The enabled detectors cost at most 53 credits per call (`injection_attack` caps at 50), so a
  * larger header value is an Enkrypt bug. Clamping keeps the ledger insert and the balance debit
@@ -26,20 +29,36 @@ const ENKRYPT_DETECTOR_IDS = [
 ] as const;
 
 /**
- * Wire contract for `POST /api/internal/enkrypt-usage/record`.
+ * Selects an explicit allow-list of the package's `GatewayApiKindSchema` members: Enkrypt
+ * only scans LLM text calls, so the write accepts only these kinds and every new kind stays
+ * rejected by default. The shared enum type-checks this allow-list, so a rename or removal
+ * of a listed kind fails here instead of silently changing the accepted set.
+ */
+const EnkryptApiKindSchema = GatewayApiKindSchema.extract([
+  'chat_completions',
+  'messages',
+  'responses',
+]);
+
+/**
+ * Wire contract for the Enkrypt usage record endpoint:
  *
- * `id` and `occurredAt` are fixed once per Enkrypt call and are the writer's idempotency key, so
- * every resend must reuse them. `organizationId` accepts any GUID rather than only RFC UUIDs, so
- * existing organizations are never rejected; do not tighten it without checking stored ids.
+ * `id` and `occurredAt` are fixed once per Enkrypt call and are the writer's idempotency key,
+ * so every resend must reuse them.
  */
 export const EnkryptUsageWriteSchema = z.strictObject({
   id: z.uuid(),
   occurredAt: z.iso.datetime({ offset: true }),
-  organizationId: z.guid(),
+  organizationId: KiloOrganizationIdSchema,
   kiloUserId: z.string().min(1),
   sessionId: z.string().nullable(),
   microdollarUsageId: z.uuid().optional(),
-  apiKind: z.enum(['chat_completions', 'messages', 'responses']),
+  /**
+   * The call belongs to an authenticated benchmark case. Optional so a gateway or web app
+   * deployed before the field stays compatible.
+   */
+  benchmarkCase: z.boolean().optional(),
+  apiKind: EnkryptApiKindSchema,
   decision: z.enum(['allowed', 'blocked', 'error']),
   creditsCost: z.number().nonnegative().max(MAX_ENKRYPT_CREDITS_PER_CALL).nullable(),
   addedLatencyMs: z.number().int().nonnegative().nullable(),
@@ -80,14 +99,10 @@ export const EnkryptUsageWriteResponseSchema = z.strictObject({
 
 export type EnkryptUsageWriteResponse = z.infer<typeof EnkryptUsageWriteResponseSchema>;
 
-/**
- * Body of an Enkrypt usage message on the shared usage queue. The kind tag is what separates it
- * from an LLM usage message, which is always sent untagged.
- */
-export const EnkryptUsageQueueMessageSchema = z.strictObject({
-  kind: z.literal('enkrypt_usage'),
-  v: z.literal(1),
-  record: EnkryptUsageWriteSchema,
-});
+/** Envelope carrying an `EnkryptUsageWriteSchema` record on the shared usage queue. */
+export const EnkryptUsageQueueMessageSchema = taggedQueueMessageSchema(
+  'enkrypt_usage',
+  EnkryptUsageWriteSchema
+);
 
 export type EnkryptUsageQueueMessage = z.infer<typeof EnkryptUsageQueueMessageSchema>;

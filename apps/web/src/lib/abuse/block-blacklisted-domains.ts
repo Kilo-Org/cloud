@@ -1,6 +1,7 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
-import { and, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsers, unblockedUserCondition } from '@/lib/user/block';
 
 /** A distinct email domain whose users match the blacklist, with its count. */
 export type BlacklistedEmailDomain = {
@@ -48,11 +49,7 @@ export async function findBlacklistedEmailDomains(
     })
     .from(kilocode_users)
     .where(
-      and(
-        isNull(kilocode_users.blocked_reason),
-        blockableUserCondition(),
-        isNotNull(kilocode_users.email_domain)
-      )
+      and(unblockedUserCondition, blockableUserCondition(), isNotNull(kilocode_users.email_domain))
     )
     .groupBy(kilocode_users.email_domain);
 
@@ -77,7 +74,6 @@ export type BlockBlacklistedDomainsBackfillResponse = {
   remaining: boolean;
 };
 
-const BATCH_SIZE = 1000;
 const BATCHES_PER_REQUEST = 50;
 const BLOCKED_REASON = 'domainblocked';
 
@@ -85,6 +81,8 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
   /** Null records a scheduled system block. */
   actorId: string | null;
   domains: string[];
+  /** Receives the ids each committed batch blocked. */
+  onBlocked?: (userIds: string[]) => Promise<void>;
 }): Promise<BlockBlacklistedDomainsBackfillResponse> {
   if (params.domains.length === 0) {
     return { processed: 0, remaining: false };
@@ -103,49 +101,31 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
   // Track whether we ever hit a short select, which is the only reliable
   // signal that the result set is exhausted. Basing `remaining` on
   // `totalProcessed` alone would falsely report "done" if concurrent writers
-  // set `blocked_reason` on some of our selected rows (shrinking
-  // `updated.length`) across every batch in this request.
+  // block some of our selected rows before the guarded update.
   let reachedEnd = false;
 
   for (let i = 0; i < BATCHES_PER_REQUEST; i++) {
     const rows = await db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)
-      .where(and(isNull(kilocode_users.blocked_reason), blockableUserCondition(), condition))
-      .limit(BATCH_SIZE);
+      .where(and(unblockedUserCondition, blockableUserCondition(), condition))
+      .limit(ACCOUNT_BLOCK_BATCH_SIZE);
 
     if (rows.length === 0) {
       reachedEnd = true;
       break;
     }
 
-    // Re-check `blocked_reason IS NULL` in the update to cover a race where
-    // another writer set it between the select and the update.
-    const updated = await db
-      .update(kilocode_users)
-      .set({
-        blocked_reason: BLOCKED_REASON,
-        blocked_at: new Date().toISOString(),
-        blocked_by_kilo_user_id: params.actorId,
-        // Rotate per-row so each blocked user's existing API tokens are revoked
-        // on every pepper-checking service.
-        api_token_pepper: sql`gen_random_uuid()::text`,
-      })
-      .where(
-        and(
-          inArray(
-            kilocode_users.id,
-            rows.map(r => r.id)
-          ),
-          isNull(kilocode_users.blocked_reason),
-          blockableUserCondition()
-        )
-      )
-      .returning({ id: kilocode_users.id });
+    const updatedIds = await blockUsers({
+      where: sql`${kilocode_users.id} = ANY(${sql.param(rows.map(row => row.id))}::text[]) AND ${blockableUserCondition()}`,
+      reason: BLOCKED_REASON,
+      blockedByKiloUserId: params.actorId,
+    });
 
-    totalProcessed += updated.length;
+    totalProcessed += updatedIds.length;
+    await params.onBlocked?.(updatedIds);
 
-    if (rows.length < BATCH_SIZE) {
+    if (rows.length < ACCOUNT_BLOCK_BATCH_SIZE) {
       reachedEnd = true;
       break;
     }

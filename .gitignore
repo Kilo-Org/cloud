@@ -6,10 +6,8 @@ node_modules/
 .next/
 /out/
 /build
-packages/trpc/dist/
-packages/harness-sdk/dist/
-**/wrapper/dist/
-/services/cloud-agent-next/dist/
+**/dist/
+services/pages/wrangler.export.generated.jsonc
 *.tsbuildinfo
 next-env.d.ts
 
@@ -23,15 +21,10 @@ next-env.d.ts
 
 # dev tooling
 .dev-port
-/.dev-logs/
-/dev/.dev-logs/
-/dev/*/.dev-logs/
-/dev/fixtures/
-/dev/*/fixtures/
-dev-debug-request-logs/*
+**/.dev-logs/
+/dev/**/fixtures/
 **/dev-debug-request-logs/
-/dev/logs/
-/dev/*/logs/
+/dev/**/logs/
 
 # testing
 /coverage
@@ -59,7 +52,6 @@ npm-debug.log*
 .kilo/plans
 .superpowers/
 docs/superpowers/
-.kilo/node_modules
 .kilo/package.json
 .kilo/package-lock.json
 .kilo/bun.lock
@@ -106,6 +98,7 @@ supabase/.temp
 *.cyclonedx.json
 *.cyclonedx.json.gz
 *.spdx.json
+*.spdx.json.gz
 # where the release workflow writes the SBOMs and the downloaded IPA/AAB
 /apps/mobile/artifacts/
 
@@ -128,5 +121,5 @@ run-milvus-test.sh
 # reached a product commit (46640f5e8e96) before it was removed by hand.
 .kwf*
 
-# Staging-only usage queue callback, created by the gateway build.
-/apps/ai-gateway/src/app/api/v1/internal/queues/usage/route.ts
+# uv environment for scripts/zizmor.sh
+tools/zizmor/.venv/

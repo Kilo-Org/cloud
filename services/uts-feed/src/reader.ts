@@ -1,0 +1,98 @@
+import type {
+  FeedReaderBinding,
+  FeedReaderBootstrap,
+  FeedReaderHead,
+  FeedReaderJwks,
+  FeedReaderList,
+} from '@kilocode/uts-contracts';
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import { z } from 'zod';
+import { serveBootstrap } from './bootstrap';
+import { readConfig, type Env } from './env';
+import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
+import { FEED_RETRY_AFTER_SECONDS, serveHead, serveList } from './revocation';
+
+/**
+ * The key set this isolate holds (reading the mint Worker's `SignerKeys` as the key-set route
+ * does) with its two ages, for `FeedReader.jwks()`. No feed object or list is read. With no
+ * signer key held the answer is `unavailable`, never a set that verifies no token. A deploy error
+ * also answers `unavailable` here; the HTTPS key-set route reports it as 500.
+ */
+export async function readerJwks(env: Env, ctx: ExecutionContext): Promise<FeedReaderJwks> {
+  const read = await serveKeySet(env.UTS_MINT, readConfig(env).environment, ctx);
+  if (read.status !== 'ok') {
+    return { status: 'unavailable', retryAfterSeconds: KEY_SET_READ_GUARD_MS / 1000 };
+  }
+  return {
+    status: 'ok',
+    jwks: z.record(z.string(), z.unknown()).parse(JSON.parse(read.body)),
+    keyAges: {
+      newest: Math.floor(read.ageMs / 1000),
+      oldest: Math.floor(read.oldestAgeMs / 1000),
+    },
+  };
+}
+
+// Repository checks tie this prop to the deployed name; it is not a platform attestation.
+const CallerPropsSchema = z.strictObject({ caller: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/) });
+const PRODUCTION_READERS: Record<string, true> = {
+  'cloud-agent-next': true,
+  'event-service': true,
+  'kilo-chat': true,
+  'kilo-mcp': true,
+  notifications: true,
+  'session-ingest': true,
+  'session-sync': true,
+  'user-data-export': true,
+};
+
+const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;
+
+/**
+ * The named entrypoint Worker verifiers bind for the revocation feed and the bootstrap
+ * (`UTS_FEED_READER_ENTRYPOINT`), the transport of `feedReaderSources` in
+ * `@kilocode/uts-contracts`. Every caller must name itself; production restricts that name to
+ * the receiver list above. Any failure to read answers `unavailable` with the 5-second wait, as
+ * the HTTPS routes answer 503 (design 7: a missing feed blocks only requests that need it).
+ */
+export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBinding {
+  #admitted(method: string): boolean {
+    const props = CallerPropsSchema.safeParse(this.ctx.props);
+    if (!props.success) {
+      console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method }));
+      return false;
+    }
+    const { caller } = props.data;
+    if (this.env.UTS_ENVIRONMENT !== 'production' || Object.hasOwn(PRODUCTION_READERS, caller)) {
+      return true;
+    }
+    console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));
+    return false;
+  }
+
+  async jwks(): Promise<FeedReaderJwks> {
+    if (!this.#admitted('jwks')) return { status: 'refused' };
+    return await readerJwks(this.env, this.ctx);
+  }
+
+  async head(): Promise<FeedReaderHead> {
+    if (!this.#admitted('head')) return { status: 'refused' };
+    const read = await serveHead(this.env.UTS_FEED_READS, readConfig(this.env), this.ctx);
+    return read.status === 'ok' ? { status: 'ok', head: read.head } : UNAVAILABLE;
+  }
+
+  async list(listHash: unknown): Promise<FeedReaderList> {
+    if (!this.#admitted('list')) return { status: 'refused' };
+    const read = await serveList(this.env.UTS_FEED_READS, readConfig(this.env), listHash, this.ctx);
+    if (read.status === 'ok') return { status: 'ok', list: read.bytes };
+    return read.status === 'not_found' ? { status: 'not_found' } : UNAVAILABLE;
+  }
+
+  async bootstrap(): Promise<FeedReaderBootstrap> {
+    if (!this.#admitted('bootstrap')) return { status: 'refused' };
+    const read = await serveBootstrap(this.env, readConfig(this.env), this.ctx);
+    return read.status === 'ok'
+      ? { status: 'ok', jwks: read.jwks, keyAges: read.keyAges, head: read.head, list: read.list }
+      : UNAVAILABLE;
+  }
+}

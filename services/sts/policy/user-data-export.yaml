@@ -1,0 +1,20 @@
+# The user-data-export Worker (services/user-data-export/wrangler.jsonc). Production only. It tells
+# the web app that an export is ready with a web:user-data-exports.ready token over its `STS`
+# SecretsBroker binding (WEB_INTERNAL_AUTH=sts). Production reads its runtime secrets over the
+# same binding.
+# INTERNAL_API_SECRET and NEXTAUTH_SECRET resolve from /shared; the R2 key pair resolves from
+# /workloads/user-data-export.
+workload: user-data-export
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - INTERNAL_API_SECRET
+  - NEXTAUTH_SECRET
+  - R2_ACCESS_KEY_ID
+  - R2_SECRET_ACCESS_KEY
+audiences:
+  - web
+scopes:
+  - web:user-data-exports.ready

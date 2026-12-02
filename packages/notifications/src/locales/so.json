@@ -3,32 +3,24 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Kalfadhigaaga wakiilka ayaa leh cusboonaysiin",
-      "chatMessage": "Waxaad haysaa fariin cusub",
-      "instanceLifecycle": "Instance-kaagu wuxuu leeyahay cusboonaysiin",
-      "scheduledAction": "Fal la qorsheeyay ayaa leh cusboonaysiin",
-      "lowBalance": "Dheelitirkaagu wuxuu u baahan yahay feejignaan",
+      "lowBalance": "Hadhaagaagu wuxuu u baahan yahay feejignaan",
       "spendAlert": "Kharashkaagu wuxuu u baahan yahay feejignaan",
       "securityFinding": "Natiijo amnigu wuxuu u baahan yahay feejignaan",
-      "securityUpdate": "Hubin ammin ayaa leh cusboonaysiin",
-      "activeAgentsGlanceable": "Wakiillada firfircoon waxay leeyihiin cusboonaysiin"
+      "securityUpdate": "Hubin amni ayaa leh cusboonaysiin",
+      "agentBriefing": "Warbixintaada wakiilka waa diyaar",
+      "activeAgentsGlanceable": "Wakiillada firfircoon waxay leeyihiin cusboonaysiin",
+      "accountSecurity": "Waxaa jiray dhaqdhaqaaq amni oo ku saabsan akoonkaaga"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Aan la magacayn",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
     "lowBalance": {
-      "title": "Digniinta dheelitirka hooseeya",
-      "body": "{{organizationName}} dheelitirku wuxuu hoos u dhacay ${{minimumBalanceUsd}}"
+      "title": "Digniinta hadhaaga yar",
+      "body": "{{organizationName}} hadhaagu wuxuu hoos u dhacay ${{minimumBalanceUsd}}"
     },
     "spendAlert": {
       "title": "Digniinta kharashka",
@@ -38,7 +30,13 @@
       "body": "{{findingTitle}} gudaha {{repoFullName}}"
     },
     "securityFindingNew": {
-      "title": "Natiijo ammin cusub ({{severity}})"
+      "title": "Natiijo amni cusub ({{severity}})"
+    },
+    "securityFindingSeverity": {
+      "critical": "Halis daran",
+      "high": "Sare",
+      "medium": "Dhexdhexaad",
+      "low": "Hoose"
     },
     "securityFindingSlaWarning": {
       "title": "Digniin SLA"
@@ -46,42 +44,51 @@
     "securityFindingSlaBreach": {
       "title": "Jebinta SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Hubin ammin ayaa leh cusboonaysiin"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} waa diyaar",
-      "body": "Taabo si aad u bilowdo sheekaysiga."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} wuu ku guuldarraystay bilowga",
-      "body": "Bilowgu wuu guuldarraystay."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} waxaa dhawaan dib loo bilaabi doonaa",
-      "body": "Waxaa loo qorsheeyay in dib loo bilaabo {{when}}."
-    },
-    "restartCancelled": {
-      "title": "Dib-u-bilowga {{instanceName}} waa la joojiyay",
-      "body": "Dib-u-bilowgii hore loo qorsheeyay waa la joojiyay."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} waxaa dhawaan loo cusboonaysiin doonaa",
-      "bodyWithTag": "Cusboonaysiin {{targetImageTag}} {{when}}.",
-      "bodyWithoutTag": "Cusboonaysiin qorsheysan {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "Cusboonaysiinta {{instanceName}} waa la joojiyay",
-      "body": "Cusboonaysiintii hore loo qorsheeyay waa la joojiyay."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Fure gelitaan ayaa lagu daray akoonkaaga"
+      },
+      "passkeyRemoved": {
+        "title": "Fure gelitaan ayaa laga saaray akoonkaaga"
+      },
+      "signInMethodLinked": {
+        "title": "Hab gelitaan ayaa lagu daray akoonkaaga"
+      },
+      "signInMethodUnlinked": {
+        "title": "Hab gelitaan ayaa laga saaray akoonkaaga"
+      },
+      "deviceSignInApproved": {
+        "title": "Gelitaanka qalabka waa la ansixiyay"
+      },
+      "apiKeyReset": {
+        "title": "Calaamadda API dib ayaa loo dejiyay"
+      },
+      "browserSessionsRevoked": {
+        "title": "Waa lagaa saaray dhammaan daalacayaasha"
+      },
+      "deviceSessionRevoked": {
+        "title": "Qalab ayaa laga saaray akoonkaaga"
+      },
+      "signInResetBySupport": {
+        "title": "Taageerada Kilo ayaa dib u dejisay gelitaanka"
+      },
+      "newSignIn": {
+        "title": "Gelitaan cusub oo akoonkaaga ah"
+      },
+      "body": {
+        "deviceAndLocation": "Laga soo galay {{device}} meel u dhow {{location}}. Adiga ma ahayn? Hadda dib u eeg amniga akoonkaaga.",
+        "device": "Laga soo galay {{device}}. Adiga ma ahayn? Hadda dib u eeg amniga akoonkaaga.",
+        "location": "Meel u dhow {{location}}. Adiga ma ahayn? Hadda dib u eeg amniga akoonkaaga.",
+        "unknown": "Adiga ma ahayn? Hadda dib u eeg amniga akoonkaaga.",
+        "selfNamedDevice": "Laga soo galay qalab isku magacaabay \"{{name}}\". Adiga ma ahayn? Hadda dib u eeg amniga akoonkaaga.",
+        "support": "Waxaa sameeyay taageerada Kilo. Haddii aadan codsan, la xiriir taageerada."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Kalfadhigaaga Kilo waa diyaar in laga xakameeyo taleefankaaga"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

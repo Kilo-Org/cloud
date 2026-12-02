@@ -9,6 +9,8 @@ import {
   WORKSPACE_CONFIGURATION_VERSION,
   RUNTIME_INSTRUCTIONS_HEADER,
   RUNTIME_INSTRUCTIONS_VERSION,
+  RUNTIME_WEB_SEARCH_HEADER,
+  RUNTIME_WEB_SEARCH_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
@@ -20,6 +22,7 @@ import type {
   NativeConnectionPhase,
 } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
+import { redactSecrets } from '../redact-output.js';
 
 /** Spec §7 Connection: the bounded outbound buffer holds at most this many frames. */
 export const CONTROL_PLANE_OUTBOX_MAX_FRAMES = 1_000;
@@ -64,7 +67,7 @@ function outboxKindOf(frame: ControlPlaneWrapperFrame): OutboxKind {
 
 type WebSocketWithHeadersCtor = new (
   url: string,
-  options?: { headers?: Record<string, string> }
+  options?: { headers?: Record<string, string>; proxy?: string }
 ) => WebSocket;
 
 export type ControlPlaneHeartbeat = { active: boolean; degraded: boolean; workspaceBusy?: boolean };
@@ -81,6 +84,7 @@ export type ControlPlaneConnectionSnapshot = {
 export type ControlPlaneConnectionOptions = {
   url: string;
   credential: string;
+  proxyUrl?: string;
   allocationId: string;
   timers: ControlPlaneTimers;
   wrapperId?: string;
@@ -104,6 +108,11 @@ export type ControlPlaneConnection = {
   readonly wrapperId: string;
   /** The live phase, reconnect attempt and buffered bytes, without a recount. */
   snapshot(): ControlPlaneConnectionSnapshot;
+  /**
+   * True when the current socket accepted the full hello, including the
+   * `transferGrants` capability. A fallback hello means renewal is unavailable.
+   */
+  supportsTransferGrants(): boolean;
   start(): void;
   send(frame: ControlPlaneWrapperFrame): void;
   recycle(): void;
@@ -159,6 +168,8 @@ export function createControlPlaneConnection(
   let negotiationTimer: ReturnType<typeof setTimeout> | undefined;
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeatAck = false;
+  let helloTransferGrants = false;
+  let transferGrantsSupported = false;
   const outbox: OutboxEntry[] = [];
   let outboxBytes = 0;
   let droppedEvents = 0;
@@ -272,6 +283,7 @@ export function createControlPlaneConnection(
     negotiationTimer = setTimeout(() => {
       if (socket !== target || phase !== 'awaiting_welcome') return;
       negotiationTimer = undefined;
+      helloTransferGrants = false;
       if (
         !writeRaw(target, {
           type: 'hello',
@@ -334,6 +346,8 @@ export function createControlPlaneConnection(
     attempt = 0;
     stopHandshake();
     stopHeartbeat();
+    helloTransferGrants = false;
+    transferGrantsSupported = false;
     const previous = socket;
     socket = null;
     phase = 'idle';
@@ -355,6 +369,8 @@ export function createControlPlaneConnection(
     socket = null;
     stopHandshake();
     stopHeartbeat();
+    helloTransferGrants = false;
+    transferGrantsSupported = false;
     if (phase === 'closed') return;
     if (wasConnected) reportDisconnectEpisode('closed');
     else if (wasConnecting) reportDisconnectEpisode('connect_attempt');
@@ -395,6 +411,7 @@ export function createControlPlaneConnection(
       stopHandshake();
       if (!flushOutbox(target)) return;
       phase = 'connected';
+      transferGrantsSupported = helloTransferGrants;
       disconnectEpisodeReported = false;
       attempt = 0;
       startHeartbeat(target, frame.heartbeatAck === true, frame.workspaceSnapshots === true);
@@ -417,14 +434,18 @@ export function createControlPlaneConnection(
   function connect(): void {
     if (phase === 'closed') return;
     phase = 'connecting';
+    helloTransferGrants = false;
+    transferGrantsSupported = false;
     let target: WebSocket;
     try {
       target = new WebSocketWithHeaders(options.url, {
+        proxy: options.proxyUrl,
         headers: {
           Authorization: `Bearer ${options.credential}`,
           [WORKTREE_RUNTIME_HEADER]: WORKTREE_RUNTIME_VERSION,
           [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION,
           [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
+          [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
           ...(options.runtimeHarness ? { [RUNTIME_HARNESS_HEADER]: options.runtimeHarness } : {}),
           ...(options.runtimeVersions?.kiloCliVersion
             ? { [KILO_CLI_VERSION_HEADER]: options.runtimeVersions.kiloCliVersion }
@@ -435,7 +456,8 @@ export function createControlPlaneConnection(
         },
       });
     } catch (error) {
-      log(`control-plane connection failed: ${messageOf(error)}`);
+      // The reason can embed the proxy URL, so strip its credentials first.
+      log(`control-plane connection failed: ${redactSecrets(messageOf(error))}`);
       reportDisconnectEpisode('connect_attempt');
       phase = 'idle';
       scheduleReconnect();
@@ -455,6 +477,7 @@ export function createControlPlaneConnection(
     target.onopen = () => {
       if (socket !== target || phase !== 'connecting') return;
       phase = 'awaiting_welcome';
+      helloTransferGrants = true;
       if (
         !writeRaw(target, {
           type: 'hello',
@@ -467,6 +490,8 @@ export function createControlPlaneConnection(
           installsSkillsSh: true,
           startCommands: true,
           worktreeGit: true,
+          transferGrants: true,
+          previewTunnel: true,
         })
       )
         return;
@@ -506,6 +531,8 @@ export function createControlPlaneConnection(
   function close(): void {
     if (phase === 'closed') return;
     phase = 'closed';
+    helloTransferGrants = false;
+    transferGrantsSupported = false;
     if (reconnectTimer !== undefined) {
       clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
@@ -526,6 +553,7 @@ export function createControlPlaneConnection(
   return {
     wrapperId,
     snapshot: () => ({ phase, attempt, outboxBytes }),
+    supportsTransferGrants: () => transferGrantsSupported,
     start,
     send,
     recycle,

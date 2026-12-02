@@ -1,6 +1,6 @@
 import { BOT_USER_AGENT, BOT_VERSION, MAX_ITERATIONS, SUMMARY_MODEL } from '@/lib/bot/constants';
 import { getGitHubRepositoryFullNameFromThread } from '@/lib/bot/github-thread';
-import { botPlatforms, type BotPlatform } from '@/lib/bot/platforms';
+import { getBotPlatform, type BotPlatform } from '@/lib/bot/platforms';
 import { composeBotAttachmentPromptContext, composeBotSystemPrompt } from '@/lib/bot/prompt';
 import { getGitHubRepositoryReference } from '@/lib/bot/platforms/github';
 import { buildPrSignature } from '@/lib/bot/pr-signature';
@@ -34,7 +34,7 @@ import {
   generateApiToken,
   generateCloudAgentWorkflowToken,
   TOKEN_EXPIRY,
-} from '@kilocode/web-shared/lib/tokens';
+} from '@/lib/auth/kilo-token-signing';
 import { captureException } from '@sentry/nextjs';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { PlatformIntegration, User } from '@kilocode/db';
@@ -201,7 +201,11 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     headers['X-KiloCode-OrganizationId'] = params.platformIntegration.owned_by_organization_id;
   }
 
-  const authToken = generateApiToken(params.user, { internalApiUse: true });
+  const authToken = await generateApiToken(
+    params.user,
+    { internalApiUse: true },
+    { expiresIn: TOKEN_EXPIRY.oneHour }
+  );
   const provider = createOpenAICompatible({
     name: 'kilo-gateway',
     baseURL: `${APP_URL}/api/openrouter`,
@@ -212,7 +216,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
   const modelSlug = await resolveBotRunModel(params.platformIntegration);
   const owner = ownerFromIntegration(params.platformIntegration);
   const chatPlatform = params.thread.adapter.name;
-  const botPlatform = botPlatforms.requireByAdapter(params.thread.adapter);
+  const botPlatform = await getBotPlatform(params.thread.adapter);
 
   // Build PR signature from requester info (display name + message permalink)
   let prSignature: string | undefined;
@@ -299,7 +303,7 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
             completedStepsInCurrentRun: collectedSteps.length,
           });
 
-          const cloudAgentToken = generateCloudAgentWorkflowToken(
+          const cloudAgentToken = await generateCloudAgentWorkflowToken(
             await prepareCloudAgentWorkflowUser(params.user),
             {
               organizationId: owner.type === 'org' ? owner.id : undefined,
@@ -340,6 +344,7 @@ This tool returns an acknowledgement immediately. The final Cloud Agent result w
               currentStep,
               attachments: params.attachments,
               payerUserId: params.user.id,
+              requesterUserId: params.user.id,
               actorLogin: params.actorLogin,
               threadRepository: getGitHubRepositoryFullNameFromThread(params.thread.id),
             }

@@ -15,6 +15,14 @@
       "persist": true,
       "invocation_logs": false,
     },
+    // Traces stay off: a trace records outbound URLs and Durable Object SQL
+    // bindings, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts). `env.dev` inherits this
+    // block. Cloudflare records no traces without `traces.enabled: true`, so
+    // this pins the current setting.
+    "traces": {
+      "enabled": false,
+    },
   },
   "logpush": true,
   "routes": [
@@ -33,9 +41,24 @@
     "ENVIRONMENT": "production",
     "MANUAL_SYNC_COMMAND_ROUTING_ENABLED": "true",
     "DISMISS_FINDING_COMMAND_ROUTING_ENABLED": "true",
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://security-sync.kilosessions.ai",
     "BACKEND_API_URL": "https://app.kilo.ai",
+    // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the notification dispatch to
+    // `/api/internal/security-agent/notifications` sends `INTERNAL_API_SECRET` as
+    // `X-Internal-Secret`. `"sts"` sends a `web:security-notifications.dispatch` STS service token
+    // over the `STS` binding instead; set it only once the Worker has that binding, STS grants the
+    // scope and the route accepts STS. Removing it is the rollback.
     "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
     "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
+    // Where every internal API secret read goes (src/secrets.ts):
+    // `sts` reads the STS bundle over the `STS` binding and never falls back;
+    // `secrets-store` reads the INTERNAL_API_SECRET binding below. Production
+    // reads `sts`; the binding stays bound so a rollback is setting this
+    // variable back to `secrets-store` (README, "Secrets source"). An absent
+    // value means `secrets-store`; any other value refuses every read.
+    "SECRETS_SOURCE": "sts",
   },
   "triggers": {
     "crons": ["0 */6 * * *", "15 * * * *"],
@@ -81,7 +104,24 @@
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
     },
+    // STS serves the runtime secret bundle and web service tokens over the
+    // account-internal binding. `props.caller` is what STS authorizes on and
+    // must equal this Worker's top-level name. This block deploys production
+    // only, so it binds the production `sts`;
+    // services/sts/policy/cloudflare-security-sync.yaml must grant
+    // INTERNAL_API_SECRET before SECRETS_SOURCE `sts` can serve the read; it
+    // grants no scope yet. The read uses this binding only while
+    // SECRETS_SOURCE is `sts`.
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "cloudflare-security-sync" },
+    },
   ],
+  // The `secrets-store` source reads this binding. It stays bound as the
+  // rollback target, so a rollback is one redeploy with SECRETS_SOURCE set to
+  // `secrets-store`.
   "secrets_store_secrets": [
     {
       "binding": "INTERNAL_API_SECRET",
@@ -92,16 +132,28 @@
   "env": {
     "dev": {
       "name": "cloudflare-security-sync-dev",
+      "logpush": true,
+      "routes": [],
+      "workers_dev": false,
+      "preview_urls": false,
       "vars": {
         "ENVIRONMENT": "development",
         "MANUAL_SYNC_COMMAND_ROUTING_ENABLED": "true",
         "DISMISS_FINDING_COMMAND_ROUTING_ENABLED": "true",
         "BACKEND_API_URL": "http://localhost:3000",
+        // The local app accepts only the secret.
+        "WEB_INTERNAL_AUTH": "legacy",
         "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
         "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
       },
+      // No schedule outside production: a config that binds STS runs none
+      // (services/sts/test/repo/worker-configs.ts).
+      // `wrangler dev` never runs crons by itself and uses the local
+      // connection string; trigger a handler by hand, for example
+      // `curl "http://127.0.0.1:8812/cdn-cgi/local/scheduled?cron=15+*+*+*+*"`
+      // for the notification sweep or `cron=0+*%2F6+*+*+*` for the dispatch.
       "triggers": {
-        "crons": ["0 */6 * * *", "15 * * * *"],
+        "crons": [],
       },
       "queues": {
         "producers": [
@@ -134,7 +186,7 @@
       "hyperdrive": [
         {
           "binding": "HYPERDRIVE",
-          "id": "624ec80650dd414199349f4e217ddb10",
+          "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
         },
       ],

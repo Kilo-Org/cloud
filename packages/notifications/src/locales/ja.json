@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "エージェントセッションに更新があります",
-      "chatMessage": "新しいメッセージがあります",
-      "instanceLifecycle": "インスタンスに更新があります",
-      "scheduledAction": "スケジュールされたアクションに更新があります",
       "lowBalance": "残高の確認が必要です",
       "spendAlert": "支出の確認が必要です",
       "securityFinding": "セキュリティの検出結果の確認が必要です",
       "securityUpdate": "セキュリティチェックに更新があります",
-      "activeAgentsGlanceable": "アクティブなエージェントに更新があります"
+      "agentBriefing": "エージェントブリーフィングの準備ができました",
+      "activeAgentsGlanceable": "アクティブなエージェントに更新があります",
+      "accountSecurity": "アカウントでセキュリティ関連のアクティビティがありました"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · 無題",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "新しいセキュリティ検出結果 ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "重大",
+      "high": "高",
+      "medium": "中",
+      "low": "低"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA 警告"
     },
     "securityFindingSlaBreach": {
       "title": "SLA 違反"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "セキュリティチェックに更新があります"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} の準備ができました",
-      "body": "タップしてチャットを開始します。"
-    },
-    "startFailed": {
-      "title": "{{instanceName}} を開始できませんでした",
-      "body": "開始に失敗しました。"
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} はまもなく再起動します",
-      "body": "{{when}} に再起動を予定しています。"
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} の再起動がキャンセルされました",
-      "body": "以前に予定されていた再起動はキャンセルされました。"
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} はまもなくアップグレードされます",
-      "bodyWithTag": "{{when}} に {{targetImageTag}} へアップグレードします。",
-      "bodyWithoutTag": "{{when}} にアップグレードを予定しています。"
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} のアップグレードがキャンセルされました",
-      "body": "以前に予定されていたアップグレードはキャンセルされました。"
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "アカウントにパスキーが追加されました"
+      },
+      "passkeyRemoved": {
+        "title": "アカウントからパスキーが削除されました"
+      },
+      "signInMethodLinked": {
+        "title": "アカウントにサインイン方法が追加されました"
+      },
+      "signInMethodUnlinked": {
+        "title": "アカウントからサインイン方法が削除されました"
+      },
+      "deviceSignInApproved": {
+        "title": "デバイスのサインインが承認されました"
+      },
+      "apiKeyReset": {
+        "title": "APIトークンがリセットされました"
+      },
+      "browserSessionsRevoked": {
+        "title": "すべてのブラウザからサインアウトしました"
+      },
+      "deviceSessionRevoked": {
+        "title": "デバイスがアカウントからサインアウトされました"
+      },
+      "signInResetBySupport": {
+        "title": "Kiloサポートがサインインをリセットしました"
+      },
+      "newSignIn": {
+        "title": "アカウントへの新しいサインイン"
+      },
+      "body": {
+        "deviceAndLocation": "{{location}}付近の{{device}}から。心当たりがない場合は、今すぐアカウントのセキュリティを確認してください。",
+        "device": "{{device}}から。心当たりがない場合は、今すぐアカウントのセキュリティを確認してください。",
+        "location": "{{location}}付近から。心当たりがない場合は、今すぐアカウントのセキュリティを確認してください。",
+        "unknown": "心当たりがない場合は、今すぐアカウントのセキュリティを確認してください。",
+        "selfNamedDevice": "自らを「{{name}}」と名乗るデバイスから。心当たりがない場合は、今すぐアカウントのセキュリティを確認してください。",
+        "support": "Kiloサポートが実行しました。心当たりがない場合は、サポートにお問い合わせください。"
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Kilo セッションを電話から操作する準備ができました"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

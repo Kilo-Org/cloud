@@ -56,6 +56,16 @@ vi.mock('expo-router', () => ({
   useFocusEffect: vi.fn(),
   router: { back: vi.fn() },
 }));
+// The refusal hooks read the reader's role through the organization query
+// chain, which pulls the Expo runtime this node project cannot load. These
+// suites assert the transport and the optimistic rollback, not the role copy.
+vi.mock('@/lib/hooks/use-organization-queries', () => ({
+  isMoneyRole: () => false,
+  useOrgBoundary: () => ({ role: undefined }),
+}));
+// The capability read reaches the hook that owns the shared memberships
+// options, and that hook reads the auth token; only the token matters here.
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
 vi.mock('react-native', () => ({
   View: 'View',
   Text: 'Text',

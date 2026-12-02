@@ -13,11 +13,27 @@ import { act } from '@/test/renderer';
 
 type BreakdownInput = { dimension?: string } & Record<string, unknown>;
 
+type CoverageAnswer = {
+  startDate: string | null;
+  endDate: string | null;
+  historyIncomplete: boolean;
+};
+type ProbeScope = Parameters<typeof useUsageAnalytics>[0];
+
+function noCoverage(): CoverageAnswer {
+  return { startDate: null, endDate: null, historyIncomplete: false };
+}
+
 const state = vi.hoisted(() => {
   const appStateListeners = new Set<(nextState: string) => void>();
   return {
     appStateListeners,
     requests: { summary: 0, timeseries: 0, models: 0, features: 0 },
+    coverage: {
+      mode: 'answer' as 'answer' | 'fail',
+      value: noCoverage(),
+      inputs: [] as unknown[],
+    },
     inputs: {
       summary: [] as Record<string, unknown>[],
       timeseries: [] as Record<string, unknown>[],
@@ -72,6 +88,17 @@ vi.mock('@/lib/trpc', () => {
       usageAnalytics: {
         getSummary: procedure('summary', 'getSummary'),
         getTimeseries: procedure('timeseries', 'getTimeseries'),
+        getCoverage: {
+          queryOptions: (input?: Record<string, unknown>) => ({
+            queryKey: ['usageAnalytics', 'getCoverage', input],
+            queryFn: () => {
+              state.coverage.inputs.push(input);
+              return state.coverage.mode === 'fail'
+                ? Promise.reject(new Error('coverage unavailable'))
+                : Promise.resolve(state.coverage.value);
+            },
+          }),
+        },
         getBreakdown: {
           queryOptions: (input: BreakdownInput) => {
             const name = input.dimension === 'feature' ? 'features' : 'models';
@@ -93,13 +120,23 @@ vi.mock('@/lib/trpc', () => {
 type ProbeState = {
   summary: unknown;
   isFetching: boolean;
+  days: string[] | undefined;
+  historyPartial: boolean;
+  coverageStart: string | null;
 };
 
+const probeScope = vi.hoisted((): { current: ProbeScope } => ({
+  current: { kind: 'personal' },
+}));
+
 function Probe({ holder }: { holder: { current: ProbeState | undefined } }) {
-  const usage = useUsageAnalytics({ kind: 'personal' }, '7d', 'cost');
+  const usage = useUsageAnalytics(probeScope.current, '7d', 'cost');
   holder.current = {
     summary: usage.summary,
     isFetching: usage.isFetching,
+    days: usage.points?.map(point => point.datetime),
+    historyPartial: usage.historyPartial,
+    coverageStart: usage.coverageStart,
   };
   return null;
 }
@@ -145,6 +182,10 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-11-12T15:30:00.000Z'));
   state.requests = { summary: 0, timeseries: 0, models: 0, features: 0 };
+  state.coverage.mode = 'answer';
+  state.coverage.value = noCoverage();
+  state.coverage.inputs = [];
+  probeScope.current = { kind: 'personal' };
   state.inputs.summary = [];
   state.inputs.timeseries = [];
   state.inputs.models = [];
@@ -221,5 +262,83 @@ describe('useUsageAnalytics window across a foreground resume', () => {
 
     expect(state.inputs.summary[1]?.startDate).toBe('2026-11-07T00:00:00.000Z');
     expect(String(state.inputs.summary[1]?.endDate)).toMatch(/^2026-11-13T00:00:/);
+  });
+});
+
+describe('useUsageAnalytics coverage', () => {
+  const WHOLE_WINDOW = [
+    '2026-11-06',
+    '2026-11-07',
+    '2026-11-08',
+    '2026-11-09',
+    '2026-11-10',
+    '2026-11-11',
+    '2026-11-12',
+  ];
+
+  it("asks for the caller's own coverage with no input in a personal scope", async () => {
+    await mountProbe();
+    expect(state.coverage.inputs).toEqual([undefined]);
+  });
+
+  it("asks for the organization's coverage in an organization scope", async () => {
+    probeScope.current = { kind: 'organization', organizationId: 'org-1', orgWide: true };
+    await mountProbe();
+    expect(state.coverage.inputs).toEqual([{ organizationId: 'org-1' }]);
+  });
+
+  it('leaves the days before coverage out of the series and flags the totals as partial', async () => {
+    state.coverage.value = {
+      startDate: '2026-11-10T14:00:00.000Z',
+      endDate: '2026-11-12T15:00:00.000Z',
+      historyIncomplete: true,
+    };
+    const { holder } = await mountProbe();
+
+    expect(holder.current?.days).toEqual(['2026-11-10', '2026-11-11', '2026-11-12']);
+    expect(holder.current?.historyPartial).toBe(true);
+    expect(holder.current?.coverageStart).toBe('2026-11-10T14:00:00.000Z');
+  });
+
+  it('does not flag a window the built history fully covers, though the scope has older usage', async () => {
+    state.coverage.value = {
+      startDate: '2026-10-01T00:00:00.000Z',
+      endDate: '2026-11-12T15:00:00.000Z',
+      historyIncomplete: true,
+    };
+    const { holder } = await mountProbe();
+
+    expect(holder.current?.days).toEqual(WHOLE_WINDOW);
+    expect(holder.current?.historyPartial).toBe(false);
+  });
+
+  it('does not flag a partial window for a scope created inside the built history', async () => {
+    state.coverage.value = {
+      startDate: '2026-11-10T14:00:00.000Z',
+      endDate: '2026-11-12T15:00:00.000Z',
+      historyIncomplete: false,
+    };
+    const { holder } = await mountProbe();
+
+    expect(holder.current?.days).toEqual(['2026-11-10', '2026-11-11', '2026-11-12']);
+    expect(holder.current?.historyPartial).toBe(false);
+  });
+
+  it('shows no points and a partial flag when nothing is built yet', async () => {
+    state.coverage.value = { startDate: null, endDate: null, historyIncomplete: true };
+    const { holder } = await mountProbe();
+
+    expect(holder.current?.days).toEqual([]);
+    expect(holder.current?.historyPartial).toBe(true);
+    expect(holder.current?.coverageStart).toBeNull();
+  });
+
+  it('treats a failed coverage read as unknown: whole window, no notice', async () => {
+    state.coverage.mode = 'fail';
+    const { holder } = await mountProbe();
+
+    expect(holder.current?.summary).toBeDefined();
+    expect(holder.current?.days).toEqual(WHOLE_WINDOW);
+    expect(holder.current?.historyPartial).toBe(false);
   });
 });

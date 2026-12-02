@@ -39,7 +39,10 @@ import {
   defaultGranularityForPeriod,
   granularityOptionsForPeriod,
   periodToDateRange,
+  rangeStartsBeforeCoverage,
+  useUsageCoverage,
   useResolveOrgUsers,
+  useBenchmarkCharges,
   useUsageBreakdown,
   useUsageSummary,
   useUsageTable,
@@ -69,6 +72,9 @@ import { RecommendationsView } from './RecommendationsView';
 import { UsageViewNavigation } from './UsageViewNavigation';
 import { SpendAlertsPanel } from '@/components/spend-alerts/SpendAlertsPanel';
 import { ComputeUsageSection } from './ComputeUsageSection';
+import { UsageHistoryNotice } from './UsageHistoryNotice';
+import { BenchmarkChargesCard } from './BenchmarkChargesCard';
+import { projectDisplayLabel } from './project-labels';
 
 /**
  * Personal usage never targets a single organization, so org-only props
@@ -109,12 +115,11 @@ type UsageAnalyticsDashboardProps =
       notice?: ReactNode;
     };
 
-/** Sentinel written by DBT rollups for rows with NULL project_id. */
-const PROJECT_SENTINEL_NONE = '';
+/** Label for the sentinel DBT writes for rows with NULL project_id. */
 const PROJECT_UNATTRIBUTED_LABEL = 'Unattributed';
 
 function labelForProjectValue(value: string): string {
-  return value === PROJECT_SENTINEL_NONE ? PROJECT_UNATTRIBUTED_LABEL : value;
+  return projectDisplayLabel(value, PROJECT_UNATTRIBUTED_LABEL);
 }
 
 type ActiveFilter = {
@@ -288,6 +293,15 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     return Array.from(ids);
   }, [isAllOrgsScope, organizationId, childOrganizations]);
 
+  const { data: coverageState } = useUsageCoverage({
+    organizationId: effectiveOrgId,
+    organizationIds: effectiveOrganizationIds,
+  });
+  const showHistoryNotice =
+    coverageState !== undefined &&
+    coverageState.historyIncomplete &&
+    rangeStartsBeforeCoverage(dateRange, coverageState.coverage);
+
   const effectivePersonalScope: 'personal-only' | 'include-orgs' =
     isOrgContext || personalView === PERSONAL_VIEW_ALL_USAGE ? 'include-orgs' : 'personal-only';
 
@@ -359,6 +373,8 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       filters,
       personalScope: effectivePersonalScope,
       viewAs: effectiveViewAs,
+      // The backfill notice at the top says when history is incomplete.
+      allowPartialHistory: true,
     }),
     [
       effectiveOrgId,
@@ -442,6 +458,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     metric: 'cost',
     limit: 10,
     enabled: isOrgWideView && showDetailedUsage,
+  });
+
+  const {
+    data: benchmarkCharges,
+    isLoading: benchmarkChargesLoading,
+    isError: benchmarkChargesError,
+    refetch: refetchBenchmarkCharges,
+  } = useBenchmarkCharges({
+    ...commonArgs,
+    enabled: showDetailedUsage,
   });
 
   const tableGroupBy = useMemo<Dimension[]>(() => (groupBy === 'none' ? [] : [groupBy]), [groupBy]);
@@ -574,6 +600,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     void refetchFeatureBreakdown();
     void refetchModelBreakdown();
     void refetchProjectBreakdown();
+    void refetchBenchmarkCharges();
     void refetchTable();
     if (isOrgWideView) void refetchUserBreakdown();
   }, [
@@ -581,6 +608,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
     refetchFeatureBreakdown,
     refetchModelBreakdown,
     refetchProjectBreakdown,
+    refetchBenchmarkCharges,
     refetchSummary,
     refetchTable,
     refetchTimeseries,
@@ -738,6 +766,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
       isOrgWideView={isOrgWideView}
       period={period}
       onPeriodChange={handlePeriodChange}
+      coverage={coverageState?.coverage}
       granularity={granularity}
       onGranularityChange={(v: Granularity) => setState({ granularity: v })}
       granularityOptions={granularityOptions}
@@ -840,6 +869,9 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
               </div>
             ) : (
               <>
+                {showHistoryNotice && coverageState && (
+                  <UsageHistoryNotice coverage={coverageState.coverage} />
+                )}
                 <UsageWarning />
 
                 {/* Spend-alert settings belong to this spend view's owner and
@@ -910,6 +942,17 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                       metric="cost"
                       labelFor={projectLabelFor}
                     />
+                    {/* Shown only when there is benchmark spend to report (or a
+                        failure to surface): most usage pages have none, and the
+                        reserved project still appears under Top Projects. */}
+                    {(benchmarkCharges?.status === 'ok' || benchmarkChargesError) && (
+                      <BenchmarkChargesCard
+                        data={benchmarkCharges}
+                        loading={benchmarkChargesLoading}
+                        isError={benchmarkChargesError}
+                        onRetry={() => void refetchBenchmarkCharges()}
+                      />
+                    )}
                     {isOrgWideView && (
                       <BreakdownBarChart
                         title="Users"

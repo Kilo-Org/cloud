@@ -15,7 +15,7 @@ jobs:
     # This job holds no secrets, so it can report the reason a dispatch is
     # rejected instead of being silently skipped. The jobs that use repo
     # secrets carry the canonical-repo guard.
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
 
     steps:
@@ -30,23 +30,50 @@ jobs:
             exit 1
           fi
 
-  stage-secure-proxy:
+  # The Vercel CLI for both calls below, installed without id-token.
+  vercel-cli:
     needs: verify-main
     # Guard: privileged workflow. Only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud'
-    uses: ./.github/workflows/stage-vercel-deployment.yml
-    with:
-      target_environment: production
-      vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY
-    secrets:
-      VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY }}
+    permissions: {}
+    uses: ./.github/workflows/install-vercel-cli.yml
 
-  promote-secure-proxy:
-    needs: stage-secure-proxy
+  stage-secure-proxy:
+    needs: [verify-main, vercel-cli]
     # Guard: privileged workflow. Only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud'
+    # Ceiling for the called workflow: its stage job reads the STS bundle when
+    # the family variable selects it, and keeps the legacy secret otherwise.
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/stage-vercel-deployment.yml
+    with:
+      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}
+      target_environment: production
+      vercel_project: ai-gateway-secure-proxy
+      vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
+    secrets:
+      VERCEL_PROJECT_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY || '' }}
+
+  promote-secure-proxy:
+    needs: [stage-secure-proxy, vercel-cli]
+    # Guard: privileged workflow. Only the canonical repo may run it.
+    if: github.repository == 'Kilo-Org/cloud'
+    # Ceiling for the called workflow: its promote job reads the STS bundle when
+    # the family variable selects it, and keeps the legacy secret otherwise.
+    # This caller requests no Axiom dataset, so neither arm reads an annotation
+    # token and the promotion annotates nothing.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
+      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main' }}
       deployment_url: ${{ needs.stage-secure-proxy.outputs.deployment_url }}
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
     secrets:
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN || '' }}

@@ -16,10 +16,28 @@ The meter does not initiate payments. The separate $1 model preflight, $3 capaci
 4. Deploy the reviewed billing fixes before enrolling general traffic. Confirm `billing_unavailable` bounds native admission failures.
 5. Create the native SKU catalog entries before starting local or production paid compute. Use the checked-in SKU mapping.
 6. Configure `CONTAINER_BILLING_SERVICES` to include `cloud-agent-next`. Set both Cloud Agent payer lists explicitly.
+   `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS` is checked in. `CONTAINER_BILLING_CLOUD_AGENT_USER_IDS` is a Worker secret.
    An empty list enrolls nobody. Explicit IDs enroll only those payers. `*` enrolls every payer of that type.
    Wildcards apply only to the Cloud Agent payer lists. The service list must still enroll the service.
-   Personal and organization enrollment remain independent. Gastown retains its existing list semantics.
-   Leave the Gastown service and payer settings unchanged.
+   Both Cloud Agent payer lists are validated together, so a deployment without the personal list secret leaves every
+   Cloud Agent payer in shadow mode until the secret exists. Personal and organization enrollment remain independent.
+   Gastown retains its existing list semantics. Leave the Gastown service and payer settings unchanged.
+
+   A merge to main deploys the meter automatically (`deploy-production.yml`). `CONTAINER_BILLING_CLOUD_AGENT_USER_IDS`
+   is already a secret in production. To move another checked-in variable to a secret, use this order:
+
+   1. Before merging the change that removes the variable from `wrangler.jsonc`, open the Cloudflare dashboard:
+      Workers & Pages, `container-usage-meter`, Settings, Variables and Secrets. Change the variable's type to Secret
+      and keep its value. Secrets survive later deploys.
+      `wrangler secret put` cannot do this step: it fails with error 10053 while a plain variable of the same name exists.
+   2. Merge right after the conversion. Confirm no other meter deploy from main runs in between: main still declares
+      the plain variable, which conflicts with the new secret.
+   3. Alternative: merge first and accept a short gap. Copy the current value from the dashboard before merging.
+      After the automatic deploy removes the plain variable, run
+      `wrangler secret put <NAME> --name container-usage-meter` with that value.
+      For a Cloud Agent payer list, intervals opened during the gap stay in shadow mode.
+   4. Verify on a new isolate after the deploy: `container_billing_configuration` logs `enabled: true` with the
+      expected enrollment booleans, and no `container_billing_configuration_invalid` event follows.
 7. Read one `container_billing_configuration` event from a new isolate. Confirm service names, enrollment booleans and warning threshold.
    Investigate `container_billing_configuration_invalid` before activation. Its field names identify the invalid configuration; logs contain no payer IDs.
 8. Verify a paid start, a heartbeat and a controlled stop. Compare the interval, segments, charge rows and wallet delta.
@@ -67,7 +85,12 @@ Use the emergency procedure when existing charges must stop.
 
 An authorized operator performs this procedure. Do not change Gastown billing.
 
-1. Empty `CONTAINER_BILLING_CLOUD_AGENT_USER_IDS` and `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS`, then deploy the meter.
+1. Delete the `CONTAINER_BILLING_CLOUD_AGENT_USER_IDS` secret and empty `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS`, then deploy the meter:
+
+   ```sh
+   wrangler secret delete CONTAINER_BILLING_CLOUD_AGENT_USER_IDS --name container-usage-meter
+   ```
+
    New Cloud Agent intervals open in shadow mode after activation.
 2. Confirm the target database and the Cloud Agent service scope. Record the count before changing rows:
 
@@ -120,7 +143,13 @@ An organization top-up does not restore a member's allowance. An owner or admin 
 One heartbeat per running container can exceed the remaining wallet or member allowance before compute stops.
 
 Deploy the web internal balance-alert endpoint before the meter, then deploy the native producer.
-The meter uses `KILOCODE_BACKEND_BASE_URL` and the `INTERNAL_API_SECRET_PROD` Secrets Store binding.
+The meter uses `KILOCODE_BACKEND_BASE_URL` and reads `INTERNAL_API_SECRET` from the source `WORKER_ENV` fixes.
+Production (`WORKER_ENV=production`) reads only the `/shared` value from the STS bundle over the `STS` binding, with no
+fallback to the `INTERNAL_API_SECRET_PROD` Secrets Store binding. A refused bundle read sends no alert and logs the
+failure below. The first non-empty read in an isolate logs one `container_usage_meter_secret_source_read` line with
+`source: "sts"`, never a value. Local development (`WORKER_ENV=development`, pinned in `.dev.vars.example`) reads the
+Secrets Store binding; any other `WORKER_ENV` refuses every read. The binding stays configured, so reverting the change
+that fixed production on STS needs no binding change.
 After commit, a minimum-balance crossing sends one best-effort authenticated request with a three-second HTTP timeout.
 The endpoint uses existing configured email and push recipients. Segment replay sends no additional request.
 Monitor `organization_compute_balance_alert_failed`; delivery has no durable outbox or automatic retry.
@@ -147,6 +176,7 @@ Canary organization Kilo Pass compensation requires a separate account/agreement
 - Paid interval starts per hour: alert on an unexpected drop to zero after rollout.
 - Admin `usageHealth`: alert on open intervals older than the reconciliation cutoff.
 - Producer `Container usage shadow delivery deferred`: alert on sustained delivery failures.
+- Producer `Billing usage delivery deferred after a retryable failure`: alert on sustained billing alarm delivery failures and check whether pending segments are making progress.
 - Admission latency and errors: watch organization bursts that contend for the capacity advisory lock.
 
 Create these monitors through the operations workflow. This repository change does not install external monitors.

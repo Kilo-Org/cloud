@@ -4,12 +4,20 @@ import { Hono, type Context, type Next } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
 
-import { authorize, exchange, type Principal } from './auth';
+import {
+  authorize,
+  authorizeTranscript,
+  exchange,
+  sessionSyncUserGate,
+  type Principal,
+} from './auth';
+import { requestContext } from './request-context';
 import { authorizeCloudAgentUpload } from './cloud-agent-upload';
 import { uploadBlob } from './blob-upload';
 import { getSessionSyncDOStub, type SessionSyncDO } from './dos/SessionSyncDO';
 import type { Env } from './env';
-import { internal } from './internal';
+import { internal, internalReceiver } from './internal';
+import type { InternalReceiverEnv } from '@kilocode/worker-utils/internal-service-receiver';
 import { isOverloaded, overloaded, rpcError, ServiceOverloaded } from './overload';
 import {
   ERROR_STATUS,
@@ -185,15 +193,32 @@ app.use('/v1/*', (c: C, next: Next) =>
   c.req.header('Upgrade')?.toLowerCase() === 'websocket' ? next() : browserCors(c, next)
 );
 
+// The internal routes' STS resource metadata, at its path-specific URL (src/internal.ts); 404 while
+// the internal routes accept no STS token.
+app.get(internalReceiver.metadataPath, c => {
+  const env: Env & InternalReceiverEnv = c.env;
+  return internalReceiver.protectedResourceMetadata(env) ?? c.notFound();
+});
 app.route('/internal', internal);
 
-app.post('/v1/auth/exchange', c => exchange(c.req.raw, c.env));
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+app.get('/.well-known/oauth-protected-resource', c =>
+  sessionSyncUserGate.metadata({
+    mode: c.env.USER_BEARER_ACCEPT,
+    environment: c.env.ENVIRONMENT,
+    feed: c.env.UTS_FEED,
+  })
+);
+
+app.post('/v1/auth/exchange', c => exchange(c.req.raw, c.env, requestContext(c)));
 app.route('/v1', live);
 app.route('/v1', notifications);
 
 app.use('/v1/sessions/*', async (c, next) => {
   const principal =
-    (await authorizeCloudAgentUpload(c.req.raw, c.env)) ?? (await authorize(c.req.raw, c.env));
+    (await authorizeTranscript(c.req.raw, c.env, requestContext(c))) ??
+    (await authorizeCloudAgentUpload(c.req.raw, c.env)) ??
+    (await authorize(c.req.raw, c.env, requestContext(c)));
   if (principal instanceof Response) return principal;
   c.set('principal', principal);
   const metrics = requestMetrics(c.req.raw);

@@ -1,8 +1,29 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type Stripe from 'stripe';
 
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
-import { retrieveStripeSubscriptionSnapshot } from '../../scripts/service-fees/kilo-pass-classification-audit';
+import type * as KiloPassAuditScript from '../../scripts/service-fees/kilo-pass-classification-audit';
+
+const mockRetrieve = jest.fn<(id: string) => Promise<Stripe.Subscription>>();
+const mockList =
+  jest.fn<
+    (params: Stripe.SubscriptionItemListParams) => Promise<Stripe.ApiList<Stripe.SubscriptionItem>>
+  >();
+
+// `jest.mock` from `@jest/globals` is not hoisted here, so the mock is registered first and the
+// script is imported only afterwards; it then never binds the real Stripe client.
+jest.doMock('@kilocode/web-shared/lib/stripe-client', () => ({
+  getStripeClient: async () => ({
+    subscriptions: { retrieve: mockRetrieve },
+    subscriptionItems: { list: mockList },
+  }),
+}));
+
+let retrieveStripeSubscriptionSnapshot: typeof KiloPassAuditScript.retrieveStripeSubscriptionSnapshot;
+
+beforeAll(async () => {
+  ({ retrieveStripeSubscriptionSnapshot } =
+    await import('../../scripts/service-fees/kilo-pass-classification-audit'));
+});
 
 function subscriptionItem(id: string): Stripe.SubscriptionItem {
   return {
@@ -32,24 +53,21 @@ function itemPage(
 }
 
 describe('retrieveStripeSubscriptionSnapshot', () => {
-  const retrieve = jest.spyOn(stripe.subscriptions, 'retrieve');
-  const list = jest.spyOn(stripe.subscriptionItems, 'list');
-
   beforeEach(() => {
-    retrieve.mockReset();
-    list.mockReset();
-    retrieve.mockResolvedValue(subscription() as never);
+    mockRetrieve.mockReset();
+    mockList.mockReset();
+    mockRetrieve.mockResolvedValue(subscription());
   });
 
   test('requests up to 100 expanded subscription items', async () => {
-    list.mockResolvedValue(itemPage([subscriptionItem('si_pass')], false) as never);
+    mockList.mockResolvedValue(itemPage([subscriptionItem('si_pass')], false));
 
     await expect(retrieveStripeSubscriptionSnapshot('sub_audit')).resolves.toMatchObject({
       id: 'sub_audit',
       items: [{ id: 'si_pass', priceId: 'price_si_pass', productId: 'prod_si_pass' }],
     });
-    expect(retrieve).toHaveBeenCalledWith('sub_audit');
-    expect(list).toHaveBeenCalledWith({
+    expect(mockRetrieve).toHaveBeenCalledWith('sub_audit');
+    expect(mockList).toHaveBeenCalledWith({
       subscription: 'sub_audit',
       limit: 100,
       expand: ['data.price'],
@@ -57,14 +75,14 @@ describe('retrieveStripeSubscriptionSnapshot', () => {
   });
 
   test('paginates instead of silently truncating subscription items', async () => {
-    list
-      .mockResolvedValueOnce(itemPage([subscriptionItem('si_1')], true) as never)
-      .mockResolvedValueOnce(itemPage([subscriptionItem('si_2')], false) as never);
+    mockList
+      .mockResolvedValueOnce(itemPage([subscriptionItem('si_1')], true))
+      .mockResolvedValueOnce(itemPage([subscriptionItem('si_2')], false));
 
     await expect(retrieveStripeSubscriptionSnapshot('sub_audit')).resolves.toMatchObject({
       items: [{ id: 'si_1' }, { id: 'si_2' }],
     });
-    expect(list).toHaveBeenNthCalledWith(2, {
+    expect(mockList).toHaveBeenNthCalledWith(2, {
       subscription: 'sub_audit',
       limit: 100,
       expand: ['data.price'],

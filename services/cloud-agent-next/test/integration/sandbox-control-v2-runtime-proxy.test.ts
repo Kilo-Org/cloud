@@ -1,20 +1,20 @@
 import { createExecutionContext, env, reset, runInDurableObject } from 'cloudflare:test';
 import { generateKeyPairSync } from 'node:crypto';
+import { withTimeout } from '@kilocode/worker-utils';
 import {
   renewRuntimeAuthorization,
+  RuntimeAuthorizationRevokedError,
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  ControlPlaneSessionPeer,
+import {
   SandboxControlV2,
+  type ControlPlaneSessionPeer,
 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import {
-  createRuntimeProxyGrant,
-  issueRuntimeCredentialProxyHandle,
   runtimeCredentialProxyFacadeBaseUrl,
   runtimeProxyHandleGrantId,
   RUNTIME_PROXY_GRANT_KEY,
@@ -25,6 +25,7 @@ import {
   renewStoredRuntimeAuthorization,
 } from '../../src/session/runtime-authorization-persistence.js';
 import worker from '../../src/server.js';
+import { SessionSyncAuthorization } from '../../src/session-sync-authorization.js';
 import { logger } from '../../src/logger.js';
 import type { AgentSandboxProvider, Env } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
@@ -37,6 +38,7 @@ import {
 import {
   createFakeCredentialBroker,
   fakeOutboundContainerId,
+  fakeRuntimeProxyOrigin,
   FAKE_SANDBOX_CONTAINERS_NAMESPACE,
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
@@ -145,10 +147,11 @@ function metadata(input: {
  * so `getRuntimeToken` returns the token without a renewal call.
  */
 async function sealedRuntimeAuthorization(
-  sessionId: string
+  sessionId: string,
+  delegationExpiry?: number
 ): Promise<{ seal: string; token: string; authorizationId: string; delegationExpiresAt: string }> {
   const now = Date.now();
-  const delegationExpiresAt = new Date(now + 24 * 60 * 60_000).toISOString();
+  const delegationExpiresAt = new Date(delegationExpiry ?? now + 24 * 60 * 60_000).toISOString();
   const authorizationId = crypto.randomUUID();
   const seal = await sealRuntimeAuthorization(
     {
@@ -175,6 +178,8 @@ async function sealedRuntimeAuthorization(
   const token = jwt.sign(
     {
       runtimeAuthorization: { id: authorizationId },
+      // The combined audience the test Worker's default issuer mode reuses.
+      aud: ['kilo-api', 'kilo-gateway', 'session-ingest'],
       exp: Math.floor((now + 60 * 60_000) / 1000),
     },
     SECRET
@@ -299,15 +304,13 @@ afterEach(async () => {
 });
 
 describe('SandboxControlV2 runtime credential proxy (R1)', () => {
-  it('keeps a shared modern sibling authorized after releasing the creator and denies its deleted handle', async () => {
+  async function prepareProxy(worktreeId?: string, delegationExpiry?: number) {
     const creatorId = newSessionId();
-    const siblingId = newSessionId();
     const sandboxId = await generateSandboxId(creatorId);
-    const worktreeId = `worktree_${crypto.randomUUID()}`;
     const provider = createProvider();
     const sandbox = await installSandbox(sandboxId, provider);
     const create = async (sessionId: string) => {
-      const { seal, token } = await sealedRuntimeAuthorization(sessionId);
+      const { seal, token } = await sealedRuntimeAuthorization(sessionId, delegationExpiry);
       return createVercelSession({
         sessionId,
         kiloId: kiloSessionId(),
@@ -330,6 +333,22 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect((await sandbox.status({ sessionId: creatorId })).view.state).toBe('ready')
     );
     expect((await wrapper.next())?.type).toBe('session.prompt');
+    return {
+      creator,
+      creatorId,
+      create,
+      sandbox,
+      provider,
+      wrapper,
+      sharedHandle: first.credentials.proxy.handle,
+      directory: first.spec.directory,
+    };
+  }
+
+  async function prepareSharedProxy() {
+    const prepared = await prepareProxy(`worktree_${crypto.randomUUID()}`);
+    const { create, wrapper, sharedHandle, directory } = prepared;
+    const siblingId = newSessionId();
     const sibling = await create(siblingId);
     let second = await wrapper.next();
     if (second?.type === 'worktree.snapshot') {
@@ -347,17 +366,435 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     }
     if (second?.type !== 'session.prepare' || !second.credentials.proxy)
       throw new Error(`missing sibling proxy: frame=${second?.type}`);
-    expect(first.spec.directory).toBe(second.spec.directory);
-    const sharedHandle = first.credentials.proxy.handle;
+    expect(second.spec.directory).toBe(directory);
     // Two sibling modern sessions in one worktree share one adopted handle.
     expect(second.credentials.proxy.handle).toBe(sharedHandle);
+    return {
+      ...prepared,
+      sibling,
+      siblingId,
+      siblingRoot: second.spec.kiloSessionId,
+    };
+  }
+
+  async function revokeProxyAuthorization(session: DurableObjectStub<SandboxSessionV2>) {
+    await runInDurableObject(session, async (_instance, state) => {
+      const authorization =
+        await state.storage.get<Record<string, unknown>>(RUNTIME_AUTHORIZATION_KEY);
+      await state.storage.put(RUNTIME_AUTHORIZATION_KEY, { ...authorization, state: 'revoked' });
+    });
+  }
+
+  function requestProxyProfile(handle: string) {
+    return worker.fetch(
+      new Request(`${WORKER_URL}/api/runtime-credential-proxy/backend/api/profile`, {
+        headers: { authorization: `Bearer ${handle}` },
+      }),
+      { ...env, WORKER_URL, KILOCODE_BACKEND_BASE_URL: 'https://upstream.test' } as Env,
+      createExecutionContext()
+    );
+  }
+
+  async function expectTerminalProxyDenial(response: Response) {
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.has('retry-after')).toBe(false);
+    expect(await response.json()).toEqual({
+      error: { code: 'runtime_authorization_denied', message: 'Runtime authorization denied' },
+    });
+  }
+
+  it('returns 403 for revoked ready scope members without changing the allocation binding', async () => {
+    const { creator, creatorId, sibling, siblingId, sandbox, sharedHandle, wrapper } =
+      await prepareSharedProxy();
+    wrapper.send({ type: 'session.ready', sessionId: siblingId });
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId: siblingId })).view.state).toBe('ready')
+    );
+    await revokeProxyAuthorization(creator);
+    await revokeProxyAuthorization(sibling);
+    const before = await sandbox.getAllocationState();
+    expect(before).toMatchObject({
+      kind: 'connected',
+      allocationId: expect.any(String),
+      providerRef: expect.any(String),
+      wrapperId: expect.any(String),
+      connectionId: expect.any(String),
+    });
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response());
+    try {
+      await expectTerminalProxyDenial(await requestProxyProfile(sharedHandle));
+      expect(upstream).not.toHaveBeenCalled();
+      await waitFor(async () =>
+        expect((await sandbox.status({ sessionId: creatorId })).view.state).toBe('failed')
+      );
+      expect(await sandbox.getAllocationState()).toMatchObject({
+        kind: before.kind,
+        allocationId: before.allocationId,
+        providerRef: before.providerRef,
+        wrapperId: before.wrapperId,
+      });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it.each(['shared issuer alone', 'standalone issuer'] as const)(
+    'returns 403 for a revoked %s',
+    async topology => {
+      const worktreeId =
+        topology === 'shared issuer alone' ? `worktree_${crypto.randomUUID()}` : undefined;
+      const { creator, sharedHandle, wrapper } = await prepareProxy(worktreeId);
+      await revokeProxyAuthorization(creator);
+      const scope = vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle');
+      const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response());
+      try {
+        await expectTerminalProxyDenial(await requestProxyProfile(sharedHandle));
+        expect(scope).toHaveBeenCalledTimes(worktreeId ? 1 : 0);
+        expect(upstream).not.toHaveBeenCalled();
+      } finally {
+        wrapper.close();
+      }
+    }
+  );
+
+  it.each(['last member', 'revoked sibling remains'] as const)(
+    'returns 401 for a released shared issuer (%s)',
+    async topology => {
+      const fixture =
+        topology === 'last member'
+          ? await prepareProxy(`worktree_${crypto.randomUUID()}`)
+          : await prepareSharedProxy();
+      const { creator, creatorId, sharedHandle, wrapper } = fixture;
+      await revokeProxyAuthorization(creator);
+      if ('sibling' in fixture) await revokeProxyAuthorization(fixture.sibling);
+      const resolveScope = SandboxControlV2.prototype.resolveScopeHandle;
+      const scope = vi
+        .spyOn(SandboxControlV2.prototype, 'resolveScopeHandle')
+        .mockImplementationOnce(async function (this: SandboxControlV2, input) {
+          await this.release({ sessionId: creatorId });
+          expect((await this.status({ sessionId: creatorId })).view.state).toBe('unknown');
+          const result = await resolveScope.call(this, input);
+          expect(result.type).toBe('denied');
+          return result;
+        });
+      const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response());
+      try {
+        expect((await requestProxyProfile(sharedHandle)).status).toBe(401);
+        expect(scope).toHaveBeenCalledOnce();
+        expect((await requestProxyProfile(sharedHandle)).status).toBe(401);
+        expect(upstream).not.toHaveBeenCalled();
+      } finally {
+        wrapper.close();
+      }
+    }
+  );
+
+  it('returns 401 for a standalone issuer released after fence admission', async () => {
+    const { creator, creatorId, sharedHandle, wrapper } = await prepareProxy();
+    await revokeProxyAuthorization(creator);
+    const readFence = SandboxControlV2.prototype.getRuntimeCredentialProxyFence;
+    const fence = vi
+      .spyOn(SandboxControlV2.prototype, 'getRuntimeCredentialProxyFence')
+      .mockImplementationOnce(async function (this: SandboxControlV2, input) {
+        const admitted = await readFence.call(this, input);
+        expect(admitted).not.toBeNull();
+        await this.release({ sessionId: creatorId });
+        expect((await this.status({ sessionId: creatorId })).view.state).toBe('unknown');
+        return admitted;
+      });
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response());
+    try {
+      expect((await requestProxyProfile(sharedHandle)).status).toBe(401);
+      expect(fence).toHaveBeenCalledOnce();
+      expect(upstream).not.toHaveBeenCalled();
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it.each([
+    ['status', 'faults'],
+    ['status', 'stalls'],
+    ['getAllocationState', 'faults'],
+    ['getAllocationState', 'stalls'],
+  ] as const)('returns a bounded 503 when the gate %s read %s', async (operation, failure) => {
+    const { creator, sharedHandle, wrapper } = await prepareProxy();
+    await revokeProxyAuthorization(creator);
+    await runInDurableObject(creator, instance => {
+      const timers = instance['sessionTimers']();
+      instance['sessionTimers'] = () => ({ ...timers, scopeResolutionMs: 50 });
+    });
+    const stallMs = 400;
+    let settled = false;
+    const delayOrFail = async () => {
+      if (failure === 'stalls') await new Promise<void>(resolve => setTimeout(resolve, stallMs));
+      settled = true;
+      if (failure === 'faults') throw new Error('gate read unavailable');
+    };
+    const readStatus = SandboxControlV2.prototype.status;
+    const readAllocation = SandboxControlV2.prototype.getAllocationState;
+    const read =
+      operation === 'status'
+        ? vi.spyOn(SandboxControlV2.prototype, 'status').mockImplementationOnce(async function (
+            this: SandboxControlV2,
+            input
+          ) {
+            await delayOrFail();
+            return readStatus.call(this, input);
+          })
+        : vi
+            .spyOn(SandboxControlV2.prototype, 'getAllocationState')
+            .mockImplementationOnce(async function (this: SandboxControlV2) {
+              await delayOrFail();
+              return readAllocation.call(this);
+            });
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response());
+    try {
+      const response = await withTimeout(
+        requestProxyProfile(sharedHandle),
+        2_000,
+        'proxy request stayed pending'
+      );
+      expect(response.status).toBe(503);
+      expect(settled).toBe(failure === 'faults');
+      expect(read).toHaveBeenCalledOnce();
+      expect(upstream).not.toHaveBeenCalled();
+    } finally {
+      if (failure === 'stalls' && read.mock.calls.length > 0) {
+        await new Promise<void>(resolve => setTimeout(resolve, stallMs));
+      }
+      wrapper.close();
+    }
+  });
+
+  it('returns 401 when the binding changes during sibling renewal', async () => {
+    const { creator, siblingId, sharedHandle, wrapper } = await prepareSharedProxy();
+    await revokeProxyAuthorization(creator);
+    const resolveScope = SandboxControlV2.prototype.resolveScopeHandle;
+    let bindingReplaced = false;
+    vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle').mockImplementationOnce(
+      async function (this: SandboxControlV2, input) {
+        const sessionPeerFor = this.sessionPeerFor;
+        this.sessionPeerFor = (ownerId, sessionId) => {
+          const peer = sessionPeerFor(ownerId, sessionId);
+          if (peer === null || sessionId !== siblingId) return peer;
+          return {
+            ...peer,
+            issueRuntimeProxyBackingToken: async payload => {
+              const backing = await peer.issueRuntimeProxyBackingToken(payload);
+              expect(backing).not.toBeNull();
+              const allocation = await this['readAllocation']();
+              await this['writeAllocation']({ ...allocation, wrapperId: 'replacement-wrapper' });
+              bindingReplaced = true;
+              return backing;
+            },
+          };
+        };
+        try {
+          return await resolveScope.call(this, input);
+        } finally {
+          this.sessionPeerFor = sessionPeerFor;
+        }
+      }
+    );
+    const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response());
+    try {
+      const response = await requestProxyProfile(sharedHandle);
+      expect(bindingReplaced).toBe(true);
+      expect(response.status).toBe(401);
+      expect(upstream).not.toHaveBeenCalled();
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('returns 401 when the allocation enters stopping before scope lookup', async () => {
+    const { creator, sharedHandle, wrapper } = await prepareSharedProxy();
+    await revokeProxyAuthorization(creator);
+    const resolveScope = SandboxControlV2.prototype.resolveScopeHandle;
+    vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle').mockImplementationOnce(
+      async function (this: SandboxControlV2, input) {
+        const allocation = await this['readAllocation']();
+        await this['writeAllocation']({ ...allocation, kind: 'stopping' });
+        return resolveScope.call(this, input);
+      }
+    );
+    try {
+      expect((await requestProxyProfile(sharedHandle)).status).toBe(401);
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it.each(['shared', 'standalone'] as const)(
+    'returns 401 when a %s handle expires during renewal',
+    async topology => {
+      const signedExpiry = Math.floor(Date.now() / 1000) * 1000 + 90 * 60_000;
+      const worktreeId = topology === 'shared' ? `worktree_${crypto.randomUUID()}` : undefined;
+      const { creator, sharedHandle, wrapper } = await prepareProxy(worktreeId, signedExpiry + 999);
+      await revokeProxyAuthorization(creator);
+      const now = vi.spyOn(Date, 'now').mockReturnValue(signedExpiry - 1);
+      const scope = vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle');
+      await runInDurableObject(creator, instance => {
+        instance['getStoredRuntimeToken'] = async (_secret, _destination, beforeRenew) => {
+          if (!beforeRenew || !(await beforeRenew())) throw new Error('expected admitted renewal');
+          now.mockReturnValue(signedExpiry);
+          throw new RuntimeAuthorizationRevokedError();
+        };
+      });
+      try {
+        expect((await requestProxyProfile(sharedHandle)).status).toBe(401);
+        expect(scope).toHaveBeenCalledTimes(worktreeId ? 1 : 0);
+      } finally {
+        wrapper.close();
+      }
+    }
+  );
+
+  it('returns 503 when the allocation read at the denial gate faults', async () => {
+    const { creator, sibling, sharedHandle, wrapper } = await prepareSharedProxy();
+    await revokeProxyAuthorization(creator);
+    await revokeProxyAuthorization(sibling);
+    const readAllocation = vi
+      .spyOn(SandboxControlV2.prototype, 'getAllocationState')
+      .mockRejectedValueOnce(new Error('allocation unavailable'));
+    try {
+      expect((await requestProxyProfile(sharedHandle)).status).toBe(503);
+      expect(readAllocation).toHaveBeenCalledOnce();
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  async function expectScopeSigningSecretFailure({ get }: { get: () => Promise<string> }) {
+    const { creator, siblingId, sharedHandle, wrapper } = await prepareSharedProxy();
+    await runInDurableObject(creator, async (_instance, state) => {
+      const authorization =
+        await state.storage.get<Record<string, unknown>>(RUNTIME_AUTHORIZATION_KEY);
+      await state.storage.put(RUNTIME_AUTHORIZATION_KEY, { ...authorization, state: 'revoked' });
+    });
+    await expect(
+      creator.resolveRuntimeCredentialProxyGrant(sharedHandle, undefined, 'kilo-api')
+    ).resolves.toMatchObject({ runtimeAuthorization: { resourceId: siblingId } });
+
+    const readSecret = vi.fn(get);
+    const resolveScope = SandboxControlV2.prototype.resolveScopeHandle;
+    const scopeResolution = vi
+      .spyOn(SandboxControlV2.prototype, 'resolveScopeHandle')
+      .mockImplementation(async function (this: SandboxControlV2, input) {
+        const secret = this.env.NEXTAUTH_SECRET;
+        Object.assign(this.env, { NEXTAUTH_SECRET: { get: readSecret } });
+        try {
+          return await resolveScope.call(this, input);
+        } finally {
+          Object.assign(this.env, { NEXTAUTH_SECRET: secret });
+        }
+      });
+    try {
+      const response = await worker.fetch(
+        new Request(`${WORKER_URL}/api/runtime-credential-proxy/backend/api/profile`, {
+          headers: { authorization: `Bearer ${sharedHandle}` },
+        }),
+        { ...env, WORKER_URL } as Env,
+        createExecutionContext()
+      );
+      expect(scopeResolution).toHaveBeenCalledOnce();
+      expect(readSecret).toHaveBeenCalledOnce();
+      expect(response.status).toBe(503);
+    } finally {
+      scopeResolution.mockRestore();
+      wrapper.close();
+    }
+  }
+
+  it.each([
+    {
+      fault: 'rejected read',
+      get: async () => {
+        throw new Error('signing secret unavailable');
+      },
+    },
+    { fault: 'empty key', get: async () => '' },
+  ])(
+    'returns 503 when scope verification cannot read the signing secret despite a serving sibling ($fault)',
+    expectScopeSigningSecretFailure
+  );
+
+  it('keeps a shared modern sibling authorized after releasing the creator and denies its deleted handle', async () => {
+    const { creator, sibling, siblingId, siblingRoot, sharedHandle, sandbox, provider, wrapper } =
+      await prepareSharedProxy();
     expect(await creator.resolveRuntimeCredentialProxyGrant(sharedHandle)).not.toBeNull();
     expect(await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle)).not.toBeNull();
+
+    // A revoked local grant under the split issuer mode: a caller without a
+    // destination is denied locally without asking the scope members, while an
+    // explicit destination still reaches the surviving sibling.
+    const saved = await runInDurableObject(creator, async (instance, state) => {
+      const authorization =
+        await state.storage.get<Record<string, unknown>>(RUNTIME_AUTHORIZATION_KEY);
+      const mode: unknown = Reflect.get(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
+      await state.storage.put(RUNTIME_AUTHORIZATION_KEY, { ...authorization, state: 'revoked' });
+      Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destination' });
+      return { authorization, mode };
+    });
+    const scopeResolution = vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle');
+    try {
+      expect(await creator.resolveRuntimeCredentialProxyGrant(sharedHandle)).toBeNull();
+      expect(scopeResolution).not.toHaveBeenCalled();
+      const reclaimed = await creator.resolveRuntimeCredentialProxyGrant(
+        sharedHandle,
+        undefined,
+        'kilo-api'
+      );
+      expect(reclaimed).toMatchObject({ runtimeAuthorization: { resourceId: siblingId } });
+      expect(scopeResolution).toHaveBeenCalledOnce();
+
+      const backingLookup = vi.fn(async () => {
+        throw new Error('sibling storage unavailable');
+      });
+      await runInDurableObject(sibling, instance => {
+        const original = instance.issueRuntimeProxyBackingToken;
+        vi.spyOn(
+          Object.getPrototypeOf(instance),
+          'issueRuntimeProxyBackingToken'
+        ).mockImplementation(function (
+          this: SandboxSessionV2,
+          input: Parameters<SandboxSessionV2['issueRuntimeProxyBackingToken']>[0]
+        ) {
+          return input.kiloSessionId === siblingRoot ? backingLookup() : original.call(this, input);
+        });
+      });
+      const response = await worker.fetch(
+        new Request(`${WORKER_URL}/api/runtime-credential-proxy/backend/api/profile`, {
+          headers: { authorization: `Bearer ${sharedHandle}` },
+        }),
+        { ...env, WORKER_URL } as Env,
+        createExecutionContext()
+      );
+      expect(response.status).toBe(503);
+      expect(backingLookup).toHaveBeenCalledOnce();
+    } finally {
+      scopeResolution.mockRestore();
+      await runInDurableObject(sibling, instance => {
+        const lookup = instance.issueRuntimeProxyBackingToken;
+        if (vi.isMockFunction(lookup)) lookup.mockRestore();
+      });
+      await runInDurableObject(creator, async (instance, state) => {
+        await state.storage.put(RUNTIME_AUTHORIZATION_KEY, saved.authorization);
+        if (saved.mode === undefined) {
+          Reflect.deleteProperty(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
+        } else {
+          Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: saved.mode });
+        }
+      });
+    }
+    expect(await creator.resolveRuntimeCredentialProxyGrant(sharedHandle)).not.toBeNull();
     await creator.deleteSession();
     // The adopted handle survives the creator's deletion: the survivor serves it.
     const afterRelease = await creator.resolveRuntimeCredentialProxyGrant(sharedHandle);
     expect(afterRelease).not.toBeNull();
-    expect(afterRelease?.runtimeAuthorization.resourceId).toBe(siblingId);
+    expect(afterRelease).toMatchObject({ runtimeAuthorization: { resourceId: siblingId } });
     expect(await sibling.resolveRuntimeCredentialProxyGrant(sharedHandle)).not.toBeNull();
     expect((await sandbox.getAllocationState()).kind).toBe('connected');
     expect(provider.launchEnvs).toHaveLength(1);
@@ -380,7 +817,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     ['vercel', true],
     ['cloudflare-containers', false],
   ] as const)(
-    '%s contained=%s forwards renewed authorization after JWT expiry and allocation replacement',
+    '%s contained=%s fences credential renewal and rejects a request racing allocation replacement',
     async (providerName, contained) => {
       const startedAt = Date.now();
       const sessionId = newSessionId();
@@ -389,6 +826,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       const provider = createProvider();
       const broker = createFakeCredentialBroker();
       const sandboxStub = await installSandbox(sandboxId, provider, broker);
+      const fence = vi.spyOn(SandboxControlV2.prototype, 'getRuntimeCredentialProxyFence');
       const { seal, token, delegationExpiresAt } = await sealedRuntimeAuthorization(sessionId);
       const sessionStub = await createVercelSession({
         sessionId,
@@ -432,10 +870,16 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       );
 
       let membershipPresent = true;
+      let membershipReads = 0;
+      let membershipGate: Promise<void> | undefined;
       await runInDurableObject(sessionStub, instance => {
-        // Keep the real persisted renewal and binding policy; only the database reads are fake.
-        instance.getRuntimeToken = async () =>
+        // Keep the real persisted renewal and binding policy; only the database reads are
+        // fake. The issuer mints one token per destination here.
+        instance['getStoredRuntimeToken'] = async (secret, destination, beforeRenew) =>
           renewStoredRuntimeAuthorization({
+            beforeRenew,
+            audienceMode: () => 'per-destination',
+            destination,
             metadata: await instance.getMetadata(),
             getAuthorization: () => instance.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY),
             putAuthorization: authorization =>
@@ -445,10 +889,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
               await instance.ctx.storage.put('session_metadata', updated);
               Object.assign(instance, { metadata: updated });
             },
-            renew: authorization =>
+            renew: (authorization, audienceMode) =>
               renewRuntimeAuthorization({
                 authorization,
-                secret: SECRET,
+                secret,
+                audienceMode,
                 connectionString: 'fake',
                 now: new Date(Date.now()),
                 adapters: {
@@ -459,10 +904,13 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
                     blockedReason: null,
                     isBot: false,
                   }),
-                  getMembership: async () =>
-                    membershipPresent
+                  getMembership: async () => {
+                    membershipReads += 1;
+                    await membershipGate;
+                    return membershipPresent
                       ? { id: 'membership_1', role: 'member', organizationDeletedAt: null }
-                      : null,
+                      : null;
+                  },
                 },
               }),
           });
@@ -477,6 +925,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         `/api/session/${kiloId}/ingest`,
       ];
       const methods = ['POST', 'GET', 'POST'];
+      const audienceOf: Record<string, string> = {
+        '/chat/completions': 'kilo-gateway',
+        '/api/profile': 'kilo-api',
+        [`/api/session/${kiloId}/ingest`]: 'session-ingest',
+      };
       vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
         const request = input instanceof Request ? input : new Request(input);
         const url = new URL(request.url);
@@ -486,6 +939,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         const claims = jwt.verify(bearer, SECRET) as jwt.JwtPayload;
         expect(bearer === token).toBe(false);
         expect(claims.runtimeAuthorization.resourceId).toBe(sessionId);
+        expect(claims.aud).toBe(audienceOf[url.pathname]);
         expect(claims.organizationId).toBe(ORG_ID);
         expect(claims.exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
         expect(request.headers.get('x-kilocode-organizationid')).toBe(ORG_ID);
@@ -504,30 +958,59 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         INTERNAL_API_SECRET_PROD: { get: async () => 'integration-test-secret' },
         SESSION_INGEST: { fetch: sessionIngestFetch },
       } as Env;
-      const forward = async (currentHandle: string) => {
+      const request = (currentHandle: string, path: string, method: string) =>
+        worker.fetch(
+          new Request(`${WORKER_URL}${path}`, {
+            method,
+            headers: { authorization: `Bearer ${currentHandle}` },
+          }),
+          requestEnv,
+          createExecutionContext()
+        );
+      const forward = async (currentHandle: string, expectedFenceReads: number[]) => {
         for (const [index, path] of paths.entries()) {
-          const response = await worker.fetch(
-            new Request(`${WORKER_URL}${path}`, {
-              method: methods[index],
-              headers: { authorization: `Bearer ${currentHandle}` },
-            }),
-            requestEnv,
-            createExecutionContext()
-          );
+          const before = fence.mock.calls.length;
+          const response = await request(currentHandle, path, methods[index]);
           expect(response.status).toBe(200);
           expect(await response.text()).toBe('authorized');
+          expect(fence.mock.calls.length - before).toBe(expectedFenceReads[index]);
         }
       };
-      await forward(handle);
+      await forward(handle, [2, 1, 1]);
 
-      await sessionStub.stop();
-      wrapper.heartbeat(false);
-      await waitFor(async () =>
-        expect((await sandboxStub.getAllocationState()).kind).toBe('stopped')
-      );
-      expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).toBeNull();
-      await sessionStub.send(promptPayload(messageId()));
-      await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
+      vi.mocked(Date.now).mockReturnValue(startedAt + 122 * 60_000);
+      const renewal = Promise.withResolvers<void>();
+      membershipGate = renewal.promise;
+      const previousMembershipReads = membershipReads;
+      const previousFenceReads = fence.mock.calls.length;
+      const racing = request(handle, '/api/profile', 'GET');
+      try {
+        await waitFor(() => expect(membershipReads).toBeGreaterThan(previousMembershipReads));
+        expect(fence.mock.calls.length - previousFenceReads).toBe(1);
+        await sessionStub.stop();
+        wrapper.heartbeat(false);
+        await waitFor(async () =>
+          expect((await sandboxStub.getAllocationState()).kind).toBe('stopped')
+        );
+        await sessionStub.send(promptPayload(messageId()));
+        await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
+        await waitFor(async () => {
+          const allocation = await sandboxStub.getAllocationState();
+          expect(allocation.kind).toBe('starting');
+          expect(allocation.allocationId).not.toBe(identity.allocationId);
+        });
+        const grant = await runInDurableObject(sessionStub, (_instance, state) =>
+          state.storage.get(RUNTIME_PROXY_GRANT_KEY)
+        );
+        expect(grant).toMatchObject({ grantId: runtimeProxyHandleGrantId(handle) });
+      } finally {
+        membershipGate = undefined;
+        renewal.resolve();
+      }
+      expect((await racing).status).toBe(401);
+      expect(destinations).toHaveLength(3);
+      expect(fence.mock.calls.length - previousFenceReads).toBe(2);
+
       const nextEnv = provider.launchEnvs[1];
       const replacement = await FakeWrapper.connect({
         sandboxId,
@@ -542,7 +1025,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       const nextHandle = nextFrame.credentials?.proxy?.handle ?? '';
       expect(nextHandle === handle).toBe(false);
       expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).toBeNull();
-      await forward(nextHandle);
+      expect((await request(handle, paths[0], 'POST')).status).toBe(401);
+      await forward(nextHandle, [1, 1, 1]);
       expect(destinations).toHaveLength(6);
       const siblingKiloSessionId = kiloSessionId();
       const siblingDenied = await worker.fetch(
@@ -576,32 +1060,76 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         createExecutionContext()
       );
       expect(expired.status).toBe(404);
+      expect(
+        (await request(nextHandle, '/api/runtime-credential-proxy/backend/api/profile', 'GET'))
+          .status
+      ).toBe(401);
       expect(destinations).toHaveLength(6);
 
       membershipPresent = false;
-      vi.mocked(Date.now).mockReturnValue(startedAt + 122 * 60_000);
-      const denied = await worker.fetch(
-        new Request(`${WORKER_URL}/api/profile`, {
-          headers: { authorization: `Bearer ${nextHandle}` },
-        }),
-        requestEnv,
-        createExecutionContext()
+      vi.mocked(Date.now).mockReturnValue(startedAt + 183 * 60_000);
+      const savedAuthorization = await runInDurableObject(sessionStub, (_instance, state) =>
+        state.storage.get(RUNTIME_AUTHORIZATION_KEY)
       );
-      expect(denied.status).toBe(503);
+      const readsBeforeFault = fence.mock.calls.length;
+      const readAllocation = vi
+        .spyOn(SandboxControlV2.prototype, 'getAllocationState')
+        .mockRejectedValueOnce(new Error('allocation unavailable'));
+      const fault = await request(nextHandle, paths[0], 'POST');
+      expect(fault.status).toBe(503);
+      expect(fence.mock.calls.length - readsBeforeFault).toBe(1);
+      expect(readAllocation).toHaveBeenCalledOnce();
+      expect(destinations).toHaveLength(6);
+      await runInDurableObject(sessionStub, (_instance, state) =>
+        state.storage.put(RUNTIME_AUTHORIZATION_KEY, savedAuthorization)
+      );
+
+      const expectDenied = async (response: Response) => {
+        expect(response.status).toBe(403);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(response.headers.has('retry-after')).toBe(false);
+        expect(await response.json()).toEqual({
+          error: { code: 'runtime_authorization_denied', message: 'Runtime authorization denied' },
+        });
+      };
+      await expectDenied(await request(nextHandle, paths[0], 'POST'));
       expect(destinations).toHaveLength(6);
       await runInDurableObject(sessionStub, async instance => {
         expect(await instance.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY)).toMatchObject({
           state: 'revoked',
         });
       });
-      const revoked = await worker.fetch(
-        new Request(`${WORKER_URL}/api/profile`, {
-          headers: { authorization: `Bearer ${nextHandle}` },
-        }),
-        requestEnv,
-        createExecutionContext()
-      );
-      expect(revoked.status).toBe(503);
+      const explicitPath = '/api/runtime-credential-proxy/backend/api/profile';
+      await expectDenied(await request(nextHandle, explicitPath, 'GET'));
+      const currentFence = await sandboxStub.getRuntimeCredentialProxyFence({
+        ownerId: USER_ID,
+        sessionId,
+        kiloSessionId: kiloId,
+        directory: nextFrame.spec.directory,
+        handle: nextHandle,
+      });
+      if (!currentFence) throw new Error('expected live runtime proxy fence');
+      await expect(sessionStub.issueRuntimeCredentialProxyGrant(currentFence)).resolves.toEqual({
+        type: 'denied',
+        reason: 'revoked',
+      });
+      await runInDurableObject(sessionStub, async (_instance, state) => {
+        const authorization =
+          await state.storage.get<Record<string, unknown>>(RUNTIME_AUTHORIZATION_KEY);
+        await state.storage.put(RUNTIME_AUTHORIZATION_KEY, {
+          ...authorization,
+          state: 'active',
+          delegationExpiresAt: new Date(Date.now() - 1).toISOString(),
+        });
+      });
+      await expect(sessionStub.issueRuntimeCredentialProxyGrant(currentFence)).resolves.toEqual({
+        type: 'denied',
+        reason: 'expired',
+      });
+      await expect(
+        sessionStub.resolveRuntimeCredentialProxyGrant(nextHandle, undefined, 'kilo-api')
+      ).resolves.toEqual({ type: 'denied', reason: 'expired' });
+      await expectDenied(await request(nextHandle, explicitPath, 'GET'));
       expect(destinations).toHaveLength(6);
     }
   );
@@ -624,11 +1152,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     expect(await stub.getSession()).toEqual({ type: 'session-not-found' });
   });
 
-  it('mints a handle on the connected prepare, projects it into the credentials, and resolves it', async () => {
+  it('resolves a fresh token with one fence read and rejects it if the allocation is replaced first', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createProvider();
-    await installSandbox(sandboxId, provider);
+    const sandboxStub = await installSandbox(sandboxId, provider);
     const { seal, token } = await sealedRuntimeAuthorization(sessionId);
     const sessionStub = await createVercelSession({
       sessionId,
@@ -636,6 +1164,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       sandboxId,
       kiloToken: token,
       seal,
+      provider: 'cloudflare-containers',
     });
 
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
@@ -653,8 +1182,108 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     expect(typeof handle).toBe('string');
     expect((handle ?? '').length).toBeGreaterThan(0);
     expect(frame.credentials?.proxy?.targets.backendBaseUrl).toBe(FACADE_BASE);
-    // The handle is a real grant bound to this route: the proxy resolves it.
+    const fence = vi.spyOn(SandboxControlV2.prototype, 'getRuntimeCredentialProxyFence');
     expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle ?? '')).not.toBeNull();
+    expect(fence).toHaveBeenCalledOnce();
+
+    // A caller without a destination under the split issuer mode is a permanent
+    // denial (401) after the one fence read that admits the handle, not a
+    // retryable failure.
+    const configuredMode = await runInDurableObject(sessionStub, instance => {
+      const value: unknown = Reflect.get(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
+      Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: 'per-destination' });
+      return value;
+    });
+    fence.mockClear();
+    try {
+      await expect(
+        sessionStub.resolveRuntimeCredentialProxyGrant(handle ?? '')
+      ).resolves.toBeNull();
+      expect(fence).toHaveBeenCalledOnce();
+    } finally {
+      await runInDurableObject(sessionStub, instance => {
+        if (configuredMode === undefined) {
+          Reflect.deleteProperty(instance.env, 'RUNTIME_TOKEN_AUDIENCE_MODE');
+        } else {
+          Object.assign(instance.env, { RUNTIME_TOKEN_AUDIENCE_MODE: configuredMode });
+        }
+      });
+    }
+
+    // Compatibility release: readers accept proof, but allocations do not require it yet.
+    const originProof = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+    fence.mockClear();
+    expect(
+      await sessionStub.resolveRuntimeCredentialProxyGrant(handle ?? '', originProof)
+    ).not.toBeNull();
+    expect(fence).toHaveBeenCalledWith(expect.objectContaining({ handle, originProof }));
+    const sync = new SessionSyncAuthorization(createExecutionContext(), env as Env);
+    const upload = { handle: handle ?? '', sessionID: frame.spec.kiloSessionId };
+    expect(await sync.authorizeUpload(upload)).toMatchObject({ userID: USER_ID });
+    fence.mockClear();
+    expect(await sync.authorizeUpload({ ...upload, originProof })).toMatchObject({
+      userID: USER_ID,
+    });
+    expect(fence).toHaveBeenCalledWith(expect.objectContaining({ handle, originProof }));
+    // A joined duplicate header is not one proof, so it reaches the DO as absent.
+    fence.mockClear();
+    expect(
+      await sync.authorizeUpload({ ...upload, originProof: `forged, ${originProof}` })
+    ).toMatchObject({ userID: USER_ID });
+    expect(fence).toHaveBeenCalledWith(expect.objectContaining({ originProof: undefined }));
+
+    let tokenRead = false;
+    const releaseToken = Promise.withResolvers<void>();
+    await runInDurableObject(sessionStub, instance => {
+      const original = instance['getStoredRuntimeToken'].bind(instance);
+      instance['getStoredRuntimeToken'] = async (secret, beforeRenew) => {
+        const current = await original(secret, beforeRenew);
+        tokenRead = true;
+        await releaseToken.promise;
+        return current;
+      };
+    });
+    fence.mockClear();
+    const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('authorized'));
+    const racing = worker.fetch(
+      new Request(`${WORKER_URL}/api/profile`, {
+        headers: { authorization: `Bearer ${handle}` },
+      }),
+      { ...env, WORKER_URL } as Env,
+      createExecutionContext()
+    );
+    try {
+      await waitFor(() => expect(tokenRead).toBe(true));
+      const { providerRef } = await sandboxStub.getAllocationState();
+      if (providerRef === null) throw new Error('missing allocation provider reference');
+      expect(
+        await sandboxStub.requestBillingStop({
+          allocationRef: providerRef,
+          billingFailure: {
+            code: 'INSUFFICIENT_CREDITS',
+            payer: { type: 'user', id: USER_ID },
+            retryable: true,
+            remainingMicrodollars: 0,
+            minimumRequiredMicrodollars: 5_000_000,
+          },
+        })
+      ).toBe(true);
+      await waitFor(async () => {
+        const replacement = await sandboxStub.getAllocationState();
+        expect(replacement.kind).toBe('starting');
+        expect(replacement.allocationId).not.toBe(allocationId);
+      });
+      expect(
+        await runInDurableObject(sessionStub, (_instance, state) =>
+          state.storage.get(RUNTIME_PROXY_GRANT_KEY)
+        )
+      ).toMatchObject({ grantId: runtimeProxyHandleGrantId(handle ?? '') });
+    } finally {
+      releaseToken.resolve();
+    }
+    expect((await racing).status).toBe(401);
+    expect(upstream).not.toHaveBeenCalled();
+    expect(fence).toHaveBeenCalledOnce();
   });
 
   it('delivers a private scoped MCP grant separately from model aliases and never in launch env or persisted route specs', async () => {
@@ -679,9 +1308,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
           onEvents: notification => peer.onEvents(notification),
           onOutcome: outcome => peer.onOutcome(outcome),
           issueRuntimeCredentialProxyGrant: fence => peer.issueRuntimeCredentialProxyGrant(fence),
-          issueCloudAgentMcpGrant: async () => mcpGrant,
         };
       };
+      instance.cloudAgentMcpGrantFor = async () => mcpGrant;
     });
     await createVercelSession({
       sessionId,
@@ -752,9 +1381,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
             onEvents: notification => peer.onEvents(notification),
             onOutcome: outcome => peer.onOutcome(outcome),
             issueRuntimeCredentialProxyGrant: fence => peer.issueRuntimeCredentialProxyGrant(fence),
-            issueCloudAgentMcpGrant: issueMcpGrant,
           };
         };
+        instance.cloudAgentMcpGrantFor = issueMcpGrant;
         Object.assign(instance, { grantIssueTimeoutMs: () => 100 });
       });
       const session = await createVercelSession({
@@ -778,7 +1407,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       ).not.toBeNull();
       expect(await sandbox.status({ sessionId })).toMatchObject({ view: { state: 'preparing' } });
       expect(issueMcpGrant).toHaveBeenCalledTimes(1);
-      expect(fields).toHaveBeenCalledWith({ sandboxId, sessionId, anchorSessionId: sessionId });
+      expect(fields).toHaveBeenCalledWith({ sandboxId, sessionId, workspaceSessionId: sessionId });
       expect(warn).toHaveBeenCalledWith(
         'Optional Cloud Agent MCP grant unavailable; continuing without it'
       );
@@ -858,11 +1487,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       let resolvingToken = false;
       if (disconnectAt === 'during token resolution') {
         await runInDurableObject(sessionStub, instance => {
-          const original = instance.getRuntimeToken.bind(instance);
-          instance.getRuntimeToken = async () => {
+          const original = instance['getStoredRuntimeToken'].bind(instance);
+          instance['getStoredRuntimeToken'] = async (secret, beforeRenew) => {
             resolvingToken = true;
             await tokenGate.promise;
-            return original();
+            return original(secret, beforeRenew);
           };
         });
       }
@@ -1109,23 +1738,34 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     expect(await sessionStub.resolveRuntimeCredentialProxyGrant(handle)).not.toBeNull();
   });
 
-  it('fails the route as workspace_setup_failed when the handle cannot be minted', async () => {
+  it.each([
+    ['no session peer', 'prepare_dispatch_failed'],
+    ['revoked authorization', 'runtime_authorization_denied'],
+  ])('fails prepare with %s and no handle', async (condition, stage) => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const provider = createProvider();
     const sandboxStub = await installSandbox(sandboxId, provider);
-    // A session peer that cannot mint stands in for a mint failure (no active
-    // runtime authorization, Session DO unavailable).
-    await runInDurableObject(sandboxStub, instance => {
-      instance.sessionPeerFor = (): ControlPlaneSessionPeer | null => null;
-    });
-    await createVercelSession({
+    const { seal, token } = await sealedRuntimeAuthorization(sessionId);
+    const session = await createVercelSession({
       sessionId,
       kiloId: kiloSessionId(),
       sandboxId,
-      // A modern token enables the runtime proxy grant even without a seal.
-      kiloToken: runtimeAuthorizedKiloToken(),
+      kiloToken: token,
+      seal,
     });
+    if (condition === 'no session peer') {
+      await runInDurableObject(sandboxStub, instance => {
+        instance.sessionPeerFor = (): ControlPlaneSessionPeer | null => null;
+      });
+    } else {
+      await runInDurableObject(session, async (_instance, state) => {
+        const authorization =
+          await state.storage.get<Record<string, unknown>>(RUNTIME_AUTHORIZATION_KEY);
+        await state.storage.put(RUNTIME_AUTHORIZATION_KEY, { ...authorization, state: 'revoked' });
+      });
+    }
+    const fields = vi.spyOn(logger, 'withFields');
 
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
     const { credential, allocationId } = launchIdentity(provider);
@@ -1144,6 +1784,13 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         workspaceStopAt: 0,
       });
     });
+    expect(fields).toHaveBeenCalledWith(
+      expect.objectContaining({
+        diagnosticEvent: 'route_failed',
+        reason: 'workspace_setup_failed',
+        stage,
+      })
+    );
     // No prepare reaches the wrapper: the attempt failed before the frame.
     expect(await wrapper.next(100)).toBeNull();
   });

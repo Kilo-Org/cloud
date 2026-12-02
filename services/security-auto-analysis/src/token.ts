@@ -5,6 +5,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   SESSION_INGEST_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
+import type { RuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 
 type TokenUser = {
   id: string;
@@ -19,28 +20,15 @@ function isSharedResourceTokensEnabled(value: string | boolean | undefined): boo
 
 export async function generateInternalServiceToken(
   userId: string,
-  secret: string,
-  sharedResourceTokensEnabled: string | boolean | undefined
+  secret: string
 ): Promise<string> {
-  if (isSharedResourceTokensEnabled(sharedResourceTokensEnabled)) {
-    const { token } = await signModernKiloToken({
-      userId,
-      secret,
-      expiresInSeconds: ONE_HOUR_SECONDS,
-      audience: SESSION_INGEST_AUDIENCE,
-      tokenPurpose: 'internal-service',
-      credentialExchange: false,
-    });
-    return token;
-  }
-
-  // No `pepper` field: verifiers treat an absent apiTokenPepper claim as
-  // "skip pepper comparison" for internal-service tokens (see
-  // verifyKiloBearerAgainstCurrentPepper in @kilocode/worker-utils).
-  const { token } = await signKiloToken({
+  const { token } = await signModernKiloToken({
     userId,
     secret,
     expiresInSeconds: ONE_HOUR_SECONDS,
+    audience: SESSION_INGEST_AUDIENCE,
+    tokenPurpose: 'internal-service',
+    credentialExchange: false,
   });
   return token;
 }
@@ -48,7 +36,7 @@ export async function generateInternalServiceToken(
 export async function generateControlToken(
   user: TokenUser,
   secret: string,
-  environment: string,
+  environment: RuntimeEnvironment,
   sharedResourceTokensEnabled: string | boolean | undefined,
   organizationId?: string
 ): Promise<string> {
@@ -93,7 +81,7 @@ export async function generateControlToken(
 export async function generateTriageToken(
   user: TokenUser,
   secret: string,
-  environment: string,
+  environment: RuntimeEnvironment,
   sharedResourceTokensEnabled: string | boolean | undefined,
   organizationId?: string
 ): Promise<string> {

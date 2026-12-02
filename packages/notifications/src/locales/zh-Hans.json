@@ -2,27 +2,19 @@
   "generic": {
     "title": "Kilo",
     "body": {
-      "cloudAgentSession": "您的代理会话有更新",
-      "chatMessage": "您有一条新消息",
-      "instanceLifecycle": "您的实例有更新",
-      "scheduledAction": "计划的操作有更新",
+      "cloudAgentSession": "您的智能体会话有更新",
       "lowBalance": "您的余额需要关注",
       "spendAlert": "您的支出需要关注",
       "securityFinding": "安全发现需要关注",
       "securityUpdate": "安全检查有更新",
-      "activeAgentsGlanceable": "活跃代理有更新"
+      "agentBriefing": "您的智能体简报已准备好",
+      "activeAgentsGlanceable": "活跃智能体有更新",
+      "accountSecurity": "你的账户有安全相关活动"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · 无标题",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "新的安全发现 ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "严重",
+      "high": "高",
+      "medium": "中",
+      "low": "低"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA 警告"
     },
     "securityFindingSlaBreach": {
       "title": "SLA 违约"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "安全检查有更新"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} 已就绪",
-      "body": "点击开始聊天。"
-    },
-    "startFailed": {
-      "title": "{{instanceName}} 启动失败",
-      "body": "启动失败。"
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} 即将重启",
-      "body": "计划于 {{when}} 重启。"
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} 重启已取消",
-      "body": "之前计划的重启已取消。"
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} 即将升级",
-      "bodyWithTag": "于 {{when}} 升级到 {{targetImageTag}}。",
-      "bodyWithoutTag": "计划于 {{when}} 升级。"
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} 升级已取消",
-      "body": "之前计划的升级已取消。"
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "你的账户已添加通行密钥"
+      },
+      "passkeyRemoved": {
+        "title": "你的账户已移除通行密钥"
+      },
+      "signInMethodLinked": {
+        "title": "你的账户已添加登录方式"
+      },
+      "signInMethodUnlinked": {
+        "title": "你的账户已移除登录方式"
+      },
+      "deviceSignInApproved": {
+        "title": "设备登录已获批准"
+      },
+      "apiKeyReset": {
+        "title": "API 令牌已重置"
+      },
+      "browserSessionsRevoked": {
+        "title": "已从所有浏览器退出登录"
+      },
+      "deviceSessionRevoked": {
+        "title": "有设备已从你的账户退出登录"
+      },
+      "signInResetBySupport": {
+        "title": "Kilo 支持团队已重置登录"
+      },
+      "newSignIn": {
+        "title": "你的账户有新的登录"
+      },
+      "body": {
+        "deviceAndLocation": "来自 {{location}} 附近的 {{device}}。不是你本人？请立即检查你的账户安全。",
+        "device": "来自 {{device}}。不是你本人？请立即检查你的账户安全。",
+        "location": "来自 {{location}} 附近。不是你本人？请立即检查你的账户安全。",
+        "unknown": "不是你本人？请立即检查你的账户安全。",
+        "selfNamedDevice": "来自一台自称“{{name}}”的设备。不是你本人？请立即检查你的账户安全。",
+        "support": "由 Kilo 支持团队操作。如果你没有提出此请求，请联系支持团队。"
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "您的 Kilo 会话已就绪，可从手机控制"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

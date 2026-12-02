@@ -4,52 +4,77 @@ import { FEATURE_HEADER, validateFeatureHeader } from '@kilocode/web-shared/lib/
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import {
   createAnonymousContext,
+  getAnonymousUserId,
   type AnonymousUserContext,
 } from '@kilocode/web-shared/lib/anonymous';
 import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import { readKiloBearerSecret } from '@kilocode/web-shared/lib/tokens';
+import { gatewayBalanceRead } from '@kilocode/web-shared/lib/ai-gateway/benchmark-balance-policy';
 import type { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   getBalanceAndOrgSettings,
   type BalanceAndOrgSettings,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
-import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
+import {
+  isDeniedByProviderPrivacy,
+  isFreeModel,
+} from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
+import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import type {
+  OrganizationPlan,
+  OrganizationSettings,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { EffectiveModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
-import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
+import {
+  composeProviderPreferences,
+  getEffectiveProviderPrivacy,
+} from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import {
   accountFreeModelLimitResponse,
   anonymousFreeModelLimitResponse,
   creditsBlockedResponse,
+  dataCollectionRequiredResponse,
+  zeroDataRetentionUnavailableResponse,
   extractFraudAndProjectHeaders,
   extractHeaderAndLimitLength,
   gatewayAccountRateLimitResponse,
   getOrganizationProviderPrivacy,
+  inferenceRegionRefusedResponse,
   invalidTokenResponse,
   managedGatewayDisabledResponse,
   modelNotAllowedResponse,
   paidModelAuthRequiredResponse,
+  temporarilyUnavailableResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
   gatewayRateLimitKey,
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
+import type { GatewayBearer } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
 import {
   freeModelRateLimitKey,
   isFreeModelRateLimited,
   type FreeModelRateLimitSubject,
 } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
 import { DEFAULT_BENCHMARK_USER_ID } from '@kilocode/auto-routing-contracts';
+import type { BenchmarkGatewayAssignment } from '@kilocode/auto-routing-contracts';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { benchmarkRefusalResponse } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
 import {
-  getManagedGatewayFromUrl,
+  getGatewaySettingsRefusal,
   getOrganizationGatewaySettings,
-  isManagedGatewayDisabled,
+  NO_ORGANIZATION_GATEWAY_SETTINGS,
+  type GatewayPolicyRoute,
   type OrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 
 type GatewayAuthResult = Awaited<ReturnType<typeof getUserFromAuth>>;
 
@@ -58,6 +83,8 @@ export type SignedInGatewayCaller = {
   user: User;
   organizationId: string | undefined;
   botId?: string;
+  /** The request came through the Cloud Agent runtime credential proxy (verified attestation). */
+  cloudAgentRuntimeProxied: boolean;
 };
 export type AnonymousGatewayCaller = { kind: 'anonymous'; user: AnonymousUserContext };
 export type RejectedGatewayCaller = { kind: 'rejected'; response: NextResponse };
@@ -65,14 +92,29 @@ export type GatewayCaller = SignedInGatewayCaller | AnonymousGatewayCaller | Rej
 
 /**
  * Caps one account's inference request rate across every source address. Routes
- * call this before authentication: the key comes from the signed token, so a
- * flooded request costs no database query. See `isGatewayAccountRateLimited`.
+ * call this before reading the account. The key comes from the signed legacy
+ * token or the verified UTS subject, so a flooded request costs no database query.
+ * Autocomplete routes skip it; see `packages/web-shared/AGENTS.md`.
  */
 export async function gatewayAccountRateLimitRejection(
   request: NextRequest,
-  ipAddress: string | undefined
+  ipAddress: string | undefined,
+  gatewayBearer?: GatewayBearer
 ): Promise<NextResponse | null> {
-  const accountKey = gatewayRateLimitKey(request.headers, ipAddress);
+  let accountKey: string;
+  try {
+    if (gatewayBearer?.kind === 'uts' || gatewayBearer?.kind === 'uts-ci') {
+      accountKey = gatewayBearer.subject;
+    } else if (gatewayBearer?.kind === 'refused') accountKey = getAnonymousUserId(ipAddress ?? '');
+    else {
+      const bearer = extractBearerToken(request.headers.get('authorization'));
+      accountKey = await (bearer === null
+        ? gatewayRateLimitKey(request.headers, ipAddress)
+        : gatewayRateLimitKey(request.headers, ipAddress, await readKiloBearerSecret(bearer)));
+    }
+  } catch {
+    return temporarilyUnavailableResponse();
+  }
   if (!(await isGatewayAccountRateLimited(request, accountKey))) return null;
   console.warn(`Gateway account rate limit exceeded, user: ${accountKey}`);
   return gatewayAccountRateLimitResponse();
@@ -109,56 +151,44 @@ export async function freeModelRateLimitRejection(params: {
 }
 
 /**
- * Null when the route may use the provider, or the response for a provider
- * that is, or whose upstream URL points at, a gateway the organization disabled.
+ * Null when the organization's gateway settings admit the route, otherwise the response that
+ * explains which setting refuses it. See `getGatewaySettingsRefusal`.
  */
-export function managedGatewayRejection(
+export function gatewaySettingsRejection(
   settings: OrganizationGatewaySettings,
-  providerType: Provider['type'],
-  apiUrl: string
+  route: GatewayPolicyRoute
 ): NextResponse | null {
-  if (isManagedGatewayDisabled(settings, providerType)) {
-    return managedGatewayDisabledResponse(providerType);
-  }
-  const gatewayByDomain = getManagedGatewayFromUrl(apiUrl);
-  if (gatewayByDomain && isManagedGatewayDisabled(settings, gatewayByDomain)) {
-    return managedGatewayDisabledResponse(gatewayByDomain);
-  }
-  return null;
+  const refusal = getGatewaySettingsRefusal(settings, route);
+  if (!refusal) return null;
+  return refusal.kind === 'inference-region'
+    ? inferenceRegionRefusedResponse(refusal.region)
+    : managedGatewayDisabledResponse(refusal.kind);
 }
 
 /**
- * The organization gateway settings for a request with a single provider route:
- * rejected when that route uses a disabled gateway, otherwise the data region
- * to pin Vercel AI Gateway inference to.
+ * The gateway settings that apply to a request: the organization's, when its plan and the
+ * organization feature let them take effect, and none outside an organization.
  */
-export async function organizationGatewayPolicy(params: {
+export async function resolveOrganizationGatewaySettings(params: {
   organizationId: string | undefined;
+  plan: OrganizationPlan | undefined;
   settings: OrganizationSettings | undefined;
-  provider: Pick<Provider, 'type' | 'apiUrl'>;
-}): Promise<
-  | { kind: 'rejected'; response: NextResponse }
-  | { kind: 'allowed'; dataRegion: OrganizationGatewaySettings['dataRegion'] }
-> {
-  const { organizationId, settings, provider } = params;
-  if (!organizationId || !settings) return { kind: 'allowed', dataRegion: null };
-  const gatewaySettings = getOrganizationGatewaySettings(
-    await getRuntimeOrganizationFeatures(),
-    organizationId,
-    settings
-  );
-  const rejection = managedGatewayRejection(gatewaySettings, provider.type, provider.apiUrl);
-  if (rejection) return { kind: 'rejected', response: rejection };
-  return { kind: 'allowed', dataRegion: gatewaySettings.dataRegion };
+}): Promise<OrganizationGatewaySettings> {
+  const { organizationId, plan, settings } = params;
+  if (!organizationId || !settings) return NO_ORGANIZATION_GATEWAY_SETTINGS;
+  return getOrganizationGatewaySettings(await getRuntimeOrganizationFeatures(), {
+    id: organizationId,
+    plan,
+    settings,
+  });
 }
 
 /**
  * Who an inference request runs as. A presented credential that failed
  * verification is never downgraded to anonymous; see `invalidTokenResponse`.
  *
- * This rule covers inference requests only. The public model catalog routes
- * return the catalog to every caller, and a verified organization member
- * receives it filtered to that member's own model access.
+ * Flag-off public catalogs keep their legacy fallback to public data. Opted-in
+ * catalogs use `getGatewayCatalogAuth` to refuse a presented bearer explicitly.
  *
  * A refused authorization always returns the authentication layer's response,
  * whether or not `passThroughAuthFailure` is set. That covers a blocked
@@ -184,8 +214,10 @@ export function resolveGatewayCaller(
       user: auth.user,
       organizationId: auth.organizationId,
       botId: auth.botId,
+      cloudAgentRuntimeProxied: auth.cloudAgentRuntimeProxied === true,
     };
   }
+  if (auth.utsRefusal) return { kind: 'rejected', response: auth.authFailedResponse };
   if (auth.rejectionReason === 'empty_organization_context') {
     return { kind: 'rejected', response: auth.authFailedResponse };
   }
@@ -202,14 +234,73 @@ export function resolveGatewayCaller(
 export function readGatewayBalance(
   user: User,
   organizationId: string | undefined,
-  model: string
+  model: string,
+  /**
+   * `noAutoTopUp`: a benchmark case never initiates a purchase for its payer.
+   * `fresh`: read the primary. A benchmark payer was just debited by another case request in
+   * the same run, and a replica lag would admit the next request on a stale balance.
+   */
+  options: { noAutoTopUp?: boolean; fresh?: boolean } = {}
 ): Promise<BalanceAndOrgSettings> {
+  const read = gatewayBalanceRead({
+    isFreeModel: isFreeModel(model),
+    benchmark: Boolean(options.fresh || options.noAutoTopUp),
+  });
   return getBalanceAndOrgSettings(
     organizationId,
     user,
-    readDb,
-    isFreeModel(model) ? undefined : 'usage'
+    read.fresh ? db : readDb,
+    read.fundUsage ? 'usage' : undefined
   );
+}
+
+/**
+ * The account a benchmark case request runs as. The Worker signed the payer and the actor;
+ * this loads the actor row and, for an organization payer, the actor's membership is what
+ * `readGatewayBalance` needs. A payer that does not resolve fails closed: a case request is
+ * never served unbilled.
+ *
+ * This is not a user credential. It cannot be produced by a caller of the public proxy,
+ * because the assignment HMAC is verified before this runs.
+ */
+export async function resolveBenchmarkCaller(
+  assignment: BenchmarkGatewayAssignment
+): Promise<GatewayCaller> {
+  const subjectId =
+    assignment.payer?.type === 'user' ? assignment.payer.id : assignment.actorUserId;
+  const user = await findUserById(subjectId);
+  // An unresolvable payer is an identity refusal, never a payment one: the Worker keeps the
+  // account and pauses rather than rotating to someone the run never signed.
+  if (!user)
+    return { kind: 'rejected', response: benchmarkRefusalResponse('payer_unavailable', false) };
+  // Ordinary user/server auth refuses a blocked account and an audit-flagged blacklisted domain
+  // before serving a request; a balance read does not, so a personal payer would otherwise
+  // spend while blocked. Fail closed for both.
+  if (isBlockedAccount(user)) {
+    return { kind: 'rejected', response: benchmarkRefusalResponse('payer_unavailable', false) };
+  }
+  if (await isUserBlacklistedByDomain(user, readDb)) {
+    return { kind: 'rejected', response: benchmarkRefusalResponse('payer_unavailable', false) };
+  }
+  // A platform-covered call bills the signed benchmark organization; a paid call bills its
+  // signed payer (the organization, or nobody for a personal payer).
+  const organizationId =
+    assignment.payer?.type === 'organization'
+      ? assignment.payer.id
+      : assignment.payer === null
+        ? (assignment.platformOrganizationId ?? undefined)
+        : undefined;
+  if (assignment.payer === null && !organizationId) {
+    // The schema already refuses this; failing closed here keeps a future caller safe.
+    return { kind: 'rejected', response: benchmarkRefusalResponse('payer_unavailable', false) };
+  }
+  return {
+    kind: 'signed-in',
+    user,
+    organizationId,
+    botId: undefined,
+    cloudAgentRuntimeProxied: false,
+  };
 }
 
 /**
@@ -236,14 +327,14 @@ export function paidUsageRejection(params: {
 
 /**
  * The provider preferences the organization requires: its data collection
- * policy and the member decision's provider routes, with the request's own
- * privacy merged in. `provider` is undefined when the organization requires
+ * policy and the member decision's provider routes, applied over the request's
+ * own provider object. `provider` is undefined when the organization requires
  * neither, so the request's provider preferences stand.
  */
 export function organizationProviderPreferences(params: {
   decision: EffectiveModelDecision | undefined;
   settings: OrganizationSettings | undefined;
-  requestProvider: Pick<OpenRouterProviderConfig, 'data_collection' | 'zdr'> | undefined;
+  requestProvider: OpenRouterProviderConfig | undefined;
 }):
   | { kind: 'rejected'; response: NextResponse }
   | { kind: 'allowed'; provider: OpenRouterProviderConfig | undefined } {
@@ -257,14 +348,32 @@ export function organizationProviderPreferences(params: {
   if (only?.length === 0) return { kind: 'rejected', response: modelNotAllowedResponse() };
   const organizationPrivacy = getOrganizationProviderPrivacy(settings);
   if (!organizationPrivacy && !only) return { kind: 'allowed', provider: undefined };
-  return {
-    kind: 'allowed',
-    provider: {
-      ...organizationPrivacy,
-      ...getEffectiveProviderPrivacy(requestProvider, settings?.data_collection),
-      ...(only && { only }),
-    },
-  };
+  const composed = composeProviderPreferences({
+    requestProvider,
+    organizationOnly: only,
+    effectivePrivacy: getEffectiveProviderPrivacy(requestProvider, settings?.data_collection),
+  });
+  if (composed.kind === 'none') return { kind: 'rejected', response: modelNotAllowedResponse() };
+  return { kind: 'allowed', provider: composed.provider };
+}
+
+/** Rejects a model the effective provider privacy policy rules out; see `isDeniedByProviderPrivacy`. */
+export async function dataCollectionPolicyRejection(
+  model: string,
+  effectiveProviderPolicy: OpenRouterProviderConfig | undefined
+): Promise<NextResponse | null> {
+  const customLlm = await isCustomLlm(model);
+  // Kilo does not vouch for zero data retention on any custom LLM.
+  if (effectiveProviderPolicy?.zdr === true && customLlm) {
+    return zeroDataRetentionUnavailableResponse();
+  }
+  // An organization's own upstream is not a free model whatever its id ends with, and Kilo has no
+  // data-collection knowledge of it.
+  if (!customLlm && (await isOwnerByokModelId(model))) return null;
+  if (await isDeniedByProviderPrivacy(model, effectiveProviderPolicy)) {
+    return dataCollectionRequiredResponse();
+  }
+  return null;
 }
 
 /**
@@ -296,7 +405,6 @@ export function gatewayUsageContextBase(
     requestStartedAt: opts.requestStartedAt,
     custom_llm_pricing: null,
     max_tokens: null,
-    has_middle_out_transform: null,
     reasoning_setting: null,
     inference_region: null,
     status_code: null,

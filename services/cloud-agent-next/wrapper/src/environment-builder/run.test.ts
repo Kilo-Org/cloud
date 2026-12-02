@@ -129,6 +129,7 @@ function harness(
   options: {
     cleanup?: typeof removeBuildCredentials;
     onClone?: (home: string) => Promise<void>;
+    runGit?: typeof git;
     /** Real HTTPS remote URL to the local repository that stands in for it. */
     remotes?: Record<string, string>;
   } = {}
@@ -183,7 +184,7 @@ function harness(
       input: underTempRoot(input),
       reporter: { setStep: step => steps.push(step), line: line => lines.push(line) },
       repository: runRepository,
-      runGit: (args, opts) => git(args, opts),
+      runGit: options.runGit ?? git,
       stopProcesses: async () => {
         stopped += 1;
       },
@@ -421,6 +422,23 @@ describe('environment build run', () => {
     });
     expect(await readWorkspaceStamp(directory)).toBeNull();
   });
+
+  it('does not stamp a build when a snapshot credential Git command times out', async () => {
+    const h = harness({
+      runGit: (args, options) =>
+        args[0] === 'reflog' && options?.timeoutMs === 30_000
+          ? Promise.resolve({ exitCode: 124, stdout: '', stderr: '', terminationReason: 'timeout' })
+          : git(args, options),
+    });
+
+    expect(await h.run(buildInput())).toEqual({
+      outcome: 'failed',
+      step: 'cleanup',
+      reason: 'cleanup_failed',
+      detail: 'repository credential could not be removed',
+    });
+    expect(await readWorkspaceStamp(directory)).toBeNull();
+  });
   it('reports an unavailable cleanup', async () => {
     const home = directoryHome(directory, homeRoot);
     const recordPath = gitCredentialRecordPath(home);
@@ -509,6 +527,34 @@ describe('builder setup environment', () => {
       GIT_TERMINAL_PROMPT: '0',
       KILO_ENVIRONMENT_BUILD: '1',
     });
+  });
+
+  it('uses the platform home from the inherited and profile environments', () => {
+    const env = builderSetupEnvironment({
+      inherited: {
+        PATH: '/bin',
+        SESSION_HOME: '/tmp/other-home',
+        SESSION_ID: 'other-session',
+        pnpm_config_store_dir: '/tmp/store',
+        API_KEY: 'kept',
+      },
+      vars: {
+        FOO: 'bar',
+        SESSION_HOME: '/tmp/var-home',
+        SESSION_ID: 'var-session',
+        pnpm_config_store_dir: '/tmp/var-store',
+      },
+      home: '/home/abc',
+      directory: '/workspace/app',
+      isV2: false,
+    });
+
+    expect(env.HOME).toBe('/home/abc');
+    expect(env.API_KEY).toBe('kept');
+    expect(env).not.toHaveProperty('SESSION_HOME');
+    expect(env).not.toHaveProperty('SESSION_ID');
+    expect(env).not.toHaveProperty('pnpm_config_store_dir');
+    expect(env.FOO).toBe('bar');
   });
 
   it('renders setup events without repeating command text', () => {

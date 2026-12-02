@@ -2,7 +2,8 @@ import Mailgun from 'mailgun.js';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import FormData from 'form-data';
 import * as z from 'zod';
-import { MAILGUN_API_KEY, MAILGUN_DOMAIN } from '@kilocode/web-shared/lib/config.server';
+import { MAILGUN_DOMAIN } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { writeEmailToLocalOutbox } from '@kilocode/web-shared/lib/email-local-outbox';
 import { captureMessage } from '@sentry/nextjs';
 
@@ -48,6 +49,21 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
   const targetEnvironment = process.env.VERCEL_TARGET_ENV;
 
   if (isAutomatedTest()) {
+    // Browser end-to-end tests read emailed codes from the local outbox. The
+    // opt-in never applies on Vercel, where every automated-test email stays
+    // suppressed.
+    if (
+      process.env.LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST === '1' &&
+      !targetEnvironment &&
+      !process.env.VERCEL_ENV
+    ) {
+      const outboxFile = await writeEmailToLocalOutbox(params);
+      console.info('[email_service] Captured automated-test email locally', {
+        category,
+        outboxFile,
+      });
+      return true;
+    }
     console.info('[email_service] Suppressed outbound email', {
       targetEnvironment,
       category,
@@ -87,7 +103,12 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
     replyTo = sink;
   }
 
-  if (!MAILGUN_API_KEY || !MAILGUN_DOMAIN) {
+  const key = MAILGUN_DOMAIN
+    ? await readServerSecret('MAILGUN_API_KEY').catch(() => {
+        throw new Error('Mailgun API key is unavailable');
+      })
+    : '';
+  if (!key || !MAILGUN_DOMAIN) {
     const message = 'MAILGUN_API_KEY/MAILGUN_DOMAIN not set — cannot send email via Mailgun';
     console.warn(message);
     captureMessage(message, { level: 'warning', tags: { source: 'email_service' } });
@@ -96,7 +117,7 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
 
   const client = mailgun.client({
     username: 'api',
-    key: MAILGUN_API_KEY,
+    key,
     ...(params.marketingTag ? { timeout: 30_000 } : {}),
   });
   await client.messages.create(MAILGUN_DOMAIN, {

@@ -1,0 +1,53 @@
+name: STS deployment watch
+
+# The monitor of the STS Worker outside STS (services/sts README, Cloudflare deploy tokens, setup
+# step 7): every Cloudflare deployment of `sts` or `sts-staging` that no STS deploy job of this
+# repository made is posted to Slack, once. Its token and webhook must not come from the STS
+# deployment it monitors: STS cannot report a replacement of itself. The minting
+# credential STS holds can delete or roll this job's Cloudflare token, so a run that cannot check
+# fails, and sts-deployment-watch-health.yml pages once when no scheduled run on main has succeeded
+# for 45 minutes.
+on:
+  schedule:
+    - cron: '4,19,34,49 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: sts-deployment-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    # Guard: reads a repository secret, and a run elsewhere than main must not move the window
+    # (the next run starts from the previous successful run on main).
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+
+      - name: Compare STS deployments with deploy jobs
+        id: watch
+        env:
+          CLOUDFLARE_TOKEN: ${{ secrets.STS_WATCH_CLOUDFLARE_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/sts-deployment-watch.mjs watch
+
+      # A failed check posts nothing here: health owns the outage page, once per episode, so one
+      # transient poll does not page. The failed run still fails, so the next run repeats its
+      # window and a success never hides an unchecked one.
+      - name: Notify Slack
+        if: steps.watch.outputs.payload != ''
+        uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
+        with:
+          errors: true
+          webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+          payload: ${{ steps.watch.outputs.payload }}

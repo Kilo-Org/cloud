@@ -1,7 +1,4 @@
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-preview-test-secret',
-}));
 
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -15,7 +12,11 @@ import { POST } from './route';
 const auth = jest.mocked(getUserFromAuth);
 
 beforeEach(() => {
-  jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: 'development' });
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NEXTAUTH_SECRET: 'synthetic-preview-test-secret',
+    NODE_ENV: 'development',
+  });
 });
 
 afterEach(() => {

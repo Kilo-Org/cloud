@@ -111,7 +111,12 @@ async function cfRequest(
     // A non-JSON body is reported through the status check below.
   }
   if (!response.ok || body.success === false) {
-    const detail = (body.errors ?? []).map(error => error.message ?? String(error.code)).join('; ');
+    const detail = (body.errors ?? [])
+      .map(({ code, message }) =>
+        code === undefined ? (message ?? '') : `code ${code}${message ? `: ${message}` : ''}`
+      )
+      .filter(Boolean)
+      .join('; ');
     throw new CfApiError(
       `Cloudflare API ${init?.method ?? 'GET'} ${path} failed (HTTP ${response.status}): ${detail || 'no error detail'}`,
       response.status

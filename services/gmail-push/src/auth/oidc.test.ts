@@ -88,7 +88,7 @@ describe('validateOidcToken', () => {
     const result = await validateOidcToken('Bearer valid-token', TEST_AUDIENCE, TEST_SA_EMAIL);
     expect(result.valid).toBe(false);
     if (!result.valid) {
-      expect(result.error).toContain('Unexpected email');
+      expect(result.error).toBe('Unexpected email');
     }
   });
 

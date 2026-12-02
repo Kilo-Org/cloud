@@ -301,8 +301,14 @@ const serviceMeta: Record<string, ServiceMeta> = {
   // worker in every dev session (`LATENCY_INGEST_URL` in the mobile env points
   // at its wrangler port), so a stack started for mobile work runs it;
   // otherwise the app POSTs to a dead listener and the ingest path cannot be
-  // observed locally.
-  mobile: { group: 'mobile', dependsOn: ['latency-ingest'], dir: 'apps/mobile' },
+  // observed locally. `pnpm dev:env:mobile` also always points
+  // `EXPO_PUBLIC_SESSION_SYNC_URL` at the session-sync worker, which shows the
+  // Profile "Native remote" row, so the stack runs that worker too.
+  mobile: {
+    group: 'mobile',
+    dependsOn: ['latency-ingest', 'cloudflare-session-sync'],
+    dir: 'apps/mobile',
+  },
   storybook: { group: 'storybook', dependsOn: [] },
   'deletion-mock': {
     group: 'deletion-mock',
@@ -1187,7 +1193,8 @@ export function getService(name: string): ServiceDef {
  * tunnels optionally publish the fake-LLM tunnel; that only makes sense when
  * the fake Worker is in the same selection, and including the port
  * unconditionally would make a standalone tunnels start depend on a running
- * fake Worker.
+ * fake Worker. Every relaunch path must pass the session's selection: a restart
+ * or a recreate without one falls back to the bare command.
  */
 export function serviceCommand(serviceName: string, serviceNames: readonly string[]): string[] {
   const command = getService(serviceName).command;

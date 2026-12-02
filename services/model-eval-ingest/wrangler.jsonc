@@ -21,10 +21,19 @@
       "persist": true,
       "invocation_logs": false,
     },
+    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts).
+    "traces": { "enabled": false },
   },
   "logpush": true,
   "vars": {
+    // Also fixes where every runtime secret read goes (src/secrets.ts): `production` reads the
+    // STS bundle over the `STS` binding and never falls back; `development` (`env.dev`, which
+    // local dev runs) reads the Secrets Store binding. Any other value refuses every read.
     "ENVIRONMENT": "production",
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://model-eval-ingest.engineering-e11.workers.dev",
   },
   "triggers": {
     "crons": ["*/15 * * * *"],
@@ -36,13 +45,25 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
+  // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
+  // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
+  // model-eval-ingest.yaml grants INTERNAL_API_SECRET. Production reads its secrets only here.
+  // `env.dev` sets no STS binding, since no local STS runs.
   "services": [
     {
       "binding": "BENCH_DASHBOARD",
       "service": "kilo-bench-dashboard",
       "entrypoint": "Dashboard",
     },
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "model-eval-ingest" },
+    },
   ],
+  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
+  // that fixed production on STS needs no binding change. `env.dev` reads its own copy below.
   "secrets_store_secrets": [
     {
       "binding": "INTERNAL_API_SECRET",
@@ -53,14 +74,20 @@
   "env": {
     "dev": {
       "name": "model-eval-ingest-dev",
-      "workers_dev": true,
+      "logpush": true,
+      "routes": [],
+      "workers_dev": false,
+      "preview_urls": false,
+      "triggers": {
+        "crons": [],
+      },
       "vars": {
         "ENVIRONMENT": "development",
       },
       "hyperdrive": [
         {
           "binding": "HYPERDRIVE",
-          "id": "624ec80650dd414199349f4e217ddb10",
+          "id": "local-only",
           "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
         },
       ],

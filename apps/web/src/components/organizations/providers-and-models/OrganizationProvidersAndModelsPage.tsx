@@ -7,10 +7,8 @@ import {
   useUpdateOrganizationSettings,
 } from '@/app/api/organizations/hooks';
 import { useOpenRouterModelsAndProviders } from '@/lib/hooks/use-openrouter-models';
-import {
-  getSnapshotModelVariantId,
-  normalizeModelId,
-} from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { OrganizationContextProvider } from '../OrganizationContext';
 import { OrganizationPageHeader } from '../OrganizationPageHeader';
@@ -32,6 +30,7 @@ import {
   useProvidersAndModelsAllowListsState,
   type ProviderPolicyFilter,
 } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
+import { modelDenyListChanges } from '@/components/organizations/providers-and-models/allowLists.domain';
 import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
@@ -41,11 +40,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
 import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
-import { useCustomPricingConfig } from '@/components/organizations/providers-and-models/useCustomPricingConfig';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
-import { GatewaysTab } from '@/components/organizations/providers-and-models/GatewaysTab';
+import { AdvancedPoliciesTab } from '@/components/organizations/providers-and-models/AdvancedPoliciesTab';
 
 type Props = {
   organizationId: string;
@@ -108,7 +106,9 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
       { enabled: organizationData?.plan === 'enterprise' }
     )
   );
-  const showGatewaysTab = gatewaySettings?.available === true;
+  // The tab holds policies for every enterprise organization; `available` only adds the
+  // gateway routing policies to it.
+  const showGatewayAvailability = gatewaySettings?.available === true;
   const {
     models: openRouterModels,
     providers: openRouterProviders,
@@ -121,7 +121,6 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
   });
 
   const preferredModels = usePreferredModels();
-  const customPricingConfig = useCustomPricingConfig();
   const preferredIndexByModelId = useMemo(() => {
     const index = new Map<string, number>();
     for (let i = 0; i < preferredModels.length; i++) {
@@ -223,10 +222,15 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     if (!canEdit) return;
     if (state.status !== 'ready') return;
 
+    const modelChanges = modelDenyListChanges(state.initialModelDenyList, state.draftModelDenyList);
     try {
       await updateOrganizationSettings.mutateAsync({
         organizationId,
-        model_deny_list: state.draftModelDenyList,
+        // The server applies only the models this page changed; the deny list is for servers
+        // that predate `model_changes`.
+        ...(modelChanges
+          ? { model_changes: modelChanges, model_deny_list: state.draftModelDenyList }
+          : {}),
         provider_allow_list: state.draftProviderAllowList,
       });
 
@@ -289,24 +293,20 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
       if (!model || !model.endpoint) continue;
 
       offerings.push({
-        providerSlug: provider.slug,
+        providerSlug: normalizeInferenceProviderId(provider.slug),
         providerDisplayName: provider.displayName,
         providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
         byokOnly: provider.byokOnly,
         vercelInferenceRegions: model.endpoint.vercel_inference_regions ?? [],
-        ...getOfferingPricing(
-          customPricingConfig,
-          getSnapshotModelVariantId(model),
-          model.endpoint.pricing
-        ),
+        ...getOfferingPricing(model.endpoint.pricing),
       });
     }
 
     offerings.sort((a, b) => a.providerDisplayName.localeCompare(b.providerDisplayName));
     return offerings;
-  }, [customPricingConfig, infoModel, openRouterProviders]);
+  }, [infoModel, openRouterProviders]);
 
   const enabledModelCountByProviderSlug = useMemo(() => {
     const map = new Map<string, number>();
@@ -319,7 +319,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
           count++;
         }
       }
-      map.set(provider.slug, count);
+      map.set(normalizeInferenceProviderId(provider.slug), count);
     }
 
     return map;
@@ -328,7 +328,9 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
   const byokOnlyProviderSlugs = useMemo(
     () =>
       new Set(
-        openRouterProviders.filter(provider => provider.byokOnly).map(provider => provider.slug)
+        openRouterProviders
+          .filter(provider => provider.byokOnly)
+          .map(provider => normalizeInferenceProviderId(provider.slug))
       ),
     [openRouterProviders]
   );
@@ -342,7 +344,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
       }
 
       rows.push({
-        providerSlug: provider.slug,
+        providerSlug: normalizeInferenceProviderId(provider.slug),
         providerDisplayName: provider.displayName,
         providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
         modelCount: providerModels.length,
@@ -437,7 +439,9 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
 
   const infoProviderModels = useMemo((): ProviderModelRow[] => {
     if (!infoProvider) return [];
-    const provider = openRouterProviders.find(p => p.slug === infoProvider.providerSlug);
+    const provider = openRouterProviders.find(
+      p => normalizeInferenceProviderId(p.slug) === infoProvider.providerSlug
+    );
     if (!provider) return [];
 
     const rows: ProviderModelRow[] = [];
@@ -450,11 +454,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
         sourceIndex,
-        ...getOfferingPricing(
-          customPricingConfig,
-          getSnapshotModelVariantId(model),
-          model.endpoint.pricing
-        ),
+        ...getOfferingPricing(model.endpoint.pricing),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
       });
@@ -463,7 +463,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     rows.sort(compareRecommendedThenSourceIndex);
 
     return rows;
-  }, [customPricingConfig, infoProvider, openRouterProviders, preferredIndexByModelId]);
+  }, [infoProvider, openRouterProviders, preferredIndexByModelId]);
 
   // NOTE: returns must happen after all hooks above, otherwise React will error
   // with "Rendered more hooks than during the previous render" as data loads.
@@ -503,7 +503,9 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
             <TabsTrigger value="models">Models</TabsTrigger>
             <TabsTrigger value="providers">Providers</TabsTrigger>
             <TabsTrigger value="auto-routing">Auto routing</TabsTrigger>
-            {showGatewaysTab && <TabsTrigger value="gateways">Gateways</TabsTrigger>}
+            {gatewaySettings && (
+              <TabsTrigger value="advanced-policies">Advanced policies</TabsTrigger>
+            )}
           </TabsList>
 
           <TabsContent value="models" className="mt-6">
@@ -521,6 +523,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
               onToggleModelAllowed={handleToggleModelAllowed}
               onSetModelsAllowed={handleSetModelsAllowed}
               onOpenModelDetails={actions.setInfoModelId}
+              newModelsDisabledByDefault={gatewaySettings?.disable_new_models === true}
             />
           </TabsContent>
 
@@ -560,9 +563,9 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
             <CustomRoutersCard organizationId={organizationId} readonly={!canEditAutoRouting} />
           </TabsContent>
 
-          {showGatewaysTab && (
-            <TabsContent value="gateways" className="mt-6">
-              <GatewaysTab
+          {gatewaySettings && (
+            <TabsContent value="advanced-policies" className="mt-6">
+              <AdvancedPoliciesTab
                 organizationId={organizationId}
                 canEdit={canEdit}
                 settings={gatewaySettings}
@@ -573,7 +576,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
 
         <ModelDetailsDialog
           organizationId={organizationId}
-          showGatewayAvailability={showGatewaysTab}
+          showGatewayAvailability={showGatewayAvailability}
           open={state.infoModelId !== null}
           canEdit={canEdit}
           infoModel={infoModel}

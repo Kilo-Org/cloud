@@ -2,7 +2,6 @@ import type { EventSourceMessage } from 'eventsource-parser';
 import { captureMessage, startInactiveSpan } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import { z } from 'zod';
-import { sentryRootSpan } from '../getRootSpan';
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type {
   JustTheCostsUsageStats,
@@ -15,7 +14,7 @@ import type { GatewayMessagesRequest } from '@kilocode/web-shared/lib/ai-gateway
 import {
   contentPartSchema,
   drainSseStream,
-  extractVercelUpstreamId,
+  nonEmptyStringSchema,
   reportUpstreamStreamError,
   selectUsageCostFields,
   upstreamStreamErrorSchema,
@@ -24,6 +23,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { isErrorFinishReason } from '@kilocode/web-shared/lib/ai-gateway/finishReason';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
+import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 
 const messagesUsageSchema = usageCostSchema.extend({
   input_tokens: z.number().nullish(),
@@ -48,6 +48,27 @@ const messageEventSchema = z.looseObject({
 });
 
 const contentDeltaSchema = contentPartSchema('text_delta');
+
+// Signature and citation deltas carry no generated tokens. A tool call's name
+// arrives with its content block.
+const generatedOutputEventSchema = z.union([
+  z.looseObject({
+    type: z.literal('content_block_delta'),
+    delta: z.union([
+      z.looseObject({ type: z.literal('text_delta'), text: nonEmptyStringSchema }),
+      z.looseObject({ type: z.literal('thinking_delta'), thinking: nonEmptyStringSchema }),
+      z.looseObject({ type: z.literal('input_json_delta'), partial_json: nonEmptyStringSchema }),
+    ]),
+  }),
+  z.looseObject({
+    type: z.literal('content_block_start'),
+    content_block: z.union([
+      z.looseObject({ type: z.literal('text'), text: nonEmptyStringSchema }),
+      z.looseObject({ type: z.literal('thinking'), thinking: nonEmptyStringSchema }),
+      z.looseObject({ name: nonEmptyStringSchema }),
+    ]),
+  }),
+]);
 
 const messageDeltaSchema = z.object({
   delta: z.object({ stop_reason: z.unknown().optional() }).nullish(),
@@ -127,17 +148,10 @@ export async function parseMessagesMicrodollarUsageFromStream(
     name: 'messages-stream-processing',
     op: 'performance',
   });
-  const timeToFirstTokenSpan = startInactiveSpan({
-    name: 'time-to-first-token',
-    op: 'performance',
-  });
-
   let messageId: string | null = null;
   let model: string | null = null;
   let responseContent = '';
   let reportedError = statusCode >= 400;
-  const startedAt = performance.now();
-  let firstTokenReceived = false;
   let startUsage: MessagesApiUsage | null = null;
   let deltaUsage: MessagesApiUsage | null = null;
   let finish_reason: unknown = null;
@@ -145,18 +159,9 @@ export async function parseMessagesMicrodollarUsageFromStream(
   let inference_provider: string | null = null;
 
   const onEvent = (event: EventSourceMessage) => {
-    if (!firstTokenReceived) {
-      sentryRootSpan()?.setAttribute(
-        'messages.time_to_first_token_ms',
-        performance.now() - startedAt
-      );
-      firstTokenReceived = true;
-      timeToFirstTokenSpan.end();
-    }
-
     if (event.data === '[DONE]') {
       metadataCapture?.captureVercelMetadata('[DONE]');
-      return;
+      return false;
     }
 
     const payload: unknown = JSON.parse(event.data);
@@ -174,7 +179,7 @@ export async function parseMessagesMicrodollarUsageFromStream(
         logContext: { provider, inference_provider, messageId, model },
         sentryExtra: { kiloUserId, provider, messageId, model },
       });
-      return;
+      return false;
     }
 
     let eventProviderMetadata: VercelProviderMetaData | null | undefined;
@@ -209,6 +214,8 @@ export async function parseMessagesMicrodollarUsageFromStream(
       inference_provider =
         eventProviderMetadata.gateway?.routing?.finalProvider ?? inference_provider;
     }
+
+    return generatedOutputEventSchema.safeParse(payload).success;
   };
 
   const { wasAborted, malformedEventCount, timing } = await drainSseStream(
@@ -216,6 +223,7 @@ export async function parseMessagesMicrodollarUsageFromStream(
     onEvent,
     streamProcessingSpan,
     requestStartedAt,
+    'messages.time_to_first_token_ms',
     () => ({ kiloUserId, provider, messageId, model })
   );
 
@@ -235,9 +243,7 @@ export async function parseMessagesMicrodollarUsageFromStream(
     responseContent,
     inference_provider,
     finish_reason,
-    upstream_id: extractVercelUpstreamId(providerMetadata),
     latency: timing.latency,
-    moderation_latency: null,
     generation_time: timing.generation_time,
     streamed: true,
     cancelled: null,
@@ -275,10 +281,8 @@ export function parseMessagesMicrodollarUsageFromString(
     model: getVercelResolvedModel(providerMetadata) ?? responseJson.model ?? null,
     responseContent,
     inference_provider,
-    upstream_id: extractVercelUpstreamId(providerMetadata),
     finish_reason,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: false,
     cancelled: null,
@@ -289,32 +293,18 @@ export function parseMessagesMicrodollarUsageFromString(
   return { ...coreProps, ...costs };
 }
 
+export function extractMessagesSystemPromptText(body: GatewayMessagesRequest): string {
+  return typeof body.system === 'string'
+    ? body.system
+    : Array.isArray(body.system)
+      ? body.system.map(b => b.text).join('\n')
+      : '';
+}
+
 export function extractMessagesPromptInfo(body: GatewayMessagesRequest): PromptInfo {
-  const systemContent =
-    typeof body.system === 'string'
-      ? body.system
-      : Array.isArray(body.system)
-        ? body.system.map(b => b.text).join('\n')
-        : '';
-
-  const lastUserMessage = body.messages.filter(m => m.role === 'user').at(-1);
-
-  let userPrompt = '';
-  if (lastUserMessage) {
-    const content = lastUserMessage.content;
-    if (typeof content === 'string') {
-      userPrompt = content;
-    } else {
-      userPrompt = content
-        .filter((c): c is { type: 'text'; text: string } => c != null && c.type === 'text')
-        .map(c => c.text)
-        .join('\n');
-    }
-  }
-
+  const systemPrompt = extractMessagesSystemPromptText(body);
   return {
-    system_prompt_prefix: systemContent.slice(0, 100),
-    system_prompt_length: systemContent.length,
-    user_prompt_prefix: userPrompt.slice(0, 100),
+    system_prompt_length: systemPrompt.length,
+    system_prompt_kind: classifySystemPrompt(systemPrompt),
   };
 }

@@ -27,6 +27,10 @@ export const requests = sqliteTable(
     cloud_agent_session_id: text('cloud_agent_session_id'),
     error_message: text('error_message'),
     trigger_source: text('trigger_source').notNull().default('webhook'),
+    /** SHA-256 hex of the callback capability (src/util/callback-capability.ts); never the value. */
+    callback_capability_hash: text('callback_capability_hash'),
+    /** When the callback capability stops admitting, in Unix milliseconds. */
+    callback_capability_expires_at: integer('callback_capability_expires_at'),
   },
   table => [
     index('idx_requests_timestamp').on(sql`${table.timestamp} desc`),
@@ -48,6 +52,7 @@ export const triggerConfig = sqliteTable('trigger_config', {
   created_at: text('created_at').notNull(),
   is_active: integer('is_active').notNull().default(1),
   target_type: text('target_type').notNull().default('cloud_agent'),
+  cloud_agent_session_id: text('cloud_agent_session_id'),
   kiloclaw_instance_id: text('kiloclaw_instance_id'),
   github_repo: text('github_repo'),
   mode: text('mode'),

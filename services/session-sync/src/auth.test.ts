@@ -1,5 +1,13 @@
 import { signKiloToken, type SignKiloTokenExtra } from '@kilocode/worker-utils/kilo-token';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
+import { createUtsUserGate } from '@kilocode/worker-uts-auth';
+import {
+  FIXTURE_CLIENT,
+  FIXTURE_REVOKED_SESSION,
+  createUtsFixture,
+  fixtureScopeRegistry,
+  type FixtureClaims,
+} from '@kilocode/worker-uts-auth/testing';
 import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +19,7 @@ const USER = 'oauth/google:synthetic-user';
 const ORGANIZATION = '00000000-0000-4000-8000-000000000001';
 const PEPPER = 'synthetic-pepper';
 const FIVE_YEARS = 157_680_000;
+const THIRTY_DAYS = 30 * 24 * 60 * 60;
 // Nothing listens on port 1, so any database access fails like an outage.
 const UNREACHABLE_DATABASE = 'postgresql://synthetic:synthetic@127.0.0.1:1/none';
 
@@ -72,15 +81,19 @@ async function errorCode(result: unknown): Promise<{ status: number; code: unkno
 async function legacyApiToken(
   options: { lifetime?: number; env?: string; extra?: SignKiloTokenExtra } = {}
 ): Promise<string> {
-  const { token } = await signKiloToken({
-    userId: USER,
-    pepper: PEPPER,
-    secret: NEXTAUTH_SECRET,
-    expiresInSeconds: options.lifetime ?? FIVE_YEARS,
+  // Signed directly: the default is the five-year lifetime that `signKiloToken`
+  // no longer mints and the exchange must keep accepting.
+  return new SignJWT({
+    version: 3,
+    kiloUserId: USER,
+    apiTokenPepper: PEPPER,
     env: options.env ?? 'development',
-    extra: options.extra ?? { deviceAuthRequestCode: 'SYNTH-0001' },
-  });
-  return token;
+    ...(options.extra ?? { deviceAuthRequestCode: 'SYNTH-0001' }),
+    iat: nowSeconds(),
+    exp: nowSeconds() + (options.lifetime ?? FIVE_YEARS),
+  })
+    .setProtectedHeader({ alg: 'HS256' })
+    .sign(new TextEncoder().encode(NEXTAUTH_SECRET));
 }
 
 afterEach(() => {
@@ -162,7 +175,7 @@ describe('authorize', () => {
   it('retries a failed secret fetch and caches only the resolved value', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const get = vi
-      .fn<() => Promise<string | null>>()
+      .fn<() => Promise<string>>()
       .mockRejectedValueOnce(new Error('secret store unavailable'))
       .mockResolvedValue(GRANT_SECRET);
     const bindingEnv = env({ SESSION_SYNC_SECRET: { get } });
@@ -215,7 +228,7 @@ describe('exchange', () => {
             userId: USER,
             pepper: PEPPER,
             secret: `${NEXTAUTH_SECRET}-forged`,
-            expiresInSeconds: FIVE_YEARS,
+            expiresInSeconds: THIRTY_DAYS,
             env: 'development',
           })
         ).token,
@@ -300,7 +313,7 @@ describe('exchange', () => {
           await signKiloToken({
             userId: USER,
             secret: NEXTAUTH_SECRET,
-            expiresInSeconds: FIVE_YEARS,
+            expiresInSeconds: THIRTY_DAYS,
             env: 'development',
           })
         ).token,
@@ -329,7 +342,7 @@ describe('exchange', () => {
       'a device credential with an unknown lifetime',
       () =>
         legacyApiToken({
-          lifetime: 30 * 24 * 3600,
+          lifetime: 7 * 24 * 3600,
           extra: { deviceSessionId: '00000000-0000-4000-8000-000000000002' },
         }),
       403,
@@ -338,6 +351,43 @@ describe('exchange', () => {
   ])('rejects %s before any account lookup', async (_name, token, status, code) => {
     const response = await exchange(exchangeRequest(await token()), env());
     expect(await errorCode(response)).toEqual({ status, code });
+  });
+
+  it.each<[string, () => Promise<string>]>([
+    ['a five-year API credential', () => legacyApiToken()],
+    ['a 30-day API credential', () => legacyApiToken({ lifetime: THIRTY_DAYS })],
+    [
+      'a 30-day API credential minted by the shared signer',
+      async () =>
+        (
+          await signKiloToken({
+            userId: USER,
+            pepper: PEPPER,
+            secret: NEXTAUTH_SECRET,
+            expiresInSeconds: THIRTY_DAYS,
+            env: 'development',
+            extra: { deviceAuthRequestCode: 'SYNTH-0001' },
+          })
+        ).token,
+    ],
+    [
+      'a five-year device credential',
+      () => legacyApiToken({ extra: { deviceSessionId: '00000000-0000-4000-8000-000000000002' } }),
+    ],
+    [
+      'a 30-day device credential',
+      () =>
+        legacyApiToken({
+          lifetime: THIRTY_DAYS,
+          extra: { deviceSessionId: '00000000-0000-4000-8000-000000000002' },
+        }),
+    ],
+  ])('admits %s to the account lookup', async (_name, token) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // The only database here is unreachable, so reaching it proves the
+    // credential passed every check that precedes the account lookup.
+    const response = await exchange(exchangeRequest(await token()), env());
+    expect(await errorCode(response)).toEqual({ status: 503, code: 'auth_unavailable' });
   });
 
   it('reports an account database outage as unavailable without logging secrets', async () => {
@@ -388,5 +438,208 @@ it('limits a verified exchange account before SQL and supplies retry instruction
   expect(response.headers.get('Retry-After')).toBe('60');
   expect(await response.json()).toMatchObject({
     error: { code: 'rate_limited', retryAt: expect.any(Number) },
+  });
+});
+
+describe('exchange with a UTS access token', () => {
+  const SCOPE = 'session-sync:grants.exchange';
+  const OTHER_ORGANIZATION = '00000000-0000-4000-8000-000000000002';
+  const gate = createUtsUserGate({
+    audience: 'session-sync',
+    resourceOriginOf: () => 'https://session-sync.kiloapps.io',
+    routes: {
+      exchange: { scope: SCOPE, requiresSession: true, org: 'forbidden' },
+      organizationExchange: { scope: SCOPE, requiresSession: true, org: 'required' },
+    },
+    scopeRegistry: fixtureScopeRegistry({ [SCOPE]: { allowedClients: [FIXTURE_CLIENT] } }),
+  });
+  const fixture = createUtsFixture();
+
+  async function utsExchange(
+    claims: Partial<FixtureClaims> = {},
+    overrides: Partial<AuthEnv> = {},
+    organizationID?: string
+  ): Promise<Response> {
+    const { feed, mint } = await fixture;
+    const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: USER, ...claims });
+    const pending: Promise<unknown>[] = [];
+    const body = organizationID === undefined ? undefined : { version: 1, organizationID };
+    const response = await exchange(
+      exchangeRequest(token, body),
+      env({ USER_BEARER_ACCEPT: 'legacy-and-uts', UTS_FEED: feed, ...overrides }),
+      { waitUntil: promise => void pending.push(promise) },
+      gate
+    );
+    await Promise.allSettled(pending);
+    return response;
+  }
+
+  it('admits a session-bound personal token to the account lookup', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // The only database here is unreachable, so reaching it proves the token passed the gate.
+    expect(await errorCode(await utsExchange())).toEqual({ status: 503, code: 'auth_unavailable' });
+  });
+
+  it('admits a token bound to the organization the body names to the account lookup', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const response = await utsExchange({ org: ORGANIZATION }, {}, ORGANIZATION);
+    expect(await errorCode(response)).toEqual({ status: 503, code: 'auth_unavailable' });
+  });
+
+  it.each<[string, Partial<FixtureClaims>, string | undefined]>([
+    ['a personal token naming an organization', {}, ORGANIZATION],
+    ['a token bound to another organization', { org: OTHER_ORGANIZATION }, ORGANIZATION],
+    ['an organization-bound token naming no organization', { org: ORGANIZATION }, undefined],
+  ])('refuses %s with 403 before the account lookup', async (_name, claims, organizationID) => {
+    const limit = vi.fn(async () => ({ success: true }));
+    const overrides = { EXCHANGE_ACCOUNT_LIMITER: { limit } };
+    const response = await utsExchange(claims, overrides, organizationID);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: 'org_mismatch' });
+    expect(limit).not.toHaveBeenCalled();
+  });
+
+  it('sends a UTS token to the legacy verifier, which refuses it, in legacy-only mode', async () => {
+    const response = await utsExchange({}, { USER_BEARER_ACCEPT: undefined });
+    expect(await errorCode(response)).toEqual({ status: 401, code: 'invalid_credential' });
+  });
+
+  it.each<[string, Partial<FixtureClaims>, number]>([
+    ['an organization-bound token', { org: ORGANIZATION }, 403],
+    ['a delegated token', { act: { sub: 'sandbox-1' } }, 403],
+    ['a token without a session', { sid: undefined }, 401],
+    ['a revoked session', { sid: FIXTURE_REVOKED_SESSION }, 401],
+    ['another audience', { aud: 'kilo-chat', scope: 'kilo-chat:chat.use' }, 403],
+    ['an unlisted client', { client_id: 'kilo-web' }, 403],
+  ])('refuses %s before the account lookup', async (_name, claims, status) => {
+    const limit = vi.fn(async () => ({ success: true }));
+    const response = await utsExchange(claims, { EXCHANGE_ACCOUNT_LIMITER: { limit } });
+    expect(response.status).toBe(status);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(limit).not.toHaveBeenCalled();
+  });
+
+  it('refuses a PAT, which never names a session', async () => {
+    const { feed } = await fixture;
+    const response = await exchange(
+      exchangeRequest(`kilo_pat_${'A'.repeat(49)}`),
+      env({ USER_BEARER_ACCEPT: 'uts-only', UTS_FEED: feed }),
+      undefined,
+      gate
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it('refuses a legacy credential in uts-only mode', async () => {
+    const response = await exchange(
+      exchangeRequest(await legacyApiToken()),
+      env({ USER_BEARER_ACCEPT: 'uts-only' }),
+      undefined,
+      gate
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it('limits the verified UTS subject before SQL', async () => {
+    const limit = vi.fn(async () => ({ success: false }));
+    const response = await utsExchange({}, { EXCHANGE_ACCOUNT_LIMITER: { limit } });
+    expect(response.status).toBe(429);
+    expect(limit).toHaveBeenCalledWith({ key: USER });
+  });
+
+  describe('without a bearer', () => {
+    const METADATA = 'https://session-sync.kiloapps.io/.well-known/oauth-protected-resource';
+    const UNAUTHENTICATED = {
+      error: { code: 'unauthenticated', message: 'A Kilo bearer credential is required' },
+    };
+
+    /**
+     * An exchange with no bearer. It must pass the IP limiter and then read no body, no secret
+     * (both fail the test if read) and nothing from the feed.
+     */
+    async function bareExchange(overrides: Partial<AuthEnv>, admitted = true) {
+      const { calls } = await fixture;
+      const feedCallsBefore = { ...calls };
+      const secret = {
+        get: vi.fn(async (): Promise<string> => {
+          throw new Error('a missing bearer read a secret');
+        }),
+      };
+      const limit = vi.fn(async () => ({ success: admitted }));
+      const request = exchangeRequest(undefined);
+      const response = await exchange(
+        request,
+        env({
+          NEXTAUTH_SECRET: secret,
+          SESSION_SYNC_SECRET: secret,
+          EXCHANGE_IP_LIMITER: { limit },
+          ...overrides,
+        }),
+        undefined,
+        gate
+      );
+      expect(limit).toHaveBeenCalledWith({ key: 'local' });
+      expect(request.bodyUsed).toBe(false);
+      expect(secret.get).not.toHaveBeenCalled();
+      expect(calls).toEqual(feedCallsBefore);
+      return response;
+    }
+
+    it.each([undefined, 'legacy-only'])(
+      'keeps the legacy answer exactly in mode %s',
+      async mode => {
+        const { feed } = await fixture;
+        const response = await bareExchange({ USER_BEARER_ACCEPT: mode, UTS_FEED: feed });
+        expect(response.status).toBe(401);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(response.headers.get('www-authenticate')).toBeNull();
+        expect(await response.json()).toEqual(UNAUTHENTICATED);
+      }
+    );
+
+    it.each(['legacy-and-uts', 'uts-only'])(
+      'names the served resource metadata in mode %s',
+      async mode => {
+        const { feed } = await fixture;
+        const response = await bareExchange({ USER_BEARER_ACCEPT: mode, UTS_FEED: feed });
+        expect(response.status).toBe(401);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(response.headers.get('www-authenticate')).toBe(
+          `Bearer resource_metadata="${METADATA}"`
+        );
+        expect(await response.json()).toEqual(UNAUTHENTICATED);
+      }
+    );
+
+    it('names no metadata in legacy-and-uts while the deployment does not serve it', async () => {
+      const response = await bareExchange({ USER_BEARER_ACCEPT: 'legacy-and-uts' });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+      expect(await response.json()).toEqual(UNAUTHENTICATED);
+    });
+
+    it('answers 500 naming no metadata in uts-only while UTS is unconfigured', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const response = await bareExchange({ USER_BEARER_ACCEPT: 'uts-only' });
+      expect(response.status).toBe(500);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+    });
+
+    it('keeps the disabled challenge, which names no metadata', async () => {
+      const { feed } = await fixture;
+      const response = await bareExchange({ USER_BEARER_ACCEPT: 'disabled', UTS_FEED: feed });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+    });
+
+    it('answers the IP limit before any challenge', async () => {
+      const { feed } = await fixture;
+      const response = await bareExchange(
+        { USER_BEARER_ACCEPT: 'uts-only', UTS_FEED: feed },
+        false
+      );
+      expect(response.status).toBe(429);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+    });
   });
 });

@@ -1,7 +1,9 @@
+import { RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from './index';
 import type { Env } from './publish-usage';
-import { usage } from './usage.test-fixture';
+import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
+import { usage, wireUsage } from './usage.test-fixture';
 import { enkryptMessage, enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 
@@ -50,6 +52,135 @@ afterEach(() => {
 });
 
 describe('usage consumer', () => {
+  it('keeps billing and valid routing fields when a sender uses an unknown code', async () => {
+    const { fetch } = setup();
+    fetch.mockImplementation(async () => acknowledgement());
+    const msg = message({
+      ...usage,
+      metadata: { ...usage.metadata, task_type: 32767, risk_level: 3, model_switched: false },
+    });
+    await worker.queue(batch([msg]), env);
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(msg.retry).not.toHaveBeenCalled();
+    const body = fetch.mock.calls[0]?.[1]?.body;
+    if (typeof body !== 'string') throw new Error('Expected JSON writer body');
+    const forwarded = JSON.parse(body);
+    expect(forwarded.core).toEqual(toUsageRecordWireBody(usage).core);
+    expect(forwarded.metadata).toMatchObject({
+      task_type: null,
+      risk_level: 3,
+      model_switched: false,
+    });
+  });
+  it('forwards routing metadata and legacy nulls with the original cost', async () => {
+    const { fetch } = setup();
+    fetch.mockImplementation(async () => acknowledgement());
+    const legacy = structuredClone(usage);
+    for (const key of Object.keys(RoutingUsageMetadataSchema.shape)) {
+      delete (legacy.metadata as Record<string, unknown>)[key];
+    }
+    for (const body of [
+      legacy,
+      {
+        ...usage,
+        metadata: {
+          ...usage.metadata,
+          routing_mode_setting: 3,
+          fresh_pick_mode: 2,
+          routing_mode_source: 1,
+          routing_mode_override: 2,
+          fresh_pick_model: 'vendor/fresh',
+          fresh_pick_variant: null,
+          routing_candidates: [
+            {
+              model: 'vendor/fresh',
+              variant: null,
+              accuracy: 0,
+              avgCostUsd: 0,
+              estimatedRequestCostUsd: null,
+            },
+          ],
+          routing_candidate_count: 12,
+          task_type: 2,
+          subtask_type: 4,
+          routing_outcome: 2,
+          classification_source: 3,
+          switch_reason: 2,
+          model_switched: false,
+          requires_tools: false,
+          picked_model: 'vendor/pick',
+          parent_session_id: 'parent/local',
+        },
+      },
+    ]) {
+      const msg = message(body);
+      await worker.queue(batch([msg]), env);
+      expect(msg.ack).toHaveBeenCalledOnce();
+    }
+    const bodies = fetch.mock.calls.map(([, init]) => {
+      if (typeof init?.body !== 'string') throw new Error('Expected JSON writer body');
+      return JSON.parse(init.body);
+    });
+    expect(bodies[0].metadata).toMatchObject(RoutingUsageMetadataSchema.parse({}));
+    expect(bodies[1].metadata).toMatchObject({
+      routing_mode_setting: 3,
+      fresh_pick_mode: 2,
+      routing_mode_source: 1,
+      routing_mode_override: 2,
+      fresh_pick_model: 'vendor/fresh',
+      fresh_pick_variant: null,
+      routing_candidate_count: 12,
+      routing_candidates: [
+        {
+          model: 'vendor/fresh',
+          variant: null,
+          accuracy: 0,
+          avgCostUsd: 0,
+          estimatedRequestCostUsd: null,
+        },
+      ],
+      task_type: 2,
+      subtask_type: 4,
+      routing_outcome: 2,
+      classification_source: 3,
+      switch_reason: 2,
+      model_switched: false,
+      requires_tools: false,
+      picked_model: 'vendor/pick',
+      parent_session_id: 'parent/local',
+    });
+    for (const body of bodies) expect(body.metadata).not.toHaveProperty('sticky');
+    expect(bodies.map(body => body.core.cost)).toEqual([usage.core.cost, usage.core.cost]);
+  });
+  it('nulls malformed reporting fields independently while preserving billing', async () => {
+    const { fetch } = setup();
+    fetch.mockImplementation(async () => acknowledgement());
+    const malformed = Object.fromEntries(
+      Object.keys(RoutingUsageMetadataSchema.shape).map(key => [key, {}])
+    );
+    const msg = message({
+      ...usage,
+      metadata: {
+        ...usage.metadata,
+        ...malformed,
+        task_type: 2,
+        model_switched: false,
+        routing_candidate_count: 0,
+      },
+    });
+    await worker.queue(batch([msg]), env);
+    expect(msg.ack).toHaveBeenCalledOnce();
+    const body = fetch.mock.calls[0]?.[1]?.body;
+    if (typeof body !== 'string') throw new Error('Expected JSON writer body');
+    const forwarded = JSON.parse(body);
+    expect(forwarded.core).toEqual(toUsageRecordWireBody(usage).core);
+    expect(forwarded.metadata).toMatchObject({
+      ...RoutingUsageMetadataSchema.parse({}),
+      task_type: 2,
+      model_switched: false,
+      routing_candidate_count: 0,
+    });
+  });
   it('captures handler entry and slot wait for a later mixed-batch message', async () => {
     const { fetch, processingLogs } = setup();
     let monotonic = 100;
@@ -160,14 +291,16 @@ describe('usage consumer', () => {
     expect(messages[0].ack).not.toHaveBeenCalled();
     expect(messages[1].ack).not.toHaveBeenCalled();
     expect(processingLogs().filter(log => log.event === 'usage_ingest_processing')).toEqual([]);
-    expect(JSON.parse(fetch.mock.calls[0][1]?.body as string)).toEqual(usage);
+    expect(JSON.parse(fetch.mock.calls[0][1]?.body as string)).toEqual(wireUsage);
     clock.mockReturnValue(375);
     vi.spyOn(Date, 'now').mockReturnValue(timestamp + 2275);
     first.resolve(acknowledgement());
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
     expect(messages[0].ack).toHaveBeenCalledExactlyOnceWith();
     expect(messages[1].ack).not.toHaveBeenCalled();
-    expect(JSON.parse(fetch.mock.calls[1][1]?.body as string)).toEqual(secondEvent);
+    expect(JSON.parse(fetch.mock.calls[1][1]?.body as string)).toEqual(
+      toUsageRecordWireBody(secondEvent)
+    );
     clock.mockReturnValue(500);
     vi.spyOn(Date, 'now').mockReturnValue(timestamp + 2400);
     second.resolve(acknowledgement('duplicate', secondEvent.core.id));
@@ -288,7 +421,7 @@ describe('usage consumer', () => {
         );
       const msg = message({
         ...usage,
-        metadata: { ...usage.metadata, user_prompt_prefix: 'sensitive-prompt' },
+        metadata: { ...usage.metadata, http_user_agent: 'sensitive-prompt' },
         bouncer_usage_event: {
           request_id: 'sensitive-request-id',
           payload: { secret: 'sensitive-bouncer-payload' },
@@ -370,7 +503,7 @@ describe('usage consumer', () => {
       expect(input.ackAll).not.toHaveBeenCalled();
       expect(input.retryAll).not.toHaveBeenCalled();
       expect(fetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string))).toEqual(
-        events
+        events.map(toUsageRecordWireBody)
       );
       expect(
         processingLogs().find(
@@ -397,7 +530,7 @@ describe('usage consumer', () => {
         env.USAGE_WRITER_URL,
         'sensitive-response',
         'sensitive-client-error',
-        usage.metadata.user_prompt_prefix,
+        usage.metadata.http_user_agent,
       ]) {
         expect(serialized).not.toContain(sensitive);
       }
@@ -826,7 +959,7 @@ describe('native retry classification and launch budget', () => {
       for (const index of [2, 3, 4, 5]) expect(messages[index].ack).not.toHaveBeenCalled();
       expect(fetch).toHaveBeenCalledTimes(6);
       expect(fetch.mock.calls.map(([, options]) => JSON.parse(options?.body as string))).toEqual(
-        inputEvents
+        inputEvents.map(toUsageRecordWireBody)
       );
       expect(
         processingLogs().find(
@@ -1110,7 +1243,7 @@ describe('tagged Enkrypt usage messages', () => {
     expect(llm.ack).toHaveBeenCalledOnce();
     expect(enkrypt.ack).toHaveBeenCalledOnce();
     expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(init?.body as string)])).toEqual([
-      [env.USAGE_WRITER_URL, usage],
+      [env.USAGE_WRITER_URL, wireUsage],
       [enkryptWriterUrl, enkryptRecord],
     ]);
     const [llmOutcome, enkryptOutcome] = outcomes(processingLogs);
@@ -1200,6 +1333,31 @@ describe('tagged Exa usage messages', () => {
       expectNoRecordValues(logs);
     }
   );
+
+  it('ACKs a rejected outcome without a retry delay or a second delivery', async () => {
+    const { fetch, logs, processingLogs } = setup();
+    fetch.mockResolvedValue(exaAcknowledgement('rejected'));
+    const msg = message(exaMessage);
+    await worker.queue(batch([msg]), env);
+    expect(msg.ack).toHaveBeenCalledExactlyOnceWith();
+    expect(msg.retry).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      exaWriterUrl,
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(outcomes(processingLogs)).toEqual([
+      expect.objectContaining({
+        level: 'info',
+        outcome: 'rejected',
+        queue_action: 'ack',
+        usage_id: exaRecord.id,
+        usage_kind: 'exa_usage',
+      }),
+    ]);
+    expect(outcomes(processingLogs)[0]).not.toHaveProperty('retry_delay_seconds');
+    expect(outcomes(processingLogs)[0]).not.toHaveProperty('retry_class');
+    expectNoRecordValues(logs);
+  });
 
   it('retries an admission 429 with the admission delay and reports writer overload', async () => {
     const { fetch, logs, processingLogs } = setup();
@@ -1318,7 +1476,7 @@ describe('tagged Exa usage messages', () => {
     expect(enkrypt.ack).toHaveBeenCalledOnce();
     expect(exa.ack).toHaveBeenCalledOnce();
     expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(init?.body as string)])).toEqual([
-      [env.USAGE_WRITER_URL, usage],
+      [env.USAGE_WRITER_URL, wireUsage],
       [enkryptWriterUrl, enkryptRecord],
       [exaWriterUrl, exaRecord],
     ]);

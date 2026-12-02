@@ -5,6 +5,7 @@ import {
   createCloudAgentNextClient,
   createCloudAgentNextClientForModel,
   rethrowCloudAgentError,
+  rethrowCloudAgentInterruptError,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { isPublicRepoUrlEnabled } from '@/lib/cloud-agent-next/public-repo-url';
@@ -18,9 +19,10 @@ import {
   ensureOrganizationAccess,
   organizationMemberProcedure,
   organizationMemberMutationProcedure,
+  organizationMemberOnlyMutationProcedure,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { fetchAllGitHubRepositoriesForOrganization } from '@/lib/cloud-agent/github-integration-helpers';
-import { resolveGitHubIntegrationIdForRepository } from '@/lib/cloud-agent/github-integration-resolution';
+import { resolveGitHubPrepareParams } from '@/lib/cloud-agent-next/github-prepare-params';
 import {
   BitbucketOrganizationRepositoryListResultSchema,
   fetchBitbucketRepositoriesForOrganization,
@@ -127,13 +129,24 @@ import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-
 import { TRPCError } from '@trpc/server';
 import { getBalanceForOrganizationUser } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
-import { backgroundActivityInventorySchema } from '@kilocode/session-ingest-contracts';
+import {
+  agentBoardSchema,
+  backgroundActivityInventorySchema,
+} from '@kilocode/session-ingest-contracts';
 import { buildCloudAgentNextEligibility } from '../cloud-agent-next-eligibility';
 import {
   getWorktreeChangesOutputSchema,
   getWorktreeFileOutputSchema,
   refreshWorktreeChangesOutputSchema,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import {
+  deleteWorkspaceArtifactOutputSchema,
+  getWorkspaceArtifactDownloadUrlOutputSchema,
+  listWorkspaceArtifactsOutputSchema,
+  workspaceArtifactDeleteInputSchema,
+  workspaceArtifactDownloadInputSchema,
+  workspaceArtifactSessionInputSchema,
+} from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
 import { sessionReadTrpcError } from '@/lib/session-trpc-errors';
 
@@ -160,13 +173,13 @@ function buildTerminalUrl(params: {
   return `/terminal?${search.toString()}`;
 }
 
-function createTerminalTicket(params: {
+async function createTerminalTicket(params: {
   userId: string;
   organizationId: string;
   cloudAgentSessionId: string;
   ptyId: string;
 }) {
-  const signed = signStreamTicket({
+  const signed = await signStreamTicket({
     purpose: 'terminal',
     userId: params.userId,
     cloudAgentSessionId: params.cloudAgentSessionId,
@@ -290,6 +303,18 @@ const RestackWorktreeBranchInput = baseRestackWorktreeBranchNextSchema.extend({
   organizationId: z.uuid(),
 });
 
+const WorkspaceArtifactsInput = workspaceArtifactSessionInputSchema.extend({
+  organizationId: z.uuid(),
+});
+
+const WorkspaceArtifactDownloadInput = workspaceArtifactDownloadInputSchema.extend({
+  organizationId: z.uuid(),
+});
+
+const WorkspaceArtifactDeleteInput = workspaceArtifactDeleteInputSchema.extend({
+  organizationId: z.uuid(),
+});
+
 const CreateTerminalInput = baseCreateTerminalNextSchema.extend({
   organizationId: z.uuid(),
 });
@@ -399,7 +424,10 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         modelId: input.model,
         organizationId: input.organizationId,
       });
-      const client = createCloudAgentNextClientForModel(authToken, eligibility);
+      const client = createCloudAgentNextClientForModel(authToken, {
+        ...eligibility,
+        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+      });
 
       const {
         gitlabProject,
@@ -419,7 +447,9 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           ? undefined
           : await resolveStackedWorkspaceSource({
               db,
-              client,
+              client: ctx.cloudAgentAuthority
+                ? { getSession: id => client.getSession(id, organizationId, stackOnWorktreeId) }
+                : client,
               userId: ctx.user.id,
               organizationId,
               worktreeId: stackOnWorktreeId,
@@ -534,30 +564,20 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         gitParams = { gitUrl: publicRepoUrl };
         repository = { platform: 'git', fullName: publicRepoUrl, canonicalUrl: publicRepoUrl };
       } else {
-        // The runtime's repository preflight runs only when the request names
-        // the integration that owns the repository, so resolve it for the
-        // caller's organization here. An explicitly supplied id wins, and an
-        // unresolvable repository stays unqualified (the previous behaviour)
-        // rather than refusing a request the runtime can still serve.
-        const resolvedIntegrationId =
-          githubIntegrationId ??
-          (githubRepo === undefined
-            ? null
-            : await resolveGitHubIntegrationIdForRepository(
-                { type: 'org', id: organizationId },
-                githubRepo
-              ));
-        gitParams = {
+        gitParams = await resolveGitHubPrepareParams({
+          userId: ctx.user.id,
+          organizationId,
           githubRepo,
-          githubIntegrationId: resolvedIntegrationId ?? undefined,
-          platform: PLATFORM.GITHUB,
-        };
+          ...(githubIntegrationId === undefined ? {} : { githubIntegrationId }),
+        });
         if (githubRepo) {
           repository = {
             platform: 'github',
             fullName: githubRepo,
             canonicalUrl: `https://github.com/${githubRepo}`,
-            ...(resolvedIntegrationId ? { githubIntegrationId: resolvedIntegrationId } : {}),
+            ...(gitParams.githubIntegrationId
+              ? { githubIntegrationId: gitParams.githubIntegrationId }
+              : {}),
           };
         }
       }
@@ -614,7 +634,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       }
     }),
 
-  createWorktreeChat: organizationMemberMutationProcedure
+  createWorktreeChat: organizationMemberOnlyMutationProcedure
     .input(CreateWorktreeChatInput)
     .output(baseCreateWorktreeChatNextOutputSchema)
     .mutation(({ ctx, input }) =>
@@ -622,6 +642,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         user: ctx.user,
         headersList: ctx.headersList,
         sourceKiloSessionId: input.sourceKiloSessionId,
+        cloudAgentSessionId: input.cloudAgentSessionId,
         operationKey: input.operationKey,
         kiloSessionId: input.kiloSessionId,
         organizationId: input.organizationId,
@@ -716,17 +737,17 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           modelId = undefined;
         }
       }
-      const client = createCloudAgentNextClientForModel(
-        authToken,
-        modelId
+      const client = createCloudAgentNextClientForModel(authToken, {
+        ...(modelId
           ? await computeCloudAgentNextBalanceCheckEligibility({
               fromDb: db,
               user: ctx.user,
               modelId,
               organizationId: input.organizationId,
             })
-          : { isFree: false, hasUserByokAvailable: false }
-      );
+          : { isFree: false, hasUserByokAvailable: false }),
+        ...(ctx.cloudAgentAuthority && { delegatedAuthority: true }),
+      });
 
       // Tokens are refreshed inside cloud-agent-next (GitHub App installation
       // for GitHub, GIT_TOKEN_SERVICE for managed GitLab). organizationId is
@@ -902,6 +923,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         organizationId: input.organizationId,
         cloudAgentSessionId: input.cloudAgentSessionId,
         operation: 'sync',
+        scoped: Boolean(ctx.cloudAgentAuthority),
       });
     }),
 
@@ -922,6 +944,72 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         organizationId: input.organizationId,
         cloudAgentSessionId: input.cloudAgentSessionId,
         operation: 'restack',
+        scoped: Boolean(ctx.cloudAgentAuthority),
+      });
+    }),
+
+  listWorkspaceArtifacts: organizationMemberProcedure
+    .input(WorkspaceArtifactsInput)
+    .output(listWorkspaceArtifactsOutputSchema)
+    .query(async ({ ctx, input }) => {
+      await assertOrganizationOwnsSession({
+        organizationId: input.organizationId,
+        userId: ctx.user.id,
+        cloudAgentSessionId: input.cloudAgentSessionId,
+      });
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      const client = createCloudAgentNextClient(authToken);
+      return await client.listWorkspaceArtifacts(
+        input.cloudAgentSessionId,
+        ctx.cloudAgentAuthority ? input.organizationId : undefined
+      );
+    }),
+
+  getWorkspaceArtifactDownloadUrl: organizationMemberProcedure
+    .input(WorkspaceArtifactDownloadInput)
+    .output(getWorkspaceArtifactDownloadUrlOutputSchema)
+    .query(async ({ ctx, input }) => {
+      await assertOrganizationOwnsSession({
+        organizationId: input.organizationId,
+        userId: ctx.user.id,
+        cloudAgentSessionId: input.cloudAgentSessionId,
+      });
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      const client = createCloudAgentNextClient(authToken);
+      return await client.getWorkspaceArtifactDownloadUrl(
+        input.cloudAgentSessionId,
+        input.relativePath,
+        ctx.cloudAgentAuthority ? input.organizationId : undefined
+      );
+    }),
+
+  deleteWorkspaceArtifact: organizationMemberProcedure
+    .input(WorkspaceArtifactDeleteInput)
+    .output(deleteWorkspaceArtifactOutputSchema)
+    .mutation(async ({ ctx, input }) => {
+      await assertOrganizationOwnsSession({
+        organizationId: input.organizationId,
+        userId: ctx.user.id,
+        cloudAgentSessionId: input.cloudAgentSessionId,
+      });
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      const client = createCloudAgentNextClient(authToken);
+      return await client.deleteWorkspaceArtifact({
+        cloudAgentSessionId: input.cloudAgentSessionId,
+        relativePath: input.relativePath,
+        expectedHash: input.expectedHash,
       });
     }),
 
@@ -947,7 +1035,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           cols: input.cols,
           rows: input.rows,
         });
-        const terminalTicket = createTerminalTicket({
+        const terminalTicket = await createTerminalTicket({
           userId: ctx.user.id,
           organizationId: input.organizationId,
           cloudAgentSessionId: input.cloudAgentSessionId,
@@ -994,7 +1082,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         });
       }
 
-      const { ticket, expiresAt } = signPreviewTicket({
+      const { ticket, expiresAt } = await signPreviewTicket({
         userId: ctx.user.id,
         port: input.port,
         organizationId: input.organizationId,
@@ -1052,7 +1140,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         cloudAgentSessionId: input.cloudAgentSessionId,
       });
 
-      return createTerminalTicket({
+      return await createTerminalTicket({
         userId: ctx.user.id,
         organizationId: input.organizationId,
         cloudAgentSessionId: input.cloudAgentSessionId,
@@ -1171,7 +1259,9 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       const workerOrganizationId =
         ctx.cloudAgentAuthority === undefined ? undefined : input.organizationId;
 
-      return await client.interruptSession(input.sessionId, workerOrganizationId);
+      return client
+        .interruptSession(input.sessionId, workerOrganizationId)
+        .catch(rethrowCloudAgentInterruptError);
     }),
 
   /**
@@ -1235,7 +1325,11 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       );
       const client = createCloudAgentNextClient(authToken);
 
-      return await client.cancelQueuedMessage(input.sessionId, input.messageId);
+      return await client.cancelQueuedMessage(
+        input.sessionId,
+        input.messageId,
+        ctx.cloudAgentAuthority ? input.organizationId : undefined
+      );
     }),
 
   answerQuestion: organizationMemberMutationProcedure
@@ -1253,11 +1347,16 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      return await client.answerQuestion({
-        sessionId: input.sessionId,
-        questionId: input.questionId,
-        answers: input.answers,
-      });
+      try {
+        return await client.answerQuestion({
+          sessionId: input.sessionId,
+          questionId: input.questionId,
+          answers: input.answers,
+          organizationId: ctx.cloudAgentAuthority ? input.organizationId : undefined,
+        });
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   rejectQuestion: organizationMemberMutationProcedure
@@ -1275,10 +1374,15 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      return await client.rejectQuestion({
-        sessionId: input.sessionId,
-        questionId: input.questionId,
-      });
+      try {
+        return await client.rejectQuestion({
+          sessionId: input.sessionId,
+          questionId: input.questionId,
+          organizationId: ctx.cloudAgentAuthority ? input.organizationId : undefined,
+        });
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   answerPermission: organizationMemberMutationProcedure
@@ -1325,7 +1429,10 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      return await client.getPendingInteractions(input.cloudAgentSessionId);
+      return await client.getPendingInteractions(
+        input.cloudAgentSessionId,
+        ctx.cloudAgentAuthority ? input.organizationId : undefined
+      );
     }),
 
   /**
@@ -1353,13 +1460,16 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           clock: ctx,
           message: SESSION_MESSAGES_UNAVAILABLE_MESSAGE,
           read: () =>
-            client.getSessionMessagesPage({
-              sessionId: input.sessionId,
-              kiloSessionId: input.kiloSessionId,
-              cursor: input.cursor,
-              limit: input.limit,
-              toolDisplay: input.toolDisplay,
-            }),
+            client.getSessionMessagesPage(
+              {
+                sessionId: input.sessionId,
+                kiloSessionId: input.kiloSessionId,
+                cursor: input.cursor,
+                limit: input.limit,
+                toolDisplay: input.toolDisplay,
+              },
+              ctx.cloudAgentAuthority ? input.organizationId : undefined
+            ),
         });
       } catch (error) {
         throw (
@@ -1395,6 +1505,30 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       return createCloudAgentNextClient(token).getBackgroundActivity(input.cloudAgentSessionId);
     }),
 
+  getAgentBoard: organizationMemberProcedure
+    .input(
+      z
+        .object({
+          cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/),
+          organizationId: z.string().uuid(),
+        })
+        .strict()
+    )
+    .output(agentBoardSchema.nullable())
+    .query(async ({ ctx, input }) => {
+      await assertOrganizationOwnsSession({
+        organizationId: input.organizationId,
+        userId: ctx.user.id,
+        cloudAgentSessionId: input.cloudAgentSessionId,
+      });
+      const token = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      return createCloudAgentNextClient(token).getAgentBoard(input.cloudAgentSessionId);
+    }),
+
   /** Complete stored details for an expanded tool preview; authorized on every read. */
   getSessionToolPartDetail: organizationMemberProcedure
     .input(GetSessionToolPartDetailInput)
@@ -1410,13 +1544,16 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         ctx.headersList,
         input.organizationId
       );
-      return createCloudAgentNextClient(authToken).getSessionToolPartDetail({
-        sessionId: input.sessionId,
-        kiloSessionId: input.kiloSessionId,
-        messageId: input.messageId,
-        partId: input.partId,
-        callId: input.callId,
-      });
+      return createCloudAgentNextClient(authToken).getSessionToolPartDetail(
+        {
+          sessionId: input.sessionId,
+          kiloSessionId: input.kiloSessionId,
+          messageId: input.messageId,
+          partId: input.partId,
+          callId: input.callId,
+        },
+        ctx.cloudAgentAuthority ? input.organizationId : undefined
+      );
     }),
 
   getSession: organizationMemberProcedure
@@ -1491,9 +1628,17 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           message: 'Session not found or access denied',
         });
       }
-      return await createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId)
-      ).getSandboxStatus(input.cloudAgentSessionId);
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      const client = createCloudAgentNextClient(authToken);
+      return await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Sandbox status is temporarily unavailable. Try again.',
+        read: () => client.getSandboxStatus(input.cloudAgentSessionId),
+      });
     }),
 
   checkEligibility: organizationMemberProcedure

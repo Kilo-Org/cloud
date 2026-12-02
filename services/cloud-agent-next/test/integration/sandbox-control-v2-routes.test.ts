@@ -42,6 +42,8 @@ import {
 } from './helpers/fake-credentials.js';
 import { createRuntimeProxyMintingPeer, FakeSessionPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
+import { pendingNativeStart } from './helpers/pending-native-start.js';
+import { supervisorStartup } from '../fixtures/supervisor-startup.js';
 import { waitFor } from './wait-for.js';
 
 const SANDBOX_ID = 'sbx__control_v2_routes';
@@ -162,6 +164,7 @@ function configuredPrepareInput(
         { name: 'profile-proof', content: 'SYNTHETIC_ENABLED_PROFILE_INSTRUCTION' },
       ],
       runtimeAgents: [{ slug: 'helper', name: 'Helper', config: {} }],
+      modelContextLimits: { 'example/model': 50_000 },
       kiloCommands: [{ name: 'review', template: 'Review the change' }],
     },
     credentials: { ...input.credentials, scopeId: 'shared-worktree' },
@@ -300,6 +303,7 @@ async function connectAndHello(
   options: {
     workspaceConfiguration?: boolean;
     runtimeInstructions?: boolean;
+    runtimeWebSearch?: boolean;
     runtimeHarness?: string;
   } = {}
 ): Promise<{ wrapper: FakeWrapper; credential: string; allocationId: string }> {
@@ -1047,25 +1051,42 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect((await readState(stub)).lastActivityAt).toBeGreaterThan(stale ?? 0);
   });
 
-  it('fails a preparing route at its attempt deadline', async () => {
-    const provider = createFakeProvider();
-    const { stub, peer } = await setup(provider);
-    await stub.prepare(prepareInput(SESSION));
-    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+  it.each(['connected', 'disconnected'])(
+    'cancels an expired route while %s and starts a new attempt',
+    async connectionState => {
+      const provider = createFakeProvider();
+      const { stub, peer } = await setup(provider);
+      await stub.prepare(prepareInput(SESSION));
+      await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+      const connection = await connectAndHello(provider);
+      expect(await connection.wrapper.next()).toMatchObject({ type: 'session.prepare' });
+      if (connectionState === 'disconnected') {
+        connection.wrapper.close();
+        await waitFor(async () => expect((await readState(stub)).kind).toBe('disconnected'));
+      }
 
-    const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
-    await setRouteDeadline(stub, SESSION, Date.now() - 1);
-    await runAlarm(stub);
+      const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
+      await setRouteDeadline(stub, SESSION, Date.now() - 1);
+      await runAlarm(stub);
+      const { wrapper } =
+        connectionState === 'connected' ? connection : await connectAndHello(provider);
+      expect(await wrapper.next()).toMatchObject({ type: 'session.release', sessionId: SESSION });
 
-    await waitFor(() =>
-      expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
-        state: 'failed',
-        attemptId,
-        reason: 'preparation_timeout',
-      })
-    );
-    expect((await readRouteRow(stub, SESSION))?.state).toBe('failed');
-  });
+      await waitFor(() =>
+        expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+          state: 'failed',
+          attemptId,
+          reason: 'preparation_timeout',
+        })
+      );
+      expect((await readRouteRow(stub, SESSION))?.state).toBe('failed');
+      await stub.prepare(prepareInput(SESSION));
+      const retried = await wrapper.next();
+      expect(retried).toMatchObject({ type: 'session.prepare', spec: { sessionId: SESSION } });
+      if (retried?.type !== 'session.prepare') throw new Error('expected preparation');
+      expect(retried.spec.attemptId).not.toBe(attemptId);
+    }
+  );
 
   it('records route lifecycle diagnostics at the route decision owner', async () => {
     const provider = createFakeProvider();
@@ -1082,6 +1103,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
         now: () => 5_000,
         routePreparationMs: 1_000,
         sendPrepare: () => {},
+        releasePreparation: () => {},
         notify: async () => {},
         issueGrant: async () => {
           throw new Error('unused');
@@ -1168,6 +1190,79 @@ describe('SandboxControlV2 routes and forwarding', () => {
         }),
       ])
     );
+  });
+
+  it.each(['ready', 'failed'] as const)(
+    'notifies all routes including the last preparing route when it becomes %s',
+    async lastState => {
+      const { stub } = await setup(createFakeProvider());
+      await runInDurableObject(stub, async (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const peer = new FakeSessionPeer();
+        const ctx = {
+          db,
+          notify: (sessionId, update) => peer.forSession(sessionId).onRoute(update),
+        } satisfies Pick<RouteContext, 'notify'> & { db: typeof db };
+        for (const [sessionId, routeState] of [
+          [SESSION, 'ready'],
+          [SESSION_NEXT, 'preparing'],
+          [SESSION_THIRD, 'preparing'],
+        ] as const) {
+          writeRoute(db, {
+            sessionId,
+            spec: routeSpec(sessionId),
+            grant: null,
+            credentialSource: null,
+            state: routeState,
+            attemptId: sessionId,
+            attemptDeadlineAt: 5_000,
+            reason: null,
+          });
+        }
+        await onRouteReady(ctx as RouteContext, SESSION_NEXT, true);
+        expect(peer.workspacePreparationSettled).toEqual([]);
+        if (lastState === 'ready') {
+          await onRouteReady(ctx as RouteContext, SESSION_THIRD, true);
+        } else {
+          await onRouteFailed(
+            ctx as RouteContext,
+            SESSION_THIRD,
+            'workspace_setup_failed',
+            undefined,
+            true
+          );
+        }
+        expect(peer.workspacePreparationSettled.toSorted()).toEqual([
+          SESSION,
+          SESSION_NEXT,
+          SESSION_THIRD,
+        ]);
+        await onRouteReady(ctx as RouteContext, SESSION_NEXT, true);
+        expect(peer.workspacePreparationSettled).toHaveLength(3);
+      });
+    }
+  );
+
+  it('notifies a surviving ready chat when release removes the last preparing sibling', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({ type: 'session.ready', sessionId: SESSION });
+    await waitFor(() => expect(peer.workspacePreparationSettled).toEqual([SESSION]));
+
+    for (const sessionId of [SESSION_NEXT, SESSION_THIRD]) {
+      await stub.prepare(prepareInput(sessionId));
+      await expect(wrapper.next()).resolves.toMatchObject({ type: 'session.prepare' });
+      expect((await readRouteRow(stub, sessionId))?.state).toBe('preparing');
+    }
+
+    await stub.release({ sessionId: SESSION_NEXT });
+    expect(peer.workspacePreparationSettled).toEqual([SESSION]);
+    await stub.release({ sessionId: SESSION_THIRD });
+    await waitFor(() => expect(peer.workspacePreparationSettled).toEqual([SESSION, SESSION]));
+    expect((await readRouteRow(stub, SESSION))?.state).toBe('ready');
   });
 
   it('fails an expired route immediately when the allocation stops', async () => {
@@ -1291,6 +1386,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(first.spec).not.toHaveProperty('setupCommands');
     expect(first.spec).not.toHaveProperty('runtimeAgents');
     expect(first.spec).not.toHaveProperty('runtimeInstructions');
+    expect(first.spec).not.toHaveProperty('modelContextLimits');
     expect(first.spec).not.toHaveProperty('kiloCommands');
     expect(first.spec).not.toHaveProperty('env');
     expect(first.workspace).toMatchObject({
@@ -1299,6 +1395,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
       ],
       setupCommands: ['echo shared'],
       runtimeAgents: [{ slug: 'helper', name: 'Helper', config: {} }],
+      modelContextLimits: { 'example/model': 50_000 },
       kiloCommands: [{ name: 'review', template: 'Review the change' }],
     });
 
@@ -1354,30 +1451,72 @@ describe('SandboxControlV2 routes and forwarding', () => {
     }
   );
 
-  it('binds sibling MCP credentials to the canonical workspace root rather than the attaching chat', async () => {
+  it.each([
+    { workspaceConfiguration: false, runtimeWebSearch: false, off: false },
+    { workspaceConfiguration: false, runtimeWebSearch: false, off: true },
+    { workspaceConfiguration: true, runtimeWebSearch: false, off: false },
+    { workspaceConfiguration: true, runtimeWebSearch: false, off: true },
+    { workspaceConfiguration: true, runtimeWebSearch: true, off: false },
+    { workspaceConfiguration: true, runtimeWebSearch: true, off: true },
+  ])(
+    'negotiates web search (attach: $workspaceConfiguration, capability: $runtimeWebSearch, off: $off)',
+    async ({ off, ...options }) => {
+      const preference = off
+        ? { webSearchDisabled: true as const }
+        : { webSearchProvider: 'parallel' as const };
+      const provider = createFakeProvider();
+      const { stub } = await setup(provider);
+      const input = configuredPrepareInput(SESSION, SHARED_DIRECTORY);
+      await stub.prepare({ ...input, spec: { ...input.spec, ...preference } });
+      const { wrapper } = await connectAndHello(provider, 'wr_search', {
+        ...options,
+        runtimeHarness: 'kilo2',
+      });
+      try {
+        const frame = await wrapper.next();
+        expect(frame?.type).toBe(
+          options.workspaceConfiguration ? 'session.attach' : 'session.prepare'
+        );
+        if (frame?.type !== 'session.attach' && frame?.type !== 'session.prepare') {
+          throw new Error('expected a preparation frame');
+        }
+        const workspace = frame.type === 'session.attach' ? frame.workspace : frame.spec;
+        if (options.runtimeWebSearch) {
+          expect(workspace).toMatchObject(preference);
+        } else {
+          expect(workspace).not.toHaveProperty('webSearchDisabled');
+          expect(workspace).not.toHaveProperty('webSearchProvider');
+        }
+        if (frame.type === 'session.attach') {
+          expect(frame.spec).not.toHaveProperty('webSearchDisabled');
+          expect(frame.spec).not.toHaveProperty('webSearchProvider');
+        }
+        expect(frame.spec.permission?.websearch).toBe(
+          !options.runtimeWebSearch && off ? 'deny' : undefined
+        );
+        wrapper.send({ type: 'session.ready', sessionId: SESSION });
+        await waitFor(async () => expect((await readRouteRow(stub, SESSION))?.state).toBe('ready'));
+      } finally {
+        wrapper.close();
+      }
+    }
+  );
+
+  it('binds sibling MCP credentials to the canonical workspace rather than the attaching chat', async () => {
     const root = 'workspace_12345678-1234-4234-8234-123456789abc';
     const scopeId = 'worktree_12345678-1234-4234-8234-123456789abc';
     const provider = createFakeProvider();
     const { stub } = await setup(provider);
-    const issuances: { sessionId: string; binding: unknown }[] = [];
+    const issuances: { ownerId: string; binding: unknown }[] = [];
     const grant = {
       url: 'https://mcp.kiloapps.io/mcp',
       token: 'workspace-root-grant',
       expiresAt: 1_900_000_000,
     };
     await runInDurableObject(stub, instance => {
-      const peerFor = instance.sessionPeerFor.bind(instance);
-      instance.sessionPeerFor = (ownerId, sessionId) => {
-        const peer = peerFor(ownerId, sessionId);
-        return peer
-          ? {
-              ...peer,
-              issueCloudAgentMcpGrant: async binding => {
-                issuances.push({ sessionId, binding });
-                return grant;
-              },
-            }
-          : null;
+      instance.cloudAgentMcpGrantFor = async (ownerId, binding) => {
+        issuances.push({ ownerId, binding });
+        return grant;
       };
     });
     for (const sessionId of [root, SESSION_NEXT]) {
@@ -1391,15 +1530,15 @@ describe('SandboxControlV2 routes and forwarding', () => {
       if (frame?.type !== 'session.attach') throw new Error('expected session.attach');
       expect(frame.credentials?.cloudAgentMcp).toEqual(grant);
     }
+    const binding = {
+      workspaceSessionId: root,
+      worktreeId: scopeId,
+      ownerId: 'user_123',
+      organizationId: 'org_123',
+    };
     expect(issuances).toEqual([
-      {
-        sessionId: root,
-        binding: { worktreeId: scopeId, ownerId: 'user_123', organizationId: 'org_123' },
-      },
-      {
-        sessionId: root,
-        binding: { worktreeId: scopeId, ownerId: 'user_123', organizationId: 'org_123' },
-      },
+      { ownerId: 'user_123', binding },
+      { ownerId: 'user_123', binding },
     ]);
   });
 
@@ -1668,6 +1807,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
       { name: 'profile-proof', content: 'SYNTHETIC_ENABLED_PROFILE_INSTRUCTION' },
     ]);
     expect(frame.spec.runtimeAgents).toEqual([{ slug: 'helper', name: 'Helper', config: {} }]);
+    expect(frame.spec.modelContextLimits).toEqual({ 'example/model': 50_000 });
     expect(frame.spec.kiloCommands).toEqual([{ name: 'review', template: 'Review the change' }]);
   });
 
@@ -2778,6 +2918,60 @@ describe('SandboxControlV2 routes and forwarding', () => {
     });
   });
 
+  it('interrupts native preparation before its probe completes and waits only for destroy', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    const native = await pendingNativeStart();
+    const provider = createFakeProvider();
+    provider.adapter.launch = async (ref, { env: launchEnv }) => {
+      provider.launchEnvs.push({ ...launchEnv });
+      await native.stub.launchWrapper({
+        allocationRef: ref,
+        command: supervisorStartup(),
+        env: {},
+        instance: 'standard-4',
+        nativeImage: 'runtime-free',
+      });
+      return { startSource: 'image' };
+    };
+    provider.adapter.stop = async ref => {
+      provider.stopCalls.push(ref);
+      return ref === null ? 'terminal' : native.stub.stop(ref);
+    };
+    const { stub } = await setup(provider);
+    try {
+      await stub.prepare(prepareInput(SESSION));
+      await waitFor(() => expect(native.container.probes).toBe(1));
+      expect((await readState(stub)).kind).toBe('creating');
+
+      await stub.cancelWorkspace({ sessionId: SESSION, requestedAt: Date.now() });
+      await stub.prepare({ ...prepareInput(SESSION), stopEpoch: 1 });
+
+      // The readiness read is still blocked. Destroy must already have started.
+      await waitFor(() => expect(native.container.destroys).toBe(1));
+      expect((await readState(stub)).kind).toBe('stopping');
+      expect(native.container.starts).toBe(1);
+      expect(provider.createCalls).toBe(1);
+
+      native.releaseDestroy();
+      await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
+      expect(native.container.starts).toBe(2);
+      const replacement = await readState(stub);
+      expect(replacement.providerRef).toBe(provider.refs[1]);
+
+      native.releaseProbe();
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect((await readState(stub)).allocationId).toBe(replacement.allocationId);
+      expect(native.container.starts).toBe(2);
+      const diagnostics = fields.mock.calls.map(([record]) => record.diagnosticEvent);
+      expect(diagnostics).toContain('launch_interrupted');
+      expect(diagnostics).not.toContain('create_failed');
+      expect(diagnostics).not.toContain('snapshot_launch_failed');
+    } finally {
+      native.releaseProbe();
+      native.releaseDestroy();
+    }
+  });
+
   it('returns at once and stores a new route when prepare runs during stopping', async () => {
     const provider = createFakeProvider({ gateStop: true });
     const { stub } = await setup(provider);
@@ -2943,7 +3137,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     });
   });
 
-  it('delivers route, events, and outcome notifications in order', async () => {
+  it('delivers route, workspace settlement, events, and outcome notifications in order', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);
     await stub.prepare(prepareInput(SESSION));
@@ -2970,9 +3164,10 @@ describe('SandboxControlV2 routes and forwarding', () => {
       lastMessageId: 'm1',
     });
 
-    await waitFor(() => expect(peer.received).toHaveLength(before + 3));
+    await waitFor(() => expect(peer.received).toHaveLength(before + 4));
     expect(peer.received.slice(before).map(entry => entry.kind)).toEqual([
       'route',
+      'workspace-preparation-settled',
       'events',
       'outcome',
     ]);

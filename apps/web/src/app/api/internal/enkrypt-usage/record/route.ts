@@ -1,10 +1,16 @@
+import { taggedWriterDb } from '@kilocode/web-shared/lib/drizzle';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
-import { authorizeInternalApiRequest } from '@/lib/internal-api-auth';
+import { authorizeUsageRecordRequest } from '@/lib/usage-record-auth';
 import { describeDatabaseError } from '@kilocode/web-shared/lib/ai-gateway/usage-record-diagnostics';
-import { queueWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
+import { taggedWriterAdmission } from '@kilocode/web-shared/lib/ai-gateway/usage-writer-admission';
 import { recordEnkryptUsageLocally } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
-import { EnkryptUsageWriteSchema, type EnkryptUsageWriteResponse } from '@kilocode/usage-contracts';
+import {
+  ENKRYPT_USAGE_WRITE_PATH,
+  USAGE_CLASS_LIMIT_HEADER,
+  EnkryptUsageWriteSchema,
+  type EnkryptUsageWriteResponse,
+} from '@kilocode/usage-contracts';
 
 /** Receives `recordEnkryptUsageInPrimaryRegion` handoffs; must run next to the PostgreSQL primary. */
 export const preferredRegion = 'fra1';
@@ -14,8 +20,8 @@ export const maxDuration = 150;
 
 const QUEUE_ADMISSION_MAX_WAIT_MS = 250;
 
-export async function POST(request: NextRequest): Promise<NextResponse> {
-  const unauthorized = authorizeInternalApiRequest(request);
+export async function POST(request: NextRequest): Promise<Response> {
+  const unauthorized = await authorizeUsageRecordRequest(request, ENKRYPT_USAGE_WRITE_PATH);
   if (unauthorized) return unauthorized;
 
   let body: unknown;
@@ -40,21 +46,26 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   const admission =
     request.headers.get('x-usage-write-source') === 'queue'
-      ? await queueWriterAdmission.acquire('queue', usageId, {
+      ? await taggedWriterAdmission.acquire('queue', usageId, {
           maxWaitMs: QUEUE_ADMISSION_MAX_WAIT_MS,
           signal: request.signal,
-          writerClass: 'non_llm',
         })
       : null;
   if (admission && !admission.admitted) {
     return NextResponse.json(
       { error: 'Usage writer overloaded', reason: admission.reason },
-      { status: 429 }
+      {
+        status: 429,
+        headers: admission.classOnly ? { [USAGE_CLASS_LIMIT_HEADER]: 'non_llm' } : undefined,
+      }
     );
   }
 
   try {
-    const status = await recordEnkryptUsageLocally(parsed.data);
+    const status = await recordEnkryptUsageLocally(
+      parsed.data,
+      admission ? taggedWriterDb : undefined
+    );
     return NextResponse.json({ status, usageId } satisfies EnkryptUsageWriteResponse);
   } catch (error) {
     console.error('[enkrypt-guardrail] failed to record usage in the primary region', {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import { after, NextRequest } from 'next/server';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { sendBalanceAlertEmail } from '@kilocode/web-shared/lib/email';
@@ -17,7 +17,9 @@ jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
   dispatchLowBalancePush: jest.fn().mockResolvedValue(undefined),
 }));
 
-function request(body: unknown, secret = INTERNAL_API_SECRET) {
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
+
+function request(body: unknown, secret = internalApiSecret) {
   return new NextRequest('http://localhost/api/internal/organizations/compute-balance-alert', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Internal-Secret': secret },

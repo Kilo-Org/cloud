@@ -2,9 +2,17 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   // Test configuration - stripped down for vitest-pool-workers
   "name": "cloudflare-webhook-agent-ingest-test",
-  "main": "src/index.ts",
+  "main": "test/__tests__/callback-test-worker.ts",
   "compatibility_date": "2025-09-27",
-  "compatibility_flags": ["nodejs_compat", "service_binding_extra_handlers"],
+  // Same flag and reason as wrangler.jsonc: the STS callback check verifies with jose before
+  // 2026-03-03, where a caught verification failure is otherwise reported as unhandled.
+  "compatibility_flags": [
+    "nodejs_compat",
+    "service_binding_extra_handlers",
+    "unhandled_rejection_after_microtask_checkpoint",
+  ],
+  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
+  "vars": { "WORKER_URL": "https://cloud-agent.test" },
 
   // Durable Objects
   "durable_objects": {
@@ -13,6 +21,7 @@
         "name": "TRIGGER_DO",
         "class_name": "TriggerDO",
       },
+      { "name": "SANDBOX_SESSION", "class_name": "SandboxSessionV2" },
     ],
   },
 
@@ -20,7 +29,7 @@
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": ["TriggerDO"],
+      "new_sqlite_classes": ["TriggerDO", "SandboxSessionV2"],
     },
   ],
 
@@ -31,7 +40,10 @@
         "binding": "WEBHOOK_DELIVERY_QUEUE",
         "queue": "webhook-delivery-queue-test",
       },
+      { "binding": "CALLBACK_QUEUE", "queue": "callback-settlement-test" },
+      { "binding": "CLOUD_AGENT_REPORT_QUEUE", "queue": "callback-settlement-report-test" },
     ],
+    "consumers": [{ "queue": "callback-settlement-test", "max_batch_size": 1, "max_retries": 2 }],
   },
 
   // Note: No service bindings or secrets for tests

@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
+import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
 import {
   eq,
   and,
@@ -39,14 +40,19 @@ import {
   type PublishCloudAgentSessionStatusParams,
   recordCloudAgentSessionHarnessSchema,
   type RecordCloudAgentSessionHarnessParams,
-  cloudAgentSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeDeletionManifestSchema,
   cloudAgentWorktreeDeletionSchema,
+  beginCloudAgentWorktreeDeletionSchema,
   cloudAgentWorktreeLocationSchema,
   recordCloudAgentWorktreeCleanupSchema,
   canDestroyCloudAgentWorktreeSandboxSchema,
   retireCloudAgentWorktreeIfSoleMemberSchema,
+  setGeneratedTitleForCloudAgentSchema,
+  canGenerateTitleForCloudAgentSchema,
+  type BeginCloudAgentWorktreeDeletionParams,
+  type SetGeneratedTitleForCloudAgentParams,
+  type CanGenerateTitleForCloudAgentParams,
   type CloudAgentWorktreeDeletionParams,
   type RecordCloudAgentWorktreeCleanupParams,
   type CanDestroyCloudAgentWorktreeSandboxParams,
@@ -135,21 +141,13 @@ import { clearSessionLocalState } from './services/session-local-state';
 import { setCloudAgentSessionVersion } from './services/cloud-agent-session-version';
 import { applyReportedSessionTitle, reportSessionTitleSchema } from './services/session-title';
 import { applyMetadataChanges } from './ingest/metadata';
+import { laterLastActivityAt } from './ingest/last-activity';
+import { higherTotalCostMicrodollars } from './ingest/total-cost';
+import { errorClass } from './util/error-class';
 
 const MAX_CLOUD_AGENT_ROOT_SESSION_TITLE_CHARACTERS = 512;
 const CLOUD_AGENT_ROOT_SESSION_IDENTITY_CONFLICT_ERROR =
   'Cloud Agent root session identity conflict';
-
-const setGeneratedTitleForCloudAgentSchema = z.object({
-  sessionId: sessionIdSchema,
-  kiloUserId: z.string().min(1),
-  cloudAgentSessionId: cloudAgentSessionIdSchema,
-  title: reportSessionTitleSchema.shape.title,
-});
-
-const canGenerateTitleForCloudAgentSchema = setGeneratedTitleForCloudAgentSchema.omit({
-  title: true,
-});
 
 type CliSessionsV2Row = typeof cli_sessions_v2.$inferSelect;
 
@@ -162,7 +160,10 @@ function databaseTimestampToMilliseconds(value: string): number {
 }
 
 function organizationMembershipJoin(kiloUserId: string) {
-  return organizationMembershipJoinCondition(kiloUserId, cli_sessions_v2.organization_id);
+  return organizationMembershipJoinCondition({
+    kiloUserId,
+    organizationIdColumn: cli_sessions_v2.organization_id,
+  });
 }
 
 function organizationJoin() {
@@ -174,7 +175,10 @@ function personalOrAccessibleOrganizationCondition() {
 }
 
 function worktreeOrganizationMembershipJoin(kiloUserId: string) {
-  return organizationMembershipJoinCondition(kiloUserId, cloud_agent_worktrees.organization_id);
+  return organizationMembershipJoinCondition({
+    kiloUserId,
+    organizationIdColumn: cloud_agent_worktrees.organization_id,
+  });
 }
 
 function worktreeOrganizationJoin() {
@@ -254,39 +258,100 @@ function destinationIdentityConflicts(
   );
 }
 
+function worktreeDeletionSqlState(error: unknown): string | null {
+  let current = error;
+  for (let depth = 0; depth < 5 && typeof current === 'object' && current !== null; depth++) {
+    const code = 'code' in current ? current.code : undefined;
+    if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code;
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return null;
+}
+
+async function withWorktreeDeletionDiagnostic<T>(
+  method: keyof SessionIngestRpcMethods,
+  worktreeId: string,
+  run: () => Promise<T>
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    try {
+      console.error({
+        event: 'cloud_agent_worktree_deletion_failed',
+        method,
+        worktreeId,
+        errorClass: errorClass(error),
+        sqlState: worktreeDeletionSqlState(error),
+      });
+    } catch {
+      // A thrown value can have getters that throw. Do not replace the RPC failure.
+    }
+    throw error;
+  }
+}
+
 export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIngestRpcMethods {
-  async beginCloudAgentWorktreeDeletion(params: CloudAgentWorktreeDeletionParams) {
-    return beginWorktreeDeletion(this.env, cloudAgentWorktreeDeletionSchema.parse(params));
+  #authorize(): void {
+    const mode = this.env.SESSION_INGEST_RPC_CALLER_ACCEPT;
+    if (mode === undefined || mode === '' || mode === 'open') return;
+    if (mode !== 'binding-only' || !cloudAgentBindingCaller.safeParse(this.ctx.props).success) {
+      throw new Error('Session Ingest RPC caller refused');
+    }
+  }
+
+  async beginCloudAgentWorktreeDeletion(params: BeginCloudAgentWorktreeDeletionParams) {
+    this.#authorize();
+    const parsed = beginCloudAgentWorktreeDeletionSchema.parse(params);
+    return withWorktreeDeletionDiagnostic(
+      'beginCloudAgentWorktreeDeletion',
+      parsed.worktreeId,
+      () => beginWorktreeDeletion(this.env, parsed)
+    );
   }
 
   async recordCloudAgentWorktreeCleanup(params: RecordCloudAgentWorktreeCleanupParams) {
-    return recordWorktreeCleanup(this.env, recordCloudAgentWorktreeCleanupSchema.parse(params));
+    this.#authorize();
+    const parsed = recordCloudAgentWorktreeCleanupSchema.parse(params);
+    return withWorktreeDeletionDiagnostic(
+      'recordCloudAgentWorktreeCleanup',
+      parsed.worktreeId,
+      () => recordWorktreeCleanup(this.env, parsed)
+    );
   }
 
   async completeCloudAgentWorktreeDeletion(params: CloudAgentWorktreeDeletionParams) {
-    return completeWorktreeDeletion(
-      this.env,
-      cloudAgentWorktreeDeletionSchema.parse(params),
-      this.ctx
+    this.#authorize();
+    const parsed = cloudAgentWorktreeDeletionSchema.parse(params);
+    return withWorktreeDeletionDiagnostic(
+      'completeCloudAgentWorktreeDeletion',
+      parsed.worktreeId,
+      () => completeWorktreeDeletion(this.env, parsed, this.ctx)
     );
   }
 
   async deleteCloudAgentWorktreeContent(params: CloudAgentWorktreeDeletionParams) {
-    return deleteWorktreeContent(
-      this.env,
-      cloudAgentWorktreeDeletionSchema.parse(params),
-      this.ctx
+    this.#authorize();
+    const parsed = cloudAgentWorktreeDeletionSchema.parse(params);
+    return withWorktreeDeletionDiagnostic(
+      'deleteCloudAgentWorktreeContent',
+      parsed.worktreeId,
+      () => deleteWorktreeContent(this.env, parsed, this.ctx)
     );
   }
 
   async canDestroyCloudAgentWorktreeSandbox(params: CanDestroyCloudAgentWorktreeSandboxParams) {
-    return canDestroyWorktreeSandbox(
-      this.env,
-      canDestroyCloudAgentWorktreeSandboxSchema.parse(params)
+    this.#authorize();
+    const parsed = canDestroyCloudAgentWorktreeSandboxSchema.parse(params);
+    return withWorktreeDeletionDiagnostic(
+      'canDestroyCloudAgentWorktreeSandbox',
+      parsed.worktreeId,
+      () => canDestroyWorktreeSandbox(this.env, parsed)
     );
   }
 
   async retireCloudAgentWorktreeIfSoleMember(params: RetireCloudAgentWorktreeIfSoleMemberParams) {
+    this.#authorize();
     return retireWorktreeIfSoleMember(
       this.env,
       retireCloudAgentWorktreeIfSoleMemberSchema.parse(params)
@@ -317,6 +382,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async createSessionForCloudAgent(
     params: CreateSessionForCloudAgentParams
   ): Promise<CreateSessionForCloudAgentResult> {
+    this.#authorize();
     const parsed = createSessionForCloudAgentSchema.parse(params);
 
     // The row and its worktree both carry this organization, so the create
@@ -368,7 +434,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       // before any clone write. A conflicting identity rejects without touching
       // the destination Durable Object or R2; a matching identity is an
       // idempotent retry that returns ready without re-cloning.
-      const existingDestination = await this.findExistingDestinationRootRow(parsed);
+      const existingDestination = await this.#findExistingDestinationRootRow(parsed);
       if (existingDestination) {
         if (destinationIdentityConflicts(existingDestination, parsed)) {
           return { status: 'rejected', code: 'destination_conflict' };
@@ -376,7 +442,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         return { status: 'ready', clone: { sessionId: parsed.sessionId, copiedItemCount: 0 } };
       }
 
-      const source = await this.findOwnedAccessibleSession({
+      const source = await this.#findOwnedAccessibleSession({
         kiloUserId: parsed.kiloUserId,
         kiloSessionId: parsed.cloneFromKiloSessionId,
       });
@@ -403,7 +469,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     let existingRow: CliSessionsV2Row | undefined;
     let persistedRow: CliSessionsV2Row | undefined;
     try {
-      const inserted = await this.insertCloudAgentRootSession(parsed, inputGitUrl);
+      const inserted = await this.#insertCloudAgentRootSession(parsed, inputGitUrl);
       existingRow = inserted.existingRow;
       persistedRow = inserted.persistedRow;
     } catch (error) {
@@ -416,7 +482,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         // Never clear that other session's Durable Object data.
         return { status: 'rejected', code: 'destination_conflict' };
       }
-      const committedRootSession = await this.reconcileCommittedRootSession(parsed);
+      const committedRootSession = await this.#reconcileCommittedRootSession(parsed);
       if (committedRootSession === 'matching') {
         return { status: 'ready', clone: { sessionId: parsed.sessionId, copiedItemCount } };
       }
@@ -479,7 +545,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
    * writing. Used by the clone pre-check so a claimed destination is detected
    * before any Durable Object or R2 mutation.
    */
-  private async findExistingDestinationRootRow(
+  async #findExistingDestinationRootRow(
     parsed: CreateSessionForCloudAgentParams
   ): Promise<CliSessionsV2Row | undefined> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
@@ -501,7 +567,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
    * Agent session. Runs the admission check and the identity-conflict check in
    * one short transaction. No Durable Object or R2 work runs inside it.
    */
-  private async insertCloudAgentRootSession(
+  async #insertCloudAgentRootSession(
     parsed: CreateSessionForCloudAgentParams,
     inputGitUrl: string | undefined
   ): Promise<{
@@ -584,7 +650,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
    * insert (e.g. a transient error after the write). Used to keep same-source
    * retries idempotent across clone finalization and row insertion.
    */
-  private async reconcileCommittedRootSession(
+  async #reconcileCommittedRootSession(
     parsed: CreateSessionForCloudAgentParams
   ): Promise<'matching' | 'conflict' | 'missing'> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
@@ -612,6 +678,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async publishCloudAgentSessionStatus(
     params: PublishCloudAgentSessionStatusParams
   ): Promise<void> {
+    this.#authorize();
     const input = publishCloudAgentSessionStatusSchema.parse(params);
     await applyMetadataChanges(
       this.env,
@@ -623,23 +690,62 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         ['statusTransitionId', input.transitionId],
       ]),
       this.ctx,
-      input.cloudAgentSessionId
+      input.cloudAgentSessionId,
+      { rename: input.rename, liveSummary: input.liveSummary }
     );
+    // The Session DO's clock can run ahead of the database, and the active-session list treats a
+    // future last_activity_at as live; no writer would lower it, so the report is clamped.
+    const activity =
+      input.lastActivityAt === undefined
+        ? undefined
+        : sql`LEAST(${input.lastActivityAt}::timestamptz, now())`;
+    const cost = input.totalCostMicrodollars;
+    if (activity === undefined && cost === undefined) return;
+    // Both columns only move forward, so a late publication cannot lower them. The predicate
+    // matches only when one of them advances, so a repeat writes no row version.
+    await getWorkerDb(this.env.HYPERDRIVE.connectionString)
+      .update(cli_sessions_v2)
+      .set({
+        ...(activity === undefined ? {} : { last_activity_at: laterLastActivityAt(activity) }),
+        ...(cost === undefined
+          ? {}
+          : { total_cost_microdollars: higherTotalCostMicrodollars(cost) }),
+      })
+      .where(
+        and(
+          eq(cli_sessions_v2.session_id, input.sessionId),
+          eq(cli_sessions_v2.kilo_user_id, input.kiloUserId),
+          eq(cli_sessions_v2.cloud_agent_session_id, input.cloudAgentSessionId),
+          or(
+            activity === undefined
+              ? undefined
+              : or(
+                  isNull(cli_sessions_v2.last_activity_at),
+                  lt(cli_sessions_v2.last_activity_at, activity)
+                ),
+            cost === undefined
+              ? undefined
+              : or(
+                  isNull(cli_sessions_v2.total_cost_microdollars),
+                  lt(cli_sessions_v2.total_cost_microdollars, cost)
+                )
+          )
+        )
+      );
   }
 
   async recordCloudAgentSessionHarness(
     params: RecordCloudAgentSessionHarnessParams
   ): Promise<boolean> {
+    this.#authorize();
     const input = recordCloudAgentSessionHarnessSchema.parse(params);
     return setCloudAgentSessionVersion(getWorkerDb(this.env.HYPERDRIVE.connectionString), input);
   }
 
-  async setGeneratedTitleForCloudAgent(params: {
-    sessionId: string;
-    kiloUserId: string;
-    cloudAgentSessionId: string;
-    title: string;
-  }): Promise<{ applied: boolean }> {
+  async setGeneratedTitleForCloudAgent(
+    params: SetGeneratedTitleForCloudAgentParams
+  ): Promise<{ applied: boolean }> {
+    this.#authorize();
     const parsed = setGeneratedTitleForCloudAgentSchema.parse(params);
     const input = reportSessionTitleSchema.parse({ title: parsed.title, generated: true });
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
@@ -664,11 +770,10 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     return { applied: true };
   }
 
-  async canGenerateTitleForCloudAgent(params: {
-    sessionId: string;
-    kiloUserId: string;
-    cloudAgentSessionId: string;
-  }): Promise<boolean> {
+  async canGenerateTitleForCloudAgent(
+    params: CanGenerateTitleForCloudAgentParams
+  ): Promise<boolean> {
+    this.#authorize();
     const parsed = canGenerateTitleForCloudAgentSchema.parse(params);
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
 
@@ -730,21 +835,23 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async resolveCloudAgentRootSessionForKiloSession(
     params: ResolveCloudAgentRootSessionForKiloSessionParams
   ): Promise<ResolveCloudAgentRootSessionForKiloSessionResult> {
+    this.#authorize();
     const parsed = resolveCloudAgentRootSessionSchema.parse(params);
-    const mapping = await this.findOwnedRootCloudAgentMapping(parsed);
+    const mapping = await this.#findOwnedRootCloudAgentMapping(parsed);
     return mapping ? { cloudAgentSessionId: mapping.cloudAgentSessionId } : null;
   }
 
   async getCloudAgentRootSessionSnapshot(
     params: GetCloudAgentRootSessionSnapshotParams
   ): Promise<GetCloudAgentRootSessionSnapshotResult> {
+    this.#authorize();
     const parsed = resolveCloudAgentRootSessionSchema.parse(params);
-    const mapping = await this.findOwnedRootCloudAgentMapping(parsed);
+    const mapping = await this.#findOwnedRootCloudAgentMapping(parsed);
     if (!mapping) {
       return null;
     }
 
-    return this.hydrateCloudAgentRootSessionSnapshot({
+    return this.#hydrateCloudAgentRootSessionSnapshot({
       kiloUserId: parsed.kiloUserId,
       kiloSessionId: parsed.kiloSessionId,
       cloudAgentSessionId: mapping.cloudAgentSessionId,
@@ -754,8 +861,9 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async getCloudAgentRootSessionMessages(
     params: GetCloudAgentRootSessionMessagesParams
   ): Promise<GetCloudAgentRootSessionMessagesResult> {
+    this.#authorize();
     const parsed = getCloudAgentRootSessionMessagesSchema.parse(params);
-    const mapping = await this.findOwnedRootCloudAgentMapping(parsed);
+    const mapping = await this.#findOwnedRootCloudAgentMapping(parsed);
     if (!mapping) {
       return null;
     }
@@ -791,8 +899,9 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
    * side of the check failed.
    */
   async getSessionMessages(params: GetSessionMessagesParams): Promise<GetSessionMessagesResult> {
+    this.#authorize();
     const parsed = getSessionMessagesSchema.parse(params);
-    const authorized = await this.findOwnedAccessibleSession(parsed);
+    const authorized = await this.#findOwnedAccessibleSession(parsed);
     if (!authorized) {
       return null;
     }
@@ -817,6 +926,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async listCloudAgentRootSessions(
     params: ListCloudAgentRootSessionsParams
   ): Promise<CloudAgentRootSessionsPage> {
+    this.#authorize();
     const parsed = listCloudAgentRootSessionsSchema.parse(params);
     const cursor = parsed.cursor ? decodeCloudAgentRootSessionsCursor(parsed.cursor) : undefined;
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
@@ -912,6 +1022,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async listCloudAgentWorkspaces(
     params: ListCloudAgentWorkspacesParams
   ): Promise<CloudAgentWorkspacesPage> {
+    this.#authorize();
     const parsed = listCloudAgentWorkspacesSchema.parse(params);
     const cursor = parsed.cursor ? decodeCloudAgentWorkspacesCursor(parsed.cursor) : undefined;
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
@@ -954,7 +1065,8 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         organizationId: cli_sessions_v2.organization_id,
         name: cloud_agent_worktrees.name,
         gitUrl: canonicalGitUrl,
-        gitBranch: sql<
+        worktreeGitBranch: cloud_agent_worktrees.git_branch,
+        rootSessionGitBranch: sql<
           string | null
         >`(array_agg(${cli_sessions_v2.git_branch} order by ${cli_sessions_v2.created_at}, ${cli_sessions_v2.session_id}) filter (where ${cli_sessions_v2.git_branch} is not null))[1]`,
         profileId: sql<
@@ -993,6 +1105,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         cli_sessions_v2.kilo_user_id,
         cli_sessions_v2.organization_id,
         cloud_agent_worktrees.name,
+        cloud_agent_worktrees.git_branch,
         cloud_agent_worktrees.created_at,
         cloud_agent_worktrees.updated_at,
         cloud_agent_worktrees.deletion_started_at
@@ -1011,7 +1124,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       ...row,
       workspaceId: cloudAgentWorktreeIdSchema.parse(row.workspaceId),
     }));
-    const sessionsByWorkspace = await this.listWorkspaceRootSessions({
+    const sessionsByWorkspace = await this.#listWorkspaceRootSessions({
       kiloUserId: parsed.kiloUserId,
       workspaceIds: parsedRows.map(row => row.workspaceId),
       limit: parsed.sessionLimit,
@@ -1026,7 +1139,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         name: row.name,
         repositoryProvider: repositoryProvider(row.gitUrl),
         gitUrl: safeGitUrl(row.gitUrl),
-        gitBranch: safeGitBranch(row.gitBranch),
+        gitBranch: safeGitBranch(row.worktreeGitBranch) ?? safeGitBranch(row.rootSessionGitBranch),
         profileId: row.profileId,
         deletionState: row.deletionStartedAt === null ? 'active' : 'deleting',
         created: databaseTimestampToMilliseconds(row.createdAt),
@@ -1052,6 +1165,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async getCloudAgentWorkspace(
     params: GetCloudAgentWorkspaceParams
   ): Promise<GetCloudAgentWorkspaceResult> {
+    this.#authorize();
     const parsed = getCloudAgentWorkspaceSchema.parse(params);
     const page = await this.listCloudAgentWorkspaces({
       kiloUserId: parsed.kiloUserId,
@@ -1061,7 +1175,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     });
     const workspace = page.items.find(item => item.workspaceId === parsed.workspaceId);
     if (!workspace)
-      return this.getDeletedCloudAgentWorkspace(parsed.kiloUserId, parsed.workspaceId);
+      return this.#getDeletedCloudAgentWorkspace(parsed.kiloUserId, parsed.workspaceId);
     if (!parsed.sessionCursor) return workspace;
 
     const sessions = await this.listCloudAgentRootSessions({
@@ -1080,6 +1194,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async getCloudAgentWorkspaceStatus(
     params: GetCloudAgentWorkspaceStatusParams
   ): Promise<GetCloudAgentWorkspaceStatusResult> {
+    this.#authorize();
     const parsed = getCloudAgentWorkspaceStatusSchema.parse(params);
     const workspace =
       parsed.authorizedWorkspace === undefined
@@ -1167,7 +1282,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     };
   }
 
-  private async getDeletedCloudAgentWorkspace(
+  async #getDeletedCloudAgentWorkspace(
     kiloUserId: string,
     workspaceId: GetCloudAgentWorkspaceParams['workspaceId']
   ): Promise<GetCloudAgentWorkspaceResult> {
@@ -1217,7 +1332,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     };
   }
 
-  private async listWorkspaceRootSessions(params: {
+  async #listWorkspaceRootSessions(params: {
     kiloUserId: string;
     workspaceIds: string[];
     limit: number;
@@ -1310,7 +1425,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     return output;
   }
 
-  private async hydrateCloudAgentRootSessionSnapshot(params: {
+  async #hydrateCloudAgentRootSessionSnapshot(params: {
     kiloUserId: string;
     kiloSessionId: string;
     cloudAgentSessionId: string;
@@ -1333,7 +1448,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     };
   }
 
-  private async findOwnedRootCloudAgentMapping(params: {
+  async #findOwnedRootCloudAgentMapping(params: {
     kiloUserId: string;
     kiloSessionId: string;
   }): Promise<{ cloudAgentSessionId: string } | null> {
@@ -1369,7 +1484,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
    * require a Cloud Agent mapping — it accepts any Kilo session kind so
    * remote CLI sessions and child sessions are also readable.
    */
-  private async findOwnedAccessibleSession(params: {
+  async #findOwnedAccessibleSession(params: {
     kiloUserId: string;
     kiloSessionId: string;
   }): Promise<{ kiloSessionId: string; organizationId: string | null } | null> {
@@ -1389,6 +1504,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
    * never cleared.
    */
   async deleteSessionForCloudAgent(params: DeleteSessionForCloudAgentParams): Promise<void> {
+    this.#authorize();
     const parsed = deleteSessionForCloudAgentSchema.parse(params);
     if (
       await isWorktreeSessionDeleting(
@@ -1430,7 +1546,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
           inspected.storedDestinationSessionId === parsed.sessionId);
       if (!matches) return;
 
-      await this.deleteRootSessionRow(parsed);
+      await this.#deleteRootSessionRow(parsed);
 
       const errors: string[] = [];
       try {
@@ -1487,7 +1603,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       }
     }
 
-    await this.deleteRootSessionRow(parsed);
+    await this.#deleteRootSessionRow(parsed);
 
     // Clear caches — best-effort; don't fail the delete if DOs are unavailable.
     const cacheErrors: string[] = [];
@@ -1543,6 +1659,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async deleteHostedWorkspaceSession(
     params: DeleteHostedWorkspaceSessionParams
   ): Promise<DeleteHostedWorkspaceSessionResult> {
+    this.#authorize();
     const parsed = deleteHostedWorkspaceSessionSchema.parse(params);
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     let outcome: Awaited<ReturnType<typeof deleteHostedWorkspaceSessionRows>>;
@@ -1596,6 +1713,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   async assertHostedWorkspaceSessionDeletable(
     params: AssertHostedWorkspaceSessionDeletableParams
   ): Promise<AssertHostedWorkspaceSessionDeletableResult> {
+    this.#authorize();
     const parsed = assertHostedWorkspaceSessionDeletableSchema.parse(params);
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     try {
@@ -1610,7 +1728,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
    * Delete the cli_sessions_v2 root row scoped to the user and emit the
    * session.deleted event when a row existed.
    */
-  private async deleteRootSessionRow(parsed: DeleteSessionForCloudAgentParams): Promise<void> {
+  async #deleteRootSessionRow(parsed: DeleteSessionForCloudAgentParams): Promise<void> {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
 
     const deletedRows = await db

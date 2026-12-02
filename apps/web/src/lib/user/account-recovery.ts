@@ -4,13 +4,21 @@ import { kilocode_users, user_auth_provider } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
+import {
+  enqueueUserAuthority,
+  providerRemovalEvent,
+  webAuthorityEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export type MagicLinkRecoveryResult = {
   removedProviders: AuthProviderId[];
   removedPasskeyCount: number;
   revokedDeviceSessionCount: number;
+  /** Identifies this reset by the browser-session pepper it installed, without revealing it. */
+  rotationId: string;
 };
 
 /**
@@ -28,10 +36,11 @@ export type MagicLinkRecoveryResult = {
 export async function resetAccountToMagicLink(
   kiloUserId: string
 ): Promise<MagicLinkRecoveryResult | null> {
+  const webSessionRotation = newPepperRotation();
   const outcome = await db.transaction(async tx => {
     const [user] = await tx
       .update(kilocode_users)
-      .set({ web_session_pepper: randomUUID(), api_token_pepper: randomUUID() })
+      .set({ web_session_pepper: webSessionRotation.pepper, api_token_pepper: randomUUID() })
       .where(eq(kilocode_users.id, kiloUserId))
       .returning({ id: kilocode_users.id });
     if (!user) return null;
@@ -39,13 +48,25 @@ export async function resetAccountToMagicLink(
     const removed = await tx
       .delete(user_auth_provider)
       .where(eq(user_auth_provider.kilo_user_id, kiloUserId))
-      .returning({ provider: user_auth_provider.provider });
+      .returning({
+        provider: user_auth_provider.provider,
+        provider_account_id: user_auth_provider.provider_account_id,
+      });
 
     const revokedSessionIds = await revokeUserSessions(tx, kiloUserId, {
       stepUp: 'account_recovery',
       deviceSession: 'account_recovery',
     });
-    const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId);
+    const actor = 'system:account-recovery';
+    if (webAuthorityEnabled()) {
+      await enqueueUserAuthority(
+        tx,
+        kiloUserId,
+        { kind: 'revoke', body: { actor, reason: 'account_recovery' } },
+        ...removed.map(row => providerRemovalEvent(row, actor))
+      );
+    }
+    const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId, actor);
 
     return {
       removedProviders: removed.map(row => row.provider),
@@ -64,6 +85,7 @@ export async function resetAccountToMagicLink(
     removedProviders: outcome.removedProviders,
     removedPasskeyCount: outcome.removedPasskeyCount,
     revokedDeviceSessionCount: outcome.revokedSessionIds.length,
+    rotationId: webSessionRotation.rotationId,
   };
 }
 

@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "جلسه عامل شما به‌روزرسانی دارد",
-      "chatMessage": "پیام جدیدی دارید",
-      "instanceLifecycle": "نمونه شما به‌روزرسانی دارد",
-      "scheduledAction": "یک اقدام زمان‌بندی‌شده به‌روزرسانی دارد",
       "lowBalance": "موجودی شما نیاز به توجه دارد",
       "spendAlert": "هزینه شما نیاز به توجه دارد",
       "securityFinding": "یک یافته امنیتی نیاز به توجه دارد",
       "securityUpdate": "یک بررسی امنیتی به‌روزرسانی دارد",
-      "activeAgentsGlanceable": "عامل‌های فعال به‌روزرسانی دارند"
+      "agentBriefing": "گزارش عامل شما آماده است",
+      "activeAgentsGlanceable": "عامل‌های فعال به‌روزرسانی دارند",
+      "accountSecurity": "فعالیت امنیتی در حساب شما رخ داد"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · بدون عنوان",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "یافته امنیتی جدید ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "بحرانی",
+      "high": "بالا",
+      "medium": "متوسط",
+      "low": "کم"
+    },
     "securityFindingSlaWarning": {
       "title": "هشدار SLA"
     },
     "securityFindingSlaBreach": {
       "title": "نقض SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "یک بررسی امنیتی به‌روزرسانی دارد"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} آماده است",
-      "body": "برای شروع گفتگو لمس کنید."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} شروع نشد",
-      "body": "شروع ناموفق بود."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} به‌زودی راه‌اندازی مجدد می‌شود",
-      "body": "زمان‌بندی راه‌اندازی مجدد در {{when}}."
-    },
-    "restartCancelled": {
-      "title": "راه‌اندازی مجدد {{instanceName}} لغو شد",
-      "body": "راه‌اندازی مجدد زمان‌بندی‌شده قبلی لغو شده است."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} به‌زودی ارتقا می‌یابد",
-      "bodyWithTag": "ارتقا به {{targetImageTag}} در {{when}}.",
-      "bodyWithoutTag": "ارتقای زمان‌بندی‌شده در {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "ارتقای {{instanceName}} لغو شد",
-      "body": "ارتقای زمان‌بندی‌شده قبلی لغو شده است."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "کلید عبور به حساب شما اضافه شد"
+      },
+      "passkeyRemoved": {
+        "title": "کلید عبور از حساب شما حذف شد"
+      },
+      "signInMethodLinked": {
+        "title": "روش ورود به حساب شما اضافه شد"
+      },
+      "signInMethodUnlinked": {
+        "title": "روش ورود از حساب شما حذف شد"
+      },
+      "deviceSignInApproved": {
+        "title": "ورود از دستگاه تأیید شد"
+      },
+      "apiKeyReset": {
+        "title": "توکن API بازنشانی شد"
+      },
+      "browserSessionsRevoked": {
+        "title": "از همه مرورگرها خارج شدید"
+      },
+      "deviceSessionRevoked": {
+        "title": "یک دستگاه از حساب شما خارج شد"
+      },
+      "signInResetBySupport": {
+        "title": "ورود توسط پشتیبانی Kilo بازنشانی شد"
+      },
+      "newSignIn": {
+        "title": "ورود جدید به حساب شما"
+      },
+      "body": {
+        "deviceAndLocation": "از {{device}} نزدیک {{location}}. شما نبودید؟ همین حالا امنیت حسابتان را بررسی کنید.",
+        "device": "از {{device}}. شما نبودید؟ همین حالا امنیت حسابتان را بررسی کنید.",
+        "location": "نزدیک {{location}}. شما نبودید؟ همین حالا امنیت حسابتان را بررسی کنید.",
+        "unknown": "شما نبودید؟ همین حالا امنیت حسابتان را بررسی کنید.",
+        "selfNamedDevice": "از دستگاهی که خود را «{{name}}» نامید. شما نبودید؟ همین حالا امنیت حسابتان را بررسی کنید.",
+        "support": "توسط پشتیبانی Kilo انجام شد. اگر چنین درخواستی نداده‌اید، با پشتیبانی تماس بگیرید."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "جلسه Kilo شما آماده است تا از تلفن خود کنترل کنید"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

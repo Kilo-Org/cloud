@@ -36,10 +36,21 @@ vi.mock('@/lib/trpc', async () => {
 vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: toastError, warning: vi.fn() },
 }));
+// The reviewer permission hook now observes the shared memberships read, whose
+// owner gates it on the auth token; this suite exercises offline writes, not the
+// role read.
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
   useFocusEffect: vi.fn(),
   router: { back: vi.fn() },
+}));
+// The role read reaches the organization query chain and the Expo runtime this
+// node environment cannot load. This suite exercises the transport, not the
+// refusal copy, so a member reader (no plan step) is the stub it needs.
+vi.mock('@/lib/trial-refusal', () => ({
+  useCanManageBilling: () => false,
+  useBillingAction: () => undefined,
 }));
 
 const CONFIG = { gateThreshold: 'warning', reviewStyle: 'balanced', isEnabled: false };

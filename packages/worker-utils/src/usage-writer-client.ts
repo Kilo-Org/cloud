@@ -2,6 +2,8 @@ import {
   EnkryptUsageWriteResponseSchema,
   ExaUsageWriteResponseSchema,
   UsageRecordResponseSchema,
+  USAGE_CLASS_LIMIT_HEADER,
+  toUsageRecordWireBody,
   type EnkryptUsageWrite,
   type EnkryptUsageWriteResponse,
   type ExaUsageRecord,
@@ -18,12 +20,12 @@ const AdmissionRejectionSchema = z.strictObject({
 });
 type AdmissionReason = z.infer<typeof AdmissionRejectionSchema>['reason'];
 
+/** Exactly one credential: the legacy shared secret or an STS service token, never both. */
 export type UsageWriterConfig = {
   url?: string;
-  secret?: string;
   protectionBypass?: string;
-  source?: 'queue' | 'queue_vercel';
-};
+  source?: 'queue';
+} & ({ secret?: string; serviceToken?: never } | { secret?: never; serviceToken: string });
 
 type UnavailableWrite = {
   kind: 'unavailable';
@@ -36,9 +38,12 @@ type UnavailableWrite = {
     | 'request_failed';
   status?: number;
   admissionReason?: AdmissionReason;
+  classOnly?: true;
 };
 
-type AcknowledgedWrite<Result> = { kind: 'recorded' | 'duplicate'; result: Result };
+type WriteSettlement<Result, Status extends string> = { kind: Status; result: Result };
+type WriterStatus = 'recorded' | 'duplicate' | 'rejected';
+type AcknowledgedWrite<Result> = WriteSettlement<Result, 'recorded' | 'duplicate'>;
 
 export type LlmUsageWriteOutcome =
   | AcknowledgedWrite<NonNullable<UsageRecordResponse['result']>>
@@ -48,13 +53,19 @@ export type EnkryptUsageWriteOutcome =
   | AcknowledgedWrite<EnkryptUsageWriteResponse>
   | UnavailableWrite;
 
-export type ExaUsageWriteOutcome = AcknowledgedWrite<ExaUsageWriteResponse> | UnavailableWrite;
+/**
+ * `rejected` is a settled outcome: the writer resolved no payer and recorded nothing, so the
+ * delivery is acknowledged and must not be resent.
+ */
+export type ExaUsageWriteOutcome =
+  | WriteSettlement<ExaUsageWriteResponse, 'recorded' | 'duplicate' | 'rejected'>
+  | UnavailableWrite;
 
-type WriterRequest<Result> = {
+type WriterRequest<Result, Status extends WriterStatus> = {
   usageId: string;
   usageKind?: 'enkrypt_usage' | 'exa_usage';
   body: unknown;
-  acknowledge: (value: unknown) => AcknowledgedWrite<Result> | 'not_recorded' | 'invalid';
+  acknowledge: (value: unknown) => WriteSettlement<Result, Status> | 'not_recorded' | 'invalid';
 };
 
 // The existing writer allows 150 seconds for its database transaction.
@@ -74,11 +85,11 @@ function errorName(error: unknown): string {
     : typeof error;
 }
 
-async function sendUsageWrite<Result>(
-  request: WriterRequest<Result>,
+async function sendUsageWrite<Result, Status extends WriterStatus>(
+  request: WriterRequest<Result, Status>,
   config: UsageWriterConfig,
   fetchWriter: typeof fetch
-): Promise<AcknowledgedWrite<Result> | UnavailableWrite> {
+): Promise<WriteSettlement<Result, Status> | UnavailableWrite> {
   const kindField = request.usageKind === undefined ? {} : { usageKind: request.usageKind };
   const unavailable = (
     reason: UnavailableWrite['reason'],
@@ -101,7 +112,10 @@ async function sendUsageWrite<Result>(
     };
   };
 
-  if (!config.url || !config.secret) return unavailable('missing_config');
+  if (!config.url) return unavailable('missing_config');
+  const bearer = config.serviceToken !== undefined;
+  const credential = bearer ? config.serviceToken : config.secret;
+  if (!credential || (bearer && config.secret !== undefined)) return unavailable('missing_config');
 
   const signal = AbortSignal.timeout(USAGE_WRITER_TIMEOUT_MS);
   let response: Response | undefined;
@@ -111,7 +125,9 @@ async function sendUsageWrite<Result>(
       redirect: 'manual',
       headers: {
         'content-type': 'application/json',
-        'x-internal-api-key': config.secret,
+        [bearer ? 'authorization' : 'x-internal-api-key']: bearer
+          ? `Bearer ${credential}`
+          : credential,
         ...(config.source ? { 'x-usage-write-source': config.source } : {}),
         ...(config.protectionBypass
           ? { 'x-vercel-protection-bypass': config.protectionBypass }
@@ -138,7 +154,14 @@ async function sendUsageWrite<Result>(
         // A partial, slow or malformed rejection remains generic HTTP 429 overload.
         bodyError = errorName(error);
       }
-      return unavailable('http_error', 429, admissionReason, bodyError);
+      const rejection = unavailable('http_error', 429, admissionReason, bodyError);
+      if (
+        request.usageKind !== undefined &&
+        admissionReason === 'queue_limit' &&
+        response.headers.get(USAGE_CLASS_LIMIT_HEADER) === 'non_llm'
+      )
+        return { ...rejection, classOnly: true };
+      return rejection;
     }
     if (!response.ok) return unavailable('http_error', response.status);
     if (!response.body) return unavailable('invalid_response');
@@ -152,11 +175,12 @@ async function sendUsageWrite<Result>(
     if (acknowledgement === 'not_recorded') return unavailable('not_recorded');
     if (acknowledgement === 'invalid') return unavailable('invalid_response');
 
-    console.info('usage writer acknowledged', {
-      usageId: request.usageId,
-      ...kindField,
-      outcome: acknowledgement.kind,
-    });
+    if (config.source !== 'queue')
+      console.info('usage writer acknowledged', {
+        usageId: request.usageId,
+        ...kindField,
+        outcome: acknowledgement.kind,
+      });
     return acknowledgement;
   } catch (error) {
     return unavailable(
@@ -187,13 +211,13 @@ export function recordLlmUsage(
   return sendUsageWrite(
     {
       usageId: payload.core.id,
-      body: payload,
+      body: toUsageRecordWireBody(payload),
       acknowledge(value) {
         const parsed = UsageRecordResponseSchema.safeParse(value);
         if (!parsed.success) return 'invalid';
         if (parsed.data.status === 'not_recorded') return 'not_recorded';
         const result = parsed.data.result;
-        if (!result || result.usageId !== payload.core.id) return 'invalid';
+        if (result.usageId !== payload.core.id) return 'invalid';
         return { kind: parsed.data.status, result };
       },
     },

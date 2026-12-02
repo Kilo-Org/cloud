@@ -19,10 +19,21 @@ const queryClient = new QueryClient({
   },
 });
 
+// Keep the UTS account module and its dependencies out of the legacy bundle.
+// The default (no selector) keeps the legacy device-code sign-in exactly as before.
+let SidePanelApp = App;
+if (
+  import.meta.env.VITE_EXTENSION_UTS_TARGET === 'dev' ||
+  import.meta.env.VITE_EXTENSION_UTS_TARGET === 'production'
+) {
+  const { UtsApp } = await import('./uts-app');
+  SidePanelApp = UtsApp;
+}
+
 createRoot(root).render(
   <React.StrictMode>
     <QueryClientProvider client={queryClient}>
-      <App />
+      <SidePanelApp />
     </QueryClientProvider>
   </React.StrictMode>
 );

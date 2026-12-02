@@ -4,9 +4,13 @@ import {
   buildOpaqueScopeKey,
 } from '../../../../packages/app-shared/src/glanceable-agents-snapshot';
 import { getWorkerDb } from '@kilocode/db/client';
+import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { NotificationChannelDO, NotificationsService } from '../../../notifications/src/index';
-import { GLANCEABLE_DELIVERY_MIN_INTERVAL_MS } from '../../../notifications/src/lib/glanceable-refresh';
+import {
+  GLANCEABLE_APPROVAL_MIN_INTERVAL_MS,
+  GLANCEABLE_DELIVERY_MIN_INTERVAL_MS,
+} from '../../../notifications/src/lib/glanceable-refresh';
 import {
   sendPushNotifications,
   type ExpoPushMessage,
@@ -186,15 +190,23 @@ async function flushAsync(): Promise<void> {
  * scope per `GLANCEABLE_DELIVERY_MIN_INTERVAL_MS`, deferring a change inside the
  * window to the Durable Object alarm. The glanceable cases below assert the
  * connection DO's own per-status-change trigger, so step the wall clock past
- * the window between heartbeats. The window itself is covered by
+ * the window between heartbeats. An approval-carrying refresh uses the shorter
+ * `GLANCEABLE_APPROVAL_MIN_INTERVAL_MS` floor instead, so `advance` steps the
+ * clock by an exact amount. The windows themselves are covered by
  * `services/notifications/src/lib/glanceable-refresh.test.ts`.
  */
-function useDeliveryWindowClock(): { tick: () => void } {
+function useDeliveryWindowClock(): {
+  tick: () => void;
+  advance: (ms: number) => void;
+} {
   let now = Date.now();
   vi.spyOn(Date, 'now').mockImplementation(() => now);
   return {
     tick: () => {
       now += GLANCEABLE_DELIVERY_MIN_INTERVAL_MS + 1_000;
+    },
+    advance: (ms: number) => {
+      now += ms;
     },
   };
 }
@@ -252,7 +264,9 @@ function setupOrganizationMembership(isMember: boolean) {
   vi.mocked(getWorkerDb).mockReturnValue(
     drizzle(async (sql: string) => {
       if (sql.includes('organization_memberships')) {
-        return { rows: isMember ? [['membership-1']] : [] };
+        // The lookup selects the direct role and the inherited role from one row over
+        // the live organization; a non-member gets a row with no role.
+        return { rows: [[isMember ? 'owner' : null, null]] };
       }
       throw new Error(`Unexpected query: ${sql}`);
     }) as never
@@ -289,6 +303,8 @@ function setupGlanceableDelivery(foreignSessionIds: string[] = []) {
   });
   const storage = makeStorageFake();
   const notificationEnv = {
+    // `development` reads the Secrets Store bindings below, never an STS bundle.
+    WORKER_ENV: 'development',
     HYPERDRIVE: { connectionString: 'postgres://unused' },
     KILO_WEB_API_BASE_URL: 'https://snapshot.test',
     INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },
@@ -321,7 +337,7 @@ function setupGlanceableDelivery(foreignSessionIds: string[] = []) {
       })
     );
   });
-  return { ...result, env, messages, channelStorage: storage };
+  return { ...result, env, messages, channel, channelStorage: storage };
 }
 
 function connectWebSocket(doInstance: UserConnectionDO, connectionId: string): MockWS {
@@ -1020,17 +1036,42 @@ describe('UserConnectionDO', () => {
       expect(messages.every(message => message.data?.organizationBound === false)).toBe(true);
     });
 
-    it('delivers a question -> permission move inside the delivery window', async () => {
-      const { doInstance, mockCtx, messages } = setupGlanceableDelivery();
+    it('coalesces a permission move inside the short approval floor and delivers it past it', async () => {
+      const { doInstance, mockCtx, messages, channel, channelStorage } = setupGlanceableDelivery();
       const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
       const clock = useDeliveryWindowClock();
       clock.tick();
       sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'question')]);
       await flushAsync();
       expect(messages).toHaveLength(1);
-      // No clock tick: still inside the delivery window. The Approve control
-      // gates nothing here except this window, so the move must not wait it out.
+
+      // No clock advance: inside the short approval floor. The move is
+      // coalesced into a pending record that keeps the approval flag, so its
+      // trailing delivery cannot be bounced by the floor it was deferred out of.
       sendHeartbeat(doInstance, cliWs, [makeSession('s1', 'permission')]);
+      await flushAsync();
+      expect(messages).toHaveLength(1);
+      const pending = (await channelStorage.get(pendingGlanceableKey('usr_1', null))) as
+        | { dueAt: number; approvalChanged?: boolean }
+        | undefined;
+      expect(pending).toMatchObject({
+        userId: 'usr_1',
+        organizationId: null,
+        approvalChanged: true,
+      });
+      const delivery = (await channelStorage.get(
+        `glanceable:${JSON.stringify(['usr_1', null])}:delivery`
+      )) as { deliveredAt: number } | undefined;
+      if (!delivery) throw new Error('Expected a shipped delivery record');
+      // The floor is measured from the last delivery, so the Approve control
+      // can never lag the full 10 s window.
+      expect(pending?.dueAt).toBe(delivery.deliveredAt + GLANCEABLE_APPROVAL_MIN_INTERVAL_MS);
+      expect(channelStorage.setAlarm).toHaveBeenCalledWith(pending?.dueAt);
+
+      // Past the floor the pending record delivers on the alarm that was armed
+      // for it: both counts land without the full window elapsing.
+      clock.advance(GLANCEABLE_APPROVAL_MIN_INTERVAL_MS + 1);
+      await channel.alarm();
       await flushAsync();
       expect(messages.map(message => message.data)).toMatchObject([
         { needsInput: 1, needsApproval: 0 },
@@ -2584,7 +2625,7 @@ describe('UserConnectionDO', () => {
       await disconnectCli(doInstance, cliWs);
 
       sessionIngestMocks.resetAttentionStatusOnCliDisconnect.mockRejectedValueOnce(
-        new Error('db down')
+        new Error('db down for session s1 user usr_1 token sk-live-SECRETVALUE')
       );
       vi.spyOn(Date, 'now').mockReturnValue(now + CLI_ABSENCE_ATTENTION_RESET_MS + 1);
       await doInstance.alarm();
@@ -2594,8 +2635,9 @@ describe('UserConnectionDO', () => {
       });
       expect(error).toHaveBeenCalledWith(
         'Failed to reset attention status after the CLI absence window',
-        expect.objectContaining({ sessionId: 's1', error: 'db down' })
+        { dueAt: now + CLI_ABSENCE_ATTENTION_RESET_MS + 1 + 5_000, errorClass: 'Error' }
       );
+      expect(JSON.stringify(error.mock.calls)).not.toMatch(/\bs1\b|usr_1|SECRETVALUE/);
     });
 
     it('keeps the alarm when a held attention reset outlives its in-memory mirror', async () => {
@@ -5826,6 +5868,22 @@ describe('UserConnectionDO', () => {
       }
     });
 
+    it('accepts a 40-character instance branch and keeps it in the attachment and the instance list', async () => {
+      const { doInstance, mockCtx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1');
+      const gitBranch = 'feature/'.padEnd(40, 'b');
+      sendHeartbeat(doInstance, cliWs, [], {
+        instance: { name: 'laptop-1', projectName: 'kilo', gitBranch },
+      });
+      await flushAsync();
+
+      expect(allSent(cliWs)).toContainEqual({ type: 'heartbeat_ack' });
+      expect(cliWs.deserializeAttachment()).toMatchObject({ instance: { gitBranch } });
+      expect(doInstance.getConnectedInstances().instances).toEqual([
+        { connectionId: 'cli-1', name: 'laptop-1', projectName: 'kilo', gitBranch },
+      ]);
+    });
+
     it('drops `instance` from the attachment on a subsequent heartbeat that omits it', async () => {
       const { doInstance, mockCtx } = setup();
       const cliWs = addCliSocket(mockCtx, 'cli-1');
@@ -6167,9 +6225,10 @@ describe('UserConnectionDO', () => {
     // These are JSON fixture guards, not proof of native attachment capacity.
     // The Workers regression calibrates the actual production heartbeat write.
     const LEGACY_JSON_BUDGET = 2048;
-    // 184 bounded UTF-16 units can each need six JSON bytes, plus 30 bytes for
-    // kind/timestamp and 81 bytes of framing: at most 1215, below 1280.
-    const INSTANCE_HEADROOM = 1280;
+    // 416 bounded UTF-16 units (64 name, 64 project name, 32 version, 256
+    // branch) can each need six JSON bytes, plus 30 bytes for kind/timestamp
+    // and 81 bytes of framing: 2607 measured, below 2700.
+    const INSTANCE_HEADROOM = 2700;
 
     it('keeps maximally escaped instance metadata within its JSON bound', () => {
       const instance: Instance = {
@@ -6178,7 +6237,7 @@ describe('UserConnectionDO', () => {
         version: '\u0000'.repeat(32),
         kind: 'remote',
         startedAt: '2026-08-28T12:34:56.789Z',
-        gitBranch: '\u0000'.repeat(24),
+        gitBranch: '\u0000'.repeat(MAX_GIT_BRANCH_LENGTH),
       };
       expect(new TextEncoder().encode(JSON.stringify(instance)).byteLength).toBeLessThan(
         INSTANCE_HEADROOM
@@ -6678,6 +6737,8 @@ describe('UserConnectionDO', () => {
 
     it('claim-then-delete: RPC rejection keeps the entry; drops after 3 attempts', async () => {
       const { doInstance, mockCtx, ctx, claimSessionReadyPush } = setupWithIngestDO();
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const leakyMessage = 'DO down for ses_retry user usr_1 token sk-live-SECRETVALUE';
       const now = 1_700_000_000_000;
       vi.spyOn(Date, 'now').mockReturnValue(now);
       const cliWs = addCliSocketForUser(mockCtx, 'cli-1', 'usr_1');
@@ -6695,7 +6756,7 @@ describe('UserConnectionDO', () => {
         attempts: 0,
       });
 
-      claimSessionReadyPush.mockRejectedValueOnce(new Error('DO down'));
+      claimSessionReadyPush.mockRejectedValueOnce(new Error(leakyMessage));
       await doInstance.alarm();
       const after1 = ctx.storage.store.get('readyPush:ses_retry') as {
         attempts: number;
@@ -6707,7 +6768,7 @@ describe('UserConnectionDO', () => {
       expect(internal.readyPushFireAt.get('ses_retry')).toBe(now + 5_000);
 
       vi.spyOn(Date, 'now').mockReturnValue(now + 5_000);
-      claimSessionReadyPush.mockRejectedValueOnce(new Error('DO down'));
+      claimSessionReadyPush.mockRejectedValueOnce(new Error(leakyMessage));
       await doInstance.alarm();
       const after2 = ctx.storage.store.get('readyPush:ses_retry') as {
         attempts: number;
@@ -6717,10 +6778,26 @@ describe('UserConnectionDO', () => {
       expect(after2.fireAt).toBe(now + 10_000);
 
       vi.spyOn(Date, 'now').mockReturnValue(now + 10_000);
-      claimSessionReadyPush.mockRejectedValueOnce(new Error('DO down'));
+      claimSessionReadyPush.mockRejectedValueOnce(new TypeError(leakyMessage));
       await doInstance.alarm();
       expect(ctx.storage.store.has('readyPush:ses_retry')).toBe(false);
       expect(internal.readyPushFireAt.has('ses_retry')).toBe(false);
+
+      expect(error).toHaveBeenCalledWith('Session-ready push claim failed; will retry', {
+        attempts: 1,
+        fireAt: now + 5_000,
+        errorClass: 'Error',
+      });
+      expect(error).toHaveBeenCalledWith('Session-ready push claim failed; will retry', {
+        attempts: 2,
+        fireAt: now + 10_000,
+        errorClass: 'Error',
+      });
+      expect(error).toHaveBeenCalledWith('Dropping session-ready push after max attempts', {
+        attempts: 3,
+        errorClass: 'TypeError',
+      });
+      expect(JSON.stringify(error.mock.calls)).not.toMatch(/ses_retry|usr_1|SECRETVALUE/);
     });
 
     it('claim rejection re-arms at now+backoff, not now', async () => {

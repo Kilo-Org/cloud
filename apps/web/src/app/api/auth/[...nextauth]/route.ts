@@ -1,5 +1,29 @@
 import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
-import { NextRequest } from 'next/server';
+import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
+import {
+  hasScopedOAuthAttempt,
+  legacyOAuthAttemptOptions,
+  withLegacyBrowserAttempt,
+} from '@/lib/auth/legacy-browser-attempt';
+import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import {
+  browserSessionResponse,
+  nextAuthSessionCookieWrite,
+  type BrowserSessionSetup,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  hasBrowserBinding,
+  hasScopedBrowserAuthority,
+  readBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  browserSessionCookieNames,
+  cookieValues,
+  utsBrowserSessionEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { NextRequest, NextResponse } from 'next/server';
 
 // GitHub recently started appending `&iss=https://github.com/login/oauth` to
 // their OAuth callback URL (per RFC 9207). NextAuth v4's openid-client sees
@@ -16,18 +40,188 @@ function stripGitHubIssParam(request: NextRequest): NextRequest {
   return request;
 }
 
-async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
-  if (request.method === 'GET') {
-    const { nextauth } = await context.params;
-    const [action, provider] = nextauth;
+/**
+ * NextAuth's `/api/auth/session` answer (`{}` without a session) where UTS browser sessions are
+ * on, for a page still running NextAuth's client. It never re-signs the NextAuth cookie (no legacy
+ * renewal), and it reports the server-decided session, so a browser held by a UTS session never
+ * sees a NextAuth session of another account here. An update (POST) changes nothing.
+ */
+async function nonRenewingSession(): Promise<Response> {
+  const state = await getBrowserSessionState();
+  const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
+  if (state.status === 'unavailable') {
+    if (state.retryAfterSeconds !== null) headers['Retry-After'] = String(state.retryAfterSeconds);
+    return NextResponse.json({}, { status: 503, headers });
+  }
+  return NextResponse.json(
+    state.status === 'signed_in'
+      ? { status: 'signed_in', family: state.family, expires: state.expires }
+      : {},
+    { headers }
+  );
+}
 
+/**
+ * Where UTS browser sessions are on, a NextAuth sign-in replaces a UTS session cookie that no
+ * longer admits the browser (ended, unbound or refused), as a UTS sign-in retires NextAuth's
+ * cookies. Left in place, that cookie keeps outranking the new session: every page answers as
+ * signed out, and the next session check expires the new cookie too. Only a response that issues
+ * a NextAuth session does this, so a failed or forged callback ends nothing; a UTS session that
+ * still admits the browser keeps answering for it and stays. A cookie with no well-formed handle
+ * names nothing UTS could end and is cleared without a call; any other is ended at UTS first, even
+ * one UTS already reads as invalid, since only another end asks UTS to publish an end it committed
+ * without publishing. Until UTS confirms that end, or while the UTS session cannot be checked,
+ * no cookies are written and the sign-in answers 503 with `Retry-After` when known.
+ */
+async function replacingStaleUtsSession(
+  request: NextRequest,
+  response: Response
+): Promise<Response> {
+  const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
+  const setCookies = response.headers.getSetCookie();
+  if (!setCookies.some(value => bff.nextAuthSessionCookieWrite(value) === 'issue')) {
+    return response;
+  }
+  let setup: BrowserSessionSetup | null;
+  try {
+    setup = bff.browserSessionSetup();
+  } catch {
+    setup = null;
+  }
+  if (setup === null) {
+    return bff.browserSessionResponse({
+      status: 503,
+      text: 'The sign-in could not be confirmed. Try again in a moment.',
+    });
+  }
+  const state = await getBrowserSessionState();
+  if (state.status === 'signed_in' || state.status === 'signed_out') return response;
+
+  const audit = authAuditRequestFromHeaders(request.headers, request.nextUrl.pathname);
+  let failureReason = 'session_check_unavailable';
+  let retryAfterSeconds = state.status === 'unavailable' ? state.retryAfterSeconds : null;
+  if (state.status !== 'unavailable') {
+    const nothingToEnd = state.status === 'ended' && state.retirement === 'none';
+    const ended = nothingToEnd
+      ? null
+      : await bff.endBrowserSession(setup, request.headers.get('cookie'));
+    if (ended === null || ended.kind === 'ended') {
+      if (ended !== null) {
+        await recordAuthEvent(audit, {
+          action: 'auth.sign_out',
+          outcome: 'success',
+          method: 'uts',
+        });
+      }
+      const headers = new Headers(response.headers);
+      headers.append('set-cookie', bff.clearedCookie(setup, setup.cookies.session));
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    }
+    failureReason = ended.reason;
+    retryAfterSeconds = ended.retryAfterSeconds;
+  }
+  await recordAuthEvent(audit, {
+    action: 'auth.sign_out',
+    outcome: 'failure',
+    method: 'uts',
+    failureReason,
+  });
+  if (response.headers.has('location')) {
+    return bff.browserSessionResponse({
+      status: 503,
+      text: 'The sign-in could not be confirmed. Try again in a moment.',
+      retryAfterSeconds,
+    });
+  }
+  // NextAuth's client reads `url` from a JSON sign-in answer and takes its `error` as the outcome.
+  return bff.browserSessionResponse({
+    status: 503,
+    json: { url: `${setup.appOrigin}/users/sign_in?error=SIGN-IN-UNFINISHED` },
+    retryAfterSeconds,
+  });
+}
+
+async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
+  const environment = utsBrowserSessionEnvironment();
+  const cookie = request.headers.get('cookie');
+  const binding = hasBrowserBinding(cookie);
+  const scoped =
+    hasScopedBrowserAuthority(cookie) ||
+    (binding &&
+      (environment !== null ||
+        (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !==
+          'initial'));
+  const { nextauth } = await context.params;
+  const [action, provider] = nextauth;
+  const scopedOpenAi = environment !== null && provider === 'openai';
+  // The provider only registers /auth/openai/callback. There is no raw NextAuth
+  // completion path when the ChatGPT browser handoff is enabled.
+  if (scopedOpenAi && action !== 'signin') return browserSessionResponse({ status: 503 });
+  if (nextauth.length === 1 && action === 'session') {
+    if (environment === null && scoped) {
+      return NextResponse.json(
+        { browserAuthority: 'scoped' },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+    if (environment !== null) return nonRenewingSession();
+  }
+  const scopedReauth =
+    environment === null &&
+    provider !== 'openai' &&
+    ((scoped && (action === 'signin' || action === 'callback')) ||
+      (action === 'callback' && hasScopedOAuthAttempt(cookie)));
+  if (scoped && action === 'signout') {
+    return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
+  }
+
+  if (request.method === 'GET') {
     // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
     if (action === 'callback' && (provider === 'email' || provider === 'passkey')) {
       return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
     }
   }
 
-  return nextAuthHttpHandler(stripGitHubIssParam(request), context);
+  // A sign-in completed by this request sets the browser device cookie on
+  // the response NextAuth builds.
+  const openAiStart = scopedOpenAi ? request.nextUrl.clone() : null;
+  if (openAiStart !== null) openAiStart.search = '';
+  const authRequest =
+    openAiStart === null
+      ? stripGitHubIssParam(request)
+      : new NextRequest(openAiStart, request.clone());
+  return withWebSignInDevice(
+    request,
+    async () => {
+      if (environment === null && !scopedReauth) return nextAuthHttpHandler(authRequest, context);
+      const response = await withLegacyBrowserAttempt(
+        request,
+        nextauth,
+        async (attempt, secure = false) => {
+          if (attempt === undefined) {
+            return scopedOpenAi
+              ? browserSessionResponse({ status: 503 })
+              : nextAuthHttpHandler(authRequest, context);
+          }
+          return nextAuthHttpHandler(authRequest, context, options =>
+            legacyOAuthAttemptOptions(options, attempt, secure)
+          );
+        },
+        scopedReauth ? 'reauth' : 'issue'
+      );
+      return environment === null ||
+        cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
+        ? response
+        : replacingStaleUtsSession(request, response);
+    },
+    response =>
+      response.status < 400 &&
+      response.headers.getSetCookie().some(value => nextAuthSessionCookieWrite(value) === 'issue')
+  );
 }
 
 export { handler as GET, handler as POST };

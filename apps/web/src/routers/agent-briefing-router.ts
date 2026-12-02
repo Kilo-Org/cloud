@@ -93,7 +93,7 @@ export const agentBriefingRouter = createTRPCRouter({
             code: 'BAD_REQUEST',
             message: 'Review the cost estimate before enabling scheduled summaries',
           });
-        verifyBriefingEstimate(input.estimateToken, {
+        await verifyBriefingEstimate(input.estimateToken, {
           userId: ctx.user.id,
           context: current.context.id,
           model,
@@ -120,7 +120,6 @@ export const agentBriefingRouter = createTRPCRouter({
             .values({
               kilo_user_id: ctx.user.id,
               timezone,
-              language: input.language ?? 'en',
               next_run_at: nextBriefingTime(
                 DEFAULT_BRIEFING_SCHEDULE.morningStart,
                 timezone,
@@ -128,6 +127,12 @@ export const agentBriefingRouter = createTRPCRouter({
               ).toISOString(),
             })
             .onConflictDoNothing();
+        }
+        if (input.language !== undefined) {
+          await tx
+            .update(agent_briefing_preferences)
+            .set({ language: input.language, updated_at: new Date().toISOString() })
+            .where(eq(agent_briefing_preferences.kilo_user_id, ctx.user.id));
         }
         const values = {
           kilo_user_id: ctx.user.id,

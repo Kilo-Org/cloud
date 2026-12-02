@@ -89,6 +89,7 @@ type CloudComposerProps = {
   onNewChat?: () => boolean;
   onStop?: () => void;
   canInterrupt?: boolean;
+  canRetryStop?: boolean;
   disabled?: boolean;
   textareaDisabled?: boolean;
   toolbarDisabled?: boolean;
@@ -154,6 +155,8 @@ type CloudComposerProps = {
    * selected chat, so completion is scoped to this key.
    */
   conversationKey?: string;
+  /** Enables favorite stars in the model picker. */
+  favorites?: boolean;
 };
 
 export function CloudComposer({
@@ -162,6 +165,7 @@ export function CloudComposer({
   onNewChat,
   onStop,
   canInterrupt = false,
+  canRetryStop = false,
   disabled = false,
   textareaDisabled = disabled,
   toolbarDisabled = disabled,
@@ -193,6 +197,7 @@ export function CloudComposer({
   variantPickerDisabled,
   variantPickerTooltip,
   conversationKey,
+  favorites,
 }: CloudComposerProps) {
   const aui = useAui();
   const value = useAuiState(state => state.composer.text);
@@ -868,6 +873,7 @@ export function CloudComposer({
                 variantPickerTooltip={variantPickerTooltip}
                 className="md:hidden"
                 customModeOptions={customModeOptions}
+                favorites={favorites}
               />
               {/* Desktop: individual pickers */}
               <div className="hidden md:contents">
@@ -911,6 +917,7 @@ export function CloudComposer({
                     isLoading={isLoadingModels}
                     disabled={toolbarDisabled || isStreaming}
                     className="min-w-0"
+                    favorites={favorites}
                   />
                 )}
                 {variantPickerDisabled
@@ -966,7 +973,7 @@ export function CloudComposer({
               <Paperclip className="h-4 w-4" />
             </UIButton>
           )}
-          {(isStreaming || isPreparing) && (
+          {(isStreaming || isPreparing || canRetryStop) && (
             <UIButton
               type="button"
               variant="destructive"

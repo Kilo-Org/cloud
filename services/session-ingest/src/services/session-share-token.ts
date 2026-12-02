@@ -1,5 +1,5 @@
 import { jwtVerify, SignJWT } from 'jose';
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_sessions_v2,
@@ -24,8 +24,11 @@ import {
   personalOrInheritedOrganizationCondition,
 } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 import type { Env } from '../env';
+import { readSessionIngestSecret } from '../secrets';
+import { secretsComparison, type SecretsCompareEnv } from '../secrets-compare';
 
 export const SESSION_SHARE_TOKEN_ISSUER = 'kilo-session-ingest';
 export const SESSION_SHARE_TOKEN_AUDIENCE = 'kilo-session-share';
@@ -55,6 +58,7 @@ const currentSessionShareTokenPayloadSchema = z
     include_new_messages: z.boolean(),
     exp: integerSecondsSchema.optional(),
     shared_at: integerMillisecondsSchema,
+    personal_only: z.literal(true).optional(),
   })
   .strict()
   .refine(
@@ -95,8 +99,7 @@ export type ResolvedSessionShare = {
   contentCutoffMs: number | null;
 };
 
-export type SessionShareTokenEnv = {
-  SESSION_SHARE_JWT_SECRET_PROD: Pick<Env['SESSION_SHARE_JWT_SECRET_PROD'], 'get'>;
+export type SessionShareTokenEnv = SecretsCompareEnv & {
   SESSION_SHARE_TOKEN_MIN_IAT: string | undefined;
   HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
 };
@@ -119,20 +122,28 @@ function parseMinimumIat(rawValue: string | undefined): number {
   return parsed;
 }
 
-async function getSessionShareSecret(env: SessionShareTokenEnv): Promise<string> {
-  const secret = await env.SESSION_SHARE_JWT_SECRET_PROD.get();
+async function getSessionShareSecret(
+  env: SessionShareTokenEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  const secret = await readSessionIngestSecret(env, 'SESSION_SHARE_JWT_SECRET', ctx);
   if (!secret) {
-    throw new Error('SESSION_SHARE_JWT_SECRET_PROD is not configured');
+    throw new Error('SESSION_SHARE_JWT_SECRET is not configured');
   }
   return secret;
 }
 
 export async function signSessionShareToken(
   env: SessionShareTokenEnv,
-  params: { sessionId: string; publicId: string } & Partial<SessionShareOptions>,
-  options: SessionShareTokenOptions = {}
+  params: {
+    sessionId: string;
+    publicId: string;
+    personalOnly?: true;
+  } & Partial<SessionShareOptions>,
+  options: SessionShareTokenOptions = {},
+  ctx?: SecretsExecutionContext
 ): Promise<string> {
-  const secret = await getSessionShareSecret(env);
+  const secret = await getSessionShareSecret(env, ctx);
   const nowMs = getNowMs(options);
   const issuedAt = Math.floor(nowMs / 1000);
   const shareOptions = sessionShareOptionsSchema.parse({
@@ -149,23 +160,28 @@ export async function signSessionShareToken(
     jti: params.publicId,
     shared_at: nowMs,
     ...shareOptions,
+    ...(params.personalOnly && { personal_only: true }),
     ...(expiresAt === null ? {} : { exp: expiresAt }),
   });
 
-  return new SignJWT(payload)
+  const token = await new SignJWT(payload)
     .setProtectedHeader({ alg: 'HS256' })
     .sign(new TextEncoder().encode(secret));
+  secretsComparison.admitted(env, ctx, { route: 'session_share_sign', selected: secret });
+  return token;
 }
 
 export async function verifySessionShareToken(
   env: SessionShareTokenEnv,
   token: string,
-  options: SessionShareTokenOptions = {}
+  options: SessionShareTokenOptions = {},
+  ctx?: SecretsExecutionContext
 ): Promise<SessionShareTokenPayload | null> {
-  const secret = await getSessionShareSecret(env);
+  const secret = await getSessionShareSecret(env, ctx);
   const minimumIat = parseMinimumIat(env.SESSION_SHARE_TOKEN_MIN_IAT);
   const nowMs = getNowMs(options);
 
+  let parsed: SessionShareTokenPayload;
   try {
     const { payload, protectedHeader } = await jwtVerify(token, new TextEncoder().encode(secret), {
       algorithms: ['HS256'],
@@ -178,19 +194,26 @@ export async function verifySessionShareToken(
       return null;
     }
 
-    const parsed = sessionShareTokenPayloadSchema.parse(payload);
-    return parsed.iat >= minimumIat ? parsed : null;
+    parsed = sessionShareTokenPayloadSchema.parse(payload);
   } catch {
     return null;
   }
+
+  if (parsed.iat < minimumIat) {
+    return null;
+  }
+  // Only an accepted token reaches the comparison; it never changes this answer.
+  secretsComparison.admitted(env, ctx, { route: 'session_share_verify', selected: secret });
+  return parsed;
 }
 
 export async function resolveSessionShareToken(
   env: SessionShareTokenEnv,
   token: string,
-  options: SessionShareTokenOptions = {}
+  options: SessionShareTokenOptions = {},
+  ctx?: SecretsExecutionContext
 ): Promise<ResolvedSessionShare | null> {
-  const payload = await verifySessionShareToken(env, token, options);
+  const payload = await verifySessionShareToken(env, token, options, ctx);
   if (!payload?.jti) {
     return null;
   }
@@ -210,10 +233,10 @@ export async function resolveSessionShareToken(
     .leftJoin(kilocode_users, eq(cli_sessions_v2.kilo_user_id, kilocode_users.id))
     .leftJoin(
       organization_memberships,
-      organizationMembershipJoinCondition(
-        cli_sessions_v2.kilo_user_id,
-        cli_sessions_v2.organization_id
-      )
+      organizationMembershipJoinCondition({
+        kiloUserId: cli_sessions_v2.kilo_user_id,
+        organizationIdColumn: cli_sessions_v2.organization_id,
+      })
     )
     .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
     .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
@@ -226,7 +249,9 @@ export async function resolveSessionShareToken(
         eq(cli_sessions_v2.session_id, payload.sub),
         isNotNull(cli_sessions_v2.public_id),
         eq(cli_sessions_v2.public_id, payload.jti),
-        personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
+        payload.version === SESSION_SHARE_TOKEN_VERSION && payload.personal_only
+          ? isNull(cli_sessions_v2.organization_id)
+          : personalOrInheritedOrganizationCondition(cli_sessions_v2.organization_id)
       )
     )
     .limit(1);

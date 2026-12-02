@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Az ügynök munkameneted frissítést kapott",
-      "chatMessage": "Új üzeneted van",
-      "instanceLifecycle": "A példányod frissítést kapott",
-      "scheduledAction": "Egy ütemezett művelet frissítést kapott",
       "lowBalance": "Az egyenleged figyelmet igényel",
       "spendAlert": "A költésed figyelmet igényel",
       "securityFinding": "Egy biztonsági találat figyelmet igényel",
       "securityUpdate": "Egy biztonsági ellenőrzés frissítést kapott",
-      "activeAgentsGlanceable": "Az aktív ügynökök frissítést kaptak"
+      "agentBriefing": "A jelentésed az ügynök tevékenységéről elkészült",
+      "activeAgentsGlanceable": "Az aktív ügynökök frissítést kaptak",
+      "accountSecurity": "Biztonsági tevékenység történt a fiókodban"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Cím nélkül",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Új biztonsági találat ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritikus",
+      "high": "Magas",
+      "medium": "Közepes",
+      "low": "Alacsony"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA figyelmeztetés"
     },
     "securityFindingSlaBreach": {
       "title": "SLA megsértése"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Egy biztonsági ellenőrzés frissítést kapott"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} kész",
-      "body": "Koppints a csevegés indításához."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} nem tudott elindulni",
-      "body": "Az indítás nem sikerült."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} hamarosan újraindul",
-      "body": "Újraindítás ütemezve erre: {{when}}."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} újraindítása törölve",
-      "body": "A korábban ütemezett újraindítás törlésre került."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} hamarosan frissül",
-      "bodyWithTag": "Frissítés erre: {{targetImageTag}}, ekkor: {{when}}.",
-      "bodyWithoutTag": "Ütemezett frissítés ekkor: {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} frissítése törölve",
-      "body": "A korábban ütemezett frissítés törlésre került."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Hozzáférési kulcs hozzáadva a fiókodhoz"
+      },
+      "passkeyRemoved": {
+        "title": "Hozzáférési kulcs eltávolítva a fiókodból"
+      },
+      "signInMethodLinked": {
+        "title": "Bejelentkezési mód hozzáadva a fiókodhoz"
+      },
+      "signInMethodUnlinked": {
+        "title": "Bejelentkezési mód eltávolítva a fiókodból"
+      },
+      "deviceSignInApproved": {
+        "title": "Eszközbejelentkezés jóváhagyva"
+      },
+      "apiKeyReset": {
+        "title": "API-token visszaállítva"
+      },
+      "browserSessionsRevoked": {
+        "title": "Kijelentkeztél az összes böngészőből"
+      },
+      "deviceSessionRevoked": {
+        "title": "Egy eszköz kijelentkezett a fiókodból"
+      },
+      "signInResetBySupport": {
+        "title": "A Kilo ügyfélszolgálata visszaállította a bejelentkezést"
+      },
+      "newSignIn": {
+        "title": "Új bejelentkezés a fiókodba"
+      },
+      "body": {
+        "deviceAndLocation": "Innen: {{device}}, {{location}} közelében. Nem te voltál? Ellenőrizd most a fiókod biztonságát.",
+        "device": "Innen: {{device}}. Nem te voltál? Ellenőrizd most a fiókod biztonságát.",
+        "location": "{{location}} közelében. Nem te voltál? Ellenőrizd most a fiókod biztonságát.",
+        "unknown": "Nem te voltál? Ellenőrizd most a fiókod biztonságát.",
+        "selfNamedDevice": "Egy eszközről, amely „{{name}}” néven nevezte meg magát. Nem te voltál? Ellenőrizd most a fiókod biztonságát.",
+        "support": "A Kilo ügyfélszolgálata végezte el. Ha nem te kérted, lépj kapcsolatba az ügyfélszolgálattal."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "A Kilo munkameneted készen áll a telefonról történő vezérlésre"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

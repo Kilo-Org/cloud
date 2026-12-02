@@ -11,7 +11,7 @@ import {
   workOSDirectoryEvents,
   type RecordedDispatcherCall,
 } from '@kilocode/scim-contracts/fixtures';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { NextRequest, type NextResponse } from 'next/server';
@@ -60,6 +60,8 @@ import {
 } from './sub-organizations/[directoryGroupId]/route';
 import { DELETE as revokeAllMemberships } from './users/[externalId]/memberships/route';
 import { PUT as putUser } from './users/[externalId]/route';
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
 
 /**
  * Consumer half of the cross-deployment seam pin.
@@ -171,7 +173,7 @@ async function replay(
     method: call.method,
     headers: {
       // The same header the Worker's `callApp` sends.
-      'x-internal-api-key': INTERNAL_API_SECRET ?? '',
+      'x-internal-api-key': internalApiSecret,
       ...(call.body === null ? {} : { 'content-type': 'application/json' }),
     },
     ...(call.body === null ? {} : { body: JSON.stringify(call.body) }),

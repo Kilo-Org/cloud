@@ -3,26 +3,18 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Zure agente-saioak eguneratze bat du",
-      "chatMessage": "Mezu berri bat duzu",
-      "instanceLifecycle": "Zure instantziak eguneratze bat du",
-      "scheduledAction": "Programatutako ekintza batek eguneratze bat du",
       "lowBalance": "Zure saldoak arreta behar du",
       "spendAlert": "Zure gastuak arreta behar du",
       "securityFinding": "Aurkitutako segurtasun-arazo batek arreta behar du",
       "securityUpdate": "Segurtasun-egiaztapen batek eguneratze bat du",
-      "activeAgentsGlanceable": "Agente aktiboek eguneratze bat dute"
+      "agentBriefing": "Zure agentearen jarduera-txostena prest dago",
+      "activeAgentsGlanceable": "Agente aktiboek eguneratze bat dute",
+      "accountSecurity": "Segurtasun-jarduera egon da zure kontuan"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Izengabea",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Aurkitutako segurtasun-arazo berria ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritikoa",
+      "high": "Altua",
+      "medium": "Ertaina",
+      "low": "Baxua"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA abisua"
     },
     "securityFindingSlaBreach": {
       "title": "SLA haustura"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Segurtasun-egiaztapen batek eguneratze bat du"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} prest dago",
-      "body": "Sakatu txateatzen hasteko."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} ezin izan da hasi",
-      "body": "Hasteak huts egin du."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} laster berrabiaraziko da",
-      "body": "{{when}}etan berrabiaraztea programatuta."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} berrabiaraztea bertan behera utzita",
-      "body": "Aurretik programatutako berrabiaraztea bertan behera utzi da."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} laster eguneratuko da",
-      "bodyWithTag": "Eguneratu {{targetImageTag}}-ra {{when}}etan.",
-      "bodyWithoutTag": "Eguneratzea programatuta {{when}}etan."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} eguneratzea bertan behera utzita",
-      "body": "Aurretik programatutako eguneratzea bertan behera utzi da."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Sarbide-gako bat gehitu da zure kontura"
+      },
+      "passkeyRemoved": {
+        "title": "Sarbide-gako bat kendu da zure kontutik"
+      },
+      "signInMethodLinked": {
+        "title": "Saioa hasteko metodo bat gehitu da zure kontura"
+      },
+      "signInMethodUnlinked": {
+        "title": "Saioa hasteko metodo bat kendu da zure kontutik"
+      },
+      "deviceSignInApproved": {
+        "title": "Gailu baten saio-hasiera onartu da"
+      },
+      "apiKeyReset": {
+        "title": "API tokena berrezarri da"
+      },
+      "browserSessionsRevoked": {
+        "title": "Arakatzaile guztietako saioak itxi dira"
+      },
+      "deviceSessionRevoked": {
+        "title": "Gailu baten saioa itxi da zure kontuan"
+      },
+      "signInResetBySupport": {
+        "title": "Kiloren laguntza-taldeak saio-hasiera berrezarri du"
+      },
+      "newSignIn": {
+        "title": "Saio-hasiera berria zure kontuan"
+      },
+      "body": {
+        "deviceAndLocation": "{{device}} gailutik, {{location}} inguruan. Ez zara zu izan? Berrikusi orain zure kontuaren segurtasuna.",
+        "device": "{{device}} gailutik. Ez zara zu izan? Berrikusi orain zure kontuaren segurtasuna.",
+        "location": "{{location}} inguruan. Ez zara zu izan? Berrikusi orain zure kontuaren segurtasuna.",
+        "unknown": "Ez zara zu izan? Berrikusi orain zure kontuaren segurtasuna.",
+        "selfNamedDevice": "Bere burua \"{{name}}\" izendatu zuen gailu batetik. Ez zara zu izan? Berrikusi orain zure kontuaren segurtasuna.",
+        "support": "Kiloren laguntza-taldeak egin du. Ez baduzu eskatu, jarri harremanetan laguntza-taldearekin."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Zure Kilo saioa prest dago zure telefonotik kontrolatzeko"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

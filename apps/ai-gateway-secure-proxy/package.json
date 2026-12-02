@@ -4,14 +4,17 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 3020",
-    "build": "next build",
+    "build": "node ../../scripts/secrets-migration/batch-copy/vercel-export-build.mjs kilocode-ai-gateway-secure-proxy && next build",
     "start": "next start",
     "typecheck": "GOMEMLIMIT=2GiB tsgo --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
     "@kilocode/ai-gateway-secure-proxy-contracts": "workspace:*",
-    "next": "16.4.2",
+    "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/verify": "workspace:*",
+    "@kilocode/worker-utils": "workspace:*",
+    "next": "16.4.5",
     "react": "19.2.6",
     "react-dom": "19.2.6"
   },

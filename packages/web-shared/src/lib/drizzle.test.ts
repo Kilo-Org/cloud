@@ -2,14 +2,23 @@ import {
   cleanupDbForTest,
   pool,
   db,
+  createReadDb,
   isUSRegion,
-  selectReplicaUrl,
+  replicaAffinityKey,
+  requireIntegerEnv,
+  selectReplicaIndex,
+  selectReplicaUrls,
   shouldExitOnPoolError,
   sql,
 } from '@kilocode/web-shared/lib/drizzle';
+import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { exa_usage_log, http_ip, http_user_agent } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import {
+  installServerSecretRead,
+  type ServerSecretRead,
+} from '@kilocode/web-shared/lib/server-secret';
 
 describe('drizzle', () => {
   describe('pool', () => {
@@ -58,9 +67,15 @@ describe('drizzle', () => {
       expect(shouldExitOnPoolError('replica', 'production')).toBe(false);
     });
 
+    it('does not exit on a tagged-writer pool error outside test mode', () => {
+      // A tagged-pool idle-client error must not terminate an instance whose primary is healthy.
+      expect(shouldExitOnPoolError('tagged-writer', 'production')).toBe(false);
+    });
+
     it('never exits in test mode, so pool.end() cleanup cannot kill the runner', () => {
       expect(shouldExitOnPoolError('primary', 'test')).toBe(false);
       expect(shouldExitOnPoolError('replica', 'test')).toBe(false);
+      expect(shouldExitOnPoolError('tagged-writer', 'test')).toBe(false);
     });
   });
 
@@ -83,74 +98,404 @@ describe('drizzle', () => {
 
     it('uses the primary in local development even when replicas are configured', () => {
       expect(
-        selectReplicaUrl({
+        selectReplicaUrls({
           primaryUrl,
           nodeEnv: 'development',
           vercelRegion: undefined,
           usReplicaUrl: 'postgres://us-replica',
           euReplicaUrls: ['postgres://eu-replica'],
         })
-      ).toBe(primaryUrl);
+      ).toEqual([primaryUrl]);
     });
 
     it('preserves EU replica selection for regionless non-development processes', () => {
       expect(
-        selectReplicaUrl({
+        selectReplicaUrls({
           primaryUrl,
           nodeEnv: 'production',
           vercelRegion: undefined,
           usReplicaUrl: 'postgres://us-replica',
           euReplicaUrls: ['postgres://eu-replica'],
-          random: () => 0,
         })
-      ).toBe('postgres://eu-replica');
+      ).toEqual(['postgres://eu-replica']);
     });
 
     it('uses the US replica in a US Vercel region', () => {
       expect(
-        selectReplicaUrl({
+        selectReplicaUrls({
           primaryUrl,
           nodeEnv: 'production',
           vercelRegion: 'sfo1',
           usReplicaUrl: 'postgres://us-replica',
           euReplicaUrls: ['postgres://eu-replica'],
         })
-      ).toBe('postgres://us-replica');
+      ).toEqual(['postgres://us-replica']);
     });
 
-    it('selects between EU replicas in an EU Vercel region', () => {
+    it('uses every EU replica in an EU Vercel region', () => {
       expect(
-        selectReplicaUrl({
+        selectReplicaUrls({
           primaryUrl,
           nodeEnv: 'production',
           vercelRegion: 'fra1',
           usReplicaUrl: 'postgres://us-replica',
           euReplicaUrls: ['postgres://eu-1', 'postgres://eu-2'],
-          random: () => 0.75,
         })
-      ).toBe('postgres://eu-2');
+      ).toEqual(['postgres://eu-1', 'postgres://eu-2']);
     });
 
     it('falls back to the primary when the regional replica is unavailable', () => {
       expect(
-        selectReplicaUrl({
+        selectReplicaUrls({
           primaryUrl,
           nodeEnv: 'production',
           vercelRegion: 'sfo1',
           usReplicaUrl: undefined,
           euReplicaUrls: ['postgres://eu-replica'],
         })
-      ).toBe(primaryUrl);
+      ).toEqual([primaryUrl]);
       expect(
-        selectReplicaUrl({
+        selectReplicaUrls({
           primaryUrl,
           nodeEnv: 'production',
           vercelRegion: 'fra1',
           usReplicaUrl: 'postgres://us-replica',
           euReplicaUrls: [],
         })
-      ).toBe(primaryUrl);
+      ).toEqual([primaryUrl]);
     });
+  });
+
+  describe('readDb startup routing', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    async function readHostAtStartup(
+      vercelRegion: string,
+      disabled: string,
+      overrides: Record<string, string> = {}
+    ) {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        VERCEL_REGION: vercelRegion,
+        USE_PRODUCTION_DB: 'false',
+        IS_SCRIPT: 'false',
+        POSTGRES_URL: 'postgres://primary.example/db',
+        POSTGRES_REPLICA_US_URL: 'postgres://us.example/db',
+        POSTGRES_REPLICA_EU_URL: 'postgres://eu-1.example/db',
+        POSTGRES_REPLICA_EU_URL_2: 'postgres://eu-2.example/db',
+        POSTGRES_REPLICAS_DISABLED: disabled,
+        ...overrides,
+      });
+      jest.spyOn(Math, 'random').mockReturnValue(0.75);
+
+      let host: string | undefined;
+      await jest.isolateModulesAsync(async () => {
+        const { readDb, closeAllDrizzleConnections } =
+          await import('@kilocode/web-shared/lib/drizzle');
+        host = readDb.$client.options.host;
+        await closeAllDrizzleConnections();
+      });
+      return host;
+    }
+
+    it.each([
+      ['sfo1', '', 'us.example'],
+      ['sfo1', 'us-west', 'primary.example'],
+      ['fra1', '', 'eu-2.example'],
+      ['fra1', 'eu-central-2', 'eu-1.example'],
+    ])('routes %s with disabled list "%s" to %s', async (region, disabled, host) => {
+      await expect(readHostAtStartup(region, disabled)).resolves.toBe(host);
+    });
+
+    it('warns about unknown names without changing routing', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(readHostAtStartup('sfo1', 'us_west')).resolves.toBe('us.example');
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        'POSTGRES_REPLICAS_DISABLED names unknown replicas: ["us_west"]; valid names: us-west, eu-central-1, eu-central-2'
+      );
+    });
+
+    it('skips a replica whose URL does not parse, without logging the URL', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const invalidUrl = 'postgres://user:secret@eu-2.example:notaport/db';
+
+      await expect(
+        readHostAtStartup('fra1', '', { POSTGRES_REPLICA_EU_URL_2: invalidUrl })
+      ).resolves.toBe('eu-1.example');
+
+      expect(warn).toHaveBeenCalledWith('Skipping read replica eu-central-2: its URL is invalid');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret');
+    });
+  });
+
+  describe('STS database URLs', () => {
+    const DATABASE_SECRET_NAMES = new Set([
+      'POSTGRES_URL',
+      'POSTGRES_REPLICA_US_URL',
+      'POSTGRES_REPLICA_EU_URL',
+      'POSTGRES_REPLICA_EU_URL_2',
+    ]);
+
+    afterEach(() => {
+      globalThis.__kilocodeServerSecretRead = undefined;
+      jest.restoreAllMocks();
+    });
+
+    function installStsRead(read: (name: string, envValue: string) => Promise<string>): void {
+      const fake: ServerSecretRead = Object.assign(read, {
+        fromSts: (name: string) => DATABASE_SECRET_NAMES.has(name),
+      });
+      installServerSecretRead(fake);
+    }
+
+    function stsEnv(overrides: Record<string, string> = {}): void {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        SECRETS_SOURCE: 'sts',
+        NEXT_PHASE: '',
+        VERCEL_REGION: 'fra1',
+        USE_PRODUCTION_DB: 'false',
+        IS_SCRIPT: 'false',
+        POSTGRES_URL: 'postgres://env.example/never-used',
+        POSTGRES_REPLICAS_DISABLED: '',
+        ...overrides,
+      });
+    }
+
+    it('reads nothing at load, then fails the first use closed when STS fails', async () => {
+      stsEnv();
+      Object.defineProperty(process.env, 'POSTGRES_URL', {
+        get(): never {
+          throw new Error('legacy primary database credential was read');
+        },
+      });
+      const failure = new Error('STS denied the bundle request');
+      const read = jest.fn(async (): Promise<string> => {
+        throw failure;
+      });
+      installStsRead(read);
+
+      await jest.isolateModulesAsync(async () => {
+        const stsDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+        expect(read).not.toHaveBeenCalled();
+        expect(() => stsDrizzle.primaryDatabaseHost()).toThrow(
+          'primaryDatabaseHost() is unavailable when database URLs come from STS'
+        );
+
+        // The environment POSTGRES_URL is never a fallback for a failed STS read.
+        await expect(stsDrizzle.pool.query('select 1')).rejects.toBe(failure);
+        expect(read).toHaveBeenCalledWith('POSTGRES_URL', '');
+        await stsDrizzle.closeAllDrizzleConnections();
+      });
+    });
+
+    it('keeps the environment URLs while the database names are not enrolled', async () => {
+      const testDatabaseUrl = process.env.POSTGRES_URL;
+      stsEnv({ POSTGRES_URL: testDatabaseUrl ?? '' });
+      // A read enrolling none of the database names (the original allowlist): `fromSts` is
+      // false for them, so the selector alone must not take the pools off the environment.
+      const read = jest.fn(async (_name: string, envValue: string) => envValue);
+      const fake: ServerSecretRead = Object.assign(read, { fromSts: () => false });
+      installServerSecretRead(fake);
+
+      await jest.isolateModulesAsync(async () => {
+        const envDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+        const primary = await envDrizzle.db.execute(
+          "SELECT current_setting('application_name') AS app"
+        );
+        expect(primary.rows[0]?.app).toBe('kilocode-web');
+        expect(envDrizzle.primaryDatabaseHost()).toBe(new URL(testDatabaseUrl ?? '').hostname);
+        expect(read).toHaveBeenCalledWith('POSTGRES_URL', testDatabaseUrl);
+        await envDrizzle.closeAllDrizzleConnections();
+      });
+    });
+
+    it('fails the first use closed when no secret read is installed', async () => {
+      stsEnv();
+      await jest.isolateModulesAsync(async () => {
+        globalThis.__kilocodeServerSecretRead = undefined;
+        const uninstalledDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+        // Enrollment is unknowable without the installed read, so the environment URL must
+        // not be used as a guess.
+        await expect(uninstalledDrizzle.pool.query('select 1')).rejects.toThrow(
+          'The server secret read is not installed, so the database URL source cannot be selected'
+        );
+        await uninstalledDrizzle.closeAllDrizzleConnections();
+      });
+    });
+
+    it('imports before the read is installed and still uses STS: a poisoned env URL never applies', async () => {
+      const testDatabaseUrl = process.env.POSTGRES_URL;
+      stsEnv({ POSTGRES_URL: 'postgres://poisoned.invalid/never-used' });
+      const missing = Object.assign(new Error('missing from the bundle'), {
+        name: 'SecretUnavailableError',
+        reason: 'missing',
+      });
+      const read = jest.fn(async (name: string): Promise<string> => {
+        if (name === 'POSTGRES_URL') return testDatabaseUrl ?? '';
+        throw missing;
+      });
+
+      await jest.isolateModulesAsync(async () => {
+        // Route bundle loads first: no secret read is installed yet when drizzle evaluates,
+        // so eager env construction would have taken the poisoned URL at load.
+        globalThis.__kilocodeServerSecretRead = undefined;
+        const stsDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+        expect(read).not.toHaveBeenCalled();
+
+        // `register()` installs the read before the first request, as Next guarantees.
+        installStsRead(read);
+        const primary = await stsDrizzle.db.execute(
+          "SELECT current_setting('application_name') AS app"
+        );
+        expect(primary.rows[0]?.app).toBe('kilocode-web');
+
+        // A missing enrolled replica rejects even after the primary pool has been opened.
+        await expect(stsDrizzle.readDb.execute('SELECT 1')).rejects.toThrow();
+        await stsDrizzle.closeAllDrizzleConnections();
+      });
+    });
+
+    it('collects the database module during a Next build without a database URL', async () => {
+      stsEnv({ NEXT_PHASE: 'phase-production-build', POSTGRES_URL: '' });
+      await jest.isolateModulesAsync(async () => {
+        const { pool } = await import('@kilocode/web-shared/lib/drizzle');
+        expect(pool.totalCount).toBe(0);
+      });
+    });
+
+    it('never reads from STS in a script run; the script URL stays authoritative', async () => {
+      stsEnv({
+        IS_SCRIPT: 'true',
+        POSTGRES_URL: 'postgres://primary.example/db',
+        POSTGRES_SCRIPT_URL: 'postgres://script.example/db',
+      });
+      const read = jest.fn(async (): Promise<string> => 'postgres://sts.example/db');
+      installStsRead(read);
+
+      await jest.isolateModulesAsync(async () => {
+        const scriptDrizzle = await import('@kilocode/web-shared/lib/drizzle');
+        expect(scriptDrizzle.primaryDatabaseHost()).toBe('script.example');
+        expect(read).not.toHaveBeenCalled();
+        await scriptDrizzle.closeAllDrizzleConnections();
+      });
+    });
+  });
+
+  describe('replica affinity', () => {
+    const addresses = Array.from({ length: 200 }, (_, i) => `203.0.${i >> 4}.${i}`);
+
+    it('sends one address to the same replica every time', () => {
+      for (const ip of addresses) {
+        expect(selectReplicaIndex(ip, 2, 0)).toBe(selectReplicaIndex(ip, 2, 1));
+      }
+    });
+
+    it('spreads addresses across replicas', () => {
+      const onFirst = addresses.filter(ip => selectReplicaIndex(ip, 2, 0) === 0).length;
+      expect(onFirst).toBeGreaterThan(60);
+      expect(onFirst).toBeLessThan(140);
+    });
+
+    it('depends on more than the parity of odd characters', () => {
+      // Every address here has the same number of odd digits; plain FNV-1a % 2 puts them all
+      // on one replica.
+      const sameParity = Array.from({ length: 40 }, (_, i) => `10.0.${2 * i}.${2 * i}`);
+      const indexes = new Set(sameParity.map(ip => selectReplicaIndex(ip, 2, 0)));
+      expect(indexes.size).toBe(2);
+    });
+
+    it('uses the instance fallback without an address', () => {
+      expect(selectReplicaIndex(null, 2, 1)).toBe(1);
+      expect(selectReplicaIndex(null, 2, 0)).toBe(0);
+    });
+
+    it('needs no choice for a single replica', () => {
+      expect(selectReplicaIndex('203.0.113.1', 1, 0)).toBe(0);
+    });
+
+    it('keys an IPv6 address by its /64 prefix', () => {
+      expect(replicaAffinityKey('2001:db8:1:2:aaaa::1')).toBe(
+        replicaAffinityKey('2001:db8:1:2:bbbb:cccc:dddd:eeee')
+      );
+      expect(replicaAffinityKey('2001:db8:1:2::1')).not.toBe(replicaAffinityKey('2001:db8:1:3::1'));
+      expect(replicaAffinityKey('203.0.113.1')).toBe('203.0.113.1');
+    });
+
+    it('keys an IPv4-mapped address as its IPv4 address in either form', () => {
+      expect(replicaAffinityKey('::ffff:192.0.2.1')).toBe('192.0.2.1');
+      expect(replicaAffinityKey('::ffff:c000:201')).toBe('192.0.2.1');
+      expect(replicaAffinityKey('::FFFF:C000:0201')).toBe('192.0.2.1');
+      expect(replicaAffinityKey('0:0:0:0:0:ffff:192.0.2.1')).toBe('192.0.2.1');
+      expect(replicaAffinityKey('0:0:0:0:0:FFFF:c000:201')).toBe('192.0.2.1');
+      expect(replicaAffinityKey('2001:db8:1:2::192.0.2.1')).toBe(
+        replicaAffinityKey('2001:db8:1:2::1')
+      );
+      expect(replicaAffinityKey('::ffff:c000:202')).not.toBe(replicaAffinityKey('::ffff:c000:201'));
+    });
+  });
+
+  describe('createReadDb', () => {
+    const contextSymbol = Symbol.for('@vercel/request-context');
+    const global = globalThis as typeof globalThis & {
+      [contextSymbol]?: { get: () => { headers?: Record<string, string> } };
+    };
+    let headers: Record<string, string> | undefined;
+
+    function fakeDb(name: string) {
+      const db = {
+        name,
+        whoami(this: { name: string }) {
+          return this.name;
+        },
+      };
+      return db as unknown as DrizzleDatabase;
+    }
+    const dbs = [fakeDb('eu-1'), fakeDb('eu-2')];
+    const nameOf = (db: DrizzleDatabase) => (db as unknown as { whoami(): string }).whoami();
+
+    beforeEach(() => {
+      headers = undefined;
+      global[contextSymbol] = { get: () => ({ headers }) };
+    });
+    afterEach(() => {
+      delete global[contextSymbol];
+    });
+
+    it('returns the only database unwrapped', () => {
+      expect(createReadDb([dbs[0]!])).toBe(dbs[0]);
+    });
+
+    it('routes each request to the replica its client address selects', () => {
+      const readDb = createReadDb(dbs);
+      const first = addressFor(0);
+      const second = addressFor(1);
+      headers = { 'x-vercel-forwarded-for': `${first}, 10.0.0.1` };
+      expect(nameOf(readDb)).toBe('eu-1');
+      headers = { 'x-real-ip': second };
+      expect(nameOf(readDb)).toBe('eu-2');
+      headers = { 'x-vercel-forwarded-for': first };
+      expect(nameOf(readDb)).toBe('eu-1');
+    });
+
+    it('stays on one replica without a request', () => {
+      const readDb = createReadDb(dbs);
+      const name = nameOf(readDb);
+      for (let i = 0; i < 20; i++) expect(nameOf(readDb)).toBe(name);
+    });
+
+    function addressFor(index: number): string {
+      const ip = Array.from({ length: 50 }, (_, i) => `198.51.100.${i}`).find(
+        candidate => selectReplicaIndex(candidate, 2, -1) === index
+      );
+      if (!ip) throw new Error(`no address hashes to replica ${index}`);
+      return ip;
+    }
   });
 
   describe('cleanupDbForTest', () => {
@@ -313,5 +658,43 @@ describe('drizzle', () => {
       `);
       expect(rows).toEqual([]);
     });
+  });
+});
+
+describe('requireIntegerEnv', () => {
+  it('parses a non-negative integer', () => {
+    expect(requireIntegerEnv('POSTGRES_CONNECT_TIMEOUT', '10000')).toBe(10000);
+  });
+
+  it('accepts zero', () => {
+    expect(requireIntegerEnv('POSTGRES_CONNECT_TIMEOUT', '0')).toBe(0);
+  });
+
+  it('tolerates surrounding spaces', () => {
+    expect(requireIntegerEnv('POSTGRES_CONNECT_TIMEOUT', ' 10000 ')).toBe(10000);
+  });
+
+  it.each(['30s', 'PT30S', '10.5', '1e4', '-5', '0x10'])(
+    'throws for the malformed value %p',
+    value => {
+      expect(() => requireIntegerEnv('POSTGRES_CONNECT_TIMEOUT', value)).toThrow(
+        'Invalid required environment variable'
+      );
+      expect(() => requireIntegerEnv('POSTGRES_CONNECT_TIMEOUT', value)).toThrow(
+        'POSTGRES_CONNECT_TIMEOUT'
+      );
+    }
+  );
+
+  it('throws when the variable is undefined', () => {
+    expect(() => requireIntegerEnv('POSTGRES_CONNECT_TIMEOUT', undefined)).toThrow(
+      'Missing required environment variable POSTGRES_CONNECT_TIMEOUT'
+    );
+  });
+
+  it('throws when the variable is empty', () => {
+    expect(() => requireIntegerEnv('POSTGRES_CONNECT_TIMEOUT', '')).toThrow(
+      'Missing required environment variable POSTGRES_CONNECT_TIMEOUT'
+    );
   });
 });

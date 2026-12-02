@@ -18,6 +18,7 @@ import {
   WORKTREE_MEMBERSHIP_CHANGED,
   type CanDestroyCloudAgentWorktreeSandboxResult,
   type UnresolvedCloudAgentSandboxOwner,
+  type BeginCloudAgentWorktreeDeletionParams,
   type CloudAgentWorktreeDeletionParams,
   type CloudAgentWorktreeDeletionResult,
   type CloudAgentWorktreeDeletionState,
@@ -413,10 +414,23 @@ function assertSoleRootSession(
  */
 async function beginWorktreeDeletionOn(
   tx: WorktreeDb,
-  params: CloudAgentWorktreeDeletionParams
+  params: BeginCloudAgentWorktreeDeletionParams
 ): Promise<CloudAgentWorktreeDeletionState> {
   const row = await lockWorktree(tx, params);
-  if (row.deletion_completed_at !== null) return deletionState(row);
+  if (row.deletion_completed_at !== null) {
+    // Only the server-derived scoped replay must prove this tombstone was the
+    // same sole root. A legacy caller's retry against a pre-migration tombstone
+    // (no stored root) keeps replaying success, as before.
+    if (params.requireSoleRootProof === true) {
+      if (
+        params.onlyIfSoleSessionId === undefined ||
+        row.deletion_sole_root_session_id !== params.onlyIfSoleSessionId
+      ) {
+        throw new Error(WORKTREE_MEMBERSHIP_CHANGED);
+      }
+    }
+    return deletionState(row);
+  }
   await lockRoots(tx, params);
   let manifest: CloudAgentWorktreeDeletionState['manifest'];
   if (row.deletion_started_at !== null) {
@@ -444,6 +458,9 @@ async function beginWorktreeDeletionOn(
     .set({
       deletion_started_at: row.deletion_started_at ?? new Date().toISOString(),
       deletion_manifest: manifest,
+      ...(params.onlyIfSoleSessionId !== undefined
+        ? { deletion_sole_root_session_id: params.onlyIfSoleSessionId }
+        : {}),
     })
     .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId))
     .returning();
@@ -481,7 +498,10 @@ async function beginWorktreeDeletionOn(
   return deletionState(updated);
 }
 
-export async function beginWorktreeDeletion(env: Env, params: CloudAgentWorktreeDeletionParams) {
+export async function beginWorktreeDeletion(
+  env: Env,
+  params: BeginCloudAgentWorktreeDeletionParams
+) {
   return deletionDiagnostic('begin', params, async timing => {
     const db = getWorkerDb(env.HYPERDRIVE.connectionString);
     timing.setStage('sqlTransaction');

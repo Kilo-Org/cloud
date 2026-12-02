@@ -20,6 +20,8 @@ import { kilo2ConversationMessageSchema } from '../../src/shared/kilo2-conversat
 import {
   collectUntilTerminal,
   deleteSession,
+  deleteWorktree,
+  getSessionSnapshot,
   fakeDirective,
   fetchFakeRequests,
   hasPreparationForMessage,
@@ -37,6 +39,7 @@ import {
 } from './client.js';
 import { resolveFakeAdminToken } from './fake-llm-admin.js';
 import type { LifecycleArgs, LifecycleResult } from './lifecycle.js';
+import { workerAccessHeaders } from './worker-access.js';
 import type { CapabilityName, ScenarioEnvironment } from './scenario-capabilities.js';
 import { FAILURE_SHARED_SCENARIOS } from './scenarios-shared-failures.js';
 import { CALLBACK_SHARED_SCENARIOS } from './scenarios-shared-callbacks.js';
@@ -66,6 +69,8 @@ const CLEANUP_TIMEOUT_MS = 15_000;
  * retirement.
  */
 const DELETE_SESSION_TIMEOUT_MS = 45_000;
+/** Workspace teardown also releases runtime locations, sandboxes and session rows. */
+const WORKSPACE_DELETE_TIMEOUT_MS = 90_000;
 /** Bound for each direct HTTPS auth probe in `auth-reject`. */
 const AUTH_PROBE_TIMEOUT_MS = 15_000;
 /** Wrong secret for the bad-signature probe; never the deployed `NEXTAUTH_SECRET`. */
@@ -200,17 +205,10 @@ type CorrelatedProgressStats = {
   maxTextLength: number;
 };
 
-/**
- * Collect what a stream shows for direct assistant children of
- * `parentMessageId`. Child ids are collected from the whole event list first, so
- * a part emitted before its `message.updated` still counts. Shared by
- * `hasCorrelatedStreamProgress` and `correlatedProgressSummary` so the pass
- * rule and its diagnosis cannot drift.
- */
-function collectCorrelatedProgress(
+export function assistantChildMessageIds(
   events: readonly StreamEvent[],
   parentMessageId: string
-): CorrelatedProgressStats {
+): Set<string> {
   const childMessageIds = new Set<string>();
   for (const event of events) {
     if (event.streamEventType !== 'kilocode') continue;
@@ -224,7 +222,14 @@ function collectCorrelatedProgress(
     if (!info || info.role !== 'assistant' || info.parentID !== parentMessageId) continue;
     if (typeof info.id === 'string' && info.id.length > 0) childMessageIds.add(info.id);
   }
+  return childMessageIds;
+}
 
+function collectCorrelatedProgress(
+  events: readonly StreamEvent[],
+  parentMessageId: string
+): CorrelatedProgressStats {
+  const childMessageIds = assistantChildMessageIds(events, parentMessageId);
   const stats: CorrelatedProgressStats = {
     children: childMessageIds.size,
     parts: 0,
@@ -440,6 +445,33 @@ async function runHotTurn(
   }
 }
 
+const WORKSPACE_REQUIRES_ROOT_SESSION = 'workspace_requires_root_session';
+
+/** Delete the workspace of a last root session; a failure is returned, not thrown. */
+async function deleteOwningWorkspace(
+  config: DriverConfig,
+  sessionId: string
+): Promise<string | null> {
+  try {
+    const { worktreeId, kiloSessionId } = await getSessionSnapshot(
+      config,
+      sessionId,
+      AbortSignal.timeout(DELETE_SESSION_TIMEOUT_MS)
+    );
+    if (!worktreeId) return 'deleteWorktree: the last root session reports no workspace';
+    if (!kiloSessionId) return 'deleteWorktree: the last root session reports no Kilo session';
+    // The fence makes the delete fail if another session joined the workspace.
+    await deleteWorktree(
+      config,
+      { worktreeId, onlyIfSoleSessionId: kiloSessionId },
+      AbortSignal.timeout(WORKSPACE_DELETE_TIMEOUT_MS)
+    );
+    return null;
+  } catch (error) {
+    return `deleteWorktree: ${errorMessage(error)}`;
+  }
+}
+
 /**
  * Cleanup for one started session. Both requests are attempted independently
  * and each is bounded; a failure is reported but never thrown, so it never
@@ -463,7 +495,14 @@ export async function cleanupRemoteSession(
   try {
     await deleteSession(config, sessionId, AbortSignal.timeout(DELETE_SESSION_TIMEOUT_MS));
   } catch (error) {
-    failures.push(`deleteSession: ${errorMessage(error)}`);
+    const message = errorMessage(error);
+    if (message.includes(WORKSPACE_REQUIRES_ROOT_SESSION)) {
+      // The last root of a hosted workspace is removed only with its workspace.
+      const failure = await deleteOwningWorkspace(config, sessionId);
+      if (failure !== null) failures.push(failure);
+    } else {
+      failures.push(`deleteSession: ${message}`);
+    }
   }
   for (const failure of failures) {
     console.error(
@@ -867,7 +906,9 @@ export function classifyAuthProbe(
 /**
  * Send one probe with its own deadline, so a hung request cannot stall the
  * probe set. The deadline is a parameter only so a test can observe the abort;
- * the scenario always uses the module bound.
+ * the scenario always uses the module bound. On the deployed stack the probe
+ * also carries the Access service token, so it reaches the fake LLM's own
+ * bearer checks; an Access login redirect is a refusal, never followed.
  */
 export async function sendAuthProbe(
   probe: AuthProbe,
@@ -876,7 +917,8 @@ export async function sendAuthProbe(
   try {
     const response = await fetch(probe.url, {
       method: probe.method,
-      headers: probe.headers,
+      headers: { ...workerAccessHeaders(probe.url), ...probe.headers },
+      redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
     return { status: response.status };
@@ -907,15 +949,23 @@ async function runAuthReject(
     durationMs: Date.now() - startedAt,
   });
 
-  if (!config.bearerToken) {
-    return fail('auth-reject requires config.bearerToken (deployed profile only)');
+  let modelToken: string;
+  try {
+    modelToken = config.getBearerToken ? await config.getBearerToken() : (config.bearerToken ?? '');
+  } catch (error) {
+    return fail(`threw: ${errorMessage(error)}`);
+  }
+  if (modelToken.length === 0) {
+    return fail(
+      'auth-reject requires config.getBearerToken or config.bearerToken (deployed profile only)'
+    );
   }
 
   try {
     const probes = buildAuthRejectProbes({
       fakeLlmRootUrl: config.fakeLlmUrl,
       adminToken: resolveFakeAdminToken(),
-      modelToken: config.bearerToken,
+      modelToken,
       badSignatureToken: jwt.sign(
         {
           env: 'test',

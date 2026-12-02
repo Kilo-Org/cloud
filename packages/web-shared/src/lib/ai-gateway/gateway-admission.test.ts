@@ -6,17 +6,22 @@ import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/llm-prox
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { createAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
+  dataCollectionPolicyRejection,
   freeModelRateLimitRejection,
   gatewayAccountRateLimitRejection,
   gatewayUsageContextBase,
-  managedGatewayRejection,
-  organizationGatewayPolicy,
+  gatewaySettingsRejection,
   organizationProviderPreferences,
   paidUsageRejection,
   readGatewayBalance,
   resolveGatewayCaller,
+  resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { isDeniedByProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   gatewayRateLimitKey,
   isGatewayAccountRateLimited,
@@ -32,6 +37,18 @@ import { DEFAULT_BENCHMARK_USER_ID } from '@kilocode/auto-routing-contracts';
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/is-free-model', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/ai-gateway/is-free-model'
+  ),
+  isDeniedByProviderPrivacy: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog'
+  ),
+  isCustomLlm: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit', () => ({
   gatewayRateLimitKey: jest.fn(),
@@ -97,7 +114,17 @@ describe('resolveGatewayCaller', () => {
       user,
       organizationId: 'org-1',
       botId: 'bot-1',
+      cloudAgentRuntimeProxied: false,
     });
+  });
+
+  it('marks a caller whose runtime claim the Cloud Agent runtime proxy attested', () => {
+    const caller = resolveGatewayCaller(
+      { user, authFailedResponse: null, cloudAgentRuntimeProxied: true },
+      { allowAnonymous: true, ipAddress: '192.0.2.1' }
+    );
+
+    expect(caller).toMatchObject({ kind: 'signed-in', cloudAgentRuntimeProxied: true });
   });
 
   it.each([
@@ -272,6 +299,46 @@ describe('organizationProviderPreferences', () => {
     });
   });
 
+  it('keeps the request provider options while the organization limits the routes', () => {
+    expect(
+      organizationProviderPreferences({
+        decision: {
+          allowed: true,
+          eligibleProviderRoutes: new Set(['openai', 'azure', 'virtual']),
+        },
+        settings: { data_collection: 'deny' },
+        requestProvider: {
+          only: ['openai', 'anthropic'],
+          ignore: ['azure'],
+          order: ['openai', 'azure'],
+          zdr: true,
+        },
+      })
+    ).toEqual({
+      kind: 'allowed',
+      provider: {
+        only: ['openai'],
+        ignore: ['azure'],
+        order: ['openai', 'azure'],
+        zdr: true,
+        data_collection: 'deny',
+      },
+    });
+  });
+
+  it('rejects a request whose providers the organization routes exclude', () => {
+    const preferences = organizationProviderPreferences({
+      decision: { allowed: true, eligibleProviderRoutes: new Set(['openai']) },
+      settings: { data_collection: 'allow' },
+      requestProvider: { only: ['anthropic'], zdr: true },
+    });
+
+    expect(preferences.kind).toBe('rejected');
+    if (preferences.kind === 'rejected') {
+      expect(preferences.response.status).toBe(404);
+    }
+  });
+
   it.each([
     { organization: 'allow', request: 'deny' },
     { organization: 'deny', request: 'allow' },
@@ -290,6 +357,69 @@ describe('organizationProviderPreferences', () => {
   );
 });
 
+describe('dataCollectionPolicyRejection', () => {
+  const model = 'vendor/model';
+
+  beforeEach(() => {
+    jest.mocked(isCustomLlm).mockResolvedValue(false);
+    jest.mocked(isDeniedByProviderPrivacy).mockReset();
+  });
+
+  it.each<OpenRouterProviderConfig>([
+    { data_collection: 'deny' },
+    { zdr: true },
+    { data_collection: 'allow', zdr: true },
+  ])('rejects a model the provider privacy rules out under %j', async provider => {
+    jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
+
+    const response = await dataCollectionPolicyRejection(model, provider);
+
+    expect(isDeniedByProviderPrivacy).toHaveBeenCalledWith(model, provider);
+    expect(response?.status).toBe(400);
+    await expect(response?.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.data_collection_required,
+      error: expect.stringContaining('Data collection is required'),
+    });
+  });
+
+  it('rejects a custom LLM under zdr as unavailable for zero data retention', async () => {
+    jest.mocked(isCustomLlm).mockResolvedValue(true);
+    jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
+
+    const response = await dataCollectionPolicyRejection(model, { zdr: true });
+
+    expect(response?.status).toBe(400);
+    await expect(response?.json()).resolves.toMatchObject({
+      error_type: ProxyErrorType.data_collection_required,
+      error: expect.stringContaining('Zero data retention is not available'),
+    });
+  });
+
+  it.each<OpenRouterProviderConfig>([{ data_collection: 'deny' }, { zdr: true }])(
+    'does not guess that a private provider id with a free name needs data collection under %j',
+    async provider => {
+      jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(true);
+
+      await expect(
+        dataCollectionPolicyRejection('private-a1b2c3d4e5/acme/coder-free', provider)
+      ).resolves.toBeNull();
+      expect(isDeniedByProviderPrivacy).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each<OpenRouterProviderConfig | undefined>([
+    undefined,
+    {},
+    { data_collection: 'allow' },
+    { zdr: false },
+    { data_collection: 'deny' },
+  ])('admits a model the provider privacy does not rule out under %j', async provider => {
+    jest.mocked(isDeniedByProviderPrivacy).mockResolvedValue(false);
+
+    await expect(dataCollectionPolicyRejection(model, provider)).resolves.toBeNull();
+  });
+});
+
 describe('gatewayUsageContextBase', () => {
   function request(headers: Record<string, string> = {}) {
     return new NextRequest('http://localhost:3000/api/v1/embeddings', { method: 'POST', headers });
@@ -305,7 +435,7 @@ describe('gatewayUsageContextBase', () => {
         'x-kilocode-taskid': 'task-1',
         'x-kilo-session': 'session-1',
       }),
-      { kind: 'signed-in', user, organizationId: 'org-1' },
+      { kind: 'signed-in', user, organizationId: 'org-1', cloudAgentRuntimeProxied: false },
       { requestStartedAt: 42 }
     );
 
@@ -323,7 +453,6 @@ describe('gatewayUsageContextBase', () => {
       requestStartedAt: 42,
       custom_llm_pricing: null,
       max_tokens: null,
-      has_middle_out_transform: null,
       reasoning_setting: null,
       inference_region: null,
       status_code: null,
@@ -360,7 +489,7 @@ describe('gatewayUsageContextBase', () => {
   ])('attributes a Kilo client from its own headers: %j', ({ headers, clientAttributed }) => {
     const base = gatewayUsageContextBase(
       request(headers),
-      { kind: 'signed-in', user, organizationId: undefined },
+      { kind: 'signed-in', user, organizationId: undefined, cloudAgentRuntimeProxied: false },
       { requestStartedAt: 0 }
     );
 
@@ -372,7 +501,7 @@ describe('gatewayAccountRateLimitRejection', () => {
   const request = new NextRequest('http://localhost:3000/api/v1/embeddings', { method: 'POST' });
 
   beforeEach(() => {
-    jest.mocked(gatewayRateLimitKey).mockReset().mockReturnValue('account-key');
+    jest.mocked(gatewayRateLimitKey).mockReset().mockResolvedValue('account-key');
     jest.mocked(isGatewayAccountRateLimited).mockReset();
   });
 
@@ -382,6 +511,61 @@ describe('gatewayAccountRateLimitRejection', () => {
     await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1')).resolves.toBeNull();
     expect(gatewayRateLimitKey).toHaveBeenCalledWith(request.headers, '192.0.2.1');
     expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'account-key');
+  });
+
+  it('keys the cap by the verified UTS subject without reading the legacy signer', async () => {
+    const signed = new NextRequest(request.url, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-token' },
+    });
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockRejectedValue(new Error('legacy signer unavailable'));
+    installServerSecretRead(read);
+    jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(true);
+    try {
+      const response = await gatewayAccountRateLimitRejection(signed, '192.0.2.1', {
+        kind: 'uts',
+        subject: 'verified-user',
+      });
+      expect(response?.status).toBe(429);
+      expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(signed, 'verified-user');
+      expect(read).not.toHaveBeenCalled();
+      expect(gatewayRateLimitKey).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
+  it('reads the selected signer only for a bearer and fails closed if the read fails', async () => {
+    const signed = new NextRequest(request.url, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-token' },
+    });
+    const read = jest.fn<Promise<string>, [string, string]>().mockResolvedValue('fixture-signer');
+    installServerSecretRead(read);
+    jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
+    try {
+      await expect(gatewayAccountRateLimitRejection(request, '192.0.2.1')).resolves.toBeNull();
+      expect(read).not.toHaveBeenCalled();
+      await expect(gatewayAccountRateLimitRejection(signed, '192.0.2.1')).resolves.toBeNull();
+      expect(gatewayRateLimitKey).toHaveBeenLastCalledWith(
+        signed.headers,
+        '192.0.2.1',
+        'fixture-signer'
+      );
+      expect(read).toHaveBeenCalledTimes(1);
+
+      jest.mocked(gatewayRateLimitKey).mockClear();
+      jest.mocked(isGatewayAccountRateLimited).mockClear();
+      read.mockRejectedValue(new Error('STS unavailable'));
+      const response = await gatewayAccountRateLimitRejection(signed, '192.0.2.1');
+      expect(response?.status).toBe(503);
+      expect(gatewayRateLimitKey).not.toHaveBeenCalled();
+      expect(isGatewayAccountRateLimited).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   it('answers an account over the cap with the rate limit response', async () => {
@@ -400,7 +584,12 @@ describe('gatewayAccountRateLimitRejection', () => {
 
 describe('freeModelRateLimitRejection', () => {
   const request = new NextRequest('http://localhost:3000/api/v1/embeddings', { method: 'POST' });
-  const signedIn = { kind: 'signed-in', user, organizationId: undefined } as const;
+  const signedIn = {
+    kind: 'signed-in',
+    user,
+    organizationId: undefined,
+    cloudAgentRuntimeProxied: false,
+  } as const;
   const anonymous = { kind: 'anonymous', user: createAnonymousContext('192.0.2.1') } as const;
 
   function reject(caller: typeof signedIn | typeof anonymous) {
@@ -464,17 +653,20 @@ describe('freeModelRateLimitRejection', () => {
   });
 });
 
-describe('managedGatewayRejection', () => {
+describe('gatewaySettingsRejection', () => {
   const openRouterDisabled: OrganizationGatewaySettings = {
-    disabledGateways: new Set(['openrouter']),
+    openRouterDisabled: true,
     dataRegion: null,
   };
+  const euRegion: OrganizationGatewaySettings = { openRouterDisabled: true, dataRegion: 'eu' };
+  const vercel = { type: 'vercel', apiUrl: 'https://ai-gateway.vercel.sh/v1' } as const;
+  const userByok = [{ decryptedAPIKey: 'sk-user', providerId: 'openrouter' }] as const;
 
   it.each([
     { type: 'openrouter', apiUrl: 'https://openrouter.ai/api/v1' },
     { type: 'custom', apiUrl: 'https://openrouter.ai/api/v1' },
-  ] as const)('rejects a $type provider at $apiUrl', async ({ type, apiUrl }) => {
-    const response = managedGatewayRejection(openRouterDisabled, type, apiUrl);
+  ] as const)('rejects a $type provider at $apiUrl when OpenRouter is disabled', async provider => {
+    const response = gatewaySettingsRejection(openRouterDisabled, { provider, userByok: null });
 
     expect(response?.status).toBe(403);
     await expect(response?.json()).resolves.toMatchObject({
@@ -485,21 +677,49 @@ describe('managedGatewayRejection', () => {
   });
 
   it.each([
-    { settings: openRouterDisabled, type: 'vercel', apiUrl: 'https://ai-gateway.vercel.sh/v1' },
-    { settings: openRouterDisabled, type: 'custom', apiUrl: 'https://notopenrouter.ai/v1' },
+    { type: 'openrouter', apiUrl: 'https://openrouter.ai/api/v1' },
+    { type: 'custom', apiUrl: 'https://llm.example.com/v1' },
+  ] as const)('rejects a $type provider under an inference region', async provider => {
+    const response = gatewaySettingsRejection(euRegion, { provider, userByok: null });
+
+    expect(response?.status).toBe(403);
+    await expect(response?.json()).resolves.toMatchObject({
+      error:
+        'Your organization requires inference in the European Union region, which this request cannot use.',
+      error_type: ProxyErrorType.provider_not_allowed,
+    });
+  });
+
+  it.each([
+    { settings: openRouterDisabled, provider: vercel, userByok: null },
+    { settings: euRegion, provider: vercel, userByok: null },
+    {
+      settings: openRouterDisabled,
+      provider: { type: 'custom', apiUrl: 'https://notopenrouter.ai/v1' },
+      userByok: null,
+    },
     {
       settings: NO_ORGANIZATION_GATEWAY_SETTINGS,
-      type: 'openrouter',
-      apiUrl: 'https://openrouter.ai/api/v1',
+      provider: { type: 'openrouter', apiUrl: 'https://openrouter.ai/api/v1' },
+      userByok: null,
     },
-  ] as const)('admits a $type provider at $apiUrl', ({ settings, type, apiUrl }) => {
-    expect(managedGatewayRejection(settings, type, apiUrl)).toBeNull();
+    {
+      settings: euRegion,
+      provider: { type: 'openrouter', apiUrl: 'https://openrouter.ai/api/v1' },
+      userByok,
+    },
+    {
+      settings: euRegion,
+      provider: { type: 'direct-byok', apiUrl: 'https://api.openai.com/v1' },
+      userByok: [{ decryptedAPIKey: 'sk-user', providerId: 'openai' }],
+    },
+  ] as const)('admits a $provider.type route', ({ settings, provider, userByok }) => {
+    expect(gatewaySettingsRejection(settings, { provider, userByok })).toBeNull();
   });
 });
 
-describe('organizationGatewayPolicy', () => {
-  const openRouter = { type: 'openrouter', apiUrl: 'https://openrouter.ai/api/v1' } as const;
-  const vercel = { type: 'vercel', apiUrl: 'https://ai-gateway.vercel.sh/v1' } as const;
+describe('resolveOrganizationGatewaySettings', () => {
+  const settings = { disable_openrouter: true, data_region: 'eu' } as const;
 
   beforeEach(() => {
     jest
@@ -508,37 +728,45 @@ describe('organizationGatewayPolicy', () => {
       .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-1'] });
   });
 
-  it('rejects a route through a gateway the organization disabled', async () => {
-    const policy = await organizationGatewayPolicy({
-      organizationId: 'org-1',
-      settings: { disable_openrouter: true, data_region: 'eu' },
-      provider: openRouter,
-    });
-
-    expect(policy.kind).toBe('rejected');
-    if (policy.kind === 'rejected') expect(policy.response.status).toBe(403);
-  });
-
-  it('returns the data region for an allowed route', async () => {
+  it('returns the settings of an enterprise organization with the organization feature', async () => {
     await expect(
-      organizationGatewayPolicy({
+      resolveOrganizationGatewaySettings({
         organizationId: 'org-1',
-        settings: { disable_openrouter: true, data_region: 'eu' },
-        provider: vercel,
+        plan: 'enterprise',
+        settings,
       })
-    ).resolves.toEqual({ kind: 'allowed', dataRegion: 'eu' });
+    ).resolves.toEqual({ openRouterDisabled: true, dataRegion: 'eu' });
   });
 
   it.each([
-    { organizationId: 'org-2', settings: { disable_openrouter: true, data_region: 'eu' } },
-    { organizationId: undefined, settings: { disable_openrouter: true, data_region: 'eu' } },
-    { organizationId: 'org-1', settings: undefined },
-  ] as const)(
-    'ignores the settings of $organizationId without the organization feature or settings',
-    async ({ organizationId, settings }) => {
-      await expect(
-        organizationGatewayPolicy({ organizationId, settings, provider: openRouter })
-      ).resolves.toEqual({ kind: 'allowed', dataRegion: null });
-    }
-  );
+    { name: 'a teams plan', organizationId: 'org-1', plan: 'teams', settings },
+    { name: 'an unknown plan', organizationId: 'org-1', plan: undefined, settings },
+    {
+      name: 'an organization outside the feature',
+      organizationId: 'org-2',
+      plan: 'enterprise',
+      settings,
+    },
+    { name: 'no organization', organizationId: undefined, plan: 'enterprise', settings },
+    { name: 'no settings', organizationId: 'org-1', plan: 'enterprise', settings: undefined },
+  ] as const)('applies no settings for $name', async ({ organizationId, plan, settings }) => {
+    await expect(
+      resolveOrganizationGatewaySettings({ organizationId, plan, settings })
+    ).resolves.toEqual(NO_ORGANIZATION_GATEWAY_SETTINGS);
+  });
+
+  it('skips the feature lookup without an organization or settings', async () => {
+    await resolveOrganizationGatewaySettings({
+      organizationId: undefined,
+      plan: 'enterprise',
+      settings,
+    });
+    await resolveOrganizationGatewaySettings({
+      organizationId: 'org-1',
+      plan: 'enterprise',
+      settings: undefined,
+    });
+
+    expect(getRuntimeOrganizationFeatures).not.toHaveBeenCalled();
+  });
 });

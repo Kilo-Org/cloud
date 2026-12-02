@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the body suite's states and the launch-relative reopen case share one react-native, FlashList and React Query harness */
 import { createElement, Fragment, type ReactNode } from 'react';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, TestRenderer } from '@/test/renderer';
@@ -19,6 +20,10 @@ const bridge = vi.hoisted(() => ({
   currentPath: '',
   onSelect: vi.fn(),
 }));
+// Reads through the live bridge object so a test can take it away (the slot
+// is gone) without touching the shared mock's other callers. A test that
+// flips the flag restores it, because nothing else resets it between tests.
+const bridgeGone = vi.hoisted(() => ({ gone: false }));
 const insets = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
 const router = vi.hoisted(() => ({ back: vi.fn() }));
 // Live BackHandler harness: every armed listener registers here so a test can
@@ -94,13 +99,20 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
+vi.mock('@/components/empty-state', () => ({
+  EmptyState: 'EmptyState',
+  StateAction: 'StateAction',
+}));
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/directional-icons', () => ({
   DirectionalChevronRight: 'DirectionalChevronRight',
 }));
-vi.mock('@/components/ui/icons', () => ({ FolderOpen: 'FolderOpen' }));
+vi.mock('@/components/ui/icons', () => ({
+  FolderOpen: 'FolderOpen',
+  Info: 'Info',
+  RotateCcw: 'RotateCcw',
+}));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
@@ -108,7 +120,7 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 }));
 vi.mock('@/lib/route-registry', () => ({
   folderPickerSlot: {
-    get: () => bridge,
+    get: () => (bridgeGone.gone ? undefined : bridge),
     clear: folderPickerSlotClear,
   },
   UNFENCED_ROUTE_KEY: 'unscoped',
@@ -277,6 +289,89 @@ describe('FolderPickerScreen body', () => {
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('dismisses the expired shell from the header Cancel without reporting a pick', async () => {
+    bridgeGone.gone = true;
+    const renderer = await mount();
+
+    const [expiredHeader] = renderer.root.findAll(
+      node =>
+        String(node.type) === 'SheetHeader' &&
+        typeof node.props.onCancel === 'function' &&
+        node.props.cancelLabel === undefined
+    );
+    if (!expiredHeader) {
+      throw new Error('The expired picker shell did not mount');
+    }
+    const cancel = expiredHeader.props.onCancel as () => void;
+
+    act(() => {
+      cancel();
+    });
+
+    expect(router.back).toHaveBeenCalledTimes(1);
+    expect(bridge.onSelect).not.toHaveBeenCalled();
+
+    act(() => {
+      renderer.unmount();
+    });
+    bridgeGone.gone = false;
+  });
+
+  it('confirms a launch-relative folder and lists it unchanged when reopened at it', async () => {
+    // The CLI answers every `path` relative to the launch directory (`""` for
+    // the launch itself), and the confirmed value is stored and reopened as-is.
+    // A reopen at a confirmed child therefore lists that relative path — one
+    // frame, no parent invented from a leading separator — and Done reports the
+    // same string again.
+    bridge.currentPath = '';
+    listFn.mockResolvedValueOnce({
+      ok: true,
+      path: '',
+      directories: [{ name: 'apps', path: 'apps' }],
+    });
+    listFn.mockResolvedValueOnce({ ok: true, path: 'apps', directories: [] });
+    const renderer = await mount();
+    const folder = findByType(renderer.root, 'Pressable')[0];
+    if (!folder) {
+      throw new Error('The launch folder did not mount');
+    }
+    await act(() => {
+      (folder.props.onPress as () => void)();
+    });
+    await settle();
+    const header = findByType(renderer.root, 'SheetHeader')[0];
+    if (!header) {
+      throw new Error('The picker header did not mount');
+    }
+    act(() => {
+      (header.props.onDone as () => void)();
+    });
+    expect(bridge.onSelect).toHaveBeenLastCalledWith('apps');
+    act(() => {
+      renderer.unmount();
+    });
+
+    bridge.currentPath = 'apps';
+    listFn.mockClear();
+    listFn.mockResolvedValueOnce({ ok: true, path: 'apps', directories: [] });
+    const reopened = await mount();
+    expect(listFn.mock.calls.map(call => call[2])).toEqual(['apps']);
+    const reopenedHeader = findByType(reopened.root, 'SheetHeader')[0];
+    if (!reopenedHeader) {
+      throw new Error('The reopened picker header did not mount');
+    }
+    act(() => {
+      (reopenedHeader.props.onDone as () => void)();
+    });
+    expect(bridge.onSelect).toHaveBeenLastCalledWith('apps');
+    act(() => {
+      reopened.unmount();
+    });
+
+    // The suite shares one bridge object, so later cases start at the launch.
+    bridge.currentPath = '';
   });
 });
 // Hardware Back behavior lives in folder-picker.back.mounted.test.tsx.

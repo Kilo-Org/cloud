@@ -1,10 +1,13 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@/lib/usage-partitions', () => ({
   provisionComputeUsageChargePartitions: jest.fn(),
   provisionEnkryptUsagePartitions: jest.fn(),
   provisionExaUsageLogPartitions: jest.fn(),
+  provisionUsageHourlyPartitions: jest.fn(),
 }));
 
 import { captureException } from '@sentry/nextjs';
@@ -13,6 +16,7 @@ import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
+  provisionUsageHourlyPartitions,
 } from '@/lib/usage-partitions';
 import { GET } from './route';
 
@@ -33,6 +37,10 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
       created: ['enkrypt_usage_2026_11'],
       errors: [],
     });
+    jest.mocked(provisionUsageHourlyPartitions).mockResolvedValue({
+      created: ['usage_hourly_2026_11'],
+      errors: [],
+    });
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -49,9 +57,10 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     expect(provisionExaUsageLogPartitions).not.toHaveBeenCalled();
     expect(provisionComputeUsageChargePartitions).not.toHaveBeenCalled();
     expect(provisionEnkryptUsagePartitions).not.toHaveBeenCalled();
+    expect(provisionUsageHourlyPartitions).not.toHaveBeenCalled();
   });
 
-  test('provisions all usage ledgers and includes Enkrypt partitions in the response', async () => {
+  test('provisions all usage ledgers and includes their partitions in the response', async () => {
     const response = await GET(
       new Request('http://localhost/api/cron/usage-partition-maintenance', {
         headers: { authorization: 'Bearer cron-secret' },
@@ -61,10 +70,16 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     expect(provisionExaUsageLogPartitions).toHaveBeenCalledWith(db);
     expect(provisionComputeUsageChargePartitions).toHaveBeenCalledWith(db);
     expect(provisionEnkryptUsagePartitions).toHaveBeenCalledWith(db);
+    expect(provisionUsageHourlyPartitions).toHaveBeenCalledWith(db);
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
       success: true,
-      created: ['exa_usage_log_2026_11', 'compute_usage_charge_2026_11', 'enkrypt_usage_2026_11'],
+      created: [
+        'exa_usage_log_2026_11',
+        'compute_usage_charge_2026_11',
+        'enkrypt_usage_2026_11',
+        'usage_hourly_2026_11',
+      ],
       errors: [],
     });
     expect(captureException).not.toHaveBeenCalled();
@@ -74,6 +89,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
     const exaError = new Error('Exa partition failed');
     const chargeError = new Error('compute partition failed');
     const enkryptError = 'Enkrypt partition failed';
+    const usageHourlyError = new Error('hourly usage partition failed');
     jest.mocked(provisionExaUsageLogPartitions).mockResolvedValue({
       created: ['exa_usage_log_2026_11'],
       errors: [{ name: 'exa_usage_log_2026_12', error: exaError }],
@@ -86,6 +102,10 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
       created: ['enkrypt_usage_2026_11'],
       errors: [{ name: 'enkrypt_usage_2026_12', error: enkryptError }],
     });
+    jest.mocked(provisionUsageHourlyPartitions).mockResolvedValue({
+      created: ['usage_hourly_2026_11'],
+      errors: [{ name: 'usage_hourly_2026_12', error: usageHourlyError }],
+    });
 
     const response = await GET(
       new Request('http://localhost/api/cron/usage-partition-maintenance', {
@@ -95,14 +115,20 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
 
     await expect(response.json()).resolves.toEqual({
       success: false,
-      created: ['exa_usage_log_2026_11', 'compute_usage_charge_2026_11', 'enkrypt_usage_2026_11'],
+      created: [
+        'exa_usage_log_2026_11',
+        'compute_usage_charge_2026_11',
+        'enkrypt_usage_2026_11',
+        'usage_hourly_2026_11',
+      ],
       errors: [
         'Failed to create partition exa_usage_log_2026_12: Exa partition failed',
         'Failed to create partition compute_usage_charge_2026_12: compute partition failed',
         'Failed to create partition enkrypt_usage_2026_12: Enkrypt partition failed',
+        'Failed to create partition usage_hourly_2026_12: hourly usage partition failed',
       ],
     });
-    expect(captureException).toHaveBeenCalledTimes(3);
+    expect(captureException).toHaveBeenCalledTimes(4);
     expect(captureException).toHaveBeenCalledWith(enkryptError, {
       tags: { source: 'usage-partition-maintenance', partition: 'enkrypt_usage_2026_12' },
     });

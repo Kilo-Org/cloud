@@ -8,6 +8,7 @@ import {
   DirectionalChevronLeft,
   DirectionalChevronRight,
   DirectionalLogOut,
+  DirectionalLogs,
 } from './directional-icons';
 
 // Live, so a test can flip the interface direction before it renders: the
@@ -22,16 +23,11 @@ vi.mock('@/components/ui/icons', () => ({
   ChevronLeft: 'ChevronLeft',
   ChevronRight: 'ChevronRight',
   LogOut: 'LogOut',
+  Logs: 'Logs',
 }));
 
 type DirectionalWrapper = typeof DirectionalArrowLeft;
 
-/**
- * Every wrapper the module exports, with the glyph it draws in each direction.
- * In RTL the native direction mirrors the chrome, so each pair swaps: the
- * parameterised cases below are the whole contract, and a wrapper whose emblem
- * or direction is inverted fails here.
- */
 const WRAPPERS = [
   {
     name: 'DirectionalChevronLeft',
@@ -150,11 +146,6 @@ function logOutIcon(renderer: TestRenderer.ReactTestRenderer): TestRenderer.Reac
   return icon;
 }
 
-/**
- * The sign-out arrow leaves the row toward the trailing edge in LTR, so an RTL
- * row needs the same glyph flipped to leave toward the start edge. Lucide ships
- * no mirrored log-out glyph, which is why this wrapper flips the glyph itself.
- */
 describe('DirectionalLogOut', () => {
   it('draws one log-out glyph, unflipped, in an LTR interface', () => {
     const renderer = renderLogOut();
@@ -188,6 +179,39 @@ describe('DirectionalLogOut', () => {
     const icon = logOutIcon(renderer);
     expect(icon.props.style).toEqual(CALLER_STYLE);
     expect(mirrorStepCount(icon.props.style)).toBe(0);
+    expect(treeMirrorStepCount(renderer)).toBe(1);
+
+    renderer.unmount();
+  });
+});
+
+function renderLogs(): TestRenderer.ReactTestRenderer {
+  let renderer: TestRenderer.ReactTestRenderer | null = null;
+  act(() => {
+    renderer = TestRenderer.create(createElement(DirectionalLogs, { size: 24 }));
+  });
+  // eslint-disable-next-line typescript-eslint/no-unnecessary-condition
+  if (!renderer) {
+    throw new Error('Failed to create test renderer');
+  }
+  return renderer;
+}
+
+describe('DirectionalLogs', () => {
+  it('draws the list glyph unflipped in an LTR interface', () => {
+    const renderer = renderLogs();
+
+    expect(renderer.root.findAllByType('Logs')).toHaveLength(1);
+    expect(treeMirrorStepCount(renderer)).toBe(0);
+
+    renderer.unmount();
+  });
+
+  it('flips the glyph exactly once in an RTL interface, so the bullets sit at the reading start', () => {
+    i18nManager.isRTL = true;
+    const renderer = renderLogs();
+
+    expect(renderer.root.findAllByType('Logs')).toHaveLength(1);
     expect(treeMirrorStepCount(renderer)).toBe(1);
 
     renderer.unmount();

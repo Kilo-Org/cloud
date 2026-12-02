@@ -15,18 +15,21 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'test-internal-secret',
   get USAGE_INGEST_URL() {
     return mockConfig.USAGE_INGEST_URL;
-  },
-  get USAGE_INGEST_PUBLISH_SECRET() {
-    return mockConfig.USAGE_INGEST_PUBLISH_SECRET;
   },
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
   APP_URL: 'https://app.example.com',
 }));
+// The real publisher, wrapped so a test can stand in one STS outcome without a token client.
+jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-publisher', () => {
+  const actual = jest.requireActual<typeof UsagePublisher>(
+    '@kilocode/web-shared/lib/ai-gateway/usage-publisher'
+  );
+  return { ...actual, enqueueEnkryptUsage: jest.fn(actual.enqueueEnkryptUsage) };
+});
 
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { after } from 'next/server';
@@ -38,6 +41,8 @@ import {
 } from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
 import { recordEnkryptUsage } from './usage';
 import { readJsonBody, requestUrlOf } from '@kilocode/web-shared/tests/helpers/request-body.helper';
+import { enqueueEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
+import type * as UsagePublisher from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
 
 const INGEST_URL = 'https://ingest.example.test/enkrypt-usage';
 const HANDOFF_URL = 'https://app.example.com/api/internal/enkrypt-usage/record';
@@ -54,6 +59,7 @@ function enableQueue(overrides: Partial<typeof mockConfig> = {}) {
     USAGE_INGEST_PUBLISH_SECRET: PUBLISH_SECRET,
     ...overrides,
   });
+  process.env.USAGE_INGEST_PUBLISH_SECRET = mockConfig.USAGE_INGEST_PUBLISH_SECRET;
 }
 
 function callsTo(url: string) {
@@ -74,10 +80,11 @@ const regions = [
 ] as const;
 
 beforeEach(() => {
-  Object.assign(mockConfig, {
-    USAGE_INGEST_URL: 'https://ingest.example.test/usage',
-    USAGE_INGEST_PUBLISH_SECRET: PUBLISH_SECRET,
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    INTERNAL_API_SECRET: 'test-internal-secret',
   });
+  enableQueue();
   mockFetch.mockReset();
   mockedAfter.mockReset();
   globalThis.fetch = mockFetch;
@@ -241,4 +248,57 @@ describe('recordEnkryptUsage through the usage queue', () => {
     expect(callsTo(HANDOFF_URL)).toHaveLength(1);
     expect(callsTo(INGEST_URL)).toEqual([]);
   });
+});
+
+describe('recordEnkryptUsage under USAGE_PUBLISHER_AUTH=sts', () => {
+  it.each(['sts_token_denied', 'sts_token_unavailable'] as const)(
+    'writes locally in Frankfurt when no request was launched (%s)',
+    async reason => {
+      enableQueue();
+      jest.mocked(enqueueEnkryptUsage).mockResolvedValueOnce({ kind: 'not_sent', reason });
+      const usageRecord = await enkryptUsageRecordForNewOrganization();
+
+      await recordEnkryptUsage(usageRecord);
+
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(await enkryptLedgerRows(usageRecord.organizationId)).toHaveLength(1);
+      expect(droppedLogs()).toEqual([]);
+    }
+  );
+
+  it('hands off from SFO when no request was launched', async () => {
+    enableQueue();
+    mockedIsUSRegion.mockReturnValue(true);
+    mockFetch.mockResolvedValue(Response.json({ status: 'recorded' }));
+    jest
+      .mocked(enqueueEnkryptUsage)
+      .mockResolvedValueOnce({ kind: 'not_sent', reason: 'sts_token_unavailable' });
+
+    await recordEnkryptUsage(await enkryptUsageRecordForNewOrganization());
+
+    expect(callsTo(HANDOFF_URL)).toHaveLength(1);
+    expect(callsTo(INGEST_URL)).toEqual([]);
+    expect(droppedLogs()).toEqual([]);
+  });
+
+  it.each(regions)(
+    'drops the write from %s after a launched send whose later token failed',
+    async (_region, us) => {
+      enableQueue();
+      mockedIsUSRegion.mockReturnValue(us);
+      // What the publisher answers once a request was launched (usage-publisher-sts.test.ts).
+      jest
+        .mocked(enqueueEnkryptUsage)
+        .mockResolvedValueOnce({ kind: 'unavailable', reason: 'sts_token_unavailable' });
+      const usageRecord = await enkryptUsageRecordForNewOrganization();
+
+      await recordEnkryptUsage(usageRecord);
+
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(await enkryptLedgerRows(usageRecord.organizationId)).toEqual([]);
+      expect(droppedLogs()).toEqual([
+        [DROPPED, { usage_id: expect.any(String), reason: 'sts_token_unavailable' }],
+      ]);
+    }
+  );
 });

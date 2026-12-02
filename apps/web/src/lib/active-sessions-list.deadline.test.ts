@@ -114,7 +114,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'https://session-ingest.test',
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateBoundedInternalServiceToken: () => 'test-token',
 }));
 
@@ -291,6 +291,11 @@ describe('listActiveSessions budgets', () => {
 
       await jest.advanceTimersByTimeAsync(1);
       await assertion;
+      expect(warn).toHaveBeenCalledWith({
+        event: 'active_sessions_list_timeout',
+        stage: 'response_body',
+        budget: 'session_ingest_active_sessions_read',
+      });
     } finally {
       warn.mockRestore();
       jest.useRealTimers();

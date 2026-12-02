@@ -2,27 +2,19 @@
   "generic": {
     "title": "Kilo",
     "body": {
-      "cloudAgentSession": "Ihre Agentensitzung hat ein Update",
-      "chatMessage": "Sie haben eine neue Nachricht",
-      "instanceLifecycle": "Ihre Instanz hat ein Update",
-      "scheduledAction": "Eine geplante Aktion hat ein Update",
-      "lowBalance": "Ihr Guthaben benötigt Aufmerksamkeit",
-      "spendAlert": "Ihre Ausgaben benötigen Aufmerksamkeit",
+      "cloudAgentSession": "Deine Agentensitzung hat ein Update",
+      "lowBalance": "Dein Guthaben benötigt Aufmerksamkeit",
+      "spendAlert": "Deine Ausgaben benötigen Aufmerksamkeit",
       "securityFinding": "Ein Sicherheitsbefund benötigt Aufmerksamkeit",
       "securityUpdate": "Eine Sicherheitsprüfung hat ein Update",
-      "activeAgentsGlanceable": "Aktive Agenten haben ein Update"
+      "agentBriefing": "Dein Agenten-Briefing ist bereit",
+      "activeAgentsGlanceable": "Aktive Agenten haben ein Update",
+      "accountSecurity": "Es gab Sicherheitsaktivität in deinem Konto"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · Ohne Titel",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Neuer Sicherheitsbefund ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritisch",
+      "high": "Hoch",
+      "medium": "Mittel",
+      "low": "Niedrig"
+    },
     "securityFindingSlaWarning": {
       "title": "SLA-Warnung"
     },
     "securityFindingSlaBreach": {
       "title": "SLA-Verletzung"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Eine Sicherheitsprüfung hat ein Update"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} ist bereit",
-      "body": "Tippen, um zu chatten."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} konnte nicht gestartet werden",
-      "body": "Start fehlgeschlagen."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} wird bald neu gestartet",
-      "body": "Neustart geplant um {{when}}."
-    },
-    "restartCancelled": {
-      "title": "Neustart von {{instanceName}} abgebrochen",
-      "body": "Der zuvor geplante Neustart wurde abgebrochen."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} wird bald aktualisiert",
-      "bodyWithTag": "Aktualisierung auf {{targetImageTag}} um {{when}}.",
-      "bodyWithoutTag": "Geplante Aktualisierung um {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "Aktualisierung von {{instanceName}} abgebrochen",
-      "body": "Die zuvor geplante Aktualisierung wurde abgebrochen."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Passkey zu deinem Konto hinzugefügt"
+      },
+      "passkeyRemoved": {
+        "title": "Passkey aus deinem Konto entfernt"
+      },
+      "signInMethodLinked": {
+        "title": "Anmeldemethode zu deinem Konto hinzugefügt"
+      },
+      "signInMethodUnlinked": {
+        "title": "Anmeldemethode aus deinem Konto entfernt"
+      },
+      "deviceSignInApproved": {
+        "title": "Geräteanmeldung genehmigt"
+      },
+      "apiKeyReset": {
+        "title": "API-Token zurückgesetzt"
+      },
+      "browserSessionsRevoked": {
+        "title": "Von allen Browsern abgemeldet"
+      },
+      "deviceSessionRevoked": {
+        "title": "Gerät von deinem Konto abgemeldet"
+      },
+      "signInResetBySupport": {
+        "title": "Anmeldung vom Kilo-Support zurückgesetzt"
+      },
+      "newSignIn": {
+        "title": "Neue Anmeldung bei deinem Konto"
+      },
+      "body": {
+        "deviceAndLocation": "Von {{device}} in der Nähe von {{location}}. Warst du das nicht? Prüfe jetzt die Sicherheit deines Kontos.",
+        "device": "Von {{device}}. Warst du das nicht? Prüfe jetzt die Sicherheit deines Kontos.",
+        "location": "In der Nähe von {{location}}. Warst du das nicht? Prüfe jetzt die Sicherheit deines Kontos.",
+        "unknown": "Warst du das nicht? Prüfe jetzt die Sicherheit deines Kontos.",
+        "selfNamedDevice": "Von einem Gerät, das sich selbst „{{name}}“ nannte. Warst du das nicht? Prüfe jetzt die Sicherheit deines Kontos.",
+        "support": "Vom Kilo-Support durchgeführt. Wenn du das nicht angefordert hast, kontaktiere den Support."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
-    "body": "Ihre Kilo-Sitzung ist bereit, von Ihrem Telefon aus gesteuert zu werden"
+    "body": "Deine Kilo-Sitzung ist bereit, von deinem Telefon aus gesteuert zu werden"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

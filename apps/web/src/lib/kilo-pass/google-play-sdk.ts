@@ -5,6 +5,7 @@ import type { JWTInput } from 'google-auth-library';
 import * as z from 'zod';
 
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 export const GOOGLE_PLAY_PACKAGE_NAME = 'com.kilocode.kiloapp';
 
@@ -39,10 +40,12 @@ function parseGooglePlayServiceAccountCredentials(json: string): JWTInput {
   return parsed.data;
 }
 
-export function createGooglePlayAndroidPublisherClient(): androidpublisher_v3.Androidpublisher {
+export async function createGooglePlayAndroidPublisherClient(): Promise<androidpublisher_v3.Androidpublisher> {
   const serviceAccountJson = requireEnv(
     'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
-    getEnvVariable('GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON')
+    await readServerSecret('WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON', () =>
+      getEnvVariable('GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON')
+    )
   );
   if (cachedPublisherClient?.key === serviceAccountJson) {
     return cachedPublisherClient.value;
@@ -62,7 +65,7 @@ export async function getGooglePlayProductPurchase(
   productId: string,
   purchaseToken: string
 ): Promise<androidpublisher_v3.Schema$ProductPurchase> {
-  const client = createGooglePlayAndroidPublisherClient();
+  const client = await createGooglePlayAndroidPublisherClient();
   const response = await client.purchases.products.get({
     packageName: GOOGLE_PLAY_PACKAGE_NAME,
     productId,
@@ -75,7 +78,7 @@ export async function consumeGooglePlayProductPurchase(
   productId: string,
   purchaseToken: string
 ): Promise<void> {
-  const client = createGooglePlayAndroidPublisherClient();
+  const client = await createGooglePlayAndroidPublisherClient();
   try {
     await client.purchases.products.consume({
       packageName: GOOGLE_PLAY_PACKAGE_NAME,
@@ -93,7 +96,7 @@ export async function consumeGooglePlayProductPurchase(
 export async function getGooglePlayOrder(
   orderId: string
 ): Promise<androidpublisher_v3.Schema$Order> {
-  const client = createGooglePlayAndroidPublisherClient();
+  const client = await createGooglePlayAndroidPublisherClient();
   const response = await client.orders.get({
     packageName: GOOGLE_PLAY_PACKAGE_NAME,
     orderId,

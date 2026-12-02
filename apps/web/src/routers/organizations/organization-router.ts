@@ -29,6 +29,7 @@ import {
   getUserOrganizationsWithSeats,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
+import { toClientOrganization } from '@/lib/organizations/client-organization';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getStripeInvoices, getStripeInvoicesPage } from '@/lib/stripe';
 import {
@@ -51,6 +52,10 @@ import { organizationsSettingsRouter } from '@/routers/organizations/organizatio
 import { organizationsUsageDetailsRouter } from '@/routers/organizations/organization-usage-details-router';
 import { organizationRequestLogsRouter } from '@/routers/organizations/organization-request-logs-router';
 import { TRPCError } from '@trpc/server';
+import {
+  addAdminAuditMetadata,
+  inputFieldTarget,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import {
@@ -58,6 +63,7 @@ import {
   getCreditTransactionsForOrganizationPage,
 } from '@kilocode/web-shared/lib/creditTransactions';
 import { getCreditBlocks } from '@/lib/getCreditBlocks';
+import { ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
 import { processOrganizationExpirations } from '@kilocode/web-shared/lib/creditExpiration';
 import { credit_transactions } from '@kilocode/db/schema';
 import { getOrganizationSeatUsage } from '@/lib/organizations/organization-seats';
@@ -89,6 +95,9 @@ import { organizationMcpGuardrailsRouter } from './organization-mcp-guardrails-r
 import { organizationGuardrailsRouter } from '@/routers/organizations/organization-guardrails-router';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
+import { runAfterResponse } from '@/lib/after-response';
+import { renameAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
+import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
 
 const OrganizationUpdateSchema = OrganizationIdInputSchema.extend({
   name: OrganizationNameSchema,
@@ -242,10 +251,13 @@ export const organizationsRouter = createTRPCRouter({
       actor_name: user.google_user_name,
       actor_email: user.google_user_email,
       actor_id: user.id,
+      // No `details`: the row's event name already says the organization was
+      // created, and every row of this log belongs to this organization, so a
+      // detail line here would only restate it.
       message: `Organization ${org.name} created`,
     });
 
-    return { organization: org };
+    return { organization: toClientOrganization(org) };
   }),
 
   getOnboardingChecklist: organizationBillingProcedure
@@ -411,8 +423,10 @@ export const organizationsRouter = createTRPCRouter({
               configurationError: ssoPolicy.status === 'misconfigured',
             };
 
+      const publicOrganization = toClientOrganization(organization);
+
       if (callerRole === 'member') {
-        const { stripe_customer_id: _stripeCustomerId, ...memberOrganization } = organization;
+        const { stripe_customer_id: _stripeCustomerId, ...memberOrganization } = publicOrganization;
         const memberPayload = membersWithChildOrganizations.map(member => {
           if (member.status === 'active') {
             const { currentDailyUsageUsd: _currentDailyUsageUsd, ...activeMember } = member;
@@ -437,7 +451,7 @@ export const organizationsRouter = createTRPCRouter({
       }
 
       return {
-        ...organization,
+        ...publicOrganization,
         callerRole,
         members: membersWithChildOrganizations,
         childOrganizations,
@@ -453,7 +467,7 @@ export const organizationsRouter = createTRPCRouter({
         input.organizationId,
         ctx.user.id
       );
-      return { organization };
+      return { organization: toClientOrganization(organization) };
     }),
 
   // Child organizations parented by this organization. Restricted to roles
@@ -477,10 +491,44 @@ export const organizationsRouter = createTRPCRouter({
   update: organizationBillingMutationProcedure
     .input(OrganizationUpdateSchema)
     .mutation(async opts => {
-      await db
-        .update(organizations)
-        .set({ name: opts.input.name })
-        .where(eq(organizations.id, opts.input.organizationId));
+      const anthropicUserProfileId = await db.transaction(async tx => {
+        const [current] = await tx
+          .select({
+            name: organizations.name,
+            parentOrganizationId: organizations.parent_organization_id,
+            anthropicUserProfileId: organizations.anthropic_user_profile_id,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, opts.input.organizationId));
+        const oldName = current?.name;
+        await tx
+          .update(organizations)
+          .set({ name: opts.input.name })
+          .where(eq(organizations.id, opts.input.organizationId));
+        if (oldName !== undefined && oldName !== opts.input.name) {
+          await createAuditLog({
+            organization_id: opts.input.organizationId,
+            action: 'organization.settings.change',
+            actor_email: opts.ctx.user.google_user_email,
+            actor_id: opts.ctx.user.id,
+            actor_name: opts.ctx.user.google_user_name,
+            details: {
+              id: 'setting.name',
+              previous: oldName,
+              next: opts.input.name,
+            },
+            message: `Renamed organization from "${oldName}" to "${opts.input.name}"`,
+            tx,
+          });
+        }
+        // A sub-organization shares its parent's profile, which carries the parent's name.
+        return current?.parentOrganizationId ? null : (current?.anthropicUserProfileId ?? null);
+      });
+      if (anthropicUserProfileId && isClaudeOperatorConfigured()) {
+        await runAfterResponse(() =>
+          renameAnthropicUserProfile(anthropicUserProfileId, opts.input.name)
+        );
+      }
       return {
         organization: {
           id: opts.input.organizationId,
@@ -491,12 +539,20 @@ export const organizationsRouter = createTRPCRouter({
 
   // this is an admin only proceedure until we do https://github.com/Kilo-Org/kilocode-backend/issues/2846
   updatePlan: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.plan.set',
+        target: inputFieldTarget('organization', 'organizationId'),
+      },
+    })
     .input(
       OrganizationIdInputSchema.extend({
         plan: OrganizationPlanSchema,
       })
     )
     .mutation(async opts => {
+      addAdminAuditMetadata({ plan: opts.input.plan });
       await db.transaction(async tx => {
         await bumpOrganizationGroupPolicyRevision(tx, opts.input.organizationId, opts.ctx.user.id);
         await tx
@@ -512,19 +568,29 @@ export const organizationsRouter = createTRPCRouter({
       };
     }),
 
-  updateSeatsRequired: adminProcedure.input(OrganizationSeatsUpdateSchema).mutation(async opts => {
-    await requireLiveOrganizationForPlatformAdmin(opts.ctx, opts.input.organizationId, ['owner']);
-    await db
-      .update(organizations)
-      .set({ require_seats: opts.input.seatsRequired })
-      .where(eq(organizations.id, opts.input.organizationId));
-    return {
-      organization: {
-        id: opts.input.organizationId,
-        require_seats: opts.input.seatsRequired,
+  updateSeatsRequired: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'organization.seats_required.set',
+        target: inputFieldTarget('organization', 'organizationId'),
       },
-    };
-  }),
+    })
+    .input(OrganizationSeatsUpdateSchema)
+    .mutation(async opts => {
+      await requireLiveOrganizationForPlatformAdmin(opts.ctx, opts.input.organizationId, ['owner']);
+      addAdminAuditMetadata({ requireSeats: opts.input.seatsRequired });
+      await db
+        .update(organizations)
+        .set({ require_seats: opts.input.seatsRequired })
+        .where(eq(organizations.id, opts.input.organizationId));
+      return {
+        organization: {
+          id: opts.input.organizationId,
+          require_seats: opts.input.seatsRequired,
+        },
+      };
+    }),
 
   usageStats: organizationMemberProcedure.output(UsageStatsSchema).query(async opts => {
     // Fetch and return usage stats for the organization (last 30 days)
@@ -581,8 +647,6 @@ export const organizationsRouter = createTRPCRouter({
       where: eq(credit_transactions.organization_id, organizationId),
     });
 
-    const kilo_user_id = 'system';
-
     return getCreditBlocks(
       transactions,
       now,
@@ -591,7 +655,7 @@ export const organizationsRouter = createTRPCRouter({
         microdollars_used: org.microdollars_used,
         total_microdollars_acquired: org.total_microdollars_acquired,
       },
-      kilo_user_id
+      ORGANIZATION_CREDIT_ACTOR
     );
   }),
 

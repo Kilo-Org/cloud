@@ -3,6 +3,7 @@ import {
   AUTO_DECISION_HEADER,
   customRouterModelId,
   isCustomRouterModelId,
+  isVirtualAutoModelId,
   type AutoRouter,
   type CustomRouterErrorCode,
   type CustomRouterReference,
@@ -29,18 +30,32 @@ import {
   fetchEfficientAutoDecision,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-decision';
 import {
+  candidateModelIdsFromTable,
   collectDataCollectionRequiredAutoRoutingModelIds,
   collectDeniedAutoRoutingModelIds,
   dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
+import {
+  gatewaySettingsIneligibleCandidates,
+  type GatewaySettingsRouting,
+} from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
+import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { AUTO_ROUTING_DECISION_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   createDirectByokReferenceResolver,
   getDirectByokModel,
   supportsCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
-import { byokOwner } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import {
+  enabledStoredByokKeys,
+  type StoredByokKeys,
+} from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import type { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { isDataCollectionExplicitlyDisallowed } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
@@ -55,9 +70,10 @@ import {
 import { logMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
-import type {
-  GatewayCaller,
-  gatewayUsageContextBase,
+import {
+  resolveOrganizationGatewaySettings,
+  type GatewayCaller,
+  type gatewayUsageContextBase,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import type { BalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
@@ -117,6 +133,8 @@ type ModelResolutionContext = {
   callerPromise: Promise<GatewayCaller>;
   balanceAndSettingsPromise: Promise<BalanceAndOrgSettings>;
   organizationGroupPolicyPromise: Promise<EffectiveOrganizationModelPolicy | null>;
+  /** The caller's stored keys, read at most once per request and shared with provider selection. */
+  loadStoredByokKeys: () => Promise<StoredByokKeys>;
 };
 
 type RoutingCaller = { userId: string; organizationId: string | null };
@@ -141,17 +159,65 @@ async function authenticatedRoutingCaller(
   return { caller: { userId: caller.user.id, organizationId: caller.organizationId ?? null } };
 }
 
+/**
+ * How the request routes under the organization's gateway settings, or null when they leave
+ * OpenRouter on, so every Kilo route stays open.
+ */
+async function resolveGatewaySettingsRouting(
+  ctx: ModelResolutionContext
+): Promise<GatewaySettingsRouting | null> {
+  const caller = await ctx.callerPromise;
+  if (caller.kind !== 'signed-in' || !caller.organizationId) return null;
+  const organizationId = caller.organizationId;
+  const { plan, settings } = await ctx.balanceAndSettingsPromise;
+  const { openRouterDisabled, dataRegion } = await resolveOrganizationGatewaySettings({
+    organizationId,
+    plan,
+    settings,
+  });
+  // An inference region always turns OpenRouter off.
+  if (!openRouterDisabled) return null;
+  let isNonTrialEnterprise: Promise<boolean> | undefined;
+  return {
+    region: dataRegion,
+    apiKind: ctx.request.kind,
+    policy: await ctx.organizationGroupPolicyPromise,
+    settings,
+    requestProvider: ctx.request.body.provider,
+    effectivePrivacy: ctx.effectivePrivacy,
+    isNonTrialEnterprise: () =>
+      (isNonTrialEnterprise ??=
+        plan === 'enterprise'
+          ? isNonTrialEnterpriseOrganization(organizationId, readDb)
+          : Promise.resolve(false)),
+    caller: { userId: caller.user.id, organizationId, botId: caller.botId },
+    loadStoredByokKeys: ctx.loadStoredByokKeys,
+  };
+}
+
 async function autoRoutingDenials(
   ctx: ModelResolutionContext,
   fromPolicy: (policy: EffectiveOrganizationModelPolicy) => Promise<string[]>,
-  fromPrivacy: () => Promise<string[]>
+  fromPrivacy: (options: { zdr: boolean }) => Promise<string[]>,
+  fromGatewaySettings: {
+    routing: () => Promise<GatewaySettingsRouting | null>;
+    candidateIds: () => Promise<ReadonlyArray<string>>;
+  }
 ): Promise<string[]> {
+  const gatewaySettingsDenials = async () => {
+    const routing = await fromGatewaySettings.routing();
+    if (!routing) return [];
+    return gatewaySettingsIneligibleCandidates(routing, await fromGatewaySettings.candidateIds());
+  };
   const groupPolicy = await ctx.organizationGroupPolicyPromise;
-  const [deniedFromPolicy, deniedFromPrivacy] = await Promise.all([
+  const [deniedFromPolicy, deniedFromPrivacy, deniedFromGatewaySettings] = await Promise.all([
     groupPolicy ? fromPolicy(groupPolicy) : [],
-    isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy) ? fromPrivacy() : [],
+    isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy)
+      ? fromPrivacy({ zdr: ctx.effectivePrivacy.zdr === true })
+      : [],
+    gatewaySettingsDenials(),
   ]);
-  return [...new Set([...deniedFromPolicy, ...deniedFromPrivacy])];
+  return [...new Set([...deniedFromPolicy, ...deniedFromPrivacy, ...deniedFromGatewaySettings])];
 }
 
 function decisionRequest(ctx: ModelResolutionContext, caller: RoutingCaller) {
@@ -176,13 +242,19 @@ async function resolveSignedDecision(
 ): Promise<ModelResolution> {
   const auth = await authenticatedRoutingCaller(ctx.callerPromise);
   if ('failure' in auth) return rejected(auth.failure);
-  if (!AUTO_ROUTING_DECISION_SECRET) {
+  let secret: string;
+  try {
+    secret = await readServerSecret('AUTO_ROUTING_DECISION_SECRET', AUTO_ROUTING_DECISION_SECRET);
+  } catch {
+    return rejected({ kind: 'decision_secret_missing' });
+  }
+  if (!secret) {
     console.error(`${AUTO_DECISION_HEADER} received but AUTO_ROUTING_DECISION_SECRET is unset`);
     return rejected({ kind: 'decision_secret_missing' });
   }
   const check = await checkAutoDecision({
     token,
-    secret: AUTO_ROUTING_DECISION_SECRET,
+    secret,
     nowMs: Date.now(),
     userId: auth.caller.userId,
     organizationId: auth.caller.organizationId,
@@ -214,6 +286,9 @@ async function resolveAutoModelId(
     autoModel === KILO_AUTO_EFFICIENT_MODEL.id || autoModel === KILO_AUTO_BALANCED_MODEL.id;
   // Set by whichever decision runs; resolution only sees the decision itself.
   let classifierCostUsd = 0;
+  let gatewaySettingsRouting: Promise<GatewaySettingsRouting | null> | undefined;
+  const getGatewaySettingsRouting = () =>
+    (gatewaySettingsRouting ??= resolveGatewaySettingsRouting(ctx));
 
   const decisionForRouter = async (router: AutoRouter) => {
     const caller = await ctx.callerPromise;
@@ -224,7 +299,11 @@ async function resolveAutoModelId(
     const deniedModelIds = await autoRoutingDenials(
       ctx,
       policy => collectDeniedAutoRoutingModelIds(policy, router),
-      () => collectDataCollectionRequiredAutoRoutingModelIds(router)
+      options => collectDataCollectionRequiredAutoRoutingModelIds(router, options),
+      {
+        routing: getGatewaySettingsRouting,
+        candidateIds: async () => candidateModelIdsFromTable(await getCachedRoutingTable(router)),
+      }
     );
     const result = await fetchEfficientAutoDecision({
       ...decisionRequest(ctx, owner),
@@ -233,7 +312,15 @@ async function resolveAutoModelId(
       deniedModelIds,
     });
     classifierCostUsd = result?.costUsd ?? 0;
-    return result?.decision ?? null;
+    const decision = result?.decision ?? null;
+    if (!decision || isVirtualAutoModelId(decision.model)) return decision;
+    // The worker can pick from a newer routing table than the gateway's cached copy, or from
+    // any table when the gateway's is unavailable, so the denials above may not cover its pick.
+    const routing = await getGatewaySettingsRouting();
+    if (routing && (await gatewaySettingsIneligibleCandidates(routing, [decision.model])).length) {
+      return null;
+    }
+    return decision;
   };
   const customRouterDecision = async (reference: CustomRouterReference) => {
     const auth = await authenticatedRoutingCaller(ctx.callerPromise);
@@ -248,17 +335,37 @@ async function resolveAutoModelId(
     return await decideCustomRouter({
       reference,
       ...caller,
-      deniedModelIds: candidateIds =>
-        autoRoutingDenials(
-          ctx,
-          policy => deniedAutoRoutingCandidates(policy, candidateIds),
-          () => dataCollectionRequiredAutoRoutingCandidates(candidateIds)
-        ),
-      decide: async (router, deniedModelIds) => {
+      // The gateway serves an entry stored with a bespoke id of a catalog-mode key under its catalog
+      // id, so that id is what policy checks; the worker still knows the entry by its stored id.
+      deniedModelIds: async candidateIds => {
+        const servedIds = await resolveCatalogModeReferences(candidateIds, ctx);
+        const denied = new Set(
+          await autoRoutingDenials(
+            ctx,
+            policy => deniedAutoRoutingCandidates(policy, servedIds),
+            options => dataCollectionRequiredAutoRoutingCandidates(servedIds, options),
+            {
+              routing: getGatewaySettingsRouting,
+              // The gateway settings apply to the model that runs: an alias runs as its pin or
+              // stored target, which are candidates of their own, so denying the alias would also
+              // block a servable pin.
+              candidateIds: async () => servedIds.filter(id => !isLatestAliasId(id)),
+            }
+          )
+        );
+        return candidateIds.filter((_, index) => denied.has(servedIds[index]));
+      },
+      decide: async (router, deniedModelIds, aliasTargets) => {
         const outcome = await fetchCustomRouterDecision({
           ...decisionRequest(ctx, caller),
           router: router.baseRouter,
           customRouter: reference,
+          // The same definition the deny policy above was derived from, so the worker cannot
+          // dispatch a target this gateway did not check (and vice versa).
+          customRouterDefinition: router,
+          // The alias targets from that same snapshot, so a denied live target routes around in
+          // the worker instead of being ranked here and refused after it is picked.
+          customRouterAliasTargets: aliasTargets,
           requestedModel: customRouterModelId(router.ownerType, router.slug),
           deniedModelIds,
         });
@@ -292,8 +399,20 @@ async function resolveAutoModelId(
         })
       ),
       isAutoFreeCandidateAllowed: async modelId => {
-        const policy = await ctx.organizationGroupPolicyPromise;
-        return policy ? (await getEffectiveModelDecision(policy, modelId)).allowed : true;
+        const [policy, routing] = await Promise.all([
+          ctx.organizationGroupPolicyPromise,
+          getGatewaySettingsRouting(),
+        ]);
+        if (policy && !(await getEffectiveModelDecision(policy, modelId)).allowed) return false;
+        // Free models are served on Kilo's own accounts, so BYOK keys are not considered.
+        return (
+          !routing ||
+          (
+            await gatewaySettingsIneligibleCandidates({ ...routing, loadStoredByokKeys: null }, [
+              modelId,
+            ])
+          ).length === 0
+        );
       },
     },
     ctx.request,
@@ -328,21 +447,48 @@ async function resolveAutoModelId(
   }
 }
 
+/** Whether `model` may be a bespoke id of a key that could be in catalog mode. */
+async function mayNameCatalogModeKeyModel(model: string): Promise<boolean> {
+  // Only the caller's keys know its private providers, which can all serve catalog ids.
+  if (isByokPrivateModelId(model.toLowerCase())) return true;
+  const directByok = await getDirectByokModel(model.toLowerCase());
+  return directByok !== null && supportsCatalogMode(directByok.provider);
+}
+
 /**
- * The catalog id that replaces an auto-routed bespoke direct BYOK id when the caller's key for it
- * is in catalog mode. Null when the id needs no replacement or has no catalog id; an unmapped id
- * then gets the catalog-only error from `getProvider`.
+ * The id the gateway serves each of `modelIds` under: the catalog id of a bespoke id whose key is
+ * in catalog mode, and otherwise the id itself, including a bespoke id with no catalog id.
+ */
+async function resolveCatalogModeReferences(
+  modelIds: ReadonlyArray<string>,
+  ctx: ModelResolutionContext
+): Promise<string[]> {
+  const mayResolve = await Promise.all(modelIds.map(mayNameCatalogModeKeyModel));
+  if (!mayResolve.includes(true)) return [...modelIds];
+  const resolveReference = createDirectByokReferenceResolver(
+    enabledStoredByokKeys(await ctx.loadStoredByokKeys())
+  );
+  return await Promise.all(
+    modelIds.map(async (modelId, index) =>
+      mayResolve[index] ? ((await resolveReference(modelId)) ?? modelId) : modelId
+    )
+  );
+}
+
+/**
+ * The catalog id that replaces an auto-routed bespoke direct BYOK or private provider id when the caller's
+ * key for it is in catalog mode. Null when the id needs no replacement or has no catalog id; an
+ * unmapped id then gets the catalog-only error from `getProvider`.
  */
 async function catalogModeModelForRoutedModel(
   model: string,
-  callerPromise: ModelResolutionContext['callerPromise']
+  ctx: ModelResolutionContext
 ): Promise<string | null> {
-  const { provider } = await getDirectByokModel(model.toLowerCase());
-  if (!provider || !supportsCatalogMode(provider.id)) return null;
-  const caller = await callerPromise;
+  if (!(await mayNameCatalogModeKeyModel(model))) return null;
+  const caller = await ctx.callerPromise;
   if (caller.kind !== 'signed-in') return null;
-  const resolveReference = await createDirectByokReferenceResolver(
-    byokOwner(caller.user.id, caller.organizationId)
+  const resolveReference = createDirectByokReferenceResolver(
+    enabledStoredByokKeys(await ctx.loadStoredByokKeys())
   );
   const resolved = await resolveReference(model);
   return resolved === model ? null : resolved;
@@ -363,10 +509,7 @@ export async function resolveModel(ctx: ModelResolutionContext): Promise<ModelRe
   if (resolution.kind === 'routed') {
     // A router entry stored with a bespoke id keeps working when its key switches to catalog mode;
     // the catalog id then goes through the organization policy check.
-    const catalogModelId = await catalogModeModelForRoutedModel(
-      ctx.request.body.model,
-      ctx.callerPromise
-    );
+    const catalogModelId = await catalogModeModelForRoutedModel(ctx.request.body.model, ctx);
     if (catalogModelId) ctx.request.body.model = catalogModelId;
   }
   return resolution;
@@ -414,10 +557,8 @@ export function billLegacyClassifierCost(
             responseContent: '',
             hasError: false,
             inference_provider: null,
-            upstream_id: null,
             finish_reason: null,
             latency: null,
-            moderation_latency: null,
             generation_time: null,
             streamed: false,
             cancelled: false,
@@ -433,11 +574,7 @@ export function billLegacyClassifierCost(
             ...usage,
             provider: 'openrouter',
             is_free: false,
-            promptInfo: {
-              system_prompt_prefix: '',
-              system_prompt_length: 0,
-              user_prompt_prefix: '',
-            },
+            promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
             isStreaming: false,
             // No posthog_distinct_id: this internal overhead row must not emit
             // the generic first_usage / first_microdollar_usage lifecycle

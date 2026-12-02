@@ -50,12 +50,12 @@ const fallbackOnlyCustomPricing: CustomPricing = {
 };
 
 describe('applyUsagePricing', () => {
-  test('preserves paid upstream cost and cache discount while recording market cost', () => {
-    const usage = makeUsage({ cacheDiscount_mUsd: 12_345 });
+  test('preserves paid upstream cost while recording market cost', () => {
+    const usage = makeUsage();
 
     applyUsagePricing(usage, makeContext(), TEST_CUSTOM_PRICING_CONFIG);
 
-    expect(usage).toEqual(makeUsage({ market_cost: 900_000, cacheDiscount_mUsd: 12_345 }));
+    expect(usage).toEqual(makeUsage({ market_cost: 900_000 }));
   });
 
   test('preserves an existing market cost when upstream pricing is unchanged', () => {
@@ -68,21 +68,19 @@ describe('applyUsagePricing', () => {
   });
 
   test('does not treat upstream system BYOK as user BYOK', () => {
-    const usage = makeUsage({ is_byok: true, cacheDiscount_mUsd: 12_345 });
+    const usage = makeUsage({ is_byok: true });
 
     applyUsagePricing(usage, makeContext(), TEST_CUSTOM_PRICING_CONFIG);
 
     expect(usage.cost_mUsd).toBe(900_000);
-    expect(usage.cacheDiscount_mUsd).toBe(12_345);
   });
 
-  test('applies custom cache pricing and rounds to whole microdollars without changing the discount', () => {
+  test('applies custom cache pricing and rounds to whole microdollars', () => {
     const usage = makeUsage({
       inputTokens: 1_000_000,
       outputTokens: 500_000,
       cacheHitTokens: 200_000,
       cacheWriteTokens: 100_000,
-      cacheDiscount_mUsd: 12_345,
     });
 
     applyUsagePricing(
@@ -93,7 +91,6 @@ describe('applyUsagePricing', () => {
 
     expect(usage.cost_mUsd).toBe(2_419_167);
     expect(usage.market_cost).toBe(900_000);
-    expect(usage.cacheDiscount_mUsd).toBe(12_345);
   });
 
   test.each([
@@ -137,18 +134,14 @@ describe('applyUsagePricing', () => {
     { label: 'user BYOK', context: makeContext({ user_byok: true }) },
     { label: 'ChatGPT', context: makeContext({ provider: 'openai-chatgpt' }) },
     { label: 'Claude organization', context: makeContext({ provider: 'claude-billing' }) },
-  ])(
-    'zeroes billed cost and cache discount for $label while preserving market cost',
-    ({ context }) => {
-      const usage = makeUsage({ cacheDiscount_mUsd: 12_345 });
+  ])('zeroes billed cost for $label while preserving market cost', ({ context }) => {
+    const usage = makeUsage();
 
-      applyUsagePricing(usage, context, TEST_CUSTOM_PRICING_CONFIG);
+    applyUsagePricing(usage, context, TEST_CUSTOM_PRICING_CONFIG);
 
-      expect(usage.cost_mUsd).toBe(0);
-      expect(usage.cacheDiscount_mUsd).toBe(0);
-      expect(usage.market_cost).toBe(900_000);
-    }
-  );
+    expect(usage.cost_mUsd).toBe(0);
+    expect(usage.market_cost).toBe(900_000);
+  });
 
   describe('custom LLM pricing', () => {
     const customLlmPricing: CustomPricingTiers = [
@@ -221,7 +214,7 @@ describe('applyUsagePricing', () => {
   });
 
   test('zeroes free custom-priced usage without replacing its upstream market cost', () => {
-    const usage = makeUsage({ cacheDiscount_mUsd: 12_345 });
+    const usage = makeUsage();
 
     applyUsagePricing(
       usage,
@@ -230,7 +223,6 @@ describe('applyUsagePricing', () => {
     );
 
     expect(usage.cost_mUsd).toBe(0);
-    expect(usage.cacheDiscount_mUsd).toBe(0);
     expect(usage.market_cost).toBe(900_000);
   });
 });

@@ -69,10 +69,13 @@ beforeAll(async () => {
       kilo_user_id text NOT NULL,
       organization_id uuid,
       name text,
+      base_branch text,
+      git_branch text,
       created_at timestamptz NOT NULL,
       updated_at timestamptz NOT NULL,
       deletion_started_at timestamptz,
-      deletion_completed_at timestamptz
+      deletion_completed_at timestamptz,
+      deletion_sole_root_session_id text
     );
     CREATE TEMP TABLE cli_sessions_v2 (
       session_id text NOT NULL,
@@ -175,6 +178,43 @@ describe('hosted workspace catalog PostgreSQL queries', () => {
         repositoryUrl: 'https://gitlab.com/acme/other',
       })
     ).resolves.toEqual({ items: [], nextCursor: null });
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  const recordedBranch = 'kilo/royal-dolphin-zm3';
+  const sessionBranch = 'feature/legacy';
+
+  it.each([
+    ['uses the recorded branch without a session branch', recordedBranch, null, recordedBranch],
+    [
+      'prefers the recorded branch over the session branch',
+      recordedBranch,
+      sessionBranch,
+      recordedBranch,
+    ],
+    ['falls back when the worktree branch is missing', null, sessionBranch, sessionBranch],
+    ['falls back when the worktree branch is invalid', 'bad\nbranch', sessionBranch, sessionBranch],
+    ['returns null rather than the comparison base when both are missing', null, null, null],
+    ['returns null when both branches are invalid', '', 'bad\nbranch', null],
+  ])('%s in list and detail', async (_label, worktreeBranch, rootBranch, expectedBranch) => {
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees
+      SET base_branch = 'main', git_branch = ${worktreeBranch}
+      WHERE worktree_id = ${firstWorkspaceId}
+    `);
+    await client.db.execute(sql`
+      UPDATE pg_temp.cli_sessions_v2
+      SET git_branch = ${rootBranch}
+      WHERE session_id = 'ses_22222222222222222222222222'
+    `);
+
+    const page = await rpc.listCloudAgentWorkspaces({ kiloUserId: userId });
+    expect(page.items.find(item => item.workspaceId === firstWorkspaceId)).toMatchObject({
+      gitBranch: expectedBranch,
+    });
+    await expect(
+      rpc.getCloudAgentWorkspace({ kiloUserId: userId, workspaceId: firstWorkspaceId })
+    ).resolves.toMatchObject({ gitBranch: expectedBranch });
     expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
 

@@ -22,14 +22,25 @@ import {
 import {
   accountBalanceMicrodollars,
   findOrganizationMemberBalanceRow,
-  findOrganizationMemberRole,
-  isApiTokenPepperCurrent,
   createEmailDomainBlacklistCache,
   organizationMemberBalance,
   requestOrganizationId,
 } from '@kilocode/worker-utils/account-access';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
+import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
+import type { UtsUserGate } from '@kilocode/worker-uts-auth';
 import * as z from 'zod';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readAutoRoutingSecret } from './secrets';
+import {
+  autoRoutingUserGate,
+  userBearerEnv,
+  utsRouteOf,
+  type AutoRoutingUtsEnv,
+  type CustomRouterRoute,
+  type UtsRouteName,
+} from './uts-route';
 
 export class CustomRouterError extends Error {
   readonly code: CustomRouterErrorCode;
@@ -71,7 +82,7 @@ export type Caller = {
   db: WorkerDb;
 };
 
-type CallerEnv = Pick<Env, 'HYPERDRIVE' | 'NEXTAUTH_SECRET'>;
+type CallerEnv = Pick<Env, 'HYPERDRIVE' | 'NEXTAUTH_SECRET'> & AutoRoutingUtsEnv;
 
 const OrganizationIdSchema = z.uuid();
 
@@ -81,8 +92,17 @@ export function clearEmailDomainBlacklistCache(): void {
   emailDomainBlacklist.clear();
 }
 
-async function verifyCallerToken(env: CallerEnv, token: string): Promise<KiloTokenPayload> {
-  const secret = await getCachedSecret(env.NEXTAUTH_SECRET, 'NEXTAUTH_SECRET');
+async function verifyCallerToken(
+  env: CallerEnv,
+  token: string,
+  ctx?: SecretsExecutionContext
+): Promise<KiloTokenPayload> {
+  // A lazy binding, not an eager read: `getCachedSecret` keeps the resolved value for the
+  // isolate, so one read serves every later request whichever source `SECRETS_SOURCE` selects.
+  const secret = await getCachedSecret(
+    { get: () => readAutoRoutingSecret(env, 'NEXTAUTH_SECRET', ctx) },
+    'NEXTAUTH_SECRET'
+  );
   let payload: KiloTokenPayload;
   try {
     // The CLI presents its gateway token, so accept exactly the audiences the gateway accepts.
@@ -100,13 +120,42 @@ async function verifyCallerToken(env: CallerEnv, token: string): Promise<KiloTok
   return payload;
 }
 
-// Mirrors the gateway's user authentication: token, current pepper, an account outside the
-// blocked email domains and not blocked, and organization membership for the organization
-// context.
-export async function authenticateCaller(env: CallerEnv, headers: Headers): Promise<Caller> {
+// Both credentials still need a live account, an allowed email domain and effective membership
+// in the request's organization. Only the legacy credential carries a pepper to compare.
+export async function authenticateCaller(
+  env: CallerEnv,
+  headers: Headers,
+  route: CustomRouterRoute,
+  ctx?: SecretsExecutionContext,
+  gate: UtsUserGate<UtsRouteName> = autoRoutingUserGate
+): Promise<Caller | Response> {
   const token = extractBearerToken(headers.get('authorization'));
-  if (!token) throw new CustomRouterError('unauthorized', 'Authentication required');
-  const payload = await verifyCallerToken(env, token);
+  const headerOrganizationId = headers.get(AUTO_ROUTING_ORGANIZATION_HEADER);
+  // The header selects the organization contract, so a token bound to another organization (or
+  // to none) is refused before any account or membership read.
+  const credential = await gate.decide(
+    token,
+    userBearerEnv(env),
+    utsRouteOf(route, headerOrganizationId),
+    promise => ctx?.waitUntil(promise),
+    headerOrganizationId ?? undefined
+  );
+  if (credential.kind === 'refused') return credential.response;
+  let legacyPayload: KiloTokenPayload | undefined;
+  let userId: string;
+  let organizationId: string | null;
+  if (credential.kind === 'legacy') {
+    if (!token) throw new CustomRouterError('unauthorized', 'Authentication required');
+    legacyPayload = await verifyCallerToken(env, token, ctx);
+    userId = legacyPayload.kiloUserId;
+    // The signed claim outranks the mutable header, as it does for every legacy Kilo bearer.
+    organizationId =
+      requestOrganizationId(legacyPayload.organizationId, headerOrganizationId) ?? null;
+  } else {
+    userId = credential.caller.userId;
+    // The gate already matched this against the header: the organization it names, or none.
+    organizationId = credential.caller.org;
+  }
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 });
   const [user] = await db
@@ -119,9 +168,12 @@ export async function authenticateCaller(env: CallerEnv, headers: Headers): Prom
       microdollars_used: kilocode_users.microdollars_used,
     })
     .from(kilocode_users)
-    .where(eq(kilocode_users.id, payload.kiloUserId))
+    .where(eq(kilocode_users.id, userId))
     .limit(1);
-  if (!user || !isApiTokenPepperCurrent(user.api_token_pepper, payload.apiTokenPepper)) {
+  if (
+    !user ||
+    (legacyPayload && !isKiloUserCredentialPepperCurrent(legacyPayload, user.api_token_pepper))
+  ) {
     throw new CustomRouterError('unauthorized', 'Invalid token');
   }
   // This Worker does not depend on @kilocode/web-shared, so the account availability rule is
@@ -147,22 +199,24 @@ export async function authenticateCaller(env: CallerEnv, headers: Headers): Prom
     });
   if (blacklisted) throw new CustomRouterError('forbidden', 'Access denied');
 
-  const organizationId =
-    requestOrganizationId(payload.organizationId, headers.get(AUTO_ROUTING_ORGANIZATION_HEADER)) ??
-    null;
   let organizationRole: OrganizationRole | null = null;
   if (organizationId !== null) {
     if (!OrganizationIdSchema.safeParse(organizationId).success) {
       throw new CustomRouterError('invalid_request', 'Invalid organization ID');
     }
-    organizationRole = await findOrganizationMemberRole(db, organizationId, payload.kiloUserId);
+    // The organization context resolves through the effective-membership rule: a direct
+    // membership, or a permitted parent-organization role on a live parent.
+    organizationRole = await findEffectiveOrganizationMemberRole(db, {
+      kiloUserId: userId,
+      organizationId,
+    });
     if (organizationRole === null) {
       throw new CustomRouterError('forbidden', 'Not a member of the organization');
     }
   }
 
   return {
-    userId: payload.kiloUserId,
+    userId,
     organizationId,
     organizationRole,
     userBalanceMicrodollars: accountBalanceMicrodollars(user),

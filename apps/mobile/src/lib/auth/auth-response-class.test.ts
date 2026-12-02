@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   authTerminalFingerprint,
-  claimAuthTerminalFailureReport,
   classifyAuthResponse,
   parseRetryAfterMs,
   reportAuthTerminalFailure,
@@ -184,20 +183,6 @@ describe('terminal failure reporting', () => {
     );
   });
 
-  it('reports each terminal failure once, not once per retry', () => {
-    const events: TelemetryEvent[] = [];
-    setTelemetrySink(event => {
-      events.push(event);
-    });
-
-    reportAuthTerminalFailure('/api/auth/native/token', 401);
-    reportAuthTerminalFailure('/api/auth/native/token', 401);
-    reportAuthTerminalFailure('/api/auth/native/token', 401);
-
-    expect(events).toHaveLength(1);
-    expect(events[0]?.fingerprint).toEqual(['auth-terminal', '/api/auth/native/token', '401']);
-  });
-
   it('reports a distinct terminal failure separately', () => {
     const events: TelemetryEvent[] = [];
     setTelemetrySink(event => {
@@ -227,6 +212,7 @@ describe('terminal failure reporting', () => {
       'auth.outcome': 'terminal',
       'auth.route': '/api/auth/native/token',
       'http.status': 401,
+      'auth.refusal': 'attempt_refused',
     });
     expect(events[0]?.fingerprint).toEqual(['auth-terminal', '/api/auth/native/token', '401']);
   });
@@ -279,25 +265,5 @@ describe('terminal failure reporting', () => {
     expect(() => {
       reportAuthTerminalFailure('/api/auth/native/token', 401);
     }).not.toThrow();
-  });
-
-  it('claims the first report of a route and status and refuses every repeat', () => {
-    resetAuthTerminalReports();
-    expect(claimAuthTerminalFailureReport('/api/auth/native/refresh', 401)).toBe(true);
-    expect(claimAuthTerminalFailureReport('/api/auth/native/refresh', 401)).toBe(false);
-    expect(claimAuthTerminalFailureReport('/api/auth/native/token', 401)).toBe(true);
-  });
-
-  it('lets a claim spend the report, so a later report of it files nothing', () => {
-    const events: TelemetryEvent[] = [];
-    setTelemetrySink(event => {
-      events.push(event);
-    });
-    resetAuthTerminalReports();
-
-    expect(claimAuthTerminalFailureReport('/api/auth/native/refresh', 401)).toBe(true);
-    reportAuthTerminalFailure('/api/auth/native/refresh', 401);
-
-    expect(events).toHaveLength(0);
   });
 });

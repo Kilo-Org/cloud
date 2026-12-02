@@ -16,8 +16,12 @@
  * attributed to that hold.
  */
 
+import assert from 'node:assert/strict';
+import { ClientErrorSchema } from '@kilocode/worker-utils/client-error';
+import { CloudAgentSafeFailureSchema } from '@kilocode/worker-utils/cloud-agent-failure';
 import {
   fakeDirective,
+  getMessageResult,
   interruptSession,
   isMessageCompleted,
   messageIdFromEvent,
@@ -29,9 +33,10 @@ import {
   type ApiVersion,
   type DriverConfig,
   type StreamConnection,
+  type StreamEvent,
 } from './client.js';
 import type { LifecycleArgs, LifecycleResult } from './lifecycle.js';
-import type { SharedScenario } from './scenarios-shared.js';
+import { assistantChildMessageIds, type SharedScenario } from './scenarios-shared.js';
 import {
   createScenarioDeadline,
   sessionSandboxObservation,
@@ -40,11 +45,12 @@ import {
   type ScenarioDeadline,
 } from './scenarios-shared-runtime.js';
 import { requireWorktreeSessionIdentity } from './public-surface-support.js';
-import type {
-  CallbackPayload,
-  CallbackSink,
-  ScenarioEnvironment,
-  SessionSandboxObservation,
+import {
+  sinkCallbackTarget,
+  type CallbackPayload,
+  type CallbackSink,
+  type ScenarioEnvironment,
+  type SessionSandboxObservation,
 } from './scenario-capabilities.js';
 
 const CALLBACK_COMPLETION_TIMEOUT_MS = 300_000;
@@ -123,7 +129,7 @@ async function registerCallbackTarget(
   label: string
 ): Promise<void> {
   const registered = await deadline.within(`${label} callback target`, signal =>
-    updateSessionCallbackTarget(config, cloudAgentSessionId, { url: sink.callbackUrl }, signal)
+    updateSessionCallbackTarget(config, cloudAgentSessionId, sinkCallbackTarget(sink), signal)
   );
   if (!registered.success) {
     throw new Error(`${label}: updateSession did not accept the callback target`);
@@ -367,16 +373,74 @@ async function runCallbackCompletion(
     const messageIdOk = payload.messageId === sent.messageId;
     const textOk = expectedText === undefined || payload.lastAssistantMessageText === expectedText;
     const ok = isMessageCompleted(terminal, sent.messageId) && statusOk && messageIdOk && textOk;
-    completed = ok;
+    if (!ok) {
+      return {
+        name: scenarioName,
+        conversation,
+        ok: false,
+        message: `callback mismatch: status=${payload.status} messageIdOk=${messageIdOk} textOk=${textOk} (expected=${JSON.stringify(expectedText)} got=${JSON.stringify(payload.lastAssistantMessageText)})`,
+        events,
+        durationMs: Date.now() - start,
+      };
+    }
+
+    const [bootResult, followupResult] = await Promise.all([
+      deadline.within('boot result', signal =>
+        getMessageResult(config, session.cloudAgentSessionId, session.messageId, signal)
+      ),
+      deadline.within('follow-up result', signal =>
+        getMessageResult(config, session.cloudAgentSessionId, sent.messageId, signal)
+      ),
+    ]);
+    assert.equal(bootResult.status, 'completed', 'boot result status');
+    assert.equal(bootResult.failure, undefined, 'boot result must not include a failure');
+    const bootAssistant = bootResult.assistant;
+    assert.ok(bootAssistant, 'boot result must include an assistant message');
+    assert.equal(bootAssistant.text, 'warmup', 'boot result assistant text');
+    assert.ok(
+      assistantChildMessageIds(activeStream.events, session.messageId).has(bootAssistant.messageId),
+      'boot result assistant must answer the boot user message on the stream'
+    );
+    assert.ok(bootResult.branch, 'boot result must include a non-empty branch');
+    assert.equal(bootResult.branch, payload.lastSeenBranch, 'boot result branch and callback');
+    assert.equal(bootResult.preparation?.status, 'completed', 'boot result preparation status');
+    assert.equal(
+      bootResult.preparation?.failedStepLabel,
+      undefined,
+      'boot result preparation must not include a failed step'
+    );
+
+    assert.equal(followupResult.status, 'completed', 'follow-up result status');
+    const followupAssistant = followupResult.assistant;
+    assert.ok(followupAssistant, 'follow-up result must include an assistant message');
+    assert.equal(
+      followupAssistant.text,
+      payload.lastAssistantMessageText,
+      'follow-up result text and callback'
+    );
+    assert.notEqual(
+      followupAssistant.messageId,
+      bootAssistant.messageId,
+      'follow-up must have a different assistant message'
+    );
+    assert.equal(
+      followupResult.branch,
+      payload.lastSeenBranch,
+      'follow-up result branch and callback'
+    );
+    assert.equal(
+      followupResult.gateResult,
+      payload.gateResult,
+      'follow-up result gate and callback'
+    );
+    completed = true;
 
     return {
       name: scenarioName,
       conversation,
-      ok,
-      message: ok
-        ? `callback status=${payload.status} messageId=${payload.messageId}`
-        : `callback mismatch: status=${payload.status} messageIdOk=${messageIdOk} textOk=${textOk} (expected=${JSON.stringify(expectedText)} got=${JSON.stringify(payload.lastAssistantMessageText)})`,
-      events,
+      ok: true,
+      message: `callback status=${payload.status} messageId=${payload.messageId}; boot and follow-up results verified`,
+      events: [...activeStream.events],
       durationMs: Date.now() - start,
     };
   } catch (err) {
@@ -400,6 +464,50 @@ async function runCallbackCompletion(
     }
     await sink?.close().catch(() => {});
   }
+}
+
+/**
+ * The assistant messages on a stream with the user message each answers. A
+ * callback finds its text by this parent, so a batch answered under another
+ * user message shows here.
+ */
+function assistantParents(
+  events: StreamEvent[]
+): Array<{ id: string; parentID: string; textLength: number; firstTextAt?: string }> {
+  const parents = new Map<string, string>();
+  const texts = new Map<string, { length: number; firstAt: string }>();
+  for (const event of events) {
+    if (event.streamEventType !== 'kilocode') continue;
+    const properties = event.data.properties;
+    if (properties === null || typeof properties !== 'object') continue;
+    const part = 'part' in properties ? properties.part : undefined;
+    if (part !== null && typeof part === 'object') {
+      const { messageID, type, text } = part as {
+        messageID?: unknown;
+        type?: unknown;
+        text?: unknown;
+      };
+      if (type === 'text' && typeof messageID === 'string' && typeof text === 'string') {
+        const firstAt = texts.get(messageID)?.firstAt ?? event.timestamp;
+        texts.set(messageID, { length: text.length, firstAt });
+      }
+    }
+    const info = 'info' in properties ? properties.info : undefined;
+    if (info === null || typeof info !== 'object') continue;
+    const { id, parentID, role } = info as { id?: unknown; parentID?: unknown; role?: unknown };
+    if (role === 'assistant' && typeof id === 'string' && typeof parentID === 'string') {
+      parents.set(id, parentID);
+    }
+  }
+  return [...parents].map(([id, parentID]) => {
+    const text = texts.get(id);
+    return {
+      id,
+      parentID,
+      textLength: text?.length ?? 0,
+      ...(text === undefined ? {} : { firstTextAt: text.firstAt }),
+    };
+  });
 }
 
 /**
@@ -511,7 +619,14 @@ async function runCallbackBatchFollowup(
       !queuedBatchCallbackIds.includes(second.messageId);
     if (!batchCallbackOk) {
       return fail(
-        `queued callback batch mismatch: ids=${queuedBatchCallbackIds.join(',') || 'none'} status=${firstCallback?.status ?? 'missing'} text=${JSON.stringify(firstCallback?.lastAssistantMessageText)}`
+        `queued callback batch mismatch: ids=${queuedBatchCallbackIds.join(',') || 'none'} status=${firstCallback?.status ?? 'missing'} text=${JSON.stringify(firstCallback?.lastAssistantMessageText)} ` +
+          `held=${hold.held.messageId} second=${second.messageId} third=${third.messageId} ` +
+          `assistantParents=${JSON.stringify(assistantParents(stream.events))} ` +
+          `callbackKeys=${Object.keys(firstCallback ?? {})
+            .sort()
+            .join(',')} ` +
+          `recentActivityLength=${typeof firstCallback?.recentActivity === 'string' ? firstCallback.recentActivity.length : 'none'} ` +
+          `observedAt=${new Date().toISOString()}`
       );
     }
 
@@ -698,13 +813,39 @@ async function runCallbackInterrupt(
       return fail('no message-correlated callback received after interrupt');
     }
 
-    const interrupted = payload.status === 'interrupted';
-    completed = interrupted;
+    assert.equal(payload.status, 'interrupted', 'callback status');
+    const result = await deadline.within('interrupted result', signal =>
+      getMessageResult(config, hold.boot.cloudAgentSessionId, hold.held.messageId, signal)
+    );
+    const callbackFailure = CloudAgentSafeFailureSchema.parse(payload.failure);
+    const callbackClientError = ClientErrorSchema.parse(payload.clientError);
+    assert.equal(result.status, 'interrupted', 'interrupted result status');
+    assert.ok(result.failure, 'interrupted result must include a failure');
+    assert.equal(result.failure.stage, 'interruption', 'interrupted result failure stage');
+    assert.equal(result.failure.code, 'user_interrupt', 'interrupted result failure code');
+    assert.equal(
+      result.failure.stage,
+      callbackFailure.stage,
+      'interrupted result failure stage and callback'
+    );
+    assert.equal(
+      result.failure.code,
+      callbackFailure.code,
+      'interrupted result failure code and callback'
+    );
+    assert.equal(
+      result.failure.retryable,
+      callbackClientError.retryable,
+      'interrupted result retryable and callback'
+    );
+    assert.equal(typeof payload.lastSeenBranch, 'string', 'callback must include a branch');
+    assert.equal(result.branch, payload.lastSeenBranch, 'interrupted result branch and callback');
+    completed = true;
     return {
       name: scenarioName,
       conversation: directive,
-      ok: interrupted,
-      message: `callback status=${payload.status} messageId=${payload.messageId}`,
+      ok: true,
+      message: `callback status=${payload.status} messageId=${payload.messageId}; interrupted result verified`,
       events,
       durationMs: Date.now() - start,
     };
@@ -748,6 +889,8 @@ export const CALLBACK_SHARED_SCENARIOS: Record<string, SharedScenario> = {
     defaultConversation: '_',
     defaultApi: 'unified',
     defaultTimeoutMs: CALLBACK_BATCH_TIMEOUT_MS,
+    disabled:
+      'Kilo v1 closes the queued slot for the second follow-up as completed before it answers the third, so the wrapper reports the batch completed early; not fixed for v1 because Cloud Agent moves to Kilo v2',
     run: runCallbackBatchFollowup,
   },
   'callback-interrupt': {

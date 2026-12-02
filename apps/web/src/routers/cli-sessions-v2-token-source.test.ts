@@ -11,9 +11,14 @@ const mockDeleteCloudAgentSession = jest.fn();
 const mockFetchSessionMessagesPage = jest.fn();
 const mockDeleteSessionIngest = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(async () => null) },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(async () => null) };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 
 // This suite proves a system token cannot be exchanged. A real device proof
 // needs a live App Attest or Play Integrity verdict, so only the verifier is
@@ -111,9 +116,11 @@ describe('cli-sessions-v2 cloud-agent token source', () => {
     expect(mockGetSession).toHaveBeenCalledWith(sessions.page.cloudAgentSessionId);
     expect(mockGetSession).toHaveBeenCalledWith(sessions.runtime.cloudAgentSessionId);
     expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(sessions.delete.cloudAgentSessionId);
-    expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(sessions.page.sessionId, user.id, {
-      limit: 50,
-    });
+    expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(
+      sessions.page.sessionId,
+      user.id,
+      expect.objectContaining({ limit: 50 })
+    );
     expect(mockDeleteSessionIngest).toHaveBeenCalledWith(sessions.delete.sessionId, user.id);
     expect(mockedCreateCloudAgentNextClient).toHaveBeenCalledTimes(3);
 

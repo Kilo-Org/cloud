@@ -36,29 +36,48 @@ work, work after the upstream request starts, and exceptional paths may use it.
   acceptable for auth. Shared helpers keep their `fromDb = db` default for the
   web app; gateway callers must pass `readDb`, since omitting it selects the
   primary.
+- The gateway authenticates by bearer token only. Its `next.config.mjs` inlines
+  `KILO_BROWSER_SESSIONS=disabled` at build time, so `lib/user/server` never
+  reads the NextAuth session cookie there; a request without a bearer is
+  anonymous. Only `apps/web` resolves browser sessions, and with them the
+  primary `web_session_pepper` read (`readWebSessionPepper`).
 - `lib/model-stats/model-stats-cache` keeps one snapshot per read client, so the
   gateway's replica load and the web app's primary load never answer for each
   other; `invalidateModelStatsCache` expires both. The gateway callers that load
   it (`providers/openrouter`, `handlers/models`, `handlers/model-validation`,
-  `organizations/organization-models`) pass `readDb`.
+  `organizations/organization-models`, `organizations/organization-auto-model`
+  via `auto-model/resolution`) pass `readDb`. A failed load is reported by the
+  cache itself, once per client, because it serves the last known-good snapshot
+  when it has one and its callers therefore never see the failure.
 - Usage accounting has its own transport selection; do not infer it from the
   general write guidance below. `usageAccountingTransport` selects queue or
   direct transport per request for `logMicrodollarUsage` and
-  `logMicrodollarUsageAndReportToBouncer`. Selected usage publishes its
-  finalized record through the selected queue transport; in production that is
-  the authenticated Cloudflare ingress, whose consumer calls the existing
-  Frankfurt `/api/internal/usage/record` writer. HTTP 202 is queue acceptance,
-  not a committed row or debit; the writer persists idempotently by usage ID, so
-  redelivery does not create a second debit. Selection changes accounting
-  transport only, not inference routing or compute location.
-- Direct accounting remains for deployments matching neither label branch
-  (staging or production) and for the existing `recordUsageInPrimaryRegion`
-  handoff, which falls back to a local write when the handoff is unavailable. Selected queue usage falls
-  back to a direct write only in the two pre-publication cases where nothing was
-  sent:
-  missing/unparseable publisher configuration and failed lifetime registration.
-  It does not fall back after any publication attempt, including timeout or an
-  ambiguous failure, because the event may already be queued.
+  `logMicrodollarUsageAndReportToBouncer`. This file owns that policy: the usage
+  wire contract in `@kilocode/usage-contracts` states only the wire invariants
+  and points here.
+- Selected usage publishes its finalized record through the selected queue
+  transport; in production that is the authenticated Cloudflare ingress, whose
+  consumer calls the existing Frankfurt `/api/internal/usage/record` writer.
+  HTTP 202 is queue acceptance, not a committed row or debit; the writer
+  persists idempotently by usage ID, so redelivery does not create a second
+  debit. Selection changes accounting transport only, not inference routing or
+  compute location.
+- Unselected accounting from `sfo1` goes to that same endpoint through
+  `recordUsageInPrimaryRegion`, which falls back to a local write when the
+  handoff is unavailable.
+- Unselected accounting from Frankfurt is written locally. Direct accounting
+  also remains for deployments matching neither label branch (staging or
+  production).
+- Selected queue usage falls back to a direct write only in the pre-publication
+  cases where nothing was sent: missing or unparseable publisher configuration
+  (including an invalid `USAGE_PUBLISHER_AUTH` or STS destination), failed
+  lifetime registration, and, under `USAGE_PUBLISHER_AUTH=sts`, `not_sent` (STS
+  denied the token or gave none in time: within 1 second for a single attempt or
+  2 seconds with retries, always leaving the first request at least 1 second,
+  before any request). It does not fall back after any publication attempt,
+  including a timeout or an ambiguous failure, because the event may already be
+  queued. In STS mode the publisher never sends `USAGE_INGEST_PUBLISH_SECRET`
+  and never falls back to it; see `USAGE_PUBLISHER_AUTH` in `ENVIRONMENT.md`.
 - For other writes, defer with `after()` or forward them to `fra1` like
   `recordUsageInPrimaryRegion` does.
 - Redis (`lib/redis`) has its primary in `fra1` and a read replica in `sfo1`:
@@ -66,7 +85,9 @@ work, work after the upstream request starts, and exceptional paths may use it.
 - Where correctness needs the primary on a rare path (read-after-write, a row
   lock, or an optimistic write such as lazy credit expiry), comment why.
 - `readDb` falls back to the primary when `POSTGRES_REPLICA_US_URL` is unset, so
-  that variable must stay set on the `kilocode-ai-gateway` Vercel project.
+  that variable must stay set on the `kilocode-ai-gateway` Vercel project. To take
+  a replica out of service, list its name in `POSTGRES_REPLICAS_DISABLED` rather
+  than deleting its URL; `lib/read-replicas.ts` owns the replica list.
 
 The queue transport and rollback are documented in
 [`ENVIRONMENT.md`](../../ENVIRONMENT.md), where stopping new production queue
@@ -81,6 +102,33 @@ gateway deployment, or adding another production caller of the usage-accounting
 path, enrols that traffic automatically, so such a change needs the same review
 as this contract. The [root `AGENTS.md`](../../AGENTS.md) remains the source of
 truth for which function regions actually run those deployments.
+
+## Advanced gateway policies
+
+`disable_openrouter` and `data_region` (`providers/organization-gateway-settings.ts`)
+apply only to enterprise organizations in the `gateway_settings` feature, and only to
+Kilo-paid routes. A region pins Kilo's Vercel route, refuses other routes, and implies
+OpenRouter off. BYOK, ChatGPT and Claude billing routes and FIM are exempt.
+OpenRouter off also lifts the Vercel opt-out list.
+
+With OpenRouter off, directly or through a region, the classifier tiers and custom routers
+deny candidates no Kilo-paid route can serve (through Vercel, pinned to the region when set),
+unless a route the caller pays for serves them, and `kilo-auto/free` skips them
+(`gateway-settings-candidates.ts`). Fixed targets (`kilo-auto/small`, concrete Organization
+Auto routes, static fallbacks) are not filtered and get the refusal.
+
+Deliberate limitations until users ask:
+
+- Model endpoint lists are not filtered by these policies.
+- Embeddings and System One use Vercel only when `mapModelIdToVercel` maps the id to a
+  Vercel model of that type; Vercel-only models are unsupported.
+- Transcriptions and image-only models are OpenRouter-only.
+
+## Autocomplete routes
+
+The FIM (autocomplete) handler intentionally skips the account rate
+limit and Enkrypt guardrails: its small models are not attack targets in
+practice, and the added latency makes no sense for autocomplete.
 
 ## Data collection versus ZDR
 

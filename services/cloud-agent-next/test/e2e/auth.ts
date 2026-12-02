@@ -5,7 +5,7 @@
  * - Ensures a test user row exists in Postgres (direct insert via
  *   `@kilocode/db`; no reliance on the Next.js fake-login HTTP flow).
  * - Mints Kilo user JWTs for tRPC and short-lived `stream_ticket` JWTs for
- *   the `/stream` WebSocket — same shapes as `packages/web-shared/src/lib/tokens.ts`
+ *   the `/stream` WebSocket — same shapes as `apps/web/src/lib/auth/kilo-token-signing.ts`
  *   and `apps/web/src/lib/cloud-agent/stream-ticket.ts`.
  *
  * Dev-only — never run against a production DB.
@@ -16,9 +16,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
 import jwt from 'jsonwebtoken';
-const JWT_TOKEN_VERSION = 3;
 import { eq, or } from 'drizzle-orm';
 import { computeDatabaseUrl, createDrizzleClient, kilocode_users, sql } from '@kilocode/db';
+import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 
 export const DRIVER_USER_EMAIL_SUFFIX = '@cloud-agent-next-e2e.example.com';
 export const FUNDED_DRIVER_BALANCE_MICRODOLLARS = 10_000_000;
@@ -209,7 +209,7 @@ export function mintApiToken(
       kiloUserId: user.id,
       ...(organizationId ? { organizationId } : {}),
       apiTokenPepper: pepper,
-      version: JWT_TOKEN_VERSION,
+      version: KILO_TOKEN_VERSION,
       aud: 'cloud-agent-next',
       tokenPurpose: 'human-api',
       credentialExchange: false,

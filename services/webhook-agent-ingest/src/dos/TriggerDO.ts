@@ -5,11 +5,20 @@ import {
   type WebhookBodySchema,
   type WebhookBodyIssue,
 } from '@kilocode/worker-utils/webhook-body-validation';
+import {
+  existingChatWorkspaceSettingsError,
+  hasExistingChatWorkspaceSettings,
+  triggerChatIdSchema,
+  triggerChatRequiresCreator,
+  webhookTriggerTargetSchema,
+  type WebhookTriggerTarget,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { and, eq, inArray, ne, notInArray, sql, desc } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, or, sql, desc } from 'drizzle-orm';
 import { z } from 'zod';
+import { timingSafeEqual } from '@kilocode/encryption';
 import migrations from '../../drizzle/migrations';
 import {
   requests as requestsTable,
@@ -42,6 +51,8 @@ import { computeNextCronTime } from '../util/cron';
 
 export type { ProcessStatus, RequestUpdates } from '../db/types';
 
+const terminalRequestStatuses = ['success', 'failed'] as const;
+
 export const TriggerConfig = z.object({
   triggerId: z.string(),
   namespace: z.string(),
@@ -50,7 +61,8 @@ export const TriggerConfig = z.object({
   executionUserId: z.string().min(1).nullable().optional(),
   createdAt: z.string(),
   isActive: z.boolean(),
-  targetType: z.enum(['cloud_agent', 'kiloclaw_chat']).default('cloud_agent'),
+  targetType: webhookTriggerTargetSchema.default('cloud_agent'),
+  cloudAgentSessionId: triggerChatIdSchema.nullish(),
   kiloclawInstanceId: z.string().nullable().optional(),
   githubRepo: z.string().nullable().optional(),
   mode: z.string().nullable().optional(),
@@ -96,6 +108,21 @@ export type CapturedRequest = {
   triggerSource: string;
 };
 
+/** One dispatch's claim on a captured request (`TriggerDO.claimDispatch`). */
+export type DispatchClaim = {
+  cloudAgentSessionId: string;
+  /** SHA-256 hex of the capability in this dispatch's callback target; never the value. */
+  capabilityHash: string;
+  /** Unix milliseconds. */
+  capabilityExpiresAt: number;
+  startedAt: string;
+};
+
+export type DispatchClaimResult =
+  | { outcome: 'claimed' }
+  | { outcome: 'lost'; processStatus: ProcessStatus; cloudAgentSessionId: string | null }
+  | { outcome: 'missing' };
+
 export type ScheduledInvocationResult =
   | { success: true; requestId: string }
   | {
@@ -105,7 +132,8 @@ export type ScheduledInvocationResult =
 
 type ConfigureInput = {
   executionUserId?: string;
-  targetType?: 'cloud_agent' | 'kiloclaw_chat';
+  targetType?: WebhookTriggerTarget;
+  cloudAgentSessionId?: string;
   kiloclawInstanceId?: string;
   githubRepo?: string;
   mode?: string;
@@ -169,6 +197,13 @@ export class TriggerDO extends DurableObject<Env> {
     }
 
     const targetType = configOverrides.targetType ?? 'cloud_agent';
+    const cloudAgentSessionId =
+      targetType === 'cloud_agent_chat'
+        ? triggerChatIdSchema.parse(configOverrides.cloudAgentSessionId)
+        : undefined;
+    if (targetType === 'cloud_agent_chat' && hasExistingChatWorkspaceSettings(configOverrides)) {
+      throw new Error(existingChatWorkspaceSettingsError);
+    }
     const sandboxAllocation = sandboxAllocationSchema
       .optional()
       .parse(configOverrides.sandboxAllocation);
@@ -189,7 +224,7 @@ export class TriggerDO extends DurableObject<Env> {
     const bodySchema = webhookBodySchema.nullish().parse(configOverrides.bodySchema);
     if (
       bodySchema != null &&
-      (targetType !== 'cloud_agent' || configOverrides.activationMode === 'scheduled')
+      (targetType === 'kiloclaw_chat' || configOverrides.activationMode === 'scheduled')
     ) {
       throw new Error('Body validation is only available for Cloud Agent webhooks');
     }
@@ -197,8 +232,11 @@ export class TriggerDO extends DurableObject<Env> {
     const webhookAuth = await this.resolveWebhookAuthOnCreate(configOverrides.webhookAuth);
     const executionUserId =
       z.string().min(1).optional().parse(configOverrides.executionUserId) ?? null;
-    if (executionUserId !== null && (!orgId || targetType !== 'cloud_agent')) {
+    if (executionUserId !== null && (!orgId || targetType === 'kiloclaw_chat')) {
       throw new Error('Execution user is only supported for organization Cloud Agent triggers');
+    }
+    if (targetType === 'cloud_agent_chat' && orgId && executionUserId === null) {
+      throw new Error(triggerChatRequiresCreator);
     }
     if (
       executionUserId !== null &&
@@ -214,6 +252,14 @@ export class TriggerDO extends DurableObject<Env> {
     if (existing && existing.execution_user_id !== executionUserId) {
       throw new Error('Execution user is immutable after creation');
     }
+    if (
+      existing &&
+      (existing.target_type === 'cloud_agent_chat' || targetType === 'cloud_agent_chat') &&
+      (existing.target_type !== targetType ||
+        existing.cloud_agent_session_id !== cloudAgentSessionId)
+    ) {
+      throw new Error('The target chat is immutable after creation');
+    }
 
     const config: TriggerConfig = {
       triggerId,
@@ -224,6 +270,7 @@ export class TriggerDO extends DurableObject<Env> {
       createdAt: new Date().toISOString(),
       isActive: true,
       targetType,
+      ...(cloudAgentSessionId ? { cloudAgentSessionId } : {}),
       kiloclawInstanceId: configOverrides.kiloclawInstanceId ?? null,
       githubRepo: configOverrides.githubRepo ?? null,
       mode: configOverrides.mode ?? null,
@@ -252,6 +299,7 @@ export class TriggerDO extends DurableObject<Env> {
       created_at: config.createdAt,
       is_active: config.isActive ? 1 : 0,
       target_type: config.targetType,
+      cloud_agent_session_id: cloudAgentSessionId ?? null,
       kiloclaw_instance_id: config.kiloclawInstanceId ?? null,
       github_repo: config.githubRepo ?? null,
       mode: config.mode ?? null,
@@ -327,7 +375,10 @@ export class TriggerDO extends DurableObject<Env> {
       executionUserId: record.execution_user_id,
       createdAt: record.created_at,
       isActive: record.is_active === 1,
-      targetType: record.target_type === 'kiloclaw_chat' ? 'kiloclaw_chat' : 'cloud_agent',
+      targetType: webhookTriggerTargetSchema.parse(record.target_type),
+      ...(record.cloud_agent_session_id
+        ? { cloudAgentSessionId: triggerChatIdSchema.parse(record.cloud_agent_session_id) }
+        : {}),
       kiloclawInstanceId: record.kiloclaw_instance_id ?? null,
       githubRepo: record.github_repo ?? null,
       mode: record.mode ?? null,
@@ -374,11 +425,17 @@ export class TriggerDO extends DurableObject<Env> {
     if (!existingConfig) {
       return { success: false };
     }
+    if (
+      existingConfig.targetType === 'cloud_agent_chat' &&
+      hasExistingChatWorkspaceSettings(updates)
+    ) {
+      throw new Error(existingChatWorkspaceSettingsError);
+    }
 
     const bodySchemaUpdate = webhookBodySchema.nullish().parse(updates.bodySchema);
     if (
       bodySchemaUpdate != null &&
-      (existingConfig.targetType !== 'cloud_agent' || existingConfig.activationMode !== 'webhook')
+      (existingConfig.targetType === 'kiloclaw_chat' || existingConfig.activationMode !== 'webhook')
     ) {
       throw new Error('Body validation is only available for Cloud Agent webhooks');
     }
@@ -690,15 +747,21 @@ export class TriggerDO extends DurableObject<Env> {
       })
       .run();
 
-    this.db.run(sql`
-      DELETE FROM ${requestsTable}
-      WHERE ${requestsTable.id} IN (
-        SELECT ${requestsTable.id} FROM ${requestsTable}
-        WHERE ${requestsTable.process_status} NOT IN ('inprogress')
-        ORDER BY ${requestsTable.created_at} DESC
-        LIMIT -1 OFFSET ${MAX_REQUESTS}
+    this.db
+      .delete(requestsTable)
+      .where(
+        inArray(
+          requestsTable.id,
+          this.db
+            .select({ id: requestsTable.id })
+            .from(requestsTable)
+            .where(inArray(requestsTable.process_status, terminalRequestStatuses))
+            .orderBy(desc(requestsTable.created_at))
+            .limit(sql.placeholder('unboundedLimit'))
+            .offset(MAX_REQUESTS)
+        )
       )
-    `);
+      .run({ unboundedLimit: -1 });
 
     const message: WebhookDeliveryMessage = {
       namespace: config.namespace,
@@ -799,6 +862,168 @@ export class TriggerDO extends DurableObject<Env> {
     return { success: true };
   }
 
+  async settleExecutionCallback(
+    requestId: string,
+    cloudAgentSessionId: string,
+    updates: {
+      process_status: 'success' | 'failed';
+      completed_at: string;
+      error_message?: string;
+    },
+    sts = false
+  ): Promise<'settled' | 'already-completed' | 'missing' | 'session-mismatch' | 'wrong-target'> {
+    // Existing-chat triggers cannot change type without deleting their requests. Only their
+    // deliveries and new Cloud Agent executions store a Cloud Agent session ID on the request.
+    if (
+      sts &&
+      this.db.select({ type: triggerConfigTable.target_type }).from(triggerConfigTable).get()
+        ?.type === 'cloud_agent_chat'
+    ) {
+      return 'wrong-target';
+    }
+    const id = eq(requestsTable.id, requestId);
+    const updated = this.db
+      .update(requestsTable)
+      .set(updates)
+      .where(
+        and(
+          id,
+          eq(requestsTable.process_status, 'inprogress'),
+          eq(requestsTable.cloud_agent_session_id, cloudAgentSessionId)
+        )
+      )
+      .returning({ id: requestsTable.id })
+      .get();
+    if (updated) {
+      logger.info('Request updated', { requestId, updates });
+      return 'settled';
+    }
+    const row = this.db
+      .select({ status: requestsTable.process_status })
+      .from(requestsTable)
+      .where(id)
+      .get();
+    if (!row) return 'missing';
+    return row.status === 'inprogress' ? 'session-mismatch' : 'already-completed';
+  }
+
+  /**
+   * Fails a request for a delivery whose own claim (`claimDispatch`) did not confirm, in one
+   * statement: only while the row is still `captured`, or is claimed by exactly `dispatch` (its
+   * claim committed but the answer was lost). A row another delivery claimed is left alone, so this
+   * failure never ends that dispatch. `dispatch` is null when no session was prepared. `failed` is
+   * false when nothing was changed.
+   */
+  async failUnclaimedRequest(
+    requestId: string,
+    failure: { process_status: 'failed'; completed_at: string; error_message: string },
+    dispatch: { cloudAgentSessionId: string; capabilityHash: string } | null
+  ): Promise<{ failed: boolean }> {
+    const captured = eq(requestsTable.process_status, 'captured');
+    const owned =
+      dispatch === null
+        ? captured
+        : or(
+            captured,
+            and(
+              eq(requestsTable.process_status, 'inprogress'),
+              eq(requestsTable.cloud_agent_session_id, dispatch.cloudAgentSessionId),
+              eq(requestsTable.callback_capability_hash, dispatch.capabilityHash)
+            )
+          );
+    const updated = this.db
+      .update(requestsTable)
+      .set(failure)
+      .where(and(eq(requestsTable.id, requestId), owned))
+      .returning({ id: requestsTable.id })
+      .all();
+    const failed = updated.length === 1;
+    logger.info(failed ? 'Request updated' : 'Request claimed elsewhere; failure not recorded', {
+      requestId,
+      updates: failure,
+    });
+    return { failed };
+  }
+
+  /**
+   * Claims a captured request for one Cloud Agent dispatch, in one statement: it moves the row
+   * from `captured` to `inprogress` and stores that dispatch's session id with the hash and expiry
+   * of the capability its callback target carries. A duplicate delivery of the same request that
+   * prepared its own session finds the row no longer `captured` and gets `lost`, so the persisted
+   * session id and capability always belong to one dispatch. A retried call whose earlier attempt
+   * committed (the same session id and hash are stored) gets `claimed` again. Kept out of
+   * `updateRequest`; it logs the same `Request updated` line without the capability, whose hash is
+   * never returned or logged.
+   */
+  async claimDispatch(requestId: string, claim: DispatchClaim): Promise<DispatchClaimResult> {
+    const claimed = this.db
+      .update(requestsTable)
+      .set({
+        process_status: 'inprogress',
+        started_at: claim.startedAt,
+        cloud_agent_session_id: claim.cloudAgentSessionId,
+        callback_capability_hash: claim.capabilityHash,
+        callback_capability_expires_at: claim.capabilityExpiresAt,
+      })
+      .where(and(eq(requestsTable.id, requestId), eq(requestsTable.process_status, 'captured')))
+      .returning({ id: requestsTable.id })
+      .all();
+    if (claimed.length === 1) {
+      logger.info('Request updated', {
+        requestId,
+        updates: {
+          process_status: 'inprogress',
+          started_at: claim.startedAt,
+          cloud_agent_session_id: claim.cloudAgentSessionId,
+        },
+      });
+      return { outcome: 'claimed' };
+    }
+
+    const [row] = this.db
+      .select({
+        processStatus: requestsTable.process_status,
+        cloudAgentSessionId: requestsTable.cloud_agent_session_id,
+        capabilityHash: requestsTable.callback_capability_hash,
+      })
+      .from(requestsTable)
+      .where(eq(requestsTable.id, requestId))
+      .all();
+    if (!row) return { outcome: 'missing' };
+    if (
+      row.processStatus === 'inprogress' &&
+      row.cloudAgentSessionId === claim.cloudAgentSessionId &&
+      row.capabilityHash === claim.capabilityHash
+    ) {
+      return { outcome: 'claimed' };
+    }
+    return {
+      outcome: 'lost',
+      processStatus: row.processStatus,
+      cloudAgentSessionId: row.cloudAgentSessionId,
+    };
+  }
+
+  /**
+   * Whether `presentedHash` is the live callback capability of this request. False for an unknown
+   * request, a request without a capability, an expired one or any other hash. Returns no stored
+   * value.
+   */
+  async hasLiveCallbackCapability(requestId: string, presentedHash: string): Promise<boolean> {
+    const [row] = this.db
+      .select({
+        hash: requestsTable.callback_capability_hash,
+        expiresAt: requestsTable.callback_capability_expires_at,
+      })
+      .from(requestsTable)
+      .where(eq(requestsTable.id, requestId))
+      .all();
+    if (!row || row.hash === null || row.expiresAt === null || row.expiresAt <= Date.now()) {
+      return false;
+    }
+    return timingSafeEqual(presentedHash, row.hash);
+  }
+
   async alarm(): Promise<void> {
     const config = await this.getConfig();
     if (!config || !config.isActive || config.activationMode !== 'scheduled') {
@@ -875,13 +1100,13 @@ export class TriggerDO extends DurableObject<Env> {
       .delete(requestsTable)
       .where(
         and(
-          ne(requestsTable.process_status, 'inprogress'),
+          inArray(requestsTable.process_status, terminalRequestStatuses),
           notInArray(
             requestsTable.id,
             this.db
               .select({ id: requestsTable.id })
               .from(requestsTable)
-              .where(ne(requestsTable.process_status, 'inprogress'))
+              .where(inArray(requestsTable.process_status, terminalRequestStatuses))
               .orderBy(desc(requestsTable.created_at))
               .limit(MAX_REQUESTS)
           )

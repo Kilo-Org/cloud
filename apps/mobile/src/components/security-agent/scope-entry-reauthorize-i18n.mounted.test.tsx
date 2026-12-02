@@ -32,6 +32,12 @@ vi.mock('@/lib/trpc', async () => {
   };
 });
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://settings.test' }));
+// The scope title reads the shared memberships hook, which reads the auth
+// token; mock it so this suite does not load the real auth module.
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+// The hand-off helper imports the browser launcher, which reaches a native
+// module this project cannot load; this suite renders the reauthorize copy.
+vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('react-native', () => ({ View: 'View', Switch: 'Switch' }));
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'Animated.View' },
@@ -129,7 +135,7 @@ beforeEach(() => {
       getConfig: structuredClone(securityConfigFixture),
       getRepositories: [],
       list: [],
-      mintInstallState: { token: 'install-state' },
+      mintHandoff: { path: '/app-shell/handoff?token=handoff-token' },
     };
     return Response.json({ result: { data: data[procedureFor(input)] } });
   });

@@ -11,9 +11,10 @@ export const MAX_SCOPE_ORGANIZATION_IDS = 1_000;
 
 /**
  * Upper bound on the values accepted in one dimension filter list (`features`,
- * `models`, `modes`, `userIds`, `providers`, `projects`, and each `excluded*`
- * twin). The dashboard filter picker offers at most 100 suggestions per
- * dimension, so this leaves ample room for any real selection.
+ * `models`, `autoModels`, `modes`, `userIds`, `providers`,
+ * `inferenceProviders`, `projects`, and each `excluded*` twin). The dashboard
+ * filter picker offers at most 100 suggestions per dimension, so this leaves
+ * ample room for any real selection.
  */
 export const MAX_FILTER_VALUES = 500;
 
@@ -24,13 +25,32 @@ export const MAX_FILTER_VALUES = 500;
  */
 export const MAX_FILTER_VALUE_LENGTH = 256;
 
+/**
+ * Pools the benchmark charges view renders at once. A caller's own benchmark
+ * spend comes from pools they confirmed, so this is far above any realistic
+ * count while keeping the grouped result bounded.
+ */
+export const MAX_BENCHMARK_POOLS = 100;
+
+/** Concrete models listed per pool before the rest are folded into one row. */
+export const MAX_BENCHMARK_MODELS_PER_POOL = 20;
+
 export const GranularitySchema = z.enum(['hour', 'day', 'week', 'month']);
 export type Granularity = z.infer<typeof GranularitySchema>;
 
 export const CostSourceSchema = z.enum(['cost', 'market']);
 export type CostSource = z.infer<typeof CostSourceSchema>;
 
-export const DimensionSchema = z.enum(['feature', 'model', 'mode', 'user', 'provider', 'project']);
+export const DimensionSchema = z.enum([
+  'feature',
+  'model',
+  'mode',
+  'user',
+  'provider',
+  'project',
+  'autoModel',
+  'inferenceProvider',
+]);
 export type Dimension = z.infer<typeof DimensionSchema>;
 
 export const BreakdownDimensionSchema = z.enum([...DimensionSchema.options, 'organization']);
@@ -75,29 +95,64 @@ const FiltersShape = {
   viewAs: z.enum(['self', 'org-wide']).default('self'),
   features: FilterValuesSchema,
   models: FilterValuesSchema,
+  autoModels: FilterValuesSchema,
   modes: FilterValuesSchema,
   userIds: FilterValuesSchema,
   providers: FilterValuesSchema,
+  inferenceProviders: FilterValuesSchema,
   projects: FilterValuesSchema,
+  /**
+   * Restrict the query to auto-routing benchmark charges (the reserved
+   * `Auto-routing benchmarks / …` project namespace) instead of excluding them.
+   * Ownership is still enforced from the usage rows' own user/organization
+   * columns, so this selects a billing category, it does not widen scope.
+   */
+  benchmarkProjects: z.boolean().optional(),
+  /**
+   * Accept totals that leave out usage before the built history starts. By
+   * default a request whose `startDate` is before `getCoverage`'s `startDate`
+   * fails with `PRECONDITION_FAILED` when the account or organization existed
+   * before then, because the totals would silently miss its earlier usage.
+   */
+  allowPartialHistory: z
+    .boolean()
+    .optional()
+    .describe(
+      'Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.'
+    ),
   excludedFeatures: FilterValuesSchema,
   excludedModels: FilterValuesSchema,
+  excludedAutoModels: FilterValuesSchema,
   excludedModes: FilterValuesSchema,
   excludedUserIds: FilterValuesSchema,
   excludedProviders: FilterValuesSchema,
+  excludedInferenceProviders: FilterValuesSchema,
   excludedProjects: FilterValuesSchema,
 } as const;
+
+/** Half-open window refinement shared by every filters-derived input. */
+const refineUsageWindow = <T extends z.ZodType<{ startDate: string; endDate: string }>>(
+  schema: T
+) =>
+  schema.refine(input => new Date(input.startDate).getTime() <= new Date(input.endDate).getTime(), {
+    message: 'Start date must not be after end date',
+    path: ['endDate'],
+  });
+
+/**
+ * The unrefined filter object. A procedure that must derive a narrower input
+ * (the benchmark charges view) extends this shape; `.omit()` and `.extend()`
+ * cannot run on a refined schema, so the shared shape and the window refinement
+ * stay separate instead of being derived from each other.
+ */
+export const UsageAnalyticsFiltersObjectSchema = z.object(FiltersShape);
 
 /**
  * The window is half-open: `startDate` is inclusive and `endDate` is exclusive.
  * Equal boundaries stay valid; the query window may still span the containing
  * day or month bucket.
  */
-export const UsageAnalyticsFiltersSchema = z
-  .object(FiltersShape)
-  .refine(input => new Date(input.startDate).getTime() <= new Date(input.endDate).getTime(), {
-    message: 'Start date must not be after end date',
-    path: ['endDate'],
-  });
+export const UsageAnalyticsFiltersSchema = refineUsageWindow(UsageAnalyticsFiltersObjectSchema);
 export type UsageAnalyticsFilters = z.infer<typeof UsageAnalyticsFiltersSchema>;
 
 export const SummaryOutputSchema = z.object({
@@ -187,3 +242,89 @@ export const TableOutputSchema = z.object({
   rows: z.array(TableRowSchema),
   effectiveGranularity: GranularitySchema,
 });
+
+/**
+ * The auto-routing benchmark charges view: the reserved benchmark project
+ * namespace grouped into saved pools, each with its concrete-model split.
+ *
+ * Input is the ordinary analytics filter without `benchmarkProjects`, which the
+ * procedure always applies itself so the view cannot accidentally widen to all
+ * usage. Every other filter, including the project filters, still applies: with
+ * a project filter that names a real workspace this view is correctly empty
+ * rather than quietly ignoring the filter. `poolLimit` bounds the pool rows.
+ *
+ * Built from the unrefined filter object because `.omit()` rejects a schema
+ * carrying refinements; the window refinement is re-applied here so this input
+ * validates exactly like every other analytics request.
+ */
+export const BenchmarkChargesInputSchema = refineUsageWindow(
+  UsageAnalyticsFiltersObjectSchema.omit({ benchmarkProjects: true }).extend({
+    poolLimit: z.number().int().min(1).max(MAX_BENCHMARK_POOLS).default(MAX_BENCHMARK_POOLS),
+  })
+);
+
+const BenchmarkModelChargeSchema = z.object({
+  /** Concrete dispatched model, as recorded on the usage row. */
+  model: z.string(),
+  costMicrodollars: z.number(),
+  requestCount: z.number(),
+});
+
+export const BenchmarkPoolChargeSchema = z.object({
+  /** Full reserved-namespace project id: the stable key, unique per pool. */
+  projectId: z.string(),
+  /** Saved pool slug. */
+  poolSlug: z.string(),
+  /** Immutable saved-pool UUID, distinguishing a recreated slug. */
+  routerId: z.string(),
+  poolScope: z.enum(['user', 'org']),
+  costMicrodollars: z.number(),
+  requestCount: z.number(),
+  /** Top concrete models by cost, at most `MAX_BENCHMARK_MODELS_PER_POOL`. */
+  models: z.array(BenchmarkModelChargeSchema),
+  /**
+   * Charges for the pool's remaining models, folded so a wide pool stays
+   * bounded. Derived by subtracting the listed models from the pool total, so
+   * the pool row and its models always reconcile exactly.
+   */
+  otherModelsCostMicrodollars: z.number(),
+  otherModelsRequestCount: z.number(),
+});
+export type BenchmarkPoolCharge = z.infer<typeof BenchmarkPoolChargeSchema>;
+
+/**
+ * The scope whose history `getCoverage` checks: the caller's own account by
+ * default, or the organizations the dashboard shows. `organizationIds` takes
+ * precedence, as in the analytics filters.
+ */
+export const CoverageInputSchema = z
+  .object({
+    organizationId: z.uuid().optional(),
+    organizationIds: z.array(z.uuid()).max(MAX_SCOPE_ORGANIZATION_IDS).optional(),
+  })
+  .optional();
+
+/**
+ * The half-open window of built usage history every analytics query is clamped
+ * to: `startDate` inclusive, `endDate` exclusive. Both are null when no history
+ * is built yet. `historyIncomplete` is true when the scope's account or
+ * organization already existed before the window starts, so it likely has
+ * usage that is not built yet.
+ */
+export const CoverageOutputSchema = z.object({
+  startDate: z.iso.datetime().nullable(),
+  endDate: z.iso.datetime().nullable(),
+  historyIncomplete: z.boolean(),
+});
+export type CoverageOutput = z.infer<typeof CoverageOutputSchema>;
+
+export const BenchmarkChargesOutputSchema = z.object({
+  /** `empty` means the caller has no benchmark charges in this window. */
+  status: z.enum(['ok', 'empty']),
+  totalCostMicrodollars: z.number(),
+  totalRequestCount: z.number(),
+  pools: z.array(BenchmarkPoolChargeSchema),
+  /** More pools have charges than `poolLimit` showed, so the list is partial. */
+  hasMorePools: z.boolean(),
+});
+export type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;

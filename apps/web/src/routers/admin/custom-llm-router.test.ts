@@ -2,11 +2,21 @@ import { describe, expect, it, beforeEach } from '@jest/globals';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { custom_llm2, type User } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createSessionCallerForUser } from '@/routers/test-utils';
+import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { BYOK_ENCRYPTION_KEY } from '@kilocode/web-shared/lib/config.server';
+import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
+import { decryptCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
+import {
+  TEST_BYOK_DATA_KEY,
+  useFakeByokKms,
+} from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { eq } from 'drizzle-orm';
-import type { CustomLlmDefinition, CustomPricingTiers } from '@kilocode/db/schema-types';
+import type {
+  CustomLlmCredentialsEnvelope,
+  CustomLlmDefinition,
+  CustomPricingTiers,
+} from '@kilocode/db/schema-types';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -40,6 +50,12 @@ const publicDefinition: CustomLlmDefinition = {
   public: { inference_providers: ['acme'], description: 'A public custom model' },
 };
 
+const kms = useFakeByokKms();
+
+function decryptStoredCredentials(envelope: CustomLlmCredentialsEnvelope) {
+  return JSON.parse(decryptApiKey(envelope.encrypted_data, TEST_BYOK_DATA_KEY));
+}
+
 beforeEach(async () => {
   jest
     .mocked(getOpenRouterModelsMetadataFromDatabase)
@@ -56,7 +72,7 @@ beforeEach(async () => {
 
 describe('adminCustomLlmRouter', () => {
   it('rejects a non-admin caller', async () => {
-    const caller = await createCallerForUser(nonAdmin.id);
+    const caller = await createSessionCallerForUser(nonAdmin.id);
     await expect(caller.admin.customLlm.list()).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
@@ -64,7 +80,7 @@ describe('adminCustomLlmRouter', () => {
 
   describe('upsert', () => {
     it('creates a new custom LLM with encrypted API key and clean definition', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-1';
 
       const result = await caller.admin.customLlm.upsert({
@@ -85,14 +101,41 @@ describe('adminCustomLlmRouter', () => {
       expect(row).toBeDefined();
       expect(row.encrypted_api_key).toBeDefined();
       expect((row.definition as Record<string, unknown>).api_key).toBeUndefined();
-      const decrypted = JSON.parse(decryptApiKey(row.encrypted_api_key!, BYOK_ENCRYPTION_KEY));
+      const decrypted = decryptStoredCredentials(row.encrypted_api_key!);
       expect(decrypted.api_key).toBe('sk-test-secret-key-123');
+      await expect(decryptCustomLlmCredentials(row.encrypted_api_key!)).resolves.toEqual({
+        type: 'api_key',
+        api_key: 'sk-test-secret-key-123',
+      });
+    });
+
+    it('binds the stored credentials to the Kilo organization in the KMS context', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const publicId = 'kilo-internal/test-model-kms-context';
+
+      await caller.admin.customLlm.upsert({
+        public_id: publicId,
+        definition: validDefinition,
+        credentials: { type: 'api_key', api_key: 'sk-test-secret-key-123' },
+      });
+
+      const [row] = await db.select().from(custom_llm2).where(eq(custom_llm2.public_id, publicId));
+      expect(row.encrypted_api_key?.key_id).toEqual(expect.any(String));
+      const dataKeyRequests = kms.requests.filter(request => request.path === '/data-key');
+      expect(dataKeyRequests).toHaveLength(1);
+      expect(dataKeyRequests[0].body).toMatchObject({
+        key_id: row.encrypted_api_key?.key_id,
+        owner_type: 'organization',
+        owner_id: KILO_ORGANIZATION_ID,
+        provider_id: 'custom-llm',
+        actor_user_id: admin.id,
+      });
     });
 
     it.each([false, true])(
       'creates a custom LLM without an internal ID and with disable_url_suffix=%s',
       async disableUrlSuffix => {
-        const caller = await createCallerForUser(admin.id);
+        const caller = await createSessionCallerForUser(admin.id);
         const publicId = 'kilo-internal/test-model-no-internal-id';
         const definition: CustomLlmDefinition = {
           ...validDefinition,
@@ -125,7 +168,7 @@ describe('adminCustomLlmRouter', () => {
     );
 
     it('creates a new custom LLM with Google Service Account credentials', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-gsa';
 
       const gsa = {
@@ -152,14 +195,14 @@ describe('adminCustomLlmRouter', () => {
       const [row] = await db.select().from(custom_llm2).where(eq(custom_llm2.public_id, publicId));
       expect(row).toBeDefined();
       expect(row.encrypted_api_key).toBeDefined();
-      const decrypted = JSON.parse(decryptApiKey(row.encrypted_api_key!, BYOK_ENCRYPTION_KEY));
+      const decrypted = decryptStoredCredentials(row.encrypted_api_key!);
       expect(decrypted.type).toBe('service_account');
       expect(decrypted.project_id).toBe('test-project');
       expect(decrypted.private_key).toBe('pk-secret');
     });
 
     it('creates a new custom LLM with Amazon Bedrock IAM credentials', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-bedrock';
       const credentials = {
         type: 'aws_bedrock' as const,
@@ -180,13 +223,11 @@ describe('adminCustomLlmRouter', () => {
       const [row] = await db.select().from(custom_llm2).where(eq(custom_llm2.public_id, publicId));
       expect(row?.encrypted_api_key).toBeDefined();
       expect(JSON.stringify(row?.definition)).not.toContain('bedrock-secret');
-      expect(JSON.parse(decryptApiKey(row.encrypted_api_key!, BYOK_ENCRYPTION_KEY))).toEqual(
-        credentials
-      );
+      expect(decryptStoredCredentials(row.encrypted_api_key!)).toEqual(credentials);
     });
 
     it('rejects creating new custom LLM when credentials are completely missing', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-no-key';
 
       await expect(
@@ -201,7 +242,7 @@ describe('adminCustomLlmRouter', () => {
     });
 
     it('updates existing custom LLM preserving existing encrypted key when credentials are omitted', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-update-preserve';
 
       await caller.admin.customLlm.upsert({
@@ -221,12 +262,12 @@ describe('adminCustomLlmRouter', () => {
       expect(updated.definition.display_name).toBe('Updated Name');
 
       const [row] = await db.select().from(custom_llm2).where(eq(custom_llm2.public_id, publicId));
-      const decrypted = JSON.parse(decryptApiKey(row.encrypted_api_key!, BYOK_ENCRYPTION_KEY));
+      const decrypted = decryptStoredCredentials(row.encrypted_api_key!);
       expect(decrypted.api_key).toBe('sk-initial-secret');
     });
 
     it('clears an omitted internal ID on update while preserving the suffix flag and credentials', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-update-no-internal-id';
       const definition: CustomLlmDefinition = {
         ...validDefinition,
@@ -259,7 +300,7 @@ describe('adminCustomLlmRouter', () => {
     });
 
     it('updates existing custom LLM rotating encrypted key when new credentials are provided', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-update-rotate';
 
       await caller.admin.customLlm.upsert({
@@ -275,7 +316,7 @@ describe('adminCustomLlmRouter', () => {
       });
 
       const [row] = await db.select().from(custom_llm2).where(eq(custom_llm2.public_id, publicId));
-      const decrypted = JSON.parse(decryptApiKey(row.encrypted_api_key!, BYOK_ENCRYPTION_KEY));
+      const decrypted = decryptStoredCredentials(row.encrypted_api_key!);
       expect(decrypted.api_key).toBe('sk-rotated-secret');
     });
   });
@@ -304,7 +345,7 @@ describe('adminCustomLlmRouter', () => {
     ];
 
     it('stores a custom LLM with valid pricing tiers', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-priced';
 
       const result = await caller.admin.customLlm.upsert({
@@ -320,7 +361,7 @@ describe('adminCustomLlmRouter', () => {
     });
 
     it('rejects pricing whose first tier does not start at context length 0', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-bad-pricing';
 
       await expect(
@@ -341,7 +382,7 @@ describe('adminCustomLlmRouter', () => {
     it.each(['stealth/test-model', 'kilo-internal/test-model-free'])(
       'rejects pricing for the free model id %s',
       async publicId => {
-        const caller = await createCallerForUser(admin.id);
+        const caller = await createSessionCallerForUser(admin.id);
 
         await expect(
           caller.admin.customLlm.upsert({
@@ -357,7 +398,7 @@ describe('adminCustomLlmRouter', () => {
     );
 
     it('rejects adding pricing to an existing custom LLM with a free model id', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-free';
       await caller.admin.customLlm.upsert({
         public_id: publicId,
@@ -374,7 +415,7 @@ describe('adminCustomLlmRouter', () => {
     });
 
     it('rejects copying a priced custom LLM to a free model id', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       await caller.admin.customLlm.upsert({
         public_id: 'kilo-internal/test-model-priced',
         definition: { ...validDefinition, pricing: pricingTiers },
@@ -394,7 +435,7 @@ describe('adminCustomLlmRouter', () => {
     });
 
     it('stores may_train_on_prompts with pricing', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
 
       const result = await caller.admin.customLlm.upsert({
         public_id: 'kilo-internal/test-model-zdr',
@@ -406,7 +447,7 @@ describe('adminCustomLlmRouter', () => {
     });
 
     it('rejects may_train_on_prompts without pricing', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
 
       await expect(
         caller.admin.customLlm.upsert({
@@ -420,7 +461,7 @@ describe('adminCustomLlmRouter', () => {
 
   describe('list', () => {
     it('lists custom LLMs without exposing encrypted_api_key in payload', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-list';
 
       await caller.admin.customLlm.upsert({
@@ -440,7 +481,7 @@ describe('adminCustomLlmRouter', () => {
 
   describe('copy', () => {
     it('copies a custom LLM with its encrypted credentials and new IDs and name', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const sourcePublicId = 'kilo-internal/test-model-copy-source';
       const copiedPublicId = 'kilo-internal/test-model-copy-target';
 
@@ -487,7 +528,7 @@ describe('adminCustomLlmRouter', () => {
     it.each(['source-model', undefined])(
       'copies without an internal ID when the source internal ID is %s, preserving other fields',
       async sourceInternalId => {
-        const caller = await createCallerForUser(admin.id);
+        const caller = await createSessionCallerForUser(admin.id);
         const sourcePublicId = 'kilo-internal/test-model-copy-optional-id-source';
         const copiedPublicId = 'kilo-internal/test-model-copy-optional-id-target';
         const sourceDefinition: CustomLlmDefinition = {
@@ -533,7 +574,7 @@ describe('adminCustomLlmRouter', () => {
     );
 
     it('does not overwrite a custom LLM with the requested new ID', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const sourcePublicId = 'kilo-internal/test-model-copy-conflict-source';
       const existingPublicId = 'kilo-internal/test-model-copy-conflict-target';
 
@@ -567,7 +608,7 @@ describe('adminCustomLlmRouter', () => {
     });
 
     it.each(['', '   '])('rejects a copy with a blank internal ID: %j', async internalId => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const sourcePublicId = 'kilo-internal/test-model-copy-empty-internal-id-source';
       const copiedPublicId = 'kilo-internal/test-model-copy-empty-internal-id-target';
 
@@ -600,7 +641,7 @@ describe('adminCustomLlmRouter', () => {
     const credentials = { type: 'api_key', api_key: 'sk-secret' } as const;
 
     it('accepts an id without the kilo-internal/ prefix and trims it', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
 
       const result = await caller.admin.customLlm.upsert({
         public_id: '  acme/model  ',
@@ -620,9 +661,10 @@ describe('adminCustomLlmRouter', () => {
       ['kilo-auto/model', 'must not start with'],
       ['kilocode/model', 'must not start with'],
       ['kimi-coding/model', 'direct BYOK prefix'],
+      ['private-a1b2c3d4e5/model', 'which private providers use'],
       ['openai/gpt-4o', 'OpenRouter model list'],
     ])('rejects %s', async (publicId, message) => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
 
       await expect(
         caller.admin.customLlm.upsert({
@@ -636,7 +678,7 @@ describe('adminCustomLlmRouter', () => {
     it.each(['stealth/custom-alpha', 'acme/model-free'])(
       'accepts the free model id %s',
       async publicId => {
-        const caller = await createCallerForUser(admin.id);
+        const caller = await createSessionCallerForUser(admin.id);
 
         const result = await caller.admin.customLlm.upsert({
           public_id: publicId,
@@ -652,7 +694,7 @@ describe('adminCustomLlmRouter', () => {
       await db
         .insert(custom_llm2)
         .values({ public_id: 'kilo-internal/Legacy-Model', definition: validDefinition });
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
 
       await expect(
         caller.admin.customLlm.upsert({
@@ -670,7 +712,7 @@ describe('adminCustomLlmRouter', () => {
       await db
         .insert(custom_llm2)
         .values({ public_id: 'kilo-internal/Legacy-Model', definition: validDefinition });
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
 
       const result = await caller.admin.customLlm.upsert({
         public_id: 'kilo-internal/Legacy-Model',
@@ -682,7 +724,7 @@ describe('adminCustomLlmRouter', () => {
     });
 
     it('applies the same rules to the copy target', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       await caller.admin.customLlm.upsert({
         public_id: 'acme/copy-source',
         definition: validDefinition,
@@ -703,7 +745,7 @@ describe('adminCustomLlmRouter', () => {
     const credentials = { type: 'api_key', api_key: 'sk-secret' } as const;
 
     it('creates a public custom LLM', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
 
       const result = await caller.admin.customLlm.upsert({
         public_id: 'acme/public-model',
@@ -722,7 +764,7 @@ describe('adminCustomLlmRouter', () => {
       ['group_ids', { group_ids: ['00000000-0000-4000-8000-000000000123'] }],
       ['description', { public: { inference_providers: ['acme'], description: ' ' } }],
     ])('rejects a public definition with an invalid %s', async (_field, overrides) => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
 
       await expect(
         caller.admin.customLlm.upsert({
@@ -734,7 +776,7 @@ describe('adminCustomLlmRouter', () => {
     });
 
     it('stores a private definition that nobody is granted yet', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const {
         organization_ids: _organizationIds,
         group_ids: _groupIds,
@@ -751,7 +793,7 @@ describe('adminCustomLlmRouter', () => {
     });
 
     it('rejects api_kinds without the API that clients use', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
 
       await expect(
         caller.admin.customLlm.upsert({
@@ -772,7 +814,7 @@ describe('adminCustomLlmRouter', () => {
     });
 
     it('rejects an inference provider that is not a lowercase slug', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
 
       await expect(
         caller.admin.customLlm.upsert({
@@ -787,9 +829,339 @@ describe('adminCustomLlmRouter', () => {
     });
   });
 
+  describe('base_url scheme', () => {
+    const credentials = { type: 'api_key', api_key: 'sk-secret' } as const;
+    const httpDefinition: CustomLlmDefinition = {
+      ...validDefinition,
+      base_url: 'http://upstream.example.com/v1',
+    };
+    const originalNodeEnv = process.env.NODE_ENV;
+    const originalVercel = process.env.VERCEL;
+    const originalNetworks = process.env.ADMIN_ALLOWED_NETWORKS;
+    const allowedAddress = { 'x-vercel-forwarded-for': '203.0.113.7' };
+    const setEnv = (
+      key: 'NODE_ENV' | 'VERCEL' | 'ADMIN_ALLOWED_NETWORKS',
+      value: string | undefined
+    ) => {
+      const env: Record<string, string | undefined> = process.env;
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    };
+
+    // Production mode enforces the admin network check, which refuses every
+    // admin outside Vercel; these callers act as Vercel requests from an
+    // allowed address.
+    beforeEach(() => {
+      setEnv('VERCEL', '1');
+      setEnv('ADMIN_ALLOWED_NETWORKS', '203.0.113.7');
+      resetAdminNetworkConfigForTest();
+    });
+
+    afterEach(() => {
+      setEnv('NODE_ENV', originalNodeEnv);
+      setEnv('VERCEL', originalVercel);
+      setEnv('ADMIN_ALLOWED_NETWORKS', originalNetworks);
+      resetAdminNetworkConfigForTest();
+    });
+
+    it('rejects a non-https base_url when the URL policy is enforced', async () => {
+      setEnv('NODE_ENV', 'production');
+      const caller = await createSessionCallerForUser(admin.id, { headers: allowedAddress });
+
+      await expect(
+        caller.admin.customLlm.upsert({
+          public_id: 'kilo-internal/http-model',
+          definition: httpDefinition,
+          credentials,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('base_url must use https'),
+      });
+      const rows = await db
+        .select()
+        .from(custom_llm2)
+        .where(eq(custom_llm2.public_id, 'kilo-internal/http-model'));
+      expect(rows).toEqual([]);
+    });
+
+    it('rejects changing an existing definition to a non-https base_url when enforced', async () => {
+      const caller = await createSessionCallerForUser(admin.id, { headers: allowedAddress });
+      const publicId = 'kilo-internal/http-update-model';
+      await caller.admin.customLlm.upsert({
+        public_id: publicId,
+        definition: validDefinition,
+        credentials,
+      });
+
+      setEnv('NODE_ENV', 'production');
+
+      await expect(
+        caller.admin.customLlm.upsert({ public_id: publicId, definition: httpDefinition })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('base_url must use https'),
+      });
+    });
+
+    it('accepts an https base_url when the URL policy is enforced', async () => {
+      setEnv('NODE_ENV', 'production');
+      const caller = await createSessionCallerForUser(admin.id, { headers: allowedAddress });
+
+      const result = await caller.admin.customLlm.upsert({
+        public_id: 'kilo-internal/https-model',
+        definition: validDefinition,
+        credentials,
+      });
+
+      expect(result.definition.base_url).toBe(validDefinition.base_url);
+    });
+
+    it('accepts a non-https base_url in the test environment', async () => {
+      setEnv('NODE_ENV', 'test');
+      const caller = await createSessionCallerForUser(admin.id, { headers: allowedAddress });
+
+      const result = await caller.admin.customLlm.upsert({
+        public_id: 'kilo-internal/http-model-test-env',
+        definition: httpDefinition,
+        credentials,
+      });
+
+      expect(result.definition.base_url).toBe(httpDefinition.base_url);
+    });
+  });
+
+  describe('partner definitions', () => {
+    const credentials = { type: 'api_key', api_key: 'sk-partner-secret' } as const;
+    const catalogPublicId = 'openai/gpt-4o';
+    const pricing: CustomPricingTiers = [
+      {
+        start_context_length: 0,
+        pricing: {
+          prompt_per_million: 1,
+          completion_per_million: 2,
+          input_cache_read_per_million: null,
+          input_cache_write_per_million: null,
+        },
+      },
+    ];
+    const partnerDefinition: CustomLlmDefinition = {
+      internal_id: 'partner-gpt-4o',
+      display_name: 'Partner GPT-4o',
+      context_length: 128000,
+      max_completion_tokens: 4096,
+      base_url: 'https://partner.example.com/v1',
+      partner: { inference_provider: 'acme-ai' },
+      pricing,
+    };
+
+    it('creates a partner for a model in the OpenRouter model list', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+
+      const result = await caller.admin.customLlm.upsert({
+        public_id: catalogPublicId,
+        definition: partnerDefinition,
+        credentials,
+      });
+
+      expect(result.definition.partner).toEqual({ inference_provider: 'acme-ai' });
+      const [row] = await db
+        .select()
+        .from(custom_llm2)
+        .where(eq(custom_llm2.public_id, catalogPublicId));
+      expect(row?.definition).toEqual(partnerDefinition);
+      expect(row?.encrypted_api_key).toBeDefined();
+    });
+
+    it('keeps accepting updates to an existing partner', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      await caller.admin.customLlm.upsert({
+        public_id: catalogPublicId,
+        definition: partnerDefinition,
+        credentials,
+      });
+
+      const result = await caller.admin.customLlm.upsert({
+        public_id: catalogPublicId,
+        definition: { ...partnerDefinition, display_name: 'Renamed partner' },
+      });
+
+      expect(result.definition.display_name).toBe('Renamed partner');
+    });
+
+    it('keeps an existing partner editable after its model leaves the OpenRouter model list', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      await caller.admin.customLlm.upsert({
+        public_id: catalogPublicId,
+        definition: partnerDefinition,
+        credentials,
+      });
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
+
+      const result = await caller.admin.customLlm.upsert({
+        public_id: catalogPublicId,
+        definition: { ...partnerDefinition, display_name: 'Renamed partner' },
+      });
+
+      expect(result.definition.display_name).toBe('Renamed partner');
+    });
+
+    it('rejects a partner whose id differs only in case from an existing custom LLM', async () => {
+      await db
+        .insert(custom_llm2)
+        .values({ public_id: 'OpenAI/GPT-4o', definition: validDefinition });
+      const caller = await createSessionCallerForUser(admin.id);
+
+      await expect(
+        caller.admin.customLlm.upsert({
+          public_id: catalogPublicId,
+          definition: partnerDefinition,
+          credentials,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('differs only in case'),
+      });
+    });
+
+    it('rejects a partner whose id the public id schema reserves', async () => {
+      jest
+        .mocked(getOpenRouterModelsMetadataFromDatabase)
+        .mockResolvedValue({ '~openai/gpt-latest': {} as GatewayModelWithEndpoints });
+      const caller = await createSessionCallerForUser(admin.id);
+
+      await expect(
+        caller.admin.customLlm.upsert({
+          public_id: '~openai/gpt-latest',
+          definition: partnerDefinition,
+          credentials,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: expect.stringContaining('~') });
+    });
+
+    it('rejects a partner whose id is not in the OpenRouter model list', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+
+      await expect(
+        caller.admin.customLlm.upsert({
+          public_id: 'acme/not-a-catalog-model',
+          definition: partnerDefinition,
+          credentials,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('must exist in the OpenRouter model list'),
+      });
+
+      const rows = await db.select().from(custom_llm2);
+      expect(rows).toEqual([]);
+    });
+
+    it('rejects a partner without pricing', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+
+      await expect(
+        caller.admin.customLlm.upsert({
+          public_id: catalogPublicId,
+          definition: { ...partnerDefinition, pricing: undefined },
+          credentials,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    it('rejects a partner that is also public or granted to an organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+
+      for (const overrides of [
+        { public: publicDefinition.public },
+        { organization_ids: ['00000000-0000-4000-8000-000000000100'] },
+      ]) {
+        await expect(
+          caller.admin.customLlm.upsert({
+            public_id: catalogPublicId,
+            definition: { ...partnerDefinition, ...overrides },
+            credentials,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+    });
+
+    it('does not let removing partner turn a catalog model id into a custom LLM', async () => {
+      await db.insert(custom_llm2).values({
+        public_id: catalogPublicId,
+        definition: partnerDefinition,
+      });
+      const caller = await createSessionCallerForUser(admin.id);
+
+      await expect(
+        caller.admin.customLlm.upsert({
+          public_id: catalogPublicId,
+          definition: { ...validDefinition, pricing },
+          credentials,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('already exists in the OpenRouter model list'),
+      });
+
+      const [row] = await db
+        .select()
+        .from(custom_llm2)
+        .where(eq(custom_llm2.public_id, catalogPublicId));
+      expect(row?.definition.partner).toEqual({ inference_provider: 'acme-ai' });
+    });
+
+    it('lets a former partner become a custom LLM once its id is claimable', async () => {
+      await db.insert(custom_llm2).values({
+        public_id: 'acme/former-partner',
+        definition: partnerDefinition,
+      });
+      const caller = await createSessionCallerForUser(admin.id);
+
+      const result = await caller.admin.customLlm.upsert({
+        public_id: 'acme/former-partner',
+        definition: validDefinition,
+        credentials,
+      });
+
+      expect(result.definition.partner).toBeUndefined();
+      const [row] = await db
+        .select()
+        .from(custom_llm2)
+        .where(eq(custom_llm2.public_id, 'acme/former-partner'));
+      expect(row?.definition.partner).toBeUndefined();
+    });
+
+    it('rejects copying a partner', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      await caller.admin.customLlm.upsert({
+        public_id: catalogPublicId,
+        definition: partnerDefinition,
+        credentials,
+      });
+
+      await expect(
+        caller.admin.customLlm.copy({
+          source_public_id: catalogPublicId,
+          public_id: 'acme/partner-copy',
+          display_name: 'Partner copy',
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'A partner custom LLM cannot be copied',
+      });
+
+      const [copiedRow] = await db
+        .select()
+        .from(custom_llm2)
+        .where(eq(custom_llm2.public_id, 'acme/partner-copy'));
+      expect(copiedRow).toBeUndefined();
+    });
+  });
+
   describe('delete', () => {
     it('deletes a custom LLM by public_id', async () => {
-      const caller = await createCallerForUser(admin.id);
+      const caller = await createSessionCallerForUser(admin.id);
       const publicId = 'kilo-internal/test-model-delete';
 
       await caller.admin.customLlm.upsert({
@@ -804,6 +1176,54 @@ describe('adminCustomLlmRouter', () => {
       const [row] = await db.select().from(custom_llm2).where(eq(custom_llm2.public_id, publicId));
 
       expect(row).toBeUndefined();
+    });
+  });
+
+  describe('setEnabled', () => {
+    it('sets is_enabled in the definition without touching the rest or the credentials', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const publicId = 'kilo-internal/test-model-toggle';
+
+      await caller.admin.customLlm.upsert({
+        public_id: publicId,
+        definition: validDefinition,
+        credentials: { type: 'api_key', api_key: 'sk-secret' },
+      });
+      const [before] = await db
+        .select()
+        .from(custom_llm2)
+        .where(eq(custom_llm2.public_id, publicId));
+
+      const disabled = await caller.admin.customLlm.setEnabled({
+        public_id: publicId,
+        is_enabled: false,
+      });
+      expect(disabled).toEqual({
+        public_id: publicId,
+        definition: { ...validDefinition, is_enabled: false },
+      });
+      const listResult = await caller.admin.customLlm.list();
+      expect(
+        listResult.items.find(item => item.public_id === publicId)?.definition.is_enabled
+      ).toBe(false);
+
+      const enabled = await caller.admin.customLlm.setEnabled({
+        public_id: publicId,
+        is_enabled: true,
+      });
+      expect(enabled.definition).toEqual({ ...validDefinition, is_enabled: true });
+      const [after] = await db
+        .select()
+        .from(custom_llm2)
+        .where(eq(custom_llm2.public_id, publicId));
+      expect(after?.encrypted_api_key).toEqual(before?.encrypted_api_key);
+    });
+
+    it('rejects an unknown public_id', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      await expect(
+        caller.admin.customLlm.setEnabled({ public_id: 'kilo-internal/missing', is_enabled: false })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
   });
 });

@@ -24,6 +24,10 @@ const ByokCandidateSkipReasonSchema = z.enum([
   'model-unavailable',
   'provider-settings',
   'ignored-by-request',
+  /** The key could not be decrypted, or authenticating with its upstream failed. */
+  'unusable-credential',
+  /** The KMS service did not open the key, such as during an outage. */
+  'unreadable-credential',
 ]);
 
 export type ByokCandidateSkipReason = z.infer<typeof ByokCandidateSkipReasonSchema>;
@@ -45,6 +49,20 @@ const RoutingDecisionByokCandidateSchema = z.object({
 });
 
 type RoutingDecisionByokCandidate = z.infer<typeof RoutingDecisionByokCandidateSchema>;
+
+const PartnerSkipReasonSchema = z.enum([
+  'unsupported-api-kind',
+  'server-features',
+  'bounded-spending',
+  'openrouter-disabled',
+  'provider-settings',
+  'unsupported-reasoning-effort',
+  'invalid-credentials',
+  /** The partner's upstream failed earlier in the session; see `partner-upstream-error-cache.ts`. */
+  'recent-upstream-error',
+]);
+
+export type PartnerSkipReason = z.infer<typeof PartnerSkipReasonSchema>;
 
 const CustomLlmVisibilitySchema = z.enum(['public', 'private']);
 
@@ -93,12 +111,33 @@ const RoutingDecisionStepSchema = z.union([
     reason: z.literal('catalog-only'),
     catalog_model_id: z.string().nullable(),
   }),
+  /** An organization private provider's model id, which no other route serves, that its private provider cannot serve. */
+  z.object({
+    step: z.literal('direct-byok-model'),
+    outcome: z.literal('rejected'),
+    provider_id: z.string(),
+    reason: z.enum([
+      'no-organization',
+      'no-key',
+      'disabled',
+      'unknown-model',
+      'invalid-credentials',
+    ]),
+  }),
+  /** The KMS service did not open the key of a direct BYOK model id, such as during an outage. */
+  z.object({
+    step: z.literal('direct-byok-model'),
+    outcome: z.literal('rejected'),
+    provider_id: z.string(),
+    reason: z.literal('unreadable-credential'),
+  }),
   z.object({ step: z.literal('organization-policy'), excluded_provider_ids: z.array(z.string()) }),
   z.object({ step: z.literal('chatgpt'), outcome: z.literal('selected') }),
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('rejected'),
-    reason: z.literal('reconnect'),
+    /** `unreadable-credential`: the KMS service did not open the stored connection. */
+    reason: z.enum(['reconnect', 'unreadable-credential']),
   }),
   z.object({
     step: z.literal('chatgpt'),
@@ -133,11 +172,24 @@ const RoutingDecisionStepSchema = z.union([
     outcome: z.literal('skipped'),
     reason: z.enum(['no-candidates', 'none-served']),
   }),
+  /** The KMS service opened none of the keys that serve the request, such as during an outage. */
+  z.object({
+    step: z.literal('byok-key'),
+    outcome: z.literal('rejected'),
+    reason: z.literal('unreadable-credential'),
+  }),
   z.object({
     step: z.literal('unsupported-api-kind'),
     outcome: z.literal('selected'),
     provider_id: UserByokProviderIdSchema,
     supported_api_kinds: z.array(GatewayChatApiKindSchema),
+  }),
+  /** A partner for the model exists but may not serve the request; see `CustomLlmPartnerSchema`. */
+  z.object({
+    step: z.literal('partner'),
+    outcome: z.literal('skipped'),
+    partner_inference_provider: z.string(),
+    reason: PartnerSkipReasonSchema,
   }),
   z.object({
     step: z.literal('kilo'),
@@ -145,6 +197,8 @@ const RoutingDecisionStepSchema = z.union([
     gateway: z.enum(['vercel', 'openrouter']),
     bounded_spending: z.boolean(),
     kilo_ignored_providers: z.array(z.string()),
+    /** Set when a partner serves the request first, with the gateway as its failover. */
+    partner_inference_provider: z.string().optional(),
   }),
 ]);
 
@@ -187,9 +241,12 @@ const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.enum([
       'chatgpt-reconnect',
+      'chatgpt-connection-unreadable',
+      'byok-key-unreadable',
       'claude-billing-unavailable',
       'claude-billing-reconnect',
       'custom-llm-unavailable',
+      'byok-private-provider-unavailable',
       'direct-byok-catalog-only',
     ]),
   }),

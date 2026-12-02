@@ -8,7 +8,7 @@ const kCurrentWorker = Symbol.for('miniflare.kCurrentWorker');
 export default defineConfig({
   plugins: [
     cloudflareTest({
-      wrangler: { configPath: './wrangler.jsonc' },
+      wrangler: { configPath: './wrangler.jsonc', environment: 'local' },
       remoteBindings: false,
       miniflare: {
         // Point the KILOCLAW service binding at the stub worker below.
@@ -77,9 +77,6 @@ export default defineConfig({
               export default class NotificationsStub extends WorkerEntrypoint {
                 async fetch(request) {
                   return new Response('ok');
-                }
-                async sendPushForConversation(input) {
-                  return { perRecipient: [] };
                 }
                 async clearBadgeBucketForUser(input) {
                   const key = bucketKey(input);

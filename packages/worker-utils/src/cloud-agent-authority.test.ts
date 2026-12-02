@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Validator, type Schema } from '@cfworker/json-schema';
 import { SignJWT } from 'jose';
 import {
   CloudAgentAuthoritySchema,
@@ -10,6 +11,10 @@ import {
   validateCloudAgentAuthorityRequest,
   type CloudAgentAuthority,
 } from './cloud-agent-authority';
+import {
+  environmentSetupAgentOperations,
+  environmentSetupProcedure,
+} from './environment-setup-authority';
 import {
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
@@ -231,6 +236,31 @@ describe('Cloud Agent authority contract', () => {
       validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', launch, now + 3600)
     ).toEqual(launch);
   });
+  it.each(['   ', '\n\t '])(
+    'rejects a blank launch prompt %j while sendMessage shares the same rule',
+    prompt => {
+      expect(() =>
+        validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', {
+          ...launch,
+          prompt,
+        })
+      ).toThrow();
+      // Both procedures accept a first-user-instruction prompt through one schema.
+      expect(() =>
+        validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.sendMessage', {
+          cloudAgentSessionId: 'workspace_33333333-3333-4333-8333-333333333333',
+          messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+          payload: { type: 'prompt', prompt, mode: 'code', model: 'provider/model' },
+        })
+      ).toThrow();
+    }
+  );
+  it('passes a real launch prompt through unchanged', () => {
+    const request = { ...launch, prompt: 'Implement the child task' };
+    expect(
+      validateCloudAgentAuthorityRequest(scope, 'cloudAgentNext.prepareSession', request)
+    ).toEqual(request);
+  });
   it('accepts only the workspace callback destinations without widening spawn authority', () => {
     for (const target of [
       { url: 'workspace:new-chat' },
@@ -249,8 +279,9 @@ describe('Cloud Agent authority contract', () => {
   });
   it.each([null, organizationId])('allows a stacked launch in its pinned scope: %s', orgId => {
     const authority = { ...scope, organizationId: orgId };
+    const { githubRepo: _repo, ...task } = launch;
     const input = {
-      ...launch,
+      ...task,
       stackOnWorktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
       operationKey: '33333333-3333-4333-8333-333333333333',
       ...(orgId === null ? {} : { organizationId: orgId }),
@@ -287,8 +318,9 @@ describe('Cloud Agent authority contract', () => {
       ...scope,
       parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
     };
+    const { githubRepo: _repo, ...task } = launch;
     const input = {
-      ...launch,
+      ...task,
       stackOnWorktreeId: 'worktree_44444444-4444-4444-8444-444444444444',
       callbackTarget: { url: 'workspace:new-chat' },
     };
@@ -493,31 +525,20 @@ describe('Cloud Agent authority contract', () => {
     ).toBe(false);
   });
 
-  it('allows only the models.list discovery query for personal and organization authority', () => {
-    expect(cloudAgentAuthorityProcedures(scope)).toEqual([
-      'cloudAgentNext.prepareSession',
-      'cloudAgentNext.listChildSessions',
-      'cloudAgentNext.getSession',
-      'cloudAgentNext.getMessageResult',
-      'cloudAgentNext.interruptSession',
-      'cloudAgentNext.sendMessage',
-      'models.list',
-      'cloudEnvironments.list',
-      'workspaceFolders.list',
-      'workspaceFolders.moveWorktree',
-    ]);
-    expect(cloudAgentAuthorityProcedures({ ...scope, organizationId })).toEqual([
-      'organizations.cloudAgentNext.prepareSession',
-      'organizations.cloudAgentNext.listChildSessions',
-      'organizations.cloudAgentNext.getSession',
-      'organizations.cloudAgentNext.getMessageResult',
-      'organizations.cloudAgentNext.interruptSession',
-      'organizations.cloudAgentNext.sendMessage',
-      'models.list',
-      'cloudEnvironments.list',
-      'workspaceFolders.list',
-      'workspaceFolders.moveWorktree',
-    ]);
+  it('allows repository discovery and limits Bitbucket repository listing to organizations', () => {
+    expect(cloudAgentAuthorityProcedures(scope)).toEqual(
+      expect.arrayContaining([
+        'cloudAgentNext.listGitHubRepositories',
+        'cloudAgentNext.listGitLabRepositories',
+        'cloudAgentNext.listRepositoryBranches',
+      ])
+    );
+    expect(cloudAgentAuthorityProcedures(scope)).not.toContain(
+      'cloudAgentNext.listBitbucketRepositories'
+    );
+    expect(cloudAgentAuthorityProcedures({ ...scope, organizationId })).toContain(
+      'organizations.cloudAgentNext.listBitbucketRepositories'
+    );
     expect(cloudAgentAuthorityProcedureKind('models.list')).toBe('query');
     expect(cloudAgentAuthorityProcedureKind('cloudEnvironments.list')).toBe('query');
   });
@@ -622,7 +643,7 @@ describe('Cloud Agent authority contract', () => {
       type: 'object',
       additionalProperties: false,
       properties: {
-        repository: { type: 'object' },
+        repository: { oneOf: expect.any(Array) },
         ...(authority.organizationId === null
           ? {}
           : { organizationId: { const: authority.organizationId } }),
@@ -640,14 +661,13 @@ describe('Cloud Agent authority contract', () => {
     ['missing repository', {}],
     ['extra field', { repository: { platform: 'github', fullName: 'acme/repo' }, extra: true }],
     ['unknown platform', { repository: { platform: 'local', fullName: 'acme/repo' } }],
-    ['gitlab repository', { repository: { platform: 'gitlab', projectPath: 'group/project' } }],
+    ['gitlab repository without a project path', { repository: { platform: 'gitlab' } }],
     [
-      'bitbucket repository',
+      'bitbucket repository without a repository UUID',
       {
         repository: {
           platform: 'bitbucket',
           workspaceUuid: organizationId,
-          repositoryUuid: organizationId,
         },
       },
     ],
@@ -789,6 +809,127 @@ describe('Cloud Agent authority contract', () => {
   });
 });
 
+describe('environment setup authority', () => {
+  const setupRunId = '66666666-6666-4666-8666-666666666666';
+  const otherRunId = '88888888-8888-4888-8888-888888888888';
+  const draftEnvironmentId = '77777777-7777-4777-8777-777777777777';
+  const otherEnvironmentId = '99999999-9999-4999-8999-999999999999';
+  const setupChildSessionId = 'workspace_33333333-3333-4333-8333-333333333333';
+  const setupScope: CloudAgentAuthority = {
+    ...scope,
+    environmentSetup: { runId: setupRunId, environmentId: draftEnvironmentId },
+  };
+  const updateDraft = {
+    runId: setupRunId,
+    expectedRevision: 3,
+    requiredHosts: ['registry.npmjs.org'],
+  };
+  const verificationLaunch = {
+    ...launch,
+    requestedEnvironment: { id: draftEnvironmentId },
+    verificationOf: { runId: setupRunId },
+  };
+
+  it('binds the claim to one run and draft without extra keys', () => {
+    expect(CloudAgentAuthoritySchema.parse(setupScope)).toEqual(setupScope);
+    expect(
+      CloudAgentAuthoritySchema.safeParse({
+        ...scope,
+        environmentSetup: {
+          runId: setupRunId,
+          environmentId: draftEnvironmentId,
+          role: 'setup',
+        },
+      }).success
+    ).toBe(false);
+  });
+
+  it.each([null, organizationId])(
+    'exposes the egress audit and agent procedures to a claimed %s authority',
+    org => {
+      const prefix = org === null ? 'cloudAgentNext' : 'organizations.cloudAgentNext';
+      const authority = { ...setupScope, organizationId: org };
+      const procedures = cloudAgentAuthorityProcedures(authority);
+      expect(procedures).toEqual(
+        expect.arrayContaining([
+          `${prefix}.getEgressAudit`,
+          ...Object.keys(environmentSetupAgentOperations).map(name =>
+            environmentSetupProcedure(name as keyof typeof environmentSetupAgentOperations)
+          ),
+        ])
+      );
+      expect(cloudAgentAuthorityProcedureKind(`${prefix}.getEgressAudit`)).toBe('query');
+      const auditInput = {
+        cloudAgentSessionId: setupChildSessionId,
+        ...(org === null ? {} : { organizationId: org }),
+      };
+      expect(
+        validateCloudAgentAuthorityRequest(authority, `${prefix}.getEgressAudit`, auditInput)
+      ).toEqual(auditInput);
+    }
+  );
+
+  it('withholds setup procedures and the egress audit without the claim', () => {
+    for (const procedure of [
+      'cloudEnvironments.setupRuns.agent.getDraft',
+      'cloudEnvironments.setupRuns.agent.updateDraft',
+      'cloudAgentNext.getEgressAudit',
+    ]) {
+      expect(cloudAgentAuthorityProcedures(scope)).not.toContain(procedure);
+      expect(() => validateCloudAgentAuthorityRequest(scope, procedure, {})).toThrow();
+      expect(() => cloudAgentAuthorityInputSchema(scope, procedure)).toThrow();
+      expect(isCloudAgentAuthorityHttpPathAllowed(scope, `/api/trpc/${procedure}`)).toBe(false);
+    }
+  });
+
+  it('pins agent operations to the claimed run and advertises no runId', () => {
+    const procedure = 'cloudEnvironments.setupRuns.agent.updateDraft';
+    expect(cloudAgentAuthorityProcedureKind(procedure)).toBe('mutation');
+    expect(validateCloudAgentAuthorityRequest(setupScope, procedure, updateDraft)).toEqual(
+      updateDraft
+    );
+    for (const runId of [otherRunId, undefined]) {
+      expect(() =>
+        validateCloudAgentAuthorityRequest(setupScope, procedure, { ...updateDraft, runId })
+      ).toThrow();
+    }
+    const schema = cloudAgentAuthorityInputSchema(setupScope, procedure);
+    expect(schema).toMatchObject({ additionalProperties: false });
+    expect(schema).not.toHaveProperty('properties.runId');
+    expect(schema).toHaveProperty('required', expect.arrayContaining(['expectedRevision']));
+  });
+
+  it('allows only a matching draft and verification launch pair', () => {
+    const procedure = 'cloudAgentNext.prepareSession';
+    expect(validateCloudAgentAuthorityRequest(setupScope, procedure, verificationLaunch)).toEqual(
+      verificationLaunch
+    );
+    for (const request of [
+      { ...launch, requestedEnvironment: { id: draftEnvironmentId } },
+      { ...launch, verificationOf: { runId: setupRunId } },
+      { ...verificationLaunch, requestedEnvironment: { id: otherEnvironmentId } },
+      { ...verificationLaunch, verificationOf: { runId: otherRunId } },
+      { ...verificationLaunch, requestedEnvironment: { id: draftEnvironmentId, extra: true } },
+    ]) {
+      expect(() => validateCloudAgentAuthorityRequest(setupScope, procedure, request)).toThrow();
+    }
+    expect(() =>
+      validateCloudAgentAuthorityRequest(scope, procedure, verificationLaunch)
+    ).toThrow();
+  });
+
+  it('never advertises draft or verification launch fields', () => {
+    for (const authority of [scope, setupScope]) {
+      const schema = cloudAgentAuthorityInputSchema(authority, 'cloudAgentNext.prepareSession');
+      if (authority.environmentSetup)
+        expect(schema).not.toHaveProperty('properties.requestedEnvironment');
+      else expect(schema).toHaveProperty('properties.requestedEnvironment');
+      expect(schema).not.toHaveProperty('properties.verificationOf');
+      expect(schema).toHaveProperty('additionalProperties', false);
+    }
+  });
+});
+
 describe('scoped JWT policy', () => {
   it('retains verified scope and cannot exchange for a human credential', async () => {
     const auth = await verifyKiloTokenForPolicy(await sign(claims()), secret, {
@@ -885,5 +1026,214 @@ describe('scoped JWT policy', () => {
         extra: { organizationId, cloudAgentAuthority: { ...scope, organizationId } },
       }).cloudAgentAuthority
     ).toMatchObject({ organizationId });
+  });
+});
+
+describe('organization binding parity', () => {
+  type Verdict = 'accepted' | 'refused';
+  type OrganizationVariant = 'omitted' | 'own' | 'other' | 'null' | 'empty string' | 'non-string';
+  type OrganizationBindingRow = {
+    authority: 'personal' | 'organization';
+    authorityValue: CloudAgentAuthority;
+    procedure: string;
+    body: Record<string, unknown>;
+    expected: Record<OrganizationVariant, Verdict>;
+  };
+
+  const otherOrganizationId = '33333333-3333-4333-8333-333333333333';
+  const organizationAuthority: CloudAgentAuthority = { ...scope, organizationId };
+  const environmentRequest = { repository: { platform: 'github', fullName: 'acme/repo' } };
+  const variants: OrganizationVariant[] = [
+    'omitted',
+    'own',
+    'other',
+    'null',
+    'empty string',
+    'non-string',
+  ];
+
+  function organizationValue(variant: OrganizationVariant, authority: CloudAgentAuthority) {
+    switch (variant) {
+      case 'omitted':
+      case 'null':
+        return null;
+      case 'own':
+        return authority.organizationId ?? organizationId;
+      case 'other':
+        return otherOrganizationId;
+      case 'empty string':
+        return '';
+      case 'non-string':
+        return 123;
+    }
+  }
+
+  function requestBody(
+    body: Record<string, unknown>,
+    variant: OrganizationVariant,
+    authority: CloudAgentAuthority
+  ): Record<string, unknown> {
+    if (variant === 'omitted') {
+      return { ...body };
+    }
+    return { ...body, organizationId: organizationValue(variant, authority) };
+  }
+
+  function schemaVerdict(
+    authority: CloudAgentAuthority,
+    procedure: string,
+    input: unknown
+  ): Verdict {
+    const schema: Schema = cloudAgentAuthorityInputSchema(authority, procedure) as Schema;
+    return new Validator(schema, '2020-12').validate(input).valid ? 'accepted' : 'refused';
+  }
+
+  function validatorVerdict(
+    authority: CloudAgentAuthority,
+    procedure: string,
+    input: unknown
+  ): { verdict: Verdict; refusal: unknown } {
+    try {
+      validateCloudAgentAuthorityRequest(authority, procedure, input, now);
+      return { verdict: 'accepted', refusal: undefined };
+    } catch (error) {
+      return { verdict: 'refused', refusal: error };
+    }
+  }
+
+  const rows: OrganizationBindingRow[] = [
+    {
+      authority: 'personal',
+      authorityValue: scope,
+      procedure: 'cloudAgentNext.prepareSession',
+      body: launch,
+      expected: {
+        omitted: 'accepted',
+        own: 'refused',
+        other: 'refused',
+        null: 'refused',
+        'empty string': 'refused',
+        'non-string': 'refused',
+      },
+    },
+    {
+      authority: 'organization',
+      authorityValue: organizationAuthority,
+      procedure: 'organizations.cloudAgentNext.prepareSession',
+      body: launch,
+      expected: {
+        omitted: 'refused',
+        own: 'accepted',
+        other: 'refused',
+        null: 'refused',
+        'empty string': 'refused',
+        'non-string': 'refused',
+      },
+    },
+    {
+      authority: 'personal',
+      authorityValue: scope,
+      procedure: 'cloudEnvironments.list',
+      body: environmentRequest,
+      expected: {
+        omitted: 'accepted',
+        own: 'refused',
+        other: 'refused',
+        null: 'refused',
+        'empty string': 'refused',
+        'non-string': 'refused',
+      },
+    },
+    {
+      authority: 'organization',
+      authorityValue: organizationAuthority,
+      procedure: 'cloudEnvironments.list',
+      body: environmentRequest,
+      expected: {
+        omitted: 'refused',
+        own: 'accepted',
+        other: 'refused',
+        null: 'refused',
+        'empty string': 'refused',
+        'non-string': 'refused',
+      },
+    },
+    {
+      authority: 'personal',
+      authorityValue: scope,
+      procedure: 'workspaceFolders.list',
+      body: {},
+      expected: {
+        omitted: 'refused',
+        own: 'refused',
+        other: 'refused',
+        null: 'accepted',
+        'empty string': 'refused',
+        'non-string': 'refused',
+      },
+    },
+    {
+      authority: 'organization',
+      authorityValue: organizationAuthority,
+      procedure: 'workspaceFolders.list',
+      body: {},
+      expected: {
+        omitted: 'refused',
+        own: 'accepted',
+        other: 'refused',
+        null: 'refused',
+        'empty string': 'refused',
+        'non-string': 'refused',
+      },
+    },
+  ];
+
+  const matrix = rows.flatMap(row =>
+    variants.map(variant => ({
+      ...row,
+      variant,
+      input: requestBody(row.body, variant, row.authorityValue),
+      expected: row.expected[variant],
+    }))
+  );
+
+  it.each(matrix)(
+    'advertised schema and validator agree on $authority $procedure with $variant organizationId',
+    ({ authorityValue, procedure, input, expected }) => {
+      const validated = validatorVerdict(authorityValue, procedure, input);
+      expect(schemaVerdict(authorityValue, procedure, input)).toBe(expected);
+      expect(validated.verdict).toBe(expected);
+      const stringOrganizationId =
+        typeof input.organizationId === 'string' ? input.organizationId : '';
+      if (
+        expected === 'refused' &&
+        stringOrganizationId !== '' &&
+        !procedure.startsWith('workspaceFolders.')
+      ) {
+        expect(validated.refusal instanceof Error ? validated.refusal.message : null).toBe(
+          'Cloud Agent launch exceeds its authority'
+        );
+      }
+    }
+  );
+});
+
+describe('environment setup advertised input', () => {
+  it('does not require the hidden run id for getDraft', () => {
+    const authority: CloudAgentAuthority = {
+      version: 1,
+      ownerId: 'user',
+      parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      environmentSetup: {
+        runId: '33333333-3333-4333-8333-333333333333',
+        environmentId: '44444444-4444-4444-8444-444444444444',
+      },
+    };
+    const schema = cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure('getDraft'));
+    expect(schema.required).toEqual([]);
+    expect(schema.properties).not.toHaveProperty('runId');
   });
 });

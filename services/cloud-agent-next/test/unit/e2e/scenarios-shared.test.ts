@@ -1746,7 +1746,21 @@ describe('callback scenario behaviour under both profiles', () => {
    */
   function installCallbackCompletion(bootMessageId: string, completionMessageId: string): void {
     mocks.fetchFakeRequests.mockImplementation(async () => ({ chatCompletions: 1 }));
-    mocks.getMessageResult.mockResolvedValue({ status: 'running' });
+    mocks.getMessageResult.mockImplementation(async (_config, _sessionId, messageId: string) =>
+      messageId === bootMessageId
+        ? {
+            status: 'completed',
+            assistant: { messageId: 'assistant_boot', text: 'warmup' },
+            branch: 'test-branch',
+            preparation: { status: 'completed' },
+          }
+        : {
+            status: 'completed',
+            assistant: { messageId: 'assistant_followup', text: 'done' },
+            branch: 'test-branch',
+            gateResult: 'pass',
+          }
+    );
     mocks.startSession.mockResolvedValue({
       cloudAgentSessionId: SESSION_ID,
       kiloSessionId: KILO_SESSION_ID,
@@ -1755,7 +1769,10 @@ describe('callback scenario behaviour under both profiles', () => {
     });
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockResolvedValueOnce({ messageId: completionMessageId, delivery: 'sent' });
-    const stream = fakeStream([], completedEvent(bootMessageId));
+    const stream = fakeStream(
+      [assistantMessageEvent(bootMessageId, 'assistant_boot')],
+      completedEvent(bootMessageId)
+    );
     stream.waitForTerminal.mockImplementation(async (_budget: number, messageId: string) =>
       completedEvent(messageId)
     );
@@ -1802,6 +1819,8 @@ describe('callback scenario behaviour under both profiles', () => {
       messageId: 'message_completion',
       status: 'completed',
       lastAssistantMessageText: 'done',
+      lastSeenBranch: 'test-branch',
+      gateResult: 'pass',
     });
 
     const result = await runSharedScenario(SHARED_SCENARIOS['callback-completion'], {
@@ -1881,10 +1900,22 @@ describe('callback scenario behaviour under both profiles', () => {
   it.each(profiles)('callback-interrupt passes in the %s profile', async profile => {
     const sink = fakeCallbackSink();
     installCallbackPacedHold('message_boot', 'message_interrupt');
+    const failure = { stage: 'interruption', code: 'user_interrupt' };
+    mocks.interruptSession.mockImplementationOnce(async () => {
+      mocks.getMessageResult.mockResolvedValue({
+        status: 'interrupted',
+        failure: { ...failure, retryable: false },
+        branch: 'test-branch',
+      });
+      return { success: true };
+    });
     sink.push({
       cloudAgentSessionId: SESSION_ID,
       messageId: 'message_interrupt',
       status: 'interrupted',
+      failure,
+      clientError: { code: 'USER_INTERRUPT', message: 'Interrupted', retryable: false },
+      lastSeenBranch: 'test-branch',
     });
 
     const result = await runSharedScenario(SHARED_SCENARIOS['callback-interrupt'], {
@@ -2063,6 +2094,55 @@ describe('converted load and fault scenarios', () => {
     for (const name of ['large-stream', 'concurrent-chats']) {
       expect(SHARED_SCENARIOS[name]?.requires).toEqual(['sessionSandbox']);
     }
+  });
+
+  it('large-stream reports fake read counters after the scenario deadline expires', async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    mocks.prepareBrowserSession.mockImplementationOnce(
+      async (_config: DriverConfig, { prompt }: { prompt: string }) => {
+        const seedPath = /file:seed:[^:]+:([^:]+)/.exec(prompt)?.[1];
+        mocks.openConnectedStream
+          .mockResolvedValueOnce(
+            fakeStream(coldEchoEvents(`file-write:${seedPath}`), completedEvent(COLD_MESSAGE_ID))
+          )
+          .mockResolvedValueOnce(fakeStream([], completedEvent('message_read')));
+        return { cloudAgentSessionId: SESSION_ID, kiloSessionId: KILO_SESSION_ID };
+      }
+    );
+    mocks.getSessionSnapshot.mockResolvedValueOnce({ initialMessageId: COLD_MESSAGE_ID });
+    mocks.getMessageResult.mockResolvedValueOnce({ status: 'completed' });
+    mocks.sendMessage.mockImplementationOnce(() => new Promise(() => {}));
+    mocks.fetchFakeScenarioStatus.mockResolvedValueOnce({
+      toolCalls: { read: 1 },
+      toolResults: { read: 0 },
+      unsupportedToolSchema: 0,
+    });
+    const definition = SHARED_SCENARIOS['large-stream'];
+    const result = runSharedScenario(definition, {
+      config,
+      conversation: definition.defaultConversation,
+      timeoutMs: 1_000,
+      env: {
+        ...deployedEnvironment(),
+        sessionSandbox: {
+          waitForContainer: async () => 'container_1',
+          currentContainer: async () => 'container_1',
+        },
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(result).resolves.toMatchObject({
+      ok: false,
+      message:
+        'coverage=blocked; reason=seed read failed: scenario deadline exceeded during read turn send; ' +
+        'readToolCalls=1; readToolResults=0; unsupportedToolSchema=0',
+    });
   });
 
   it('kill-mid-flight requires the new-plane fault capabilities plus gates', () => {

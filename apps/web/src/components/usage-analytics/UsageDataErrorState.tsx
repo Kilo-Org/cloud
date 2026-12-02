@@ -3,7 +3,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 
 export type UsageDataErrorStateProps = {
-  onRetry: () => void;
+  onRetry?: () => void;
 };
 
 export function UsageDataErrorState({ onRetry }: UsageDataErrorStateProps) {

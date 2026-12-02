@@ -1,12 +1,14 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { getTableName } from 'drizzle-orm';
-import type { DispatchPushInput, PushData } from '@kilocode/notifications';
+import { DrizzleQueryError, getTableName } from 'drizzle-orm';
+import { GLANCEABLE_SNAPSHOT_EXPIRY_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import type { DispatchPushInput, DispatchPushOutcome, PushData } from '@kilocode/notifications';
 
+import { diagnosticMessageAcrossRpc } from '../lib/diagnostic-error';
 import { sendPushNotifications } from '../lib/expo-push';
 import { setPushSinkModeForTesting } from '../lib/push-sink';
 import * as dbClient from '@kilocode/db/client';
-import type { NotificationChannelDO } from '../dos/NotificationChannelDO';
+import { NotificationChannelDO } from '../dos/NotificationChannelDO';
 
 vi.mock('../lib/expo-push', () => ({
   sendPushNotifications: vi.fn(async () => ({
@@ -20,6 +22,10 @@ type DbState = {
   tokens: { user_id: string; token: string; app_version?: string | null; locale?: string | null }[];
   staleTokensToDelete?: string[];
   deleteCalls?: number;
+  /** When set, every delete throws this error. */
+  deleteError?: Error;
+  /** When set, the `user_push_tokens` read throws this error. */
+  tokenLookupError?: Error;
   // When set, the `user_notification_preferences` read returns this value.
   // When unset, the read returns an absent row (treated as 'generic').
   previews?: 'generic' | 'full';
@@ -42,6 +48,7 @@ function installDbMock(state: DbState) {
         const readRows = async () => {
           const tableName = getTableName(table);
           if (tableName === 'user_push_tokens') {
+            if (state.tokenLookupError) throw state.tokenLookupError;
             return state.tokens.map(t => ({
               token: t.token,
               app_version: t.app_version ?? null,
@@ -86,6 +93,7 @@ function installDbMock(state: DbState) {
     }),
     delete: () => ({
       where: async () => {
+        if (state.deleteError) throw state.deleteError;
         state.deleteCalls = (state.deleteCalls ?? 0) + 1;
         const staleTokens = new Set(state.staleTokensToDelete ?? []);
         state.tokens = state.tokens.filter(row => !staleTokens.has(row.token));
@@ -105,7 +113,7 @@ const baseInput = (over: Partial<DispatchPushInput> = {}): DispatchPushInput => 
   push: {
     title: 'T',
     body: 'B',
-    data: { type: 'chat.message', sandboxId: 'sb1', conversationId: 'conv1', messageId: 'm1' },
+    data: { type: 'cloud_agent_session', cliSessionId: 'ses_1', category: 'attention' },
     sound: 'default',
     priority: 'high',
   },
@@ -238,7 +246,9 @@ describe('NotificationChannelDO.dispatchPush', () => {
 
   it('delivers and increments badges when presence lookup rejects', async () => {
     installDbMock({ tokens: [{ user_id: 'u', token: 'tok1' }] });
-    vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockRejectedValueOnce(new Error('rpc down'));
+    vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockRejectedValueOnce(
+      new Error('rpc down for user-presence-fail-open')
+    );
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const stub = getDO('user-presence-fail-open');
 
@@ -256,7 +266,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
         {
           presenceContext: '/presence/kiloclaw/sb1/conv1',
           badgeBucket: 'conv1',
-          error: 'rpc down',
+          error: 'notifications_presence_lookup_failed (Error)',
         }
       );
       expect(sendPushNotifications).toHaveBeenCalledOnce();
@@ -442,6 +452,121 @@ describe('NotificationChannelDO.dispatchPush', () => {
     expect(dbState.deleteCalls).toBe(1);
   });
 
+  // A database error's message is the SQL plus its params: here, the push token.
+  const staleCleanupError = new DrizzleQueryError(
+    'delete from "user_push_tokens" where "user_push_tokens"."token" in ($1)',
+    ['ExponentPushToken[stale-secret]'],
+    new Error('connection reset')
+  );
+
+  it('throws only a fixed label when stale push token cleanup fails', async () => {
+    installDbMock({
+      tokens: [{ user_id: 'user-stale-cleanup-fails', token: 'ExponentPushToken[stale-secret]' }],
+      deleteError: staleCleanupError,
+    });
+    vi.mocked(sendPushNotifications).mockResolvedValueOnce({
+      ticketTokenPairs: [],
+      staleTokens: ['ExponentPushToken[stale-secret]'],
+      ticketErrors: [],
+    });
+    const stub = getDO('user-stale-cleanup-fails');
+
+    const failure = await stub
+      .dispatchPush(
+        baseInput({ userId: 'user-stale-cleanup-fails', idempotencyKey: 'k-stale-cleanup-fails' })
+      )
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+
+    // Workers RPC folds the class name into the message; the label is otherwise exact.
+    expect(failure).toBeInstanceOf(Error);
+    const message = failure instanceof Error ? failure.message : '';
+    expect(message).toBe(
+      'NotificationDiagnosticError: notifications_stale_push_token_cleanup_failed (DrizzleQueryError)'
+    );
+    expect(message).not.toContain('stale-secret');
+    expect(diagnosticMessageAcrossRpc('expo_send', failure)).toBe(
+      'notifications_stale_push_token_cleanup_failed (DrizzleQueryError)'
+    );
+    // Still thrown, so the dispatch stays retryable from its badge-time marker.
+    const stored = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.get<{ stage: string }>('idem:k-stale-cleanup-fails')
+    );
+    expect(stored).toMatchObject({ stage: 'pending' });
+  });
+
+  it('reports and repairs a failed accepted stale cleanup with fixed labels only', async () => {
+    installDbMock({
+      tokens: [
+        { user_id: 'user-accepted-cleanup-fails', token: 'tok-accepted' },
+        { user_id: 'user-accepted-cleanup-fails', token: 'ExponentPushToken[stale-secret]' },
+      ],
+      deleteError: staleCleanupError,
+    });
+    vi.mocked(sendPushNotifications).mockResolvedValueOnce({
+      ticketTokenPairs: [{ ticketId: 'ticket-accepted', token: 'tok-accepted' }],
+      staleTokens: ['ExponentPushToken[stale-secret]'],
+      ticketErrors: [],
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const stub = getDO('user-accepted-cleanup-fails');
+    const expected =
+      'Accepted push bookkeeping failed: notifications_stale_push_token_cleanup_failed (DrizzleQueryError)';
+
+    const result = await stub.dispatchPush(
+      baseInput({
+        userId: 'user-accepted-cleanup-fails',
+        badge: null,
+        idempotencyKey: 'k-accepted-cleanup-fails',
+      })
+    );
+    await runInDurableObject(stub, async instance => {
+      await (instance as unknown as { alarm: () => Promise<void> }).alarm();
+    });
+
+    expect(result).toEqual({ kind: 'failed', error: expected });
+    expect(warn).toHaveBeenCalledWith('Accepted push bookkeeping repair failed', {
+      error: expected,
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('stale-secret');
+    expect(sendPushNotifications).toHaveBeenCalledOnce();
+    const stored = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.get<{ stage: string }>('idem:k-accepted-cleanup-fails')
+    );
+    expect(stored).toMatchObject({ stage: 'accepted' });
+    warn.mockRestore();
+  });
+
+  it('throws only a fixed label when the push token lookup fails', async () => {
+    installDbMock({
+      tokens: [],
+      tokenLookupError: new DrizzleQueryError(
+        'select "token" from "user_push_tokens" where "user_push_tokens"."user_id" = $1',
+        ['lookup-secret-param'],
+        new Error('timeout')
+      ),
+    });
+
+    const failure = await getDO('user-lookup-fails')
+      .dispatchPush(baseInput({ userId: 'user-lookup-fails', idempotencyKey: 'k-lookup-fails' }))
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+
+    expect(failure).toBeInstanceOf(Error);
+    const message = failure instanceof Error ? failure.message : '';
+    expect(message).toBe(
+      'NotificationDiagnosticError: notifications_push_token_lookup_failed (DrizzleQueryError)'
+    );
+    expect(message).not.toContain('lookup-secret-param');
+    expect(diagnosticMessageAcrossRpc('expo_send', failure)).toBe(
+      'notifications_push_token_lookup_failed (DrizzleQueryError)'
+    );
+  });
+
   it('records accepted ticket history despite mixed errors and replay', async () => {
     const state: DbState = {
       tokens: [
@@ -474,7 +599,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
     expect(state.historyInserts).toHaveLength(1);
     expect(state.historyInserts?.[0]).toMatchObject({
       user_id: 'user-partial-ticket-error',
-      push_type: 'chat.message',
+      push_type: 'cloud_agent_session',
       idempotency_key: 'k-partial-ticket-error',
     });
 
@@ -609,7 +734,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
 
     expect(firstResult).toEqual({
       kind: 'failed',
-      error: 'Accepted push bookkeeping failed: receipt queue unavailable',
+      error: 'Accepted push bookkeeping failed: notifications_receipt_enqueue_failed (Error)',
     });
     expect(retryResult).toEqual({ kind: 'duplicate' });
     expect(sendPushNotifications).toHaveBeenCalledOnce();
@@ -677,6 +802,25 @@ describe('NotificationChannelDO.dispatchPush', () => {
       state.storage.get<{ stage: string; ts: number }>('idem:k-alarm-setup-fail')
     );
     expect(stored).toMatchObject({ stage: 'delivered' });
+  });
+
+  it('reports a rejected Expo access token by its allowlisted code and status only', async () => {
+    installDbMock({ tokens: [{ user_id: 'user-expo-unauthorized', token: 'tok1' }] });
+    vi.mocked(sendPushNotifications).mockRejectedValueOnce(
+      Object.assign(new Error('bearer secret-access-token is not valid'), {
+        code: 'UNAUTHORIZED',
+        statusCode: 401,
+      })
+    );
+
+    const result = await getDO('user-expo-unauthorized').dispatchPush(
+      baseInput({ userId: 'user-expo-unauthorized', idempotencyKey: 'k-expo-unauthorized' })
+    );
+
+    expect(result).toEqual({
+      kind: 'failed',
+      error: 'notifications_expo_send_failed (Error; expo_code=UNAUTHORIZED; status=401)',
+    });
   });
 
   it('does not write idempotency key on Expo failure', async () => {
@@ -1338,32 +1482,6 @@ describe('NotificationChannelDO preview mode and channel', () => {
     }
   );
 
-  it('adds channelId and time-sensitive level to every chat message', async () => {
-    installDbMock({
-      tokens: [
-        { user_id: 'user-chan', token: 'tok1', app_version: '1.0.12' },
-        { user_id: 'user-chan', token: 'tok2', app_version: '1.0.12' },
-      ],
-    });
-    const stub = getDO('user-chan');
-    const result = await stub.dispatchPush(
-      baseInput({ userId: 'user-chan', idempotencyKey: 'k-chan' })
-    );
-    expect(result.kind).toBe('delivered');
-    const [[messages]] = vi.mocked(sendPushNotifications).mock.calls;
-    expect(messages).toHaveLength(2);
-    for (const message of messages) {
-      // iOS has no per-kind channel: the interruption level is the iOS
-      // equivalent of the Android channel and breaks through Focus / DND.
-      expect(message.channelId).toBe('needs-input');
-      expect(message.interruptionLevel).toBe('time-sensitive');
-      // A needs-input push is never dropped by the per-Focus filter, so it
-      // skips the notification service extension entirely.
-      expect(message.mutableContent).toBeUndefined();
-      expect(message.categoryId).toBeUndefined();
-    }
-  });
-
   it('routes a status push to the agent-progress channel with an active level', async () => {
     installDbMock({
       tokens: [{ user_id: 'user-status', token: 'tok-status', app_version: '1.0.12' }],
@@ -1492,10 +1610,10 @@ describe('NotificationChannelDO preview mode and channel', () => {
     const oldMessage = messages.find(m => m.to === 'tok-old');
     const splitMessage = messages.find(m => m.to === 'tok-split');
     const newMessage = messages.find(m => m.to === 'tok-new');
-    // Unknown clients omit the id; known pre-split clients retain the chat
-    // channel they created. Only the split build creates needs-input.
+    // Unknown clients omit the id; known pre-split clients retain the legacy
+    // agent channel they created. Only the split build creates needs-input.
     expect(oldMessage?.channelId).toBeUndefined();
-    expect(splitMessage?.channelId).toBe('chat');
+    expect(splitMessage?.channelId).toBe('agent');
     expect(newMessage?.channelId).toBe('needs-input');
     // The interruption level has no older-client failure mode (unlike the
     // Android channel), so it is attached to every message.
@@ -1682,6 +1800,37 @@ describe('NotificationChannelDO per-token locale translation', () => {
     expect(messages[0].body).not.toBe('XSS in admin in acme/api');
   });
 
+  it('translates a finding severity in a pt-BR token', async () => {
+    installDbMock({
+      tokens: [{ user_id: 'user-severity', token: 'tok-severity', locale: 'pt-BR' }],
+      previews: 'full',
+    });
+    const stub = getDO('user-severity');
+    await stub.dispatchPush(
+      baseInput({
+        userId: 'user-severity',
+        idempotencyKey: 'k-severity',
+        push: {
+          title: 'New security finding (high)',
+          body: 'XSS in admin in acme/api',
+          i18nKey: 'internal.securityFindingNew',
+          i18nParams: {
+            severity: 'high',
+            findingTitle: 'XSS in admin',
+            repoFullName: 'acme/api',
+          },
+          data: { type: 'security_finding', findingId: 'finding-2', scope: 'org-1' },
+          sound: 'default',
+          priority: 'high',
+        },
+      })
+    );
+
+    const [[messages]] = vi.mocked(sendPushNotifications).mock.calls;
+    expect(messages[0].title).toBe('Novo achado de segurança (Nível alto)');
+    expect(messages[0].body).toBe('XSS in admin em acme/api');
+  });
+
   it('treats a null locale as English', async () => {
     installDbMock({
       tokens: [{ user_id: 'user-null-locale', token: 'tok-null', locale: null }],
@@ -1721,12 +1870,7 @@ describe('NotificationChannelDO per-token locale translation', () => {
         push: {
           title: 'My raw title',
           body: 'My raw body',
-          data: {
-            type: 'chat.message',
-            sandboxId: 'sb1',
-            conversationId: 'conv1',
-            messageId: 'm1',
-          },
+          data: { type: 'low_balance', organizationId: 'org-1' },
           sound: 'default',
           priority: 'high',
         },
@@ -1913,6 +2057,23 @@ describe('NotificationChannelDO morning briefing', () => {
     expect(messages?.[0]?.body?.length).toBeGreaterThan(0);
   });
 
+  it('gives an English briefing token its own generic body, not the active-agents one', async () => {
+    installDbMock({
+      ...eligibleState(),
+      tokens: [{ user_id: 'user', token: 'tok1', locale: 'en', app_version: '1.0.12' }],
+    });
+    const result = await getDO('briefing-english-copy').dispatchPush(
+      briefingInput('briefing-english-copy')
+    );
+    expect(result.kind).toBe('delivered');
+    const [messages] = vi.mocked(sendPushNotifications).mock.calls[0] ?? [];
+    expect(messages?.[0]).toMatchObject({
+      title: 'Kilo',
+      body: 'Your agent brief is ready',
+    });
+    expect(messages?.[0]?.body).not.toBe('Active agents have an update');
+  });
+
   it('keeps user/date dedup across later context publications, summary attachments, and cleanup', async () => {
     installDbMock(eligibleState());
     const stub = getDO('briefing-one-per-morning');
@@ -1957,7 +2118,7 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     setPushSinkModeForTesting(undefined);
   });
 
-  const chatPush = (idempotencyKey: string): DispatchPushInput =>
+  const historyPush = (idempotencyKey: string): DispatchPushInput =>
     baseInput({
       presenceContext: null,
       badge: null,
@@ -1965,9 +2126,9 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
       push: {
         title: 'Fallback title',
         body: 'Fallback body',
-        data: { type: 'chat.message', sandboxId: 'sb1', conversationId: 'conv1', messageId: 'm1' },
-        i18nKey: 'chat.message',
-        i18nParams: { conversationTitle: 'Private conversation' },
+        data: { type: 'cloud_agent_session', cliSessionId: 'ses_1', category: 'status' },
+        i18nKey: 'agentSession.notification',
+        i18nParams: { sessionTitle: 'Private session', message: 'Finished' },
       },
     });
 
@@ -1975,18 +2136,18 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     const state: DbState = { tokens: [{ user_id: 'user-1', token: 'tok1' }] };
     installDbMock(state);
 
-    const input = chatPush('history-accepted');
+    const input = historyPush('history-accepted');
     const result = await getDO('history-accepted').dispatchPush(input);
 
     expect(result.kind).toBe('delivered');
     expect(state.historyInserts).toEqual([
       {
         user_id: 'user-1',
-        category: 'chatMessages',
-        push_type: 'chat.message',
+        category: 'sessionStatus',
+        push_type: 'cloud_agent_session',
         payload: input.push.data,
-        i18n_key: 'chat.message',
-        i18n_params: { conversationTitle: 'Private conversation' },
+        i18n_key: 'agentSession.notification',
+        i18n_params: { sessionTitle: 'Private session', message: 'Finished' },
         fallback_title: 'Fallback title',
         fallback_body: 'Fallback body',
         idempotency_key: 'history-accepted',
@@ -1999,7 +2160,7 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     const state: DbState = { tokens: [{ user_id: 'user-1', token: 'tok1' }] };
     installDbMock(state);
     const stub = getDO('history-replay');
-    const input = chatPush('history-replay-key');
+    const input = historyPush('history-replay-key');
 
     expect((await stub.dispatchPush(input)).kind).toBe('delivered');
     expect((await stub.dispatchPush(input)).kind).toBe('duplicate');
@@ -2013,7 +2174,7 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValueOnce(true);
 
     const result = await getDO('history-presence').dispatchPush({
-      ...chatPush('history-presence-key'),
+      ...historyPush('history-presence-key'),
       presenceContext: '/presence/sb1/conv1',
     });
 
@@ -2025,7 +2186,9 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     const state: DbState = { tokens: [] };
     installDbMock(state);
 
-    const result = await getDO('history-no-tokens').dispatchPush(chatPush('history-no-tokens-key'));
+    const result = await getDO('history-no-tokens').dispatchPush(
+      historyPush('history-no-tokens-key')
+    );
 
     expect(result.kind).toBe('no_tokens');
     expect(state.historyInserts ?? []).toHaveLength(0);
@@ -2037,10 +2200,10 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     const stub = getDO('history-rate-limit');
     const rateLimit = { key: 'history-rate-limit', limit: 1, windowSeconds: 60 };
 
-    expect((await stub.dispatchPush({ ...chatPush('history-rl-1'), rateLimit })).kind).toBe(
+    expect((await stub.dispatchPush({ ...historyPush('history-rl-1'), rateLimit })).kind).toBe(
       'delivered'
     );
-    expect((await stub.dispatchPush({ ...chatPush('history-rl-2'), rateLimit })).kind).toBe(
+    expect((await stub.dispatchPush({ ...historyPush('history-rl-2'), rateLimit })).kind).toBe(
       'suppressed_rate_limit'
     );
 
@@ -2082,7 +2245,7 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     const result = await getDO('history-write-fails').dispatchPush(
-      chatPush('history-write-fails-key')
+      historyPush('history-write-fails-key')
     );
 
     expect(result.kind).toBe('delivered');
@@ -2090,7 +2253,7 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     // The failure is logged content-free: never the row, the user, or the
     // provider error text.
     expect(warn).toHaveBeenCalledWith('notification_history_write_failed', {
-      pushType: 'chat.message',
+      pushType: 'cloud_agent_session',
       errorName: 'Error',
     });
     warn.mockRestore();
@@ -2102,10 +2265,514 @@ describe('NotificationChannelDO.dispatchPush — notification history', () => {
     installDbMock(state);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
-    const result = await getDO('history-sink').dispatchPush(chatPush('history-sink-key'));
+    const result = await getDO('history-sink').dispatchPush(historyPush('history-sink-key'));
 
     expect(result.kind).toBe('delivered');
     expect(state.historyInserts).toHaveLength(1);
     log.mockRestore();
+  });
+});
+
+describe('NotificationChannelDO.dispatchPush — secrets source', () => {
+  // Synthetic values; each source holds a different one, so a read of the
+  // wrong source, or a fallback to it, cannot pass.
+  const STORE_TOKEN = 'store-expo-fixture';
+  const BUNDLE_TOKEN = 'bundle-expo-fixture';
+
+  function stsBinding(secrets: Record<string, string>, missing: string[] = []) {
+    const getBundle = vi.fn(async () => ({
+      status: 'ok' as const,
+      workload: 'notifications',
+      environment: 'production' as const,
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-11-26T00:00:00.000Z',
+      secrets: Object.fromEntries(
+        Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+      ),
+      missing,
+    }));
+    return { getBundle };
+  }
+
+  /** Runs a fresh object on the real storage with the given environment and STS binding. */
+  function dispatchWith(
+    workerEnv: string,
+    sts: { getBundle(): Promise<unknown> },
+    userId: string
+  ): Promise<DispatchPushOutcome> {
+    const objectEnv = {
+      HYPERDRIVE: env.HYPERDRIVE,
+      EVENT_SERVICE: env.EVENT_SERVICE,
+      RECEIPTS_QUEUE: env.RECEIPTS_QUEUE,
+      PUSH_SINK_MODE: '',
+      EXPO_ACCESS_TOKEN: env.EXPO_ACCESS_TOKEN,
+      WORKER_ENV: workerEnv,
+      STS: sts,
+    };
+    return runInDurableObject(getDO(userId), (_instance, state) =>
+      new NotificationChannelDO(state, objectEnv as never).dispatchPush(
+        baseInput({ userId, idempotencyKey: `k-${userId}`, presenceContext: null })
+      )
+    );
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    ['development', STORE_TOKEN],
+    ['production', BUNDLE_TOKEN],
+  ])('sends in %s with the Expo token of its source', async (workerEnv, expected) => {
+    const userId = `user-source-${workerEnv}`;
+    installDbMock({ tokens: [{ user_id: userId, token: 'tok1' }] });
+    const storeRead = vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue(STORE_TOKEN);
+    const sts = stsBinding({ NOTIFICATIONS_EXPO_ACCESS_TOKEN: BUNDLE_TOKEN });
+
+    const result = await dispatchWith(workerEnv, sts, userId);
+
+    expect(result.kind).toBe('delivered');
+    expect(vi.mocked(sendPushNotifications).mock.calls[0]?.[1]).toBe(expected);
+    expect(storeRead).toHaveBeenCalledTimes(workerEnv === 'production' ? 0 : 1);
+    expect(sts.getBundle).toHaveBeenCalledTimes(workerEnv === 'production' ? 1 : 0);
+  });
+
+  it('fails in production when the bundle lacks the token, without reading the store', async () => {
+    const userId = 'user-source-missing';
+    installDbMock({ tokens: [{ user_id: userId, token: 'tok1' }] });
+    const storeRead = vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue(STORE_TOKEN);
+    const sts = stsBinding({}, ['NOTIFICATIONS_EXPO_ACCESS_TOKEN']);
+
+    await expect(dispatchWith('production', sts, userId)).rejects.toThrow(
+      /NOTIFICATIONS_EXPO_ACCESS_TOKEN/
+    );
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+    expect(storeRead).not.toHaveBeenCalled();
+  });
+});
+
+const OPEN_GATES: [string, { WORKER_ENV: string; NOTIFICATIONS_PUSH_ENABLED: string }][] = [
+  ['staging, switch true', { WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' }],
+  ['development, switch false', { WORKER_ENV: 'development', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
+];
+
+describe('NotificationChannelDO — staging push gate', () => {
+  type ChannelStub = DurableObjectStub<NotificationChannelDO>;
+  const restores: (() => void)[] = [];
+
+  // The DO and the test can share one env object, so every value set on the
+  // instance env, bindings included, is put back after each test. `env` is
+  // protected on the DO class; the test reaches it as a plain record.
+  async function setPushGate(stub: ChannelStub, vars: Record<string, unknown>) {
+    await runInDurableObject(stub, instance => {
+      const instanceEnv = (instance as unknown as { env: Record<string, unknown> }).env;
+      const previous = Object.fromEntries(Object.keys(vars).map(key => [key, instanceEnv[key]]));
+      restores.push(() => Object.assign(instanceEnv, previous));
+      Object.assign(instanceEnv, vars);
+    });
+  }
+
+  async function closeStagingGate(stub: ChannelStub, vars = {}) {
+    await setPushGate(stub, { WORKER_ENV: 'staging', ...vars });
+  }
+
+  // An acceptance an earlier deployment recorded: Expo took the push and
+  // reported one stale token, and the receipt bookkeeping is still owed.
+  async function seedAcceptedRecord(stub: ChannelStub, idempotencyKey: string) {
+    await runInDurableObject(stub, async (_inst, state) => {
+      await state.storage.put(`idem:${idempotencyKey}`, {
+        stage: 'accepted',
+        ts: Date.now(),
+        ticketTokenPairs: [{ ticketId: 'ticket-1', token: 'tok1' }],
+        staleTokens: ['tok-stale'],
+        finalStage: 'delivered',
+      });
+      await state.storage.setAlarm(Date.now() + 30_000);
+    });
+  }
+
+  async function readIdem(stub: ChannelStub, idempotencyKey: string) {
+    return runInDurableObject(stub, async (_inst, state) => ({
+      idem: await state.storage.get<{ stage: string; ts: number }>(`idem:${idempotencyKey}`),
+      alarm: await state.storage.getAlarm(),
+    }));
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue('test-token');
+    vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
+  });
+
+  afterEach(() => {
+    for (const restore of restores.splice(0).reverse()) restore();
+    setPushSinkModeForTesting(undefined);
+  });
+
+  it.each([
+    ['absent', {}],
+    ['empty', { NOTIFICATIONS_PUSH_ENABLED: '' }],
+    ['false', { NOTIFICATIONS_PUSH_ENABLED: 'false' }],
+    ['TRUE', { NOTIFICATIONS_PUSH_ENABLED: 'TRUE' }],
+    ['a JSON boolean', { NOTIFICATIONS_PUSH_ENABLED: true }],
+  ])('stops a staging dispatch before Expo when the switch is %s', async (label, vars) => {
+    const userId = `staging-off-${label}`;
+    const state: DbState = { tokens: [{ user_id: userId, token: 'tok1' }] };
+    installDbMock(state);
+    const receiptSpy = vi.spyOn(env.RECEIPTS_QUEUE, 'send');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const stub = getDO(userId);
+    await closeStagingGate(stub, vars);
+    const input = baseInput({ userId, idempotencyKey: `k-${userId}` });
+
+    const first = await stub.dispatchPush(input);
+    const replay = await stub.dispatchPush(input);
+
+    expect(first).toEqual({ kind: 'no_tokens' });
+    expect(replay).toEqual({ kind: 'duplicate' });
+    expect(env.EXPO_ACCESS_TOKEN.get).not.toHaveBeenCalled();
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+    expect(receiptSpy).not.toHaveBeenCalled();
+    expect(state.historyInserts).toBeUndefined();
+    expect(log).toHaveBeenCalledWith('notifications_push_disabled', { surface: 'expo_push' });
+    // The badge is in-app state, not a provider send, so it still counts.
+    await expect(stub.listNonZeroBuckets()).resolves.toEqual([
+      { badgeBucket: 'conv1', badgeCount: 1 },
+    ]);
+    const stored = await readIdem(stub, `k-${userId}`);
+    expect(stored.idem).toMatchObject({ stage: 'push_disabled' });
+    expect(stored.alarm).not.toBeNull();
+  });
+
+  it('stops the retry of a dispatch left pending before the gate closed', async () => {
+    installDbMock({ tokens: [{ user_id: 'staging-pending', token: 'tok1' }] });
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.mocked(sendPushNotifications).mockRejectedValueOnce(new Error('expo unavailable'));
+    const stub = getDO('staging-pending');
+    const input = baseInput({ userId: 'staging-pending', idempotencyKey: 'k-staging-pending' });
+
+    const beforeGate = await stub.dispatchPush(input);
+    await closeStagingGate(stub);
+    const retry = await stub.dispatchPush(input);
+
+    expect(beforeGate).toEqual({ kind: 'failed', error: 'notifications_expo_send_failed (Error)' });
+    expect(retry).toEqual({ kind: 'no_tokens' });
+    expect(sendPushNotifications).toHaveBeenCalledOnce();
+    expect(env.EXPO_ACCESS_TOKEN.get).toHaveBeenCalledOnce();
+    await expect(stub.listNonZeroBuckets()).resolves.toEqual([
+      { badgeBucket: 'conv1', badgeCount: 1 },
+    ]);
+    expect((await readIdem(stub, 'k-staging-pending')).idem).toMatchObject({
+      stage: 'push_disabled',
+    });
+  });
+
+  it('settles an earlier accepted push on replay without a receipt check', async () => {
+    installDbMock({ tokens: [{ user_id: 'staging-accepted-replay', token: 'tok1' }] });
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const receiptSpy = vi
+      .spyOn(env.RECEIPTS_QUEUE, 'send')
+      .mockRejectedValueOnce(new Error('receipt queue unavailable'));
+    const stub = getDO('staging-accepted-replay');
+    const input = baseInput({
+      userId: 'staging-accepted-replay',
+      badge: null,
+      idempotencyKey: 'k-staging-accepted-replay',
+    });
+
+    const beforeGate = await stub.dispatchPush(input);
+    await closeStagingGate(stub);
+    const replay = await stub.dispatchPush(input);
+
+    expect(beforeGate.kind).toBe('failed');
+    expect(replay).toEqual({ kind: 'duplicate' });
+    expect(sendPushNotifications).toHaveBeenCalledOnce();
+    expect(receiptSpy).toHaveBeenCalledOnce();
+    expect((await readIdem(stub, 'k-staging-accepted-replay')).idem).toMatchObject({
+      stage: 'delivered',
+    });
+  });
+
+  it('settles an earlier accepted push from the alarm without a receipt check', async () => {
+    installDbMock({ tokens: [{ user_id: 'staging-accepted-alarm', token: 'tok1' }] });
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const receiptSpy = vi
+      .spyOn(env.RECEIPTS_QUEUE, 'send')
+      .mockRejectedValueOnce(new Error('receipt queue unavailable'));
+    const stub = getDO('staging-accepted-alarm');
+
+    const beforeGate = await stub.dispatchPush(
+      baseInput({
+        userId: 'staging-accepted-alarm',
+        badge: null,
+        idempotencyKey: 'k-staging-accepted-alarm',
+      })
+    );
+    await closeStagingGate(stub);
+    await runInDurableObject(stub, async instance => {
+      await (instance as unknown as { alarm: () => Promise<void> }).alarm();
+    });
+
+    expect(beforeGate.kind).toBe('failed');
+    expect(sendPushNotifications).toHaveBeenCalledOnce();
+    expect(receiptSpy).toHaveBeenCalledOnce();
+    const stored = await readIdem(stub, 'k-staging-accepted-alarm');
+    expect(stored.idem).toMatchObject({ stage: 'delivered' });
+    // Settled, so the alarm does not come back for a bookkeeping repair.
+    expect(stored.alarm ?? Infinity).toBeGreaterThan(Date.now() + 60_000);
+  });
+
+  it.each(OPEN_GATES)('sends and publishes the receipt check in %s', async (label, vars) => {
+    const userId = `push-open-${label}`;
+    installDbMock({ tokens: [{ user_id: userId, token: 'tok1' }] });
+    const receiptSpy = vi.spyOn(env.RECEIPTS_QUEUE, 'send');
+    const stub = getDO(userId);
+    await setPushGate(stub, vars);
+
+    const result = await stub.dispatchPush(baseInput({ userId, idempotencyKey: `k-${userId}` }));
+
+    expect(result).toEqual({ kind: 'delivered', tokenCount: 1 });
+    expect(env.EXPO_ACCESS_TOKEN.get).toHaveBeenCalledOnce();
+    expect(sendPushNotifications).toHaveBeenCalledOnce();
+    expect(receiptSpy).toHaveBeenCalledOnce();
+    expect((await readIdem(stub, `k-${userId}`)).idem).toMatchObject({ stage: 'delivered' });
+  });
+
+  it.each([
+    ['absent', {}],
+    ['false', { NOTIFICATIONS_PUSH_ENABLED: 'false' }],
+  ])('keeps the sink off a gated dispatch when the switch is %s', async (label, vars) => {
+    setPushSinkModeForTesting('log');
+    const userId = `staging-sink-${label}`;
+    const state: DbState = { tokens: [{ user_id: userId, token: 'tok1' }] };
+    installDbMock(state);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const stub = getDO(userId);
+    await closeStagingGate(stub, vars);
+    const input = baseInput({ userId, idempotencyKey: `k-${userId}` });
+
+    const first = await stub.dispatchPush(input);
+    const replay = await stub.dispatchPush(input);
+
+    expect(first).toEqual({ kind: 'no_tokens' });
+    expect(replay).toEqual({ kind: 'duplicate' });
+    expect(log).toHaveBeenCalledWith('notifications_push_disabled', { surface: 'expo_push' });
+    expect(log.mock.calls.some(([event]) => event === 'agent_push_sink_payload')).toBe(false);
+    expect(state.historyInserts).toBeUndefined();
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+    expect((await readIdem(stub, `k-${userId}`)).idem).toMatchObject({ stage: 'push_disabled' });
+  });
+
+  it('lets the local sink record a staging dispatch when the switch is exactly true', async () => {
+    setPushSinkModeForTesting('log');
+    const state: DbState = { tokens: [{ user_id: 'staging-sink-open', token: 'tok1' }] };
+    installDbMock(state);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const stub = getDO('staging-sink-open');
+    await closeStagingGate(stub, { NOTIFICATIONS_PUSH_ENABLED: 'true' });
+
+    const result = await stub.dispatchPush(
+      baseInput({ userId: 'staging-sink-open', idempotencyKey: 'k-staging-sink-open' })
+    );
+
+    expect(result).toEqual({ kind: 'delivered', tokenCount: 1 });
+    expect(log.mock.calls.some(([event]) => event === 'agent_push_sink_payload')).toBe(true);
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+    expect(state.historyInserts).toHaveLength(1);
+  });
+
+  it.each(['replay', 'alarm'])('settles unbound stale-token bookkeeping on %s', async path => {
+    const userId = `staging-accepted-unbound-${path}`;
+    const key = `k-${userId}`;
+    const dbSpy = vi.spyOn(dbClient, 'getWorkerDb').mockImplementation(() => {
+      throw new Error('the gated bookkeeping must not create a database client');
+    });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const stub = getDO(userId);
+    await seedAcceptedRecord(stub, key);
+    // A staging deployment without the database or receipt queue bindings:
+    // any read of either throws, and the bookkeeping would report it.
+    await closeStagingGate(stub, { HYPERDRIVE: undefined, RECEIPTS_QUEUE: undefined });
+
+    if (path === 'replay') {
+      const replay = await stub.dispatchPush(baseInput({ userId, idempotencyKey: key }));
+      expect(replay).toEqual({ kind: 'duplicate' });
+    } else {
+      await runInDurableObject(stub, async instance => {
+        await (instance as unknown as { alarm: () => Promise<void> }).alarm();
+      });
+    }
+
+    expect(dbSpy).not.toHaveBeenCalled();
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+    expect(env.EXPO_ACCESS_TOKEN.get).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith('notifications_push_disabled', {
+      surface: 'accepted_bookkeeping',
+    });
+    const stored = await readIdem(stub, key);
+    expect(stored.idem).toMatchObject({ stage: 'delivered' });
+    if (path === 'alarm') {
+      // Settled, so no bookkeeping repair alarm comes back.
+      expect(stored.alarm ?? Infinity).toBeGreaterThan(Date.now() + 60_000);
+    }
+  });
+
+  it('refuses a staging dispatch before presence, rate limit and any database client', async () => {
+    const dbSpy = vi.spyOn(dbClient, 'getWorkerDb').mockImplementation(() => {
+      throw new Error('the gated dispatch must not create a database client');
+    });
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const stub = getDO('staging-unbound-dispatch');
+    await closeStagingGate(stub, { HYPERDRIVE: undefined, RECEIPTS_QUEUE: undefined });
+    const input = baseInput({
+      userId: 'staging-unbound-dispatch',
+      idempotencyKey: 'k-staging-unbound-dispatch',
+      rateLimit: { key: 'agent:staging-unbound', limit: 5, windowSeconds: 600 },
+    });
+
+    const first = await stub.dispatchPush(input);
+    const replay = await stub.dispatchPush(input);
+
+    expect(first).toEqual({ kind: 'no_tokens' });
+    expect(replay).toEqual({ kind: 'duplicate' });
+    expect(dbSpy).not.toHaveBeenCalled();
+    expect(env.EVENT_SERVICE.isUserInContext).not.toHaveBeenCalled();
+    expect(env.EXPO_ACCESS_TOKEN.get).not.toHaveBeenCalled();
+    expect(sendPushNotifications).not.toHaveBeenCalled();
+    // The optional badge applies exactly once; the replay does not repeat it.
+    await expect(stub.listNonZeroBuckets()).resolves.toEqual([
+      { badgeBucket: 'conv1', badgeCount: 1 },
+    ]);
+    const stored = await runInDurableObject(stub, async (_inst, state) => ({
+      idem: await state.storage.get<{ stage: string }>('idem:k-staging-unbound-dispatch'),
+      rateLimits: [...(await state.storage.list({ prefix: 'rl:' })).keys()],
+    }));
+    expect(stored).toMatchObject({ idem: { stage: 'push_disabled' }, rateLimits: [] });
+  });
+
+  it('refuses a staging glanceable refresh before any state, snapshot or database read', async () => {
+    const dbSpy = vi.spyOn(dbClient, 'getWorkerDb').mockImplementation(() => {
+      throw new Error('the gated refresh must not create a database client');
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('the gated refresh must not fetch'));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const stub = getDO('staging-refresh');
+    await closeStagingGate(stub, { HYPERDRIVE: undefined });
+
+    await stub.refreshGlanceableSnapshot({ userId: 'staging-refresh', organizationId: null });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(dbSpy).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith('notifications_push_disabled', {
+      surface: 'glanceable_refresh',
+    });
+    const events = log.mock.calls.map(([entry]) => (entry as { event?: unknown }).event);
+    expect(events).not.toContain('glanceable_delivery');
+    expect(events).not.toContain('glanceable_snapshot_build');
+    const written = await runInDurableObject(stub, async (_inst, state) => [
+      ...(await state.storage.list({ prefix: 'glanceable' })).keys(),
+    ]);
+    expect(written).toEqual([]);
+  });
+
+  it('keeps or reclaims refused pending refreshes from the alarm and still runs idem GC', async () => {
+    const dbSpy = vi.spyOn(dbClient, 'getWorkerDb').mockImplementation(() => {
+      throw new Error('the gated alarm must not create a database client');
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('the gated alarm must not fetch'));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const stub = getDO('staging-alarm');
+    const now = Date.now();
+    const liveKey = `glanceable-pending:${JSON.stringify(['staging-alarm', null])}`;
+    const live = {
+      userId: 'staging-alarm',
+      organizationId: null,
+      dueAt: now - 1_000,
+      deferredAt: now - 60_000,
+    };
+    const expiredKey = `glanceable-pending:${JSON.stringify(['staging-alarm', 'org_old'])}`;
+    await runInDurableObject(stub, async (_inst, state) => {
+      await state.storage.put(liveKey, live);
+      await state.storage.put(expiredKey, {
+        userId: 'staging-alarm',
+        organizationId: 'org_old',
+        dueAt: now - GLANCEABLE_SNAPSHOT_EXPIRY_MS,
+        deferredAt: now - GLANCEABLE_SNAPSHOT_EXPIRY_MS - 10_000,
+      });
+      await state.storage.put('idem:k-staging-alarm-old', {
+        stage: 'delivered',
+        ts: now - 2 * 60 * 60 * 1000,
+      });
+      await state.storage.put('rl:agent:staging-alarm-old', {
+        expiresAt: now - 1_000,
+        timestamps: [now - 700_000],
+      });
+    });
+    await closeStagingGate(stub, { HYPERDRIVE: undefined });
+
+    await runInDurableObject(stub, async instance => {
+      await (instance as unknown as { alarm: () => Promise<void> }).alarm();
+    });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(dbSpy).not.toHaveBeenCalled();
+    const events = log.mock.calls.map(([entry]) => (entry as { event?: unknown }).event);
+    expect(events).not.toContain('glanceable_delivery');
+    const stored = await runInDurableObject(stub, async (_inst, state) => ({
+      pending: Object.fromEntries(await state.storage.list({ prefix: 'glanceable-pending:' })),
+      idem: await state.storage.get('idem:k-staging-alarm-old'),
+      rateLimit: await state.storage.get('rl:agent:staging-alarm-old'),
+      alarm: await state.storage.getAlarm(),
+    }));
+    // The due record is neither delivered nor rescheduled for its due time:
+    // it stays, and the alarm returns once, at its expiry, to reclaim it.
+    expect(stored.pending).toEqual({ [liveKey]: live });
+    expect(stored.idem).toBeUndefined();
+    expect(stored.rateLimit).toBeUndefined();
+    expect(stored.alarm).toBe(live.deferredAt + GLANCEABLE_SNAPSHOT_EXPIRY_MS);
+  });
+
+  it('opens no STS bundle on any gated path, even with the binding present', async () => {
+    const getBundle = vi.fn(async () => {
+      throw new Error('a gated path must not open the STS bundle');
+    });
+    const dbSpy = vi.spyOn(dbClient, 'getWorkerDb').mockImplementation(() => {
+      throw new Error('a gated path must not create a database client');
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('a gated path must not fetch'));
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const stub = getDO('staging-sts');
+    await seedAcceptedRecord(stub, 'k-staging-sts-accepted');
+    await closeStagingGate(stub, {
+      STS: { getBundle },
+      HYPERDRIVE: undefined,
+      RECEIPTS_QUEUE: undefined,
+    });
+
+    const dispatch = await stub.dispatchPush(
+      baseInput({ userId: 'staging-sts', idempotencyKey: 'k-staging-sts' })
+    );
+    const replay = await stub.dispatchPush(
+      baseInput({ userId: 'staging-sts', idempotencyKey: 'k-staging-sts-accepted' })
+    );
+    await stub.refreshGlanceableSnapshot({ userId: 'staging-sts', organizationId: null });
+    await runInDurableObject(stub, async instance => {
+      await (instance as unknown as { alarm: () => Promise<void> }).alarm();
+    });
+
+    expect(dispatch).toEqual({ kind: 'no_tokens' });
+    expect(replay).toEqual({ kind: 'duplicate' });
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(dbSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(env.EXPO_ACCESS_TOKEN.get).not.toHaveBeenCalled();
+    expect(sendPushNotifications).not.toHaveBeenCalled();
   });
 });

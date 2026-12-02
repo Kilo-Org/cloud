@@ -7,7 +7,7 @@ import { storeGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: jest.fn(),
+  ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   buildGitLabOAuthUrl: jest.fn(),
@@ -66,7 +66,7 @@ describe('GET /api/integrations/gitlab/connect', () => {
       user: { id: USER_ID },
       authFailedResponse: null,
     } as never);
-    mockedCreateGitLabOAuthState.mockReturnValue('signed-gitlab-state');
+    mockedCreateGitLabOAuthState.mockResolvedValue('signed-gitlab-state');
     mockedStoreGitLabOAuthCredentials.mockResolvedValue('cached-credentials-ref');
     mockedBuildGitLabOAuthUrl.mockReturnValue('https://gitlab.com/oauth/authorize?state=signed');
   });

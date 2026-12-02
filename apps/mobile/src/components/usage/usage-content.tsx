@@ -4,11 +4,14 @@ import { View } from 'react-native';
 
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
+import { Card } from '@/components/ui/card';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { LineChart } from '@/components/ui/icons';
-import { formatNumber } from '@/lib/format';
+import { joinAccessibleName } from '@/lib/a11y/accessible-name';
+import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
+import { formatCalendarDate, formatNumber } from '@/lib/format';
 import {
   type UsageMetric,
   type UsageScope,
@@ -38,6 +41,30 @@ const METRIC_OPTIONS = [
   { value: 'tokens', labelKey: 'codeReviewer.reviewDetail.tokens' },
 ] as const;
 
+/**
+ * One tile of the totals grid: a value, its caption directly under it, then the
+ * optional detail below the caption, each pair one small gap apart.
+ *
+ * The content is top-aligned, so every tile of a row starts its value at the
+ * same padding as the row above, and spare height falls below the content
+ * instead of pushing the value and caption down.
+ *
+ * The detail holds a two-line floor, never a cap, so a detail that needs more
+ * lines still grows the tile, and every locale whose detail fits two lines
+ * loads at one height that its loading skeleton matches. A one-line detail
+ * starts at the top of that floor, so the caption keeps the same small gap
+ * whether the detail is short or long, and its spare line falls below.
+ *
+ * A larger font scale grows the tile with its text.
+ *
+ * The tile is one accessibility element: its three lines paint as separate
+ * `Text` nodes, and left on their own iOS reads the grid by position — both
+ * values, then both captions, then the tokens tile's detail after the average
+ * cost caption, which separates the detail from the tile it describes. So the
+ * card names itself caption, value, then detail, and each painted line leaves
+ * the tree (Android maps `accessible={false}` onto focusability alone, hence
+ * `HIDDEN_LABEL_PROPS`).
+ */
 function StatTile({
   label,
   value,
@@ -48,15 +75,29 @@ function StatTile({
   subtext?: string;
 }>) {
   return (
-    <View className="flex-1 gap-1 rounded-lg bg-secondary px-3 py-3">
-      <Text className="text-lg font-bold text-foreground">{value}</Text>
+    <Card
+      className="flex-1"
+      accessible
+      accessibilityRole="text"
+      accessibilityLabel={joinAccessibleName([label, value, subtext])}
+    >
+      <Text variant="figure" {...HIDDEN_LABEL_PROPS}>
+        {value}
+      </Text>
+      <Text variant="caption" {...HIDDEN_LABEL_PROPS}>
+        {label}
+      </Text>
       {subtext !== undefined && (
-        <Text className="text-xs text-muted-foreground" numberOfLines={1}>
-          {subtext}
-        </Text>
+        // Two caption lines' floor (28pt on the spacing scale): a one-line
+        // detail keeps the caption's gap, and a detail that needs more lines
+        // grows the tile instead of clipping the tokens breakdown.
+        <View className="min-h-8">
+          <Text variant="caption" {...HIDDEN_LABEL_PROPS}>
+            {subtext}
+          </Text>
+        </View>
       )}
-      <Text className="text-xs text-muted-foreground">{label}</Text>
-    </View>
+    </Card>
   );
 }
 
@@ -94,6 +135,7 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
     usage.seriesError === null ? null : selectUsageErrorView(usage.seriesError);
   const breakdownErrorView =
     usage.breakdownError === null ? null : selectUsageErrorView(usage.breakdownError);
+  const showHistoryNotice = usage.historyPartial && !loading && !failed;
   const retryAll = () => {
     usage.refetch();
   };
@@ -108,7 +150,16 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
           accessibilityLabel={t('usage.rangePicker')}
         />
         {scope.kind === 'organization' && !scope.orgWide && (
-          <Text className="text-xs text-muted-foreground">{t('usage.orgSelfNotice')}</Text>
+          <Text variant="caption">{t('usage.orgSelfNotice')}</Text>
+        )}
+        {showHistoryNotice && (
+          <Text variant="caption">
+            {usage.coverageStart === null
+              ? t('usage.historyNotBuiltNotice')
+              : t('usage.historyPartialNotice', {
+                  date: formatCalendarDate(usage.coverageStart.slice(0, 10), i18n.language),
+                })}
+          </Text>
         )}
       </View>
 
@@ -122,23 +173,43 @@ export function UsageContent({ scope }: Readonly<{ scope: UsageScope }>) {
       )}
 
       {loading && (
+        // The four tiles and the chart at their loaded size: a tile is a
+        // `Card` stack of a figure line, the tokens tile's caption and the
+        // label line, so the skeleton prints the same bars in the same order.
         <View className="gap-6">
           <View className="gap-3">
             <View className="flex-row gap-3">
-              <Skeleton className="h-[76px] flex-1 rounded-lg bg-muted-soft" />
-              <Skeleton className="h-[76px] flex-1 rounded-lg bg-muted-soft" />
+              <Card className="flex-1">
+                <Skeleton className="h-6 w-16" />
+                <Skeleton className="h-3 w-20" />
+              </Card>
+              <Card className="flex-1">
+                <Skeleton className="h-6 w-16" />
+                <Skeleton className="h-3 w-20" />
+              </Card>
             </View>
             <View className="flex-row gap-3">
-              <Skeleton className="h-[76px] flex-1 rounded-lg bg-muted-soft" />
-              <Skeleton className="h-[76px] flex-1 rounded-lg bg-muted-soft" />
+              <Card className="flex-1">
+                <Skeleton className="h-6 w-16" />
+                <Skeleton className="h-3 w-20" />
+                <View className="min-h-8">
+                  <Skeleton className="h-3 w-20" />
+                </View>
+              </Card>
+              <Card className="flex-1">
+                <Skeleton className="h-6 w-16" />
+                <Skeleton className="h-3 w-20" />
+              </Card>
             </View>
           </View>
-          <Skeleton className="h-[148px] w-full rounded-lg bg-muted-soft" />
+          <Card>
+            <Skeleton className="h-32 w-full rounded-lg" />
+          </Card>
         </View>
       )}
 
       {!loading && !failed && empty && (
-        <EmptyState icon={LineChart} title={t('usage.emptyTitle')} placement="static" />
+        <EmptyState icon={LineChart} title={t('usage.emptyTitle')} placement="top" />
       )}
 
       {!loading && !failed && summary !== undefined && !empty && (

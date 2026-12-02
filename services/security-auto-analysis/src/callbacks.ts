@@ -3,6 +3,7 @@ import {
   CloudAgentCallbackFailureSchema,
   type CloudAgentSafeFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { z } from 'zod';
 import {
   getActiveAnalysisAttemptToken,
@@ -10,6 +11,8 @@ import {
   getSecurityFindingById,
 } from './db/queries.js';
 import { transitionAnalysisCallbackLifecycle } from './analysis-start-lifecycle.js';
+import { analysisAttemptState } from './callback-attempt.js';
+import { readSecurityAutoAnalysisSecret } from './secrets';
 import { generateTriageToken } from './token.js';
 import { extractSandboxAnalysis as runSandboxExtraction } from './extraction.js';
 import { fetchLatestAssistantText as fetchSessionAssistantText } from './session-result.js';
@@ -45,6 +48,7 @@ export const SecurityAnalysisCallbackMessageSchema = z.object({
   findingId: z.string().uuid(),
   attemptToken: z.string().min(1).optional(),
   payload: SecurityAnalysisCallbackPayloadSchema,
+  requireRunning: z.literal(true).optional(),
 });
 
 export type SecurityAnalysisCallbackMessage = z.infer<typeof SecurityAnalysisCallbackMessageSchema>;
@@ -423,6 +427,7 @@ export async function finalizeFailedAnalysisCallbackFromEnv(params: {
   findingId: string;
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
+  ctx?: ExecutionContext;
 }): Promise<{ status: 'missing' | CallbackDisposition | 'failed-finalized' }> {
   const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const result = await finalizeFailedAnalysisCallback({
@@ -437,6 +442,7 @@ export async function finalizeFailedAnalysisCallbackFromEnv(params: {
       db,
       findingId: params.findingId,
       event: 'analysis_failed',
+      ctx: params.ctx,
     });
   }
   return result;
@@ -447,6 +453,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
   findingId: string;
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
+  ctx?: ExecutionContext;
 }): Promise<{
   status: 'missing' | CallbackDisposition | 'completed-finalized' | 'result-missing';
 }> {
@@ -460,13 +467,16 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
       const finding = await getSecurityFindingById(db, params.findingId);
       const userId = finding?.analysis?.triggeredByUserId;
       if (!userId) return null;
-      const nextAuthSecret = await params.env.NEXTAUTH_SECRET.get();
+      const nextAuthSecret = await readSecurityAutoAnalysisSecret(
+        params.env,
+        'NEXTAUTH_SECRET',
+        params.ctx
+      );
       return fetchSessionAssistantText({
         sessionId: kiloSessionId,
         userId,
         sessionIngestWorkerUrl: params.env.SESSION_INGEST_WORKER_URL,
         nextAuthSecret,
-        sharedResourceTokensEnabled: params.env.SHARED_RESOURCE_TOKENS_ENABLED,
       });
     },
     extractSandboxAnalysis: async ({ finding, rawMarkdown }) => {
@@ -478,11 +488,13 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
       if (!actor) {
         throw new Error(`Analysis actor ${triggeredByUserId} is unavailable`);
       }
-      const [nextAuthSecret] = await Promise.all([params.env.NEXTAUTH_SECRET.get()]);
+      const [nextAuthSecret] = await Promise.all([
+        readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
+      ]);
       const authToken = await generateTriageToken(
         actor,
         nextAuthSecret,
-        params.env.ENVIRONMENT,
+        resolveRuntimeEnvironment(params.env.ENVIRONMENT),
         params.env.SHARED_RESOURCE_TOKENS_ENABLED,
         finding.owned_by_organization_id ?? undefined
       );
@@ -512,6 +524,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
         db,
         env: params.env,
         findingId,
+        ctx: params.ctx,
       });
     },
     trackCompletedAnalysis: async ({ findingId, finding, analysis }) => {
@@ -529,6 +542,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
       db,
       findingId: params.findingId,
       event: 'analysis_completed',
+      ctx: params.ctx,
     });
   } else if (result.status === 'result-missing') {
     // The lifecycle transition wrote a failed audit event for the missing
@@ -538,6 +552,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
       db,
       findingId: params.findingId,
       event: 'analysis_failed',
+      ctx: params.ctx,
     });
   }
   return result;
@@ -548,6 +563,7 @@ export async function finalizeAnalysisCallbackFromEnv(params: {
   findingId: string;
   attemptToken?: string;
   payload: SecurityAnalysisCallbackPayload;
+  ctx?: ExecutionContext;
 }): Promise<{
   status:
     | 'missing'
@@ -564,7 +580,8 @@ export async function finalizeAnalysisCallbackFromEnv(params: {
 export async function consumeAnalysisCallbackBatch(
   batch: MessageBatch<unknown>,
   env: CloudflareEnv,
-  finalizeCallback = finalizeAnalysisCallbackFromEnv
+  finalizeCallback = finalizeAnalysisCallbackFromEnv,
+  ctx?: ExecutionContext
 ): Promise<void> {
   for (const message of batch.messages) {
     const parsed = SecurityAnalysisCallbackMessageSchema.safeParse(message.body);
@@ -573,17 +590,35 @@ export async function consumeAnalysisCallbackBatch(
       continue;
     }
     try {
+      if (parsed.data.requireRunning) {
+        const state = parsed.data.attemptToken
+          ? await analysisAttemptState(env, parsed.data.findingId, parsed.data.attemptToken)
+          : 'inactive';
+        if (state !== 'running') {
+          console.warn('Security analysis binding callback dropped', {
+            findingId: parsed.data.findingId,
+            state,
+          });
+          message.ack();
+          continue;
+        }
+      }
       await finalizeCallback({
         env,
         findingId: parsed.data.findingId,
         attemptToken: parsed.data.attemptToken,
         payload: parsed.data.payload,
+        ctx,
       });
       message.ack();
     } catch (error) {
       console.error('Security analysis callback finalization failed', {
         findingId: parsed.data.findingId,
-        error: error instanceof Error ? error.message : String(error),
+        error: parsed.data.requireRunning
+          ? 'binding_callback_failed'
+          : error instanceof Error
+            ? error.message
+            : String(error),
       });
       message.retry();
     }

@@ -24,11 +24,14 @@ import {
   type GlanceableAgentsSnapshot,
   isEligibleGlanceableWork,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { EMPTY_HOME_WIDGET_DETAILS } from '@kilocode/app-shared/home-widget';
+import { emptyHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 
 import { captureEvent } from '@/lib/analytics/posthog';
 import { refreshActiveSessionsFromPush } from '@/lib/active-sessions-live-sync';
-import { SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS } from '@/lib/android-notification-channels';
+import {
+  CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS,
+  SILENT_ANDROID_NOTIFICATION_CHANNEL_IDS,
+} from '@/lib/android-notification-channels';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { applyStoredLanguage } from '@/lib/glanceable/apply-stored-language';
 import { releaseAndroidSessionToken } from '@/lib/glanceable/session-activity-tokens-android';
@@ -68,6 +71,7 @@ import {
   isNeedsInputActionIdentifier,
   type NeedsInputActionDeps,
   pendingDeepLinkOptionsForData,
+  restoreReplyDraftFromData,
 } from './notification-actions';
 import { isAgentProgressAllowedInActiveFocus } from './notification-focus-filter';
 import { notificationPathForData } from './notification-path';
@@ -138,13 +142,26 @@ const appBadgeSink: GlanceableSink = {
   },
 };
 
+/** The one field the retirement check needs from a raw push payload. */
+const pushTypeCarrierSchema = z.object({ type: z.string() });
+
+/**
+ * The `type` discriminator of a raw push payload, when it carries one. Read
+ * straight off the payload, before the push-data parse, so a kind this build no
+ * longer declares still reaches the retirement check (`isRetiredPushType`).
+ */
+function rawPushType(data: unknown): string | null {
+  const parsed = pushTypeCarrierSchema.safeParse(data);
+  return parsed.success ? parsed.data.type : null;
+}
+
 // Runtime-validates that an arbitrary notification `data` payload matches the
 // shape we care about. Push producers can evolve independently of the app, so
 // always parse before reading fields from the OS-provided notification content.
 // A payload this build's schema does not declare — a kind the server removed,
 // or one a newer server added — parses to null and its tap does nothing. A kind
-// this build retired but the schema still declares is suppressed by the
-// foreground handler instead (`isRetiredPushType`).
+// this build retired is suppressed by the foreground handler instead
+// (`isRetiredPushType`), which runs before this parse.
 export function parseNotificationData(data: unknown): PushData | null {
   const parsed = pushDataSchema.safeParse(data);
   return parsed.success ? parsed.data : null;
@@ -242,7 +259,7 @@ export async function applyGlanceablePushData(
     revision: current === null ? fields.revision : current.revision + 1,
     accountEpoch: authEpoch,
   };
-  setHomeWidgetDetails(homeWidgetDetails ?? EMPTY_HOME_WIDGET_DETAILS);
+  setHomeWidgetDetails(homeWidgetDetails ?? emptyHomeWidgetDetails());
   rememberHomeWidgetSnapshot(snapshot);
 
   const ctx = { userId, organizationId };
@@ -302,15 +319,18 @@ const suppressed = {
 export function setupNotificationHandler() {
   Notifications.setNotificationHandler({
     handleNotification: async notification => {
-      const parsed = pushDataSchema.safeParse(notification.request.content.data);
-      const data = parsed.success ? parsed.data : null;
-
-      if (data && isRetiredPushType(data.type)) {
-        // A kind this app retired still parses and still has catalog copy, so
-        // this handler is the only thing between it and a foreground banner
-        // whose tap resolves no route. Suppress it until the senders stop.
+      const retiredType = rawPushType(notification.request.content.data);
+      if (retiredType !== null && isRetiredPushType(retiredType)) {
+        // A kind this app retired still arrives from a server that has not
+        // stopped sending it. It no longer parses and the catalog no longer has
+        // its copy, but its banner would still be drawn from the
+        // server-supplied title and body, so this check is the only thing
+        // between it and a foreground banner whose tap resolves no route.
         return suppressed;
       }
+
+      const parsed = pushDataSchema.safeParse(notification.request.content.data);
+      const data = parsed.success ? parsed.data : null;
 
       if (data?.type === 'session_live_update') {
         // The session carrier is data-only: the app draws the ongoing
@@ -640,6 +660,11 @@ export function checkInitialNotification(): void {
   }
   const data = parseNotificationData(response.notification.request.content.data);
   if (data) {
+    // A tap on a failed reply's result carries the answer that reply could not
+    // deliver, exactly as the warm tap paths in `notification-actions.ts` do.
+    // This launcher path builds its own destination, so it has to hand the
+    // answer over here too, or the card it opens starts empty.
+    restoreReplyDraftFromData(data);
     const href = notificationPathForData(data);
     if (href !== null) {
       // Stash the session's destination the same way the warm tap paths do
@@ -798,26 +823,27 @@ const CHANNEL_NAME_KEYS = {
   'followed-sessions-lock-screen': 'notifications.channel.followedSessions',
 } as const;
 
-/** The android channel ids this app posts to and has a translated name for. */
-type MobileAndroidNotificationChannelId = keyof typeof CHANNEL_NAME_KEYS;
+// The name map must cover every channel id the shared list can carry, because
+// the created list is a subset of it: a channel this app creates without a
+// translated name would be created with the wrong label. `satisfies` keeps each
+// value's translation-key literal, which i18n.t requires.
+const channelNameKeys = CHANNEL_NAME_KEYS satisfies Record<AndroidNotificationChannelId, string>;
 
-/** Whether this app creates and posts to the shared channel. */
-function isMobileAndroidChannel(
-  channel: (typeof ANDROID_NOTIFICATION_CHANNELS)[number]
-): channel is (typeof ANDROID_NOTIFICATION_CHANNELS)[number] & {
-  id: MobileAndroidNotificationChannelId;
-} {
-  return channel.id in CHANNEL_NAME_KEYS;
-}
+// The typechecked half of the created-channel contract: the JSDoc type in the
+// plain-JS list is only a cast, so this binding is what fails if it goes away.
+const createdAndroidChannelIds: readonly AndroidNotificationChannelId[] =
+  CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS;
 
 /**
- * The channels this app creates. `ANDROID_NOTIFICATION_CHANNELS` is shared with
- * the push producers, so it can carry a channel for a product this app has no
- * screen for; creating one of those would add a row to the system settings list
- * for a notification the app can never post.
+ * The channels this app creates: the ones `CREATED_ANDROID_NOTIFICATION_CHANNEL_IDS`
+ * names. Membership comes from that list, so the channel writer and the
+ * plain-Node config assertion agree on the set. `ANDROID_NOTIFICATION_CHANNELS`
+ * is shared with the push producers, so it can carry a channel for a product
+ * this app has no screen for; creating one of those would add a row to the
+ * system settings list for a notification the app can never post.
  */
 const MOBILE_ANDROID_NOTIFICATION_CHANNELS = ANDROID_NOTIFICATION_CHANNELS.filter(channel =>
-  isMobileAndroidChannel(channel)
+  createdAndroidChannelIds.includes(channel.id)
 );
 
 /**
@@ -829,7 +855,7 @@ const MOBILE_ANDROID_NOTIFICATION_CHANNELS = ANDROID_NOTIFICATION_CHANNELS.filte
 function androidChannelName(
   channel: (typeof MOBILE_ANDROID_NOTIFICATION_CHANNELS)[number]
 ): string {
-  return i18n.t(CHANNEL_NAME_KEYS[channel.id]);
+  return i18n.t(channelNameKeys[channel.id]);
 }
 
 async function createAndroidNotificationChannels(): Promise<boolean> {

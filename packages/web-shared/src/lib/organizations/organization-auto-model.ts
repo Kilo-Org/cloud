@@ -14,11 +14,18 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
   formatDirectByokModelId,
+  getByokPrivateProviders,
   getDirectByokCatalogModelId,
+  getDirectByokKeyLabel,
   getDirectByokModel,
-  supportsCatalogMode,
+  getDirectByokModelChatApis,
+  servesModelInCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
-import { getByokCredentials } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import {
+  getEnabledByokProviders,
+  type EnabledByokProvider,
+} from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import { readDb, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   KILO_AUTO_BALANCED_MODEL,
@@ -27,6 +34,7 @@ import {
 import { isReleaseToggleEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
 import { TRPCError } from '@trpc/server';
 import { getOrganizationGroupPolicyContext } from '@kilocode/web-shared/lib/organizations/organization-group-policy-context.server';
+import { getEnforcedModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
   evaluateEffectiveModelAccessPolicy,
   getEffectiveModelDecision,
@@ -38,16 +46,21 @@ export {
   isOrganizationAutoTargetModel,
   MAX_ORGANIZATION_AUTO_ROUTES,
 } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
-import { isOrganizationAutoTargetModel } from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
+import {
+  isOrganizationAutoTargetModel,
+  organizationCustomRouterTargetReference,
+} from '@kilocode/web-shared/lib/organizations/organization-auto-model-shared';
 import { ORGANIZATION_AUTO_MODEL_FLAG } from '@kilocode/app-shared/feature-flags';
 import {
   isCustomRouterModelId,
   ORG_CUSTOM_ROUTER_MODEL_PREFIX,
-  parseCustomRouterModelId,
 } from '@kilocode/auto-routing-contracts';
 import { findCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 
 type OrganizationAutoPolicyOrganization = Pick<Organization, 'id' | 'plan' | 'settings'>;
+
+/** The connection the auto-target checks read through: an open transaction, or a replica read. */
+export type OrganizationAutoRead = { tx: DrizzleTransaction } | { fromDb: typeof readDb };
 
 export const DEFAULT_ORGANIZATION_AUTO_MODEL_SETTINGS: OrganizationAutoModelSettings = {
   routes: {},
@@ -100,12 +113,12 @@ export function getOrganizationAutoSettings(
 /** The organization's default model access policy, using the organization settings being validated. */
 async function resolveDefaultModelPolicy(
   organization: OrganizationAutoPolicyOrganization,
-  dbClient: typeof readDb | DrizzleTransaction
+  read: OrganizationAutoRead
 ): Promise<EffectiveOrganizationModelPolicy> {
   const context = await getOrganizationGroupPolicyContext({
     organizationId: organization.id,
     subject: { type: 'defaultAccess' },
-    ...('rollback' in dbClient ? { tx: dbClient } : { fromDb: dbClient }),
+    ...read,
   });
   return evaluateEffectiveModelAccessPolicy({
     ...context,
@@ -127,11 +140,11 @@ async function isAllowedAutoTarget(
   organization: OrganizationAutoPolicyOrganization,
   restrictions: ModelRestrictions,
   modelId: string,
-  dbClient: typeof readDb | DrizzleTransaction
+  read: OrganizationAutoRead
 ): Promise<boolean> {
   if (await createAllowPredicateFromRestrictions(restrictions)(modelId)) return true;
   if (!restrictions.providerAllowList) return false;
-  const policy = await resolveDefaultModelPolicy(organization, dbClient);
+  const policy = await resolveDefaultModelPolicy(organization, read);
   if ((await getEffectiveModelDecision(policy, modelId)).allowed) return true;
   if ((await getAllowedDirectByokCatalogModelIds(organization.id, policy)).has(modelId))
     return true;
@@ -155,9 +168,11 @@ export async function validateOrganizationAutoTarget(
   targetModelId: string,
   options: {
     apiKind?: 'chat_completions' | 'responses' | 'messages';
-    dbClient?: typeof readDb | DrizzleTransaction;
+    read?: OrganizationAutoRead;
   } = {}
 ): Promise<OrganizationAutoTargetValidationResult> {
+  const read = options.read ?? { fromDb: readDb };
+  const connection = 'tx' in read ? read.tx : read.fromDb;
   const rawModelId = targetModelId.trim().toLowerCase();
   const normalizedModelId = normalizeModelId(rawModelId);
 
@@ -184,8 +199,8 @@ export async function validateOrganizationAutoTarget(
   }
 
   if (isCustomRouterModelId(rawModelId)) {
-    const reference = parseCustomRouterModelId(rawModelId);
-    if (reference?.scope !== 'org') {
+    const reference = organizationCustomRouterTargetReference(rawModelId);
+    if (!reference) {
       return {
         kind: 'error',
         message: `Organization Auto route target '${targetModelId}' must be one of this organization's custom routers (${ORG_CUSTOM_ROUTER_MODEL_PREFIX}<slug>).`,
@@ -194,7 +209,7 @@ export async function validateOrganizationAutoTarget(
     const router = await findCustomRouter(
       { type: 'org', id: organization.id },
       reference.slug,
-      options.dbClient ?? readDb
+      connection
     );
     if (!router) {
       return {
@@ -205,27 +220,34 @@ export async function validateOrganizationAutoTarget(
     return { kind: 'ok', modelId: rawModelId };
   }
 
-  const directByokTarget = await getDirectByokModel(rawModelId);
-  if (directByokTarget.provider && directByokTarget.model) {
-    const [credential] = await getByokCredentials(
-      options.dbClient ?? readDb,
-      { type: 'organization', id: organization.id },
-      [directByokTarget.provider.id]
+  let enabledKeys: Promise<EnabledByokProvider[]> | undefined;
+  const loadEnabledKeys = () =>
+    (enabledKeys ??= getEnabledByokProviders(connection, {
+      type: 'organization',
+      id: organization.id,
+    }));
+  const isPrivateProviderTarget = isByokPrivateModelId(rawModelId);
+  // Only the organization's keys know its private providers, whose model ids nobody else can use.
+  const directByokTarget = await getDirectByokModel(
+    rawModelId,
+    isPrivateProviderTarget ? getByokPrivateProviders(await loadEnabledKeys()) : undefined
+  );
+  if (directByokTarget) {
+    const key = (await loadEnabledKeys()).find(
+      candidate => candidate.providerId === directByokTarget.provider.id
     );
-    if (!credential) {
+    if (!key) {
       return {
         kind: 'error',
         message: `Organization Auto route target '${targetModelId}' is unavailable because this organization does not have an enabled BYOK credential for ${directByokTarget.provider.id}.`,
       };
     }
-    const upstream = options.apiKind
-      ? await directByokTarget.provider.resolveUpstream({
-          credential: credential.decryptedAPIKey,
-          model: directByokTarget.model,
-          stream: false,
-        })
-      : null;
-    if (options.apiKind && !upstream?.supportedChatApis.includes(options.apiKind)) {
+    if (
+      options.apiKind &&
+      !getDirectByokModelChatApis(directByokTarget.provider, directByokTarget.model).includes(
+        options.apiKind
+      )
+    ) {
       return {
         kind: 'error',
         message: `Organization Auto route target '${targetModelId}' does not support the ${options.apiKind} API.`,
@@ -233,12 +255,12 @@ export async function validateOrganizationAutoTarget(
     }
     // A catalog-mode key serves the model only under its catalog id, which organization model and
     // provider policies cover, so a stored bespoke target resolves to that id.
-    if (credential.serveCatalogModels && supportsCatalogMode(directByokTarget.provider.id)) {
+    if (servesModelInCatalogMode(key, directByokTarget.provider, directByokTarget.model)) {
       const catalogModelId = await getDirectByokCatalogModelId(directByokTarget.model);
       if (!catalogModelId) {
         return {
           kind: 'error',
-          message: `Organization Auto route target '${targetModelId}' is unavailable because this organization's ${directByokTarget.provider.id} key uses Kilo catalog model IDs and this model has no catalog ID.`,
+          message: `Organization Auto route target '${targetModelId}' is unavailable because this organization's ${getDirectByokKeyLabel(directByokTarget.provider)} uses Kilo catalog model IDs and this model has no catalog ID.`,
         };
       }
       return validateOrganizationAutoTarget(organization, catalogModelId, options);
@@ -248,6 +270,12 @@ export async function validateOrganizationAutoTarget(
       modelId: formatDirectByokModelId(directByokTarget.provider, directByokTarget.model),
     };
   }
+  if (isPrivateProviderTarget) {
+    return {
+      kind: 'error',
+      message: `Organization Auto route target '${targetModelId}' is unavailable because no enabled private provider of this organization serves it.`,
+    };
+  }
 
   const restrictions = {
     requireModelInCurrentSnapshot: organization.plan === 'enterprise',
@@ -255,6 +283,7 @@ export async function validateOrganizationAutoTarget(
       organization.plan === 'enterprise' ? organization.settings.provider_allow_list : undefined,
     modelDenyList:
       organization.plan === 'enterprise' ? (organization.settings.model_deny_list ?? []) : [],
+    modelAllowList: getEnforcedModelAllowList(organization),
   };
 
   if (normalizedModelId.startsWith('kilo-auto/')) {
@@ -277,7 +306,13 @@ export async function validateOrganizationAutoTarget(
 
   let models;
   try {
-    models = await getEnhancedOpenRouterModels({ countryCode: null });
+    // The catalog's model-stats snapshot follows the seam only when the caller names one: a
+    // transaction caller reads the primary, and a replica read sends the snapshot to that replica.
+    // A caller that names no seam keeps the catalog's documented primary default.
+    models = await getEnhancedOpenRouterModels({
+      countryCode: null,
+      fromDb: options.read && 'fromDb' in options.read ? options.read.fromDb : undefined,
+    });
   } catch {
     return {
       kind: 'error',
@@ -293,14 +328,7 @@ export async function validateOrganizationAutoTarget(
     };
   }
 
-  if (
-    !(await isAllowedAutoTarget(
-      organization,
-      restrictions,
-      catalogModel.id,
-      options.dbClient ?? readDb
-    ))
-  ) {
+  if (!(await isAllowedAutoTarget(organization, restrictions, catalogModel.id, read))) {
     return {
       kind: 'error',
       message: `Organization Auto route target '${targetModelId}' is not allowed by the organization's model policy.`,

@@ -1,5 +1,5 @@
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   kiloclaw_admin_audit_logs,
@@ -7,6 +7,7 @@ import {
   kiloclaw_subscriptions,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
+import type Stripe from 'stripe';
 
 import { LEGACY_KILOCLAW_PRICE_VERSION } from '@kilocode/db';
 import {
@@ -17,6 +18,11 @@ import {
 
 const actor = { id: 'admin-stop-renewal', email: 'admin@example.com', name: 'Admin' };
 const stripeRequestOptions = { timeout: expect.any(Number), maxNetworkRetries: 0 };
+
+let stripeClient: Stripe;
+beforeAll(async () => {
+  stripeClient = await getStripeClient();
+});
 
 describe('stopKiloClawStripeRenewal', () => {
   beforeEach(async () => {

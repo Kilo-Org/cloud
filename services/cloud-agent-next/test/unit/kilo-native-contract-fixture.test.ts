@@ -62,6 +62,7 @@ type Contract = {
     sessionListPage: PageFixture<KiloSdkSessionInfo>;
     messagePage: PageFixture<KiloSdkStoredMessage>;
     liveRuntimeUnavailable: { status: number; body: { error: string; message: string } };
+    workspaceStopRetry: { status: number; body: { error: string; message: string } };
   };
 };
 
@@ -108,8 +109,8 @@ const messages: KiloSdkStoredMessage[] = [
 ];
 const nextCursor = encodeKiloSdkMessagesCursor({ id: 'msg_user_1', time: 110 });
 
-function facadeFixture() {
-  const answer = vi.fn(async () => 'delivered' as const);
+function facadeFixture(options: { workspaceStopRetry?: true } = {}) {
+  const answer = vi.fn(async () => 'sent' as const);
   const listCloudAgentRootSessions = vi.fn(async () => ({
     items: [listedSession],
     nextCursor: 'internal-list-cursor',
@@ -135,7 +136,14 @@ function facadeFixture() {
         },
       })),
     },
-    SANDBOX_SESSION: { idFromName: vi.fn(), get: vi.fn(() => ({ answer })) },
+    SANDBOX_SESSION: {
+      idFromName: vi.fn(),
+      get: vi.fn(() => ({
+        answer,
+        getSessionHistorySource: vi.fn(async () => 'v1'),
+        stop: async () => ({ state: 'workspace-stop-retry' as const }),
+      })),
+    },
   } as unknown as Env;
   const deps = {
     resolveRootSessionForKiloSession: vi.fn(async () => ({ cloudAgentSessionId })),
@@ -154,7 +162,9 @@ function facadeFixture() {
       compatibilityDelivery: 'queued',
       messageId: 'msg_user_1',
     })),
-    interruptPrompt: vi.fn(async () => ({ success: true })),
+    ...(options.workspaceStopRetry
+      ? {}
+      : { interruptPrompt: vi.fn(async () => ({ success: true })) }),
     openNativeTail: vi.fn<NonNullable<KiloFacadeRequestDeps['openNativeTail']>>(async () => ({
       kind: 'open',
       tail: { run: async () => undefined, close: () => undefined },
@@ -409,6 +419,16 @@ describe('kilo native contract fixture', () => {
     );
     expect(response.status).toBe(contract.fixtures.liveRuntimeUnavailable.status);
     await expect(response.json()).resolves.toEqual(contract.fixtures.liveRuntimeUnavailable.body);
+  });
+
+  it('records the native abort retry conflict body', async () => {
+    const { contract } = await loadContract();
+    const fixture = facadeFixture({ workspaceStopRetry: true });
+    const response = await fixture.handle(
+      new Request(`http://worker.test/kilo/session/${kiloSessionId}/abort`, { method: 'POST' })
+    );
+    expect(response.status).toBe(contract.fixtures.workspaceStopRetry.status);
+    await expect(response.json()).resolves.toEqual(contract.fixtures.workspaceStopRetry.body);
   });
 
   it('describes the public directory and base path the facade uses', async () => {

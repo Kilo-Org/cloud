@@ -26,7 +26,9 @@ import {
   planTunnelRestart,
   writePersistedPortOffset,
 } from './services';
+
 import { buildStartCommand } from './runner';
+import { restartSelection } from './manifest';
 import { LOCAL_FAKE_LLM_ADMIN_TOKEN } from '../../services/cloud-agent-next/test/e2e/fake-llm-admin';
 import { LOCAL_E2E_INTERNAL_API_SECRET } from '../../services/cloud-agent-next/test/e2e/e2e-internal-secret';
 
@@ -218,6 +220,67 @@ test('runs the AI gateway app with the core services', () => {
   ]);
   assert.deepEqual(service.dependsOn, ['postgres', 'redis', 'redis-http']);
   assert.ok(resolveGroups(getAlwaysOnGroupIds()).includes('ai-gateway'));
+});
+
+test('a restart derives its selection from the manifest the stack wrote', () => {
+  // Covers `restartSelection`, the derivation `dev:restart` uses, and the command
+  // it feeds: the same `buildStartCommand` output a relaunch types into the pane
+  // and a recreate rebuilds from.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-manifest-selection-'));
+  try {
+    fs.mkdirSync(path.join(root, 'dev', 'logs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'dev', 'logs', 'manifest.json'),
+      JSON.stringify({
+        session: 'kilo-dev-test',
+        portOffset,
+        wranglerRegistryPath: path.join(root, 'dev', 'logs', 'wrangler-registry.json'),
+        services: [{ name: 'nextjs', port: 3000 + portOffset, group: 'core', type: 'nextjs' }],
+      })
+    );
+
+    assert.deepEqual(restartSelection(root), ['nextjs']);
+    assert.equal(
+      buildStartCommand('nextjs', restartSelection(root)),
+      buildStartCommand('nextjs', resolveTargets(['app']))
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a restart without a manifest derives the always-on core selection', () => {
+  // A start interrupted before `writeManifest` (dev/logs cleared, crash) leaves
+  // a live session with no record of what it started. Every start runs the
+  // always-on core group, so the fallback derives that selection.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-manifest-missing-'));
+  try {
+    const fallback = restartSelection(root);
+    assert.ok(Array.isArray(fallback));
+    assert.ok(fallback.length > 0);
+    assert.deepEqual(fallback, resolveGroups(getAlwaysOnGroupIds()));
+    assert.ok(fallback.includes('nextjs'));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an empty manifest services list derives the fallback like a missing file', () => {
+  // `readManifest` accepts `{ services: [] }`; an empty selection is just as
+  // useless to command-building as no manifest — and a start interrupted after
+  // mkdir but before the entries were appended can leave one. Take the core
+  // selection then too.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-manifest-empty-'));
+  try {
+    fs.mkdirSync(path.join(root, 'dev', 'logs'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'dev', 'logs', 'manifest.json'),
+      JSON.stringify({ session: 'kilo-dev-test', portOffset, services: [] })
+    );
+    assert.deepEqual(restartSelection(root), resolveGroups(getAlwaysOnGroupIds()));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('starts the BYOK KMS service on its own port before the web app', () => {

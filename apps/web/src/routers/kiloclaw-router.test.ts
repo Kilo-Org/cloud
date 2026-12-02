@@ -9,7 +9,6 @@ process.env.STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID ||= 'price_legacy_commit'
 process.env.STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID ||= 'price_current_standard';
 process.env.STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID ||= 'price_current_commit';
 process.env.KILOCLAW_API_URL ||= 'https://claw.test';
-process.env.INTERNAL_API_SECRET ||= 'test-secret';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
@@ -59,7 +58,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
     billingPortal: { sessions: { create: jest.fn() } },
     invoices: { list: jest.fn() },
   };
-  return { client: stripeMock };
+  return { getStripeClient: async () => stripeMock };
 });
 
 jest.mock('@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server', () => ({
@@ -104,7 +103,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   return {
     ...actual,
     KILOCLAW_API_URL: 'https://claw.test',
-    INTERNAL_API_SECRET: 'test-secret',
+    KILOCLAW_LEGACY_WORKER_URL: 'https://claw.test',
   };
 });
 
@@ -188,6 +187,17 @@ let createCaller: (ctx: { user: Awaited<ReturnType<typeof insertTestUser>> }) =>
 const kiloclawClientMock = jest.requireMock<KiloClawClientMock>(
   '@/lib/kiloclaw/kiloclaw-internal-client'
 );
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 beforeAll(async () => {
   const mod = await import('@/routers/kiloclaw-router');

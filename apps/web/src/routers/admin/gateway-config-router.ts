@@ -3,16 +3,28 @@ import {
   GatewayConfigSchema,
   GatewayConfigInputSchema,
   DEFAULT_GATEWAY_CONFIG,
-  OrganizationFeaturesInputSchema,
+  OrganizationFeaturesCompatibleInputSchema,
+  AnthropicUserProfilesSettingsInputSchema,
+  GatewayAnthropicUserProfilesConfigSchema,
+  EnkryptLimitsInputSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import type {
+  AnthropicUserProfilesSettings,
+  EnkryptLimits,
   GatewayConfig,
   OrganizationFeatures,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { readOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { ai_gateway_config, organizations } from '@kilocode/db/schema';
+import { readEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
+import { readAnthropicUserProfilesSettings } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/settings';
+import {
+  ai_gateway_config,
+  anthropic_user_profile_deletions,
+  organizations,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { TRPCError } from '@trpc/server';
+import { desc, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
 
 async function readConfig(): Promise<GatewayConfig> {
   try {
@@ -44,26 +56,29 @@ export const adminGatewayConfigRouter = createTRPCRouter({
     return readConfig();
   }),
 
-  set: adminProcedure.input(GatewayConfigInputSchema).mutation(async ({ input, ctx }) => {
-    const config: GatewayConfig = {
-      vercel_routing_opt_out_models: input.vercel_routing_opt_out_models,
-      updated_at: new Date().toISOString(),
-      updated_by: ctx.user.id,
-      updated_by_email: ctx.user.google_user_email,
-      note: input.note,
-    };
-    await mergeIntoConfig(config);
-    return config;
-  }),
+  set: adminProcedure
+    .meta({ adminAudit: { kind: 'declarative', action: 'gateway_config.set' } })
+    .input(GatewayConfigInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      const config: GatewayConfig = {
+        vercel_routing_opt_out_models: input.vercel_routing_opt_out_models,
+        updated_at: new Date().toISOString(),
+        updated_by: ctx.user.id,
+        updated_by_email: ctx.user.google_user_email,
+        note: input.note,
+      };
+      await mergeIntoConfig(config);
+      return config;
+    }),
 
   getOrganizationFeatures: adminProcedure.query(async () => {
     return readOrganizationFeatures(db);
   }),
 
   previewOrganizationFeatures: adminProcedure
-    .input(OrganizationFeaturesInputSchema)
+    .input(OrganizationFeaturesCompatibleInputSchema)
     .query(async ({ input }) => {
-      const organizationIds = [...new Set(Object.values(input).flat())];
+      const organizationIds = [...new Set(Object.values(input).flatMap(ids => ids ?? []))];
       if (organizationIds.length === 0) return [];
 
       const rows = await db
@@ -83,10 +98,91 @@ export const adminGatewayConfigRouter = createTRPCRouter({
     }),
 
   setOrganizationFeatures: adminProcedure
-    .input(OrganizationFeaturesInputSchema)
+    .meta({
+      adminAudit: { kind: 'declarative', action: 'gateway_config.organization_features.set' },
+    })
+    .input(OrganizationFeaturesCompatibleInputSchema)
     .mutation(async ({ input }) => {
-      const organization_features: OrganizationFeatures = input;
+      const orgPermissionPolicy =
+        input.org_permission_policy ?? (await readOrganizationFeatures(db)).org_permission_policy;
+      const organization_features: OrganizationFeatures = {
+        byok_private_providers: input.byok_private_providers,
+        enkrypt_output_guardrail: input.enkrypt_output_guardrail,
+        gateway_settings: input.gateway_settings,
+        org_permission_policy: orgPermissionPolicy,
+      };
       await mergeIntoConfig({ organization_features });
       return organization_features;
     }),
+
+  getEnkryptLimits: adminProcedure.query(async () => {
+    return readEnkryptLimits(db);
+  }),
+
+  setEnkryptLimits: adminProcedure
+    .meta({ adminAudit: { kind: 'declarative', action: 'gateway_config.enkrypt_limits.set' } })
+    .input(EnkryptLimitsInputSchema)
+    .mutation(async ({ input }) => {
+      const enkrypt: EnkryptLimits = input;
+      await mergeIntoConfig({ enkrypt });
+      return enkrypt;
+    }),
+
+  getAnthropicUserProfiles: adminProcedure.query(async () => {
+    return readAnthropicUserProfilesSettings(db);
+  }),
+
+  setAnthropicUserProfiles: adminProcedure
+    .meta({
+      adminAudit: { kind: 'declarative', action: 'gateway_config.anthropic_user_profiles.set' },
+    })
+    .input(AnthropicUserProfilesSettingsInputSchema)
+    .mutation(async ({ input }) => {
+      const anthropic_user_profiles: AnthropicUserProfilesSettings = {
+        ...input,
+        revision: input.revision + 1,
+      };
+      await db.transaction(async tx => {
+        await tx.insert(ai_gateway_config).values({ id: 1 }).onConflictDoNothing();
+        const [row] = await tx
+          .select({ config: ai_gateway_config.config })
+          .from(ai_gateway_config)
+          .where(eq(ai_gateway_config.id, 1))
+          .for('update');
+        const current = GatewayAnthropicUserProfilesConfigSchema.parse(
+          row?.config ?? {}
+        ).anthropic_user_profiles;
+        if (current.revision !== input.revision) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message:
+              'The settings changed since you loaded them. Reload and apply your change again.',
+          });
+        }
+        await tx
+          .update(ai_gateway_config)
+          .set({
+            config: sql`${ai_gateway_config.config} || ${JSON.stringify({ anthropic_user_profiles })}::jsonb`,
+          })
+          .where(eq(ai_gateway_config.id, 1));
+      });
+      return anthropic_user_profiles;
+    }),
+
+  listAnthropicUserProfileDeletions: adminProcedure.query(async () => {
+    return db
+      .select()
+      .from(anthropic_user_profile_deletions)
+      .where(
+        or(
+          isNull(anthropic_user_profile_deletions.deleted_at),
+          gte(anthropic_user_profile_deletions.deleted_at, sql`now() - interval '30 days'`)
+        )
+      )
+      .orderBy(
+        sql`${anthropic_user_profile_deletions.deleted_at} desc nulls first`,
+        desc(anthropic_user_profile_deletions.queued_at)
+      )
+      .limit(500);
+  }),
 });

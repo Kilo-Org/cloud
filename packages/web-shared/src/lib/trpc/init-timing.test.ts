@@ -90,6 +90,15 @@ describe('timingMiddleware', () => {
     expect(lines()[0]).toMatchObject({ client: 'mobile', userId: 'u1' });
   });
 
+  test('logs a verified UTS bearer mobile line without its raw userId', async () => {
+    await runTiming({ ctx: { ...mobileCtx(), userBearerFamily: 'uts' } });
+
+    expect(logSpy).toHaveBeenCalledTimes(1);
+    const [line] = lines();
+    expect(line).toMatchObject({ type: 'trpc_timing', client: 'mobile', path: 'user.getMe' });
+    expect(line).not.toHaveProperty('userId');
+  });
+
   test('emits nothing for a non-mobile request at rate 0', async () => {
     process.env.TRPC_TIMING_SAMPLE_RATE = '0';
 

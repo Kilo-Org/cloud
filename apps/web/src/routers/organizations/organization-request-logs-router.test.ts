@@ -998,7 +998,6 @@ describe('organizations.requestLogs trpc router', () => {
           user: { id: owner.id, name: owner.google_user_name, email: owner.google_user_email },
           session_id: null,
           request_id: null,
-          model: null,
           api_kind: 'responses',
           outcome: 'error',
           fired_detectors: [],
@@ -1012,7 +1011,6 @@ describe('organizations.requestLogs trpc router', () => {
           user: { id: member.id, name: member.google_user_name, email: member.google_user_email },
           session_id: 'ses_enkrypt_blocked',
           request_id: blocked.microdollar_usage_id,
-          model: null,
           api_kind: 'messages',
           outcome: 'blocked',
           fired_detectors: ['pii', 'toxicity'],
@@ -1026,7 +1024,6 @@ describe('organizations.requestLogs trpc router', () => {
           user: { id: owner.id, name: owner.google_user_name, email: owner.google_user_email },
           session_id: null,
           request_id: usage.id,
-          model: 'kilo-auto/balanced',
           api_kind: 'chat_completions',
           outcome: 'allowed',
           fired_detectors: [],
@@ -1146,24 +1143,6 @@ describe('organizations.requestLogs trpc router', () => {
         errored.id,
       ]);
     });
-
-    it("does not return another organization's model for a linked request", async () => {
-      const lookups = await enkryptLookups();
-      const otherOrgUsage = usageRow({ organization_id: otherOrganization.id });
-      await db.insert(microdollar_usage).values(otherOrgUsage);
-      const call = enkryptRow(lookups, {
-        organization_id: organization.id,
-        microdollar_usage_id: otherOrgUsage.id,
-      });
-      await db.insert(enkrypt_usage).values(call);
-
-      const caller = await createCallerForUser(owner.id);
-      const result = await caller.organizations.requestLogs.listEnkryptUsage({
-        organizationId: organization.id,
-      });
-
-      expect(result).toMatchObject([{ id: call.id, request_id: otherOrgUsage.id, model: null }]);
-    });
   });
 
   describe('getEnkryptRequestDetails', () => {
@@ -1281,7 +1260,7 @@ describe('organizations.requestLogs trpc router', () => {
         provider: 'DeepInfra',
         cost_microdollars: 4_200,
       });
-      expect(result.calls).toMatchObject([{ model: 'kilo-auto/balanced', outcome: 'allowed' }]);
+      expect(result.calls).toMatchObject([{ request_id: usage.id, outcome: 'allowed' }]);
     });
   });
 

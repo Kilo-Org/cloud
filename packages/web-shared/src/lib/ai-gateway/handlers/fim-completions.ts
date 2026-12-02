@@ -1,4 +1,5 @@
-import { MISTRAL_API_KEY, INCEPTION_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import z from 'zod';
@@ -8,10 +9,10 @@ import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayUserFromAuth } from './gateway-bearer';
 import {
   countAndStoreFimUsage,
+  credentialUnreadableResponse,
   extractFimPromptInfo,
   extractHeaderAndLimitLength,
   invalidRequestResponse,
@@ -57,7 +58,6 @@ import {
 // must be routed to codestral.mistral.ai instead.
 const MISTRAL_LA_PLATEFORME_FIM_URL = 'https://api.mistral.ai/v1/fim/completions';
 const MISTRAL_CODESTRAL_FIM_URL = 'https://codestral.mistral.ai/v1/fim/completions';
-const INCEPTION_FIM_URL = 'https://api.inceptionlabs.ai/v1/fim/completions';
 const FIM_MAX_TOKENS_LIMIT = 1000;
 
 function resolveFimProvider(model: string): {
@@ -72,18 +72,8 @@ function resolveFimProvider(model: string): {
   };
 }
 
-function resolveFimUpstreamUrl(provider: FimProvider, usingCodestralByok: boolean): string {
-  if (provider === 'inception') return INCEPTION_FIM_URL;
+function resolveFimUpstreamUrl(usingCodestralByok: boolean): string {
   return usingCodestralByok ? MISTRAL_CODESTRAL_FIM_URL : MISTRAL_LA_PLATEFORME_FIM_URL;
-}
-
-function getSystemApiKey(provider: FimProvider): string | null {
-  switch (provider) {
-    case 'mistral':
-      return MISTRAL_API_KEY || null;
-    case 'inception':
-      return INCEPTION_API_KEY || null;
-  }
 }
 
 const FIMRequestBody = z.object({
@@ -103,10 +93,10 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const requesBodyTextPromise = request.text();
 
   const authSpan = startInactiveSpan({ name: 'auth-check' });
-  const caller = resolveGatewayCaller(
-    await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }),
-    { allowAnonymous: false, passThroughAuthFailure: true }
-  );
+  const caller = resolveGatewayCaller(await getGatewayUserFromAuth(request.headers), {
+    allowAnonymous: false,
+    passThroughAuthFailure: true,
+  });
   authSpan.end();
   if (caller.kind === 'rejected') return caller.response;
   const { user, organizationId } = caller;
@@ -164,15 +154,17 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   // Extract properties for usage context
   const promptInfo = extractFimPromptInfo(requestBody);
 
-  const byokProviderKeys: UserByokProviderId[] =
-    fimProvider === 'mistral' ? ['codestral', 'mistral'] : ['inception'];
+  const byokProviderKeys: UserByokProviderId[] = ['codestral', 'mistral'];
 
   const userByok = organizationId
     ? await getBYOKforOrganization(readDb, organizationId, byokProviderKeys)
     : await getBYOKforUser(readDb, user.id, byokProviderKeys);
-  const userByokEntry = byokProviderKeys
-    .map(providerId => userByok?.find(entry => entry.providerId === providerId))
-    .find(entry => entry !== undefined);
+  if (userByok.kind === 'unreadable') return credentialUnreadableResponse('byok');
+  // Keys arrive in `BYOK_KEY_ORDER`, so the key the owner ranked first serves the model; its
+  // provider also selects the upstream host.
+  const userByokEntry = userByok.credentials.find(entry =>
+    byokProviderKeys.includes(entry.providerId)
+  );
 
   const usageContext: MicrodollarUsageContext = {
     ...usageBase.context,
@@ -223,9 +215,16 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   // (https://openrouter.ai/docs/guides/privacy/provider-logging). A new supported model must
   // carry the same classification.
 
-  const systemKey = getSystemApiKey(fimProvider);
-  const apiKey = userByokEntry?.decryptedAPIKey ?? systemKey;
-  const upstreamUrl = resolveFimUpstreamUrl(fimProvider, userByokEntry?.providerId === 'codestral');
+  let apiKey: string;
+  try {
+    apiKey = providerApiKeyHeaderValue(
+      userByokEntry?.decryptedAPIKey ?? (await readServerSecret('MISTRAL_API_KEY')),
+      'raw'
+    );
+  } catch {
+    return temporarilyUnavailableResponse();
+  }
+  const upstreamUrl = resolveFimUpstreamUrl(userByokEntry?.providerId === 'codestral');
 
   if (!apiKey) {
     return NextResponse.json(
@@ -260,7 +259,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const bodyForUpstream = {
     ...requestBody,
     model: upstreamModel,
-    // Inception reports usage in a stream only when asked. Mistral always does and accepts it.
+    // Mistral reports usage in a stream without being asked, and accepts the option.
     ...(requestBody.stream ? { stream_options: { include_usage: true } } : {}),
   };
 
@@ -272,6 +271,7 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     body: bodyForUpstream,
     signal: request.signal,
     vercelRequestId: extractHeaderAndLimitLength(request, 'x-vercel-id'),
+    requestErrorMessage: 'FIM provider request failed',
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
   const ttfbMs = Math.max(0, Math.round(performance.now() - requestStartedAt));

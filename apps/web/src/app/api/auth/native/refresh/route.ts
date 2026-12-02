@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { rotateRefreshToken } from '@/lib/auth/device-sessions';
+import { credentialIssuanceRecorder } from '@/lib/auth/credential-issuance-receipts';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
 const requestSchema = z.object({
@@ -34,7 +35,8 @@ export const POST = withRestTiming('/api/auth/native/refresh', async (request: R
     return NextResponse.json({ error: result.error }, { status: 401 });
   }
 
-  return NextResponse.json(
+  // The rotation committed and signed the new pair before this response exists.
+  const response = NextResponse.json(
     {
       token: result.token,
       refreshToken: result.refreshToken,
@@ -42,4 +44,9 @@ export const POST = withRestTiming('/api/auth/native/refresh', async (request: R
     },
     { status: 200 }
   );
+  const record = credentialIssuanceRecorder();
+  if (record) {
+    await record({ route: 'native_refresh', returnedRefresh: true });
+  }
+  return response;
 });

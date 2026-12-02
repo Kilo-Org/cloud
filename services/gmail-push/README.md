@@ -29,7 +29,10 @@ Push requests are authenticated via **Google OIDC JWT** (mandatory). The Pub/Sub
 
 ```bash
 pnpx wrangler secrets-store secret create 342a86d9e3a94da698e82d0c6e2a36f0 --name INTERNAL_API_SECRET_PROD --scopes workers
+cp .dev.vars.example .dev.vars
 ```
+
+Production serves `INTERNAL_API_SECRET` from STS only. `.dev.vars` sets `WORKER_ENV=development`, which keeps local `wrangler dev` on the Secrets Store binding above, since no local STS runs.
 
 ### Running Tests
 
@@ -51,25 +54,25 @@ Requires: kiloclaw worker running locally, a provisioned bot on Fly with the gma
 **Terminal 1** - Run kiloclaw worker locally:
 
 ```bash
-cd kiloclaw && wrangler dev --env dev
+cd services/kiloclaw && wrangler dev
 ```
 
-**Terminal 2** - Run this worker locally (service binding auto-discovers local kiloclaw):
+**Terminal 2** - Run this worker locally (service binding auto-discovers local kiloclaw). It reads the `.dev.vars` from Local Secrets Setup, so it never reads an STS bundle. Pass no `--env`: the config declares no environments, so Wrangler refuses one.
 
 ```bash
-cd cloudflare-gmail-push && wrangler dev --env dev
+cd services/gmail-push && wrangler dev
 ```
 
 **Terminal 3** - Expose via CF tunnel:
 
 ```bash
-cloudflared tunnel --url http://localhost:8787
+cloudflared tunnel --url http://localhost:8806
 ```
 
 **Push the controller image** (needed for the Fly machine to have the gmail-push route):
 
 ```bash
-cd kiloclaw && ./scripts/push-dev.sh kiloclaw-machines-dev
+cd services/kiloclaw && ./scripts/push-dev.sh kiloclaw-machines-dev
 ```
 
 **Connect Google account** with Pub/Sub setup, passing the tunnel URL to the setup container:
@@ -96,33 +99,20 @@ If you restart `cloudflared`, rerun the setup container with the new tunnel URL.
 
 ## Deployment
 
-### Development
+Production only: `deploy-workers.yml` runs `wrangler deploy` and deploys `cloudflare-gmail-push`. `wrangler.jsonc` declares an empty `env`, so there is no dev or staging Worker and any `--env` fails.
 
-```bash
-wrangler deploy --env dev
-```
-
-Deploys to: `cloudflare-gmail-push-dev`
-
-### Production
-
-```bash
-wrangler deploy
-```
-
-Deploys to: `cloudflare-gmail-push`
-
-## Secrets (via Secrets Store)
+## Secrets
 
 | Secret | Description |
 |---|---|
-| `INTERNAL_API_SECRET` | Shared secret for service binding auth |
+| `INTERNAL_API_SECRET` | Shared secret for service binding auth, served by the `STS` binding in production; the Secrets Store binding stays bound for rollback and local dev |
 
 ## Environment Variables
 
 | Variable | Description |
 |---|---|
 | `OIDC_AUDIENCE_BASE` | Base URL for per-user OIDC audience claim validation |
+| `WORKER_ENV` | `production` (the deployed Worker) serves every secret read from the STS bundle, never the Secrets Store, and logs `gmail_push_secret_source_read` once per isolate on the first non-empty value; `development` (local `.dev.vars`) reads the Secrets Store binding; any other value refuses every read |
 
 ## Service Bindings
 

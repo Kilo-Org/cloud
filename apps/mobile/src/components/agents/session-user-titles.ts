@@ -2,8 +2,10 @@ import { useSyncExternalStore } from 'react';
 import { z } from 'zod';
 
 import { chainSave } from '@/lib/hooks/save-chain';
+import { ProtectedDataUnavailableError } from '@/lib/protected-data';
 import { USER_SESSION_TITLES_KEY } from '@/lib/storage-keys';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { isKeychainInteractionRefused } from '@/lib/telemetry/secure-store-events';
 
 /**
  * Durable record of the titles the app's own rename flow wrote for sessions
@@ -213,6 +215,9 @@ async function hydrate(): Promise<void> {
       // the life of the module.
       if (hydrationAttempt === attempt) {
         hydrationPromise = null;
+      }
+      if (error instanceof ProtectedDataUnavailableError || isKeychainInteractionRefused(error)) {
+        return;
       }
       captureTelemetry({
         error,

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { type ConfigPatch, PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
+import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 
 import { useReviewConfig, useSaveReviewConfig, useToggleReviewer } from './use-code-reviewer';
@@ -16,7 +17,7 @@ type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
   onMutate?: (vars: unknown) => Promise<unknown> | unknown;
   onError?: (error: unknown, vars?: unknown, context?: unknown) => void;
-  onSettled?: () => void;
+  onSettled?: () => Promise<void> | void;
   onSuccess?: (data: unknown) => void;
   scope?: { id: string };
 };
@@ -54,6 +55,16 @@ const cancelQueriesMock = vi.fn();
 const getQueryDataMock = vi.fn();
 const setQueryDataMock = vi.fn();
 const toastErrorMock = vi.fn();
+const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+
+// One object for every `useQueryClient` call, so an assertion can name the
+// client the hook handed the reconcile.
+const queryClientMock = {
+  cancelQueries: cancelQueriesMock,
+  getQueryData: getQueryDataMock,
+  setQueryData: setQueryDataMock,
+  invalidateQueries: invalidateQueriesMock,
+};
 
 let lastCapturedOptions: MutationOptions | null = null;
 const queryCalls: { queryKey?: unknown[]; enabled?: boolean }[] = [];
@@ -67,14 +78,18 @@ vi.mock('@tanstack/react-query', () => ({
     queryCalls.push(options);
     return { data: undefined };
   },
-  useQueryClient: () => ({
-    cancelQueries: cancelQueriesMock,
-    getQueryData: getQueryDataMock,
-    setQueryData: setQueryDataMock,
-    invalidateQueries: invalidateQueriesMock,
-  }),
+  useQueryClient: () => queryClientMock,
   hashKey: (key: unknown) => JSON.stringify(key),
 }));
+
+// `use-code-reviewer` settles its writes through `settleReviewerWrite`, which
+// reconciles the organization audit log for an organization scope. Only that
+// one export is replaced, so the rest of the module stays real and the call is
+// recorded without touching a query cache this suite never builds.
+vi.mock('@/lib/query/infinite-retention', async importOriginal => {
+  const actual = await importOriginal<typeof InfiniteRetentionModule>();
+  return { ...actual, reconcileFirstPage: reconcileFirstPageMock };
+});
 
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -120,13 +135,35 @@ vi.mock('@/lib/trpc', () => ({
 }));
 
 vi.mock('@/lib/a11y/announcing-toast', () => ({
-  announcingToast: { error: (msg: string) => toastErrorMock(msg) },
+  // Mirrors the adapter: the options argument reaches the toast only when the
+  // caller passed one, so a bare-copy call stays a one-argument call.
+  announcingToast: {
+    error: (msg: string, options?: unknown) =>
+      options === undefined ? toastErrorMock(msg) : toastErrorMock(msg, options),
+  },
+}));
+
+// The reader's role lives behind `@/lib/trial-refusal`, whose hooks reach
+// expo-router and the organization query chain; the pure project has no Expo
+// build, so the two hooks are stubbed and driven per test.
+const billing = vi.hoisted(() => ({
+  canManage: false,
+  action: undefined as { label: string; onPress: () => void } | undefined,
+}));
+vi.mock('@/lib/trial-refusal', () => ({
+  useCanManageBilling: () => billing.canManage,
+  useBillingAction: () => billing.action,
+  useTrialRefusalAction: (isRefusal: boolean) => (isRefusal ? billing.action : undefined),
 }));
 
 // use-code-reviewer.ts re-exports from use-reviewer-permission, which
 // imports `useRouter` from expo-router. Loading the real module in node
 // blows up on the expo-router source map, so stub just the surface the
 // re-export's transitive imports actually reach.
+// The reviewer permission hook now observes the shared memberships read, whose
+// owner gates it on the auth token; this suite exercises config writes, not the
+// role read.
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
 }));
@@ -173,6 +210,9 @@ beforeEach(() => {
   getQueryDataMock.mockReset();
   setQueryDataMock.mockReset();
   toastErrorMock.mockReset();
+  reconcileFirstPageMock.mockClear();
+  billing.canManage = false;
+  billing.action = undefined;
   // Default: each patch mutate resolves to a successful payload. Tests
   // override per-case when they need a different outcome.
   personalPatchMutateMock.mockResolvedValue({ success: true, webhookSync: null });
@@ -524,6 +564,69 @@ describe('useSaveReviewConfig onError', () => {
     expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.organizationTrialEnded'));
     expect(toastErrorMock).not.toHaveBeenCalledWith(ORGANIZATION_TRIAL_EXPIRED_MESSAGE);
   });
+
+  it('offers a billing role the plan step beside the copy that offers it', async () => {
+    billing.canManage = true;
+    billing.action = {
+      label: i18n.t('organization.hub.manageBilling'),
+      onPress: vi.fn<() => void>(),
+    };
+    orgPatchMutateMock.mockReset();
+    orgPatchMutateMock.mockRejectedValue(
+      makeServerError('FORBIDDEN', ORGANIZATION_TRIAL_EXPIRED_MESSAGE)
+    );
+    const opts = getSaveOptions('org-1', 'github');
+
+    try {
+      await opts.mutationFn?.({ focusAreas: ['bugs'] });
+    } catch (error) {
+      opts.onError?.(error);
+    }
+
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.organizationTrialEndedBilling'), {
+      action: { label: billing.action.label, onClick: billing.action.onPress },
+    });
+    expect(toastErrorMock).not.toHaveBeenCalledWith(i18n.t('common.organizationTrialEnded'));
+  });
+
+  it('keeps the copy and no step for a member of the organization', async () => {
+    orgPatchMutateMock.mockReset();
+    orgPatchMutateMock.mockRejectedValue(
+      makeServerError('FORBIDDEN', ORGANIZATION_TRIAL_EXPIRED_MESSAGE)
+    );
+    const opts = getSaveOptions('org-1', 'github');
+
+    try {
+      await opts.mutationFn?.({ focusAreas: ['bugs'] });
+    } catch (error) {
+      opts.onError?.(error);
+    }
+
+    // One argument: no step rides a refusal this reader cannot take.
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.organizationTrialEnded'));
+    expect(toastErrorMock.mock.calls[0]).toHaveLength(1);
+  });
+
+  it('offers the plan step only for the trial refusal, not for another refusal on the same role', async () => {
+    billing.canManage = true;
+    billing.action = {
+      label: i18n.t('organization.hub.manageBilling'),
+      onPress: vi.fn<() => void>(),
+    };
+    orgPatchMutateMock.mockReset();
+    orgPatchMutateMock.mockRejectedValue(makeServerError('FORBIDDEN', 'Not a reviewer manager'));
+    const opts = getSaveOptions('org-1', 'github');
+
+    try {
+      await opts.mutationFn?.({ focusAreas: ['bugs'] });
+    } catch (error) {
+      opts.onError?.(error);
+    }
+
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('codeReviewer.configSaveFailed'));
+    expect(toastErrorMock.mock.calls[0]).toHaveLength(1);
+  });
 });
 
 describe('useSaveReviewConfig (generation guard)', () => {
@@ -646,5 +749,65 @@ describe('useToggleReviewer (generation guard + chain join)', () => {
 
     expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.organizationTrialEnded'));
     expect(toastErrorMock).not.toHaveBeenCalledWith(ORGANIZATION_TRIAL_EXPIRED_MESSAGE);
+  });
+});
+
+// Both the toggle and the full config save settle through the same refresh:
+// the config read the write changed, then the organization audit log's page
+// one. The personal scope writes no organization audit row, so it has nothing
+// to refresh there.
+describe('reviewer writes refresh the organization audit log', () => {
+  const ORG_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  it('the toggle reconciles the audit log page one for an organization scope', async () => {
+    const opts = getToggleOptions(ORG_ID, 'github');
+
+    await opts.onSettled?.();
+
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClientMock, [
+      'organizations.auditLogs.list',
+      ORG_ID,
+    ]);
+    // The config invalidation this write already made stays exactly as it was.
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'reviewAgent', 'getReviewConfig'],
+    });
+  });
+
+  it('the config save reconciles the audit log page one for an organization scope', async () => {
+    const opts = getSaveOptions(ORG_ID, 'gitlab');
+
+    await opts.onSettled?.();
+
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClientMock, [
+      'organizations.auditLogs.list',
+      ORG_ID,
+    ]);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['organizations', 'reviewAgent', 'getReviewConfig'],
+    });
+  });
+
+  it('the toggle reconciles nothing on the audit log for the personal scope', async () => {
+    const opts = getToggleOptions(PERSONAL_SCOPE, 'github');
+
+    await opts.onSettled?.();
+
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
+    // The personal config read is still invalidated.
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['personalReviewAgent', 'getReviewConfig'],
+    });
+  });
+
+  it('the config save reconciles nothing on the audit log for the personal scope', async () => {
+    const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
+
+    await opts.onSettled?.();
+
+    expect(reconcileFirstPageMock).not.toHaveBeenCalled();
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: ['personalReviewAgent', 'getReviewConfig'],
+    });
   });
 });

@@ -1,7 +1,8 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { captureException } from '@sentry/nextjs';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { NextResponse } from 'next/server';
 
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { collectReplicationHealth, isReplicationSlotMonitored } from '@/lib/replication-health';
 
 /**
@@ -19,8 +20,9 @@ import { collectReplicationHealth, isReplicationSlotMonitored } from '@/lib/repl
  * caught by roughly a single sample, so its onset and duration were unmeasurable.
  */
 export async function GET(request: Request) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
-  if (!CRON_SECRET || authHeader !== `Bearer ${CRON_SECRET}`) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
@@ -30,6 +32,15 @@ export async function GET(request: Request) {
   for (const replica of report.replicas) {
     console.log(
       JSON.stringify({ type: 'db_replication_health', ...replica, timestamp: report.timestamp })
+    );
+  }
+  if (report.disabledReplicas.length > 0) {
+    console.log(
+      JSON.stringify({
+        type: 'db_replication_disabled_replicas',
+        disabledReplicas: report.disabledReplicas,
+        timestamp: report.timestamp,
+      })
     );
   }
   // The primary's view of each replica. Only the replica probe can see a replica
@@ -69,9 +80,9 @@ export async function GET(request: Request) {
       problems.push(`slot ${slot.slot_name}: wal_status=${slot.wal_status}, active=${slot.active}`);
     }
   }
-  for (const error of report.errors) {
-    problems.push(`primary query failed: ${error}`);
-  }
+  // Each report error names its own source: a primary query, the replica inventory, or the
+  // POSTGRES_REPLICAS_DISABLED list. Not all of them are primary failures, so add no prefix.
+  problems.push(...report.errors);
 
   if (problems.length > 0) {
     console.error(JSON.stringify({ type: 'db_replication_health_alert', problems }));
@@ -82,6 +93,7 @@ export async function GET(request: Request) {
     healthy: report.healthy,
     problems,
     replicas: report.replicas.length,
+    disabledReplicas: report.disabledReplicas,
     slots: report.slots.length,
     timestamp: report.timestamp,
   });

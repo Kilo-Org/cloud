@@ -12,6 +12,8 @@ type UsageQueryParams = {
   scope: 'user' | 'org' | 'admin';
   period: string | null;
   timeoutMs?: number;
+  /** Leaves the database error message, which names the query's bound parameters, out of the log. */
+  omitErrorMessage?: boolean;
 };
 
 function parseTimeoutEnv(envKey: string, fallback: number): number {
@@ -26,6 +28,18 @@ function defaultTimeoutForScope(scope: 'user' | 'org' | 'admin'): number {
   if (scope === 'admin') return parseTimeoutEnv('USAGE_QUERY_TIMEOUT_ADMIN_MS', 20_000);
   if (scope === 'org') return parseTimeoutEnv('USAGE_QUERY_TIMEOUT_ORG_MS', 10_000);
   return parseTimeoutEnv('USAGE_QUERY_TIMEOUT_USER_MS', 5_000);
+}
+
+const QUERY_CANCELED = '57014';
+
+/** Whether `error`, or an error it wraps, is PostgreSQL cancelling a statement, as `statement_timeout` does. */
+function isStatementTimeout(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < 3 && typeof current === 'object' && current !== null; depth++) {
+    if ('code' in current && current.code === QUERY_CANCELED) return true;
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return false;
 }
 
 export async function timedUsageQuery<T>(
@@ -58,7 +72,10 @@ export async function timedUsageQuery<T>(
         queryLabel: params.queryLabel,
         scope: params.scope,
         period: params.period,
-        message: error instanceof Error ? error.message : String(error),
+        reason: isStatementTimeout(error) ? 'timeout' : 'query_failed',
+        ...(!params.omitErrorMessage && {
+          message: error instanceof Error ? error.message : String(error),
+        }),
       })
     );
     throw new TRPCError({
@@ -76,6 +93,7 @@ export async function timedUsageQuery<T>(
         period: params.period,
         durationMs,
         rowCount,
+        timeoutMs,
       })
     );
   }

@@ -2,11 +2,15 @@ declare type Hyperdrive = {
   connectionString: string;
 };
 
+declare type QueueRetryOptions = {
+  delaySeconds?: number;
+};
+
 declare type Message<T> = {
   body: T;
   attempts: number;
   ack(): void;
-  retry(): void;
+  retry(options?: QueueRetryOptions): void;
 };
 
 declare type MessageBatch<T> = {
@@ -83,6 +87,10 @@ declare type CloudflareEnv = {
   NEXTAUTH_SECRET: SecretBinding;
   INTERNAL_API_SECRET: SecretBinding;
   CALLBACK_TOKEN_SECRET: SecretBinding;
+  // `STS` (entrypoint `SecretsBroker`) is typed where it is used, not here: src/secrets.ts reads
+  // its bundle, `@kilocode/worker-utils/web-internal-credential` mints over it.
+  /** `legacy` (absent: `legacy`) or `sts`: `@kilocode/worker-utils/web-internal-credential`. */
+  WEB_INTERNAL_AUTH?: string;
   KILOCODE_BACKEND_BASE_URL: string;
   SESSION_INGEST_WORKER_URL: string;
   ENVIRONMENT: string;

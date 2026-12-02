@@ -376,9 +376,11 @@ export async function ensureManualAnalysisQueueRow(
         : params.finding.severity === 'medium'
           ? 2
           : 3;
-  // Insert a fresh manual-analysis claim, revive a terminal row, or let an
-  // explicit user retry supersede an unclaimed scheduled retry. Pending and
-  // running rows remain untouched because another launch already owns them.
+  // Insert a fresh manual-analysis claim, revive a terminal row, let an
+  // explicit user retry supersede an unclaimed scheduled retry, or let a
+  // re-delivered command take back the pending row its earlier delivery
+  // claimed. A pending or running row owned by any other job remains untouched
+  // because another launch already owns it.
   const rows = await db
     .insert(security_analysis_queue)
     .values({
@@ -408,7 +410,13 @@ export async function ensureManualAnalysisQueueRow(
         last_error_redacted: null,
         updated_at: sql`now()`,
       },
-      setWhere: inArray(security_analysis_queue.queue_status, ['queued', 'completed', 'failed']),
+      setWhere: or(
+        inArray(security_analysis_queue.queue_status, ['queued', 'completed', 'failed']),
+        and(
+          eq(security_analysis_queue.queue_status, 'pending'),
+          eq(security_analysis_queue.claimed_by_job_id, params.jobId)
+        )
+      ),
     })
     .returning({ id: security_analysis_queue.id });
   return rows.length > 0;
@@ -426,7 +434,10 @@ export async function prepareActiveAnalysisRestart(
   db: WorkerDb,
   params: { findingId: string; owner: QueueOwner; commandId: string }
 ): Promise<ActiveAnalysisRestartPreparation> {
-  const claimToken = `manual-restart:${params.commandId}`;
+  // This release still writes the command-derived token. A redelivery recognises its own claim by
+  // that token or by its job id, and keeps whatever token the claim stored, so a later release may
+  // store a random token and still be rolled back to this one without losing redelivery.
+  const derivedClaimToken = `manual-restart:${params.commandId}`;
   const jobId = `manual-restart:${params.commandId}`;
 
   return db.transaction(async tx => {
@@ -435,6 +446,7 @@ export async function prepareActiveAnalysisRestart(
         id: security_analysis_queue.id,
         status: security_analysis_queue.queue_status,
         claimToken: security_analysis_queue.claim_token,
+        claimedByJobId: security_analysis_queue.claimed_by_job_id,
         ownedByOrganizationId: security_analysis_queue.owned_by_organization_id,
         ownedByUserId: security_analysis_queue.owned_by_user_id,
       })
@@ -470,7 +482,11 @@ export async function prepareActiveAnalysisRestart(
       finding.ownedByUserId === expectedUserId;
     if (!ownerMatches) return { status: 'no-op' };
 
-    if (queue.claimToken === claimToken) {
+    const storedToken = queue.claimToken;
+    const ownClaim =
+      storedToken !== null && (storedToken === derivedClaimToken || queue.claimedByJobId === jobId);
+    const claimToken = ownClaim ? storedToken : derivedClaimToken;
+    if (ownClaim) {
       if (queue.status === 'running' || finding.analysisStatus === 'running') {
         return { status: 'launch-started' };
       }
@@ -807,17 +823,38 @@ export async function setFindingPending(
 }
 
 /**
- * Clear analysis_status so a superseded finding no longer counts against
- * the owner's concurrency cap in countRunningAnalyses().
+ * Clear analysis_status so a superseded finding no longer counts against the
+ * owner's concurrency cap in claimRowsForOwner(), while the start it aborted
+ * still owns the finding.
+ *
+ * Guarded by this attempt's claim token: the reset only lands while the queue
+ * row named by `claimToken` is still active. A newer claim that already owns
+ * the finding's `pending`/`running` state keeps it, so the reset cannot
+ * undercount inflight work.
  */
-export async function clearAnalysisStatus(db: WorkerDb, findingId: string): Promise<void> {
+export async function clearSupersededAnalysisStatus(
+  db: WorkerDb,
+  params: { findingId: string; claimToken: string }
+): Promise<void> {
   await db
     .update(security_findings)
     .set({
       analysis_status: null,
       updated_at: sql`now()`.mapWith(String),
     })
-    .where(eq(security_findings.id, findingId));
+    .where(
+      and(
+        eq(security_findings.id, params.findingId),
+        inArray(security_findings.analysis_status, ['pending', 'running']),
+        sql`EXISTS (
+          SELECT 1
+          FROM ${security_analysis_queue}
+          WHERE ${security_analysis_queue.finding_id} = ${security_findings.id}
+            AND ${security_analysis_queue.claim_token} = ${params.claimToken}
+            AND ${security_analysis_queue.queue_status} IN ('pending', 'running')
+        )`
+      )
+    );
 }
 
 /**

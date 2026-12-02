@@ -12,7 +12,7 @@ import {
 } from '@kilocode/db/schema-types';
 import type { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import {
   getKnownStripePriceIdsForKiloPass,
   getStripePriceIdForKiloPass,
@@ -259,12 +259,7 @@ export async function attachOrganizationKiloPassServiceFeeToDraftInvoice(
   }
   return handleKiloPassInvoiceCreated({
     invoice: params.invoice,
-    stripe: params.stripe ?? {
-      prices: stripe.prices,
-      invoices: stripe.invoices,
-      invoiceItems: stripe.invoiceItems,
-      subscriptions: stripe.subscriptions,
-    },
+    stripe: params.stripe ?? (await defaultInvoiceCreatedStripe()),
     store,
     deps: {
       findEffectiveExemption: createdStores
@@ -391,7 +386,7 @@ export async function prepareOrganizationKiloPassSeatCapacityFee(input: {
     return empty;
   }
 
-  const stripeClient = input.stripe ?? defaultSeatCapacityStripe();
+  const stripeClient = input.stripe ?? (await defaultSeatCapacityStripe());
   const createdStores = input.store === undefined ? createServiceFeeStores() : undefined;
   const store = input.store ?? createdStores?.assessments;
   if (store === undefined) {
@@ -656,8 +651,7 @@ export async function attachPreparedOrganizationKiloPassServiceFee(input: {
       return missed.assessment;
     }
 
-    const create =
-      input.stripe?.invoiceItems?.create ?? stripe.invoiceItems.create.bind(stripe.invoiceItems);
+    const create = input.stripe?.invoiceItems?.create ?? (await defaultInvoiceItemCreate());
     const item = await create({
       ...prepared.feeInvoiceItem,
       invoice: input.invoice.id,
@@ -687,12 +681,33 @@ export async function attachPreparedOrganizationKiloPassServiceFee(input: {
   }
 }
 
-function defaultSeatCapacityStripe(): OrganizationKiloPassSeatCapacityStripe {
+async function defaultSeatCapacityStripe(): Promise<OrganizationKiloPassSeatCapacityStripe> {
+  const stripe = await getStripeClient();
   return {
     invoices: stripe.invoices,
     invoiceItems: stripe.invoiceItems,
     prices: stripe.prices,
   };
+}
+
+async function defaultInvoiceCreatedStripe(): Promise<KiloPassInvoiceCreatedStripe> {
+  const stripe = await getStripeClient();
+  return {
+    prices: stripe.prices,
+    invoices: stripe.invoices,
+    invoiceItems: stripe.invoiceItems,
+    subscriptions: stripe.subscriptions,
+  };
+}
+
+async function defaultInvoiceItemCreate() {
+  const stripe = await getStripeClient();
+  return stripe.invoiceItems.create.bind(stripe.invoiceItems);
+}
+
+async function defaultInvoiceItemDel() {
+  const stripe = await getStripeClient();
+  return stripe.invoiceItems.del.bind(stripe.invoiceItems);
 }
 
 /**
@@ -706,7 +721,7 @@ export async function stagePreparedOrganizationKiloPassServiceFeeItem(input: {
 }): Promise<string | null> {
   const prepared = input.prepared;
   if (!prepared.shouldAttach || !prepared.feeInvoiceItem) return null;
-  const invoiceItems = input.stripe?.invoiceItems ?? stripe.invoiceItems;
+  const invoiceItems = input.stripe?.invoiceItems ?? (await getStripeClient()).invoiceItems;
   const list = invoiceItems.list?.bind(invoiceItems);
   const customer = prepared.feeInvoiceItem.customer;
   if (list && typeof customer === 'string') {
@@ -745,7 +760,7 @@ export async function discardStagedOrganizationKiloPassServiceFeeItem(input: {
   invoiceItemId: string;
   stripe?: Pick<OrganizationKiloPassSeatCapacityStripe, 'invoiceItems'>;
 }): Promise<void> {
-  const del = input.stripe?.invoiceItems?.del ?? stripe.invoiceItems.del?.bind(stripe.invoiceItems);
+  const del = input.stripe?.invoiceItems?.del ?? (await defaultInvoiceItemDel());
   if (!del) return;
   try {
     await del(input.invoiceItemId);
@@ -889,7 +904,7 @@ export async function prepareOrganizationKiloPassCheckoutFee(input: {
   const empty = emptyPreparedSeatCapacityFee(Math.floor(Date.now() / 1000));
   const deps = input.deps ?? {};
   const now = deps.now ?? new Date();
-  const stripeClient = input.stripe ?? defaultSeatCapacityStripe();
+  const stripeClient = input.stripe ?? (await defaultSeatCapacityStripe());
   const createdStores = input.store === undefined ? createServiceFeeStores() : undefined;
   const store = input.store ?? createdStores?.assessments;
   if (store === undefined) {
@@ -1150,6 +1165,7 @@ export async function createOrganizationKiloPassCheckout(input: {
     .orderBy(desc(organization_seats_purchases.created_at))
     .limit(1);
   if (!purchase) throw new Error('An active organization seat subscription is required');
+  const stripe = await getStripeClient();
   const subscription = await stripe.subscriptions.retrieve(purchase.subscriptionId);
   if (subscription.status !== 'active' || subscription.ended_at) {
     throw new Error('An active organization seat subscription is required');
@@ -1384,12 +1400,14 @@ async function settleOrganizationKiloPassInvoiceServiceFeeBeforeActivation(param
     | undefined;
   if (store === undefined) return;
   try {
+    let settlementStripe = params.serviceFee?.stripe;
+    if (!settlementStripe) {
+      const stripe = await getStripeClient();
+      settlementStripe = { invoices: stripe.invoices, subscriptions: stripe.subscriptions };
+    }
     await settleKiloPassInvoiceServiceFee({
       invoice: params.invoice,
-      stripe: params.serviceFee?.stripe ?? {
-        invoices: stripe.invoices,
-        subscriptions: stripe.subscriptions,
-      },
+      stripe: settlementStripe,
       store,
       subscription: params.subscription,
       deps: params.serviceFee?.deps,
@@ -1413,7 +1431,7 @@ export async function handleOrganizationKiloPassInvoicePaid(params: {
   const reference = params.invoice.parent?.subscription_details?.subscription;
   const subscriptionId = typeof reference === 'string' ? reference : reference?.id;
   if (!subscriptionId) return false;
-  const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+  const subscription = await (await getStripeClient()).subscriptions.retrieve(subscriptionId);
   const metadata = subscriptionMetadata(subscription);
   if (!metadata) return false;
   const [agreement] = await db
@@ -1529,7 +1547,9 @@ export async function reconcileOrganizationKiloPassPayment(organizationId: strin
     .limit(1);
   if (!agreement?.providerSubscriptionId) return false;
 
-  const subscription = await stripe.subscriptions.retrieve(agreement.providerSubscriptionId, {
+  const subscription = await (
+    await getStripeClient()
+  ).subscriptions.retrieve(agreement.providerSubscriptionId, {
     expand: ['latest_invoice'],
   });
   const invoice = subscription.latest_invoice;
@@ -1558,6 +1578,7 @@ export async function scheduleOrganizationKiloPassCancellation(input: {
   agreementId: string;
   organizationId: string;
 }) {
+  const stripe = await getStripeClient();
   const subscription = await stripe.subscriptions.retrieve(input.providerSubscriptionId);
   const passItem = subscription.items.data.find(item => item.id === input.providerSeatAddOnItemId);
   if (!passItem) return;
@@ -1623,7 +1644,9 @@ export async function resumeOrganizationKiloPassCancellation(input: {
   providerSeatAddOnItemId: string;
   organizationId: string;
 }) {
-  const subscription = await stripe.subscriptions.retrieve(input.providerSubscriptionId);
+  const subscription = await (
+    await getStripeClient()
+  ).subscriptions.retrieve(input.providerSubscriptionId);
   const passItem = subscription.items.data.find(item => item.id === input.providerSeatAddOnItemId);
   if (!passItem) throw new Error('KILO_PASS_ADD_ON_UNAVAILABLE');
   const schedule = await retrieveAttachedSchedule(subscription);
@@ -1651,7 +1674,9 @@ async function retrieveOwnedScheduleFromEvent(
   subscription: Stripe.Subscription
 ): Promise<Stripe.SubscriptionSchedule | null> {
   if (!subscription.schedule) return null;
-  const schedule = await stripe.subscriptionSchedules.retrieve(
+  const schedule = await (
+    await getStripeClient()
+  ).subscriptionSchedules.retrieve(
     typeof subscription.schedule === 'string' ? subscription.schedule : subscription.schedule.id
   );
   return isOwnedCancellationSchedule(schedule) ? schedule : null;
@@ -1721,7 +1746,7 @@ async function hasPendingOwnedRemoval(input: {
   subscriptionId: string;
   passItemId: string;
 }): Promise<boolean> {
-  const fresh = await stripe.subscriptions.retrieve(input.subscriptionId);
+  const fresh = await (await getStripeClient()).subscriptions.retrieve(input.subscriptionId);
   const passItem = resolveOrganizationKiloPassSubscriptionItem({
     subscription: fresh,
     boundProviderItemId: input.passItemId,
@@ -1757,7 +1782,7 @@ async function handlePassItemMissing(
   const agreement = scheduleAgreement ?? liveAgreement;
   if (!agreement) return false;
   if (agreement.state !== KiloPassOrgAgreementState.Ended) {
-    const fresh = await stripe.subscriptions.retrieve(subscription.id);
+    const fresh = await (await getStripeClient()).subscriptions.retrieve(subscription.id);
     if (isPassItemStillAttached(fresh, agreement.provider_seat_add_on_item_id)) return true;
   }
   const scheduleRelease = schedule ? await releaseScheduleAfterPassItemRemoved(schedule) : null;
@@ -1869,6 +1894,7 @@ export async function endPendingOrganizationKiloPassForTerminalInvoice(invoice: 
     return false;
   }
 
+  const stripe = await getStripeClient();
   const subscription = await stripe.subscriptions.retrieve(subscriptionId);
   const passItem = resolveOrganizationKiloPassSubscriptionItem({
     subscription,

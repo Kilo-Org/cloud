@@ -1,6 +1,6 @@
 import 'server-only';
 import crypto from 'node:crypto';
-import { PAGES_AUTH_SECRET, PAGES_DEV_AUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   PAGES_AUDIENCE,
   PAGES_DEV_AUDIENCE,
@@ -33,27 +33,29 @@ type PagesAuthClient = {
  * deployment is live only while its secret is configured: without one, its
  * audience is refused at both the sign-in page and the exchange.
  */
-const PAGES_AUTH_CLIENTS: readonly PagesAuthClient[] = [
+const PAGES_AUTH_CLIENTS: readonly Omit<PagesAuthClient, 'secret'>[] = [
   {
     audience: PAGES_AUDIENCE,
     baseUrl: 'https://pages.kiloapps.io',
-    secret: PAGES_AUTH_SECRET,
   },
   {
     audience: PAGES_DEV_AUDIENCE,
     baseUrl: 'https://pages-dev.kiloapps.io',
-    secret: PAGES_DEV_AUTH_SECRET,
   },
 ];
 
-function findPagesAuthClient(audience: string): PagesAuthClient | null {
+async function findPagesAuthClient(audience: string): Promise<PagesAuthClient | null> {
   const client = PAGES_AUTH_CLIENTS.find(candidate => candidate.audience === audience);
-  return client && client.secret.length >= MIN_SECRET_LENGTH ? client : null;
+  if (!client) return null;
+  const secret = await readServerSecret(
+    audience === PAGES_DEV_AUDIENCE ? 'PAGES_DEV_AUTH_SECRET' : 'PAGES_AUTH_SECRET'
+  );
+  return secret.length >= MIN_SECRET_LENGTH ? { ...client, secret } : null;
 }
 
 /** Whether `audience` names a Pages deployment that people may sign in to. */
-export function isPagesAuthAudience(audience: string): boolean {
-  return findPagesAuthClient(audience) !== null;
+export async function isPagesAuthAudience(audience: string): Promise<boolean> {
+  return (await findPagesAuthClient(audience)) !== null;
 }
 
 /**
@@ -61,8 +63,8 @@ export function isPagesAuthAudience(audience: string): boolean {
  * names. Both sides are hashed first, so the comparison is over equal lengths
  * and in constant time.
  */
-export function isPagesAuthClient(audience: string, secret: string | null): boolean {
-  const client = findPagesAuthClient(audience);
+export async function isPagesAuthClient(audience: string, secret: string | null): Promise<boolean> {
+  const client = await findPagesAuthClient(audience);
   if (!client || !secret) return false;
   const digest = (value: string) => crypto.createHash('sha256').update(value).digest();
   return crypto.timingSafeEqual(digest(secret), digest(client.secret));
@@ -72,11 +74,11 @@ export function isPagesAuthClient(audience: string, secret: string | null): bool
  * The address on the Pages deployment `audience` names that finishes a sign-in,
  * or null when `audience` is not a live deployment.
  */
-export function pagesAuthCallbackUrl(
+export async function pagesAuthCallbackUrl(
   audience: string,
   params: { code: string; state: string }
-): string | null {
-  const client = findPagesAuthClient(audience);
+): Promise<string | null> {
+  const client = await findPagesAuthClient(audience);
   if (!client) return null;
   const url = new URL(PAGES_AUTH_CALLBACK_PATH, client.baseUrl);
   url.search = new URLSearchParams(params).toString();

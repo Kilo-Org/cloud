@@ -1,8 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
@@ -13,13 +12,15 @@ import {
 } from '@/lib/integrations/slack-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   appendIntegrationOAuthRedirectQuery,
   buildIntegrationOAuthRedirectPath,
   buildIntegrationOAuthRedirectPathFromState,
+  oauthCallbackRedirectPath,
   parseOAuthStateOwner,
+  resolveOAuthCallbackActor,
   cancelMissingCodeProviderOAuthAttempt,
   organizationAccessDenialErrorCode,
 } from '@/lib/integrations/oauth/common';
@@ -36,17 +37,22 @@ import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
  */
 export async function handleSlackOAuthCallback(request: NextRequest) {
   try {
-    // 1. Verify user authentication
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
-      return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
-    }
-
-    // 2. Extract parameters
+    // 1. Extract parameters
     const searchParams = request.nextUrl.searchParams;
     const code = searchParams.get('code');
     const state = searchParams.get('state');
     const error = searchParams.get('error');
+
+    // 2. Identify the caller: a web session, or the app shell's signed state
+    // plus the flow cookie its connect route set for this exact attempt.
+    const verified = await verifyOAuthState(state);
+    const actor = await resolveOAuthCallbackActor({ request, rawState: state, verified });
+    if (actor.status === 'unauthenticated') {
+      return NextResponse.redirect(
+        new URL(oauthCallbackRedirectPath(request, '/users/sign_in'), APP_URL)
+      );
+    }
+    const user = actor.user;
 
     // Handle OAuth errors from Slack
     if (error) {
@@ -59,7 +65,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(
+          await buildIntegrationOAuthRedirectPathFromState(
             PLATFORM.SLACK,
             state,
             `error=${encodeURIComponent(error)}`
@@ -80,21 +86,26 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(PLATFORM.SLACK, state, 'error=missing_code'),
+          await buildIntegrationOAuthRedirectPathFromState(
+            PLATFORM.SLACK,
+            state,
+            'error=missing_code'
+          ),
           APP_URL
         )
       );
     }
 
     // 3. Verify signed state (CSRF protection)
-    const verified = verifyOAuthState(state);
     if (!state || !verified) {
       captureMessage('Slack callback invalid or tampered state signature', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
         extra: safeCallbackContext(searchParams),
       });
-      return NextResponse.redirect(new URL('/integrations?error=invalid_state', APP_URL));
+      return NextResponse.redirect(
+        new URL(oauthCallbackRedirectPath(request, '/integrations?error=invalid_state'), APP_URL)
+      );
     }
 
     // 4. Verify the user completing the flow is the same user who initiated it
@@ -104,7 +115,9 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
         extra: { stateUserId: verified.userId, sessionUserId: user.id },
       });
-      return NextResponse.redirect(new URL('/integrations?error=unauthorized', APP_URL));
+      return NextResponse.redirect(
+        new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
+      );
     }
 
     // 5. Parse owner from verified state payload
@@ -123,11 +136,13 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
     // connection carries a shared bot token and model policy, so it needs
     // organization management authority, not just membership.
     if (owner.type === 'org') {
-      await ensureOrganizationAccess({ user }, owner.id, ORGANIZATION_MANAGE_ROLES);
+      await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
     } else {
       // For user-owned integrations, verify it's the same user
       if (user.id !== owner.id) {
-        return NextResponse.redirect(new URL('/integrations?error=unauthorized', APP_URL));
+        return NextResponse.redirect(
+          new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
+        );
       }
     }
 
@@ -148,6 +163,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       throw new Error('Slack OAuth attempt is invalid, expired, or already used');
     }
 
+    const bot = await getBot(PLATFORM.SLACK);
     await bot.initialize();
     const slackAdapter = bot.getAdapter('slack');
 
@@ -161,7 +177,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     const conflictRedirect = NextResponse.redirect(
       new URL(
-        buildIntegrationOAuthRedirectPathFromState(
+        await buildIntegrationOAuthRedirectPathFromState(
           PLATFORM.SLACK,
           state,
           'error=workspace_already_connected'
@@ -214,9 +230,6 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       return NextResponse.redirect(new URL(successPath, APP_URL));
     });
   } catch (error) {
-    console.error('Error handling Slack OAuth callback:', error);
-
-    // Capture error to Sentry with context for debugging
     const searchParams = request.nextUrl.searchParams;
     const state = searchParams.get('state');
 
@@ -224,7 +237,11 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
     if (denialCode) {
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(PLATFORM.SLACK, state, `error=${denialCode}`),
+          await buildIntegrationOAuthRedirectPathFromState(
+            PLATFORM.SLACK,
+            state,
+            `error=${denialCode}`
+          ),
           APP_URL
         )
       );
@@ -240,7 +257,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     return NextResponse.redirect(
       new URL(
-        buildIntegrationOAuthRedirectPathFromState(
+        await buildIntegrationOAuthRedirectPathFromState(
           PLATFORM.SLACK,
           state,
           'error=installation_failed'

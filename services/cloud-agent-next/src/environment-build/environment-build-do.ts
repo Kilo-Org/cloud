@@ -8,7 +8,7 @@ import {
   readEnvironmentReference,
   type EnvironmentReference,
 } from '@kilocode/cloud-agent-profile';
-import { resolveSecret } from '../auth.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
 import { getPgDb } from '../db/pg.js';
 import { logger } from '../logger.js';
 import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
@@ -41,6 +41,11 @@ import type { EnvironmentScope } from './reference.js';
 import type { BuildTrigger } from './sqlite-schema.js';
 import { BuildStore } from './store.js';
 import migrations from './drizzle/migrations';
+import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
+import { builderNetworkSecretEnvironmentId } from '../network-secrets/builder-scope.js';
+import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
+import { resolveBuilderNetworkSecret } from './network-secrets.js';
+import type { NetworkSecretResolution } from '../network-secrets/contract.js';
 
 /**
  * One coordinator per environment id (`idFromName(environmentId)`). The DO is a
@@ -103,11 +108,14 @@ export class EnvironmentBuild extends DurableObject<Env> {
     const env = this.env;
     const storage = this.ctx.storage;
     const signingSecret = async (): Promise<string> => {
-      const secret = await resolveSecret(env.NEXTAUTH_SECRET);
+      const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', this.ctx).catch(
+        () => null
+      );
       if (!secret) throw new Error('Environment build signing secret is unavailable');
       return secret;
     };
     return {
+      networkSecretExcludedUrls: () => networkSecretInfrastructureUrls(env),
       now: () => Date.now(),
       uuid: () => crypto.randomUUID(),
       store: this.store,
@@ -132,16 +140,19 @@ export class EnvironmentBuild extends DurableObject<Env> {
         buildTarget: input =>
           resolveEnvironmentBuildTarget({
             env,
+            ctx: this.ctx,
             db: getPgDb(env),
             reference: input.reference,
             repoFullName: input.repoFullName,
             commands: input.commands,
             sandboxAllocation: input.sandboxAllocation,
+            egressMode: input.egressMode,
           }),
       },
       provider: createBuilderProvider({
         containers: env.SANDBOX_CONTAINERS,
         env,
+        ctx: this.ctx,
       }),
       runnerUrl: (environmentId, buildId) => {
         const base = env.WORKER_URL?.replace(/\/$/, '');
@@ -158,8 +169,14 @@ export class EnvironmentBuild extends DurableObject<Env> {
         const secret = await signingSecret();
         return timingSafeEqual(await deriveRunnerCredential(secret, claims), credential);
       },
-      decryptSecrets: encrypted =>
-        mergeEnvVarsWithSecrets({}, encrypted as EncryptedSecrets, env.AGENT_ENV_VARS_PRIVATE_KEY),
+      decryptSecrets: async encrypted =>
+        mergeEnvVarsWithSecrets(
+          {},
+          encrypted as EncryptedSecrets,
+          await readCloudAgentNextSecret(env, 'AGENT_ENV_VARS_PRIVATE_KEY', this.ctx).catch(
+            () => undefined
+          )
+        ),
       billingInput: ({ owner, actorUserId, sandboxId: billingSandboxId, buildId }) => {
         return {
           sandboxId: billingSandboxId as never,
@@ -238,6 +255,34 @@ export class EnvironmentBuild extends DurableObject<Env> {
 
   async runnerInput(auth: RunnerAuth): Promise<EnvironmentBuildInput | RunnerRefusal> {
     return (await this.coordinatorFor(auth.environmentId)).runnerInput(auth);
+  }
+
+  async resolveCredential(input: {
+    credential: string;
+    outboundContainerId: string;
+    url: string;
+    method: string;
+  }): Promise<NetworkSecretResolution | null> {
+    await this.initialized;
+    const alias = parseControlPlaneCredential(input.credential);
+    const environmentId =
+      alias?.purpose === 'secret' ? builderNetworkSecretEnvironmentId(alias.sandboxId) : null;
+    if (environmentId === null || this.store.environment()?.environmentId !== environmentId)
+      return null;
+    try {
+      return await resolveBuilderNetworkSecret({
+        env: this.env,
+        ctx: this.ctx,
+        store: this.store,
+        environmentId,
+        physicalSandboxId: await builderSandboxId(environmentId),
+        request: input,
+      });
+    } catch (error) {
+      throw Object.assign(new Error('Network secret resolution unavailable'), {
+        retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
+      });
+    }
   }
 
   async runnerEvents(

@@ -16,14 +16,12 @@ export interface AuthStorageArea {
   removeItem(key: typeof AUTH_STORAGE_KEY): MaybePromise<void>;
   setItem(key: typeof AUTH_STORAGE_KEY, value: StoredAuth): MaybePromise<void>;
 }
-export interface SessionStorageArea {
-  clear(base: 'local'): MaybePromise<void>;
-}
 
 export type FetchLike = (input: string, init?: RequestInit) => MaybePromise<Response>;
 
 export interface DeviceAuthRequest {
   readonly code: string;
+  readonly deviceCode: string;
   readonly userCode: string;
   readonly verificationUrl: string;
   readonly expiresAt: number;
@@ -70,7 +68,7 @@ interface ApiClientOptions {
 }
 
 interface PollDeviceAuthCodeOptions extends ApiClientOptions {
-  readonly code: string;
+  readonly deviceCode: string;
   readonly signal?: AbortSignal;
 }
 
@@ -95,6 +93,7 @@ const storedAuthSchema = z.object({
 });
 const deviceAuthRequestSchema = z.object({
   code: nonEmptyStringSchema,
+  device_code: nonEmptyStringSchema,
   expiresIn: z.number().positive().optional(),
   user_code: nonEmptyStringSchema,
   verificationUrl: nonEmptyStringSchema,
@@ -151,21 +150,18 @@ export const clearStoredAuth = async (storageArea: AuthStorageArea): Promise<voi
   await storageArea.removeItem(AUTH_STORAGE_KEY);
 };
 
-export const clearStoredSession = async (storageArea: SessionStorageArea): Promise<void> => {
-  await storageArea.clear('local');
-};
-
 const parseDeviceAuthRequest = (value: unknown): DeviceAuthRequest => {
   const parsed = deviceAuthRequestSchema.safeParse(value);
 
   if (!parsed.success) {
     throw new TypeError(
-      'Device auth response did not include a code, user code, and verification URL.'
+      'Device auth response did not include a code, user code, device code, and verification URL.'
     );
   }
 
   return {
     code: parsed.data.code,
+    deviceCode: parsed.data.device_code,
     expiresAt: Date.now() + (parsed.data.expiresIn ?? DEVICE_AUTH_CODE_TTL_SECONDS) * 1000,
     userCode: parsed.data.user_code,
     verificationUrl: parsed.data.verificationUrl,
@@ -230,15 +226,16 @@ export const cancelDeviceAuthRequest = async ({
 
 export const pollDeviceAuthCode = async ({
   apiBaseUrl,
-  code,
+  deviceCode,
   fetch,
   signal,
 }: PollDeviceAuthCodeOptions): Promise<DeviceAuthPollResult> => {
-  const requestInit: RequestInit = signal === undefined ? {} : { signal };
-  const response = await fetch(
-    `${trimTrailingSlash(apiBaseUrl)}/api/device-auth/codes/${encodeURIComponent(code)}`,
-    requestInit
-  );
+  const response = await fetch(`${trimTrailingSlash(apiBaseUrl)}/api/device-auth/token`, {
+    body: JSON.stringify({ deviceCode }),
+    headers: { 'Content-Type': 'application/json' },
+    method: 'POST',
+    ...(signal === undefined ? {} : { signal }),
+  });
 
   switch (response.status) {
     case 200: {

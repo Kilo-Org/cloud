@@ -1,5 +1,13 @@
 import { describe, expect, test } from '@jest/globals';
-import { describeResult, describeStep, describeUnsentResult, gatewayName } from './routing-labels';
+import type { RequestLogRoutingResult } from '@/lib/request-logs/routing-details';
+import {
+  byokSkipReasonLabel,
+  describeResult,
+  describeStep,
+  describeUnsentResult,
+  gatewayName,
+  rejectedResultLabel,
+} from './routing-labels';
 
 describe('describeStep', () => {
   test('shows the key that served over another API as selected', () => {
@@ -24,6 +32,60 @@ describe('describeStep', () => {
       detail: 'Paid with Kilo credits and routed through OpenRouter.',
       tone: 'selected',
     });
+  });
+
+  test('names the partner Kilo tries before its gateway', () => {
+    expect(
+      describeStep({
+        step: 'kilo',
+        outcome: 'selected',
+        gateway: 'vercel',
+        partner_inference_provider: 'acme-ai',
+      })
+    ).toEqual({
+      title: 'Kilo credits',
+      detail:
+        'Paid with Kilo credits, with Acme Ai as the direct provider and Vercel AI Gateway as the fallback.',
+      tone: 'selected',
+    });
+  });
+
+  test.each([
+    ['unsupported-api-kind', 'this API is not supported.'],
+    ['server-features', 'the request uses plugins or server tools, which only the gateway runs.'],
+    ['bounded-spending', 'the request carries a spend ceiling.'],
+    ['openrouter-disabled', 'excluded by the organization gateway settings.'],
+    ['provider-settings', 'excluded by provider settings.'],
+    ['unsupported-reasoning-effort', 'the requested reasoning effort is not supported.'],
+    [
+      'recent-upstream-error',
+      'kept session affinity with the fallback after an earlier error in this session.',
+    ],
+  ])('explains a partner skipped for %s', (reason, detail) => {
+    expect(
+      describeStep({
+        step: 'partner',
+        outcome: 'skipped',
+        partner_inference_provider: 'acme-ai',
+        reason,
+      })
+    ).toEqual({
+      title: 'Direct provider',
+      detail: `Acme Ai was skipped: ${detail}`,
+      tone: 'skipped',
+    });
+  });
+
+  test('explains a partner skip without naming a partner that was not recorded', () => {
+    expect(
+      describeStep({ step: 'partner', outcome: 'skipped', reason: 'provider-settings' }).detail
+    ).toBe('Excluded by provider settings.');
+  });
+
+  test('shows an unknown partner skip reason as recorded', () => {
+    expect(describeStep({ step: 'partner', outcome: 'skipped', reason: 'new-reason' }).detail).toBe(
+      'new-reason'
+    );
   });
 
   test('calls custom LLMs promotional models', () => {
@@ -51,9 +113,9 @@ describe('describeStep', () => {
         step: 'byok-key',
         outcome: 'selected',
         route: 'direct-byok',
-        provider_id: 'bedrock-byok',
+        provider_id: 'zai-coding',
       }).detail
-    ).toBe('Served with the Amazon Bedrock (direct) key.');
+    ).toBe('Served with the Z.ai Coding Plan key.');
     expect(
       describeStep({
         step: 'byok-key',
@@ -78,20 +140,127 @@ describe('describeStep', () => {
   });
 });
 
+describe('private provider steps', () => {
+  const privateProvider = 'private-a1b2c3d4e5';
+
+  test('names the private provider that served the private provider model ID', () => {
+    expect(
+      describeStep({ step: 'direct-byok-model', outcome: 'selected', provider_id: privateProvider })
+    ).toEqual({
+      title: 'Private provider model ID',
+      detail: 'Served with the Private provider a1b2c3d4e5.',
+      tone: 'selected',
+    });
+  });
+
+  test.each([
+    ['no-organization', 'Private providers are only available to organizations.'],
+    ['no-key', 'This organization has no Private provider a1b2c3d4e5.'],
+    ['disabled', 'The Private provider a1b2c3d4e5 is disabled.'],
+    ['unknown-model', 'The Private provider a1b2c3d4e5 does not offer the requested model.'],
+    ['invalid-credentials', "The Private provider a1b2c3d4e5's credentials could not be used."],
+  ])('explains the %s rejection', (reason, detail) => {
+    expect(
+      describeStep({
+        step: 'direct-byok-model',
+        outcome: 'rejected',
+        provider_id: privateProvider,
+        reason,
+      })
+    ).toEqual({ title: 'Private provider model ID', detail, tone: 'rejected' });
+  });
+
+  test('tells which catalog model ID a private provider that only serves catalog IDs needs', () => {
+    expect(
+      describeStep({
+        step: 'direct-byok-model',
+        outcome: 'rejected',
+        provider_id: privateProvider,
+        reason: 'catalog-only',
+        catalog_model_id: 'openai/gpt-5',
+      }).detail
+    ).toBe(
+      'The Private provider a1b2c3d4e5 only serves Kilo catalog model IDs; request openai/gpt-5 instead.'
+    );
+    expect(
+      describeStep({
+        step: 'direct-byok-model',
+        outcome: 'rejected',
+        provider_id: privateProvider,
+        reason: 'catalog-only',
+        catalog_model_id: null,
+      }).detail
+    ).toBe('The Private provider a1b2c3d4e5 only serves Kilo catalog model IDs.');
+  });
+
+  test('does not call a private provider a key in the BYOK key step', () => {
+    expect(
+      describeStep({
+        step: 'byok-key',
+        outcome: 'selected',
+        route: 'direct-byok',
+        provider_id: privateProvider,
+      }).detail
+    ).toBe('Served with the Private provider a1b2c3d4e5.');
+  });
+
+  test('says a private provider candidate is disabled rather than its key', () => {
+    expect(byokSkipReasonLabel('disabled', privateProvider)).toBe('Private provider disabled');
+    expect(byokSkipReasonLabel('not-catalog-mode', privateProvider)).toBe(
+      'Private provider serves this model under its own model ID'
+    );
+    expect(byokSkipReasonLabel('disabled', 'synthetic')).toBe('Key disabled');
+    expect(byokSkipReasonLabel('unsupported-api-kind', privateProvider)).toBe(
+      'Does not support this API'
+    );
+  });
+
+  test('labels an unusable credential for a key and a private provider alike', () => {
+    expect(byokSkipReasonLabel('unusable-credential', 'synthetic')).toBe('Credential unusable');
+    expect(byokSkipReasonLabel('unusable-credential', privateProvider)).toBe('Credential unusable');
+  });
+
+  test.each([
+    ['byok-private-provider-unavailable', 'Rejected: the private provider is unavailable'],
+    [
+      'direct-byok-catalog-only',
+      'Rejected: the key or private provider only serves Kilo catalog model IDs',
+    ],
+  ])('labels the %s result', (kind, label) => {
+    expect(rejectedResultLabel({ kind })).toBe(label);
+  });
+});
+
 describe('describeResult', () => {
+  test('names the private provider and its payer', () => {
+    expect(
+      describeResult({
+        kind: 'provider',
+        route: 'direct-byok-model',
+        provider_type: 'direct-byok',
+        byok_provider_ids: ['private-a1b2c3d4e5'],
+        payer: 'owner-byok-key',
+        is_free: false,
+      })
+    ).toEqual({
+      title: 'Sent to Private provider a1b2c3d4e5',
+      paidBy: 'Private provider a1b2c3d4e5',
+    });
+  });
+
   test('names the direct BYOK provider and its key as payer', () => {
     expect(
       describeResult({
         kind: 'provider',
         route: 'direct-byok',
         provider_type: 'direct-byok',
-        byok_provider_ids: ['bedrock-byok'],
+        byok_provider_ids: ['zai-coding'],
         payer: 'owner-byok-key',
         is_free: false,
       })
     ).toEqual({
-      title: 'Sent to Amazon Bedrock (direct)',
-      paidBy: 'Amazon Bedrock (direct) key',
+      title: 'Sent to Z.ai Coding Plan',
+      paidBy: 'Z.ai Coding Plan key',
     });
   });
 
@@ -109,6 +278,31 @@ describe('describeResult', () => {
         is_free: isFree,
       })
     ).toEqual({ title: "Sent to the promotional model's provider", paidBy });
+  });
+});
+
+describe('describeResult for a partner', () => {
+  const partnerResult: RequestLogRoutingResult = {
+    kind: 'provider',
+    route: 'kilo',
+    provider_type: 'partner',
+    byok_provider_ids: [],
+    payer: 'kilo',
+    is_free: false,
+  };
+
+  test('names the partner from its inference provider and bills Kilo credits', () => {
+    expect(describeResult(partnerResult, 'mistral')).toEqual({
+      title: 'Sent to Mistral',
+      paidBy: 'Kilo credits',
+    });
+  });
+
+  test('falls back to a generic label when the partner is not recorded', () => {
+    expect(describeResult(partnerResult)).toEqual({
+      title: 'Sent to the direct provider',
+      paidBy: 'Kilo credits',
+    });
   });
 });
 
@@ -140,13 +334,29 @@ describe('describeUnsentResult', () => {
           kind: 'provider',
           route: 'direct-byok',
           provider_type: 'direct-byok',
-          byok_provider_ids: ['bedrock-byok'],
+          byok_provider_ids: ['zai-coding'],
           payer: 'owner-byok-key',
           is_free: false,
         },
         'enkrypt-block'
       ).detail
-    ).toBe('Would have been sent to Amazon Bedrock (direct).');
+    ).toBe('Would have been sent to Z.ai Coding Plan.');
+  });
+
+  test('names the private provider that would have served', () => {
+    expect(
+      describeUnsentResult(
+        {
+          kind: 'provider',
+          route: 'direct-byok',
+          provider_type: 'direct-byok',
+          byok_provider_ids: ['private-a1b2c3d4e5'],
+          payer: 'owner-byok-key',
+          is_free: false,
+        },
+        'enkrypt-block'
+      ).detail
+    ).toBe('Would have been sent to Private provider a1b2c3d4e5.');
   });
 
   test('omits the detail when the provider was not recorded', () => {
@@ -161,7 +371,7 @@ describe('gatewayName', () => {
   test('names only OpenRouter and Vercel AI Gateway', () => {
     expect(gatewayName('openrouter')).toBe('OpenRouter');
     expect(gatewayName('vercel')).toBe('Vercel AI Gateway');
-    expect(gatewayName('bedrock-byok')).toBeNull();
+    expect(gatewayName('zai-coding')).toBeNull();
     expect(gatewayName('claude-billing')).toBeNull();
   });
 });

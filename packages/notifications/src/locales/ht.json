@@ -2,33 +2,25 @@
   "generic": {
     "title": "Kilo",
     "body": {
-      "cloudAgentSession": "Sesyon ajant ou gen yon aktyalizasyon",
-      "chatMessage": "Ou gen yon nouvo mesaj",
-      "instanceLifecycle": "Enstans ou gen yon aktyalizasyon",
-      "scheduledAction": "Yon aksyon pwograme gen yon aktyalizasyon",
-      "lowBalance": "Saldo ou bezwen atansyon",
+      "cloudAgentSession": "Sesyon ajan ou gen yon aktyalizasyon",
+      "lowBalance": "Balans ou bezwen atansyon",
       "spendAlert": "Depans ou bezwen atansyon",
       "securityFinding": "Yon rezilta sekirite bezwen atansyon",
       "securityUpdate": "Yon chèk sekirite gen yon aktyalizasyon",
-      "activeAgentsGlanceable": "Ajans aktif yo gen yon aktyalizasyon"
+      "agentBriefing": "Rapò ajan ou pare",
+      "activeAgentsGlanceable": "Ajan aktif yo gen yon aktyalizasyon",
+      "accountSecurity": "Te gen aktivite sekirite sou kont ou"
     }
   },
   "agentSession": {
     "notification": {
-      "title": "{{sessionTitle}}",
       "body": "{{message}}"
-    }
-  },
-  "chat": {
-    "untitled": {
-      "title": "{{sandboxLabel}} · San tit",
-      "body": "{{bodyPreview}}"
     }
   },
   "internal": {
     "lowBalance": {
-      "title": "Alèt saldo ba",
-      "body": "{{organizationName}} saldo tonbe anba ${{minimumBalanceUsd}}"
+      "title": "Alèt balans ba",
+      "body": "{{organizationName}} balans tonbe anba ${{minimumBalanceUsd}}"
     },
     "spendAlert": {
       "title": "Alèt depans",
@@ -40,48 +32,63 @@
     "securityFindingNew": {
       "title": "Nouvo rezilta sekirite ({{severity}})"
     },
+    "securityFindingSeverity": {
+      "critical": "Kritik",
+      "high": "Wo",
+      "medium": "Mwayen",
+      "low": "Ba"
+    },
     "securityFindingSlaWarning": {
       "title": "Avètisman SLA"
     },
     "securityFindingSlaBreach": {
       "title": "Vyolasyon SLA"
     },
-    "securityLifecycle": {
-      "title": "Kilo",
-      "body": "Yon chèk sekirite gen yon aktyalizasyon"
-    }
-  },
-  "instanceLifecycle": {
-    "ready": {
-      "title": "{{instanceName}} pare",
-      "body": "Tape pou kòmanse chaje."
-    },
-    "startFailed": {
-      "title": "{{instanceName}} echwe pou kòmanse",
-      "body": "Kòmansman echwe."
-    }
-  },
-  "scheduledAction": {
-    "restartNotice": {
-      "title": "{{instanceName}} ap rekòmanse byento",
-      "body": "Pwograme pou rekòmanse nan {{when}}."
-    },
-    "restartCancelled": {
-      "title": "{{instanceName}} rekòmansman anile",
-      "body": "Rekòmansman ki te pwograme a anile."
-    },
-    "versionChangeNotice": {
-      "title": "{{instanceName}} ap mete ajou byento",
-      "bodyWithTag": "Mete ajou nan {{targetImageTag}} nan {{when}}.",
-      "bodyWithoutTag": "Mete ajou pwograme nan {{when}}."
-    },
-    "versionChangeCancelled": {
-      "title": "{{instanceName}} aktyalizasyon anile",
-      "body": "Aktyalizasyon ki te pwograme a anile."
+    "accountSecurity": {
+      "passkeyAdded": {
+        "title": "Yo ajoute yon passkey nan kont ou"
+      },
+      "passkeyRemoved": {
+        "title": "Yo retire yon passkey nan kont ou"
+      },
+      "signInMethodLinked": {
+        "title": "Yo ajoute yon metòd koneksyon nan kont ou"
+      },
+      "signInMethodUnlinked": {
+        "title": "Yo retire yon metòd koneksyon nan kont ou"
+      },
+      "deviceSignInApproved": {
+        "title": "Yo apwouve koneksyon yon aparèy"
+      },
+      "apiKeyReset": {
+        "title": "Yo reyinisyalize jeton API a"
+      },
+      "browserSessionsRevoked": {
+        "title": "Ou dekonekte nan tout navigatè yo"
+      },
+      "deviceSessionRevoked": {
+        "title": "Yo dekonekte yon aparèy nan kont ou"
+      },
+      "signInResetBySupport": {
+        "title": "Sipò Kilo reyinisyalize koneksyon an"
+      },
+      "newSignIn": {
+        "title": "Nouvo koneksyon nan kont ou"
+      },
+      "body": {
+        "deviceAndLocation": "Depi {{device}} toupre {{location}}. Se pa ou? Verifye sekirite kont ou kounye a.",
+        "device": "Depi {{device}}. Se pa ou? Verifye sekirite kont ou kounye a.",
+        "location": "Toupre {{location}}. Se pa ou? Verifye sekirite kont ou kounye a.",
+        "unknown": "Se pa ou? Verifye sekirite kont ou kounye a.",
+        "selfNamedDevice": "Depi yon aparèy ki rele tèt li \"{{name}}\". Se pa ou? Verifye sekirite kont ou kounye a.",
+        "support": "Se sipò Kilo ki fè sa. Si ou pa t mande sa, kontakte sipò."
+      }
     }
   },
   "sessionReady": {
-    "title": "{{sessionTitle}}",
     "body": "Sesyon Kilo ou pare pou kontwole soti nan telefòn ou"
+  },
+  "session": {
+    "title": "{{sessionTitle}}"
   }
 }

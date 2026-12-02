@@ -11,7 +11,7 @@ import { expect } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import jwt from 'jsonwebtoken';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
 import { POST as exchangeNativeCredentials } from '@/app/api/auth/native/exchange/route';
 
@@ -20,7 +20,8 @@ export async function expectNonExchangeableSystemToken(
   user: User,
   tokenSource: string
 ): Promise<void> {
-  const claims = jwt.verify(token, NEXTAUTH_SECRET, { algorithms: ['HS256'] });
+  const secret = getEnvVariable('NEXTAUTH_SECRET');
+  const claims = jwt.verify(token, secret, { algorithms: ['HS256'] });
   if (typeof claims === 'string') throw new Error('Expected an object JWT payload');
 
   expect(claims).toMatchObject({
@@ -33,12 +34,12 @@ export async function expectNonExchangeableSystemToken(
   if (typeof claims.exp !== 'number' || typeof claims.iat !== 'number') {
     throw new Error('Expected numeric issued-at and expiration claims');
   }
-  expect(claims.exp - claims.iat).toBe(157_680_000);
+  expect(claims.exp - claims.iat).toBe(30 * 24 * 60 * 60);
   expect(Object.keys(claims).sort()).toEqual(
     ['apiTokenPepper', 'env', 'exp', 'iat', 'kiloUserId', 'tokenSource', 'version'].sort()
   );
 
-  const authorization = validateAuthorizationHeader(
+  const authorization = await validateAuthorizationHeader(
     new Headers({ Authorization: `Bearer ${token}` })
   );
   expect(authorization).toMatchObject({
@@ -47,11 +48,11 @@ export async function expectNonExchangeableSystemToken(
     tokenSource,
   });
 
-  await expect(verifyKiloToken(token, NEXTAUTH_SECRET)).resolves.toMatchObject({
+  await expect(verifyKiloToken(token, secret)).resolves.toMatchObject({
     kiloUserId: user.id,
     tokenSource,
   });
-  const context = await verifyKiloTokenForPolicy(token, NEXTAUTH_SECRET, {
+  const context = await verifyKiloTokenForPolicy(token, secret, {
     audience: KILO_API_AUDIENCE,
     mode: 'allow-legacy',
   });

@@ -1,5 +1,4 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'internal-secret',
   NOTIFICATIONS_WORKER_URL: 'https://notifications.test',
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -16,6 +15,15 @@ import {
 } from './notifications-worker-client';
 
 const fetchMock = jest.fn();
+const originalEnv = process.env;
+
+beforeEach(() => {
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: 'internal-secret' };
+});
+
+afterEach(() => {
+  process.env = originalEnv;
+});
 
 function okResponse(perRecipient: { userId: string; outcome: string; reason?: string }[] = []) {
   return {
@@ -43,10 +51,14 @@ describe('notifications-worker-client internal dispatch', () => {
     jest.clearAllMocks();
     global.fetch = fetchMock as unknown as typeof fetch;
     // Run the retry backoff synchronously; the schedule itself is covered by
-    // the attempt counts asserted below.
+    // the attempt counts asserted below. Other timers (the credential deadline)
+    // keep the real clock.
+    const realSetTimeout = globalThis.setTimeout;
     jest.spyOn(globalThis, 'setTimeout').mockImplementation(((
-      handler: (...args: never[]) => void
+      handler: (...args: never[]) => void,
+      delayMs?: number
     ) => {
+      if (delayMs !== 1_000 && delayMs !== 4_000) return realSetTimeout(handler, delayMs);
       handler();
       return 0;
     }) as unknown as typeof setTimeout);
@@ -422,5 +434,92 @@ describe('notifications-worker-client glanceable refresh', () => {
         extra: expect.objectContaining({ status: 500 }),
       })
     );
+  });
+});
+
+describe('notifications-worker-client endpoint transport', () => {
+  it('requires an https or loopback notifications worker endpoint', async () => {
+    jest.resetModules();
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      NOTIFICATIONS_WORKER_URL: 'http://notifications.example.test',
+    }));
+    const client = await import('./notifications-worker-client');
+    jest.dontMock('@kilocode/web-shared/lib/config.server');
+
+    fetchMock.mockReset();
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(
+      client.dispatchAgentBriefingPush({
+        userId: 'user-1',
+        localDate: '2026-10-15',
+        expiresAt: '2026-10-15T12:00:00.000Z',
+      })
+    ).resolves.toBe(false);
+    await expect(
+      client.refreshGlanceableScope({ userId: 'user-1', organizationId: null })
+    ).resolves.toBeUndefined();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  it('distinguishes an unset notifications worker URL from an endpoint outside the rule', async () => {
+    fetchMock.mockReset();
+    global.fetch = fetchMock as unknown as typeof fetch;
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    jest.resetModules();
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      NOTIFICATIONS_WORKER_URL: 'http://notifications.example.test',
+    }));
+    const clientWithRejectedEndpoint = await import('./notifications-worker-client');
+    jest.dontMock('@kilocode/web-shared/lib/config.server');
+
+    await expect(
+      clientWithRejectedEndpoint.dispatchAgentBriefingPush({
+        userId: 'user-1',
+        localDate: '2026-10-15',
+        expiresAt: '2026-10-15T12:00:00.000Z',
+      })
+    ).resolves.toBe(false);
+    await expect(
+      clientWithRejectedEndpoint.refreshGlanceableScope({ userId: 'user-1', organizationId: null })
+    ).resolves.toBeUndefined();
+
+    const outsideRuleMessages = errorSpy.mock.calls.map(([message]) => String(message));
+    expect(outsideRuleMessages).toHaveLength(2);
+    for (const message of outsideRuleMessages) {
+      expect(message).toContain('is not an https or loopback http endpoint');
+    }
+
+    errorSpy.mockClear();
+    jest.resetModules();
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      NOTIFICATIONS_WORKER_URL: '',
+    }));
+    const clientWithoutEndpoint = await import('./notifications-worker-client');
+    jest.dontMock('@kilocode/web-shared/lib/config.server');
+
+    await expect(
+      clientWithoutEndpoint.dispatchAgentBriefingPush({
+        userId: 'user-1',
+        localDate: '2026-10-15',
+        expiresAt: '2026-10-15T12:00:00.000Z',
+      })
+    ).resolves.toBe(false);
+    await expect(
+      clientWithoutEndpoint.refreshGlanceableScope({ userId: 'user-1', organizationId: null })
+    ).resolves.toBeUndefined();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    const unsetMessages = errorSpy.mock.calls.map(([message]) => String(message));
+    expect(unsetMessages).toHaveLength(2);
+    for (const message of unsetMessages) {
+      expect(message).toContain('is not configured');
+    }
+
+    errorSpy.mockRestore();
   });
 });

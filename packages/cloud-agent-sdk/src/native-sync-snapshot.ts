@@ -5,7 +5,16 @@ import {
   type Kilo2Message,
   type Kilo2Session,
 } from '@kilocode/session-ingest-contracts';
-import { kilo2AssetKey, readKilo2FileReferences, readKilo2Messages } from './kilo2-source-messages';
+import {
+  hasUnresolvedKilo2Assets,
+  hasIncompleteKilo2Assets,
+  kilo2AssetKey,
+  readKilo2FileReferences,
+  readKilo2Messages,
+  type Kilo2FileReference,
+} from './kilo2-source-messages';
+import { NATIVE_SYNC_REQUEST_DEADLINE_MS } from './limits';
+import type { NativeSnapshotBlob, NativeSnapshotBlobCache } from './native-snapshot-blobs';
 import type { SessionSnapshot } from './types';
 
 // The intersection merges validated contract fields with the full JSON tree,
@@ -24,6 +33,15 @@ export const nativeSnapshotSessionSchema = z.intersection(
   nativeJsonObjectSchema
 );
 export type NativeSnapshotSession = z.infer<typeof nativeSnapshotSessionSchema>;
+
+/** Build the display session; the local location comes from the portable origin. */
+export function withDisplayLocation(session: NativeSnapshotSession): Kilo2Session {
+  return {
+    ...session,
+    // This path labels the transcript. It is not a runtime root or filesystem grant.
+    location: { directory: session.origin.directory },
+  };
+}
 
 const positionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const idSchema = z
@@ -133,6 +151,12 @@ export type NativeSnapshot = {
   entities: NativeEntity[];
   /** Resolved authorized bytes, keyed by kilo2AssetKey(display ID, native URI, MIME). */
   assetURLs?: Record<string, string>;
+  /**
+   * Keys no authorization can bind, in kilo2AssetKey form. The producer stores a message
+   * and its asset mappings together, so these attachments never resolve; readers report
+   * them instead of failing the transcript or waiting for a later snapshot.
+   */
+  unavailableAssetKeys?: string[];
 };
 
 export type NativeSnapshotProjection = {
@@ -151,22 +175,37 @@ export function projectNativeSnapshot(snapshot: NativeSnapshot): NativeSnapshotP
       code: 'session_metadata_missing',
     });
   }
-  const session: Kilo2Session = {
-    ...snapshot.session,
-    // This path labels the transcript. It is not a runtime root or filesystem grant.
-    location: { directory: snapshot.session.origin.directory },
-  };
+  const session = withDisplayLocation(snapshot.session);
+  const unavailable = new Set(snapshot.unavailableAssetKeys ?? []);
   const messages: Kilo2Message[] = [];
   const incompleteMessageIDs: string[] = [];
   for (const item of snapshot.messages) {
-    if (item.incomplete) incompleteMessageIDs.push(item.message.id);
-    else messages.push(item.message);
+    if (item.incomplete) {
+      incompleteMessageIDs.push(item.message.id);
+      continue;
+    }
+    // A reference a later snapshot can still authorize withholds the message: this reader
+    // has no retry, so it reports the message instead of showing it half-authorized.
+    if (hasUnresolvedKilo2Assets(item.message, snapshot.assetURLs, unavailable)) {
+      incompleteMessageIDs.push(item.message.id);
+      continue;
+    }
+    // A message whose attachment content storage was expected to provide still displays its
+    // text, reasoning and tool output; its withheld attachment is reported, never hidden.
+    // An absolute `http(s)` reference is never fetched on purpose, so it is not reported
+    // unless the snapshot declared its key unavailable.
+    if (hasIncompleteKilo2Assets(item.message, snapshot.assetURLs, unavailable))
+      incompleteMessageIDs.push(item.message.id);
+    messages.push(item.message);
   }
   return {
     session,
     position: snapshot.position,
     revision: snapshot.revision,
-    messages: readKilo2Messages(session, messages, { assetURLs: snapshot.assetURLs }),
+    messages: readKilo2Messages(session, messages, {
+      assetURLs: snapshot.assetURLs,
+      unavailable,
+    }),
     incompleteMessageIDs,
   };
 }
@@ -175,18 +214,103 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** Maximum simultaneous snapshot JSON blob reads. */
+const SNAPSHOT_READ_CONCURRENCY = 4;
+// Binary attachment reads pin up to the per-blob byte cap each, on top of the
+// retained base64 strings, so they run with a tighter window.
+const SNAPSHOT_ASSET_READ_CONCURRENCY = 2;
+
+// Base64 encodes each 3 bytes as 4 characters, so a multiple-of-3 chunk size
+// keeps every chunk self-contained: only the final chunk pads. The largest
+// such size under the 32 KiB 8-bit string step keeps each one bounded.
+const BASE64_CHUNK_BYTES = 0x8000 - (0x8000 % 3);
+
+/** Hand the buffer's base64 form to `sink` without holding full copies alive. */
+function viewBytesAsBase64(buffer: ArrayBuffer, sink: (base64: string) => void): void {
+  const bytes = new Uint8Array(buffer);
+  const encoded: string[] = [];
+  for (let start = 0; start < bytes.length; start += BASE64_CHUNK_BYTES) {
+    const chunk = bytes.subarray(start, Math.min(start + BASE64_CHUNK_BYTES, bytes.length));
+    encoded.push(btoa(String.fromCharCode(...chunk)));
+  }
+  sink(encoded.join(''));
+}
+
+/**
+ * Resolve independent reads with bounded parallelism. Task index `i` starts
+ * before `i+1`, with at most `limit` in flight; queued tasks stay unsent after
+ * any task fails. The first started failing task's error settles the runner,
+ * after in-flight reads finish, with no unhandled rejections.
+ */
+async function readWithBoundedConcurrency<T>(
+  limit: number,
+  tasks: (() => Promise<T>)[]
+): Promise<T[]> {
+  const results: T[] = new Array<T>(tasks.length);
+  const workers: Promise<void>[] = [];
+  let next = 0;
+  let failure: { index: number; error: unknown } | undefined;
+  // Keep the earliest started failure regardless of settlement order.
+  const recordFailure = (index: number, error: unknown): void => {
+    if (failure === undefined || index < failure.index) failure = { index, error };
+  };
+  const worker = async (): Promise<void> => {
+    while (failure === undefined) {
+      const task = tasks[next];
+      if (task === undefined) return;
+      const index = next++;
+      try {
+        results[index] = await task();
+      } catch (error) {
+        recordFailure(index, error);
+        return;
+      }
+    }
+  };
+  for (let index = 0; index < Math.min(limit, tasks.length); index++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
+  if (failure !== undefined) throw failure.error;
+  return results;
+}
+
 function snapshotChanged(): Error & { code: string } {
   return Object.assign(new Error('The native session changed while reading its snapshot'), {
     code: 'revision_changed',
   });
 }
 
+/**
+ * Where one snapshot read finds and retains settled attachment bodies. A read-level store
+ * either wraps the client cache or keeps a per-call map when no cache is supplied.
+ */
+type SnapshotBlobStore = {
+  read(hash: string, bytes: number): NativeSnapshotBlob | undefined;
+  write(hash: string, blob: NativeSnapshotBlob): void;
+};
+
+/** Attachment bodies retained for one call only, reused across its retry attempts. */
+function localBlobStore(): SnapshotBlobStore {
+  const retained = new Map<string, NativeSnapshotBlob>();
+  return {
+    read: (hash, bytes) => {
+      const cached = retained.get(hash);
+      return cached?.bytes === bytes ? cached : undefined;
+    },
+    write: (hash, blob) => {
+      retained.set(hash, blob);
+    },
+  };
+}
+
 async function resolveSnapshotAssets(
   snapshot: NativeSnapshot,
   resolved: ResolvedEntity[],
   path: string,
+  blobs: SnapshotBlobStore,
   readAsset?: NativeAssetReader
-): Promise<Record<string, string>> {
+): Promise<{ assetURLs: Record<string, string>; unavailable: Set<string> }> {
   const mappings = new Map<string, z.infer<typeof assetMappingSchema>>();
   for (const item of resolved) {
     if (item.entity.kind !== 'asset') continue;
@@ -197,12 +321,21 @@ async function resolveSnapshotAssets(
     if (mappings.has(key)) throw new Error('Native snapshot has ambiguous asset mappings');
     mappings.set(key, mapping);
   }
+  const wants: { file: Kilo2FileReference; hash: string; bytes: number }[] = [];
   const assetURLs: Record<string, string> = {};
-  const blobs = new Map<string, { bytes: number; base64: string }>();
+  // Keys no authorization can bind. The producer writes a message and its asset mappings in
+  // one batch, so an absent or mismatched mapping never arrives later: this attachment stays
+  // unavailable while the rest of the transcript is still readable.
+  const unavailable = new Set<string>();
+  const missing: { hash: string; bytes: number }[] = [];
+  const queuedHashes = new Set<string>();
+  const claimedBytes = new Map<string, number>();
   for (const item of snapshot.messages) {
     if (item.incomplete) continue;
     for (const file of readKilo2FileReferences(item.message)) {
-      if (/^(data:|https?:\/\/)/.test(file.uri)) continue;
+      // Inline bytes need no mapping; an absolute remote reference can never be bound to a stored
+      // asset.
+      if (file.uri.startsWith('data:') || /^https?:\/\//.test(file.uri)) continue;
       const split =
         file.contentIndex === undefined ? undefined : item.partOrdinals?.[file.contentIndex];
       const owner =
@@ -220,12 +353,8 @@ async function resolveSnapshotAssets(
         mapping.mime !== file.mime ||
         (file.uri.startsWith('media:') && file.uri !== `media:${mapping.blob.hash}`)
       ) {
-        throw Object.assign(
-          new Error(`Native attachment ${file.id} has no matching authorized asset`),
-          {
-            code: 'native_asset_not_found',
-          }
-        );
+        unavailable.add(kilo2AssetKey(file.id, file.uri, file.mime));
+        continue;
       }
       if (!readAsset) {
         throw Object.assign(
@@ -235,33 +364,43 @@ async function resolveSnapshotAssets(
           }
         );
       }
-      let blob = blobs.get(mapping.blob.hash);
-      if (blob && blob.bytes !== mapping.blob.bytes) {
+      const advertised = mapping.blob.bytes;
+      const cached = blobs.read(mapping.blob.hash, advertised);
+      const claimed = claimedBytes.get(mapping.blob.hash) ?? cached?.bytes;
+      if (claimed !== undefined && claimed !== advertised) {
         throw new Error('Native asset mappings disagree about blob size');
       }
-      if (!blob) {
-        const buffer = await readAsset(`${path}/blobs/${mapping.blob.hash}`, mapping.blob.bytes);
-        if (buffer.byteLength !== mapping.blob.bytes) {
-          throw Object.assign(
-            new Error('Native attachment bytes do not match the authorized blob size'),
-            {
-              code: 'blob_hash_mismatch',
-            }
-          );
-        }
-        const bytes = new Uint8Array(buffer);
-        const chunks: string[] = [];
-        for (let start = 0; start < bytes.length; start += 0x8000) {
-          chunks.push(String.fromCharCode(...bytes.subarray(start, start + 0x8000)));
-        }
-        blob = { bytes: buffer.byteLength, base64: btoa(chunks.join('')) };
-        blobs.set(mapping.blob.hash, blob);
+      claimedBytes.set(mapping.blob.hash, advertised);
+      if (cached === undefined && !queuedHashes.has(mapping.blob.hash)) {
+        queuedHashes.add(mapping.blob.hash);
+        missing.push({ hash: mapping.blob.hash, bytes: advertised });
       }
-      assetURLs[kilo2AssetKey(file.id, file.uri, file.mime)] =
-        `data:${file.mime};base64,${blob.base64}`;
+      wants.push({ file, hash: mapping.blob.hash, bytes: advertised });
     }
   }
-  return assetURLs;
+  if (!readAsset) return { assetURLs, unavailable };
+  await readWithBoundedConcurrency(
+    SNAPSHOT_ASSET_READ_CONCURRENCY,
+    missing.map(({ hash, bytes }) => async () => {
+      const buffer = await readAsset(`${path}/blobs/${hash}`, bytes);
+      if (buffer.byteLength !== bytes) {
+        throw Object.assign(
+          new Error('Native attachment bytes do not match the authorized blob size'),
+          {
+            code: 'blob_hash_mismatch',
+          }
+        );
+      }
+      viewBytesAsBase64(buffer, base64 => blobs.write(hash, { bytes, base64 }));
+    })
+  );
+  for (const want of wants) {
+    const cached = blobs.read(want.hash, want.bytes);
+    if (!cached) throw new Error('Native asset read was skipped');
+    assetURLs[kilo2AssetKey(want.file.id, want.file.uri, want.file.mime)] =
+      `data:${want.file.mime};base64,${cached.base64}`;
+  }
+  return { assetURLs, unavailable };
 }
 
 function reconstructMessages(
@@ -342,7 +481,9 @@ function reconstructMessages(
 async function readSnapshot(
   request: Request,
   sessionID: string,
-  readAsset?: NativeAssetReader
+  readAsset?: NativeAssetReader,
+  resolvedEntities: Map<string, unknown> = new Map(),
+  blobs: SnapshotBlobStore = localBlobStore()
 ): Promise<NativeSnapshot> {
   const path = `/v1/sessions/${encodeURIComponent(sessionID)}`;
   const state = stateSchema.parse(await request<unknown>(path));
@@ -384,7 +525,11 @@ async function readSnapshot(
   } while (cursor !== null);
 
   const resolved: ResolvedEntity[] = [];
-  const blobs = new Map<string, unknown>();
+  // Collect blob-backed entities in appearance order and read each distinct
+  // body once, concurrently within the bounded window. Content-addressed
+  // entries cached from a previous retry attempt are reused as-is.
+  const pending: { entity: NativeEntity; hash: string }[] = [];
+  const hashes = new Set<string>();
   for (const entity of entities) {
     if ('value' in entity) {
       resolved.push({ entity, value: entity.value });
@@ -393,14 +538,23 @@ async function readSnapshot(
     // Bare asset blob references are raw bytes, not entity JSON. Resolve only
     // explicit inline mappings bound to authoritative native attachment positions.
     if (entity.kind === 'asset') continue;
-    if (!blobs.has(entity.blob.hash)) {
-      // Non-asset entity bodies are canonical JSON.
-      blobs.set(
-        entity.blob.hash,
-        z.json().parse(await request<unknown>(`${path}/blobs/${entity.blob.hash}`))
-      );
-    }
-    resolved.push({ entity, value: blobs.get(entity.blob.hash) });
+    pending.push({ entity, hash: entity.blob.hash });
+    hashes.add(entity.blob.hash);
+  }
+  await readWithBoundedConcurrency(
+    SNAPSHOT_READ_CONCURRENCY,
+    [...hashes]
+      .filter(hash => !resolvedEntities.has(hash))
+      .map(hash => async () => {
+        // Non-asset entity bodies are canonical JSON.
+        const value = z.json().parse(await request<unknown>(`${path}/blobs/${hash}`));
+        resolvedEntities.set(hash, value);
+      })
+  );
+  for (const item of pending) {
+    const value = resolvedEntities.get(item.hash);
+    if (value === undefined) throw new Error('Native snapshot blob read was skipped');
+    resolved.push({ entity: item.entity, value });
   }
   let session: NativeSnapshotSession | undefined;
   for (const item of resolved) {
@@ -418,8 +572,9 @@ async function readSnapshot(
     messages: reconstructMessages(resolved, state.position),
     entities,
   };
-  const assetURLs = await resolveSnapshotAssets(snapshot, resolved, path, readAsset);
-  if (Object.keys(assetURLs).length > 0) snapshot.assetURLs = assetURLs;
+  const assetURLs = await resolveSnapshotAssets(snapshot, resolved, path, blobs, readAsset);
+  if (Object.keys(assetURLs.assetURLs).length > 0) snapshot.assetURLs = assetURLs.assetURLs;
+  if (assetURLs.unavailable.size > 0) snapshot.unavailableAssetKeys = [...assetURLs.unavailable];
   return snapshot;
 }
 
@@ -427,18 +582,23 @@ async function readSnapshot(
  * Read one revision-consistent native snapshot, pinning even its first entity
  * page to the inspected state. Requests JSON-decode entity blobs and surface
  * service errors with a `code` property. Revision races and reclaimed blobs
- * restart from state, at most three complete attempts. Reads have a two-minute
- * total deadline, a 15-second request deadline, and non-cooperative cancellation.
- * The optional binary reader must use the same session/tenant authorization as
- * JSON reads and bound streamed bytes to the advertised blob size. Stored media
- * requires it; authorized bytes become content-bound data URLs without modifying
- * canonical messages or exposing credentials.
+ * restart from state, at most three complete attempts; content-addressed blob
+ * reads settled by an earlier attempt are reused, and the rest resolve with a
+ * small bounded pool rather than one request at a time. Settled attachment
+ * reads are reused across retry attempts of this call, and across reads of the
+ * same session when a `blobs` cache is supplied. Reads have a two-minute total
+ * deadline, a 15-second request deadline, and non-cooperative cancellation. The
+ * optional binary reader must use the same session/tenant authorization as JSON
+ * reads and bound streamed bytes to the advertised blob size. Stored media
+ * requires it; authorized bytes become content-bound data URLs without
+ * modifying canonical messages or exposing credentials.
  */
 export async function fetchNativeSnapshot(
   request: Request,
   sessionID: string,
   signal?: AbortSignal,
-  readAsset?: NativeAssetReader
+  readAsset?: NativeAssetReader,
+  blobs?: NativeSnapshotBlobCache
 ): Promise<NativeSnapshot> {
   sessionIDSchema.parse(sessionID);
   const controller = new AbortController();
@@ -459,7 +619,7 @@ export async function fetchNativeSnapshot(
       const requestTimeout = setTimeout(() => {
         failure = new Error('Native snapshot request timed out');
         controller.abort();
-      }, 15_000);
+      }, NATIVE_SYNC_REQUEST_DEADLINE_MS);
       const abort = () => {
         clearTimeout(requestTimeout);
         reject(failure);
@@ -485,10 +645,42 @@ export async function fetchNativeSnapshot(
     ? (path: string, advertisedBytes: number) =>
         runRequest(() => readAsset(path, advertisedBytes, { signal: controller.signal }))
     : undefined;
+  // Content-addressed reads already settled stay cached across retry
+  // attempts; an unchanged body cannot return different bytes. A supplied
+  // client cache extends that reuse to later reads of the same session, but
+  // this call's own bodies stay in a call-local map: one snapshot can want
+  // more attachment bytes than the whole cache budget, and evicting a body
+  // this call just downloaded would fail the read it is assembling.
+  const resolvedEntities = new Map<string, unknown>();
+  const settled = localBlobStore();
+  const blobStore: SnapshotBlobStore = blobs
+    ? {
+        read: (hash, bytes) => {
+          const local = settled.read(hash, bytes);
+          if (local) return local;
+          const shared = blobs.read(sessionID, hash, bytes);
+          // Pin a shared-cache hit for the rest of this call. A later write in the same call
+          // can evict it from the shared cache, and this call still has to publish every body
+          // it used; the string is shared by reference, so this pins no extra bytes.
+          if (shared) settled.write(hash, shared);
+          return shared;
+        },
+        write: (hash, blob) => {
+          settled.write(hash, blob);
+          blobs.write(sessionID, hash, blob);
+        },
+      }
+    : settled;
   try {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await readSnapshot(cancellable, sessionID, cancellableAsset);
+        return await readSnapshot(
+          cancellable,
+          sessionID,
+          cancellableAsset,
+          resolvedEntities,
+          blobStore
+        );
       } catch (error) {
         if (
           controller.signal.aborted ||

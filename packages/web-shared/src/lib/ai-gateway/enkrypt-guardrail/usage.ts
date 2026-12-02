@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { randomUUID } from 'crypto';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { after } from 'next/server';
 import { eq, inArray } from 'drizzle-orm';
 import {
@@ -46,6 +46,8 @@ export type EnkryptGuardrailCall = {
   kiloUserId: string;
   sessionId: string | null;
   microdollarUsageId?: string;
+  /** A benchmark case: its guardrail spend must never trigger an automatic top-up. */
+  benchmarkCase?: boolean;
   apiKind: EnkryptGuardrailApiKind;
   decision: EnkryptGuardrailDecision;
   /** Enkrypt's `X-Enkrypt-Credits-Cost` header, or null when the call returned none. */
@@ -59,11 +61,11 @@ export type EnkryptGuardrailCall = {
   scannedCharacters: number;
   /** The text the scan covers, including what the verdict cache covered; see the ledger column. */
   totalCharacters: number;
+  /** How long this Enkrypt call took, in milliseconds; see the ledger column. */
+  addedLatencyMs: number;
 };
 
 export type EnkryptUsageRecord = EnkryptGuardrailCall & {
-  /** The request's wait for the verdict, on one call per request only; see the ledger column. */
-  addedLatencyMs: number | null;
   /** Defaults to the input guardrail. */
   guardrail?: EnkryptGuardrailDirection;
 };
@@ -78,11 +80,12 @@ export function enkryptCreditsToMicrodollars(creditsCost: number | null): number
  * written directly only when nothing was sent, and is dropped after a failed send because the
  * queue may already hold it.
  *
- * When nothing was sent — a missing/unparseable publisher configuration or a failed request-
- * lifetime registration — the write takes the direct path: in a US region it is handed to
- * Frankfurt, next to the primary, so its transaction neither pays cross-region round trips nor
- * holds a primary pool connection for them. A failed handoff falls back to a local write; the
- * usage id makes a repeated delivery a no-op. Gateway callers must defer it with `after()`.
+ * When nothing was sent — a missing/unparseable publisher configuration, a failed request-
+ * lifetime registration, or `not_sent` (no STS token before any request) — the write takes the
+ * direct path: in a US region it is handed to Frankfurt, next to the primary, so its transaction
+ * neither pays cross-region round trips nor holds a primary pool connection for them. A failed
+ * handoff falls back to a local write; the usage id makes a repeated delivery a no-op. Gateway
+ * callers must defer it with `after()`.
  */
 export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promise<void> {
   const { guardrail = 'input', detectorsFired = [], ...call } = usageRecord;
@@ -93,12 +96,12 @@ export async function recordEnkryptUsage(usageRecord: EnkryptUsageRecord): Promi
     // them still accepts the write.
     ...(guardrail === 'output' ? { guardrail } : {}),
     ...(firstDetector ? { detectorsFired: [firstDetector, ...otherDetectors] } : {}),
-    id: randomUUID(),
+    id: createUsageId(),
     occurredAt: new Date().toISOString(),
   };
   const outcome = await enqueueWithinRequestLifetime(usageWrite);
   if (outcome.kind === 'accepted') return;
-  if (!NOTHING_SENT_REASONS.has(outcome.reason)) {
+  if (outcome.kind !== 'not_sent' && !NOTHING_SENT_REASONS.has(outcome.reason)) {
     console.error('[enkrypt-guardrail] usage queue publication failed; record dropped', {
       usage_id: usageWrite.id,
       reason: outcome.reason,
@@ -192,12 +195,19 @@ async function detectorIds(
  * Runs on the primary; gateway code calls `recordEnkryptUsage` instead.
  */
 export async function recordEnkryptUsageLocally(
-  usageWrite: EnkryptUsageWrite
+  usageWrite: EnkryptUsageWrite,
+  fromDb: typeof db = db
 ): Promise<EnkryptUsageWriteResponse['status']> {
   const { id, occurredAt } = usageWrite;
-  const chargedMicrodollars = enkryptCreditsToMicrodollars(usageWrite.creditsCost);
+  // A benchmark case's policy scans run before the signed permit callback, so the payer is not
+  // yet admitted and may never be the one that pays this request. Kilo bears that policy-check
+  // overhead: the guardrail still scans, blocks and records telemetry and credits, but the write
+  // is non-billable, so no payer is debited and no top-up can start. Ordinary calls are unchanged.
+  const chargedMicrodollars = usageWrite.benchmarkCase
+    ? 0
+    : enkryptCreditsToMicrodollars(usageWrite.creditsCost);
 
-  const outcome = await db.transaction(async tx => {
+  const outcome = await fromDb.transaction(async tx => {
     const apiKindId = await lookupId(
       () =>
         tx

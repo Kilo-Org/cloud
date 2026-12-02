@@ -1,0 +1,12 @@
+{
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "feed-reader-test-fixture",
+  "main": "index.ts",
+  "compatibility_date": "2026-06-10",
+  "workers_dev": false,
+  "preview_urls": false,
+  // run-local.sh adds this config to a caller's local Wrangler process without forwarding flags.
+  "build": {
+    "command": "test \"$WRANGLER_COMMAND\" = dev && test \"$FEED_READER_FIXTURE_LOCAL\" = 1 || { echo 'Start the FeedReader fixture with run-local.sh' >&2; exit 1; }",
+  },
+}

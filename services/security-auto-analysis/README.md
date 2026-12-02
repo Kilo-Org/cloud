@@ -23,20 +23,20 @@ The consumer claims rows per-owner with `FOR UPDATE SKIP LOCKED`, resolves an ac
 - `CLOUD_AGENT_NEXT` — launches analysis sessions
 - `GIT_TOKEN_SERVICE` — resolves GitHub tokens for repo access (RPC via `GitTokenRPCEntrypoint`)
 
-## Operational commands
+## Local development
 
 ```bash
-# Trigger the dispatcher cron immediately (dev)
-pnpm --filter cloudflare-security-auto-analysis exec wrangler triggers trigger --name security-auto-analysis-dev
+pnpm dev
+```
 
-# Enqueue a single owner message manually (dev)
-pnpm --filter cloudflare-security-auto-analysis exec wrangler queues produce security-auto-analysis-owner-queue-dev \
-  '{"ownerType":"org","ownerId":"<org_id>","dispatchId":"manual","enqueuedAt":"2026-01-01T00:00:00.000Z"}'
+The `dev` environment is local-only: `pnpm dev` (`wrangler dev --env dev`) runs it against the
+local database, with no hosted cron or Worker. Do not run bare `wrangler dev`, which selects the
+production config, or `pnpm deploy:dev`.
 
-# Stream worker logs
-pnpm --filter cloudflare-security-auto-analysis exec wrangler tail security-auto-analysis-dev
+## Operational commands (production)
 
-# Inspect queues
+```bash
+# Inspect queues (read-only)
 pnpm --filter cloudflare-security-auto-analysis exec wrangler queues list
 ```
 
@@ -195,6 +195,28 @@ Do not clear the block until credits are restored. After top-up, clear the block
 
 ### Rollback and kill-switch
 
+**Runtime secrets:** Production reads its runtime secrets from the STS bundle over the `STS`
+binding (caller `security-auto-analysis`); `INTERNAL_API_SECRET`, `CALLBACK_TOKEN_SECRET` and
+`NEXTAUTH_SECRET` resolve from production `/shared`. `ENVIRONMENT` fixes the source: `production`
+reads the bundle only and never falls back to the Secrets Store, `development` reads its own
+`_DEV` bindings, and any other value refuses every read. The `_PROD` Secrets Store bindings stay
+configured with their values but production no longer reads them. Two rollback modes:
+
+- **Revert this cleanup** to restore the previous committed state. That brings back the
+  `SECRETS_SOURCE=sts` selector and the legacy read path, with production still serving STS.
+- **Serve the legacy store during an STS outage:** start from that reverted config, set
+  `SECRETS_SOURCE=secrets-store`, keep `SECRETS_COMPARE_ENABLED=false`, and deploy only
+  `security-auto-analysis`. The retained `_PROD` bindings serve the reads; no other Worker,
+  policy, grant or secret changes.
+
+Neither path changes auth modes, callback routing, queue controls, Logpush, or bindings.
+
+The switch rested on same-object provenance: all three bundle entries resolve from production
+`/shared` (a same-named entry under `/workloads/security-auto-analysis` takes precedence), which
+`services/sts/policy/security-auto-analysis.yaml` grants and `services/sts/test/repo` reads. The
+optional STS comparison went with the production legacy read path; nothing samples or changes the
+serving source anymore.
+
 **Global stop** (fastest):
 
 1. Disable the Cloudflare scheduled trigger for `security-auto-analysis`
@@ -207,6 +229,37 @@ Do not clear the block until credits are restored. After top-up, clear the block
 
 - `SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE=worker` is the default and targets `${SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL}/internal/security-analysis-callback/:findingId`; base URL must be reachable from `cloud-agent-next`. Worker ingress validates, enqueues callback finalization, then returns `202`.
 - `SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE=web` targets `${SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL}/api/internal/security-analysis-callback/:findingId`; this is compatibility-only rollback routing while legacy callback traffic drains, not the durable default.
+
+**Callback service binding:**
+
+`SECURITY_CALLBACK_CREDENTIAL_ACCEPT` is unset by default (`legacy-only`). Use
+`legacy-and-binding` to accept legacy HTTP HMACs alongside the binding, or `binding-only` to
+refuse HTTP callback authentication on the legacy routes. The dedicated binding route requires
+exactly `props: { caller: 'cloud-agent-next' }`, the current random attempt proof in the typed
+request body, and a running attempt. Its URL is routing only and carries no authorization.
+The consumer rechecks attempt state. Remediation settlement also conditions the final write on the
+running attempt, its proof hash and its session. A callback refused by the binding is never retried
+via the public URL or with an HMAC.
+
+Keep the switches unset until the compatible restart reader is serving as the rollback floor,
+the random restart writer is serving, and older deterministic or potentially logged proofs have
+settled over HTTP. Then enable `legacy-and-binding`, set
+`CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` on Cloud Agent Next, and finally set
+`SECURITY_CALLBACK_TARGET_AUTH=binding` here. Only the last switch creates typed targets; the
+proof is never in their URL, and previously prepared targets still carry their original HMAC.
+A deterministic restart claim is never a binding proof. With the binding writer set, the
+restart uses the existing HMAC path only if the receiver accepts legacy credentials; otherwise
+the replacement launch fails before session preparation. Exclude public compatibility ingress
+before `binding-only`, and prove a full legacy drain.
+
+Rollback floor: stop the writer first. Restore `legacy-and-binding` if the receiver had moved to
+`binding-only`, then unset `SECURITY_CALLBACK_TARGET_AUTH` so new targets use the existing Worker
+HTTP/HMAC path. Keep the typed binding reader (`legacy-and-binding`) and
+`CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` serving until every previously prepared
+binding target has settled and its pending sender retries and queued callbacks have drained. Only
+then roll either Worker back below this change or clear those switches; a receiver that no longer
+accepts the binding refuses those callbacks permanently. Do not switch to web routing as rollback:
+the web callback sender can omit the legacy token that the compatibility relay needs.
 
 **Owner-scoped stop** (surgical):
 

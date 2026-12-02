@@ -1,40 +1,24 @@
-import type { User } from '@kilocode/db/schema';
-import {
-  BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
-  BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
-  BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
-  BITBUCKET_REPOSITORY_LIST_AUDIENCE,
-  GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
-  GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
-  GITLAB_CREDENTIAL_BROKER_AUDIENCE,
-  KILO_API_AUDIENCE,
-  KILO_GATEWAY_AUDIENCE,
-  SESSION_INGEST_AUDIENCE,
-  SESSION_INGEST_USER_DELETION_AUDIENCE,
-  USER_DATA_EXPORT_AUDIENCE,
-} from '@kilocode/worker-utils/internal-service-token-audiences';
-import {
-  buildModernKiloTokenPayload,
-  isKiloResourceAudienceAllowed,
-} from '@kilocode/worker-utils/kilo-token-policy';
+import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { KILO_TOKEN_VERSION, kiloTokenPayload } from '@kilocode/worker-utils/kilo-token';
+import { isKiloResourceAudienceAllowed } from '@kilocode/worker-utils/kilo-token-policy';
+import { isKiloTokenAdmissionObservationEnabled } from '@kilocode/worker-utils/kilo-token-admission-observation';
+import { observeWebBearerAdmission } from '@kilocode/web-shared/lib/kilo-token-admission';
 import { CloudAgentNextRuntimeAuthorizationClaimSchema } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
   validateCloudAgentAuthorityClaims,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import {
-  isBoundedInternalServiceTokenIssuanceEnabled,
-  isResourceTokenIssuanceEnabled,
-  NEXTAUTH_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
-export { BITBUCKET_REPOSITORY_LIST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-
-export const JWT_TOKEN_VERSION = 3;
+/**
+ * @deprecated Use `KILO_TOKEN_VERSION`. One test file outside this change holds
+ * the only remaining caller, so the name stays until that file moves.
+ */
+export { KILO_TOKEN_VERSION as JWT_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 
 const jwtSigningAlgorithm = 'HS256';
 
@@ -49,182 +33,72 @@ const jwtSigningAlgorithm = 'HS256';
  */
 const ANONYMOUS_BEARER_SENTINEL = 'anonymous';
 
-export const BOUNDED_INTERNAL_SERVICE_AUDIENCES = [
-  BITBUCKET_REPOSITORY_LIST_AUDIENCE,
-  BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
-  BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE_AUDIENCE,
-  BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE_AUDIENCE,
-  GITLAB_CREDENTIAL_BROKER_AUDIENCE,
-  GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
-  GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
-  USER_DATA_EXPORT_AUDIENCE,
-  SESSION_INGEST_USER_DELETION_AUDIENCE,
-  SESSION_INGEST_AUDIENCE,
-] as const;
+export async function readNextAuthSecret(): Promise<string> {
+  const secret = await readServerSecret('NEXTAUTH_SECRET').catch(async error => {
+    // Keep the STS client out of the environment-only import graph, as in readServerSecret.
+    const { SecretUnavailableError } = await import('@kilocode/secrets-client');
+    if (error instanceof SecretUnavailableError) {
+      throw new SecretUnavailableError(error.reason, { secretName: 'NEXTAUTH_SECRET' });
+    }
+    throw new Error('The Web token signer is not configured');
+  });
+  if (!/\S/.test(secret)) throw new Error('The Web token signer is not configured');
+  return secret;
+}
 
-export type BoundedInternalServiceAudience = (typeof BOUNDED_INTERNAL_SERVICE_AUDIENCES)[number];
-
-const boundedInternalServiceAudienceSet: ReadonlySet<string> = new Set(
-  BOUNDED_INTERNAL_SERVICE_AUDIENCES
-);
-
-export type JWTTokenExtraPayload = {
-  deviceAuthRequestCode?: string;
-  deviceSessionId?: string;
-  botId?: string;
-  organizationId?: string;
-  organizationRole?: OrganizationRole;
-  internalApiUse?: boolean;
-  isAdmin?: boolean;
-  createdOnPlatform?: string;
-  tokenSource?: string;
-  orgMemberships?: Array<{ orgId: string; role: OrganizationRole }>;
-};
-
-const FIVE_YEARS_IN_SECONDS = 5 * 365 * 24 * 60 * 60;
-const THIRTY_DAYS_IN_SECONDS = 30 * 24 * 60 * 60;
-const ONE_HOUR_IN_SECONDS = 60 * 60;
-const FIVE_MINUTES_IN_SECONDS = 5 * 60;
-
-export const TOKEN_EXPIRY = {
-  default: FIVE_YEARS_IN_SECONDS,
-  thirtyDays: THIRTY_DAYS_IN_SECONDS,
-  oneHour: ONE_HOUR_IN_SECONDS,
-  fiveMinutes: FIVE_MINUTES_IN_SECONDS,
-} as const;
+export async function readKiloBearerSecret(bearer: string | null): Promise<string> {
+  if (bearer === null || bearer === ANONYMOUS_BEARER_SENTINEL) return '';
+  return readNextAuthSecret();
+}
 
 /**
- * Generate a short-lived JWT for authenticating with internal Cloudflare Worker services
- * (e.g. session-ingest). Carries the minimal fields the workers require: kiloUserId and
- * version, plus an organizationId claim when the caller supplies one. Defaults to a
- * 1-hour expiry.
+ * The claims a verified Kilo bearer carries, taken from the shared payload
+ * schema so the claim list has one source.
+ *
+ * `version` is widened to any number: the version refusal must stay reachable
+ * for a token issued by an older version. The object is loose because
+ * `validateCloudAgentAuthorityClaims` strict-parses the claim set and denies any
+ * claim name it does not know.
  */
-export function generateInternalServiceToken(
-  userId: string,
-  options?: { expiresIn?: number; audience?: string; organizationId?: string }
-): string {
-  return jwt.sign(
-    {
-      kiloUserId: userId,
-      version: JWT_TOKEN_VERSION,
-      ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
-    },
-    NEXTAUTH_SECRET,
-    {
-      algorithm: jwtSigningAlgorithm,
-      expiresIn: options?.expiresIn ?? ONE_HOUR_IN_SECONDS,
-      ...(options?.audience ? { audience: options.audience } : {}),
-    }
-  );
-}
+const kiloTokenClaims = z.looseObject({
+  ...kiloTokenPayload.omit({ version: true }).shape,
+  version: z.number(),
+  /**
+   * The audience stays unvalidated. `isKiloResourceAudienceAllowed` owns the
+   * audience refusal and its tolerance for legacy, null, blank and array
+   * audiences.
+   */
+  aud: z.unknown().optional(),
+});
 
-export function generateBoundedInternalServiceToken(
-  userId: string,
-  options: {
-    audience: BoundedInternalServiceAudience;
-    expiresIn: number;
-    organizationId?: string;
-  }
-): string {
-  if (!boundedInternalServiceAudienceSet.has(options.audience)) {
-    throw new Error('Unsupported bounded internal service token audience');
-  }
-  const maximumLifetime =
-    options.audience === SESSION_INGEST_AUDIENCE ? ONE_HOUR_IN_SECONDS : FIVE_MINUTES_IN_SECONDS;
-  if (options.expiresIn > maximumLifetime) {
-    throw new Error('Bounded internal service token lifetime exceeds its audience limit');
-  }
+/** Claims an issued Kilo token carries; the schema is the single source. */
+export type JWTTokenPayload = z.infer<typeof kiloTokenClaims>;
 
-  const issuedAt = Math.floor(Date.now() / 1000);
-  const payload = buildModernKiloTokenPayload({
-    userId,
-    audience: options.audience,
-    issuedAt,
-    expiresAt: issuedAt + options.expiresIn,
-    tokenPurpose: 'internal-service',
-    credentialExchange: false,
-    extra: options.organizationId ? { organizationId: options.organizationId } : undefined,
-  });
+export type JWTTokenExtraPayload = Pick<
+  JWTTokenPayload,
+  | 'deviceAuthRequestCode'
+  | 'deviceSessionId'
+  | 'botId'
+  | 'organizationId'
+  | 'organizationRole'
+  | 'internalApiUse'
+  | 'isAdmin'
+  | 'createdOnPlatform'
+  | 'tokenSource'
+  | 'orgMemberships'
+>;
 
-  if (isBoundedInternalServiceTokenIssuanceEnabled()) {
-    return jwt.sign(payload, NEXTAUTH_SECRET, { algorithm: jwtSigningAlgorithm });
-  }
-
-  return generateInternalServiceToken(userId, {
-    expiresIn: options.expiresIn,
-    audience:
-      options.audience === SESSION_INGEST_AUDIENCE ||
-      options.audience === GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE
-        ? undefined
-        : options.audience,
-    organizationId: options.organizationId,
-  });
-}
-
-export function generateApiToken(
-  { id, api_token_pepper }: User,
-  extraPayload?: JWTTokenExtraPayload,
-  options?: { expiresIn?: number }
-) {
-  return jwt.sign(
-    {
-      env: process.env.NODE_ENV,
-      kiloUserId: id,
-      apiTokenPepper: api_token_pepper,
-      version: JWT_TOKEN_VERSION,
-      ...extraPayload,
-    },
-    NEXTAUTH_SECRET,
-    {
-      algorithm: jwtSigningAlgorithm,
-      expiresIn: options?.expiresIn ?? FIVE_YEARS_IN_SECONDS,
-    }
-  );
-}
-
-export function generateOrganizationApiToken(
-  user: User,
-  organizationId: string,
-  organizationRole: OrganizationRole
-) {
-  const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes from now
-
-  const token = jwt.sign(
-    {
-      env: process.env.NODE_ENV,
-      kiloUserId: user.id,
-      apiTokenPepper: user.api_token_pepper,
-      version: JWT_TOKEN_VERSION,
-      organizationId,
-      organizationRole,
-    },
-    NEXTAUTH_SECRET,
-    {
-      algorithm: jwtSigningAlgorithm,
-      expiresIn: '15m',
-    }
-  );
-
-  return {
-    token,
-    expiresAt: expiresAt.toISOString(),
-  };
-}
-
-export type JWTTokenPayload = {
-  kiloUserId: string;
-  version: number;
-  apiTokenPepper?: string;
-  runtimeAuthorization?: unknown;
-  cloudAgentAuthority?: unknown;
-} & JWTTokenExtraPayload;
-
-function tryJwtVerify(token: string) {
+function tryJwtVerify(token: string, secret: string) {
   try {
-    const payload = jwt.verify(token, NEXTAUTH_SECRET, {
+    const verified = jwt.verify(token, secret, {
       algorithms: [jwtSigningAlgorithm],
-    }) as jwt.JwtPayload & JWTTokenPayload;
-    return payload;
+    });
+    const parsed = kiloTokenClaims.safeParse(verified);
+    if (!parsed.success) {
+      warnExceptInTest('Token payload does not match the Kilo token schema:', parsed.error);
+      return null;
+    }
+    return parsed.data;
   } catch (error) {
     warnExceptInTest('Token verification failed:', error);
     return null;
@@ -257,22 +131,39 @@ export function isRejectedCredentialReason(reason: string | undefined): boolean 
   return reason !== ANONYMOUS_FALL_THROUGH_REASON;
 }
 
-export function validateAuthorizationHeader(
+type AuthorizationHeaderOptions = {
+  secret?: string;
+  expectedAudience?: string;
+  runtimeProxyAttestationVerified?: boolean;
+  // Derive from an actual Request URL or fixed route path, never a request header.
+  requestPathname?: string;
+  /**
+   * Set only by the request's admission point (`getUserFromAuth`), so a
+   * second read of the same header, such as the gateway rate-limit key,
+   * does not report the decision twice.
+   */
+  observeAdmission?: boolean;
+  /**
+   * Set only for a route that opted in to UTS while the mode admits both families
+   * (`legacy-and-uts`). A token the audience policy admitted but that names more
+   * than one audience is then refused, even when the expected one is among them
+   * (design 9.1, Q40), and only that refusal carries `multipleAudiencesRefused`.
+   * A token without an audience stays accepted, as everywhere the legacy path
+   * accepts it today.
+   */
+  singleLegacyAudience?: boolean;
+};
+
+export async function validateAuthorizationHeader(
   headers: Headers,
-  options?: {
-    expectedAudience?: string;
-    runtimeProxyAttestationVerified?: boolean;
-    // Derive from an actual Request URL or fixed route path, never a request header.
-    requestPathname?: string;
-  }
+  options?: AuthorizationHeaderOptions
 ) {
-  const traceability_logging_id = crypto.randomUUID();
   const authHeader = headers.get('authorization');
   if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) {
     warnExceptInTest('Authorization header missing or invalid');
     return {
       error: 'Unauthorized - authentication required',
-      reason: 'missing_credentials',
+      reason: ANONYMOUS_FALL_THROUGH_REASON,
     };
   }
 
@@ -281,13 +172,15 @@ export function validateAuthorizationHeader(
   if (token === ANONYMOUS_BEARER_SENTINEL) {
     return {
       error: 'Unauthorized - authentication required',
-      reason: 'missing_credentials',
+      reason: ANONYMOUS_FALL_THROUGH_REASON,
     };
   }
 
-  const payload = tryJwtVerify(token);
+  const secret = options?.secret ?? (await readNextAuthSecret().catch(() => undefined));
+  const payload = secret === undefined ? null : tryJwtVerify(token, secret);
 
   if (!payload) {
+    const traceability_logging_id = crypto.randomUUID();
     warnExceptInTest(`Invalid token (${traceability_logging_id})`);
     return {
       error: `Invalid token (${traceability_logging_id})`,
@@ -295,12 +188,24 @@ export function validateAuthorizationHeader(
     };
   }
 
+  const policyAudience = options?.expectedAudience ?? KILO_API_AUDIENCE;
+  const result = admitVerifiedToken(payload, policyAudience, options);
+  if (options?.observeAdmission === true && isKiloTokenAdmissionObservationEnabled()) {
+    observeWebBearerAdmission(headers, payload, policyAudience, result.reason ?? 'admitted');
+  }
+  return result;
+}
+
+/** Every check after the signature; the result is the caller's verdict. */
+function admitVerifiedToken(
+  payload: JWTTokenPayload,
+  policyAudience: string,
+  options: AuthorizationHeaderOptions | undefined
+) {
   if (
-    !isKiloResourceAudienceAllowed(payload.aud, {
-      audience: options?.expectedAudience ?? KILO_API_AUDIENCE,
-      mode: 'allow-legacy',
-    })
+    !isKiloResourceAudienceAllowed(payload.aud, { audience: policyAudience, mode: 'allow-legacy' })
   ) {
+    const traceability_logging_id = crypto.randomUUID();
     warnExceptInTest(`Invalid token (${traceability_logging_id})`);
     return {
       error: `Invalid token (${traceability_logging_id})`,
@@ -308,7 +213,24 @@ export function validateAuthorizationHeader(
     };
   }
 
-  if (payload.version != JWT_TOKEN_VERSION) {
+  // Q40 on a dual-mode route. The reason stays the existing audience refusal, so the
+  // admission telemetry gains no outcome; the flag tells the caller this refusal apart.
+  if (
+    options?.singleLegacyAudience === true &&
+    Array.isArray(payload.aud) &&
+    payload.aud.length > 1
+  ) {
+    const traceability_logging_id = crypto.randomUUID();
+    warnExceptInTest(`Invalid token (${traceability_logging_id})`);
+    return {
+      error: `Invalid token (${traceability_logging_id})`,
+      reason: 'audience_not_allowed',
+      multipleAudiencesRefused: true as const,
+    };
+  }
+
+  if (payload.version !== KILO_TOKEN_VERSION) {
+    const traceability_logging_id = crypto.randomUUID();
     warnExceptInTest(`Token version outdated (${traceability_logging_id}):`, {
       version: payload.version,
       kiloUserId: payload.kiloUserId,
@@ -336,6 +258,9 @@ export function validateAuthorizationHeader(
     }
   }
 
+  // Only the Cloud Agent runtime credential proxy can attest this claim, so a
+  // verified one proves the request came through that proxy.
+  let cloudAgentRuntimeProxied = false;
   if (
     typeof payload.runtimeAuthorization === 'object' &&
     payload.runtimeAuthorization !== null &&
@@ -346,12 +271,14 @@ export function validateAuthorizationHeader(
       payload.runtimeAuthorization
     );
     if (!runtimeAuthorization.success || !options?.runtimeProxyAttestationVerified) {
+      const traceability_logging_id = crypto.randomUUID();
       warnExceptInTest(`Invalid token (${traceability_logging_id})`);
       return {
         error: `Invalid token (${traceability_logging_id})`,
         reason: 'runtime_attestation_required',
       };
     }
+    cloudAgentRuntimeProxied = true;
   }
 
   return {
@@ -365,116 +292,6 @@ export function validateAuthorizationHeader(
     tokenSource: payload.tokenSource,
     deviceSessionId: payload.deviceSessionId,
     cloudAgentAuthority,
+    cloudAgentRuntimeProxied,
   };
-}
-
-export function generateCloudAgentToken(user: User) {
-  return generateApiToken(user, { tokenSource: 'cloud-agent' });
-}
-
-export function generateCloudAgentWorkflowToken(
-  user: User,
-  options: {
-    organizationId?: string;
-    tokenSource: string;
-    botId?: string;
-    createdOnPlatform?: string;
-    expiresIn: number;
-    authorizationUser?: User;
-  }
-): string {
-  if (!isResourceTokenIssuanceEnabled('cloud-agent-next')) {
-    return generateApiToken(
-      user,
-      {
-        organizationId: options.organizationId,
-        tokenSource: options.tokenSource,
-        botId: options.botId,
-        createdOnPlatform: options.createdOnPlatform,
-      },
-      { expiresIn: options.expiresIn }
-    );
-  }
-  if (user.api_token_pepper !== null && !user.api_token_pepper) {
-    throw new Error('Workflow control tokens require a current user pepper');
-  }
-  const expiresIn = Math.min(options.expiresIn, 60 * 60);
-  if (expiresIn <= 0) {
-    throw new Error('Workflow control token expiry must be positive');
-  }
-  const authorizationUser = options.authorizationUser ?? user;
-  if (authorizationUser.api_token_pepper !== null && !authorizationUser.api_token_pepper) {
-    throw new Error('Workflow control tokens require a current authorization pepper');
-  }
-  const issuedAt = Math.floor(Date.now() / 1000);
-  const payload = buildModernKiloTokenPayload({
-    userId: user.id,
-    pepper: user.api_token_pepper,
-    env: process.env.NODE_ENV,
-    audience: 'cloud-agent-next',
-    issuedAt,
-    expiresAt: issuedAt + expiresIn,
-    tokenPurpose: 'internal-service',
-    credentialExchange: false,
-    extra: {
-      organizationId: options.organizationId,
-      tokenSource: options.tokenSource,
-      botId: options.botId,
-      createdOnPlatform: options.createdOnPlatform,
-      runtimeAdmission: {
-        source: 'automation',
-        authorizationUserId: authorizationUser.id,
-        authorizationPepper: authorizationUser.api_token_pepper,
-      },
-    },
-  });
-  return jwt.sign(payload, NEXTAUTH_SECRET, { algorithm: jwtSigningAlgorithm });
-}
-
-/**
- * Generates a gateway credential for a server-side workflow. Unlike resource
- * delegation from an HTTP request, queued workflows have no browser bearer
- * token to delegate from. The workflow owner is therefore the authority and
- * the token is deliberately limited to the gateway and one hour.
- */
-export function generateWorkflowGatewayToken(
-  user: User,
-  options: {
-    organizationId?: string;
-    tokenSource: string;
-    expiresIn?: number;
-  }
-): string {
-  const expiresIn = Math.min(options.expiresIn ?? ONE_HOUR_IN_SECONDS, ONE_HOUR_IN_SECONDS);
-  if (expiresIn <= 0) {
-    throw new Error('Workflow gateway token expiry must be positive');
-  }
-  if (!isResourceTokenIssuanceEnabled('workflow-gateway')) {
-    // The audience-less payload keeps its compatibility shape. The one-hour
-    // bound and the organization claim apply to both payloads.
-    return generateApiToken(
-      user,
-      { organizationId: options.organizationId, tokenSource: options.tokenSource },
-      { expiresIn }
-    );
-  }
-  if (user.api_token_pepper !== null && !user.api_token_pepper) {
-    throw new Error('Workflow gateway tokens require a current user pepper');
-  }
-  const issuedAt = Math.floor(Date.now() / 1000);
-  const payload = buildModernKiloTokenPayload({
-    userId: user.id,
-    pepper: user.api_token_pepper,
-    env: process.env.NODE_ENV,
-    audience: KILO_GATEWAY_AUDIENCE,
-    issuedAt,
-    expiresAt: issuedAt + expiresIn,
-    tokenPurpose: 'delegated-workload',
-    credentialExchange: false,
-    extra: {
-      organizationId: options.organizationId,
-      tokenSource: options.tokenSource,
-    },
-  });
-  return jwt.sign(payload, NEXTAUTH_SECRET, { algorithm: jwtSigningAlgorithm });
 }

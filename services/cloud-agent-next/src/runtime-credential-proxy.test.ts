@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import {
   createRuntimeProxyGrant,
@@ -12,11 +12,12 @@ import {
   type RuntimeProxyFence,
 } from './runtime-credential-proxy.js';
 import {
+  classifyRuntimeCredentialProxyPath,
   EXA_PROXY_PATHS,
   inferRuntimeCredentialProxyRoute,
   resolveRuntimeCredentialProxyRoute,
   resolveRuntimeCredentialProxyScopedIngestRoute,
-  runtimeProxyAttestationAudience,
+  type RuntimeCredentialProxyRoute,
 } from './kilo/runtime-credential-proxy-routes.js';
 import {
   buildVercelCredentialNetworkPolicy,
@@ -80,6 +81,15 @@ describe('runtime credential proxy', () => {
         })
     ).toBe(true);
     await expect(verifyRuntimeCredentialProxyHandle(env, `${handle}x`)).resolves.toBeNull();
+  });
+
+  it('rejects a different signing algorithm without resolving the runtime signing key', async () => {
+    const get = vi.fn(async () => 'fixture-runtime-signing-key');
+    const env = { NEXTAUTH_SECRET: { get } };
+    const token = jwt.sign({ sub: 'fixture' }, 'fixture-signing-key', { algorithm: 'HS384' });
+
+    await expect(verifyRuntimeCredentialProxyHandle(env, token)).resolves.toBeNull();
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('rejects expired, unsigned, non-HS256, and unknown claims', async () => {
@@ -296,14 +306,16 @@ describe('runtime credential proxy', () => {
   });
 
   it('uses the upstream auth plane for the attestation audience', () => {
-    expect(runtimeProxyAttestationAudience('backend', '/api/user')).toBe('kilo-api');
-    expect(runtimeProxyAttestationAudience('ingest', '/api/session')).toBe('session-ingest');
-    expect(runtimeProxyAttestationAudience('exa', '/api/exa/search')).toBe('kilo-gateway');
+    const audience = (route: RuntimeCredentialProxyRoute, pathname: string) =>
+      classifyRuntimeCredentialProxyPath(route, pathname)?.audience;
+    expect(audience('backend', '/api/user')).toBe('kilo-api');
+    expect(audience('ingest', '/api/session')).toBe('session-ingest');
+    expect(audience('exa', '/api/exa/search')).toBe('kilo-gateway');
     for (const pathname of [
       '/api/openrouter/organizations/org_1/models',
       '/api/gateway/organizations/org_1/models',
     ]) {
-      expect(runtimeProxyAttestationAudience('provider', pathname)).toBe('kilo-api');
+      expect(audience('provider', pathname)).toBe('kilo-api');
     }
     for (const pathname of [
       '/api/openrouter/models',
@@ -311,7 +323,7 @@ describe('runtime credential proxy', () => {
       '/api/openrouter/chat/completions',
       '/api/gateway/v1/chat/completions',
     ]) {
-      expect(runtimeProxyAttestationAudience('provider', pathname)).toBe('kilo-gateway');
+      expect(audience('provider', pathname)).toBe('kilo-gateway');
     }
   });
 

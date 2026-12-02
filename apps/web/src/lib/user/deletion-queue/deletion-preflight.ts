@@ -124,7 +124,7 @@ async function applyResolvedTicketEmail(
     sql`SELECT pg_advisory_xact_lock(${deletionAdvisoryLockKey(email).toString()}::int8)`
   );
 
-  const hmac = hmacDeletionEmail(email);
+  const hmac = await hmacDeletionEmail(email);
   const [collision] = await tx
     .select({ id: user_deletion_requests.id })
     .from(user_deletion_requests)

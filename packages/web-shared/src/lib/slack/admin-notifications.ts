@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { AnyBlock, MessageAttachment } from '@slack/types';
 
 const SLACK_WEBHOOK_TIMEOUT_MS = 10_000;
@@ -18,27 +18,57 @@ export type AdminSlackNotification = {
   unfurl_media?: boolean;
 };
 
-export class AdminSlackNotificationError extends Error {
-  constructor(
-    readonly kind: 'configuration' | 'network' | 'upstream',
-    readonly status?: number
-  ) {
+class AdminSlackNotificationErrorImpl extends Error {
+  readonly kind: 'configuration' | 'network' | 'upstream';
+  readonly status?: number;
+
+  constructor(kind: 'configuration' | 'network' | 'upstream', status?: number) {
     super('Admin Slack notification request failed');
     this.name = 'AdminSlackNotificationError';
+    this.kind = kind;
+    this.status = status;
   }
 }
 
+/** Only the `upstream` variant carries the HTTP status its request returned. */
+export type AdminSlackNotificationError =
+  | (Error & { readonly kind: 'configuration' | 'network'; readonly status?: undefined })
+  | (Error & { readonly kind: 'upstream'; readonly status: number });
+
+interface AdminSlackNotificationErrorConstructor {
+  new (kind: 'configuration' | 'network'): AdminSlackNotificationError;
+  new (kind: 'upstream', status: number): AdminSlackNotificationError;
+}
+
+// A class cannot declare overloaded constructors that return a union instance
+// type, so the runtime class is exported through a constructor interface and
+// the instance type is that union.
+export const AdminSlackNotificationError =
+  AdminSlackNotificationErrorImpl as unknown as AdminSlackNotificationErrorConstructor;
+
 /**
- * Sends a notification to the Slack channel configured for Admin UI events.
+ * Sends a notification to the Slack channel configured by
+ * `SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL`.
  *
  * This function is server-only. Call it from an admin tRPC procedure, route
  * handler, or server action; never send the webhook URL to a browser.
+ *
+ * `options.requireConfigured` defaults to `false` (`{}`), so an unset webhook
+ * URL only logs a warning and sends nothing. Pass `{ requireConfigured: true }`
+ * when a dropped Admin notification must fail loudly: the function then throws
+ * an `AdminSlackNotificationError` with kind `'configuration'`. Failures are
+ * `'configuration'` (unset URL, only with `requireConfigured`), `'network'`
+ * (the fetch failed), and `'upstream'` (Slack answered non-ok; carries the
+ * response `status`).
  */
 export async function sendAdminSlackNotification(
   notification: AdminSlackNotification,
   options: { requireConfigured?: boolean } = {}
 ): Promise<void> {
-  if (!SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL) {
+  const webhookUrl = await readServerSecret('SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL').catch(() => {
+    throw new AdminSlackNotificationError('configuration');
+  });
+  if (!webhookUrl) {
     if (options.requireConfigured) {
       throw new AdminSlackNotificationError('configuration');
     }
@@ -51,22 +81,17 @@ export async function sendAdminSlackNotification(
   let response: Response;
 
   try {
-    response = await fetch(SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL, {
+    response = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
       body: JSON.stringify(notification),
       signal: AbortSignal.timeout(SLACK_WEBHOOK_TIMEOUT_MS),
     });
-  } catch {
-    // Do not retain the original error: fetch errors can contain the secret URL.
-    throw new AdminSlackNotificationError('network');
-  }
-
-  try {
     // Slack normally responds with a short plain-text "ok" body. Consuming it
     // allows the underlying connection to be reused.
     await response.text();
   } catch {
+    // Do not retain the original error: fetch errors can contain the secret URL.
     throw new AdminSlackNotificationError('network');
   }
 

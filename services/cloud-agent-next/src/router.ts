@@ -19,6 +19,7 @@ import { createHostedWorkspaceProfileHandlers } from './router/handlers/hosted-w
 import { createHostedWorkspaceContinuationHandlers } from './router/handlers/hosted-workspace-continuation.js';
 import { deleteWorktree } from './router/handlers/worktree-deletion.js';
 import { createSessionWorktreeChangesHandlers } from './router/handlers/session-worktree-changes.js';
+import { createSessionWorkspaceArtifactsHandlers } from './router/handlers/session-workspace-artifacts.js';
 import { createSessionEgressAuditHandlers } from './router/handlers/session-egress-audit.js';
 import { listChildSessions } from './router/handlers/list-child-sessions.js';
 import { createSessionWorktreeGitHandlers } from './router/handlers/session-worktree-git.js';
@@ -31,6 +32,7 @@ import {
   listHostedWorkspaces,
 } from './router/handlers/hosted-workspace-list.js';
 import { getHostedWorkspaceStatus } from './router/handlers/hosted-workspace-status.js';
+import { listHostedWorkspaceRepositories } from './router/handlers/hosted-workspace-repositories.js';
 import { refreshHostedWorkspacePullRequest } from './router/handlers/hosted-workspace-pull-request-refresh.js';
 import {
   getHostedWorkspaceChangeFile,
@@ -52,8 +54,10 @@ import {
   getSessionMessagesPage,
   getSessionToolPartDetail,
 } from './router/handlers/session-history.js';
+import { getAnalysisCreditAdmission } from './router/handlers/analysis-credit-admission.js';
 
 export const appRouter = router({
+  getAnalysisCreditAdmission,
   getSessionMessagesPage,
   getSessionToolPartDetail,
   deleteWorktree,
@@ -63,6 +67,7 @@ export const appRouter = router({
   listHostedSessions,
   listChildSessions,
   listHostedWorkspaces,
+  listHostedWorkspaceRepositories,
   getHostedWorkspace,
   getHostedWorkspaceStatus,
   refreshHostedWorkspacePullRequest,
@@ -89,6 +94,7 @@ export const appRouter = router({
   ...createHostedWorkspaceProfileHandlers(),
   ...createHostedWorkspaceContinuationHandlers(),
   ...createSessionWorktreeChangesHandlers(),
+  ...createSessionWorkspaceArtifactsHandlers(),
   ...createSessionEgressAuditHandlers(),
   ...createSessionWorktreeGitHandlers(),
 });

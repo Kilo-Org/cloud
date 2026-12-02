@@ -5,7 +5,6 @@ import {
   perRecipientResultSchema,
   refreshGlanceableSessionsInputSchema,
   sendCloudAgentSessionNotificationInputSchema,
-  sendPushForConversationInputSchema,
 } from './rpc-schemas';
 
 describe('agent briefing dispatch', () => {
@@ -91,33 +90,6 @@ describe('internalDispatchSpendAlertRequestSchema', () => {
     expect(
       internalDispatchSpendAlertRequestSchema.safeParse({ ...personal, dedupeKey: '' }).success
     ).toBe(false);
-  });
-});
-
-describe('sendPushForConversationInputSchema', () => {
-  const payload = {
-    conversationId: 'conv-1',
-    sandboxId: 'sb-1',
-    senderUserId: 'user-1',
-    recipientUserIds: ['user-2'],
-    title: 'Hello',
-    bodyPreview: 'Hello there',
-    messageId: 'msg-1',
-  };
-
-  it('accepts a known sender and a null sender for a system message', () => {
-    expect(sendPushForConversationInputSchema.parse(payload)).toEqual(payload);
-    const system = { ...payload, senderUserId: null };
-    expect(sendPushForConversationInputSchema.parse(system)).toEqual(system);
-  });
-
-  it('rejects an empty or missing sender', () => {
-    expect(
-      sendPushForConversationInputSchema.safeParse({ ...payload, senderUserId: '' }).success
-    ).toBe(false);
-    const withoutSender: Record<string, unknown> = { ...payload };
-    delete withoutSender.senderUserId;
-    expect(sendPushForConversationInputSchema.safeParse(withoutSender).success).toBe(false);
   });
 });
 
@@ -216,6 +188,37 @@ describe('refreshGlanceableSessionsInputSchema', () => {
       refreshGlanceableSessionsInputSchema.parse({ userId: 'usr_1', cliSessionIds: ['ses_1'] })
         .approvalChangedSessionIds
     ).toBeUndefined();
+  });
+
+  it('rejects an approval hint naming a session outside the batch', () => {
+    expect(
+      refreshGlanceableSessionsInputSchema.safeParse({
+        userId: 'usr_1',
+        cliSessionIds: ['ses_1'],
+        approvalChangedSessionIds: ['ses_2'],
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects a card-follow hint naming a session outside the batch', () => {
+    expect(
+      refreshGlanceableSessionsInputSchema.safeParse({
+        userId: 'usr_1',
+        cliSessionIds: ['ses_1'],
+        cardFollowSessionIds: ['ses_2'],
+      }).success
+    ).toBe(false);
+  });
+
+  it('accepts a valid subset of both hint lists', () => {
+    const parsed = refreshGlanceableSessionsInputSchema.parse({
+      userId: 'usr_1',
+      cliSessionIds: ['ses_1', 'ses_2', 'ses_3'],
+      approvalChangedSessionIds: ['ses_1', 'ses_3'],
+      cardFollowSessionIds: ['ses_2'],
+    });
+    expect(parsed.approvalChangedSessionIds).toEqual(['ses_1', 'ses_3']);
+    expect(parsed.cardFollowSessionIds).toEqual(['ses_2']);
   });
 });
 

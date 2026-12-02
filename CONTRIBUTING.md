@@ -51,8 +51,6 @@ pnpm dev:env
 
 For the full list of environment variables, see [ENVIRONMENT.md](./ENVIRONMENT.md).
 
-Kilo employees adding or rotating shared web env vars should use `pnpm web:env set <VARIABLE>` instead of editing Vercel projects or tracked dotenv defaults independently. The helper coordinates tracked dotenv files, Vercel deployments, and 1Password where needed.
-
 ### 3. Start the database
 
 ```bash
@@ -73,6 +71,10 @@ Re-run this after pulling new migrations. To fully reset:
 pnpm dev:db:reset
 pnpm drizzle migrate
 ```
+
+The reset empties `POSTGRES_SCRIPT_URL`'s database and the migrate step recreates `POSTGRES_URL`'s,
+so both variables must name the same database. `pnpm dev:infra-env` writes the local database to
+both, and the reset refuses to run when the two disagree.
 
 To smoke-test migrations from a fresh database:
 
@@ -137,7 +139,6 @@ Resets do not restore assignments that an earlier reset removed.
 
 - `pnpm dev:seed kiloclaw:fake-instance <user-id> [options]` — creates a fake personal KiloClaw instance + subscription in the database only (no real container or Worker). Before creating, it retires any prior fake personal instances for that user. Supports `--plan=trial|standard|commit` and `--days=<n>`. For paid plans, it also grants enough credits to cover the plan cost and then deducts the subscription cost.
 - `pnpm dev:seed kiloclaw:fake-org-instance <user-id> <org-id> [options]` — same as above, but creates an instance belonging to an organization rather than a personal account.
-- `pnpm dev:seed kiloclaw-billing:inactive-trials` — seeds inactive-trial billing fixtures. One user is provisioned through the real KiloClaw worker endpoint (`/api/platform/provision`), while others are DB-only rows representing users in recently-started, support-marked, or eligible inactive-trial states.
 
 ## Common Development Commands
 
@@ -148,13 +149,12 @@ Resets do not restore assignments that an earlier reset removed.
 | `pnpm dev:status` | Live status of running services |
 | `pnpm dev:restart` | Restart a running service |
 | `pnpm dev:env` | Sync `.dev.vars` files from `.env.local` |
-| `pnpm web:env set <VARIABLE>` | Add or rotate shared web env vars across dotenv defaults, Vercel, and 1Password |
-| `pnpm test` | Run web, web environment, and local development-tool tests |
+| `pnpm test` | Run web and local development-tool tests |
 | `pnpm test:e2e` | Run Playwright end-to-end tests |
 | `pnpm typecheck` | Run TypeScript type checking |
 | `pnpm lint` | Lint all source files |
 | `pnpm format` | Auto-format all supported files with oxfmt |
-| `pnpm validate` | Run the root typecheck, lint, and test scripts |
+| `pnpm validate` | Run the shared chain: typecheck, lint, test, and the dependency cycle check |
 | `pnpm drizzle migrate` | Apply pending database migrations |
 | `pnpm drizzle generate` | Generate a new migration after schema changes |
 

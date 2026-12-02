@@ -14,10 +14,7 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  EXA_API_KEY: 'synthetic-exa-key',
-  EXA_USAGE_QUEUE_FALLBACK_ENABLED: true,
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
 }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
@@ -38,7 +35,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 import type * as ExaUsageModule from '@/lib/exa-usage';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -46,6 +43,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getExaMonthlyUsage, recordExaUsage } from '@/lib/exa-usage';
 import { POST as proxyExaRoute } from '@/app/api/exa/[...path]/route';
 import { POST as writeExaUsageRoute } from '@/app/api/internal/exa-usage/record/route';
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
 
 const EXA_UPSTREAM_URL = 'https://api.exa.ai/search';
 const INGEST_URL = 'https://ingest.synthetic.invalid/exa-usage';
@@ -69,7 +68,7 @@ const { handleFetch } = jest.requireActual<{
     request: Request,
     env: {
       USAGE_INGEST_PUBLISH_SECRET: string;
-      USAGE_INGEST_QUEUE: { send: (message: unknown) => Promise<void> };
+      USAGE_INGEST_ENKRYPT_QUEUE: { send: (message: unknown) => Promise<void> };
     }
   ) => Promise<Response>;
 }>('../../../../services/usage-ingest/src/publish-usage');
@@ -95,7 +94,7 @@ async function routeFetch(input: string | URL | Request, init?: RequestInit): Pr
   if (url === INGEST_URL) {
     return handleFetch(new Request(url, init), {
       USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
-      USAGE_INGEST_QUEUE: {
+      USAGE_INGEST_ENKRYPT_QUEUE: {
         send: async message => {
           queued.push(message);
         },
@@ -128,6 +127,12 @@ async function accountingState(userId: string) {
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    EXA_API_KEY: 'synthetic-exa-key',
+    USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
+    USAGE_PUBLISHER_AUTH: 'legacy',
+  });
   afterCallbacks = [];
   queued.length = 0;
   requestedUrls.length = 0;
@@ -172,6 +177,9 @@ describe('Exa usage fallback through the usage queue', () => {
       )
     );
     expect(response.status).toBe(200);
+    expect(mockedRecordExaUsage).not.toHaveBeenCalled();
+    expect(requestedUrls).toEqual([EXA_UPSTREAM_URL]);
+    expect(afterCallbacks).toHaveLength(1);
     for (const callback of afterCallbacks) await callback();
 
     expect(requestedUrls).toEqual([EXA_UPSTREAM_URL, INGEST_URL]);
@@ -194,14 +202,14 @@ describe('Exa usage fallback through the usage queue', () => {
     };
     await handleQueue(
       {
-        queue: 'usage-ingest-processing-eu',
+        queue: 'usage-ingest-enkrypt-eu',
         messages: [delivery],
         ackAll: jest.fn(),
         retryAll: jest.fn(),
       },
       {
         USAGE_WRITER_URL: `${WRITER_ORIGIN}/api/internal/usage/record`,
-        USAGE_WRITER_SECRET: INTERNAL_API_SECRET,
+        USAGE_WRITER_SECRET: internalApiSecret,
       }
     );
 

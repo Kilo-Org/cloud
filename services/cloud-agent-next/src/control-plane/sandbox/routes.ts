@@ -14,10 +14,11 @@ import {
   type ControlPlaneFailureReason,
   type ControlPlanePreparationStep,
   type ControlPlaneRouteSpec,
-  type ControlPlaneRouteUpdate,
+  type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
   type ControlPlaneWorkspaceFailureSubtype,
 } from '../../shared/control-plane-protocol.js';
+import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
 import {
   SessionCredentialUpgradeRequiredError,
   type SessionCredentialGrant,
@@ -43,6 +44,7 @@ import {
   OrganizationMembershipUnavailableError,
 } from './organization-membership.js';
 import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
+import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
 
 export type RouteDatabase = ReturnType<typeof drizzle>;
 
@@ -102,8 +104,9 @@ export type RouteContext = {
   routePreparationMs: number;
   /** Sends `session.prepare` when a wrapper socket is bound; a no-op otherwise. */
   sendPrepare: (route: RouteRecord) => void;
+  releasePreparation: (sessionId: string) => void;
   /** Short bounded notification to the session's V2 DO; dropped on failure. */
-  notify: (sessionId: string, update: ControlPlaneRouteUpdate) => Promise<void>;
+  notify: (sessionId: string, update: ControlPlaneRouteNotification) => Promise<void>;
   /**
    * Mints the route grant and returns the wrapper-safe spec. Only called when a
    * credential source is present; a null source means the route has no grant.
@@ -134,7 +137,7 @@ function parseRouteState(value: string): RouteState {
 export function routeFromRow(db: RouteDatabase, row: RouteRow): RouteRecord {
   return {
     sessionId: row.session_id,
-    spec: controlPlaneRouteSpecSchema.parse(JSON.parse(row.spec)),
+    spec: controlPlaneRouteSpecSchema.parse(projectStoredRouteSpec(JSON.parse(row.spec))),
     grant: row.grant === null ? null : readScopeGrant(db, row.grant),
     credentialSource:
       row.credential_source === null || row.credential_source === undefined
@@ -339,6 +342,7 @@ export async function failRoute(
     ...(subtype === undefined ? {} : { subtype }),
     ...(billingFailure === undefined ? {} : { billingFailure }),
   });
+  if (existing?.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
   return route;
 }
 
@@ -392,6 +396,12 @@ export function grantIssueFailure(
   error: unknown,
   fallbackStage: string
 ): { reason: ControlPlaneFailureReason; stage: string } {
+  if (error instanceof NetworkSecretConfigurationError) {
+    return {
+      reason: 'network_secret_configuration_invalid',
+      stage: 'network_secret_configuration_invalid',
+    };
+  }
   if (error instanceof OrganizationAccessRevokedError) {
     // The owner left the organization the session belongs to: the route cannot
     // run on organization authority, and no retry of the same attempt mints it.
@@ -560,6 +570,13 @@ export async function ensureRoute(
 /** Ready routes after `hello`: a restart starts a new attempt, else re-notify. */
 export async function onWrapperConnected(ctx: RouteContext, restarted: boolean): Promise<void> {
   for (const route of await listRoutes(ctx.db)) {
+    if (route.state === 'failed') {
+      const current = await readRoute(ctx.db, route.sessionId);
+      if (current?.state === 'failed') {
+        ctx.releasePreparation(route.sessionId);
+      }
+      continue;
+    }
     if (route.state === 'ready' && restarted) {
       // Kilo state died with the old wrapper (spec §6): a new attempt.
       await ctx.notify(route.sessionId, {
@@ -597,13 +614,22 @@ export async function notifyReadyRoutes(ctx: RouteContext): Promise<void> {
   }
 }
 
-/** Stop the sandbox: every ready route loses its session and is removed. */
-export async function dropReadyRoutes(
+/** Settle routes when an allocation stops. Permanent launch failures also fail pending preparation. */
+export async function stopAllocationRoutes(
   ctx: RouteContext,
   reason: ControlPlaneFailureReason,
   billingFailure?: CustomerBillingFailure
 ): Promise<void> {
   for (const route of await listRoutes(ctx.db)) {
+    if (
+      route.state === 'preparing' &&
+      (reason === 'provider_identity_mismatch' ||
+        reason === 'provider_lifetime_exhausted' ||
+        reason === 'provider_cleanup_required')
+    ) {
+      await failCurrentAttempt(ctx, route.sessionId, route.attemptId, reason, 'provider_stop');
+      continue;
+    }
     if (route.state !== 'ready') continue;
     await deleteRoute(ctx.db, ctx.acceptedHandles, route.sessionId);
     await ctx.notify(route.sessionId, {
@@ -637,9 +663,12 @@ export async function failReadyRoutesForScope(
 /** Fail preparing routes whose preparation attempt deadline has passed. */
 export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
   const now = ctx.now();
-  for (const route of await listRoutes(ctx.db)) {
-    if (route.state !== 'preparing' || route.attemptDeadlineAt > now) continue;
+  for (const candidate of await listRoutes(ctx.db)) {
+    if (candidate.state !== 'preparing' || candidate.attemptDeadlineAt > now) continue;
+    const route = await readRoute(ctx.db, candidate.sessionId);
+    if (route?.state !== 'preparing' || route.attemptDeadlineAt > now) continue;
     writeRoute(ctx.db, { ...route, state: 'failed', reason: 'preparation_timeout' });
+    ctx.releasePreparation(route.sessionId);
     logControlDiagnostic('route_failed', {
       sessionId: route.sessionId,
       attemptId: route.attemptId,
@@ -653,6 +682,7 @@ export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
       attemptId: route.attemptId,
       reason: 'preparation_timeout',
     });
+    await notifyWorkspacePreparationSettled(ctx);
   }
 }
 
@@ -705,6 +735,7 @@ export async function onRouteReady(
   writeRoute(ctx.db, { ...route, state: 'ready', reason: null });
   logControlDiagnostic('route_ready', { sessionId, attemptId: route.attemptId });
   await ctx.notify(sessionId, { state: 'ready', attemptId: route.attemptId });
+  if (route.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
 }
 
 export async function onRouteFailed(
@@ -731,4 +762,15 @@ export async function onRouteFailed(
     reason,
     ...(subtype === undefined ? {} : { subtype }),
   });
+  if (route.state === 'preparing') await notifyWorkspacePreparationSettled(ctx);
+}
+
+export async function notifyWorkspacePreparationSettled(
+  ctx: Pick<RouteContext, 'db' | 'notify'>
+): Promise<void> {
+  const routes = await listRoutes(ctx.db);
+  if (routes.some(route => route.state === 'preparing')) return;
+  for (const route of routes) {
+    await ctx.notify(route.sessionId, { state: 'workspace-preparation-settled' });
+  }
 }

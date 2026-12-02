@@ -364,6 +364,10 @@ function createInstance(
   return { instance, storage, waitUntilPromises };
 }
 
+// A stored key that stays valid whenever the suite runs, so the real-clock cases
+// only fall back for the reason each test exercises.
+const FUTURE_KEY_EXPIRY = new Date(Date.now() + 24 * 3_600_000).toISOString();
+
 /** Seed DO storage with a provisioned instance and trigger loadState. */
 async function seedProvisioned(
   storage: ReturnType<typeof createFakeStorage>,
@@ -2687,7 +2691,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stale-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
 
     const result = await callBuildUserEnvVars(instance);
@@ -2719,7 +2723,7 @@ describe('buildUserEnvVars API key refresh', () => {
       userTimezone: 'Europe/Amsterdam',
       userLocation: 'Amsterdam, North Holland, Netherlands',
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
 
     await callBuildUserEnvVars(instance);
@@ -2738,7 +2742,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance(createFakeStorage(), env);
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
 
     await callBuildUserEnvVars(instance);
@@ -2774,7 +2778,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
     (db.findPepperByUserId as Mock).mockResolvedValueOnce(null);
 
@@ -2791,7 +2795,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
     const err = new Error('db down');
     (db.findPepperByUserId as Mock).mockRejectedValueOnce(err);
@@ -2842,7 +2846,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
     (db.findPepperByUserId as Mock).mockImplementationOnce(() => new Promise(() => undefined));
 
@@ -2872,7 +2876,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance(createFakeStorage(), env);
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stored-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
 
     await expect(callBuildUserEnvVars(instance)).rejects.toThrow(
@@ -2891,7 +2895,7 @@ describe('buildUserEnvVars API key refresh', () => {
     const { instance, storage } = createInstance();
     await seedProvisioned(storage, {
       kilocodeApiKey: 'stale-key',
-      kilocodeApiKeyExpiresAt: '2026-12-01T00:00:00.000Z',
+      kilocodeApiKeyExpiresAt: FUTURE_KEY_EXPIRY,
     });
 
     expect(storage._store.get('controllerCapabilitiesVersion')).toBeUndefined();
@@ -3170,6 +3174,51 @@ describe('startExistingMachine: failed Fly machine', () => {
 
     // updateMachine should have been called (not just waitForState)
     expect(flyClient.updateMachine).toHaveBeenCalled();
+    expect(storage._store.get('status')).toBe('running');
+  });
+});
+
+describe('startExistingMachine: stopped machine after update', () => {
+  it('starts the machine explicitly when the update leaves it stopped', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, { status: 'stopped', flyMachineId: 'machine-1' });
+
+    (flyClient.getMachine as Mock)
+      .mockResolvedValueOnce({ state: 'stopped', config: {} })
+      .mockResolvedValue({ state: 'stopped' });
+    (flyClient.updateMachine as Mock).mockResolvedValue({ instance_id: 'instance-1' });
+    (flyClient.startMachine as Mock).mockResolvedValue(undefined);
+    (flyClient.waitForState as Mock).mockResolvedValue(undefined);
+    (flyClient.getVolume as Mock).mockResolvedValue({ id: 'vol-1' });
+
+    await instance.start('user-1');
+
+    expect(flyClient.updateMachine).toHaveBeenCalled();
+    expect(flyClient.startMachine).toHaveBeenCalledWith(expect.anything(), 'machine-1');
+    expect(flyClient.waitForState).toHaveBeenCalledWith(
+      expect.anything(),
+      'machine-1',
+      'started',
+      expect.any(Number),
+      'instance-1'
+    );
+    expect(storage._store.get('status')).toBe('running');
+  });
+
+  it('skips the explicit start when the update already launched the machine', async () => {
+    const { instance, storage } = createInstance();
+    await seedProvisioned(storage, { status: 'stopped', flyMachineId: 'machine-1' });
+
+    (flyClient.getMachine as Mock)
+      .mockResolvedValueOnce({ state: 'stopped', config: {} })
+      .mockResolvedValue({ state: 'starting' });
+    (flyClient.updateMachine as Mock).mockResolvedValue({ instance_id: 'instance-1' });
+    (flyClient.waitForState as Mock).mockResolvedValue(undefined);
+    (flyClient.getVolume as Mock).mockResolvedValue({ id: 'vol-1' });
+
+    await instance.start('user-1');
+
+    expect(flyClient.startMachine).not.toHaveBeenCalled();
     expect(storage._store.get('status')).toBe('running');
   });
 });
@@ -11252,357 +11301,6 @@ describe('tryMarkInstanceReady', () => {
 
     expect(result).toEqual({ shouldNotify: true, userId: 'user-1' });
     expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
-  });
-});
-
-type LifecyclePushCall = {
-  userId: string;
-  sandboxId: string;
-  event: 'ready' | 'start_failed';
-  instanceName: string | null;
-  errorMessage?: string;
-};
-
-type LifecyclePushResult = {
-  tokenCount: number;
-  sent: number;
-  staleTokens: number;
-  receiptCount: number;
-  ticketErrors: {
-    total: number;
-    retryable: number;
-    terminal: number;
-  };
-};
-
-const cleanLifecyclePushResult = {
-  tokenCount: 1,
-  sent: 1,
-  staleTokens: 0,
-  receiptCount: 1,
-  ticketErrors: { total: 0, retryable: 0, terminal: 0 },
-} satisfies LifecyclePushResult;
-
-function createFakeNotificationsBinding(result: LifecyclePushResult = cleanLifecyclePushResult): {
-  binding: {
-    sendInstanceLifecycleNotification: (params: LifecyclePushCall) => Promise<LifecyclePushResult>;
-  };
-  calls: LifecyclePushCall[];
-} {
-  const calls: LifecyclePushCall[] = [];
-  return {
-    binding: {
-      sendInstanceLifecycleNotification: async (params: LifecyclePushCall) => {
-        calls.push(params);
-        return result;
-      },
-    },
-    calls,
-  };
-}
-
-describe('instance ready push', () => {
-  it('dispatches a ready push when tryMarkInstanceReady flips the flag', async () => {
-    const env = createFakeEnv();
-    const { binding, calls } = createFakeNotificationsBinding();
-    Object.assign(env, { NOTIFICATIONS: binding });
-
-    const { instance, storage, waitUntilPromises } = createInstance(undefined, env);
-    await seedProvisioned(storage, { instanceReadyEmailSent: false });
-
-    const result = await instance.tryMarkInstanceReady();
-    await Promise.all(waitUntilPromises);
-
-    expect(result).toEqual({ shouldNotify: true, userId: 'user-1' });
-    expect(calls).toHaveLength(1);
-    expect(calls[0].event).toBe('ready');
-    expect(calls[0].userId).toBe('user-1');
-    expect(calls[0].sandboxId).toBe('sandbox-1');
-    expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
-  });
-
-  it('does not dispatch when the flag is already set', async () => {
-    const env = createFakeEnv();
-    const { binding, calls } = createFakeNotificationsBinding();
-    Object.assign(env, { NOTIFICATIONS: binding });
-
-    const { instance, storage, waitUntilPromises } = createInstance(undefined, env);
-    await seedProvisioned(storage, { instanceReadyEmailSent: true });
-
-    await instance.tryMarkInstanceReady();
-    await Promise.all(waitUntilPromises);
-
-    expect(calls).toHaveLength(0);
-  });
-
-  it('logs ticket-error ready dispatches as warnings instead of clean completions', async () => {
-    const env = createFakeEnv();
-    const { binding } = createFakeNotificationsBinding({
-      tokenCount: 2,
-      sent: 1,
-      staleTokens: 0,
-      receiptCount: 1,
-      ticketErrors: { total: 1, retryable: 0, terminal: 1 },
-    });
-    Object.assign(env, { NOTIFICATIONS: binding });
-
-    const { instance, storage, waitUntilPromises } = createInstance(undefined, env);
-    await seedProvisioned(storage, { instanceReadyEmailSent: false });
-
-    await instance.tryMarkInstanceReady();
-    await Promise.all(waitUntilPromises);
-
-    const warningCall = (console.warn as Mock).mock.calls.find(
-      (c: unknown[]) =>
-        typeof c[0] === 'string' &&
-        c[0].includes('ready push dispatch completed with ticket errors')
-    );
-    if (!warningCall) throw new Error('Expected ready push ticket-error warning');
-    const payload = JSON.parse(warningCall[0] as string) as Record<string, unknown>;
-    expect(payload).toMatchObject({
-      level: 'warn',
-      message: 'ready push dispatch completed with ticket errors',
-      tokenCount: 2,
-      sent: 1,
-      staleTokens: 0,
-      receiptCount: 1,
-      ticketErrors: 1,
-      retryableTicketErrors: 0,
-      terminalTicketErrors: 1,
-    });
-  });
-
-  it('does not dispatch when provisioned > 6h ago', async () => {
-    const env = createFakeEnv();
-    const { binding, calls } = createFakeNotificationsBinding();
-    Object.assign(env, { NOTIFICATIONS: binding });
-
-    const { instance, storage, waitUntilPromises } = createInstance(undefined, env);
-    await seedProvisioned(storage, {
-      instanceReadyEmailSent: false,
-      provisionedAt: Date.now() - 7 * 60 * 60 * 1000,
-    });
-
-    const result = await instance.tryMarkInstanceReady();
-    await Promise.all(waitUntilPromises);
-
-    expect(result.shouldNotify).toBe(false);
-    expect(calls).toHaveLength(0);
-    // Flag still flips so future checkins don't keep retrying.
-    expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
-  });
-
-  it('no-ops cleanly when NOTIFICATIONS binding is unavailable', async () => {
-    const env = createFakeEnv();
-    // No NOTIFICATIONS binding assigned.
-    const { instance, storage, waitUntilPromises } = createInstance(undefined, env);
-    await seedProvisioned(storage, { instanceReadyEmailSent: false });
-
-    const result = await instance.tryMarkInstanceReady();
-    await Promise.all(waitUntilPromises);
-
-    expect(result).toEqual({ shouldNotify: true, userId: 'user-1' });
-    expect(storage._store.get('instanceReadyEmailSent')).toBe(true);
-  });
-
-  it('initializes startFailurePushSentForAttempt to false on initial provision()', async () => {
-    const env = createFakeEnv();
-    const { binding } = createFakeNotificationsBinding();
-    Object.assign(env, { NOTIFICATIONS: binding });
-
-    (flyClient.createVolumeWithFallback as Mock).mockResolvedValue({ id: 'vol-1', region: 'iad' });
-    (flyClient.getVolume as Mock).mockResolvedValue({ id: 'vol-1' });
-    (flyClient.createMachine as Mock).mockResolvedValue({ id: 'machine-new', region: 'iad' });
-    (flyClient.waitForState as Mock).mockResolvedValue(undefined);
-
-    const { instance, storage, waitUntilPromises } = createInstance(createFakeStorage(), env);
-    await instance.provision('user-1', {});
-    await Promise.all(waitUntilPromises);
-
-    expect(storage._store.get('startFailurePushSentForAttempt')).toBe(false);
-  });
-});
-
-describe('instance start-failed push', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it('dispatches one push when start times out without a machine', async () => {
-    const env = createFakeEnv();
-    const { binding, calls } = createFakeNotificationsBinding();
-    Object.assign(env, { NOTIFICATIONS: binding });
-
-    const { instance, storage } = createInstance(createFakeStorage(), env);
-    await seedStarting(storage, {
-      flyMachineId: null,
-      startingAt: Date.now() - STARTING_TIMEOUT_MS - 1000,
-      startFailurePushSentForAttempt: false,
-    });
-
-    await instance.alarm();
-
-    expect(calls).toHaveLength(1);
-    expect(calls[0].event).toBe('start_failed');
-    expect(calls[0].sandboxId).toBe('sandbox-1');
-    expect(storage._store.get('startFailurePushSentForAttempt')).toBe(true);
-  });
-
-  it('dispatches one push when the machine is gone (404) during start', async () => {
-    const env = createFakeEnv();
-    const { binding, calls } = createFakeNotificationsBinding();
-    Object.assign(env, { NOTIFICATIONS: binding });
-
-    const { instance, storage } = createInstance(createFakeStorage(), env);
-    await seedStarting(storage, {
-      flyMachineId: 'machine-1',
-      startFailurePushSentForAttempt: false,
-    });
-
-    (flyClient.getMachine as Mock).mockRejectedValue(new FlyApiError('not found', 404, '{}'));
-
-    await instance.alarm();
-
-    expect(calls).toHaveLength(1);
-    expect(calls[0].event).toBe('start_failed');
-    expect(storage._store.get('startFailurePushSentForAttempt')).toBe(true);
-  });
-
-  it('dispatches one push when the machine enters a failed state', async () => {
-    const env = createFakeEnv();
-    const { binding, calls } = createFakeNotificationsBinding();
-    Object.assign(env, { NOTIFICATIONS: binding });
-
-    const { instance, storage } = createInstance(createFakeStorage(), env);
-    await seedStarting(storage, {
-      flyMachineId: 'machine-1',
-      startFailurePushSentForAttempt: false,
-    });
-
-    (flyClient.getMachine as Mock).mockResolvedValue({
-      id: 'machine-1',
-      state: 'failed',
-      config: { guest: { cpus: 1, memory_mb: 256, cpu_kind: 'shared' } },
-    });
-
-    await instance.alarm();
-
-    expect(calls).toHaveLength(1);
-    expect(calls[0].event).toBe('start_failed');
-    expect(storage._store.get('startFailurePushSentForAttempt')).toBe(true);
-  });
-
-  it('does not dispatch a second push for the same attempt', async () => {
-    const env = createFakeEnv();
-    const { binding, calls } = createFakeNotificationsBinding();
-    Object.assign(env, { NOTIFICATIONS: binding });
-
-    const { instance, storage } = createInstance(createFakeStorage(), env);
-    await seedStarting(storage, {
-      flyMachineId: null,
-      startingAt: Date.now() - STARTING_TIMEOUT_MS - 1000,
-      startFailurePushSentForAttempt: true,
-    });
-
-    await instance.alarm();
-
-    expect(calls).toHaveLength(0);
-  });
-
-  it('re-arms the flag on each startAsync attempt', async () => {
-    const { instance, storage, waitUntilPromises } = createInstance();
-    await seedProvisioned(storage, {
-      status: 'stopped',
-      startFailurePushSentForAttempt: true,
-      flyMachineId: null,
-    });
-    (flyClient.createVolumeWithFallback as Mock).mockResolvedValue({ id: 'vol-1', region: 'iad' });
-    (flyClient.getVolume as Mock).mockResolvedValue({ id: 'vol-1' });
-    (flyClient.createMachine as Mock).mockResolvedValue({ id: 'machine-new', region: 'iad' });
-    (flyClient.waitForState as Mock).mockResolvedValue(undefined);
-
-    await instance.startAsync('user-1');
-    await Promise.all(waitUntilPromises);
-
-    expect(storage._store.get('startFailurePushSentForAttempt')).toBe(false);
-  });
-});
-
-describe('non-Fly lifecycle push dispatch', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it('dispatches a start-failed push when the docker-local alarm detects a timeout', async () => {
-    const env = { ...createFakeEnv(), DOCKER_LOCAL_API_BASE: 'http://127.0.0.1:23750' };
-    const { binding, calls } = createFakeNotificationsBinding();
-    Object.assign(env, { NOTIFICATIONS: binding });
-
-    const { instance, storage } = createInstance(createFakeStorage(), env);
-    await seedDockerInstance(storage, {
-      status: 'starting',
-      startingAt: Date.now() - STARTING_TIMEOUT_MS - 1000,
-      startFailurePushSentForAttempt: false,
-    });
-
-    vi.mocked(fetch).mockResolvedValue(new Response('', { status: 404 }));
-
-    await instance.alarm();
-
-    expect(storage._store.get('status')).toBe('stopped');
-    expect(calls).toHaveLength(1);
-    expect(calls[0].event).toBe('start_failed');
-    expect(calls[0].errorMessage).toBe('Start failed.');
-    expect(storage._store.get('startFailurePushSentForAttempt')).toBe(true);
-  });
-
-  it('dispatches a start-failed push when docker-local inline start throws', async () => {
-    const env = {
-      ...createFakeEnv(),
-      DOCKER_LOCAL_API_BASE: 'http://127.0.0.1:23750',
-      DOCKER_LOCAL_PORT_RANGE: '45000-45010',
-    };
-    const { binding, calls } = createFakeNotificationsBinding();
-    Object.assign(env, { NOTIFICATIONS: binding });
-
-    const { instance, storage, waitUntilPromises } = createInstance(createFakeStorage(), env);
-    await seedDockerInstance(storage, {
-      status: 'provisioned',
-      providerState: dockerProviderState({ hostPort: null }),
-      startFailurePushSentForAttempt: false,
-    });
-
-    vi.mocked(fetch).mockImplementation(async input => {
-      const url = fetchInputUrl(input);
-      if (url.endsWith('/volumes/kiloclaw-root-sandbox-1')) {
-        return new Response(JSON.stringify({ Name: 'kiloclaw-root-sandbox-1' }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
-      if (url.includes('/containers/json?all=1')) {
-        return new Response(JSON.stringify([]), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
-      if (url.endsWith('/containers/kiloclaw-sandbox-1/json')) {
-        return new Response('', { status: 404 });
-      }
-      if (url.includes('/containers/create?name=kiloclaw-sandbox-1')) {
-        return new Response('create failed', { status: 500 });
-      }
-      throw new Error(`Unhandled Docker API request: ${url}`);
-    });
-
-    await instance.startAsync();
-    await Promise.all(waitUntilPromises);
-
-    expect(storage._store.get('status')).toBe('stopped');
-    expect(calls).toHaveLength(1);
-    expect(calls[0].event).toBe('start_failed');
-    expect(calls[0].errorMessage).toBe('Start failed.');
-    expect(storage._store.get('startFailurePushSentForAttempt')).toBe(true);
   });
 });
 

@@ -96,7 +96,10 @@ import type * as BotUserService from '@/lib/bot-users/bot-user-service';
 import { generateBotUserId } from '@/lib/bot-users/types';
 import { BitbucketCodeReviewWebhookConfigurationError } from '@/lib/integrations/platforms/bitbucket/code-review-webhooks';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
+import { createOrEnableAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import { createDefaultCodeReviewConfig } from '@/lib/code-reviews/core/default-config';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -1332,7 +1335,7 @@ describe('review agent config REVIEW.md setting', () => {
       notDispatched: 0,
       activeCount: 1,
     });
-    const caller = await createCallerForUser(adminUser.id);
+    const caller = await createSessionCallerForUser(adminUser.id);
 
     const result = await caller.organizations.reviewAgent.triggerBitbucketCodeReview({
       organizationId: organization.id,
@@ -1397,6 +1400,44 @@ describe('review agent config REVIEW.md setting', () => {
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(mockFetchBitbucketPullRequest).not.toHaveBeenCalled();
+  });
+
+  it('refuses a platform admin off the admin network before starting a Bitbucket review', async () => {
+    await insertBitbucketIntegration();
+    await insertBitbucketConfig({ enabled: true });
+    const env: Record<string, string | undefined> = process.env;
+    const original = { VERCEL: env.VERCEL, ADMIN_ALLOWED_NETWORKS: env.ADMIN_ALLOWED_NETWORKS };
+    env.VERCEL = '1';
+    env.ADMIN_ALLOWED_NETWORKS = '203.0.113.0/24';
+    resetAdminNetworkConfigForTest();
+    try {
+      // A staff browser session, so the network check is the only refusal.
+      const offNetwork = await createSessionCallerForUser(adminUser.id, {
+        headers: { 'x-vercel-forwarded-for': '198.51.100.1' },
+      });
+
+      await expect(
+        offNetwork.organizations.reviewAgent.triggerBitbucketCodeReview({
+          organizationId: organization.id,
+          pullRequestUrl: 'https://bitbucket.org/acme/api/pull-requests/42',
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: expect.stringContaining('Cloudflare WARP'),
+      });
+      expect(mockFetchBitbucketPullRequest).not.toHaveBeenCalled();
+      const reviews = await db
+        .select()
+        .from(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.owned_by_organization_id, organization.id));
+      expect(reviews).toEqual([]);
+    } finally {
+      for (const [key, value] of Object.entries(original)) {
+        if (value === undefined) delete env[key];
+        else env[key] = value;
+      }
+      resetAdminNetworkConfigForTest();
+    }
   });
 
   it('saves a new Bitbucket config disabled without hook work and round-trips UUIDs', async () => {
@@ -2002,6 +2043,112 @@ describe('review agent config REVIEW.md setting', () => {
     });
 
     expect(config?.is_enabled).toBe(false);
+  });
+
+  it('creates an enabled personal config when enabling with no stored config', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    // No pre-existing agent_configs row: enabling must create one. The toggle
+    // used to update zero rows, report success, and leave the switch enabled
+    // locally, so the next save stored the row as disabled.
+    const result = await caller.personalReviewAgent.toggleReviewAgent({
+      platform: 'github',
+      isEnabled: true,
+    });
+
+    expect(result).toEqual({ success: true, isEnabled: true });
+    const config = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'github'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+
+    expect(config?.is_enabled).toBe(true);
+    expect(config?.config).toEqual(
+      expect.objectContaining({
+        review_style: 'balanced',
+        repository_selection_mode: 'all',
+        disable_review_md: true,
+        review_guideline_source_repositories: [],
+      })
+    );
+  });
+
+  it('keeps a saved config when a first enable conflicts with an existing row', async () => {
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: { review_style: 'strict', model_slug: 'saved-model' },
+      is_enabled: false,
+      created_by: testUser.id,
+    });
+
+    // Simulate the insert branch of a first enable whose earlier read saw no row.
+    await createOrEnableAgentConfigForOwner({
+      owner: { type: 'user', id: testUser.id },
+      agentType: 'code_review',
+      platform: 'github',
+      createdBy: testUser.id,
+      config: createDefaultCodeReviewConfig(),
+    });
+
+    const config = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'github'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+
+    expect(config?.is_enabled).toBe(true);
+    expect(config?.config).toEqual(
+      expect.objectContaining({ review_style: 'strict', model_slug: 'saved-model' })
+    );
+  });
+
+  it('stores the selected repository mode when a personal GitLab agent is enabled for the first time', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await caller.personalReviewAgent.toggleReviewAgent({ platform: 'gitlab', isEnabled: true });
+
+    const config = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'gitlab'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+
+    expect(config?.is_enabled).toBe(true);
+    expect(config?.config).toEqual(
+      expect.objectContaining({
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [],
+      })
+    );
+  });
+
+  it('does not create a personal config when disabling with no stored config', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    const result = await caller.personalReviewAgent.toggleReviewAgent({
+      platform: 'github',
+      isEnabled: false,
+    });
+
+    expect(result).toEqual({ success: true, isEnabled: false });
+    const config = await db.query.agent_configs.findFirst({
+      where: and(
+        eq(agent_configs.agent_type, 'code_review'),
+        eq(agent_configs.platform, 'github'),
+        eq(agent_configs.owned_by_user_id, testUser.id)
+      ),
+    });
+
+    expect(config).toBeUndefined();
   });
 
   it('preserves personal review feature settings during a full config save', async () => {

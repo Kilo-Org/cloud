@@ -11,7 +11,7 @@ import { processFirstTopupBonus } from '@kilocode/web-shared/lib/firstTopupBonus
 import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
 import { IS_IN_AUTOMATED_TEST } from '@kilocode/web-shared/lib/config.server';
 import { sendCreditsTopUpEmail } from '@kilocode/web-shared/lib/email';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import {
   resolvePaidCreditPolicy,
   type PaidCreditGrant,
@@ -409,6 +409,7 @@ export async function resolveStripeReceiptUrl(
   // Stripe charge IDs start with `ch_`; invoice IDs start with `in_`.
   // Payment intent IDs (`pi_`) are used for organization top-ups.
   try {
+    const stripeClient = await getStripeClient();
     if (stripeChargeOrInvoiceId.startsWith('ch_')) {
       const charge = await stripeClient.charges.retrieve(stripeChargeOrInvoiceId);
       return charge.receipt_url ?? null;

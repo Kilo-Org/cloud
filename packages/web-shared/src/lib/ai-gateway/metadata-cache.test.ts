@@ -148,6 +148,52 @@ describe('fetchMetadata', () => {
       `Fetching ${source.url} failed: 500 Internal Server Error`
     );
   });
+
+  it('sends nothing when the caller aborts while the headers are pending', async () => {
+    const headers = Promise.withResolvers<Record<string, string>>();
+    const caller = new AbortController();
+    const reason = new Error('run budget spent');
+
+    const pending = fetchMetadata(
+      { ...source, headers: () => headers.promise },
+      {
+        signal: caller.signal,
+      }
+    );
+    caller.abort(reason);
+
+    await expect(pending).rejects.toBe(reason);
+    headers.resolve({ authorization: 'Bearer test-key' });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('spends the source timeout on pending headers and sends nothing after it', async () => {
+    const timer = new AbortController();
+    jest.spyOn(AbortSignal, 'timeout').mockReturnValue(timer.signal);
+    const headers = Promise.withResolvers<Record<string, string>>();
+
+    const pending = fetchMetadata({ ...source, headers: () => headers.promise });
+    const timedOut = new DOMException('timed out', 'TimeoutError');
+    timer.abort(timedOut);
+
+    await expect(pending).rejects.toBe(timedOut);
+    headers.resolve({ authorization: 'Bearer test-key' });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing when the caller has already aborted', async () => {
+    const headers = jest.fn(() => ({ authorization: 'Bearer test-key' }));
+    const caller = new AbortController();
+    caller.abort(new Error('run budget spent'));
+
+    await expect(fetchMetadata({ ...source, headers }, { signal: caller.signal })).rejects.toThrow(
+      'run budget spent'
+    );
+    expect(headers).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('createCachedMetadataReader', () => {

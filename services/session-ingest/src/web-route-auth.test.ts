@@ -1,4 +1,5 @@
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
 import { clearSecretCacheForTest, signModernKiloToken } from '@kilocode/worker-utils';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -197,6 +198,45 @@ const routes = [
     otherScope: ACTIVE_SCOPE,
   },
 ] as const;
+
+it.each([
+  ['service_credential_refused', 'configured', 'malformed'],
+  ['missing_token', 'none', 'valid'],
+  ['token_verification_failed', 'malformed', 'valid'],
+  ['account_blocked', 'blocked', 'valid'],
+] as const)('reports one safe active read refusal for %s', async (reason, bearer, service) => {
+  const warn = vi.spyOn(console, 'warn');
+  try {
+    accountBlocked = bearer === 'blocked';
+    const response = await request(ACTIVE_PATH, {
+      mode: 'sts-only',
+      bearer:
+        bearer === 'none' ? undefined : bearer === 'malformed' ? 'Bearer malformed' : userBearer,
+      service: service === 'valid' ? await serviceBearer(ACTIVE_SCOPE) : 'Bearer malformed',
+      headers: { [ACTIVE_SESSIONS_REFUSAL_ID_HEADER]: 'caller-supplied' },
+    });
+    expect(response.status).toBe(401);
+    expect(getActiveSessions).not.toHaveBeenCalled();
+    const refusalId = response.headers.get(ACTIVE_SESSIONS_REFUSAL_ID_HEADER);
+    expect(refusalId).toMatch(/^[0-9a-f-]{36}$/);
+    const records = warn.mock.calls.filter(
+      ([line]) =>
+        typeof line === 'string' && line.includes('session_ingest_active_sessions_auth_refusal')
+    );
+    expect(records).toEqual([
+      [
+        JSON.stringify({
+          event: 'session_ingest_active_sessions_auth_refusal',
+          reason,
+          status: 401,
+          refusalId,
+        }),
+      ],
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
+});
 
 describe.each(routes)('$method $path', route => {
   it('requires the right web scope without falling back to a valid user assertion', async () => {

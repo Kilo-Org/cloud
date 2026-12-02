@@ -11,6 +11,10 @@ import {
 import { createMiddleware } from 'hono/factory';
 import type { Env } from './env';
 import { requestContext } from './request-context';
+import {
+  isActiveSessionsRead,
+  observeActiveSessionsAuthRefusal,
+} from './active-sessions-auth-observation';
 
 const routes = {
   active: {
@@ -72,6 +76,9 @@ export function requireWebRouteCredential(route: keyof typeof routes, method: 'G
       async () => (hasServiceBearer ? unsupportedServiceBearer() : null),
       { waitUntil: promise => ctx?.waitUntil(promise) }
     );
+    if (refusal && isActiveSessionsRead(c.req.method, c.req.path)) {
+      return observeActiveSessionsAuthRefusal(refusal, 'service_credential_refused');
+    }
     return refusal ?? (await next());
   });
 }

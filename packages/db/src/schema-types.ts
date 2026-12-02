@@ -4223,6 +4223,8 @@ export type PreferredProviderOrderConfig = z.infer<typeof PreferredProviderOrder
 
 export const CUSTOM_PRICING_MAX_FREE_MODELS = 500;
 
+/** Per-model custom pricing (`models`) was removed in https://github.com/Kilo-Org/cloud/pull/13568;
+ * revert that PR to restore it. */
 export const CustomPricingConfigSchema = z.object({
   /** Exact model ids `isFreeModel` treats as free, on top of its built-in id rules. */
   free_models: z

@@ -63,6 +63,10 @@
     "SIGNIN_APPLE_CLIENT_ID": "ai.kilo.web",
     "SIGNIN_APPLE_TEAM_ID": "X96D76J65Z",
     "SIGNIN_APPLE_KEY_ID": "H8XABLNQ68",
+    "ATTEST_APPLE_TEAM_ID": "X96D76J65Z",
+    "ATTEST_APPLE_BUNDLE_ID": "com.kilocode.kiloapp",
+    "ATTEST_PLAY_INTEGRITY_PACKAGE_NAME": "com.kilocode.kiloapp",
+    "ATTEST_PLAY_INTEGRITY_CERT_DIGESTS": "89:8E:D2:CA:DA:01:0D:76:D1:CE:B4:98:A1:40:0D:E4:51:42:D3:E0:47:07:0C:CE:B6:0E:CB:E7:73:38:9D:6B",
     // The public half of the `kilo-web` client key (src/bff/client-auth.ts): the web app signs its
     // private-key JWTs with the private half, UTS_KILO_WEB_CLIENT_KEY in the web workload's STS
     // bundle. Each environment has its own key pair; test/repo refuses one key in two environments

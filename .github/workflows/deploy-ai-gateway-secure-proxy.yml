@@ -41,7 +41,7 @@ jobs:
   stage-secure-proxy:
     needs: [verify-main, vercel-cli]
     # Guard: privileged workflow. Only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud'
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
       id-token: write
@@ -57,7 +57,7 @@ jobs:
   promote-secure-proxy:
     needs: [stage-secure-proxy, vercel-cli]
     # Guard: privileged workflow. Only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud'
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
     # No Axiom dataset is requested for this promotion.
     permissions:
       contents: read

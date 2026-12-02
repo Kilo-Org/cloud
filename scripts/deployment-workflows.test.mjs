@@ -1019,7 +1019,7 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
     assert.equal(
       runInNewContext(expression, {
         needs,
-        github: { repository: 'Kilo-Org/cloud' },
+        github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
         cancelled: () => cancelled,
         success: () => Object.values(needs).every(dependency => dependency.result === 'success'),
       }),
@@ -1044,19 +1044,29 @@ test('Vercel callers do not forward repository deployment credentials', () => {
   }
 });
 
-test('Vercel stage and promote accept only the canonical main ref', () => {
-  for (const [name, id] of [
-    ['stage-vercel-deployment', 'stage'],
-    ['promote-vercel-deployment', 'promote'],
-  ]) {
-    const condition = workflow(name).jobs[id].if;
+test('production Vercel stage calls accept only the canonical main ref', () => {
+  const needs = {
+    'check-changes': { outputs: { should_deploy: 'true' } },
+    'decide-apps': { outputs: { app: 'true', ai_gateway: 'true' } },
+  };
+  const stageJobs = [production, redeploy, secureProxy].flatMap(document =>
+    Object.entries(document.jobs).filter(([, job]) =>
+      job.uses?.endsWith('/stage-vercel-deployment.yml')
+    )
+  );
+  for (const [id, job] of stageJobs) {
+    const condition = job.if.replace(/needs\.([\w-]+)/g, 'needs["$1"]');
     for (const [repository, ref, expected] of [
       ['Kilo-Org/cloud', 'refs/heads/main', true],
       ['Kilo-Org/cloud', 'refs/heads/feature', false],
       ['Kilo-Org/cloud', 'refs/tags/main', false],
       ['fork/cloud', 'refs/heads/main', false],
     ]) {
-      assert.equal(runInNewContext(condition, { github: { repository, ref } }), expected);
+      assert.equal(
+        runInNewContext(condition, { github: { repository, ref }, needs, cancelled: () => false }),
+        expected,
+        `${id}: ${repository}@${ref}`
+      );
     }
   }
 });
@@ -1408,7 +1418,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
     const decisionCondition = decision.if.replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
     const runsDecision = shouldDeploy =>
       runInNewContext(decisionCondition, {
-        github: { repository: 'Kilo-Org/cloud' },
+        github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
         needs: { 'check-changes': { outputs: { should_deploy: shouldDeploy } } },
       });
     assert.equal(runsDecision('true'), true);
@@ -1437,7 +1447,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
       const condition = job.if.replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
       const evaluate = (shouldDeploy, value, { cancelled = false } = {}) =>
         runInNewContext(condition, {
-          github: { repository: 'Kilo-Org/cloud' },
+          github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
           cancelled: () => cancelled,
           needs: {
             'check-changes': { outputs: { should_deploy: shouldDeploy } },

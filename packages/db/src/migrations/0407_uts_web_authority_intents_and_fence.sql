@@ -13,10 +13,8 @@ CREATE TABLE "web_uts_authority"."uts_web_authority_intents" (
 );
 --> statement-breakpoint
 CREATE TABLE "web_uts_authority"."uts_web_authority_sender_fences" (
-	"id" boolean PRIMARY KEY NOT NULL,
-	"held_until" timestamp with time zone NOT NULL,
-	"renewal_id" uuid NOT NULL,
-	CONSTRAINT "uts_web_authority_sender_fences_single_row" CHECK ("web_uts_authority"."uts_web_authority_sender_fences"."id")
+	"renewal_id" uuid PRIMARY KEY NOT NULL,
+	"held_until" timestamp with time zone NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "web_uts_authority"."uts_web_organization_authority_intents" (

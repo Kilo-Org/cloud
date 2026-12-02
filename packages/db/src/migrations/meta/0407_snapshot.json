@@ -1,5 +1,5 @@
 {
-  "id": "4a5f74d7-b043-4bd5-87e7-8c4fed672290",
+  "id": "d8844f16-5682-4864-adde-8eb9a420b5c0",
   "prevId": "bb4ac91c-1019-4756-95ca-9d354ea46de8",
   "version": "7",
   "dialect": "postgresql",
@@ -45414,21 +45414,15 @@
       "name": "uts_web_authority_sender_fences",
       "schema": "web_uts_authority",
       "columns": {
-        "id": {
-          "name": "id",
-          "type": "boolean",
+        "renewal_id": {
+          "name": "renewal_id",
+          "type": "uuid",
           "primaryKey": true,
           "notNull": true
         },
         "held_until": {
           "name": "held_until",
           "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "renewal_id": {
-          "name": "renewal_id",
-          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         }
@@ -45438,12 +45432,7 @@
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
-      "checkConstraints": {
-        "uts_web_authority_sender_fences_single_row": {
-          "name": "uts_web_authority_sender_fences_single_row",
-          "value": "\"web_uts_authority\".\"uts_web_authority_sender_fences\".\"id\""
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "web_uts_authority.uts_web_authority_versions": {

@@ -193,10 +193,8 @@ describe('authMiddleware', () => {
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
     const env = {
       STS: {
-        getBundle: async () => {
-          throw new Error('test secret provider unavailable');
-        },
-      } as unknown as Env['STS'],
+        getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }),
+      },
     } as Env;
 
     const response = await app.request(

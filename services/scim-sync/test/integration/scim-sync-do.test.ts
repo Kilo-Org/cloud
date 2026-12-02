@@ -20,7 +20,8 @@ import {
   SEED_CURSOR_KEY,
 } from '../../src/util/constants';
 import { logger } from '../../src/util/logger';
-import { readScimSyncSecret } from '../../src/secrets';
+import { testBundle } from '../../../sts/test/worker-bundle-fixture';
+import { scimTestSecrets } from './secrets';
 import {
   activationWithNonListDomains,
   activationWithRejectedBody,
@@ -202,13 +203,7 @@ describe('event mapping', () => {
       directoryGroupId: 'dir_grp_01',
       externalId: 'dir_usr_01',
     });
-    // Every call carries the internal secret; the endpoints refuse without it.
-    // Compared against the configured secret rather than a literal: `.dev.vars`
-    // overrides `wrangler.test.jsonc`'s vars, so a developer who has run
-    // `pnpm dev:env` supplies their real secret here and a hardcoded expectation
-    // would fail for them and pass in CI.
-    const configured = await readScimSyncSecret(env, 'INTERNAL_API_SECRET');
-    expect(io.calls.every(c => c.apiKey === configured)).toBe(true);
+    expect(io.calls.every(c => c.apiKey === scimTestSecrets.INTERNAL_API_SECRET)).toBe(true);
   });
 
   it('revokes every membership for a deletion and for an inactive update', async () => {
@@ -581,10 +576,11 @@ describe('response classes', () => {
     // No config sets `sts`, so the generated `Env` types the flag as `legacy` alone.
     type StsEnv = Omit<Env, 'WEB_INTERNAL_AUTH'> & {
       WEB_INTERNAL_AUTH?: string;
-      STS?: { mintTokens(request: unknown): Promise<unknown> };
+      STS?: Env['STS'] & { mintTokens?(request: unknown): Promise<unknown> };
     };
     const minted: unknown[] = [];
     const fakeSts = {
+      getBundle: async () => testBundle('cloudflare-scim-sync', scimTestSecrets),
       async mintTokens(request: unknown) {
         minted.push(request);
         return {
@@ -607,6 +603,7 @@ describe('response classes', () => {
       const target = stub('sts-credential');
       const io = harness({ pages: [[membershipEvent('evt_1', 'dsync.group.user_added')]] });
       const configured = env as StsEnv;
+      const originalSts = configured.STS;
       configured.WEB_INTERNAL_AUTH = 'sts';
       configured.STS = fakeSts;
       try {
@@ -620,14 +617,16 @@ describe('response classes', () => {
         expect(minted).toEqual([{ tokens: [{ audience: 'web', scope: 'web:scim.sync' }] }]);
       } finally {
         configured.WEB_INTERNAL_AUTH = 'legacy';
-        delete configured.STS;
+        configured.STS = originalSts;
       }
     });
 
-    it('holds the cursor without calling the app when the STS binding is missing', async () => {
+    it('holds the cursor without calling the app when STS cannot mint', async () => {
       const target = stub('sts-no-binding');
       const io = harness({ pages: [[directoryEvent('evt_1')]] });
       const configured = env as StsEnv;
+      const originalSts = configured.STS;
+      configured.STS = { getBundle: fakeSts.getBundle };
       configured.WEB_INTERNAL_AUTH = 'sts';
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
@@ -639,6 +638,7 @@ describe('response classes', () => {
         expect(result.eventsApplied).toBe(0);
       } finally {
         configured.WEB_INTERNAL_AUTH = 'legacy';
+        configured.STS = originalSts;
       }
     });
   });

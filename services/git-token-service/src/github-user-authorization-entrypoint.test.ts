@@ -430,7 +430,9 @@ describe('Cloud Agent create authorization after an installation lookup miss', (
       let now = 0;
       const env = {
         GITHUB_APP_ID: '1',
-        STS: testSts({ GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }) }),
+        STS: testSts({
+          GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+        }),
         TOKEN_CACHE: {
           get: async (key: string) => {
             const entry = cache.get(key);

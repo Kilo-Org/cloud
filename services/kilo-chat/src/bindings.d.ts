@@ -5,6 +5,7 @@ import type {
   ClearBadgeBucketForUserOutput,
 } from '@kilocode/notifications';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type { BundleBinding } from '@kilocode/secrets-client';
 
 // Augment the wrangler-generated Env with RPC method signatures for service
 // bindings. `worker-configuration.d.ts` types these as plain Fetcher; this
@@ -17,6 +18,7 @@ import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 // event-name unions.
 declare global {
   interface Env {
+    STS?: BundleBinding;
     KILOCLAW: Fetcher & {
       deliverChatWebhook(payload: z.infer<typeof chatWebhookRpcSchema>): Promise<void>;
     };

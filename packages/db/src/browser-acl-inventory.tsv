@@ -610,8 +610,8 @@ apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d302473d311ebee60fd993a9fda6a6c7f6fb055ce5f3fad47dd0ad5504	none
 apps/web/src/lib/user/index.test.ts	ea83eb4f7ac45d476eacfbbd409d40577ed3f8f3aa7d3c59c85124045bcc0ac4	none
 apps/web/src/lib/user/index.ts	023a93300cf74cd4adc6be2764b1826f68c037683c4983332f8dfc799d8d4181	none
-apps/web/src/lib/user/web-authority-hold-http.test.ts	c4ecc824117ca8db52b2b1755047c99fd156d8d8d5e918bb0effa58fe41f3e48	none
-apps/web/src/lib/user/web-authority-hold.test.ts	92ca584f5ccbf7148ea43b40b9e0bfca5eba41ec1307cf5761d8b90d800d0928	none
+apps/web/src/lib/user/web-authority-hold-http.test.ts	c726165c22a7185e7c8b91dbabaf57ab2f0c002db802c7dd29eb7c2656d08bdc	none
+apps/web/src/lib/user/web-authority-hold.test.ts	aafa5ff4e27108d0fc5e9fcaec8989762094553da1aa50b56e4584360a66c84e	none
 apps/web/src/lib/user/next-auth-options.test.ts	3a96b2767f628c9b5cd267147bc91b6fac1f492f2f0dd292f1d0e8d287aaf04f	none
 apps/web/src/lib/user/next-auth-options.ts	51678049493b1218b8e3f8e4ad51a38c58eafa17ee06eac914e47dbf2c71a5cc	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none
@@ -664,7 +664,7 @@ apps/web/src/routers/kiloclaw-billing-router.status.test.ts	052af03a6569cadf16e5
 apps/web/src/routers/kiloclaw-router.test.ts	09c70b806579bbcf5c688f00a721c1446a7b7ae75d2422445a11b16a177efa15	none
 apps/web/src/routers/kiloclaw-router.ts	0b6d427a4dfe8d65f85e9321e38c1237445513a40f05c48434546d510699401f	none
 apps/web/src/routers/kiloclaw-start-kilo-cli-run.test.ts	24e5108eeab62ceacfd73a5ab4fe827ac274a0bdaf3697c86806f76022fe67b9	none
-apps/web/src/routers/organizations/organization-admin-router.test.ts	d13f492dbbe8cd0d09e36ccd2bd211420a8026d762c0a5ed1d937c6239190d34	none
+apps/web/src/routers/organizations/organization-admin-router.test.ts	be242ec972403f4b3614583d4c2c76e8e2d7e8d7dd14e01429cd5e959d351ae9	none
 apps/web/src/routers/organizations/organization-admin-router.ts	1c128096b4c813763787ab188998f09e7ca656db240a7f63bbf98a069b85acce	none
 apps/web/src/routers/organizations/organization-audit-log-router.test.ts	7c5e033b7a3a1ab74e4d884b8bb771cf0501ecdc982a204c2b8f02b4bbecf61d	none
 apps/web/src/routers/organizations/organization-cloud-agent-next-router.test.ts	558bb724d44d39fd493a09b28c9c022fb58e5bb31b7961dbd2e4a9c34c289e9a	none
@@ -1496,6 +1496,7 @@ services/uts/migrations/0033_unconfirmed_mailbox_authority.sql	18b224a96eeb0263c
 services/uts/migrations/0035_exact_guided_import_replay.sql	f2a2e2e19b3b319c40144eece8b6bd4a66384b887334ab0b2db0cbee859891f4	none
 services/uts/migrations/0036_web_organization_authority_holds.sql	f6440357714458aca87211a8655b787b6b2e5739ff3a3321655c8705cee0508d	none
 services/uts/migrations/0042_web_authority_enrollment.sql	8cf947bf0c5cd53707ec3350b02034510872af39c7a1f15bb02d218c0cd48d28	none
+services/uts/migrations/0043_web_authority_receiver_fences.sql	71583848116e707b166c157976565480a8863e38bc76368857aa4936ce1bacdc	none
 services/uts/scripts/attest-e2e.ts	dae6205833d9170769ff394eeee420bc4d6cf7ca11f762cc641a3519ffab0fb2	none
 services/uts/scripts/bff-e2e.ts	f77bf8c85887a9c0dcf6c4c55ec8ae869e9d9f4bd0bbaee5d0e22dfbd68da5c4	none
 services/uts/scripts/clients-e2e.ts	6e547364561b916eeca2184565d95f9e2ae6b7eeb2289da2bf83f77855ae55a3	none
@@ -1526,7 +1527,7 @@ services/uts/src/ci/exchange.ts	684fcf72c37f3978ec637f6b9c25ba44a97f3259c527d808
 services/uts/src/ci/policy.ts	86f017bd468891bd04c4e16e88881478698d25712075e350874e1655dff74339	none
 services/uts/src/ci/store.ts	9079bc47c2c455a7ebfc31f50fdbad2ead75f829dd05fc4502442c2d40cf8484	none
 services/uts/src/db/enums.ts	5065b21599f7a42cca9955a927544057e506b47a274fa0ab6dc88bd3896b47f9	none
-services/uts/src/db/rows.ts	59ab343c24afbf1892d28b149446876771598dd8f79e625a9445a89383d28bc9	none
+services/uts/src/db/rows.ts	f5541c237e0042083073a0dcdd92ae7a859535f9bbdd2d53b8c2cad974019283	none
 services/uts/src/dev-issuance-receipts.ts	c4b7a42da1ee41940cde32414361397221d886e7cdbd0f4c8d551056d194c175	none
 services/uts/src/dev-notices.ts	0d2c20e677602b18390b525b1f75a3e31630da4042d02139e2b9c2d8636c3a36	none
 services/uts/src/dev.ts	caf1a722076b5da5fb9c0e5655ee33a3442f5218da79315b29e1e523ec97e3a5	none
@@ -1537,7 +1538,7 @@ services/uts/src/feed/UtsFeedDO.ts	9f07e9ec1306ef284eef38b3e8e8929472b86024c6e63
 services/uts/src/%67rants/binding.ts	3aff819d1ecceac544fbd551f20bd1b34a03d99c14c1938b30e80e672fae3a2e	none
 services/uts/src/%67rants/store.ts	593b397725fa20f19e35fba1ae4438e1242f4060bbb05b9bdf6d885912f735bf	none
 services/uts/src/home-widget/exchange.ts	72dad027c429289439bdbcac618dd24dc91051aa3d1a5658488cd86ab6c318bd	none
-services/uts/src/http.ts	7f54c46f91f7e3dfb88f198540462090fab7788b594b33e2653a801ca96f7987	none
+services/uts/src/http.ts	4ab428eb77b4cfddfd945efd90bb633ca7c4337dc73b02aa90449699b956f70c	none
 services/uts/src/keys/signer-choice.ts	b4b863a7498e725defc6d1cac95b53981b4ac72b15fe1c4a7dc8dc335ebc9135	none
 services/uts/src/manager/config.ts	d34bd89fd7f805cfe230f5bc3c07ebd29e18406e72771112455d9c159abbc319	none
 services/uts/src/metadata/authorization-server.ts	43e00cdf5239bbe1609fa94f015b15634b3f782c501f66ef82fd5b4ab911894d	none
@@ -1568,9 +1569,10 @@ services/uts/src/sts-callers.ts	2b4bda4ca73c07c9f29a898b2bcc4e8cb8b36056086bd20b
 services/uts/src/subjects/enrollment-bootstrap.ts	764d2adff50d0714615f5d1a4db1ff60f06c7a3a9219ac115333343dab293577	none
 services/uts/src/subjects/enrollment-checkpoint.ts	c6a53b82548d0eeffab5c54cd22ed41c7af8957202a43d79e95c9c08d4d33970	none
 services/uts/test/db/authority-enrollment.test.ts	3fc7ce2d95e353b244fea68c5ee12842f82e49e8e08b0ee630a53a6bd78eaa0e	none
-services/uts/src/subjects/bulk-readiness.ts	7b076ff72ae242043209a260eb0ff736cc675440185a89f96c909e4cb92c79ae	none
+services/uts/src/subjects/bulk-readiness.ts	3c81d283c164612a88aa9ca83aa6e75e98e774a74a3d3db49b76a8deda9385d1	none
 services/uts/src/subjects/deps.ts	9afa28076b868a8f673a5022601c39e86591cb961c63c87f4bb4d3cbeaa9086e	none
-services/uts/src/subjects/organization-authority-hold.ts	32e2b0bf7d7bb930639e1df649439578ab084d89fe934f35f081b9a525d1604e	none
+services/uts/src/subjects/enrollment-import.ts	8065b2de912d65d9940d9513c1e019e0fbadcf866984cce2cffb1347c323005c	none
+services/uts/src/subjects/organization-authority-hold.ts	4bee3b4659faa58fabe6d4d13224e5343f77ebd64d4a728e08ff4dba9749c874	none
 services/uts/src/third-party/consent.ts	be381684583cce3650ddd0a5f16d51fe1da89313d09040b0e387fa369f66f5e5	none
 services/uts/src/third-party/metadata.ts	c5a672809e74f74b997f9f5d351c6cb64bf39961b96c9f47f6da0d7ed7d8024c	none
 services/uts/src/third-party/store.ts	445be4a0f01736fc9ddff5c5643cb11e100ff9b224c6bf981c034b38ac69d555	none
@@ -1584,7 +1586,7 @@ services/uts/test/db/attestation.test.ts	3a5eda6760ab6feff0c1fb72fa314ef5cf2c89c
 services/uts/test/db/audit-maintenance.test.ts	4e4e2e225b6ccf8f35ffd5d1891af7bbbdd3b937a493e0509a2994f7a2c393c4	none
 services/uts/test/db/audit-outbox.test.ts	a839559b238ab972d58cd3f1d18a3644d0b4f47449bf63466a1c5784335ab102	none
 services/uts/test/db/bot-token.test.ts	28dd0b4032ba9f07cbbc4426f70463887cee96567e31e858c367302f0e921a0d	none
-services/uts/test/db/bulk-import-readiness.test.ts	7a7b52c528afe9d369b4f51e6a4feea6476bc83915a07df67e30ed80bb156467	none
+services/uts/test/db/bulk-import-readiness.test.ts	ab8b134dcee128d36422318d61185b696d60e34a54d3ad377dc888aec500367e	none
 services/uts/test/db/ci-token.test.ts	fd093faf0c7738ef19f7d8f46dbb8ebec0e6d6cdac9c396c27a46ff5d8606e3a	none
 services/uts/test/db/client.test.ts	2b32261e9010869cd09be1a9760c05ae150965001405bfcd6b6b5918cd384825	none
 services/uts/test/db/constraints.test.ts	4555245a18f7152038c8491b0366b0e00857e1b9a6a421d8945c4b55642f932c	none
@@ -1596,7 +1598,7 @@ services/uts/test/db/mint-roles.test.ts	7589e5f735bf988d2db30ecf1a1da134db8baa74
 services/uts/test/db/notices.test.ts	89e129c27e50973c9e6fd3b1e09bd8a3a2f601f4c446e924912b7c52fff1e041	none
 services/uts/test/db/oauth-%67rants.test.ts	686defc767b239ccb4d31a8179e3b386be298cf9b28c4aeaf52501cee8f94e0c	none
 services/uts/test/db/platform-access.test.ts	9a4e210f61cb8f25c4121abc2357f4f6247eac70b08d2f352048edab2c39df8a	none
-services/uts/test/db/privileges.test.ts	df90c7967166fb23e89539c877d09744a3e4128c9a536d01667ddc2d4202f4a3	none
+services/uts/test/db/privileges.test.ts	731e6e04784b9272a66979f3b574df78d4ecab780ee2fc19db0317b0533d82a3	none
 services/uts/test/db/provider-signin.test.ts	e735637ea927f6a427a0e88e49801e1b6b39432de88d70d5652fb81c27744401	none
 services/uts/test/db/revocation-feed.test.ts	a9b4f3573ee7c713af44517a04f9640c768e940c33d8d2d57b8acddaf6269623	none
 services/uts/test/db/schema-drift.test.ts	60fcc7919d586e899ee3ed8899c986919557e0cdfa36530bc2b2d89dd23d3fa9	none

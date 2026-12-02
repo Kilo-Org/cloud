@@ -773,6 +773,7 @@ export const IDENTITY_STORE_TABLES = {
   web_authority_readiness: z.strictObject({
     environment: z.enum(['development', 'staging', 'production']),
     fresh_until: timestamp,
+    generation: z.bigint(),
   }),
   web_authority_bootstrap_receipts: z.strictObject({
     environment: z.enum(['production', 'staging']),

@@ -167,10 +167,14 @@ async function route(request: Request, routeDeps = deps): Promise<Receipt> {
   };
 }
 
+let heartbeatGeneration = 0;
 async function pulse() {
+  const heartbeat = { accept_by: Date.now() + 10_000, generation: ++heartbeatGeneration };
   expect(
-    await route(await signedBody(BULK_HEARTBEAT_PATH, '{}', UTS_AUTHORITY_SCOPE))
-  ).toMatchObject({ status: 200, body: { outcome: 'ready' } });
+    await route(
+      await signedBody(BULK_HEARTBEAT_PATH, JSON.stringify(heartbeat), UTS_AUTHORITY_SCOPE)
+    )
+  ).toMatchObject({ status: 200, body: { ready: true, ...heartbeat } });
 }
 
 type BatchFixtureAccount = AccountImportRequest & { enrollment?: AccountImportEnrollment };
@@ -352,13 +356,11 @@ it('refuses absent, expired, wrong-epoch, wrong-version and tampered reservation
   const reply = await batch(accounts);
   expect(reply.status).toBe(200);
   expect(validateAccountImportBatchAnswer(accounts, reply.body)?.results).toEqual([
-    ...accounts
-      .slice(0, -1)
-      .map(account => ({
-        app_user_id: account.app_user_id,
-        outcome: 'refused',
-        error: 'enrollment_not_admitted',
-      })),
+    ...accounts.slice(0, -1).map(account => ({
+      app_user_id: account.app_user_id,
+      outcome: 'refused',
+      error: 'enrollment_not_admitted',
+    })),
     { app_user_id: fresh.app_user_id, account_id: fresh.app_user_id, outcome: 'imported' },
   ]);
   expect(await present(accounts)).toEqual([fresh.app_user_id]);

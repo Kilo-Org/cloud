@@ -1,8 +1,10 @@
+import type { WebAuthorityHeartbeatRequest } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { subjectDeps } from './deps';
+import { enrollmentCohort } from './enrollment-checkpoint';
 import type { ImportContinuity } from './import-continuity';
 import type { SubjectDeps } from './operations';
 import { identityStoreSubjects } from './store';
@@ -24,7 +26,7 @@ const ProviderList = z.array(AdditionalProvider).max(6);
 
 export type BulkImportDeps = {
   subjects: SubjectDeps;
-  ready: (heartbeat: boolean) => Promise<boolean>;
+  ready: (heartbeat: false | WebAuthorityHeartbeatRequest) => Promise<boolean | null>;
   withBatch: <Result>(
     signal: AbortSignal,
     work: (connectedSubjects: SubjectDeps) => Promise<Result>
@@ -55,22 +57,32 @@ export function bulkReadinessDeps(
   if (binding.kind === 'unprovisioned') return null;
   const subjects = subjectDeps(env, context, config, importContinuity, providers.data);
   if (subjects === null) return null;
+  const qualifiedSubjects = {
+    ...subjects,
+    importEnrollmentCohort: enrollmentCohort(env) ?? undefined,
+  };
   return {
-    subjects,
+    subjects: qualifiedSubjects,
     async ready(heartbeat) {
       try {
         const row = await withIdentityStore(binding.connectionString, context, store =>
           store.maybeOne(
             {
-              text: 'SELECT uts.bulk_import_ready($1, $2) AS ready',
-              values: [config.environment, heartbeat],
+              text:
+                heartbeat === false
+                  ? 'SELECT uts.bulk_import_ready($1, false) AS ready'
+                  : 'SELECT uts.renew_web_authority_readiness($1,$2,$3) AS ready',
+              values:
+                heartbeat === false
+                  ? [config.environment]
+                  : [config.environment, heartbeat.accept_by, heartbeat.generation],
             },
             ReadyRow
           )
         );
         return row?.ready === true;
       } catch {
-        return false;
+        return null;
       }
     },
     withBatch(signal, work) {
@@ -79,13 +91,14 @@ export function bulkReadinessDeps(
         binding.connectionString,
         context,
         async store => {
-          // A fresh heartbeat alone cannot qualify a database missing the mailbox migrations.
+          // A heartbeat cannot qualify a database missing an import safety fence.
           const row = await store.maybeOne(
             {
               text: `SELECT CASE WHEN to_regclass('uts.pending_mailbox_moves') IS NOT NULL
                                      AND to_regclass('uts.unconfirmed_mailbox_receipts') IS NOT NULL
                                      AND to_regclass('uts.web_organization_authority_holds') IS NOT NULL
                                      AND to_regclass('uts.web_organization_authority_domains') IS NOT NULL
+                                     AND to_regclass('uts.web_authority_import_admissions') IS NOT NULL
                                 THEN uts.bulk_import_ready($1, false) ELSE false END AS ready`,
               values: [config.environment],
             },
@@ -93,7 +106,7 @@ export function bulkReadinessDeps(
           );
           if (row?.ready !== true) return null;
           const connected = identityStoreSubjects(store, importContinuity, providers.data);
-          return work({ ...subjects, subjects: fn => fn(connected) });
+          return work({ ...qualifiedSubjects, subjects: fn => fn(connected) });
         },
         { connectionTimeoutMillis: 1_000, signal }
       );

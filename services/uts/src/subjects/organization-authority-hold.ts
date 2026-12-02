@@ -1,4 +1,4 @@
-import { OrganizationAuthorityHoldAnswerSchema } from '@kilocode/uts-contracts';
+import { OrganizationAuthorityHoldCancelAnswerSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import type { Env, UtsConfig } from '../env';
@@ -25,12 +25,12 @@ export function organizationAuthorityHold(
         {
           text: `SELECT CASE WHEN result.outcome = 'refused' THEN
           jsonb_build_object('outcome', result.outcome, 'error', result.error)
-          ELSE jsonb_build_object('outcome', result.outcome, 'intent_id', $3::jsonb->>'intent_id',
-            'app_organization_id', $3::jsonb->>'app_organization_id', 'batch_digest', result.batch_digest)
+          ELSE jsonb_strip_nulls(jsonb_build_object('outcome', result.outcome, 'intent_id', $3::jsonb->>'intent_id',
+            'app_organization_id', $3::jsonb->>'app_organization_id', 'batch_digest', result.batch_digest))
           END AS receipt FROM uts.organization_authority_hold($1, $2, $3) AS result`,
           values: [config.environment, workload, JSON.stringify(request)],
         },
-        z.object({ receipt: OrganizationAuthorityHoldAnswerSchema })
+        z.object({ receipt: OrganizationAuthorityHoldCancelAnswerSchema })
       )
     );
     if (result === null) throw new Error('Organization authority hold produced no receipt');

@@ -3,6 +3,8 @@ import {
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORITY_BOOTSTRAP_PATH,
   UTS_AUTHORITY_ENROLLMENT_PATH,
+  UTS_AUTHORITY_IMPORT_ADMISSION_PATH,
+  UTS_AUTHORITY_IMPORT_FINALIZATION_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_TOKEN_PATH,
   UTS_PAT_PROBE_PATH,
@@ -46,6 +48,7 @@ import { organizationAuthorityHold } from './subjects/organization-authority-hol
 import { importContinuityFor } from './subjects/import-continuity';
 import { enrollmentCheckpointRead } from './subjects/enrollment-checkpoint';
 import { enrollmentBootstrapRecord } from './subjects/enrollment-bootstrap';
+import { enrollmentImportHandler } from './subjects/enrollment-import';
 import { handleInternalRequest } from './subjects/routes';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
@@ -262,6 +265,11 @@ export async function handleRequest(
     bootstrap:
       pathname === UTS_AUTHORITY_BOOTSTRAP_PATH
         ? enrollmentBootstrapRecord(env, ctx, config)
+        : null,
+    importEnrollment:
+      pathname === UTS_AUTHORITY_IMPORT_ADMISSION_PATH ||
+      pathname === UTS_AUTHORITY_IMPORT_FINALIZATION_PATH
+        ? enrollmentImportHandler(env, ctx, config)
         : null,
     bulkRequested: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
     readinessRequested:

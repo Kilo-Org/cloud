@@ -92,6 +92,15 @@ afterEach(async () => {
   }
 });
 
+const noRecoveryTransport = {
+  async cancel() {
+    throw new Error('Unexpected cancellation request');
+  },
+  async prepareChunk() {
+    throw new Error('Unexpected chunk request');
+  },
+} satisfies Pick<WebAuthorityHoldTransport, 'cancel' | 'prepareChunk'>;
+
 describe('durable Web authority hold', () => {
   it('does not run with defaults off', async () => {
     delete process.env.UTS_WEB_AUTHORITY_HOLD;
@@ -101,6 +110,7 @@ describe('durable Web authority hold', () => {
   it('refuses a stale heartbeat before reserving or touching the account', async () => {
     const subject = await setup();
     const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
       ready: async () => false,
       command: async () => {
         throw new Error('stale heartbeat must not prepare');
@@ -131,6 +141,7 @@ describe('durable Web authority hold', () => {
       | undefined;
     const attempts: string[] = [];
     const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
       ready: async () => true,
       async command(action, request) {
         if (action === 'prepare' && 'effects' in request) {
@@ -179,25 +190,23 @@ describe('durable Web authority hold', () => {
 
   it('aborts a possibly prepared intent only after revoking the foreground lease', async () => {
     const subject = await setup();
-    let throwOnce = true;
     const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
       ready: async () => true,
-      async command(action, request) {
-        if (action === 'prepare' && throwOnce) {
-          throwOnce = false;
-          return null;
-        }
-        if (action === 'abort') {
-          const [intent] = await db
-            .select()
-            .from(uts_web_authority_intents)
-            .where(eq(uts_web_authority_intents.subject, subject));
-          expect(intent?.phase).toBe('aborted');
-          expect(await mutationState(subject)).toBeNull();
-        }
+      async command(action) {
+        expect(action).toBe('prepare');
+        return null;
+      },
+      async cancel(request) {
+        const [intent] = await db
+          .select()
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, subject));
+        expect(intent?.phase).toBe('aborted');
+        expect(await mutationState(subject)).toBeNull();
         return {
-          outcome: action === 'abort' ? 'aborted' : 'prepared',
-          intent_id: request.intent_id,
+          outcome: 'aborted',
+          ...request,
           batch_digest: digest,
           applied_count: 0,
         };
@@ -218,6 +227,7 @@ describe('durable Web authority hold', () => {
     const subject = await setup();
     const expected = mutationFor(subject);
     const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
       ready: async () => true,
       async command(_, request) {
         return {
@@ -270,6 +280,7 @@ describe('durable Web authority hold', () => {
       | { effects: readonly { body: { operation_id: string; source_version: number } }[] }
       | undefined;
     const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
       ready: async () => true,
       async command(action, request) {
         if (action === 'prepare' && 'effects' in request) {
@@ -320,6 +331,7 @@ describe('durable Web authority hold', () => {
     const subject = await setup();
     let sawCustody = false;
     const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
       ready: async () => true,
       async command(action, request) {
         if (action === 'prepare' && 'effects' in request) {
@@ -368,18 +380,21 @@ describe('durable Web authority hold', () => {
     expect(await mutationState(subject)).toBeNull();
   });
 
-  it('retains the reservation when recovery cannot fence a delayed prepare', async () => {
+  it('keeps ambiguous reservations until the receiver fences the exact delayed prepare', async () => {
     const subject = await setup();
-    let prepareCalls = 0;
+    let attempts = 0;
     const transport: WebAuthorityHoldTransport = {
+      ...noRecoveryTransport,
       ready: async () => true,
       async command(action) {
-        if (action === 'prepare') {
-          prepareCalls++;
-          // The first call is lost; the receiver holds nothing to answer with.
-          return prepareCalls === 1 ? null : { outcome: 'refused', error: 'heartbeat_stale' };
-        }
-        throw new Error('an unprepared intent has no receipt');
+        expect(action).toBe('prepare');
+        return null;
+      },
+      async cancel(request) {
+        attempts++;
+        if (attempts === 1) return null;
+        if (attempts === 2) return { ...request, outcome: 'canceled', subject: 'wrong-subject' };
+        return { ...request, outcome: 'canceled' };
       },
       async effect() {
         throw new Error('an unprepared intent has no effects');
@@ -402,6 +417,17 @@ describe('durable Web authority hold', () => {
         .from(uts_web_authority_intents)
         .where(eq(uts_web_authority_intents.subject, subject))
     ).toMatchObject([{ phase: 'aborted' }]);
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('failed');
+    await expireLease(subject);
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('aborted');
+    expect(await mutationState(subject)).toBeNull();
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toEqual([]);
   });
 
   it('never renews readiness across a concurrent writer', async () => {

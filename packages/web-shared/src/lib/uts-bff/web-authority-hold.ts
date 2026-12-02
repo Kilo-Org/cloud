@@ -8,6 +8,11 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
+  AUTHORITY_HOLD_CHUNK_SIZE,
+  AUTHORITY_HOLD_MAX_EFFECTS,
+  authorityHoldPlanDigest,
+  AuthorityHoldCancelAnswerSchema,
+  AuthorityHoldChunkAnswerSchema,
   AuthorityHoldAnswerSchema,
   AuthorityHoldPrepareSchema,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
@@ -16,6 +21,10 @@ import {
   UTS_INTERNAL_AUDIENCE,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
+  type AuthorityHoldCancelAnswer,
+  type AuthorityHoldCancelRequest,
+  type AuthorityHoldChunkAnswer,
+  type AuthorityHoldChunkRequest,
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
 } from '@kilocode/uts-contracts';
@@ -34,9 +43,19 @@ import {
 } from './web-organization-authority-hold';
 
 type Effect = AuthorityHoldPrepare['effects'][number];
+const HoldPlanSchema = AuthorityHoldPrepareSchema.safeExtend({
+  effects: z
+    .array(AuthorityHoldPrepareSchema.shape.effects.element)
+    .min(1)
+    .max(AUTHORITY_HOLD_MAX_EFFECTS),
+}).refine(
+  plan =>
+    plan.effects.length <= AUTHORITY_HOLD_CHUNK_SIZE ||
+    plan.effects.every(effect => effect.kind === 'membership' && effect.body.role === null)
+);
 const HoldProgressSchema = z
   .strictObject({
-    prepare: AuthorityHoldPrepareSchema,
+    prepare: HoldPlanSchema,
     acknowledged: z.number().int().nonnegative(),
   })
   .refine(progress => progress.acknowledged <= progress.prepare.effects.length);
@@ -46,6 +65,8 @@ export type WebAuthorityHoldTransport = {
     action: AuthorityHoldAction,
     request: AuthorityHoldPrepare | AuthorityHoldReference
   ) => Promise<AuthorityHoldAnswer | null>;
+  cancel: (request: AuthorityHoldCancelRequest) => Promise<AuthorityHoldCancelAnswer | null>;
+  prepareChunk: (request: AuthorityHoldChunkRequest) => Promise<AuthorityHoldChunkAnswer | null>;
   effect: (effect: Effect) => Promise<boolean>;
 };
 type SourcePlan = {
@@ -99,29 +120,35 @@ export function createWebAuthorityHoldTransport({
 }): WebAuthorityHoldTransport {
   const send = createWebAuthoritySender({ issuer, mint });
   const check = createUtsImportReadiness(issuer, ({ scope }) => mint(scope));
-  return {
-    ready: () => check(AbortSignal.timeout(8000)),
-    async command(action, request) {
-      try {
-        const token = await mint(UTS_AUTHORITY_SCOPE);
-        const response = await fetch(new URL(UTS_AUTHORITY_HOLD_PATH_PREFIX + action, issuer), {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(request),
-          redirect: 'error',
-          signal: AbortSignal.timeout(8000),
-        });
-        if (response.status !== 200 && response.status !== 409) {
-          await response.body?.cancel();
-          return null;
-        }
-        const answer = AuthorityHoldAnswerSchema.safeParse(await response.json()).data;
-        if (!answer || (response.status === 409) !== (answer.outcome === 'refused')) return null;
-        return answer;
-      } catch {
+  async function post<Answer extends { outcome: string }>(
+    action: AuthorityHoldAction | 'cancel' | 'prepare-chunk',
+    request: object,
+    answerSchema: z.ZodType<Answer>
+  ): Promise<Answer | null> {
+    try {
+      const token = await mint(UTS_AUTHORITY_SCOPE);
+      const response = await fetch(new URL(UTS_AUTHORITY_HOLD_PATH_PREFIX + action, issuer), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (response.status !== 200 && response.status !== 409) {
+        await response.body?.cancel();
         return null;
       }
-    },
+      const answer = answerSchema.safeParse(await response.json()).data;
+      return answer && (response.status === 409) === (answer.outcome === 'refused') ? answer : null;
+    } catch {
+      return null;
+    }
+  }
+  return {
+    ready: () => check(AbortSignal.timeout(8000)),
+    command: (action, request) => post(action, request, AuthorityHoldAnswerSchema),
+    cancel: request => post('cancel', request, AuthorityHoldCancelAnswerSchema),
+    prepareChunk: request => post('prepare-chunk', request, AuthorityHoldChunkAnswerSchema),
     async effect({ kind, body }) {
       const { operation_id, subject, source_version, ...payload } = body;
       const result = await send({
@@ -135,6 +162,43 @@ export function createWebAuthorityHoldTransport({
       return result.state === 'done';
     },
   };
+}
+
+async function prepareHold(
+  transport: WebAuthorityHoldTransport,
+  request: AuthorityHoldPrepare
+): Promise<AuthorityHoldAnswer | null> {
+  const { effects, ...reference } = request;
+  if (effects.length <= AUTHORITY_HOLD_CHUNK_SIZE) return transport.command('prepare', request);
+
+  const parts: string[] = [];
+  for (let offset = 0; offset < effects.length; offset += AUTHORITY_HOLD_CHUNK_SIZE) {
+    parts.push(JSON.stringify(effects.slice(offset, offset + AUTHORITY_HOLD_CHUNK_SIZE)));
+  }
+  const plan_digest = await authorityHoldPlanDigest(parts);
+  const deadline = AbortSignal.timeout(45_000);
+  for (const [index, effects_json] of parts.entries()) {
+    if (deadline.aborted) return null;
+    const offset = index * AUTHORITY_HOLD_CHUNK_SIZE;
+    const answer = await transport.prepareChunk({
+      ...reference,
+      offset,
+      total_effects: effects.length,
+      plan_digest,
+      effects_json,
+    });
+    if (answer?.outcome === 'refused') return answer;
+    if (index === parts.length - 1) return answer?.outcome === 'staged' ? null : answer;
+    if (
+      answer?.outcome !== 'staged' ||
+      answer.intent_id !== request.intent_id ||
+      answer.subject !== request.subject ||
+      answer.plan_digest !== plan_digest ||
+      answer.next_offset !== offset + AUTHORITY_HOLD_CHUNK_SIZE
+    )
+      return null;
+  }
+  return null;
 }
 
 const production = createWebAuthorityHoldTransport({
@@ -208,7 +272,7 @@ export async function runHeldWebAuthorityMutation<Result>(
       )
       .limit(1);
     if (older) throw new WebAuthorityHoldUnavailable();
-    const planned = AuthorityHoldPrepareSchema.parse({
+    const planned = HoldPlanSchema.safeParse({
       intent_id: randomUUID(),
       subject: mutation.subject,
       predecessor_version: version.source_version,
@@ -222,7 +286,8 @@ export async function runHeldWebAuthorityMutation<Result>(
           source_version: version.source_version + index + 1,
         },
       })),
-    });
+    }).data;
+    if (!planned) throw new WebAuthorityHoldUnavailable();
     const reserved = await tx
       .insert(uts_web_authority_intents)
       .values({
@@ -238,9 +303,10 @@ export async function runHeldWebAuthorityMutation<Result>(
     return planned;
   });
   if (!request) return null;
-  const prepared = await transport.command('prepare', request);
+  const prepared = await prepareHold(transport, request);
   const owns = intentOwner(request.intent_id, lease);
   if (
+    request.effects.length <= AUTHORITY_HOLD_CHUNK_SIZE &&
     prepared?.outcome === 'refused' &&
     (prepared.error === 'heartbeat_stale' ||
       prepared.error === 'membership_not_ready' ||
@@ -387,22 +453,24 @@ export async function drainWebAuthorityHold(transport = production) {
   }
   const owns = intentOwner(row.intent_id, row.lease_id);
   const progress = HoldProgressSchema.safeParse(row.request).data;
-  const request = progress?.prepare ?? AuthorityHoldPrepareSchema.safeParse(row.request).data;
+  const request = progress?.prepare ?? HoldPlanSchema.safeParse(row.request).data;
   let acknowledged = progress?.acknowledged ?? 0;
   if (!request || request.intent_id !== row.intent_id || request.subject !== row.subject)
     return 'failed';
   const terminal = row.phase === 'committed' ? 'committed' : 'aborted';
   const expectedCount = terminal === 'committed' ? request.effects.length : 0;
-  let digest = row.batch_digest;
+  const digest = row.batch_digest;
   if (!digest && terminal === 'aborted') {
-    const prepared = await transport.command('prepare', request);
+    const answer = await transport.cancel({ intent_id: row.intent_id, subject: row.subject });
     if (
-      (prepared?.outcome === 'prepared' || prepared?.outcome === 'aborted') &&
-      prepared.intent_id === row.intent_id &&
-      prepared.applied_count === 0
+      answer?.outcome !== 'refused' &&
+      answer?.intent_id === row.intent_id &&
+      answer.subject === row.subject &&
+      (answer.outcome === 'canceled' ||
+        (answer.outcome === 'aborted' && answer.applied_count === 0))
     ) {
-      digest = prepared.batch_digest;
-      await db.update(uts_web_authority_intents).set({ batch_digest: digest }).where(owns);
+      const removed = await db.delete(uts_web_authority_intents).where(owns);
+      return removed.rowCount === 1 ? 'aborted' : 'lost_lease';
     }
   }
   if (digest) {
@@ -416,23 +484,36 @@ export async function drainWebAuthorityHold(transport = production) {
       status?.outcome === 'prepared' &&
       status.intent_id === reference.intent_id &&
       status.batch_digest === digest &&
+      status.applied_count >= acknowledged &&
       status.applied_count <= expectedCount
     ) {
       let sent = true;
       if (terminal === 'committed') {
         // The receiver advances its applied counter before publishing to the
         // revocation feed. Only an endpoint acknowledgement advances our cursor.
-        while (acknowledged < request.effects.length) {
+        const start = acknowledged;
+        const limit = Math.min(start + AUTHORITY_HOLD_CHUNK_SIZE, request.effects.length);
+        const deadline = AbortSignal.timeout(45_000);
+        while (acknowledged < limit && !deadline.aborted) {
           if (!(await transport.effect(request.effects[acknowledged]))) {
             sent = false;
             break;
           }
           acknowledged++;
+        }
+        if (acknowledged !== start) {
           const saved = await db
             .update(uts_web_authority_intents)
             .set({ request: { prepare: request, acknowledged } })
             .where(owns);
           if (saved.rowCount !== 1) return 'lost_lease';
+        }
+        if (sent && acknowledged < request.effects.length) {
+          const yielded = await db
+            .update(uts_web_authority_intents)
+            .set({ due_at: sql`clock_timestamp()` })
+            .where(owns);
+          return yielded.rowCount === 1 ? 'pending' : 'lost_lease';
         }
       }
       if (sent) {

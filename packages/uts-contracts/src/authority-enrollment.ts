@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import {
+  AccountImportRequestSchema,
+  type AccountImportRequest,
   OrgRoleSchema,
   SourceVersionSchema,
   SsoDomainSchema,
@@ -132,3 +134,67 @@ export const AuthorityEnrollmentRefusalSchema = z.strictObject({
   error: z.literal('checkpoint_not_attested'),
 });
 export type AuthorityEnrollmentRefusal = z.infer<typeof AuthorityEnrollmentRefusalSchema>;
+
+export const UTS_AUTHORITY_IMPORT_ADMISSION_PATH = `${UTS_AUTHORITY_PATH_PREFIX}enrollment/import-admission`;
+export const UTS_AUTHORITY_IMPORT_FINALIZATION_PATH = `${UTS_AUTHORITY_PATH_PREFIX}enrollment/import-finalization`;
+
+const ImportAdmissionReference = z.strictObject({
+  epoch: z.uuid(),
+  subject: AuthorityEnrollmentSubjectSchema,
+  sourceVersion: SourceVersionSchema,
+  snapshotDigest: Digest,
+});
+export const AuthorityImportAdmissionRequestSchema = z
+  .strictObject({
+    admissions: z.array(ImportAdmissionReference).min(1).max(50),
+  })
+  .refine(
+    ({ admissions }) => new Set(admissions.map(({ subject }) => subject)).size === admissions.length
+  );
+export const AuthorityImportAdmissionAnswerSchema = z.strictObject({
+  results: z
+    .array(ImportAdmissionReference.extend({ outcome: z.enum(['admitted', 'refused']) }))
+    .min(1)
+    .max(50),
+});
+export const AuthorityImportFinalizationSchema = AuthorityBootstrapReceiptSchema.pick({
+  epoch: true,
+  subject: true,
+  sourceVersion: true,
+  requestId: true,
+  receiptDigest: true,
+});
+export const AccountImportEnrollmentSchema = ImportAdmissionReference.pick({
+  epoch: true,
+  snapshotDigest: true,
+});
+export type AccountImportEnrollment = z.infer<typeof AccountImportEnrollmentSchema>;
+export const EnrolledAccountImportRequestSchema = AccountImportRequestSchema.safeExtend({
+  enrollment: AccountImportEnrollmentSchema.optional(),
+});
+
+export function accountImportSnapshotDigest(request: AccountImportRequest): Promise<string> {
+  const snapshot = AccountImportRequestSchema.parse(request);
+  snapshot.verified_identities.sort((a, b) => {
+    if (a.provider !== b.provider) return a.provider < b.provider ? -1 : 1;
+    return a.provider_subject < b.provider_subject
+      ? -1
+      : Number(a.provider_subject > b.provider_subject);
+  });
+  snapshot.passkeys.sort((a, b) =>
+    a.credential_id < b.credential_id ? -1 : Number(a.credential_id > b.credential_id)
+  );
+  return authorityEvidenceDigest(snapshot);
+}
+
+export const UTS_WEB_HEARTBEAT_MAX_WINDOW_MS = 15_000;
+export const UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS = 250;
+export const WebAuthorityHeartbeatRequestSchema = z.strictObject({
+  accept_by: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
+export type WebAuthorityHeartbeatRequest = z.infer<typeof WebAuthorityHeartbeatRequestSchema>;
+export const WebAuthorityHeartbeatAnswerSchema = z.union([
+  WebAuthorityHeartbeatRequestSchema.extend({ ready: z.literal(true) }),
+  z.strictObject({ ready: z.literal(false) }),
+]);

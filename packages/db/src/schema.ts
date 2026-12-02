@@ -662,6 +662,8 @@ export const uts_web_authority_versions = web_uts_authority_schema.table(
     workos_organization_id: text(),
     deleted: boolean().notNull().default(false),
     hold_required: boolean().notNull().default(false),
+    enrolled_epoch: uuid(),
+    settled_sso: jsonb(),
   },
   table => [primaryKey({ columns: [table.stream, table.subject] })]
 );
@@ -13619,6 +13621,10 @@ export const uts_account_import_outbox = web_uts_import_schema.table(
     index('uts_import_outbox_oldest_idx')
       .on(table.enqueued_at)
       .where(sql`${table.status} = 'pending'`),
+    index('uts_import_outbox_range_due_idx')
+      .on(table.user_id, table.available_at)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
   ]
 );
 
@@ -13651,6 +13657,84 @@ export const uts_account_import_drain_state = web_uts_import_schema.table(
   table => [check('uts_import_drain_state_singleton_check', sql`${table.singleton}`)]
 );
 
+export const uts_account_import_bulk_activation = web_uts_import_schema.table(
+  'uts_account_import_bulk_activation',
+  {
+    singleton: boolean().primaryKey().default(true),
+    mode: text({ enum: ['off', 'dry-run', 'all'] }).notNull(),
+    scan: text().notNull(),
+    generation: uuid().notNull(),
+    starts_per_second: integer().notNull(),
+  },
+  table => [
+    check('uts_import_bulk_activation_singleton', sql`${table.singleton}`),
+    check('uts_import_bulk_activation_mode', sql`${table.mode} IN ('off', 'dry-run', 'all')`),
+    check('uts_import_bulk_activation_rate', sql`${table.starts_per_second} BETWEEN 1 AND 2000`),
+  ]
+);
+
+export const uts_account_import_bulk_pacing = web_uts_import_schema.table(
+  'uts_account_import_bulk_pacing',
+  {
+    singleton: boolean().primaryKey().default(true),
+    next_dispatch_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    cooldown_until: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  table => [check('uts_import_bulk_pacing_singleton', sql`${table.singleton}`)]
+);
+
+export const uts_account_import_bulk_partition = web_uts_import_schema.table(
+  'uts_account_import_bulk_partition',
+  {
+    partition: integer().primaryKey(),
+    owner_id: uuid(),
+    lease_expires_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  table => [check('uts_import_bulk_partition_count', sql`${table.partition} BETWEEN 0 AND 31`)]
+);
+
+export const uts_account_import_bulk_range = web_uts_import_schema.table(
+  'uts_account_import_bulk_range',
+  {
+    range_id: integer().primaryKey(),
+    owner_partition: integer().notNull(),
+    lower_id: text(),
+    upper_id: text(),
+  },
+  table => [
+    foreignKey({
+      name: 'uts_import_bulk_range_owner_fk',
+      columns: [table.owner_partition],
+      foreignColumns: [uts_account_import_bulk_partition.partition],
+    }),
+    check('uts_import_bulk_range_bounds', sql`${table.lower_id} < ${table.upper_id}`),
+  ]
+);
+
+export const uts_account_import_bulk_checkpoint = web_uts_import_schema.table(
+  'uts_account_import_bulk_checkpoint',
+  {
+    range_id: integer().notNull(),
+    mode: text({ enum: ['dry-run', 'all'] }).notNull(),
+    scan: text().notNull(),
+    cursor: integer(),
+    finished: boolean().notNull().default(false),
+    candidate_count: bigint({ mode: 'number' }).notNull().default(0),
+    eligible_count: bigint({ mode: 'number' }).notNull().default(0),
+    queued_count: bigint({ mode: 'number' }).notNull().default(0),
+    refusal_counts: jsonb().$type<Record<string, number>>().notNull().default({}),
+  },
+  table => [
+    primaryKey({ columns: [table.range_id, table.mode, table.scan] }),
+    foreignKey({
+      name: 'uts_import_bulk_checkpoint_range_fk',
+      columns: [table.range_id],
+      foreignColumns: [uts_account_import_bulk_range.range_id],
+    }),
+    check('uts_import_bulk_checkpoint_mode', sql`${table.mode} IN ('dry-run', 'all')`),
+  ]
+);
+
 export const uts_auth_import_receipt_seq = web_uts_import_schema.sequence(
   'uts_auth_import_receipt_seq'
 );
@@ -13677,6 +13761,14 @@ export const uts_auth_import_handoffs = web_uts_import_schema.table(
       .on(sql`coalesce(${table.settlement_attempted_at}, ${table.expires_at})`, table.id)
       .where(sql`${table.settlement} IS NOT NULL`),
     index('IDX_uts_auth_import_handoffs_user').on(table.user_id),
+    index('IDX_uts_auth_import_handoffs_active_hold')
+      .on(table.user_id, table.hold_until)
+      .where(sql`${table.cancelled} = false AND ${table.receipt_at} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_uts_auth_import_handoffs_snapshot_receipt')
+      .on(table.user_id, table.receipt_provider, table.receipt_method, table.receipt_at.desc())
+      .where(sql`${table.cancelled} = false AND ${table.receipt_at} IS NOT NULL`)
+      .concurrently(),
     index('IDX_uts_auth_import_handoffs_method').on(
       table.receipt_provider,
       table.receipt_method,

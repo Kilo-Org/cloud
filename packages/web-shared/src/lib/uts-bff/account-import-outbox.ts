@@ -11,7 +11,8 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { AccountImportAnswer } from '@kilocode/uts-contracts';
 import { isUtsAccountImportScrubEnabled, type UtsImportScope } from './account-import-config';
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
-import type { SourceRefusal } from './account-import-source';
+import type { DeferredUtsImportSource, SourceRefusal } from './account-import-source';
+import { readLockedImportVersions } from './web-authority-admission';
 
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;
@@ -200,9 +201,11 @@ export async function claimUtsImport(
 
 type Status = typeof outbox.$inferSelect.status;
 type RemoteRefusal = Extract<AccountImportAnswer, { outcome: 'refused' }>['error'];
-export type UtsImportConflict = Exclude<RemoteRefusal, 'stale' | 'deleted'>;
+export type UtsImportConflict =
+  | Exclude<RemoteRefusal, 'stale' | 'deleted'>
+  | `needs_reconciliation:${string}`;
 export type UtsImportSettlement =
-  | { status: 'completed'; reason: 'imported' | 'already_imported' }
+  | { status: 'completed'; reason: 'imported' | 'already_imported'; sourceVersion?: number }
   | { status: 'deleted'; reason: 'deleted' | 'account_missing' | 'account_deleted' }
   | { status: 'conflict'; reason: UtsImportConflict }
   | { status: 'refused'; reason: SourceRefusal }
@@ -210,19 +213,25 @@ export type UtsImportSettlement =
       status: 'pending';
       reason:
         | 'stale'
-        | 'account_deletion_requested'
+        | DeferredUtsImportSource
         | 'account_deletion_in_progress'
         | 'sso_connection_unknown'
+        | 'item_unavailable'
         | 'sso_policy_misconfigured'
-        | 'mailbox_proof_pending'
-        | 'mailbox_proof_correction_pending'
         | 'uts_registration_unavailable'
         | 'work_budget'
         | 'throttled'
         | 'unexpected_reply'
+        | 'authority_version_advanced'
         | 'sender_unavailable';
       retryMs: number;
     };
+
+export const reconcileUtsImport: UtsImportSettlement = {
+  status: 'pending',
+  reason: 'authority_version_advanced',
+  retryMs: 30_000,
+};
 
 function afterMs(ms: number) {
   return sql`${clock} + (${ms} * interval '1 millisecond')`;
@@ -231,7 +240,7 @@ function afterMs(ms: number) {
 export async function settleUtsImport(
   leaseId: string,
   claim: Claim,
-  settlement: UtsImportSettlement,
+  decision: UtsImportSettlement,
   cooldownMs: number
 ): Promise<Status | null> {
   return db.transaction(async tx => {
@@ -248,6 +257,12 @@ export async function settleUtsImport(
       // A receiver pause belongs to the current lease, even if deletion cleared its row claim.
       .where(leaseFence(leaseId));
     if (rowCount !== 1) return null;
+    let settlement = decision;
+    if (decision.status === 'completed' && decision.sourceVersion !== undefined) {
+      const versions = await readLockedImportVersions(tx, [claim.userId]);
+      if ((versions.get(claim.userId) ?? 0) > decision.sourceVersion)
+        settlement = reconcileUtsImport;
+    }
 
     const readmit = settlement.status === 'refused' ? outbox.signaled_during_claim : sql`false`;
     const [settled] = await tx

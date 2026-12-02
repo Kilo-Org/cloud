@@ -335,11 +335,24 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
     ) {
       throw new WebOrganizationAuthorityHoldUnavailable();
     }
+    const effect = request.effect;
+    const nextVersion = version.source_version + 1;
     await tx
       .update(uts_web_authority_versions)
       .set({
-        source_version: version.source_version + 1,
+        source_version: nextVersion,
         workos_organization_id: result.workosOrganizationId,
+        settled_sso:
+          effect.kind === 'bootstrap'
+            ? [organizationId, nextVersion, null, 'optional', [], []]
+            : [
+                organizationId,
+                nextVersion,
+                effect.workos_connection_ids.length > 0 ? effect.workos_organization_id : null,
+                effect.enforcement,
+                effect.workos_connection_ids.sort(),
+                effect.verified_domains.sort(),
+              ],
       })
       .where(orgVersion(organizationId));
     await tx.update(intents).set({ phase: 'committed', due_at: changed }).where(owned);

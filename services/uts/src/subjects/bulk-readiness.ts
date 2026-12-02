@@ -7,6 +7,7 @@ import { subjectDeps } from './deps';
 import { enrollmentCohort } from './enrollment-checkpoint';
 import type { ImportContinuity } from './import-continuity';
 import type { SubjectDeps } from './operations';
+import { identityStoreSubjects } from './store';
 
 export const BULK_HEARTBEAT_PATH = '/internal/authority/readiness/heartbeat';
 export const BULK_READINESS_PATH = '/internal/authority/readiness/check';
@@ -35,6 +36,10 @@ export type BulkImportDeps = {
   subjects: SubjectDeps;
   ready: () => Promise<boolean | null>;
   renew: (heartbeat: WebAuthorityHeartbeatRequest) => Promise<'accepted' | 'refused' | null>;
+  withBatch: <Result>(
+    signal: AbortSignal,
+    work: (connectedSubjects: SubjectDeps) => Promise<Result>
+  ) => Promise<Result | null>;
 };
 
 export function bulkReadinessDeps(
@@ -61,8 +66,12 @@ export function bulkReadinessDeps(
   if (binding.kind === 'unprovisioned') return null;
   const subjects = subjectDeps(env, context, config, importContinuity, providers.data);
   if (subjects === null) return null;
+  const qualifiedSubjects = {
+    ...subjects,
+    importEnrollmentCohort: enrollmentCohort(env) ?? undefined,
+  };
   return {
-    subjects: { ...subjects, importEnrollmentCohort: enrollmentCohort(env) ?? undefined },
+    subjects: qualifiedSubjects,
     async ready() {
       try {
         const row = await withIdentityStore(binding.connectionString, context, store =>
@@ -78,6 +87,32 @@ export function bulkReadinessDeps(
       } catch {
         return null;
       }
+    },
+    withBatch(signal, work) {
+      if (env.UTS_ORGANIZATION_AUTHORITY_HOLD_MODE !== 'on') return Promise.resolve(null);
+      return withIdentityStore(
+        binding.connectionString,
+        context,
+        async store => {
+          // A heartbeat cannot qualify a database missing an import safety fence.
+          const row = await store.maybeOne(
+            {
+              text: `SELECT CASE WHEN to_regclass('uts.pending_mailbox_moves') IS NOT NULL
+                                     AND to_regclass('uts.unconfirmed_mailbox_receipts') IS NOT NULL
+                                     AND to_regclass('uts.web_organization_authority_holds') IS NOT NULL
+                                     AND to_regclass('uts.web_organization_authority_domains') IS NOT NULL
+                                     AND to_regclass('uts.web_authority_import_admissions') IS NOT NULL
+                                THEN uts.bulk_import_ready($1, false) ELSE false END AS ready`,
+              values: [config.environment],
+            },
+            ReadyRow
+          );
+          if (row?.ready !== true) return null;
+          const connected = identityStoreSubjects(store, importContinuity, providers.data);
+          return work({ ...qualifiedSubjects, subjects: fn => fn(connected) });
+        },
+        { connectionTimeoutMillis: 1_000, signal }
+      );
     },
     async renew(heartbeat) {
       try {

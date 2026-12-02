@@ -17,6 +17,7 @@ import {
   type OrganizationAuthorityHoldCancelAnswer,
   type OrganizationAuthorityHoldCancelRequest,
   type OrganizationAuthorityHoldRequest,
+  UTS_ACCOUNT_IMPORT_BATCH_PATH,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -29,6 +30,7 @@ import {
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
   UTS_AUTHORITY_IMPORT_ADMISSION_PATH,
   UTS_AUTHORITY_IMPORT_FINALIZATION_PATH,
+  UTS_AUTHORITY_IMPORT_RECEIPT_PATH,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_WORKLOADS,
@@ -56,6 +58,7 @@ import {
   BulkReadinessRequestSchema,
   type BulkImportDeps,
 } from './bulk-readiness';
+import { BATCH_RETRY_SECONDS, handleAccountImportBatch } from './import-batch';
 import {
   type EnrollmentCheckpointRead,
   readEnrollmentBody,
@@ -102,6 +105,7 @@ export type InternalDeps = {
     request: OrganizationAuthorityHoldRequest | OrganizationAuthorityHoldCancelRequest,
     workload: string
   ) => Promise<OrganizationAuthorityHoldAnswer | OrganizationAuthorityHoldCancelAnswer>;
+  batchRequested?: boolean;
   bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
   guidedReplayEnabled?: boolean;
@@ -122,7 +126,7 @@ type Route =
   | { kind: 'organization_hold' }
   | { kind: 'enrollment' }
   | { kind: 'bootstrap' }
-  | { kind: 'import_enrollment'; action: 'admission' | 'finalization' }
+  | { kind: 'import_enrollment'; action: 'admission' | 'finalization' | 'receipt' }
   | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
@@ -140,6 +144,8 @@ function routeOf(pathname: string): Route | null {
     return { kind: 'import_enrollment', action: 'admission' };
   if (pathname === UTS_AUTHORITY_IMPORT_FINALIZATION_PATH)
     return { kind: 'import_enrollment', action: 'finalization' };
+  if (pathname === UTS_AUTHORITY_IMPORT_RECEIPT_PATH)
+    return { kind: 'import_enrollment', action: 'receipt' };
   if (pathname === BULK_HEARTBEAT_PATH || pathname === BULK_READINESS_PATH) {
     return { kind: 'readiness', heartbeat: pathname === BULK_HEARTBEAT_PATH };
   }
@@ -340,12 +346,68 @@ function workloadRefused(scope: string, workload: string | null): Response {
   return jsonResponse({ error: 'insufficient_scope' }, 403);
 }
 
+async function authorizeInternal(
+  request: Request,
+  verifier: ServiceTokenVerifier,
+  scope: string,
+  fixedRetrySeconds?: number
+): Promise<Response | string> {
+  const check = await verifier(request.headers.get('Authorization'), scope);
+  switch (check.status) {
+    case 'missing':
+    case 'invalid':
+      return jsonResponse({ error: 'invalid_token' }, 401, {
+        'WWW-Authenticate': 'Bearer error="invalid_token"',
+      });
+    case 'insufficient_scope':
+      return jsonResponse({ error: 'insufficient_scope' }, 403, {
+        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${scope}"`,
+      });
+    case 'unavailable':
+      return unavailable(fixedRetrySeconds ?? check.retryAfterSeconds);
+    case 'workload_refused':
+      return workloadRefused(scope, check.workload);
+    case 'verified': {
+      const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
+      return workloads.includes(check.workload)
+        ? check.workload
+        : workloadRefused(scope, check.workload);
+    }
+  }
+}
+
 /** Answers an `/internal/` route, or null for any other path. */
 export async function handleInternalRequest(
   request: Request,
   pathname: string,
   deps: InternalDeps
 ): Promise<Response | null> {
+  if (pathname === UTS_ACCOUNT_IMPORT_BATCH_PATH) {
+    if (request.method !== 'POST') {
+      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    }
+    const qualified =
+      deps.batchRequested &&
+      deps.bulkRequested &&
+      deps.authoritySyncEnabled &&
+      deps.credentialRemovalEnabled &&
+      deps.authorityHoldEnabled;
+    return handleAccountImportBatch(
+      request,
+      async () => {
+        const workload = await authorizeInternal(
+          request,
+          deps.serviceTokens,
+          UTS_ACCOUNT_IMPORT_SCOPE,
+          BATCH_RETRY_SECONDS
+        );
+        return typeof workload === 'string' && workload !== 'web'
+          ? workloadRefused(UTS_ACCOUNT_IMPORT_SCOPE, workload)
+          : workload;
+      },
+      qualified ? deps.bulk : null
+    );
+  }
   const route = routeOf(pathname);
   if (
     route === null ||
@@ -370,26 +432,8 @@ export async function handleInternalRequest(
     return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
   }
   const scope = scopeOf(route);
-  const check = await deps.serviceTokens(request.headers.get('Authorization'), scope);
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${scope}"`,
-      });
-    case 'unavailable':
-      return unavailable(check.retryAfterSeconds);
-    case 'workload_refused':
-      return workloadRefused(scope, check.workload);
-    case 'verified':
-      break;
-  }
-  const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
-  if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
+  const workload = await authorizeInternal(request, deps.serviceTokens, scope);
+  if (typeof workload !== 'string') return workload;
   if (route.kind === 'enrollment') {
     return deps.enrollment ? enrollmentCheckpointResponse(request, deps.enrollment) : null;
   }
@@ -397,7 +441,7 @@ export async function handleInternalRequest(
     return deps.bootstrap ? enrollmentBootstrapResponse(request, deps.bootstrap) : null;
   }
   if (route.kind === 'import_enrollment') {
-    return deps.importEnrollment?.(request, route.action, check.workload) ?? null;
+    return deps.importEnrollment?.(request, route.action, workload) ?? null;
   }
   const body: unknown =
     route.kind === 'hold' && route.action === 'prepare-chunk'
@@ -408,7 +452,7 @@ export async function handleInternalRequest(
     if (!parsed.success) return invalidRequest();
     if (!deps.organizationHold) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
     try {
-      const result = await deps.organizationHold(parsed.data, check.workload);
+      const result = await deps.organizationHold(parsed.data, workload);
       return jsonResponse(result, result.outcome === 'refused' ? 409 : 200, {
         'Cache-Control': 'no-store',
       });
@@ -477,10 +521,15 @@ export async function handleInternalRequest(
       if (!deps.guidedReplayEnabled) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
     }
     const pinned = accountCanaryAdmits(deps.canary, parsed.data.app_user_id);
+    // Gate 3 carries finalized admission on the batch route. An ordinary single import cannot
+    // supply it, and a guided replay header does not prove creation was authorized, so disable
+    // the single path. The independently pinned production canary remains.
+    if (deps.batchRequested && !(pinned && deps.canary.environment === 'production'))
+      return jsonResponse({ error: 'batch_required' }, 403, { 'Cache-Control': 'no-store' });
     if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
       if (!deps.bulk) return bulkNotReady();
       return importResponse(
-        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload, { replayMode })
+        await runAccountImport(deps.bulk.subjects, parsed.data, workload, { replayMode })
       );
     }
     if (!pinned) {
@@ -488,7 +537,7 @@ export async function handleInternalRequest(
       return accountCanaryRefused();
     }
     return importResponse(
-      await runAccountImport(deps.subjects, parsed.data, check.workload, {
+      await runAccountImport(deps.subjects, parsed.data, workload, {
         enforceSsoPolicy: deps.importSsoPolicyEnabled,
         replayMode,
       })
@@ -498,7 +547,7 @@ export async function handleInternalRequest(
     route,
     body,
     deps.subjects,
-    check.workload,
+    workload,
     deps.credentialRemovalEnabled === true
   );
 }

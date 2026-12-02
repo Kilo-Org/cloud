@@ -119,12 +119,7 @@ async function loadLiveDomainAuthorities(
     );
 }
 
-async function resolveAuthorityForNormalizedDomain(
-  domain: string,
-  dbOrTx: DrizzleConnection
-): Promise<SsoDomainAuthority> {
-  const match = decideDomainAuthority(await loadLiveDomainAuthorities([domain], dbOrTx));
-
+function domainAuthority(domain: string, match: DomainAuthorityMatch): SsoDomainAuthority {
   switch (match.status) {
     case 'unmatched':
       return { status: 'not_required', domain };
@@ -150,7 +145,58 @@ export async function resolveSsoAuthorityForDomain(
     };
   }
 
-  return resolveAuthorityForNormalizedDomain(normalizedDomain, tx ?? db);
+  const matches = await loadLiveDomainAuthorities([normalizedDomain], tx ?? db);
+  return domainAuthority(normalizedDomain, decideDomainAuthority(matches));
+}
+
+/** Resolve all domains in a snapshot page; a third live claim cannot change the decision. */
+export async function resolveSsoAuthoritiesForDomains(
+  domains: ReadonlySet<string>,
+  tx: DrizzleTransaction
+): Promise<Map<string, SsoDomainAuthority>> {
+  const result = new Map<string, SsoDomainAuthority>();
+  const normalized = new Map<string, string>();
+  for (const domain of domains) {
+    const key = normalizeSsoDomain(domain);
+    if (key) normalized.set(domain, key);
+    else {
+      result.set(domain, {
+        status: 'misconfigured',
+        domain: domain.trim().toLowerCase(),
+        reason: 'invalid_domain',
+      });
+    }
+  }
+  if (normalized.size === 0) return result;
+
+  const keys = [...new Set(normalized.values())];
+  const key = sql<string>`candidate_domain.domain`;
+  const claim = tx
+    .select({ id: organizations.id, parentOrganizationId: organizations.parent_organization_id })
+    .from(organizations)
+    .where(
+      and(
+        eq(sql`lower(${organizations.sso_domain})`, key),
+        isNotNull(organizations.sso_domain),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .limit(2)
+    .as('domain_claim');
+  const rows = await tx
+    .select({ domain: key, id: claim.id, parentOrganizationId: claim.parentOrganizationId })
+    .from(sql`unnest(${sql.param(keys)}::text[]) as candidate_domain(domain)`)
+    .innerJoinLateral(claim, sql`true`);
+  const byDomain = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const matches = byDomain.get(row.domain);
+    if (matches) matches.push(row);
+    else byDomain.set(row.domain, [row]);
+  }
+  for (const [domain, key] of normalized) {
+    result.set(domain, domainAuthority(key, decideDomainAuthority(byDomain.get(key) ?? [])));
+  }
+  return result;
 }
 
 /** An organization row together with its parent, as the policy decision reads them. */

@@ -1,6 +1,7 @@
 import 'server-only';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { AccountImportDelivery, AccountImportRequest } from '@kilocode/uts-contracts';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { UtsImportScope } from './account-import-config';
 import {
   acquireUtsImportDrain,
@@ -13,8 +14,9 @@ import {
   type UtsImportSettlement,
 } from './account-import-outbox';
 import { createUtsImportContinuityReader } from './account-import-provider-registration';
-import type { SourceRefusal } from './account-import-source';
+import { isDeferredUtsImportSource, type SourceRefusal } from './account-import-source';
 import { loadUtsAccountSnapshot } from './account-snapshot';
+import { holdsMatchImportVersions, webAuthorityAdmissionEnabled } from './web-authority-admission';
 
 const MAX_BATCH = 300;
 const MIN_RETRY_MS = 30_000;
@@ -36,12 +38,13 @@ type Decision = {
 
 function decideDelivery(
   { result, status, retryAfterMs }: AccountImportDelivery,
-  backoff: number
+  backoff: number,
+  sourceVersion: number
 ): Decision {
   switch (result.outcome) {
     case 'imported':
     case 'already_imported':
-      return { settlement: { status: 'completed', reason: result.outcome } };
+      return { settlement: { status: 'completed', reason: result.outcome, sourceVersion } };
     case 'retry_later':
       return {
         settlement: {
@@ -136,22 +139,34 @@ export async function drainUtsAccounts(
                   refusal: source.reason,
                 };
         } else if (source.outcome !== 'snapshot') {
-          decision =
-            source.reason === 'sso_policy_misconfigured' ||
-            source.reason === 'mailbox_proof_pending' ||
-            source.reason === 'mailbox_proof_correction_pending'
-              ? {
-                  settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
-                  refusal: source.reason,
-                }
-              : {
-                  settlement: { status: 'refused', reason: source.reason },
-                  refusal: source.reason,
-                };
+          decision = isDeferredUtsImportSource(source.reason)
+            ? {
+                settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
+                refusal: source.reason,
+              }
+            : {
+                settlement: { status: 'refused', reason: source.reason },
+                refusal: source.reason,
+              };
         } else if (deadline.aborted) {
           decision = { settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 } };
         } else {
-          decision = decideDelivery(await send(source.snapshot, deadline), backoff);
+          const { fence, snapshot } = source;
+          if (
+            webAuthorityAdmissionEnabled() &&
+            (!fence || !(await db.transaction(tx => holdsMatchImportVersions(tx, [fence]))))
+          ) {
+            decision = {
+              settlement: { status: 'pending', reason: 'authority_work_pending', retryMs: backoff },
+              refusal: 'authority_work_pending',
+            };
+          } else {
+            decision = decideDelivery(
+              await send(snapshot, deadline),
+              backoff,
+              snapshot.source_version
+            );
+          }
         }
 
         const cooldownMs = decision.pauseMs ?? UTS_IMPORT_SPACING_MS;

@@ -1,6 +1,8 @@
 import {
   AuthorityImportAdmissionRequestSchema,
   AuthorityImportFinalizationSchema,
+  AuthorityImportReceiptRequestSchema,
+  AuthorityImportReceiptSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
@@ -11,7 +13,7 @@ import { enrollmentCohort, readEnrollmentBody } from './enrollment-checkpoint';
 
 export type EnrollmentImportHandler = (
   request: Request,
-  action: 'admission' | 'finalization',
+  action: 'admission' | 'finalization' | 'receipt',
   workload: string
 ) => Promise<Response>;
 
@@ -58,6 +60,23 @@ export function enrollmentImportHandler(
         return finalized && finalized.accepted
           ? jsonResponse(ref, 200, noStore)
           : jsonResponse({ error: 'enrollment_not_finalized' }, 409, noStore);
+      }
+
+      if (action === 'receipt') {
+        const parsed = AuthorityImportReceiptRequestSchema.safeParse(body);
+        if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400, noStore);
+        const receipt = await withIdentityStore(binding.connectionString, context, store =>
+          store.maybeOne(
+            {
+              text: 'SELECT * FROM uts.read_enrolled_bulk_import($1, $2)',
+              values: [config.environment, parsed.data.subject],
+            },
+            AuthorityImportReceiptSchema
+          )
+        );
+        return receipt
+          ? jsonResponse(receipt, 200, noStore)
+          : jsonResponse({ error: 'not_found' }, 404, noStore);
       }
 
       const parsed = AuthorityImportAdmissionRequestSchema.safeParse(body);

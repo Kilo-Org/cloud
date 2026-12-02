@@ -7,10 +7,12 @@ import {
   uts_account_import_outbox,
   uts_auth_import_handoffs,
   uts_mailbox_proof_corrections,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { holdsMatchImportVersions } from '@kilocode/web-shared/lib/uts-bff/web-authority-admission';
 import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
 import { cleanupExpiredPendingAuthLinks } from './pending-link';
 import {
@@ -415,6 +417,18 @@ it.each([false, true])(
   async imported => {
     process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
     const user = await insertTestUser({ google_user_email: mailbox });
+    process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+    process.env.UTS_WEB_ORGANIZATION_AUTHORITY_HOLD = 'on';
+    process.env.UTS_WEB_AUTHORITY_HEARTBEAT = 'on';
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: user.id,
+      source_version: 7,
+      hold_required: true,
+      enrolled_epoch: randomUUID(),
+    });
     const account = { ...githubAccount };
     await db.insert(user_auth_provider).values({
       kilo_user_id: user.id,
@@ -433,6 +447,17 @@ it.each([false, true])(
       },
     });
     try {
+      const prepared = await loadUtsAccountSnapshot(user.id, 'bulk');
+      if (prepared.outcome !== 'snapshot') throw new Error('Missing fixture snapshot');
+      const fence = {
+        subject: user.id,
+        version: 7,
+        email: mailbox,
+        epoch: prepared.fence?.epoch ?? '',
+        proofFingerprint: prepared.fence?.proofFingerprint ?? '',
+        passkeyFingerprint: prepared.fence?.passkeyFingerprint ?? '',
+      };
+      expect(await db.transaction(tx => holdsMatchImportVersions(tx, [fence]))).toBe(true);
       expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({ outcome: 'snapshot' });
       if (imported) {
         await recordAcceptedUtsAccountImport(user.id, github);
@@ -449,6 +474,7 @@ it.each([false, true])(
         outcome: 'unsupported_snapshot',
         reason: 'mailbox_proof_pending',
       });
+      expect(await db.transaction(tx => holdsMatchImportVersions(tx, [fence]))).toBe(false);
       await db
         .update(uts_auth_import_handoffs)
         .set({ hold_until: sql`now() - interval '1 second'` })
@@ -489,6 +515,10 @@ it.each([false, true])(
         provider_account_id: account.providerAccountId,
         expected_verified_email: mailbox,
       });
+      const version = await db.query.uts_web_authority_versions.findFirst({
+        where: eq(uts_web_authority_versions.subject, user.id),
+      });
+      expect(version?.source_version).toBe(7);
       // A distinct, verified method would qualify the account without the correction fence.
       await db.insert(user_auth_provider).values({
         kilo_user_id: user.id,
@@ -541,6 +571,7 @@ it.each([false, true])(
           where: eq(uts_mailbox_proof_corrections.user_id, user.id),
         })
       ).toBeUndefined();
+      expect(await db.transaction(tx => holdsMatchImportVersions(tx, [fence]))).toBe(false);
       const source = await loadUtsAccountSnapshot(user.id);
       expect(source.outcome).toBe('snapshot');
       if (imported) {
@@ -559,6 +590,9 @@ it.each([false, true])(
         });
       }
     } finally {
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, user.id));
       await db
         .delete(uts_auth_import_handoffs)
         .where(eq(uts_auth_import_handoffs.user_id, user.id));

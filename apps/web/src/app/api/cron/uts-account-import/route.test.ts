@@ -3,6 +3,8 @@ import { createUtsAccountImportCron } from '@/lib/uts-account-import-cron';
 import type { UtsImportConfig } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { scanUtsAccountPages } from '@kilocode/web-shared/lib/uts-bff/account-import-scan';
 import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
+import { runUtsBulkImport } from '@kilocode/web-shared/lib/uts-bff/account-import-bulk';
+import { readUtsBulkRun } from '@kilocode/web-shared/lib/uts-bff/account-import-bulk-state';
 import { GET } from './route';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-scan', () => ({
@@ -11,6 +13,12 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-scan', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-drain', () => ({
   drainUtsAccounts: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-bulk', () => ({
+  runUtsBulkImport: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-bulk-state', () => ({
+  readUtsBulkRun: jest.fn(),
+}));
 
 const originalSecret = process.env.CRON_SECRET;
 const syntheticSecret = 'synthetic-cron-secret';
@@ -18,7 +26,8 @@ const validAuthorization = `Bearer ${syntheticSecret}`;
 const canary = { mode: 'canary', userId: 'fixture' } as const;
 const config = jest.fn<UtsImportConfig, []>();
 const authorityReady = jest.fn(async () => false);
-const cron = createUtsAccountImportCron({ config, authorityReady, send: jest.fn() });
+const sendBulk = jest.fn();
+const cron = createUtsAccountImportCron({ config, authorityReady, send: jest.fn(), sendBulk });
 const request = (authorization?: string) =>
   new Request('http://127.0.0.1/api/cron/uts-account-import?mode=all&userId=fixture', {
     headers: authorization === undefined ? {} : { authorization },
@@ -68,6 +77,7 @@ it('short-circuits when off, including before secret access or telemetry', async
     expect(log).not.toHaveBeenCalled();
     expect(scanUtsAccountPages).not.toHaveBeenCalled();
     expect(drainUtsAccounts).not.toHaveBeenCalled();
+    expect(runUtsBulkImport).not.toHaveBeenCalled();
   } finally {
     log.mockRestore();
   }
@@ -104,4 +114,31 @@ it('keeps a configured canary independent of broad readiness and ignores request
     expect.any(Function),
     expect.any(AbortSignal)
   );
+});
+
+it('makes no readiness request when broad batch activation is off', async () => {
+  const bulk = { mode: 'all', scan: 'fixture' } as const;
+  config.mockReturnValue({ scan: null, drain: null, bulk });
+  jest.mocked(readUtsBulkRun).mockResolvedValueOnce(null);
+  const response = await cron(request(validAuthorization));
+  expect(await response.json()).toMatchObject({ batch_active: false });
+  expect(authorityReady).not.toHaveBeenCalled();
+  expect(runUtsBulkImport).not.toHaveBeenCalled();
+});
+
+it('keeps a wide batch tick behind readiness without falling back to legacy dispatch', async () => {
+  const bulk = { mode: 'all', scan: 'fixture' } as const;
+  config.mockReturnValue({ scan: null, drain: null, bulk });
+  jest.mocked(readUtsBulkRun).mockResolvedValueOnce({ ...bulk, generation: 'fixture', rate: 100 });
+  expect((await cron(request(validAuthorization))).status).toBe(200);
+  expect(runUtsBulkImport).not.toHaveBeenCalled();
+  expect(scanUtsAccountPages).not.toHaveBeenCalled();
+  expect(drainUtsAccounts).not.toHaveBeenCalled();
+
+  jest.mocked(readUtsBulkRun).mockResolvedValueOnce({ ...bulk, generation: 'fixture', rate: 100 });
+  authorityReady.mockResolvedValueOnce(true);
+  jest.mocked(runUtsBulkImport).mockResolvedValueOnce({ active: false });
+  const result = await cron(request(validAuthorization));
+  expect(await result.json()).toMatchObject({ batch_active: false, drain_authority_ready: true });
+  expect(runUtsBulkImport).toHaveBeenCalledWith(bulk, sendBulk, expect.any(AbortSignal));
 });

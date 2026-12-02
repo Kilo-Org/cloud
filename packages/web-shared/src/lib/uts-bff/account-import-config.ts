@@ -1,8 +1,14 @@
 import { AccountCheckRequestSchema } from '@kilocode/uts-contracts';
+import { webAuthorityAdmissionEnabled } from './web-authority-admission';
 
 export type UtsImportScope = { mode: 'all' } | { mode: 'canary'; userId: string };
 export type UtsImportScan = (UtsImportScope | { mode: 'dry-run' }) & { scan: string };
-export type UtsImportConfig = { scan: UtsImportScan | null; drain: UtsImportScope | null };
+export type UtsBulkImportRun = { mode: 'dry-run' | 'all'; scan: string };
+export type UtsImportConfig = {
+  scan: UtsImportScan | null;
+  drain: UtsImportScope | null;
+  bulk?: UtsBulkImportRun;
+};
 
 const off: UtsImportConfig = { scan: null, drain: null };
 
@@ -23,6 +29,7 @@ export function utsAccountImportConfig(
   )
     return off;
 
+  if (!webAuthorityAdmissionEnabled(env)) return off;
   const backfill = env.UTS_ACCOUNT_IMPORT_BACKFILL ?? 'off';
   const sender = env.UTS_ACCOUNT_IMPORT_DRAIN ?? 'off';
   if (backfill !== 'off' && backfill !== 'dry-run' && backfill !== 'canary' && backfill !== 'all')
@@ -36,6 +43,14 @@ export function utsAccountImportConfig(
     return backfill === 'dry-run'
       ? { scan: { mode: 'dry-run', scan: scanName }, drain: null }
       : off;
+  }
+
+  if (env.UTS_ACCOUNT_IMPORT_BATCH_WEB === 'on' && backfill !== 'canary' && sender !== 'canary') {
+    if (backfill === 'dry-run') return { ...off, bulk: { mode: 'dry-run', scan: scanName } };
+    if (backfill === 'all' && sender === 'all')
+      return { ...off, bulk: { mode: 'all', scan: scanName } };
+    // A paused or incompletely configured batch job never falls back to broad single receipt.
+    return off;
   }
 
   const cohort = AccountCheckRequestSchema.safeParse({

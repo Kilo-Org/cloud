@@ -38,7 +38,7 @@ const claimedRow = z.object({
 });
 type ClaimedRow = z.output<typeof claimedRow>;
 type Delivery =
-  | { state: 'done' }
+  | { state: 'done'; exactSso?: true }
   | { state: 'dead'; reason: string }
   | {
       state: 'retry';
@@ -133,6 +133,14 @@ export function createWebAuthoritySender({
         answer.outcome !== 'retry_later' &&
         answer.outcome !== 'refused'
       ) {
+        if (kind === 'sso-organization') {
+          return 'exact' in answer &&
+            answer.exact === true &&
+            'operation_id' in answer &&
+            answer.operation_id === operation_id
+            ? { state: 'done', exactSso: true }
+            : { state: 'retry', retryAfter };
+        }
         return kind === 'membership' && answer.outcome === 'no_subject'
           ? { state: 'dead', reason: 'membership_reconciliation_required' }
           : { state: 'done' };
@@ -241,6 +249,44 @@ async function materializeSso(
     return true;
   });
   return frozen ? { ...row, body: body.data } : { state: 'retry' };
+}
+
+async function settleSsoDelivered(row: ClaimedRow, leaseId: string, body: z.infer<typeof ssoBody>) {
+  return db.transaction(async tx => {
+    const versionWhere = and(
+      eq(uts_web_authority_versions.stream, 'organization'),
+      eq(uts_web_authority_versions.subject, row.subject)
+    );
+    const [version] = await tx
+      .select({ source: uts_web_authority_versions.source_version })
+      .from(uts_web_authority_versions)
+      .where(versionWhere)
+      .for('update');
+    const settled = await tx
+      .delete(uts_web_authority_outbox)
+      .where(
+        and(
+          eq(uts_web_authority_outbox.operation_id, row.operation_id),
+          eq(uts_web_authority_outbox.lease_id, leaseId)
+        )
+      );
+    if (settled.rowCount === 1 && version?.source === row.source_version) {
+      await tx
+        .update(uts_web_authority_versions)
+        .set({
+          settled_sso: [
+            row.subject,
+            row.source_version,
+            body.workos_connection_ids.length > 0 ? body.workos_organization_id : null,
+            body.enforcement,
+            body.workos_connection_ids.sort(),
+            body.verified_domains.sort(),
+          ],
+        })
+        .where(versionWhere);
+    }
+    return settled.rowCount === 1 ? 'done' : 'expired';
+  });
 }
 
 async function settleSsoDomainConflict(row: ClaimedRow, leaseId: string, retryDelay: number) {
@@ -413,6 +459,18 @@ export async function drainWebAuthority({
     rows.map(async row => {
       const prepared = await materializeSso(row, leaseId, lookupSso);
       const result = 'state' in prepared ? prepared : await send(prepared);
+      if (
+        result.state === 'done' &&
+        result.exactSso &&
+        row.kind === 'sso-organization' &&
+        !('state' in prepared)
+      ) {
+        const policy = ssoBody.safeParse(prepared.body).data;
+        if (policy) {
+          counts[await settleSsoDelivered(row, leaseId, policy)]++;
+          return;
+        }
+      }
       const retryDelay =
         result.state === 'retry'
           ? Math.max(

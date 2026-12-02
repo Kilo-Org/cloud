@@ -419,6 +419,7 @@ export const organizationSsoRouter = createTRPCRouter({
         // starts claiming the requested one, so it fences both. Locking only the
         // destination would let a reader of the released domain's authority run
         // between the decision and the write.
+        // Bulk import takes the same lock to recheck the mailbox, including nonmembers.
         await lockSsoDomainAuthorities(tx, [organization.sso_domain, ssoDomain]);
         const existingAuthority = await resolveSsoAuthorityForDomain(ssoDomain, tx);
         if (

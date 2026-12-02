@@ -399,6 +399,7 @@ async function persistAcceptedProof(
               observed_at: current.observedAt,
             });
           }
+          // Bulk import compares the accepted proof itself, leaving the remote hold sequence intact.
           await tx.update(user_auth_provider).set({ uts_import_proof: current }).where(key);
         }
       }

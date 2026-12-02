@@ -1,12 +1,18 @@
 import 'server-only';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { kilocode_users, uts_account_import_checkpoint as checkpoints } from '@kilocode/db/schema';
+import type { AccountImportContinuityRead } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { UtsImportScan } from './account-import-config';
 import { keyUtsImportSubjects } from './account-import-key';
 import { admitUtsImportPage } from './account-import-outbox';
 import { createUtsImportContinuityReader } from './account-import-provider-registration';
-import { classifyUtsImport, type SourceRefusal } from './account-import-source';
+import {
+  classifyUtsImport,
+  isDeferredUtsImportSource,
+  type SourceRefusal,
+} from './account-import-source';
+import { readUtsAccountSnapshotsByIds } from './account-snapshot';
 
 const PAGE_SIZE = 100;
 const MAX_PAGES_PER_TICK = 10;
@@ -31,54 +37,78 @@ export async function scanUtsAccounts(
   const empty = { candidates: 0, eligible: 0, queued: 0, refusals: {} };
   if (checkpoint.finished) return { state: 'finished', ...empty } as const;
 
-  const page = await db
-    .select({ id: kilocode_users.id, cursor: kilocode_users.user_numeric_id })
-    .from(kilocode_users)
-    .where(
-      and(
-        checkpoint.cursor === null
-          ? undefined
-          : gt(kilocode_users.user_numeric_id, checkpoint.cursor),
-        scan.mode === 'canary' ? eq(kilocode_users.id, scan.userId) : undefined
-      )
-    )
-    .orderBy(kilocode_users.user_numeric_id)
-    .limit(PAGE_SIZE);
+  if (deadline.aborted) return { state: 'budget', ...empty } as const;
+
+  // Keep the existing numeric checkpoint format; D182 partition scans use text app IDs.
+  const readPage = (registration?: AccountImportContinuityRead) =>
+    db.transaction(
+      async tx => {
+        const page = await tx
+          .select({ id: kilocode_users.id, cursor: kilocode_users.user_numeric_id })
+          .from(kilocode_users)
+          .where(
+            and(
+              checkpoint.cursor === null
+                ? undefined
+                : gt(kilocode_users.user_numeric_id, checkpoint.cursor),
+              scan.mode === 'canary' ? eq(kilocode_users.id, scan.userId) : undefined
+            )
+          )
+          .orderBy(kilocode_users.user_numeric_id)
+          .limit(PAGE_SIZE);
+        const snapshots = await readUtsAccountSnapshotsByIds(
+          tx,
+          page.map(row => row.id),
+          registration
+        );
+        return { page, snapshots };
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' }
+    );
+  let { page, snapshots } = await readPage();
+  if (snapshots.phase === 'needs_registration') {
+    if (deadline.aborted) return { state: 'budget', ...empty } as const;
+    const registration = await readContinuity();
+    if (deadline.aborted) return { state: 'budget', ...empty } as const;
+    if (registration.status === 'unavailable') {
+      return {
+        ...empty,
+        state: 'registration_unavailable',
+        retryAfterMs: registration.retryAfterMs,
+        refusals: { uts_registration_unavailable: 1 },
+      } as const;
+    }
+    ({ page, snapshots } = await readPage(registration));
+    if (snapshots.phase === 'needs_registration')
+      throw new Error('Missing continuity qualification for scan');
+  }
+  if (deadline.aborted) return { state: 'budget', ...empty } as const;
   const admissionIds: string[] = [];
   const refusals: Partial<Record<SourceRefusal, number>> = {};
-  let cursor = checkpoint.cursor;
-  let candidates = 0;
+  const cursor = page.at(-1)?.cursor ?? checkpoint.cursor;
+  const candidates = page.length;
   let eligible = 0;
-  for (const row of page) {
-    if (deadline.aborted) break;
-    const source = await classifyUtsImport(row.id, readContinuity);
+  for (const { id, source: snapshot } of snapshots.entries) {
+    const source = classifyUtsImport(snapshot, id);
     if (source.outcome === 'temporarily_unavailable') {
       return {
         ...empty,
         state: 'registration_unavailable',
-        refusals: { [source.reason]: 1 },
+        retryAfterMs: source.retryAfterMs,
+        refusals: { uts_registration_unavailable: 1 },
       } as const;
     }
     if (source.outcome === 'snapshot') {
       eligible++;
-      admissionIds.push(row.id);
+      admissionIds.push(id);
     } else {
       refusals[source.reason] = (refusals[source.reason] ?? 0) + 1;
-      // Leave eligibility to the next fresh snapshot once the challenge has expired.
-      if (
-        source.reason === 'account_deletion_requested' ||
-        source.reason === 'mailbox_proof_pending' ||
-        source.reason === 'mailbox_proof_correction_pending' ||
-        source.reason === 'mailbox_proof_refresh_required'
-      )
-        admissionIds.push(row.id);
+      if (isDeferredUtsImportSource(source.reason)) admissionIds.push(id);
     }
-    cursor = row.cursor;
-    candidates++;
   }
-  const finished = candidates === page.length && page.length < PAGE_SIZE;
-  if (candidates === 0 && !finished) return { state: 'budget', ...empty } as const;
+  const finished = candidates < PAGE_SIZE;
   const subjects = scan.mode === 'dry-run' ? [] : await keyUtsImportSubjects(admissionIds);
+  if (deadline.aborted) return { state: 'budget', ...empty } as const;
 
   // The checkpoint is also the reconciliation source if a committed page never reaches the log.
   const refusalCounts = checkpoint.refusalCounts;
@@ -87,6 +117,7 @@ export async function scanUtsAccounts(
   }
 
   return db.transaction(async tx => {
+    if (deadline.aborted) return { state: 'budget', ...empty } as const;
     // Concurrent scans can classify the same page, but only its winner can advance or admit it.
     const { rowCount } = await tx
       .update(checkpoints)

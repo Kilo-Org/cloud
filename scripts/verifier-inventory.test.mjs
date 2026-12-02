@@ -293,6 +293,11 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'verify-library': 1 },
     pins: ["'@kilocode/verify'"],
   },
+  'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-catalog-auth.ts': {
+    reason: `${sharedWeb}: admits only the benchmark bot at the two catalog scopes`,
+    signals: { 'verify-library': 1 },
+    pins: ['KILO_API_BENCHMARK_CATALOG_SCOPE', 'KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE'],
+  },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-case-inference.ts': {
     reason: sharedWeb,
     signals: { primitive: 1 },

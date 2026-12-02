@@ -169,6 +169,15 @@ export async function verifyRuntimeCredentialProxyHandle(
   value: string,
   ctx?: SecretsExecutionContext
 ): Promise<RuntimeProxyHandleClaims | null> {
+  return verifyRuntimeCredentialProxyHandleWithSecretReader(value, () =>
+    readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
+  );
+}
+
+export async function verifyRuntimeCredentialProxyHandleWithSecretReader(
+  value: string,
+  readSecret: () => Promise<string | null>
+): Promise<RuntimeProxyHandleClaims | null> {
   if (value.length > 4096) return null;
   try {
     // Only reject by the unauthenticated header; a runtime handle still needs signature verification.
@@ -176,10 +185,7 @@ export async function verifyRuntimeCredentialProxyHandle(
   } catch {
     return null;
   }
-  return verifyRuntimeCredentialProxyHandleWithSecret(
-    await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
-    value
-  );
+  return verifyRuntimeCredentialProxyHandleWithSecret(await readSecret(), value);
 }
 
 export function verifyRuntimeCredentialProxyHandleWithSecret(

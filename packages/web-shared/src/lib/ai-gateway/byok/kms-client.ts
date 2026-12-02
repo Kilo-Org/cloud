@@ -89,10 +89,7 @@ async function getByokKmsClientConfig(): Promise<ByokKmsResult<ByokKmsClientConf
 /** A `SecretUnavailableError` the secret store marks retryable, matched by shape. */
 function isRetryableSecretFailure(error: unknown): boolean {
   return (
-    typeof error === 'object' &&
-    error !== null &&
-    'retryable' in error &&
-    error.retryable === true
+    typeof error === 'object' && error !== null && 'retryable' in error && error.retryable === true
   );
 }
 

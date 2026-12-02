@@ -111,10 +111,11 @@ async function insertWidgetRow(values: {
     kind: 'ios_widget',
     platform: 'ios',
     grant_id: values.grantId,
-    grant_revision:
-      values.grantId === null ? null : (values.grantRevision ?? revision),
+    grant_revision: values.grantId === null ? null : (values.grantRevision ?? revision),
     grant_expires_at:
-      values.grantId === null ? null : new Date((values.grantExpiresAt ?? expiresAt) * 1000).toISOString(),
+      values.grantId === null
+        ? null
+        : new Date((values.grantExpiresAt ?? expiresAt) * 1000).toISOString(),
     operation_sequence: values.operationSequence ?? 0,
     retired_at: values.retired ? new Date().toISOString() : null,
   });

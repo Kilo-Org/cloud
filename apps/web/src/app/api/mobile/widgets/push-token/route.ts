@@ -1,7 +1,7 @@
 import { type NextRequest } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { and, eq, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_activity_tokens } from '@kilocode/db/schema';
 import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
@@ -81,10 +81,7 @@ export async function POST(request: NextRequest) {
                 )
               )
             ),
-            and(
-              ne(user_activity_tokens.grant_id, grantId),
-              newerGrant
-            )
+            and(ne(user_activity_tokens.grant_id, grantId), newerGrant)
           );
     const sameGrant =
       grantId === null

@@ -2857,6 +2857,13 @@
       "when": 1796224239735,
       "tag": "0407_routing_usage_metadata",
       "breakpoints": true
+    },
+    {
+      "idx": 408,
+      "version": "7",
+      "when": 1796234316971,
+      "tag": "0408_absent_silver_samurai",
+      "breakpoints": true
     }
   ]
 }

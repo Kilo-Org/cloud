@@ -488,8 +488,9 @@ hold; both default to empty, so a policy without them mints nothing. Every scope
 `STS_SCOPE_REGISTRY` (`@kilocode/sts-contracts`: the canary scopes `web:sts.canary` and
 `usage-ingest:sts.canary`, the reserved `canary:denied-probe`, `uts-feed:revocation.read`,
 under `uts` the scopes `uts:subjects.revoke`, `uts:browser-sessions.end`,
-`uts:api-credentials.revoke`, `uts:token-exchange`, `uts:bot-token.mint`, `uts:accounts.import`
-and `uts:accounts.read`, under `bouncer` the scopes `bouncer:decide`,
+`uts:api-credentials.revoke`, `uts:token-exchange`, `uts:bot-token.mint`, `uts:accounts.import`,
+`uts:accounts.read`, `uts:sandbox-grant.issue` and `uts:sandbox-token.mint`, under `bouncer` the
+scopes `bouncer:decide`,
 `bouncer:usage.write`, `bouncer:signup.decide` and `bouncer:signup.history`, the phase 4
 service scopes, and the phase 2 C1 scopes listed in the grant table below, under `web`,
 `webhook-agent-ingest`, `security-auto-analysis`, `code-review`, `session-ingest`,

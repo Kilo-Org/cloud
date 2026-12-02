@@ -20,22 +20,28 @@ type BindingName = (typeof BINDINGS)[CodeReviewInfraSecretName];
 type LegacySecretValue = string | { get(): Promise<string> };
 
 /**
- * `SECRETS_SOURCE` selects where every read goes: `secrets-store` reads the binding the deployment
- * holds today, `sts` reads the bundle over the `STS` service binding. An absent value means
- * `secrets-store`, so merging this path changes nothing until `SECRETS_SOURCE` is set to `sts`.
- * The `sts` source never falls back to the legacy binding: a failed bundle read fails the read.
+ * `ENVIRONMENT` fixes the deployed source: `production` reads the bundle over the `STS` service
+ * binding and never the legacy binding. Every other environment (the local dev stack) keeps the
+ * source `SECRETS_SOURCE` names: `secrets-store` reads the binding the deployment holds, `sts`
+ * reads the bundle. An absent selector means `secrets-store`; any other value refuses every read.
+ * A failed bundle read fails the read; it never falls back.
  */
 export type CodeReviewInfraSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
+  ENVIRONMENT?: string;
   SECRETS_SOURCE?: string;
   STS?: BundleBinding;
 };
 
 export type SecretsSource = 'secrets-store' | 'sts';
 
-/** Fails closed: an unrecognised value refuses every read instead of guessing a source. */
+/**
+ * The source `ENVIRONMENT` fixes: production has no selector and always reads the bundle. Outside
+ * production, fails closed on an unrecognised selector instead of guessing a source.
+ */
 export function secretsSource(
-  env: Pick<CodeReviewInfraSecretsEnv, 'SECRETS_SOURCE'>
+  env: Pick<CodeReviewInfraSecretsEnv, 'ENVIRONMENT' | 'SECRETS_SOURCE'>
 ): SecretsSource {
+  if (env.ENVIRONMENT === 'production') return 'sts';
   const source = env.SECRETS_SOURCE ?? 'secrets-store';
   if (source !== 'secrets-store' && source !== 'sts') {
     throw new Error('SECRETS_SOURCE must be either "secrets-store" or "sts"');
@@ -60,7 +66,7 @@ export async function readCodeReviewInfraSecret(
   if (secretsSource(env) === 'sts') {
     const binding = env.STS;
     if (binding === undefined) {
-      throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
+      throw new Error('the STS source is selected but the STS service binding is missing');
     }
     return readBundleSecret(binding, name, ctx);
   }

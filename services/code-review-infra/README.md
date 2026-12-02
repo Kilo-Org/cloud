@@ -22,9 +22,10 @@ Copy `.dev.vars.example` to `.dev.vars` for local development. Required values a
 - `CLOUD_AGENT_NEXT_URL`: Cloud Agent Next service URL.
 
 Production secrets are set with `wrangler secret put`; public URLs are configured in `wrangler.jsonc`.
-`SECRETS_SOURCE` selects where the runtime reads them: `secrets-store` (the bindings above) or `sts`
-(the bundle over the `STS` SecretsBroker binding). An unrecognised value refuses every read, and the
-`sts` source never falls back to the legacy binding.
+Production always reads its runtime secrets from the bundle over the `STS` SecretsBroker binding and
+never falls back to the legacy bindings. Outside production, `SECRETS_SOURCE` selects the source:
+`secrets-store` (the bindings above) or `sts` (the bundle); an absent value means `secrets-store`,
+and any other value refuses every read.
 
 ### Cloud Agent Next caller credential
 
@@ -46,10 +47,10 @@ Unset the sender switch to roll back.
 
 ### Secret source comparison (`SECRETS_COMPARE_ENABLED`)
 
-Production `SECRETS_SOURCE=sts` reads `INTERNAL_API_SECRET`, `CODE_REVIEW_CALLBACK_TOKEN_SECRET`
-and `CODE_REVIEW_WORKER_AUTH_TOKEN` from the STS bundle. Setting it back to `secrets-store` reads
-the original Worker bindings `INTERNAL_API_SECRET`, `CALLBACK_TOKEN_SECRET` and
-`BACKEND_AUTH_TOKEN`. The request and callback credentials are unchanged.
+Production reads `INTERNAL_API_SECRET`, `CODE_REVIEW_CALLBACK_TOKEN_SECRET` and
+`CODE_REVIEW_WORKER_AUTH_TOKEN` from the STS bundle, with no selector. Outside production,
+`SECRETS_SOURCE=secrets-store` reads the original Worker bindings `INTERNAL_API_SECRET`,
+`CALLBACK_TOKEN_SECRET` and `BACKEND_AUTH_TOKEN`. The request and callback credentials are unchanged.
 
 `SECRETS_COMPARE_ENABLED: "true"` makes the first review request admitted with the shared secret
 in each isolate compare the three sets of binding and bundle values. They share one bundle fetch
@@ -67,7 +68,7 @@ the canonical STS names for both runtime reads and source comparison. Do not red
 pre-cutover version `1cefbaac-65db-48f8-b5c1-bf4b816644e9` or any version that still reads the
 old STS names. This replaces the rollback allowance in the [pregrant](https://github.com/Kilo-Org/cloud/pull/13281)
 and [cutover](https://github.com/Kilo-Org/cloud/pull/13285).
-The existing `secrets-store` selector on current code still reads the original Worker bindings;
+Outside production, the `secrets-store` selector still reads the original Worker bindings;
 those bindings are not the retired STS grants.
 
 ### One-shot callback secret copy
@@ -75,7 +76,9 @@ those bindings are not the retired STS grants.
 The scheduled handler is off in the checked-in deployment: no cron, control bucket, run pins, or
 writer binding are configured. There is no copy HTTP or RPC endpoint. An independently approved
 run must preserve `SECRETS_SOURCE=secrets-store` and the existing `CALLBACK_TOKEN_SECRET`
-`secret_text` binding. The copy never changes the selector or `/shared`.
+`secret_text` binding. The copy never changes the selector or `/shared`. Production ignores the
+selector and always reads STS, so this gate is unreachable in production; a future enablement must
+rework it.
 
 The separately reviewed enablement must hold an exclusive window against deployments, target
 writes and writer-policy changes. Configure the exact run, fresh challenge, dedicated private

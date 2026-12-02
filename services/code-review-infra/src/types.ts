@@ -176,9 +176,9 @@ export interface Env extends CallbackCopyBindings {
   CLOUD_AGENT_NEXT_CALLER_AUTH?: string;
   CLOUD_AGENT_NEXT?: Fetcher;
 
-  // Runtime secrets, read only through `src/secrets.ts`, which selects the source with
-  // `SECRETS_SOURCE`. They are optional so a direct `this.env.<secret>` read fails type-checking
-  // instead of silently skipping the flag.
+  // Runtime secrets, read only through `src/secrets.ts`: production always reads STS, and
+  // `SECRETS_SOURCE` names the source outside production. They are optional so a direct
+  // `this.env.<secret>` read fails type-checking instead of silently skipping the flag.
   INTERNAL_API_SECRET?: string;
   CALLBACK_TOKEN_SECRET?: string;
   BACKEND_AUTH_TOKEN?: string;

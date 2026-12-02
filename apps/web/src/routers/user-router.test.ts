@@ -2476,7 +2476,7 @@ describe('user router - register activity token', () => {
       organizationId: null,
     } as const;
     await caller.user.registerActivityToken(activity);
-    const other = await createCallerForUser(otherTokenUser.id);
+    const other = await createCallerForUser(otherUser.id);
     await expect(
       other.user.lookupDeliveryRegistrations({ activityTokens: [token] })
     ).resolves.toEqual({

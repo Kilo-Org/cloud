@@ -45,6 +45,7 @@ export type ChallengeInput = {
   sessionTokenHash: Uint8Array | null;
   /** A registration's user handle when the account has no passkey yet. */
   newUserHandle: Uint8Array | null;
+  staff?: { handleHash: Uint8Array; expiresAt: Date };
 };
 
 export type ChallengeResult =
@@ -99,7 +100,7 @@ export type SignInResult =
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;
   sessionTokenHash: Uint8Array;
-  staff?: { company: StaffCompany; ip: string };
+  staff?: { company: StaffCompany; ip: string; handleHash: Uint8Array; generation: string; expiresAt: Date };
 };
 
 export type StepUpResult =
@@ -431,14 +432,12 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
 
     async createChallenge(input) {
       const row = await one(
-        'SELECT * FROM uts.create_webauthn_challenge($1, $2, $3, $4, $5)',
-        [
-          input.ceremony,
-          input.challengeHash,
-          input.rpId,
-          input.sessionTokenHash,
-          input.newUserHandle,
-        ],
+        input.staff === undefined
+          ? 'SELECT * FROM uts.create_webauthn_challenge($1, $2, $3, $4, $5)'
+          : 'SELECT * FROM uts.create_staff_webauthn_challenge($1, $2, $3, $4, $5)',
+        input.staff === undefined
+          ? [input.ceremony, input.challengeHash, input.rpId, input.sessionTokenHash, input.newUserHandle]
+          : [input.challengeHash, input.rpId, input.sessionTokenHash, input.staff.handleHash, input.staff.expiresAt],
         ChallengeRowSchema
       );
       if (row.outcome !== 'created') return { outcome: row.outcome };
@@ -509,7 +508,7 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
       const row = await one(
         input.staff === undefined
           ? 'SELECT * FROM uts.complete_passkey_step_up($1, $2, $3, $4, $5, $6, $7)'
-          : 'SELECT * FROM uts.complete_staff_passkey_step_up($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
+          : 'SELECT * FROM uts.complete_staff_passkey_step_up($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)',
         [
           input.environment,
           input.challengeHash,
@@ -525,6 +524,9 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
                 input.staff.company.connection,
                 input.staff.company.organization,
                 input.staff.ip,
+                input.staff.handleHash,
+                input.staff.generation,
+                input.staff.expiresAt,
               ]),
         ],
         StepUpRowSchema

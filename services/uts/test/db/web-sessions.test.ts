@@ -806,6 +806,7 @@ describe('staff grants', () => {
     } = {}
   ) {
     const { accountId, handle, sessionId } = await webSession();
+    const generation = randomUUID();
     const organizationId = randomUUID();
     const companyConnection = randomUUID();
     const company = { organizationId, connection: companyConnection, organization: 'org_Company' };
@@ -848,12 +849,14 @@ describe('staff grants', () => {
         );
         const sessionTokenHash = rows[0].token_hash;
         const challengeHash = randomBytes(32);
+        const binding = { handleHash: sha256(handle), expiresAt: new Date(Date.now() + 60_000) };
         const created = await signIn.createChallenge({
           ceremony: 'step_up',
           challengeHash,
           rpId: 'localhost',
           sessionTokenHash,
           newUserHandle: null,
+          staff: binding,
         });
         expect(created.outcome).toBe('created');
         verify = () =>
@@ -865,21 +868,22 @@ describe('staff grants', () => {
             previousCount: BigInt(0),
             newCount: BigInt(1),
             backedUp: false,
-            staff: { company, ip: '192.0.2.4' },
+            staff: { ...binding, generation, company, ip: '192.0.2.4' },
           });
       } else {
         const dedicated = !options.gateOnly && sso && (options.ssoAge ?? 0) <= 43_200;
         await owner.query(
           `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
              completed_at, expires_at, sso_auth_time, client_ip, staff_handle_hash,
-             staff_sso_connection, staff_sso_organization)
+             staff_sso_connection, staff_sso_organization, staff_web_generation)
            SELECT $1, $2, $3::uts.step_up_purpose, $4, now() - ($5 * interval '1 second'),
              now() - ($5 * interval '1 second') + interval '5 minutes',
              CASE WHEN $3 = 'admin' THEN s.auth_time END,
              CASE WHEN $3 = 'admin' THEN '192.0.2.4'::inet END,
              CASE WHEN $3 = 'admin' THEN s.handle_hash END,
              CASE WHEN $3 = 'admin' THEN s.sso_connection_id END,
-             CASE WHEN $3 = 'admin' THEN s.sso_organization_id END
+             CASE WHEN $3 = 'admin' THEN s.sso_organization_id END,
+             CASE WHEN $3 = 'admin' THEN $7::uuid END
            FROM uts.browser_sessions AS s WHERE s.id = $6`,
           [
             accountId,
@@ -888,15 +892,17 @@ describe('staff grants', () => {
             passkeyId,
             options.passkeyAge,
             sessionId,
+            generation,
           ]
         );
       }
     }
-    const issue = (ip = '192.0.2.4', selectedHandle = handle) =>
+    const issue = (ip = '192.0.2.4', selectedHandle = handle, selectedGeneration = generation) =>
       sessions.issueStaffGrant({
         ...handleInput(selectedHandle),
         company,
         ip,
+        generation: selectedGeneration,
       });
     return { issue, accountId, sessionId, handle, verify, organizationId };
   }
@@ -914,11 +920,14 @@ describe('staff grants', () => {
     if (issued.outcome !== 'issued') throw new Error('expected staff grant');
     expect(issued.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 300_000);
     await expect(issue()).resolves.toEqual(issued);
+    await expect(issue('192.0.2.4', handle, randomUUID())).resolves.toEqual({
+      outcome: 'staff_proof_required',
+    });
     await expect(issue('192.0.2.5')).resolves.toEqual({ outcome: 'staff_proof_required' });
     await owner.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [
       organizationId,
     ]);
-    await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_sign_in_required' });
     expect((await sessions.end(handleInput(handle))).outcome).toBe('ended');
     await expect(issue()).resolves.toEqual({ outcome: 'invalid_session' });
   });
@@ -943,6 +952,17 @@ describe('staff grants', () => {
     await expect(issue('192.0.2.4', newHandle)).resolves.toEqual({
       outcome: 'staff_proof_required',
     });
+  });
+
+  it('refuses an outstanding staff challenge after its Web handle rotates', async () => {
+    const { accountId, sessionId, issue, verify } = await staffSession({ passkeyAge: 0 });
+    if (!verify) throw new Error('missing staff ceremony');
+    const newHandle = token();
+    await expect(exchange(await issueWebCode(accountId, sessionId), newHandle)).resolves.toMatchObject({
+      outcome: 'issued',
+    });
+    await expect(verify()).resolves.toEqual({ outcome: 'no_session' });
+    await expect(issue('192.0.2.4', newHandle)).resolves.toEqual({ outcome: 'staff_proof_required' });
   });
 
   it('accepts only the configured active WorkOS pair, even when another pair is active', async () => {
@@ -973,7 +993,7 @@ describe('staff grants', () => {
        WHERE org_id = $1 AND workos_connection_id <> $2`,
       [organizationId, secondConnection]
     );
-    await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_sign_in_required' });
     await owner.query(
       `UPDATE uts.sso_connections SET status = 'inactive'
        WHERE org_id = $1 AND workos_connection_id <> $2`,
@@ -984,7 +1004,7 @@ describe('staff grants', () => {
        sso_organization_id = 'org_Other' WHERE id = $1`,
       [sessionId, secondConnection]
     );
-    await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_sign_in_required' });
   });
 
   it('rechecks the handle after waiting for a concurrent rotation', async () => {
@@ -1021,6 +1041,12 @@ describe('staff grants', () => {
     ['another connection', { connection: 'conn_Other', passkeyAge: 3 }],
     ['another organization', { organization: 'org_Other', passkeyAge: 3 }],
     ['stale SSO', { ssoAge: 43_201, passkeyAge: 3 }],
+  ] as const)('requires a fresh company sign-in for %s', async (_name, options) => {
+    const { issue } = await staffSession(options);
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_sign_in_required' });
+  });
+
+  it.each([
     ['no explicit passkey proof', { methods: ['sso', 'passkey'] }],
     ['generic account passkey proof', { passkeyAge: 3, gateOnly: true }],
     ['stale passkey proof', { passkeyAge: 301 }],

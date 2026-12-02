@@ -38,6 +38,7 @@ import {
   type KiloWebOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { kiloWebSigningKeyProvider } from '@kilocode/web-shared/lib/uts-bff/kilo-web-key';
+import { credentialSessionRef } from './credential-issuer';
 
 /**
  * The browser sign-in of the web BFF `kilo-web` (design 5.1, 5.4, 5.5): an OAuth 2.1 authorization
@@ -781,7 +782,7 @@ export async function readBrowserSession(
 
 type StaffGrantOutcome =
   | { kind: 'granted'; expiresAt: number }
-  | { kind: 'denied'; proofUrl?: string }
+  | { kind: 'denied'; proofUrl?: string; signInUrl?: string }
   | { kind: 'unavailable'; retryAfterSeconds: number | null };
 
 type StaffGrantCheck = (clientIp: string) => Promise<StaffGrantOutcome>;
@@ -796,12 +797,28 @@ export function staffBrowserAuthority(
 ): StaffBrowserAuthority {
   let checked: { clientIp: string; result: Promise<StaffGrantOutcome> } | undefined;
   const check: StaffGrantCheck = async clientIp => {
-    const answer = await setup.client.issueStaffGrant(handle, clientIp);
+    const answer = await setup.client.issueStaffGrant(handle, clientIp, generation);
     if (answer.kind === 'retryable') {
       return { kind: 'unavailable', retryAfterSeconds: answer.retryAfterSeconds };
     }
-    if (answer.kind === 'failed' && answer.error === 'access_denied') {
-      return { kind: 'denied', proofUrl: new URL(UTS_STAFF_STEP_UP_PAGE_PATH, setup.issuer).href };
+    if (answer.kind === 'failed' && (answer.error === 'access_denied' || answer.error === 'insufficient_user_authentication')) {
+      const signInUrl = `/api/auth/uts/start?${new URLSearchParams({
+        callbackPath: '/admin',
+        reauth: credentialSessionRef(generation),
+      })}`;
+      if (answer.error === 'insufficient_user_authentication') return { kind: 'denied', signInUrl };
+      const continuation = await setup.client.signStaffContinuation({
+        generation,
+        handle_hash: createHash('sha256').update(handle).digest('base64url'),
+        redirect_uri: setup.redirectUri,
+      });
+      if (continuation.kind === 'retryable') {
+        return { kind: 'unavailable', retryAfterSeconds: continuation.retryAfterSeconds };
+      }
+      if (continuation.kind !== 'ok') return { kind: 'unavailable', retryAfterSeconds: null };
+      const proofUrl = new URL(UTS_STAFF_STEP_UP_PAGE_PATH, setup.issuer);
+      proofUrl.hash = new URLSearchParams({ continuation: continuation.value }).toString();
+      return { kind: 'denied', proofUrl: proofUrl.href, signInUrl };
     }
     if (
       answer.kind === 'ok' &&
@@ -816,7 +833,9 @@ export function staffBrowserAuthority(
     generation,
     checkGrant(clientIp) {
       if (checked?.clientIp === clientIp) return checked.result;
-      const result = check(clientIp);
+      const result = check(clientIp).finally(() => {
+        if (checked?.result === result) checked = undefined;
+      });
       checked = { clientIp, result };
       return result;
     },

@@ -141,9 +141,9 @@ const SCRIPT = `'use strict';
     },
   });
 
-  const assertion = async ceremony => {
+  const assertion = async (ceremony, continuation) => {
     await requireSupport();
-    const options = await post(OPTIONS, { ceremony });
+    const options = await post(OPTIONS, { ceremony, continuation });
     if (!options.ok) throw failure(options.data);
     const publicKey = options.data.options;
     const credential = await webauthn(() => navigator.credentials.get({
@@ -153,7 +153,7 @@ const SCRIPT = `'use strict';
         allowCredentials: (publicKey.allowCredentials || []).map(item => ({ ...item, id: toBytes(item.id) })),
       },
     }));
-    const verified = await post(VERIFY, { ceremony, response: assertionJson(credential) });
+    const verified = await post(VERIFY, { ceremony, continuation, response: assertionJson(credential) });
     if (!verified.ok) throw failure(verified.data);
     return verified.data;
   };
@@ -234,10 +234,11 @@ const SCRIPT = `'use strict';
     status('Passkey added.');
   });
   on('staff-step-up', async () => {
+    const continuation = new URLSearchParams(window.location.hash.slice(1)).get('continuation');
+    if (!continuation) throw new Error('Start verification from the staff tools.');
     status('Waiting for your passkey.');
-    await assertion('staff_step_up');
-    status('Passkey verified.');
-    document.getElementById('staff-verified').hidden = false;
+    const result = await assertion('staff_step_up', continuation);
+    window.location.assign(result.return_to);
   });
   on('device-approve', async () => {
     await decide(true);

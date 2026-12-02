@@ -55,10 +55,10 @@ export type ReadResult =
   | { outcome: 'active'; session: WebSession }
   | { outcome: 'invalid_session' | 'assertion_replay' };
 
-type StaffGrantInput = HandleInput & { company: StaffCompany; ip: string };
+type StaffGrantInput = HandleInput & { company: StaffCompany; ip: string; generation: string };
 type StaffGrantResult =
   | { outcome: 'issued'; subject: string; sessionId: string; grantId: string; expiresAt: Date }
-  | { outcome: 'invalid_session' | 'assertion_replay' | 'staff_proof_required' };
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'staff_proof_required' | 'staff_sign_in_required' };
 
 /** `orgId`: the organization the token binds to, or null for none. */
 export type MintInput = HandleInput & { scope: string; stepUp: boolean; orgId: string | null };
@@ -177,7 +177,7 @@ const StaffGrantRowSchema = z.discriminatedUnion('outcome', [
     grant_id: z.uuid(),
     grant_end: z.date(),
   }),
-  failure(['invalid_session', 'assertion_replay', 'staff_proof_required']),
+  failure(['invalid_session', 'assertion_replay', 'staff_proof_required', 'staff_sign_in_required']),
 ]);
 
 const MintRowSchema = z.discriminatedUnion('outcome', [
@@ -306,13 +306,14 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
 
     async issueStaffGrant(input) {
       const row = await one(
-        'SELECT * FROM uts.issue_web_staff_grant($1, $2, $3, $4, $5, $6, $7, $8, $9)',
+        'SELECT * FROM uts.issue_web_staff_grant($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
         [
           ...handleValues(input),
           input.company.organizationId,
           input.company.connection,
           input.company.organization,
           input.ip,
+          input.generation,
         ],
         StaffGrantRowSchema
       );

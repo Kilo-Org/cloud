@@ -228,6 +228,7 @@ export function oauthService(
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
+      staffKeys: () => webClientKeys(env),
       methods: {
         config,
         settings,
@@ -342,7 +343,7 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
   }
 }
 
-async function handleStaffStepUpPage(request: Request, deps: SignInDeps): Promise<Response | null> {
+function handleStaffStepUpPage(request: Request, deps: SignInDeps): Response | null {
   if (deps.config.staffCompany === undefined) return null;
   if (request.method !== 'GET')
     return oauthError('invalid_request', 405, 'use GET', { Allow: 'GET' });
@@ -352,20 +353,7 @@ async function handleStaffStepUpPage(request: Request, deps: SignInDeps): Promis
       ? client.redirectUris[deps.config.environment][0]
       : undefined;
   if (callback === undefined) return unavailablePage(false);
-  try {
-    const session = await requestSession(request, deps);
-    if (
-      new URL(request.url).searchParams.get('reauth') !== '1' &&
-      session?.amr.includes('sso') &&
-      !session.amr.includes('legacy_session') &&
-      session.authTime.getTime() > Date.now() - 12 * 60 * 60 * 1000
-    ) {
-      return staffStepUpPage(deps.config.relyingParty.rpId, new URL('/admin', callback).href);
-    }
-    return signInPage(signInChoices(deps.methods, UTS_STAFF_STEP_UP_PAGE_PATH));
-  } catch (error) {
-    return unavailablePage(classifyFailure(error, 'staff_step_up_page') === 'retryable');
-  }
+  return staffStepUpPage(deps.config.relyingParty.rpId, new URL('/admin', callback).href);
 }
 
 /** GET /signin/done: where a sign-in without another destination lands. */
@@ -459,7 +447,7 @@ export async function handleOAuthRequest(
     case UTS_PASSKEYS_PAGE_PATH:
       return await handlePasskeysPage(request, signIn);
     case UTS_STAFF_STEP_UP_PAGE_PATH:
-      return await handleStaffStepUpPage(request, signIn);
+      return handleStaffStepUpPage(request, signIn);
     case UTS_APPS_PAGE_PATH:
       return await handleAppsPage(request, {
         config: deps.config,

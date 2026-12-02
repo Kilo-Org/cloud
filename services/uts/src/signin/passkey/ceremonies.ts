@@ -1,10 +1,17 @@
 import type * as WebAuthn from '@simplewebauthn/server';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import type * as WebAuthnHelpers from '@simplewebauthn/server/helpers';
-import { aaguidOrNull } from '@kilocode/uts-contracts';
+import {
+  aaguidOrNull,
+  firstPartyClient,
+  KILO_WEB_CLIENT_ID,
+  UTS_STAFF_STEP_UP_PAGE_PATH,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { z } from 'zod';
-import { failureResponse } from '../../oauth/errors';
+import { verifyBrowserStaffContinuation } from '../../bff/client-auth';
+import { isRegisteredWebRedirect } from '../../oauth/clients';
+import { failureResponse, temporarilyUnavailable } from '../../oauth/errors';
 import { jsonResponse } from '../../responses';
 import { base64url, randomCredential, sha256 } from '../../token/credentials';
 import { anonymousWriteRefusal } from '../limits';
@@ -86,14 +93,22 @@ const PasskeyNameSchema = z
   .trim()
   .regex(/^[^\p{Cc}\p{Cf}]{1,100}$/u);
 
-const OptionsRequestSchema = z.strictObject({
-  ceremony: z.enum(['sign_in', 'registration', 'step_up', 'staff_step_up']),
-});
+const StaffContinuationSchema = z.string().min(1).max(4096);
+const OptionsRequestSchema = z.discriminatedUnion('ceremony', [
+  z.strictObject({ ceremony: z.literal('sign_in') }),
+  z.strictObject({ ceremony: z.literal('registration') }),
+  z.strictObject({ ceremony: z.literal('step_up') }),
+  z.strictObject({ ceremony: z.literal('staff_step_up'), continuation: StaffContinuationSchema }),
+]);
 
 const VerifyRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({ ceremony: z.literal('sign_in'), response: AuthenticationResponseSchema }),
   z.strictObject({ ceremony: z.literal('step_up'), response: AuthenticationResponseSchema }),
-  z.strictObject({ ceremony: z.literal('staff_step_up'), response: AuthenticationResponseSchema }),
+  z.strictObject({
+    ceremony: z.literal('staff_step_up'),
+    continuation: StaffContinuationSchema,
+    response: AuthenticationResponseSchema,
+  }),
   z.strictObject({
     ceremony: z.literal('registration'),
     response: RegistrationResponseSchema,
@@ -141,18 +156,40 @@ function descriptorsJson(passkeys: readonly PasskeyDescriptor[]) {
   }));
 }
 
+async function staffBinding(continuation: string, deps: SignInDeps) {
+  if (!deps.config.staffCompany) return refused('no_session');
+  const keys = await deps.staffKeys?.();
+  if (keys?.status !== 'ready') return temporarilyUnavailable();
+  const staff = await verifyBrowserStaffContinuation(
+    continuation,
+    keys.keys,
+    new URL(UTS_STAFF_STEP_UP_PAGE_PATH, deps.config.endpoints.issuer).href,
+    Math.floor(Date.now() / 1000)
+  );
+  const client = firstPartyClient(KILO_WEB_CLIENT_ID);
+  if (staff === null || client?.kind !== 'confidential_web' ||
+    !isRegisteredWebRedirect(client, deps.config.environment, staff.redirectUri)) {
+    return refused('no_session');
+  }
+  return staff;
+}
+
+function assertionChallengeHash(challenge: string, continuation?: string) {
+  return sha256(continuation === undefined ? challenge : `staff:${challenge}:${continuation}`);
+}
+
 /** A fresh challenge: 32 random bytes, and the SHA-256 the identity store keeps. */
 async function newChallenge(
-  staff: boolean
+  continuation?: string
 ): Promise<{ value: Uint8Array<ArrayBuffer>; hash: Uint8Array }> {
   const value = crypto.getRandomValues(new Uint8Array(32));
-  return { value, hash: await sha256(`${staff ? 'staff:' : ''}${base64url(value)}`) };
+  return { value, hash: await assertionChallengeHash(base64url(value), continuation) };
 }
 
 /** The SHA-256 of a response's challenge, or null when the client data holds no valid one. */
 async function challengeHashOf(
   clientDataJSON: string,
-  staff = false
+  continuation?: string
 ): Promise<{ challenge: string; hash: Uint8Array } | null> {
   let challenge: string;
   try {
@@ -161,7 +198,7 @@ async function challengeHashOf(
     return null;
   }
   if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return null;
-  return { challenge, hash: await sha256(`${staff ? 'staff:' : ''}${challenge}`) };
+  return { challenge, hash: await assertionChallengeHash(challenge, continuation) };
 }
 
 async function sessionHashOf(request: Request): Promise<Uint8Array | null> {
@@ -173,10 +210,10 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   const body = await readSameOriginJson(request, OptionsRequestSchema, MAX_BODY_BYTES);
   if (body instanceof Response) return body;
   const { rpId } = deps.config.relyingParty;
-  const staff = body.ceremony === 'staff_step_up';
-  if (staff && (!deps.config.staffCompany || !requestNetwork(request).clientIp)) {
-    return refused('no_session');
-  }
+  const continuation = body.ceremony === 'staff_step_up' ? body.continuation : undefined;
+  const staff = continuation === undefined ? undefined : await staffBinding(continuation, deps);
+  if (staff instanceof Response) return staff;
+  if (staff && !requestNetwork(request).clientIp) return refused('no_session');
   const ceremony = body.ceremony === 'staff_step_up' ? 'step_up' : body.ceremony;
   const sessionTokenHash = ceremony === 'sign_in' ? null : await sessionHashOf(request);
   if (ceremony !== 'sign_in' && sessionTokenHash === null) return refused('no_session');
@@ -185,7 +222,7 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
     const limited = anonymousWriteRefusal(address, 'passkey_sign_in_challenge');
     if (limited !== null) return limited;
   }
-  const challenge = await newChallenge(staff);
+  const challenge = await newChallenge(continuation);
 
   try {
     const created = await deps.signIn(async store =>
@@ -194,6 +231,7 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
         challengeHash: challenge.hash,
         rpId,
         sessionTokenHash,
+        staff,
         newUserHandle:
           ceremony === 'registration' ? crypto.getRandomValues(new Uint8Array(32)) : null,
       })
@@ -279,9 +317,11 @@ async function verifySignIn(
   deps: SignInDeps,
   store: SignInStore
 ): Promise<Response> {
-  const staff = body.ceremony === 'staff_step_up';
+  const continuation = body.ceremony === 'staff_step_up' ? body.continuation : undefined;
+  const staff = continuation === undefined ? undefined : await staffBinding(continuation, deps);
+  if (staff instanceof Response) return staff;
   const ceremony = body.ceremony === 'staff_step_up' ? 'step_up' : body.ceremony;
-  const challenge = await challengeHashOf(body.response.response.clientDataJSON, staff);
+  const challenge = await challengeHashOf(body.response.response.clientDataJSON, continuation);
   if (challenge === null) return refused('unknown_challenge');
   const sessionTokenHash = ceremony === 'step_up' ? await sessionHashOf(request) : null;
   if (ceremony === 'step_up' && sessionTokenHash === null) return refused('no_session');
@@ -319,13 +359,17 @@ async function verifySignIn(
       ...use,
       environment: deps.config.environment,
       sessionTokenHash,
-      ...(company && ip ? { staff: { company, ip } } : {}),
+      ...(staff && company && ip ? { staff: { ...staff, company, ip } } : {}),
     });
     if (stepUp.outcome !== 'completed') {
       return refused(stepUp.outcome === 'counter_conflict' ? 'challenge_used' : stepUp.outcome);
     }
     return jsonResponse(
-      { outcome: 'step_up_completed', expires_at: stepUp.expiresAt.toISOString() },
+      {
+        outcome: 'step_up_completed',
+        expires_at: stepUp.expiresAt.toISOString(),
+        ...(staff && { return_to: new URL('/admin', staff.redirectUri).href }),
+      },
       200
     );
   }

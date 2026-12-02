@@ -164,7 +164,8 @@ export async function GET(request: NextRequest): Promise<Response> {
     case 'signed_in': {
       const [credential] = cookieValues(outcome.setCookies[0] ?? null, setup.cookies.session);
       const setCookies =
-        claim && credential
+        claim && credential &&
+        createHash('sha256').update(credential).digest('hex') !== claim.authority.credential_hash
           ? await publishBrowserAuthority(
               claim.authority,
               claim.operation,

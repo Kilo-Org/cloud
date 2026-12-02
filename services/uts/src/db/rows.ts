@@ -195,6 +195,7 @@ export const StepUpRowSchema = z.strictObject({
   sso_auth_time: timestamp.nullable(),
   client_ip: z.string().nullable(),
   staff_handle_hash: sha256.nullable(),
+  staff_web_generation: uuid.nullable(),
   staff_sso_connection: z.string().nullable(),
   staff_sso_organization: z.string().nullable(),
 });

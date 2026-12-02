@@ -15,6 +15,8 @@ import {
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_BROWSER_STAFF_GRANT_PATH,
+  UTS_STAFF_STEP_UP_PAGE_PATH,
+  type BrowserStaffBinding,
   UTS_CLIENT_ASSERTION_TYPE,
   type UTS_PATS_MANAGE_SCOPE,
   type UTS_BOT_KEYS_MANAGE_SCOPE,
@@ -24,6 +26,7 @@ import { z } from 'zod';
 import {
   signClientAssertion,
   signBrowserRecoveryRequest,
+  signBrowserStaffContinuation,
   type KiloWebSigningKey,
   type KiloWebSigningKeyAnswer,
   type KiloWebSigningKeyProvider,
@@ -98,6 +101,7 @@ export type KiloWebClient = {
     codeChallenge: string;
     freshAfterMs: number;
   }): Promise<KiloWebOutcome<string>>;
+  signStaffContinuation(binding: BrowserStaffBinding): Promise<KiloWebOutcome<string>>;
   exchangeCode(input: {
     code: string;
     codeVerifier: string;
@@ -110,7 +114,8 @@ export type KiloWebClient = {
   touchSession(handle: string): Promise<KiloWebOutcome<null>>;
   issueStaffGrant(
     handle: string,
-    clientIp: string
+    clientIp: string,
+    generation: string
   ): Promise<KiloWebOutcome<z.infer<typeof BrowserStaffGrantSchema>>>;
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
@@ -327,6 +332,23 @@ export function createKiloWebClient(config: {
       }
     },
 
+    async signStaffContinuation(binding) {
+      const key = await readSigningKey(AbortSignal.timeout(CALL_BUDGET_MS));
+      if (key.kind !== 'ok') return key;
+      try {
+        return {
+          kind: 'ok',
+          value: await signBrowserStaffContinuation(
+            key.value,
+            `${config.issuer}${UTS_STAFF_STEP_UP_PAGE_PATH}`,
+            binding
+          ),
+        };
+      } catch {
+        return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
+      }
+    },
+
     async exchangeCode({ code, codeVerifier, redirectUri, recovery }) {
       const answer = await call(
         UTS_TOKEN_PATH,
@@ -364,11 +386,11 @@ export function createKiloWebClient(config: {
           : malformed();
       }),
 
-    issueStaffGrant: (handle, clientIp) =>
+    issueStaffGrant: (handle, clientIp, generation) =>
       onHandle(handle, () =>
         call(
           UTS_BROWSER_STAFF_GRANT_PATH,
-          { session_handle: handle, client_ip: clientIp },
+          { session_handle: handle, client_ip: clientIp, web_generation: generation },
           BrowserStaffGrantSchema
         )
       ),

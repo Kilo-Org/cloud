@@ -86,6 +86,7 @@ import {
   getBrowserSessionState,
   getUserFromAuth,
   getUserFromAuthOrRedirect,
+  readScopedUtsBrowserSession,
   sessionAuthOptions,
 } from './server';
 
@@ -571,7 +572,6 @@ describe('staff authority', () => {
         session_id: ctx.webSessionId,
         expires_at: expiresAt,
       });
-    authorizeGrant();
     const [passkey] = await db
       .insert(passkey_credentials)
       .values({
@@ -612,24 +612,47 @@ describe('staff authority', () => {
       })
     );
     const caller = createCaller(ctx);
+    authorizeGrant();
     await expect(caller.admin.users.resetAPIKey({ userId: randomUUID() })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
+    authorizeGrant();
     await expect(caller.admin.users.resetAPIKey({ userId })).resolves.toEqual({ accepted: true });
+    authorizeGrant();
     await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(uts.calls.filter(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toHaveLength(1);
+    authorizeGrant();
+    await expect(Promise.all([ctx.staffBrowser.checkGrant('192.0.2.4'), ctx.staffBrowser.checkGrant('192.0.2.4')]))
+      .resolves.toEqual([{ kind: 'granted', expiresAt: expiresAt * 1000 }, { kind: 'granted', expiresAt: expiresAt * 1000 }]);
+    expect(uts.calls.filter(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toHaveLength(4);
+    uts.failNext(UTS_BROWSER_STAFF_GRANT_PATH, 403, { error: 'access_denied' });
+    const pending = await ctx.staffBrowser.checkGrant('192.0.2.4');
+    if (pending.kind !== 'denied' || !pending.proofUrl || !pending.signInUrl) {
+      throw new Error('expected the scoped staff verification and re-sign-in paths');
+    }
+    expect(new URL(pending.proofUrl).pathname).toBe('/signin/staff-step-up');
+    expect(new URLSearchParams(new URL(pending.proofUrl).hash.slice(1)).has('continuation')).toBe(true);
+    const signInUrl = new URL(pending.signInUrl, 'http://localhost:3000');
+    expect(signInUrl.pathname).toBe('/api/auth/uts/start');
+    expect(signInUrl.searchParams.get('callbackPath')).toBe('/admin');
+    expect(signInUrl.searchParams.has('reauth')).toBe(true);
+    uts.failNext(UTS_BROWSER_STAFF_GRANT_PATH, 403, { error: 'insufficient_user_authentication' });
+    await expect(caller.stepUp.getStatus()).rejects.toMatchObject({
+      message: 'Admin access requires a staff sign-in session',
+    });
+    authorizeGrant();
     await expect(caller.stepUp.getStatus()).resolves.toEqual({ accepted: true });
     const clock = jest.spyOn(Date, 'now').mockReturnValue(expiresAt * 1000);
     try {
+      authorizeGrant();
       await expect(caller.stepUp.getStatus()).rejects.toMatchObject({
         message: 'Admin access requires a staff sign-in session',
       });
     } finally {
       clock.mockRestore();
     }
-    expect(uts.calls.filter(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toHaveLength(1);
+    expect(uts.calls.filter(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toHaveLength(8);
     const originalEnv = process.env;
     process.env = { ...originalEnv, VERCEL: '1', ADMIN_ALLOWED_NETWORKS: '192.0.2.4' };
     resetAdminNetworkConfigForTest();
@@ -686,9 +709,18 @@ describe('staff authority', () => {
       cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
     });
     await addProof(newGeneration);
+    authorizeGrant();
     await expect(replacement.admin.users.resetAPIKey({ userId })).resolves.toEqual({
       accepted: true,
     });
+    await db.update(kilocode_users).set({ blocked_reason: 'fixture restricted' }).where(eq(kilocode_users.id, admin.id));
+    await expect(readScopedUtsBrowserSession(rotatedCookie)).resolves.toMatchObject({
+      status: 'restricted', userId: admin.id,
+    });
+    const restricted = await getUserFromAuth({ adminOnly: true });
+    expect(restricted).toMatchObject({ user: null, refusalReason: 'account_blocked' });
+    expect(restricted.staffBrowser).toBeUndefined();
+    await db.update(kilocode_users).set({ blocked_reason: null }).where(eq(kilocode_users.id, admin.id));
     await db.update(kilocode_users).set({ is_admin: false }).where(eq(kilocode_users.id, admin.id));
     await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
       message: 'Admin access required',

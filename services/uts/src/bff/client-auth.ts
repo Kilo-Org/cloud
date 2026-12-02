@@ -1,5 +1,6 @@
 import {
   BrowserRecoveryBindingSchema,
+  BrowserStaffBindingSchema,
   type BrowserRecoveryBinding,
   KILO_BRIDGE_KID_PREFIX,
   KILO_LEGACY_SESSION_MAX_LIFETIME_SECONDS,
@@ -8,6 +9,8 @@ import {
   KILO_WEB_CLIENT_ID,
   KILO_WEB_KID_PREFIX,
   KILO_WEB_RECOVERY_REQUEST_TYP,
+  KILO_WEB_STAFF_CONTINUATION_TYP,
+  UTS_STAFF_CONTINUATION_LIFETIME_SECONDS,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   encodeBase64Url,
   KiloBridgeJwksSchema,
@@ -309,6 +312,29 @@ export async function verifyBrowserRecoveryRequest(
   )
     return null;
   return { state, codeChallenge: code_challenge, freshAfterMs: fresh_after };
+}
+
+export async function verifyBrowserStaffContinuation(
+  request: string,
+  keys: ClientKeys,
+  audience: string,
+  nowSeconds: number
+) {
+  const verified = await verifyJwt(request, keys, KILO_WEB_STAFF_CONTINUATION_TYP, nowSeconds);
+  if (verified === null) return null;
+  const claims = BrowserStaffBindingSchema.extend({
+    iss: z.literal(KILO_WEB_CLIENT_ID),
+    aud: z.literal(audience),
+    iat: Seconds,
+    exp: Seconds,
+  }).safeParse(verified.claims);
+  if (!claims.success) return null;
+  const { iat, exp, generation, handle_hash, redirect_uri } = claims.data;
+  if (exp <= nowSeconds || !lifetimeOk(iat, exp, UTS_STAFF_CONTINUATION_LIFETIME_SECONDS, nowSeconds)) {
+    return null;
+  }
+  return { generation, handleHash: Buffer.from(handle_hash, 'base64url'), redirectUri: redirect_uri,
+    expiresAt: new Date(exp * 1000) };
 }
 
 /** Store a binding to the entire request in the code's PKCE slot. A raw S256 exchange cannot

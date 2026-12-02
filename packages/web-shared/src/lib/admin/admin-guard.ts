@@ -120,7 +120,7 @@ export type StaffRefusal =
   | { kind: 'network'; denial: AdminNetworkRefusal & { clientAddress: string | null } }
   | { kind: 'reauth' }
   /** No current company-proven staff grant for the UTS session. */
-  | { kind: 'uts_session'; proofUrl?: string }
+  | { kind: 'uts_session'; proofUrl?: string; signInUrl?: string }
   | { kind: 'staff_unavailable'; retryAfterSeconds: number | null }
   | { kind: 'step_up'; cause: StepUpRequiredError; message: string };
 
@@ -188,7 +188,9 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
     const clientIp = staffNetworkClientAddress(request.headers);
     if (clientIp === null || !request.staffBrowser) return refused({ kind: 'uts_session' });
     const grant = await request.staffBrowser.checkGrant(clientIp);
-    if (grant.kind === 'denied') return refused({ kind: 'uts_session', proofUrl: grant.proofUrl });
+    if (grant.kind === 'denied') {
+      return refused({ kind: 'uts_session', proofUrl: grant.proofUrl, signInUrl: grant.signInUrl });
+    }
     if (grant.kind === 'unavailable')
       return refused({ kind: 'staff_unavailable', retryAfterSeconds: grant.retryAfterSeconds });
     if (grant.expiresAt <= Date.now()) return refused({ kind: 'uts_session' });

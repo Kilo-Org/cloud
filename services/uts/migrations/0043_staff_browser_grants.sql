@@ -2,13 +2,14 @@ SET LOCAL ROLE uts_owner;
 
 ALTER TABLE uts.step_ups
   ADD COLUMN staff_handle_hash uts.sha256,
+  ADD COLUMN staff_web_generation uuid,
   ADD COLUMN staff_sso_connection text,
   ADD COLUMN staff_sso_organization text,
   ADD CONSTRAINT step_ups_staff_binding CHECK (
     CASE WHEN purpose = 'admin' THEN
-      num_nonnulls(staff_handle_hash, staff_sso_connection, staff_sso_organization) = 3
+      num_nonnulls(staff_handle_hash, staff_web_generation, staff_sso_connection, staff_sso_organization) = 4
     ELSE
-      num_nonnulls(staff_handle_hash, staff_sso_connection, staff_sso_organization) = 0
+      num_nonnulls(staff_handle_hash, staff_web_generation, staff_sso_connection, staff_sso_organization) = 0
     END
   );
 
@@ -22,10 +23,30 @@ $$;
 
 REVOKE ALL ON FUNCTION uts.staff_sso_matches(uuid, text, text) FROM PUBLIC;
 
+CREATE FUNCTION uts.create_staff_webauthn_challenge(
+  p_challenge_hash bytea, p_rp_id text, p_session_token_hash bytea,
+  p_handle_hash bytea, p_continuation_exp timestamptz
+) RETURNS TABLE (outcome text, account_email text, user_handle bytea,
+  credential_ids bytea[], credential_transports text[])
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF p_continuation_exp IS NULL OR p_continuation_exp <= clock_timestamp() OR NOT EXISTS (
+    SELECT 1 FROM uts.live_browser_session(p_session_token_hash) AS issuer
+    JOIN uts.live_web_session(p_handle_hash) AS web ON web.id = issuer.id
+  ) THEN
+    outcome := 'no_session'; RETURN NEXT; RETURN;
+  END IF;
+  RETURN QUERY SELECT * FROM uts.create_webauthn_challenge('step_up', p_challenge_hash,
+    p_rp_id, p_session_token_hash, NULL);
+END
+$$;
+
 CREATE FUNCTION uts.complete_staff_passkey_step_up(
   p_environment text, p_challenge_hash bytea, p_session_token_hash bytea, p_passkey_id uuid,
   p_previous_count bigint, p_new_count bigint, p_backed_up boolean,
-  p_company_org_id uuid, p_company_connection text, p_company_organization text, p_client_ip inet
+  p_company_org_id uuid, p_company_connection text, p_company_organization text, p_client_ip inet,
+  p_handle_hash bytea, p_web_generation uuid, p_continuation_exp timestamptz
 ) RETURNS TABLE (outcome text, step_up_id uuid, step_up_expires_at timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
@@ -46,7 +67,9 @@ BEGIN
     WHERE s.id = live.id AND s.account_id = live.account_id)
     OR live.idle_expires_at <= checked_at OR live.expires_at <= checked_at
     OR 'sso' <> ALL(live.amr) OR 'legacy_session' = ANY(live.amr)
-    OR p_client_ip IS NULL OR live.handle_hash IS NULL
+    OR p_client_ip IS NULL OR p_handle_hash IS NULL OR p_web_generation IS NULL
+    OR live.handle_hash IS DISTINCT FROM p_handle_hash
+    OR p_continuation_exp IS NULL OR p_continuation_exp <= checked_at
     OR 'legacy_session' = ANY(live.handle_amr)
     OR live.sso_connection_id IS DISTINCT FROM p_company_connection
     OR live.sso_organization_id IS DISTINCT FROM p_company_organization
@@ -70,10 +93,11 @@ BEGIN
   step_up_expires_at := least(checked_at + interval '5 minutes', live.auth_time + interval '12 hours',
     live.expires_at, live.idle_expires_at);
   INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
-    completed_at, expires_at, sso_auth_time, client_ip, staff_handle_hash,
+    completed_at, expires_at, sso_auth_time, client_ip, staff_handle_hash, staff_web_generation,
     staff_sso_connection, staff_sso_organization)
   VALUES (live.account_id, live.id, 'admin', p_passkey_id, checked_at, step_up_expires_at,
-    live.auth_time, p_client_ip, live.handle_hash, live.sso_connection_id, live.sso_organization_id)
+    live.auth_time, p_client_ip, p_handle_hash, p_web_generation, live.sso_connection_id,
+    live.sso_organization_id)
   RETURNING id INTO step_up_id;
   PERFORM uts.write_audit_event(p_environment, 'ai.kilo.uts.step_up.completed', 3002, 99,
     'success', NULL, live.account_id, jsonb_build_object('stepUpId', step_up_id, 'purpose', 'admin',
@@ -86,7 +110,7 @@ $$;
 CREATE FUNCTION uts.issue_web_staff_grant(
   p_environment text, p_handle_hash bytea, p_assertion_jkt bytea, p_assertion_jti text,
   p_assertion_expires_at timestamptz, p_company_org_id uuid,
-  p_company_connection text, p_company_organization text, p_client_ip inet
+  p_company_connection text, p_company_organization text, p_client_ip inet, p_web_generation uuid
 ) RETURNS TABLE (outcome text, subject_id text, web_session_id uuid, grant_id uuid, grant_end timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
@@ -98,7 +122,7 @@ DECLARE
 BEGIN
   PERFORM uts.require_inputs('uts.issue_web_staff_grant', num_nulls(p_environment, p_handle_hash,
     p_assertion_jkt, p_assertion_jti, p_assertion_expires_at, p_company_org_id,
-    p_company_connection, p_company_organization, p_client_ip) = 0);
+    p_company_connection, p_company_organization, p_client_ip, p_web_generation) = 0);
   IF NOT uts.accept_client_assertion(p_assertion_jkt, p_assertion_jti, p_assertion_expires_at) THEN
     outcome := 'assertion_replay'; RETURN NEXT; RETURN;
   END IF;
@@ -113,7 +137,6 @@ BEGIN
   IF live.id IS NULL OR live.expires_at <= checked_at OR live.idle_expires_at <= checked_at THEN
     outcome := 'invalid_session'; RETURN NEXT; RETURN;
   END IF;
-  outcome := 'staff_proof_required';
   IF 'sso' <> ALL(live.amr) OR 'legacy_session' = ANY(live.amr)
     OR 'legacy_session' = ANY(live.handle_amr)
     OR live.sso_connection_id IS DISTINCT FROM p_company_connection
@@ -121,12 +144,15 @@ BEGIN
     OR NOT uts.staff_sso_matches(p_company_org_id, p_company_connection, p_company_organization)
     OR live.auth_time <= checked_at - interval '12 hours' OR live.auth_time > checked_at
   THEN
+    outcome := 'staff_sign_in_required';
     RETURN NEXT; RETURN;
   END IF;
+  outcome := 'staff_proof_required';
   SELECT step.* INTO proof FROM uts.step_ups AS step
   WHERE step.browser_session_id = live.id AND step.account_id = live.account_id
     AND step.purpose = 'admin' AND step.sso_auth_time = live.auth_time
     AND step.staff_handle_hash = live.handle_hash
+    AND step.staff_web_generation = p_web_generation
     AND step.staff_sso_connection = live.sso_connection_id
     AND step.staff_sso_organization = live.sso_organization_id
     AND step.client_ip = p_client_ip AND step.expires_at > checked_at
@@ -147,11 +173,27 @@ END
 $$;
 
 REVOKE ALL ON FUNCTION
-  uts.complete_staff_passkey_step_up(text, bytea, bytea, uuid, bigint, bigint, boolean, uuid, text, text, inet),
-  uts.issue_web_staff_grant(text, bytea, bytea, text, timestamptz, uuid, text, text, inet) FROM PUBLIC;
+  uts.create_staff_webauthn_challenge(bytea, text, bytea, bytea, timestamptz),
+  uts.complete_staff_passkey_step_up(text, bytea, bytea, uuid, bigint, bigint, boolean, uuid, text, text, inet, bytea, uuid, timestamptz),
+  uts.issue_web_staff_grant(text, bytea, bytea, text, timestamptz, uuid, text, text, inet, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
-  uts.complete_staff_passkey_step_up(text, bytea, bytea, uuid, bigint, bigint, boolean, uuid, text, text, inet),
-  uts.issue_web_staff_grant(text, bytea, bytea, text, timestamptz, uuid, text, text, inet) TO uts_app;
+  uts.create_staff_webauthn_challenge(bytea, text, bytea, bytea, timestamptz),
+  uts.complete_staff_passkey_step_up(text, bytea, bytea, uuid, bigint, bigint, boolean, uuid, text, text, inet, bytea, uuid, timestamptz),
+  uts.issue_web_staff_grant(text, bytea, bytea, text, timestamptz, uuid, text, text, inet, uuid) TO uts_app;
+
+CREATE OR REPLACE FUNCTION uts.browser_token_lifetimes(p_scopes text[], p_deadline timestamptz) RETURNS jsonb
+LANGUAGE sql STABLE
+SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT to_jsonb(ARRAY(
+    SELECT least(
+      item.lifetime::integer,
+      greatest(0, floor(extract(epoch FROM $2)) - floor(extract(epoch FROM now())))
+    )::text
+    FROM jsonb_array_elements_text(uts.token_lifetimes($1)) WITH ORDINALITY AS item(lifetime, position)
+    ORDER BY item.position
+  ))
+$$;
 
 -- A staff-only proof must not advance ordinary browser sign-in freshness.
 CREATE OR REPLACE FUNCTION uts.exchange_web_code(
@@ -315,6 +357,7 @@ BEGIN
       'scopes', to_jsonb(chosen.scopes),
       'audiences', to_jsonb(uts.scope_audiences(chosen.scopes)),
       'tokenLifetimeSeconds', uts.token_lifetimes(chosen.scopes),
+      'tokenLifetimeCapSeconds', uts.browser_token_lifetimes(chosen.scopes, least(live.idle_expires_at, live.expires_at)),
       'org', code.org_id
     )
   );

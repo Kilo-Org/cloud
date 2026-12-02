@@ -159,10 +159,17 @@ async function serve(
       const ip = z
         .union([z.ipv4(), z.ipv6()])
         .safeParse(ipParam.status === 'present' ? ipParam.value : null);
-      if (!ip.success) return oauthError('invalid_request', 400, 'client_ip is required once');
+      const generation = params.one('web_generation');
+      const webGeneration = z.uuid().safeParse(generation.status === 'present' ? generation.value : null);
+      if (!ip.success || !webGeneration.success) {
+        return oauthError('invalid_request', 400, 'client_ip and web_generation are required once');
+      }
       const result = await deps.sessions(sessions =>
-        sessions.issueStaffGrant({ ...input, company, ip: ip.data })
+        sessions.issueStaffGrant({ ...input, company, ip: ip.data, generation: webGeneration.data })
       );
+      if (result.outcome === 'staff_sign_in_required') {
+        return oauthError('insufficient_user_authentication', 403, 'company sign-in is required');
+      }
       if (result.outcome === 'staff_proof_required') {
         return oauthError('access_denied', 403, 'staff proof is required');
       }

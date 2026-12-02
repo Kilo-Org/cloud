@@ -195,8 +195,16 @@ function acceptsBrowserSessions(): boolean {
   return process.env.KILO_BROWSER_SESSIONS !== 'disabled';
 }
 
+type RestrictedUtsBrowserSession = {
+  status: 'restricted';
+  userId: string;
+  sessionId: string;
+  webSessionPepper: string | null;
+};
+
 type UtsBrowserSessionResolution = {
   auth: GetAuthResponse;
+  restrictedSession?: RestrictedUtsBrowserSession;
   /** Set only for an authorized session. */
   expires: string | null;
   /**
@@ -293,7 +301,18 @@ async function resolveUtsBrowserSession(
         ssoSourceOrganizationId: sso.ssoSourceOrganizationId,
       },
     });
-    if (!auth.user) return refused(auth);
+    if (!auth.user) {
+      const result = refused(auth);
+      if (scoped !== undefined && auth.refusalReason) {
+        result.restrictedSession = {
+          status: 'restricted',
+          userId: user.id,
+          sessionId: session.session_id,
+          webSessionPepper: pepper,
+        };
+      }
+      return result;
+    }
     if (
       !isBlockedAccount(auth.user) &&
       !opts.allowRefusedAccountSelfCleanup &&
@@ -390,6 +409,7 @@ type ScopedBrowserSession = {
   family: BrowserAuthorityFamily | null;
   expires: string | null;
   ended?: 'none' | 'pending' | null;
+  restrictedSession?: RestrictedUtsBrowserSession;
   authProvider?: string;
   guidedMethodKey?: string;
   guidedWorkos?: GuidedWorkosBinding;
@@ -416,7 +436,8 @@ const ScopedLegacyClaims = z.strictObject({
 async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
-  cookieHeader: string | null
+  cookieHeader: string | null,
+  utsOnly = false
 ): Promise<ScopedBrowserSession | null> {
   if (!acceptsBrowserSessions()) return null;
   const secure = NEXTAUTH_URL.startsWith('https://');
@@ -451,16 +472,18 @@ async function resolveScopedBrowserSession(
       credential,
       generation: current.generation,
     });
-    if (result === null || (result.auth.user && result.auth.user.id !== current.user_id))
-      return ended();
+    const userId = result?.auth.user?.id ?? result?.restrictedSession?.userId;
+    if (result === null || (userId !== undefined && userId !== current.user_id)) return ended();
     return {
-      auth: result.auth,
+      auth: result.auth.user ? { ...result.auth, scopedUtsBrowserSession: true } : result.auth,
+      restrictedSession: result.restrictedSession,
       family: 'uts',
       expires: result.expires,
       ended: result.ended,
       authProvider: result.auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
     };
   }
+  if (utsOnly) return null;
   if (current.family !== 'nextauth' || current.user_id === null) return ended();
   const secret = await readBrowserSessionSigner();
   const token = ScopedLegacyClaims.safeParse(
@@ -498,6 +521,22 @@ async function resolveScopedBrowserSession(
     guidedMethodKey: token.data.guidedMethodKey,
     guidedWorkos: token.data.guidedWorkos,
   };
+}
+
+export type ScopedUtsBrowserSession =
+  | { status: 'active'; user: User; userId: string; sessionId: string }
+  | RestrictedUtsBrowserSession;
+
+export async function readScopedUtsBrowserSession(
+  cookieHeader: string | null
+): Promise<ScopedUtsBrowserSession | null> {
+  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader, true);
+  if (resolved?.family !== 'uts') return null;
+  if (resolved.restrictedSession) return resolved.restrictedSession;
+  const { user, webSessionId } = resolved.auth;
+  return user && webSessionId
+    ? { status: 'active', user, userId: user.id, sessionId: webSessionId }
+    : null;
 }
 
 /**
@@ -664,6 +703,7 @@ type GetAuthResponse =
        */
       stepUp?: StepUpRequirementPayload;
       staffProofUrl?: string;
+      staffSignInUrl?: string;
       isNewUser?: undefined;
       organizationId?: Organization['id'];
       internalApiUse?: boolean;
@@ -701,6 +741,7 @@ type GetAuthResponse =
        * flags and client action, and no NextAuth session answers the request.
        */
       utsBrowserRefusal?: true;
+      scopedUtsBrowserSession?: undefined;
       userBearerFamily?: undefined;
     }
   | {
@@ -713,6 +754,7 @@ type GetAuthResponse =
       adminNetworkDenial?: undefined;
       stepUp?: undefined;
       staffProofUrl?: undefined;
+      staffSignInUrl?: undefined;
       isNewUser?: boolean;
       organizationId?: Organization['id'];
       internalApiUse?: boolean;
@@ -728,6 +770,7 @@ type GetAuthResponse =
       /** Server-only pepper the session was minted with, for primary re-reads. */
       webSessionPepper?: string | null;
       staffBrowser?: StaffBrowserAuthority;
+      scopedUtsBrowserSession?: true;
       /** Unix seconds when the browser session signed in. */
       authenticatedAt?: number;
       /**
@@ -1061,6 +1104,7 @@ function staffRefusalAuthFailure(
           authorizationRefused: true,
         }),
         staffProofUrl: refusal.proofUrl,
+        staffSignInUrl: refusal.signInUrl,
       };
     case 'staff_unavailable':
       return browserSessionCheckUnavailable(refusal.retryAfterSeconds);

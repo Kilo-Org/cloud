@@ -345,8 +345,7 @@ export function staffStepUpPage(rpId: string, adminUrl: string): Response {
     'staff-step-up',
     `<p>Use your passkey to verify staff access for this sign-in.</p>
 <button type="button" id="staff-step-up" data-passkey>Verify with a passkey</button>
-<p><a href="?reauth=1">Sign in with another company account</a></p>
-<p id="staff-verified" hidden><a href="${escapeHtml(adminUrl)}">Return to staff tools</a></p>`,
+<p><a href="${escapeHtml(adminUrl)}">Return to staff tools</a></p>`,
     200,
     { rpId, unavailable: 'Use a browser that supports your passkey to verify staff access.' }
   );

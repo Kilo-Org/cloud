@@ -2,6 +2,9 @@ import 'server-only';
 import {
   KILO_WEB_CLIENT_ID,
   KILO_WEB_RECOVERY_REQUEST_TYP,
+  KILO_WEB_STAFF_CONTINUATION_TYP,
+  UTS_STAFF_CONTINUATION_LIFETIME_SECONDS,
+  type BrowserStaffBinding,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   type BrowserRecoveryBinding,
   type UtsEnvironment,
@@ -136,6 +139,21 @@ export function signBrowserRecoveryRequest(
     .setAudience(authorizationUrl)
     .setIssuedAt(issuedAt)
     .setExpirationTime(issuedAt + UTS_BROWSER_REAUTH_MAX_AGE_SECONDS)
+    .sign(key.privateKey);
+}
+
+export function signBrowserStaffContinuation(
+  key: KiloWebSigningKey,
+  audience: string,
+  binding: BrowserStaffBinding
+) {
+  const issuedAt = Math.floor(Date.now() / 1000);
+  return new SignJWT(binding)
+    .setProtectedHeader({ alg: 'EdDSA', kid: key.kid, typ: KILO_WEB_STAFF_CONTINUATION_TYP })
+    .setIssuer(KILO_WEB_CLIENT_ID)
+    .setAudience(audience)
+    .setIssuedAt(issuedAt)
+    .setExpirationTime(issuedAt + UTS_STAFF_CONTINUATION_LIFETIME_SECONDS)
     .sign(key.privateKey);
 }
 

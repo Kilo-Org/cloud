@@ -706,6 +706,7 @@ describe('functions', () => {
       { routine: 'create_bot_key', grantee: 'uts_app' },
       { routine: 'create_device_code', grantee: 'uts_app' },
       { routine: 'create_pat', grantee: 'uts_app' },
+      { routine: 'create_staff_webauthn_challenge', grantee: 'uts_app' },
       { routine: 'create_webauthn_challenge', grantee: 'uts_app' },
       { routine: 'decide_device_code', grantee: 'uts_app' },
       { routine: 'end_all_web_sessions', grantee: 'uts_app' },

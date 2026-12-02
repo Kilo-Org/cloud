@@ -34,16 +34,15 @@ export default async function AdminLayout({ children }: { children: React.ReactN
         </main>
       );
     }
-    if (auth.staffProofUrl) {
+    if (auth.staffProofUrl || auth.staffSignInUrl) {
       return (
         <main id="main-content" tabIndex={-1}>
           <h1>Verify staff access</h1>
           <p>Sign in with company SSO and verify this sign-in with your passkey.</p>
-          <a href={auth.staffProofUrl}>Verify staff access</a>
-          <p>
-            Already verified?{' '}
-            <a href="/api/auth/uts/start?callbackPath=%2Fadmin">Refresh app sign-in</a>.
-          </p>
+          {auth.staffProofUrl && <a href={auth.staffProofUrl}>Verify with a passkey</a>}
+          {auth.staffSignInUrl && (
+            <p><a href={auth.staffSignInUrl}>Sign in with company SSO</a></p>
+          )}
         </main>
       );
     }

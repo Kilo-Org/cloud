@@ -307,30 +307,25 @@ export async function handleDirectIngestRequest(
 
   let ingestResult: DirectIngestResult;
   try {
+    const { env, kiloUserId, sessionId, ingestVersion, ingestedAt } = request;
     const personalUpload =
       validation.skippedItemCount === 0
-        ? await provePersonalDiffUpload(
-            request.env,
-            request.kiloUserId,
-            request.sessionId,
-            validation.items
-          )
+        ? await provePersonalDiffUpload(env, kiloUserId, sessionId, validation.items)
         : undefined;
     ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, DirectIngestResult>(
-      () =>
-        getSessionIngestDO(request.env, {
-          kiloUserId: request.kiloUserId,
-          sessionId: request.sessionId,
-        }),
+      () => getSessionIngestDO(env, { kiloUserId, sessionId }),
       async stub =>
-        stub.ingest(
-          validation.items,
-          request.kiloUserId,
-          request.sessionId,
-          request.ingestVersion,
-          request.ingestedAt,
-          ...(personalUpload ? ([undefined, personalUpload] as const) : [])
-        ),
+        personalUpload
+          ? stub.ingest(
+              validation.items,
+              kiloUserId,
+              sessionId,
+              ingestVersion,
+              ingestedAt,
+              undefined,
+              personalUpload
+            )
+          : stub.ingest(validation.items, kiloUserId, sessionId, ingestVersion, ingestedAt),
       'SessionIngestDO.ingest.direct',
       { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
     );

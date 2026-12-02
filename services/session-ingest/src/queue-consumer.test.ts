@@ -247,6 +247,7 @@ describe('queue', () => {
       ];
       const env = {
         HYPERDRIVE: { connectionString: 'postgres://unused' },
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
         SESSION_INGEST_R2: {
           get: async () => new Response(JSON.stringify({ data })),
           delete: vi.fn(async () => undefined),

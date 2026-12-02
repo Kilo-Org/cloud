@@ -68,6 +68,7 @@ function makeRequest(params: {
   items: unknown[];
   sessionRow: { parentSessionId: string | null; createdOnPlatform?: string | null } | null;
   sessionLookupError?: Error;
+  managedDiffs?: boolean;
   ingest?: ReturnType<typeof vi.fn>;
   sendAgentSessionNotification?: ReturnType<typeof vi.fn>;
   sendCloudAgentSessionNotification?: ReturnType<typeof vi.fn>;
@@ -122,6 +123,7 @@ function makeRequest(params: {
   const env = {
     DIRECT_INGEST_PERCENT: '100',
     DIRECT_INGEST_MAX_BYTES: '4194304',
+    USER_BEARER_ACCEPT: params.managedDiffs ? 'legacy-and-uts' : undefined,
     HYPERDRIVE: { connectionString: 'postgres://unused' },
     SESSION_INGEST_R2: { put: vi.fn(), delete: vi.fn() },
     NOTIFICATIONS: { sendAgentSessionNotification, sendCloudAgentSessionNotification },
@@ -211,8 +213,16 @@ describe('agent_notification direct ingest', () => {
   it('only proves direct diffs with complete personal session metadata', async () => {
     const diff = { type: 'session_diff', data: [] };
     const meta = { type: 'kilo_meta', data: { platform: 'cli' } };
-    for (const items of [[meta, diff], [diff]]) {
-      const { request, ingest } = makeRequest({ items, sessionRow: { parentSessionId: null } });
+    for (const { items, managedDiffs, proven } of [
+      { items: [meta, diff], managedDiffs: true, proven: true },
+      { items: [diff], managedDiffs: true, proven: false },
+      { items: [meta, diff], managedDiffs: false, proven: false },
+    ]) {
+      const { request, ingest } = makeRequest({
+        items,
+        managedDiffs,
+        sessionRow: { parentSessionId: null },
+      });
       expect((await handleDirectIngestRequest(request)).status).toBe(200);
       expect(ingest).toHaveBeenCalledExactlyOnceWith(
         items,
@@ -220,7 +230,7 @@ describe('agent_notification direct ingest', () => {
         'ses_agent',
         1,
         1,
-        ...(items.length === 2 ? [undefined, true] : [])
+        ...(proven ? [undefined, true] : [])
       );
     }
   });

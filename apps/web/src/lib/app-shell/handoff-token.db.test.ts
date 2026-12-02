@@ -77,6 +77,7 @@ describe('app shell hand-off tokens', () => {
     const { token } = await mintHandoff('/app-shell/github-app');
     const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
     process.env.DEBUG_QUERY_LOGGING = 'true';
+    let statements: string[] = [];
     try {
       // The statement logger is fixed when the database module loads, so this
       // reads a fresh module graph with logging on: a test-only loading boundary.
@@ -90,13 +91,13 @@ describe('app shell hand-off tokens', () => {
           await closeAllDrizzleConnections();
         }
       });
+      statements = log.mock.calls
+        .map(args => args.map(String).join(' '))
+        .filter(statement => statement.includes('app_shell_handoff_tokens'));
     } finally {
       delete process.env.DEBUG_QUERY_LOGGING;
       log.mockRestore();
     }
-    const statements = log.mock.calls
-      .map(args => args.map(String).join(' '))
-      .filter(statement => statement.includes('app_shell_handoff_tokens'));
     expect(statements).toHaveLength(1);
   });
 

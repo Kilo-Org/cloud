@@ -4221,45 +4221,33 @@ export const PreferredProviderOrderConfigSchema = z.object({
 
 export type PreferredProviderOrderConfig = z.infer<typeof PreferredProviderOrderConfigSchema>;
 
-export const CUSTOM_PRICING_MAX_MODELS = 500;
+export const CUSTOM_PRICING_MAX_FREE_MODELS = 500;
 
-export const CustomPricingSchema = z.object({
-  model: GatewayModelIdSchema,
-  pricing: CustomPricingTiersSchema,
-  /** Human-readable discount shown in the model name; never used in calculations. */
-  discountPercentage: z.number().gt(0).lte(100).optional(),
-  /** Only use this pricing when the upstream response does not report a market cost. */
-  fallbackOnly: z.boolean().optional(),
-});
-
-export type CustomPricing = z.infer<typeof CustomPricingSchema>;
-
-/** Stored as an array because jsonb does not keep object key order. */
+/** Per-model custom pricing (`models`) was removed in https://github.com/Kilo-Org/cloud/pull/13568;
+ * revert that PR to restore it. */
 export const CustomPricingConfigSchema = z.object({
-  models: z
-    .array(CustomPricingSchema)
-    .max(CUSTOM_PRICING_MAX_MODELS)
+  /** Exact model ids `isFreeModel` treats as free, on top of its built-in id rules. */
+  free_models: z
+    .array(GatewayModelIdSchema)
+    .max(CUSTOM_PRICING_MAX_FREE_MODELS)
     .superRefine((models, ctx) => {
       const seen = new Set<string>();
-      for (const [index, { model }] of models.entries()) {
+      for (const [index, model] of models.entries()) {
         if (seen.has(model)) {
-          ctx.addIssue({
-            code: 'custom',
-            message: `Duplicate model "${model}"`,
-            path: [index, 'model'],
-          });
+          ctx.addIssue({ code: 'custom', message: `Duplicate model "${model}"`, path: [index] });
         }
-        // A latest alias is billed at the custom pricing of the model it resolves to.
+        // The gateway decides whether a latest alias is free by the model it resolves to.
         if (model.startsWith('~')) {
           ctx.addIssue({
             code: 'custom',
-            message: `"${model}" is a latest alias. Aliases are billed at their target model's custom pricing, so add an entry for the target model instead.`,
-            path: [index, 'model'],
+            message: `"${model}" is a latest alias. Aliases are free when their target model is, so add the target model instead.`,
+            path: [index],
           });
         }
         seen.add(model);
       }
-    }),
+    })
+    .default([]),
 });
 
 export type CustomPricingConfig = z.infer<typeof CustomPricingConfigSchema>;
@@ -4504,6 +4492,12 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'session_import_failed',
   'setup_command_failed',
   'container_shutdown',
+  // The review completed, but its provider summary was never published to the
+  // merge request. Set by the web completion gate for GitLab provider reviews,
+  // where the agent posts the note itself and there is no provider-verified
+  // publication signal to trust. Deliberately NOT benign: it is a publish-rate
+  // regression signal, not a customer or billing outcome.
+  'review_summary_not_published',
   // Closed out by the stale review reaper because it sat in a non-terminal state
   // past the reap threshold. Distinct from 'timeout', which means the agent
   // itself timed out; this one means nothing ever reported back at all.

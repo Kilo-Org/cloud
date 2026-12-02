@@ -1,5 +1,5 @@
 {
-  "id": "7af63b2f-d687-41eb-8681-f60e8aad05e7",
+  "id": "c67be40b-a4b1-49b5-98a0-f853990e253f",
   "prevId": "dbf22e18-26e0-4ed7-87f0-cf4ae2de4a03",
   "version": "7",
   "dialect": "postgresql",
@@ -28817,6 +28817,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "restrict_to_organization": {
+          "name": "restrict_to_organization",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -45468,107 +45475,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "web_uts_authority.uts_web_authority_intents": {
-      "name": "uts_web_authority_intents",
-      "schema": "web_uts_authority",
-      "columns": {
-        "subject": {
-          "name": "subject",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "intent_id": {
-          "name": "intent_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "phase": {
-          "name": "phase",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "request": {
-          "name": "request",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "batch_digest": {
-          "name": "batch_digest",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "lease_id": {
-          "name": "lease_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "due_at": {
-          "name": "due_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "recovery_required": {
-          "name": "recovery_required",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        }
-      },
-      "indexes": {
-        "uts_web_authority_intents_due_idx": {
-          "name": "uts_web_authority_intents_due_idx",
-          "columns": [
-            {
-              "expression": "due_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "subject",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "uts_web_authority_intents_intent_id_unique": {
-          "name": "uts_web_authority_intents_intent_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "intent_id"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {
-        "uts_web_authority_intents_phase_check": {
-          "name": "uts_web_authority_intents_phase_check",
-          "value": "\"web_uts_authority\".\"uts_web_authority_intents\".\"phase\" IN ('reserved', 'prepared', 'committed', 'aborted')"
-        },
-        "uts_web_authority_intents_digest_check": {
-          "name": "uts_web_authority_intents_digest_check",
-          "value": "\"web_uts_authority\".\"uts_web_authority_intents\".\"phase\" NOT IN ('prepared', 'committed') OR \"web_uts_authority\".\"uts_web_authority_intents\".\"batch_digest\" IS NOT NULL"
-        }
-      },
-      "isRLSEnabled": false
-    },
     "web_uts_authority.uts_web_authority_outbox": {
       "name": "uts_web_authority_outbox",
       "schema": "web_uts_authority",
@@ -45711,13 +45617,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
-        },
-        "hold_required": {
-          "name": "hold_required",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         }
       },
       "indexes": {},
@@ -45732,92 +45631,6 @@
         }
       },
       "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "web_uts_authority.uts_web_organization_authority_intents": {
-      "name": "uts_web_organization_authority_intents",
-      "schema": "web_uts_authority",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "intent_id": {
-          "name": "intent_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "phase": {
-          "name": "phase",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "request": {
-          "name": "request",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "batch_digest": {
-          "name": "batch_digest",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "lease_id": {
-          "name": "lease_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "due_at": {
-          "name": "due_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {
-        "uts_web_org_authority_intents_due_idx": {
-          "name": "uts_web_org_authority_intents_due_idx",
-          "columns": [
-            {
-              "expression": "due_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"web_uts_authority\".\"uts_web_organization_authority_intents\".\"phase\" <> 'external_pending'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "uts_web_organization_authority_intents_intent_id_unique": {
-          "name": "uts_web_organization_authority_intents_intent_id_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "intent_id"
-          ]
-        }
-      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false

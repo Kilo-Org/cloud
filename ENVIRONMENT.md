@@ -179,6 +179,8 @@ does not require this credential.
 
 ### Security & Auth
 
+- `KILO_ORG_LOCK_ENABLED` - Default-off, server-side rollout switch for exclusive organization locks in Client Configuration. Set to exact `true` on the `kilocode-app` Vercel project only after Kilo CLI versions that enforce the lock are ready. Applies only to Enterprise organizations on the `org_permission_policy` allowlist. Turning it off hides the setting and stops returning active locks without deleting them. The v1 permission endpoint, plain `/api/profile`, and AI Gateway behavior are unchanged. [SERVER]
+
 - `NEXT_PUBLIC_TURNSTILE_SITE_KEY` - Cloudflare Turnstile public site key; used in `apps/web/src/components/auth/sign-in/TurnstileView.tsx`. [PUBLIC]
 - `TURNSTILE_SECRET_KEY` - Cloudflare Turnstile secret key; used in test files. `[SECRET]`
 - `EMAIL_SIGNUPS_ENABLED` - Set to exact `true` to allow new accounts via email (web magic link and mobile email code). Unset or any other value refuses them. Existing users keep email sign-in either way, and OAuth, passkey, and SSO sign-ups are unaffected. Jest's global setup (`apps/web/src/tests/setup/globalSetup.ts`) defaults it to `true`; keep it out of tracked dotenv files so each deployment sets its own value. Takes effect on redeploy. [SERVER]

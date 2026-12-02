@@ -19488,6 +19488,9 @@
             "member",
             "shared_services"
           ]
+        },
+        "cloudAgentSelectedModel": {
+          "type": "string"
         }
       }
     },
@@ -19495,9 +19498,10 @@
       "models",
       "selectorlist",
       "organizationid",
-      "audience"
+      "audience",
+      "cloudagentselectedmodel"
     ],
-    "searchBlob": "models.selectorList List the models available for a model selector: returns the personal model list for a user, or the models available to a specific organization filtered by audience (member or shared services). Use when an agent needs to populate a model picker or check which models a user or organization can access. models selectorlist organizationid audience organizationId audience"
+    "searchBlob": "models.selectorList List the models available for a model selector: returns the personal model list for a user, or the models available to a specific organization filtered by audience (member or shared services). Use when an agent needs to populate a model picker or check which models a user or organization can access. models selectorlist organizationid audience cloudagentselectedmodel organizationId audience cloudAgentSelectedModel"
   },
   "moderation.acceptTerms": {
     "path": "moderation.acceptTerms",
@@ -24736,6 +24740,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "create"
@@ -24771,6 +24778,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "update"
@@ -25785,6 +25795,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "create"
@@ -25820,6 +25833,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "update"

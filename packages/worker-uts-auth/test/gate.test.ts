@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import * as runtime from '../src/index';
 import type { UserBearerDecision, UserBearerEnv } from '../src/index';
 import {
@@ -127,6 +128,18 @@ describe('authorization length', () => {
     } finally {
       decode.mockRestore();
     }
+  });
+
+  it('counts the Bearer prefix toward the shared header limit', async () => {
+    const { decide } = await setup();
+    // The limit covers `Bearer ` plus the token: 8,192 characters passes, 8,193 is refused.
+    const atLimit = 'a'.repeat(MAX_AUTHORIZATION_LENGTH - 'Bearer '.length);
+    expect(atLimit.length + 'Bearer '.length).toBe(MAX_AUTHORIZATION_LENGTH);
+    expect(await decide(atLimit)).toEqual({ kind: 'legacy' });
+    const overLimit = `${atLimit}a`;
+    expect(overLimit.length + 'Bearer '.length).toBe(MAX_AUTHORIZATION_LENGTH + 1);
+    const refused = await refusal(decide(overLimit));
+    expect([refused.status, refused.reason]).toEqual([401, 'oversized']);
   });
 
   it('leaves the legacy-only default path untouched', async () => {

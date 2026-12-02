@@ -47,7 +47,10 @@ let userBearer: string;
 let accountBlocked: boolean;
 let authorizedSessions: object[];
 const jwksFetch = vi.fn(async (input: RequestInfo | URL) => {
-  expect(String(input)).toBe(`${ISSUER}/.well-known/jwks.json`);
+  // `RequestInfo` is a URL string, a `URL`, or a `Request`: `String()` would
+  // stringify the last one as `[object Request]`, not its URL.
+  const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+  expect(url).toBe(`${ISSUER}/.well-known/jwks.json`);
   return Response.json(signer.jwks);
 });
 
@@ -251,9 +254,14 @@ describe.each(routes)('$method $path', route => {
   });
 });
 
-it('returns the same user-keyed active list and title overlay in both arms', async () => {
+it('returns the same user-keyed active list and title overlay in every credential arm', async () => {
   const service = await serviceBearer(ACTIVE_SCOPE);
-  for (const options of [{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only', service }]) {
+  for (const options of [
+    {},
+    { mode: 'legacy-and-sts' },
+    { mode: 'legacy-and-sts', service },
+    { mode: 'sts-only', service },
+  ]) {
     const response = await request(`${ACTIVE_PATH}?userId=usr_untrusted`, {
       ...options,
       bearer: userBearer,
@@ -264,14 +272,14 @@ it('returns the same user-keyed active list and title overlay in both arms', asy
       sessions: [{ ...activeSession, title: overlay.title }],
     });
   }
-  expect(getUserConnectionDO).toHaveBeenCalledTimes(3);
+  expect(getUserConnectionDO).toHaveBeenCalledTimes(4);
   expect(getUserConnectionDO).toHaveBeenLastCalledWith(expect.anything(), { kiloUserId: USER_ID });
 });
 
 it.each([{}, { mode: 'legacy-and-sts' }, { mode: 'sts-only' }])(
   'keeps rename validation and access checks in %j',
   async ({ mode }: { mode?: string }) => {
-    const service = mode === 'sts-only' ? await serviceBearer(RENAME_SCOPE) : undefined;
+    const service = mode ? await serviceBearer(RENAME_SCOPE) : undefined;
     const options = { method: 'POST', mode, service, bearer: userBearer };
     expect(
       (await request('/api/session/not-a-session/rename-notify', { ...options, body: '{}' })).status

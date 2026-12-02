@@ -12,6 +12,7 @@ import {
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
+  serviceSenderRefusalMessage,
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -20,6 +21,8 @@ import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signi
 type RouteScope =
   | typeof STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
   | typeof STS_SESSION_INGEST_SESSION_RENAME_NOTIFY;
+
+const SENDER_VARIABLE = 'SESSION_INGEST_WEB_ROUTES_SENDER_AUTH';
 
 const stsOrigin =
   SESSION_INGEST_WORKER_URL === SESSION_INGEST_PRODUCTION_ORIGIN ||
@@ -31,6 +34,21 @@ const sender = resolveServiceSenderAuth({
   url: stsOrigin,
   runtime: process.env,
 });
+
+/**
+ * Refuses a deployment that switched the sender away from `legacy` while no
+ * receiver URL is configured. Callers answer the legacy "no source" state with
+ * an empty read; a switched deployment must report the configuration instead,
+ * because its callers expect a service credential and none can be minted.
+ */
+export function assertSessionIngestWebDestination(): void {
+  if (sender.kind === 'legacy') return;
+  throw new Error(
+    sender.kind === 'refused'
+      ? serviceSenderRefusalMessage(SENDER_VARIABLE, sender.reason)
+      : `${SENDER_VARIABLE}=${sender.kind} needs a session ingest receiver URL`
+  );
+}
 
 export async function sessionIngestWebRequest(
   path: `/api/${string}`,
@@ -45,7 +63,7 @@ export async function sessionIngestWebRequest(
   });
   const headers = await serviceSenderHeaders({
     sender,
-    variable: 'SESSION_INGEST_WEB_ROUTES_SENDER_AUTH',
+    variable: SENDER_VARIABLE,
     label: 'session ingest web routes',
     request,
     authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,

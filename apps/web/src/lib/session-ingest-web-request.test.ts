@@ -48,7 +48,12 @@ async function clients(
   const { listActiveSessions } = await import('./active-sessions-list');
   const { notifyCliSessionRenamed } = await import('./cloud-agent/session-events');
   return {
-    list: () => listActiveSessions({ userId: USER_ID, includeCloudAgentSessions: false }),
+    list: () =>
+      listActiveSessions({
+        userId: USER_ID,
+        organizationId: undefined,
+        includeCloudAgentSessions: false,
+      }),
     rename: () =>
       notifyCliSessionRenamed({ userId: USER_ID, sessionId: SESSION_ID, title: 'Renamed' }),
   };
@@ -130,10 +135,59 @@ it.each([
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
+it('refuses a switched sender without a destination instead of answering the legacy empty list', async () => {
+  const switched = await clients({ mode: 'sts', url: '' });
+  await expect(switched.list()).rejects.toThrow('SESSION_INGEST_WEB_ROUTES_SENDER_AUTH');
+  expect(mockGetToken).not.toHaveBeenCalled();
+  expect(mockSignUser).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  // The legacy credential keeps its historical answer for an unconfigured source.
+  const legacy = await clients({ mode: 'legacy', url: '' });
+  await expect(legacy.list()).resolves.toEqual({ sessions: [] });
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('bounds a cold STS mint by the read budget and reports it as an upstream failure', async () => {
+  const client = await clients({ mode: 'sts' });
+  mockGetToken.mockImplementationOnce(() => new Promise<string>(() => {}));
+  jest.useFakeTimers();
+  try {
+    const listed = client.list();
+    const settled = expect(listed).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    await jest.advanceTimersByTimeAsync(5_000);
+    await settled;
+  } finally {
+    jest.useRealTimers();
+  }
+  expect(mockGetToken).toHaveBeenCalledTimes(1);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(mockSignUser).not.toHaveBeenCalled();
+});
+
+it('bounds a cold STS mint by the notify deadline', async () => {
+  const client = await clients({ mode: 'sts' });
+  mockGetToken.mockImplementationOnce(() => new Promise<string>(() => {}));
+  jest.useFakeTimers();
+  try {
+    const notified = client.rename();
+    const settled = expect(notified).rejects.toMatchObject({
+      name: 'ServiceFetchTimeoutError',
+    });
+    await jest.advanceTimersByTimeAsync(30_000);
+    await settled;
+  } finally {
+    jest.useRealTimers();
+  }
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
 it('does not send a user-only request after a mint or service transport failure', async () => {
   const client = await clients({ mode: 'sts' });
   mockGetToken.mockRejectedValueOnce(new Error('mint failed'));
-  await expect(client.list()).rejects.toThrow('No STS service token');
+  // The mint is this read's failure: it degrades into the existing retryable
+  // upstream answer rather than escaping as a bare credential error.
+  await expect(client.list()).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   expect(fetchMock).not.toHaveBeenCalled();
   expect(mockSignUser).not.toHaveBeenCalled();
 

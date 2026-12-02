@@ -7,9 +7,13 @@ import {
   ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
+  withinBudget,
 } from '@/lib/bounded-service-fetch';
 import { STS_SESSION_INGEST_ACTIVE_SESSIONS_READ } from '@kilocode/sts-contracts';
-import { sessionIngestWebRequest } from '@/lib/session-ingest-web-request';
+import {
+  assertSessionIngestWebDestination,
+  sessionIngestWebRequest,
+} from '@/lib/session-ingest-web-request';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2, cloud_agent_session_runs } from '@kilocode/db/schema';
 import { sessionAssociatedPr } from '@/lib/session-associated-pr';
@@ -475,6 +479,10 @@ export async function listActiveSessions({
   let upstreamReadFailed = false;
 
   if (!SESSION_INGEST_WORKER_URL) {
+    // A sender switched away from `legacy` expects a service credential, so a
+    // missing destination is a configuration failure there rather than the
+    // legacy "no source" state the branches below answer.
+    assertSessionIngestWebDestination();
     if (requireCompleteSnapshot) {
       throw new TRPCError({
         code: 'PRECONDITION_FAILED',
@@ -487,28 +495,38 @@ export async function listActiveSessions({
     // An unconfigured source cannot have live CLI rows at all, so the empty
     // heartbeat part is complete; the cloud merge below still runs.
   } else {
-    const { url, init } = await sessionIngestWebRequest(
-      '/api/sessions/active',
-      userId,
-      STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
-    );
-
+    // The read's budget starts before the credential read, so a cold STS mint
+    // and the fetch it precedes share `SESSION_INGEST_READ_BUDGET_MS` instead
+    // of adding up, and the merge keeps its share of the answer's budget.
+    const readDeadlineAt = Date.now() + SESSION_INGEST_READ_BUDGET_MS;
     try {
-      // Bounded: a session-ingest worker that never answers aborts inside
-      // `SESSION_INGEST_READ_BUDGET_MS` and rejects with
+      // Both phases are bounded and both failures land in the same handler: a
+      // refused sender or a mint that does not settle is this read's failure,
+      // so it degrades (or is reported as retryable) like any other upstream
+      // failure instead of escaping, and never sends the legacy credential.
+      const { url, init } = await withinBudget(
+        sessionIngestWebRequest(
+          '/api/sessions/active',
+          userId,
+          STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
+        ),
+        readDeadlineAt - Date.now()
+      );
+
+      // Bounded: a session-ingest worker that never answers aborts inside what
+      // the credential left of the budget and rejects with
       // `ServiceFetchTimeoutError`, which the catch below already degrades
       // exactly as any other upstream failure does. The cap leaves the merge
       // its own share of the answer's budget, and the body is read inside what
       // the headers left of it: a worker that sends headers and then stalls the
       // body must not hold the answer open either.
-      const readDeadlineAt = Date.now() + SESSION_INGEST_READ_BUDGET_MS;
       const response = await fetchWithinBudget(
         url,
         {
           ...init,
           signal,
         },
-        { budgetMs: SESSION_INGEST_READ_BUDGET_MS }
+        { budgetMs: Math.max(0, readDeadlineAt - Date.now()) }
       );
 
       if (!response.ok) {

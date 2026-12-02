@@ -1608,6 +1608,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'cloud-agent-next:byoc-snapshot-build.cleanup': CLOUD_AGENT_NEXT_UNGRANTED,
     'cloud-agent-next:streams.close': CLOUD_AGENT_NEXT_UNGRANTED,
     'cloud-agent-next:widget-approval-key.read': CLOUD_AGENT_NEXT_UNGRANTED,
+    'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
+    'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
   };
 
   it('classifies every registered scope as a C1 grant, intentionally ungranted, or not C1', () => {

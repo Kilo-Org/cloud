@@ -192,7 +192,6 @@ function installedRepositoriesSql(): SQL {
     FROM ${platform_integrations}
     CROSS JOIN LATERAL jsonb_array_elements(${platform_integrations.repositories}) AS entry(repository)
     WHERE ${platform_integrations.platform} = ${PLATFORM.GITHUB}
-      AND ${platform_integrations.github_connection_role} = 'workflow'
       AND (${platformIntegrationHealthSql()})
       AND ${platform_integrations.platform_installation_id} IS NOT NULL
       AND jsonb_typeof(${platform_integrations.repositories}) = 'array'

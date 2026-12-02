@@ -44,13 +44,25 @@ describe('GitHub installation authorization', () => {
       token: 'installation-token',
       expires_at: '2099-01-01T00:00:00.000Z',
     });
-    expect(mockAuthorize).toHaveBeenCalledWith('installation-1', 'standard', undefined, 'workflow');
+    expect(mockAuthorize).toHaveBeenCalledWith(
+      'installation-1',
+      'standard',
+      undefined,
+      'workflow',
+      undefined
+    );
   });
 
   it('forwards the caller purpose and association to the authorization', async () => {
     await generateGitHubInstallationToken('installation-1', 'standard', 'pi_1', 'agent');
 
-    expect(mockAuthorize).toHaveBeenCalledWith('installation-1', 'standard', 'pi_1', 'agent');
+    expect(mockAuthorize).toHaveBeenCalledWith(
+      'installation-1',
+      'standard',
+      'pi_1',
+      'agent',
+      undefined
+    );
   });
 
   it('denies a locally disconnected installation before token minting', async () => {
@@ -94,7 +106,13 @@ describe('GitHub installation authorization', () => {
       )
     ).resolves.toBe('write');
 
-    expect(mockAuthorize).toHaveBeenCalledWith('installation-1', 'standard', 'pi_1', 'workflow');
+    expect(mockAuthorize).toHaveBeenCalledWith(
+      'installation-1',
+      'standard',
+      'pi_1',
+      'workflow',
+      undefined
+    );
     expect(mockPermission).toHaveBeenCalledWith({
       owner: 'acme',
       repo: 'widgets',

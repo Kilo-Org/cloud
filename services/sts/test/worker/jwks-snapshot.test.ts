@@ -168,8 +168,10 @@ describe('signed key-set snapshot', () => {
 
   it('reuses a fresh signature for the same version and revocations only', async () => {
     const current = await authoritative(unusedKid());
+    const sign = vi.spyOn(TokenKeySetDO.prototype, 'signSnapshot');
     const first = await (await snapshot()).text();
     expect(await (await snapshot()).text()).toBe(first);
+    expect(sign).toHaveBeenCalledTimes(1);
     const revoked = current[0].kid;
     const changed = await snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked });
     const { payload } = await payloadOf(await changed.text());

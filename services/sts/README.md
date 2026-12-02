@@ -444,11 +444,9 @@ Bindings: `AUDIT_QUEUE` (queue producer), the Hyperdrive bindings `LEASE_REPLICA
 
 **Rolling back the key-set object.** Once migration `v6` has run, a plain revert of the change
 that added `TokenKeySetDO` fails to deploy: the class is gone but its migration is applied. Roll
-back by keeping the class exported (and bound) but unused, which is preferred: it needs no
-migration and the change can be re-applied without one. If the class must go, add a `v7`
-migration with `deleted_classes: ["TokenKeySetDO"]`, which deletes only the stored public key-set
-documents, and remove the `STS_TOKEN_KEY_SET_DO` binding from all three environment blocks of
-`wrangler.jsonc` (top level, `staging`, `local`) in the same change.
+back by keeping the class exported and bound. If the object has imported the snapshot signer,
+do not delete or reset its storage unless recovery of the matching pinned private key is
+verified: deleting the object removes the signing key as well as the public key-set documents.
 
 A shard's change note to the key-set object runs under `ctx.waitUntil`, which does not keep a
 Durable Object alive: a note lost to an eviction leaves the documents to expire on their own, so

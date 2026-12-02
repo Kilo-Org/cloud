@@ -177,12 +177,12 @@ export class TokenKeySetDO extends DurableObject<Env> {
   async signSnapshot(
     version: string,
     revokedKids: readonly string[]
-  ): Promise<{ jws: string | null }> {
+  ): Promise<{ jws: string | null; cacheUntil?: number }> {
     const issuedAt = Date.now();
     const revoked = RevokedKidsSchema.parse(revokedKids).join(',');
     const cached = this.#snapshot;
     if (cached?.version === version && cached.revokedKids === revoked && cached.expiresAt > issuedAt) {
-      return { jws: cached.jws };
+      return { jws: cached.jws, cacheUntil: cached.expiresAt };
     }
     const key = await this.#loadSnapshotKey(version);
     if (key === null) return { jws: null };
@@ -205,6 +205,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
         jws,
         expiresAt: Math.min(issuedAt + 5_000, keySet.builtAt + TOKEN_JWKS_CACHE_MS),
       };
+      return { jws, cacheUntil: this.#snapshot.expiresAt };
     }
     return { jws };
   }

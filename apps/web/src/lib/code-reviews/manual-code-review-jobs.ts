@@ -290,6 +290,9 @@ export async function createManualCodeReviewJob(params: {
       platformIntegrationId: source.integrationId,
       repoFullName: source.repoFullName,
       prNumber: source.prNumber,
+      ...(platform === PLATFORM.GITLAB
+        ? { providerRepositoryId: source.providerRepositoryId ?? null }
+        : {}),
     });
     if (activePublisher) {
       throw new TRPCError({
@@ -353,6 +356,9 @@ export async function createManualCodeReviewJob(params: {
           platformIntegrationId: source.integrationId,
           repoFullName: source.repoFullName,
           prNumber: source.prNumber,
+          ...(platform === PLATFORM.GITLAB
+            ? { providerRepositoryId: source.providerRepositoryId ?? null }
+            : {}),
         });
         if (activePublisher) {
           throw new TRPCError({
@@ -474,12 +480,7 @@ async function resolveLocalPublicSource(
       projectPath: parsed.projectPath,
       integrationId: undefined,
       platformProjectId: mergeRequest.target_project_id ?? mergeRequest.project_id,
-      // Local mode has no authorized cache to cross-check. Use only the
-      // provider's target project; `project_id` may name a fork's source.
-      providerRepositoryId:
-        mergeRequest.target_project_id === undefined
-          ? undefined
-          : String(mergeRequest.target_project_id),
+      providerRepositoryId: undefined,
     });
   } catch (error) {
     // The local (DEBUG_SHOW_DEV_UI) path reads the pull request from the provider's

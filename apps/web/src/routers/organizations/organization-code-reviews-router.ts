@@ -1464,6 +1464,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           errorCount: webhookSyncResult.errors.length,
         });
       } catch (webhookError) {
+        updatedWebhooks = Object.fromEntries(
+          Object.entries(configuredWebhooks).map(([id, hook]) => [
+            id,
+            { ...hook, project_bound: false },
+          ])
+        );
         // Re-sync failure MUST NOT lose the new secret: persist it
         // anyway so the operator can recover via manual reconfiguration.
         logExceptInTest('[rotateGitLabWebhookSecret] Webhook re-sync failed for organization', {

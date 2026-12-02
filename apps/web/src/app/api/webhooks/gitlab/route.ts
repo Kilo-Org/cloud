@@ -72,7 +72,7 @@ export async function POST(request: NextRequest) {
       ? binding && metadata.success
         ? {
             ...binding.integration,
-            webhook_secret: deriveGitLabProjectWebhookToken(
+            webhook_secret: await deriveGitLabProjectWebhookToken(
               metadata.data.webhook_secret,
               binding.integration.id,
               binding.projectId,

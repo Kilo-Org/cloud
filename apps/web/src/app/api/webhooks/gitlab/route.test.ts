@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+
 const mockFindGitLabIntegrationByWebhookToken = jest.fn();
 const mockHandleMergeRequest = jest.fn();
 const mockLogWebhookEvent = jest.fn();
@@ -130,7 +132,7 @@ describe('GitLab webhook route', () => {
     };
     mockGetIntegrationById.mockResolvedValue(row);
     mockVerifyGitLabWebhookToken.mockImplementation((received, expected) => received === expected);
-    const token = deriveGitLabProjectWebhookToken(
+    const token = await deriveGitLabProjectWebhookToken(
       WEBHOOK_SECRET,
       row.id,
       123,
@@ -140,6 +142,13 @@ describe('GitLab webhook route', () => {
 
     const accepted = await POST(gitlabRequest(token, mergeRequestPayload(), query));
     expect(accepted.status).toBe(202);
+
+    const legacyDerived = createHmac('sha256', WEBHOOK_SECRET)
+      .update(`kilo:gitlab:project-webhook:v1\0${row.id}\0https://gitlab.com/-/projects/123`)
+      .digest('hex');
+    expect((await POST(gitlabRequest(legacyDerived, mergeRequestPayload(), query))).status).toBe(
+      401
+    );
 
     mockGetIntegrationById.mockResolvedValue({
       ...row,

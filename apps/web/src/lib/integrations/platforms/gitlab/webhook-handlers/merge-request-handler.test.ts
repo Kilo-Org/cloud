@@ -350,6 +350,7 @@ describe('handleMergeRequestCodeReview', () => {
         },
         platform: 'gitlab',
         platformIntegrationId: '8b2ff443-8396-4b07-99ae-7015789da7dd',
+        providerRepositoryId: null,
         prNumber: 42,
         repoFullName: 'acme/widgets',
       },

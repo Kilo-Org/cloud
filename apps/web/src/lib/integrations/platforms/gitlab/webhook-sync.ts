@@ -81,13 +81,13 @@ export async function syncWebhooksForRepositories(
   for (const projectId of addedRepos) {
     if (!webhook) break;
     const webhookUrl = `${KILO_GITLAB_WEBHOOK_URL}?integration=${webhook.integrationId}&project=${projectId}`;
-    const webhookToken = deriveGitLabProjectWebhookToken(
-      webhook.secret,
-      webhook.integrationId,
-      projectId,
-      instanceUrl
-    );
     try {
+      const webhookToken = await deriveGitLabProjectWebhookToken(
+        webhook.secret,
+        webhook.integrationId,
+        projectId,
+        instanceUrl
+      );
       const existingWebhook = await findKiloWebhook(
         accessToken,
         projectId,

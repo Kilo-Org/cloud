@@ -244,6 +244,7 @@ export async function handleMergeRequestCodeReview(
       repoFullName: project.path_with_namespace,
       prNumber: mr.iid,
       platformIntegrationId: integration.id,
+      providerRepositoryId: providerRepositoryId ?? null,
     } satisfies ReviewScope;
 
     // Skip merge commits on update (e.g. merging base branch into feature branch).

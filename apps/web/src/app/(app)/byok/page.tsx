@@ -19,7 +19,10 @@ export default function PersonalBYOKPage() {
   const [codeChallenge, setCodeChallenge] = useState<SignInMethodChallenge | null>(null);
 
   return (
-    <PageLayout title="Bring Your Own Key">
+    <PageLayout
+      title="Bring Your Own Key"
+      subtitle="Changes to your keys and connections can take up to a minute to apply to new requests."
+    >
       <div className="space-y-4">
         {chatGptEnabled === true ? (
           <OpenAiChatGptCard

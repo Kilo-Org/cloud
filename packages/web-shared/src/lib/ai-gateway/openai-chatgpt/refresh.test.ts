@@ -1011,6 +1011,24 @@ describe('resolveOpenAiChatGptAccessToken', () => {
       expect(decodeStored(txUpdateSetCalls[0]).access_token).toBe('new-access-token');
     });
 
+    it('serves a still-valid token inside the refresh window when no data key can be created', async () => {
+      storedRow = encryptedRow(buildConnection({ expires_at: nowSeconds() + 30 }));
+      kms.fail('/data-key', 503);
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+      try {
+        await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+          kind: 'access_token',
+          accessToken: 'stored-access-token',
+          credentialKeyId: expect.any(String),
+        });
+      } finally {
+        errorSpy.mockRestore();
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(txUpdateSetCalls).toHaveLength(0);
+    });
+
     it('reports a retryable failure when the KMS service is down', async () => {
       storedRow = encryptedRow(buildConnection());
       kms.fail('/data-key', 503);

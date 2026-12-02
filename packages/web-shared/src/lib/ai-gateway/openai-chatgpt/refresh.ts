@@ -401,12 +401,21 @@ function memoizedSealingKey(owner: OpenAiChatGptOwner): SealingKeySource {
   };
 }
 
-/** A sealing key the KMS service did not create stops the refresh before anything is sent. */
+/**
+ * A sealing key the KMS service did not create stops the refresh before anything is sent. The
+ * stored token still serves on the same billing path while it has not expired, since nothing was
+ * spent; only an expired token makes the connection unusable until the service answers.
+ */
 function sealingKeyUnavailable(
   owner: OpenAiChatGptOwner,
-  failure: ByokKmsFailure
+  failure: ByokKmsFailure,
+  connection: OpenAiChatGptConnection,
+  credentialKeyId: string | undefined
 ): OpenAiChatGptAccessTokenOutcome {
   logRefreshFailure(owner, KMS_UNAVAILABLE_ERROR_CODE);
+  if (connection.access_token && credentialKeyId && connection.expires_at > nowSeconds()) {
+    return { kind: 'access_token', accessToken: connection.access_token, credentialKeyId };
+  }
   return { kind: 'credential_unavailable', failure };
 }
 
@@ -446,7 +455,14 @@ async function resolveInsideLock(
   // Usually already created before the lock was taken; a row the replica had not shown
   // yet creates it here, still before anything is sent to OpenAI.
   const requestedKey = await sealingKeySource();
-  if (!requestedKey.ok) return sealingKeyUnavailable(owner, requestedKey.failure);
+  if (!requestedKey.ok) {
+    return sealingKeyUnavailable(
+      owner,
+      requestedKey.failure,
+      connection,
+      row.encrypted_connection_envelope.key_id
+    );
+  }
   const sealingKey = requestedKey.value;
 
   const attempt = await attemptRefresh(tx, owner, connection, sealingKey, clientSecret);
@@ -499,7 +515,9 @@ async function resolveOpenAiChatGptAccessTokenUncached(
     const sealingKeySource = memoizedSealingKey(owner);
     if (current) {
       const requestedKey = await sealingKeySource();
-      if (!requestedKey.ok) return sealingKeyUnavailable(owner, requestedKey.failure);
+      if (!requestedKey.ok) {
+        return sealingKeyUnavailable(owner, requestedKey.failure, current, currentKeyId);
+      }
     }
 
     for (let attempt = 1; attempt <= OPENAI_CHATGPT_REFRESH_MAX_ATTEMPTS; attempt++) {

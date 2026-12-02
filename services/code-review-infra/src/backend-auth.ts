@@ -22,9 +22,8 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import type { Context, MiddlewareHandler, Next } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import { matchedRoutes } from 'hono/route';
-import { secretsComparison, type SecretsCompareEnv } from './secrets-compare';
 
 /**
  * Which credentials the review routes accept (design 6.5, D59: web's shared `BACKEND_AUTH_TOKEN`
@@ -205,7 +204,7 @@ type MaybePromise<T> = T | Promise<T>;
  *
  * `/health` and unmatched paths keep that original check in every mode: no scope names them.
  */
-export function createBackendAuth<E extends { Bindings: BackendCredentialEnv & SecretsCompareEnv }>(
+export function createBackendAuth<E extends { Bindings: BackendCredentialEnv }>(
   getSecret: (c: Context<E>) => MaybePromise<string | undefined>
 ): MiddlewareHandler<E> {
   // The original check and counter label.
@@ -214,23 +213,6 @@ export function createBackendAuth<E extends { Bindings: BackendCredentialEnv & S
     route: COUNTER_ROUTE,
   });
   const verifiers = new Map<string, Verifier<false>>();
-
-  /**
-   * Runs `next`, then starts the one shadow comparison after an admitted review request. It reads
-   * no credential itself and never waits for the comparison; a refusal stops before `next`, so it
-   * starts nothing. Only a registered review route reaches this wrapper (the top of the guard sends
-   * every other path to the original check).
-   */
-  async function admitted(c: Context<E>, next: Next): Promise<void> {
-    await next();
-    secretsComparison.admitted(c.env, () => {
-      try {
-        return c.executionCtx;
-      } catch {
-        return undefined;
-      }
-    });
-  }
 
   function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
     const key = `${environment}|${issuer}`;
@@ -301,7 +283,7 @@ export function createBackendAuth<E extends { Bindings: BackendCredentialEnv & S
     const acceptance = backendCredentialAcceptance(c.env.BACKEND_CREDENTIAL_ACCEPT);
     if (acceptance === null) return misconfigured('accept_mode');
     // The default: exactly the original check. No verifier, key set or new header read.
-    if (acceptance.legacy && !acceptance.sts) return legacyOnly(c, () => admitted(c, next));
+    if (acceptance.legacy && !acceptance.sts) return legacyOnly(c, next);
     if (!acceptance.legacy && !acceptance.sts) return c.json({ error: 'Unauthorized' }, 401);
 
     // Both credentials arrive in `Authorization: Bearer`, so one request carries at most one. In
@@ -316,7 +298,7 @@ export function createBackendAuth<E extends { Bindings: BackendCredentialEnv & S
         'legacy_shared_secret',
         callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
       );
-      return admitted(c, next);
+      return next();
     }
     const config = stsRouteConfig(c.env);
     if ('error' in config) return misconfigured(config.error);

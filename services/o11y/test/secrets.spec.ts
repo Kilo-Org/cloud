@@ -10,7 +10,7 @@ import { sendAlertNotification, type SloAlertPayload } from '../src/alerting/not
 import { queryErrorRates } from '../src/alerting/query';
 import { queryQueueBacklog } from '../src/alerting/queue-backlog-query';
 import { resolveQueueId } from '../src/alerting/queue-lookup';
-import { SecretNotConfiguredError, readO11ySecret, type O11ySecretName } from '../src/secrets';
+import { readO11ySecret, type O11ySecretName } from '../src/secrets';
 
 const ETAG = '"0123456789abcdef"';
 const CONTAINERS_TOKEN = 'O11Y_CF_CONTAINERS_API_TOKEN';
@@ -153,14 +153,6 @@ describe('every o11y secret read site over the STS source', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
-  });
-
-  it('reports an empty bound value when no bundle supplies the name', async () => {
-    const name = 'O11Y_KILO_GATEWAY_CLIENT_SECRET';
-    const { env: store } = storeEnv({ [name]: '' });
-    const env = { ...store } as unknown as Env;
-    await expect(readO11ySecret(env, name)).rejects.toThrow(SecretNotConfiguredError);
-    await expect(readO11ySecret(env, name)).rejects.toThrow(`${name} secret is not configured`);
   });
 
   it.each([

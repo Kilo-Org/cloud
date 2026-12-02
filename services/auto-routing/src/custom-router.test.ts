@@ -241,7 +241,6 @@ const getPlatformMode = vi.fn(async (key: string) => platformModes.get(key) ?? n
 let customTable: RoutingTable | null = rankedTable;
 
 const env = {
-  ...STS_ENV,
   INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
   NEXTAUTH_SECRET: { get: async () => NEXTAUTH_SECRET },
   AUTO_ROUTING_DECISION_SECRET: { get: async () => DECISION_SECRET },
@@ -469,7 +468,11 @@ beforeEach(() => {
     }
     return new Response('not found', { status: 404 });
   });
-  vi.stubGlobal('fetch', async (input, init) => (await stsJwks(input)) ?? fetchMock(input, init));
+  vi.stubGlobal(
+    'fetch',
+    async (input: RequestInfo | URL, init?: RequestInit) =>
+      (await stsJwks(input)) ?? fetchMock(input, init)
+  );
   dbRows.user = [
     {
       api_token_pepper: 'pepper-1',
@@ -625,7 +628,7 @@ describe('public custom router decide', () => {
             },
             body: JSON.stringify({ ownerType, ownerId, mode: 'best_accuracy' }),
           },
-          env,
+          { ...env, ...STS_ENV },
           executionCtx
         );
         expect(updated.status).toBe(200);
@@ -1811,7 +1814,7 @@ describe('internal custom router decide', () => {
           ...payload,
         }),
       },
-      env,
+      { ...env, ...STS_ENV },
       executionCtx
     );
   }

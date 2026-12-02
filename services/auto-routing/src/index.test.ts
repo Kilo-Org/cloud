@@ -2453,7 +2453,7 @@ describe('auto routing worker', () => {
     });
 
     expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(response.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(classifyNormalizedInput).not.toHaveBeenCalled();
   });
 

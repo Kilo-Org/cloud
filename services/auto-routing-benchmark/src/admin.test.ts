@@ -414,7 +414,7 @@ describe('auth middleware', () => {
   it('rejects requests without a bearer token', async () => {
     const res = await request('/admin/config');
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
   });
 
   it('rejects requests with the wrong bearer token', async () => {
@@ -431,7 +431,7 @@ describe('auth middleware', () => {
       body: JSON.stringify(TEST_CONFIG),
     });
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(getConfigRows).not.toHaveBeenCalled();
     expect(replaceConfig).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
@@ -452,7 +452,7 @@ describe('auth middleware', () => {
   it('requires a bearer token to read the routing table', async () => {
     const res = await request('/admin/routing-table');
     expect(res.status).toBe(401);
-    await expect(res.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(res.headers.get('www-authenticate')).toContain('resource_metadata=');
     expect(getLatestRoutingTable).not.toHaveBeenCalled();
   });
 
@@ -597,7 +597,7 @@ describe('PUT /admin/config', () => {
     const res = await request('/admin/config', {
       method: 'PUT',
       headers: {
-        authorization: 'Bearer bench-token',
+        authorization: `Bearer ${await stsBearer('PUT', '/admin/config')}`,
         'content-type': 'application/json',
       },
       body: 'not json {{{',
@@ -1041,10 +1041,15 @@ describe('PUT /admin/config', () => {
       Promise.withResolvers<{ model: string; variant: string; requested_at: string }[]>();
     vi.mocked(listPendingCurrentProfiles).mockReturnValue(pendingGate.promise);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const authorization = `Bearer ${await stsBearer('PUT', '/admin/config')}`;
     vi.useFakeTimers();
 
     try {
-      const pending = authedPut('/admin/config', TEST_CONFIG);
+      const pending = request('/admin/config', {
+        method: 'PUT',
+        headers: { authorization, 'content-type': 'application/json' },
+        body: JSON.stringify(TEST_CONFIG),
+      });
       await vi.advanceTimersByTimeAsync(5_001);
       const res = await pending;
 
@@ -1532,7 +1537,7 @@ describe('POST /admin/runs', () => {
     const res = await request('/admin/runs', {
       method: 'POST',
       headers: {
-        authorization: 'Bearer bench-token',
+        authorization: `Bearer ${await stsBearer('POST', '/admin/runs')}`,
         'content-type': 'application/json',
       },
       body: '<<<',

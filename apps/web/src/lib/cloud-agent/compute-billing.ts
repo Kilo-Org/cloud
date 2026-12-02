@@ -187,28 +187,27 @@ type ComputeChargesInput = {
 export async function readComputeCharges(database: Database, input: ComputeChargesInput) {
   const startedAt = performance.now();
   let rowCount: number | null = null;
-  let outcome: 'success' | 'error' = 'error';
-
   try {
     const result = await queryComputeCharges(database, input);
     rowCount = result.rows.length;
-    outcome = 'success';
     return result;
   } finally {
-    try {
-      console.log(
-        JSON.stringify({
-          type: 'compute_charges_read',
-          groupBy: input.groupBy,
-          scope: input.scope.type,
-          outcome,
-          durationMs: Math.round((performance.now() - startedAt) * 100) / 100,
-          rowCount,
-        })
-      );
-    } catch {
-      // Telemetry must not change the result or mask a query error.
-    }
+    console.log(
+      JSON.stringify({
+        type: 'compute_charges_read',
+        groupBy: input.groupBy,
+        page: input.page,
+        scope:
+          input.scope.type === 'personal'
+            ? 'personal'
+            : input.scope.memberId === undefined
+              ? 'organization'
+              : 'organization_member',
+        outcome: rowCount === null ? 'error' : 'success',
+        durationMs: Math.round(performance.now() - startedAt),
+        rowCount,
+      })
+    );
   }
 }
 

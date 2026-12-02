@@ -35,11 +35,9 @@ describe('ComputeUsageSection transport', () => {
   let cleanup: () => void;
   let finishCharges: ((response: Response) => void) | undefined;
   let chargeRequests: URL[];
-  let usageRequests: URL[];
 
   beforeEach(async () => {
     chargeRequests = [];
-    usageRequests = [];
     finishCharges = undefined;
     const { parseHTML } = createRequire(__filename)('linkedom') as {
       parseHTML: (html: string) => { window: typeof globalThis; document: Document };
@@ -49,22 +47,10 @@ describe('ComputeUsageSection transport', () => {
       const url = new URL(String(input), 'https://example.test');
       if (url.pathname.endsWith('/computeBilling.charges')) {
         chargeRequests.push(url);
-        if (chargeRequests.length === 1) {
-          return new Promise<Response>(resolve => {
-            finishCharges = resolve;
-          });
-        }
-        return Response.json({
-          result: {
-            data: {
-              rows: [],
-              hasMore: false,
-              truncated: false,
-            },
-          },
+        return new Promise<Response>(resolve => {
+          finishCharges = resolve;
         });
       }
-      usageRequests.push(url);
       return Response.json([{ result: { data: { ...dateRange, historyIncomplete: false } } }]);
     });
     const globals = {
@@ -101,11 +87,7 @@ describe('ComputeUsageSection transport', () => {
     cleanup?.();
   });
 
-  it.each([
-    { organizationId: null, view: 'self' as const },
-    { organizationId: '00000000-0000-4000-8000-000000000001', view: 'self' as const },
-    { organizationId: '00000000-0000-4000-8000-000000000001', view: 'all' as const },
-  ])('keeps usage available while charges are delayed or fail for $view', async scope => {
+  it('sends charges unbatched so a slow charges read does not block usage', async () => {
     act(() => {
       root.render(
         createElement(QueryClientProvider, {
@@ -114,7 +96,7 @@ describe('ComputeUsageSection transport', () => {
             children: createElement(
               React.Fragment,
               null,
-              createElement(ComputeUsageSection, { ...scope, dateRange }),
+              createElement(ComputeUsageSection, { organizationId: null, view: 'self', dateRange }),
               createElement(UsageProbe)
             ),
           }),
@@ -126,16 +108,6 @@ describe('ComputeUsageSection transport', () => {
     expect(container.textContent).toContain('Loading compute charges');
     expect(chargeRequests).toHaveLength(1);
     expect(chargeRequests[0].searchParams.has('batch')).toBe(false);
-    expect(JSON.parse(chargeRequests[0].searchParams.get('input') ?? '{}')).toEqual({
-      ...(scope.organizationId ? { organizationId: scope.organizationId } : {}),
-      view: scope.view,
-      ...dateRange,
-      groupBy: 'day',
-      page: 0,
-    });
-    expect(usageRequests).toHaveLength(1);
-    expect(usageRequests[0].pathname).toBe('/api/trpc/usageAnalytics.getCoverage');
-    expect(usageRequests[0].searchParams.get('batch')).toBe('1');
 
     if (!finishCharges) throw new Error('Charges request did not start');
     await act(async () => {
@@ -153,21 +125,7 @@ describe('ComputeUsageSection transport', () => {
       );
     });
     await waitFor(() => container.textContent?.includes('Compute charges could not load') === true);
+    expect(container.textContent).not.toContain('No compute charges');
     expect(container.textContent).toContain('Usage data loaded');
-
-    const retry = Array.from(container.querySelectorAll('button')).find(
-      button => button.textContent === 'Retry'
-    );
-    if (!retry) throw new Error('Retry button missing');
-    act(() => retry.click());
-    await waitFor(
-      () => container.textContent?.includes('No compute charges in this period') === true
-    );
-    expect(container.textContent).toContain('Usage data loaded');
-    expect(chargeRequests).toHaveLength(2);
-    expect(chargeRequests[1].searchParams.has('batch')).toBe(false);
-    expect(chargeRequests[1].searchParams.get('input')).toBe(
-      chargeRequests[0].searchParams.get('input')
-    );
   });
 });

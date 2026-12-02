@@ -1,5 +1,6 @@
 import {
   STS_ENVIRONMENTS,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
@@ -1585,6 +1586,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
     'github-relay:migration-proxy.read': 'staging-only relay',
+    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope]: 'staging-only relay mint',
     [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
@@ -1592,6 +1594,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   const CLOUD_AGENT_NEXT_UNGRANTED =
     'registered for C1 rows 36/47; the web and kilo-code-review-worker grants land with the cloud-agent-next receiver (p4) and senders (p2); binding callers stay under held row 34';
   const UNGRANTED: Readonly<Record<string, string>> = {
+    'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'ai-attribution:admin.read': 'receiver contract only; the Web grant is separate',
     'ai-attribution:admin.write': 'receiver contract only; the Web grant is separate',
     'web:security-notifications.dispatch':
@@ -1758,6 +1761,16 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       expect(staging?.audiences ?? []).not.toContain('uts');
       expect(staging?.scopes ?? []).not.toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
     }
+  });
+});
+
+describe('GitHub relay installation mint', () => {
+  it.each(STS_ENVIRONMENTS)('grants only the staging migration proxy in %s', environment => {
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope))
+      .map(policy => policy.workload);
+    expect(holders).toEqual(environment === 'staging' ? ['migration-proxy'] : []);
   });
 });
 

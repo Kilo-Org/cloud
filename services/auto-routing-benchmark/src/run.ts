@@ -239,7 +239,6 @@ import { agenticEligibilityView, pairsMissingProbeResults } from './probe/eligib
 import { pauseUnfundedPaidRequests } from './paid-benchmark';
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
 import { readAutoRoutingBenchmarkSecret } from './secrets';
-import { secretsComparison } from './secrets-compare';
 
 /** One exact Pool entry identity used throughout a decider/classifier run. */
 export type RunModelEntry = {
@@ -3042,10 +3041,6 @@ export async function processJob(
             timed_out: 0,
             prompt_revision: state.measurementRevision,
           });
-          // OpenRouter answered 2xx with a valid classification for `client.apiKey`, the exact key
-          // it was sent with, and the result is stored. Starting only now keeps the comparison out
-          // of both the stored latency and a failed write's fallback row.
-          secretsComparison.accepted(env, ctx, client.apiKey);
         } catch (error) {
           await upsertCaseResult(
             env.BENCH_DB,

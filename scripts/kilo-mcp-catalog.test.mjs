@@ -5,11 +5,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { load } from 'js-yaml';
+import './ci/mcp-catalog-token.test.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
 const workflowPath = '.github/workflows/kilo-mcp-catalog.yml';
-const testPath = 'scripts/kilo-mcp-catalog.test.mjs';
 const prJobName = 'catalog-pr';
 const prepareJobName = 'catalog-prepare';
 const mergeJobName = 'catalog-merge';
@@ -111,7 +111,6 @@ const kiloInstallCommand = [
   'exit 1',
   '',
 ].join('\n');
-const mintCommand = 'api/internal/mcp-catalog/token';
 const mergeGate = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const verifierGate = `\${{ !cancelled() && ${mergeGate} }}`;
 const forkCondition = 'github.event.pull_request.head.repo.id != github.event.repository.id';
@@ -656,10 +655,27 @@ function validate(workflow) {
   });
   assert.equal(
     mergeMint.env?.MCP_CATALOG_TOKEN_SECRET,
-    "${{ steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}",
-    'the legacy mint key is not used when STS is selected'
+    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' && (steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}",
+    'the selected service bearer never receives the legacy mint key'
   );
-  assert.equal(mergeMint['continue-on-error'], "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' }}");
+  assert.equal(
+    mergeMint.env.MCP_CATALOG_MINT_AUTH,
+    "${{ vars.CATALOG_MINT_SECRET_SOURCE == 'service-token' && 'sts' || 'legacy' }}"
+  );
+  assert.equal(mergeMint.run, 'bash scripts/ci/mcp-catalog-token.sh');
+  assert.equal(
+    mergeMint['continue-on-error'],
+    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' }}"
+  );
+  assert.deepEqual(mergeDump.env, {
+    KILO_API_KEY: '${{ steps.mint.outputs.token }}',
+    KILO_ORG_ID: '${{ steps.mint.outputs.organization_id }}',
+  });
+  assert.deepEqual(
+    merge.steps.filter(step => JSON.stringify(step).includes('steps.mint.outputs.')),
+    [mergeDump],
+    'only the dump receives the minted credential, not the artifact or skill steps'
+  );
   const unpack = findStep(
     merge,
     step => step.name === 'Verify and unpack catalog workspace',

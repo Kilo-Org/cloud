@@ -78,11 +78,13 @@ decision route are separate; none of their credentials substitute for a custom-r
 | `POST /v1/eval/case` | `auto-routing:custom-router.eval-case` |
 | `POST /v1/eval/result` | `auto-routing:custom-router.eval-result` |
 
-UTS accepts only a personal, session-bound access token from `kilo-cli`. The caller still needs
-an active account and an allowed email domain. For an organization request, the CLI passes the
-existing `X-KiloCode-OrganizationId` header; the Worker checks current effective membership
-before routing. Decisions use the request's payer; evals require a router editor and charge
-the router's owner. Legacy tokens keep their pepper and signed-organization checks.
+UTS accepts only a session-bound access token from `kilo-cli`. The caller still needs an active
+account and an allowed email domain. The `X-KiloCode-OrganizationId` header selects the
+organization context, and the token must then be bound to exactly that organization; without the
+header the token must name none. Both contexts keep the effective-membership check, so a member's
+live role decides what they may do. Decisions use the request's payer; evals require a router
+editor and charge the router's owner. Legacy tokens keep their pepper and signed-organization
+checks, including the signed claim's precedence over the header.
 
 `USER_BEARER_ACCEPT` is independent of `INTERNAL_CREDENTIAL_ACCEPT`. Unset or `legacy-only`
 preserves the existing Kilo bearer path with no UTS feed reads. `legacy-and-uts` admits either

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AUTO_ROUTING_DENIED_MODELS_PATH,
   CUSTOM_ROUTER_DECIDE_PATH,
@@ -27,7 +27,18 @@ import type * as ClassifierConfigModule from './classifier-config';
 import type * as CustomRouterStoreModule from './custom-router-store';
 import type * as ModelCapabilitiesModule from './model-capabilities';
 import type * as ModelClassifierModule from './model-classifier';
-import { clearEmailDomainBlacklistCache } from './caller-auth';
+import {
+  AUTO_ROUTING_UTS_AUDIENCE,
+  AUTO_ROUTING_UTS_SCOPES,
+} from '@kilocode/uts-contracts';
+import {
+  createUtsFixture,
+  FIXTURE_REVOKED_SESSION,
+  type UtsFixture,
+} from '@kilocode/worker-uts-auth/testing';
+import { createUtsUserGate } from '@kilocode/worker-uts-auth';
+import { authenticateCaller, clearEmailDomainBlacklistCache } from './caller-auth';
+import { CUSTOM_ROUTER_UTS_ROUTES } from './uts-route';
 import {
   clearCustomRouterTableCache,
   customRouterTarget,
@@ -274,7 +285,12 @@ async function userToken(extra: { organizationId?: string } = {}, pepper = 'pepp
   return token;
 }
 
-async function post(path: string, body: unknown, headers: Record<string, string> = {}) {
+async function post(
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+  targetEnv: Env = env
+) {
   return app.request(
     `https://auto-routing.example.com${path}`,
     {
@@ -286,7 +302,7 @@ async function post(path: string, body: unknown, headers: Record<string, string>
       },
       body: JSON.stringify(body),
     },
-    env,
+    targetEnv,
     executionCtx
   );
 }
@@ -2228,5 +2244,258 @@ describe('client eval proxy', () => {
       error: { code: 'invalid_request', message: 'Request body is too large' },
     });
     expect(benchmarkFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** `USER_BEARER_ACCEPT` decides the families these routes take; unset is `legacy-only`. */
+describe('custom router user bearer acceptance', () => {
+  const OTHER_ORG = '33333333-3333-4333-8333-333333333333';
+  let fixture: UtsFixture;
+
+  beforeAll(async () => {
+    fixture = await createUtsFixture();
+  });
+
+  function utsEnv(mode: string | undefined, overrides: Record<string, unknown> = {}) {
+    return {
+      ...env,
+      ...(mode === undefined ? {} : { USER_BEARER_ACCEPT: mode }),
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+      ...overrides,
+    } as unknown as Env;
+  }
+
+  /** A UTS access token for the decide scope, as the CLI mints it. */
+  function utsToken(claims: Partial<Parameters<UtsFixture['mint']>[0]> = {}) {
+    return fixture.mint({
+      aud: AUTO_ROUTING_UTS_AUDIENCE,
+      scope: AUTO_ROUTING_UTS_SCOPES.decide,
+      sub: USER_ID,
+      ...claims,
+    });
+  }
+
+  it('refuses a UTS-shaped bearer in the default mode without reading the feed', async () => {
+    const res = await post(
+      CUSTOM_ROUTER_DECIDE_PATH,
+      decideBody(),
+      { authorization: `Bearer ${await utsToken()}` },
+      utsEnv(undefined)
+    );
+    expect(res.status).toBe(401);
+    expect(await errorCode(res)).toBe('unauthorized');
+    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
+  });
+
+  it('admits the legacy bearer and a UTS token for the route scope alike', async () => {
+    const target = utsEnv('legacy-and-uts');
+    await decisionOf(
+      await post(
+        CUSTOM_ROUTER_DECIDE_PATH,
+        decideBody(),
+        { authorization: `Bearer ${await utsToken()}` },
+        target
+      )
+    );
+    expect(findServingCustomRouter).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { type: 'user', id: USER_ID },
+      'mine'
+    );
+    expect(fixture.calls.bootstrap + fixture.calls.jwks).toBeGreaterThan(0);
+    await decisionOf(await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {}, target));
+  });
+
+  it('keeps organization ownership, role and payer on a UTS token', async () => {
+    const target = utsEnv('legacy-and-uts');
+    const { decisionId } = await decisionOf(
+      await post(
+        CUSTOM_ROUTER_DECIDE_PATH,
+        decideBody({ model: 'kilo-auto/custom/org/team' }),
+        {
+          authorization: `Bearer ${await utsToken({ org: ORG_ID })}`,
+          'X-KiloCode-OrganizationId': ORG_ID,
+        },
+        target
+      )
+    );
+    expect(findServingCustomRouter).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { type: 'org', id: ORG_ID },
+      'team'
+    );
+    expect(findEffectiveOrganizationMemberRole).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: USER_ID,
+      organizationId: ORG_ID,
+    });
+    const verified = await verifyAutoDecision(decisionId, DECISION_SECRET, Date.now());
+    expect(verified.ok && verified.payload.organizationId).toBe(ORG_ID);
+  });
+
+  it('bills an organization eval upload to the organization on a UTS token', async () => {
+    findCustomRouterById.mockResolvedValue(
+      customRouter({ ownerType: 'org', ownerId: ORG_ID, slug: 'team' })
+    );
+    findEffectiveOrganizationMemberRole.mockResolvedValue('billing_manager');
+    findOrganizationMemberBalanceRow.mockResolvedValue(null);
+    benchmarkFetch.mockResolvedValueOnce(Response.json({ score: 1 }));
+    const upload = {
+      routerId: ROUTER_ID,
+      engineIdentity: 'router:v3:abc',
+      entry: { kind: 'client', provider: 'ollama', model: 'qwen3:32b' },
+      variant: null,
+      caseId: 'case-1',
+      rep: 0,
+      output: 'done',
+      costUsd: 0,
+      durationMs: 1200,
+      exitCode: 0,
+      timedOut: false,
+    };
+    const res = await post(
+      CUSTOM_ROUTER_EVAL_RESULT_PATH,
+      upload,
+      {
+        authorization: `Bearer ${await utsToken({ scope: AUTO_ROUTING_UTS_SCOPES.evalResult, org: ORG_ID })}`,
+        'X-KiloCode-OrganizationId': ORG_ID,
+      },
+      utsEnv('legacy-and-uts')
+    );
+    expect(res.status).toBe(200);
+    const forwardedBody = benchmarkFetch.mock.calls
+      .filter(([url]) => new URL(url).pathname === CUSTOM_ROUTER_EVAL_RESULT_PATH)
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(forwardedBody).toHaveLength(1);
+    expect(forwardedBody[0]).toMatchObject({
+      routerId: ROUTER_ID,
+      caseId: upload.caseId,
+      ownerType: 'org',
+      ownerId: ORG_ID,
+      billing: { userId: USER_ID, organizationId: ORG_ID },
+    });
+  });
+
+  it('refuses every credential the route contract does not admit, without falling back', async () => {
+    const target = utsEnv('legacy-and-uts');
+    const cases = [
+      // The header names an organization the token is not bound to, and a bound token without one.
+      { token: await utsToken(), headers: { 'X-KiloCode-OrganizationId': ORG_ID }, status: 403 },
+      { token: await utsToken({ org: ORG_ID }), headers: {}, status: 403 },
+      {
+        token: await utsToken({ org: OTHER_ORG }),
+        headers: { 'X-KiloCode-OrganizationId': ORG_ID },
+        status: 403,
+      },
+      // Another operation's scope, another audience, and a client the registry does not allow.
+      {
+        token: await utsToken({ scope: AUTO_ROUTING_UTS_SCOPES.evalPlan }),
+        headers: {},
+        status: 403,
+      },
+      {
+        token: await utsToken({ aud: 'kilo-api', scope: 'kilo-api:profile.read' }),
+        headers: {},
+        status: 403,
+      },
+      { token: await utsToken({ client_id: 'kilo-web' }), headers: {}, status: 403 },
+      { token: await utsToken({ sid: FIXTURE_REVOKED_SESSION }), headers: {}, status: 401 },
+      { token: await fixture.mintWithUnknownKey({
+          aud: AUTO_ROUTING_UTS_AUDIENCE,
+          scope: AUTO_ROUTING_UTS_SCOPES.decide,
+          sub: USER_ID,
+        }), headers: {}, status: 401 },
+    ];
+    for (const { token, headers, status } of cases) {
+      const res = await post(
+        CUSTOM_ROUTER_DECIDE_PATH,
+        decideBody(),
+        { authorization: `Bearer ${token}`, ...headers },
+        target
+      );
+      expect(res.status).toBe(status);
+    }
+    expect(findServingCustomRouter).not.toHaveBeenCalled();
+    expect(classifyNormalizedInput).not.toHaveBeenCalled();
+  });
+
+  it('refuses a verified UTS subject with no account, and a blocked one', async () => {
+    const target = utsEnv('legacy-and-uts');
+    dbRows.user = [];
+    const missing = await post(
+      CUSTOM_ROUTER_DECIDE_PATH,
+      decideBody(),
+      { authorization: `Bearer ${await utsToken()}` },
+      target
+    );
+    expect(missing.status).toBe(401);
+    expect(await errorCode(missing)).toBe('unauthorized');
+    dbRows.user = [
+      {
+        ...spentBalanceUser(),
+        microdollars_used: 0,
+        blocked_at: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    const blocked = await post(
+      CUSTOM_ROUTER_DECIDE_PATH,
+      decideBody(),
+      { authorization: `Bearer ${await utsToken()}` },
+      target
+    );
+    expect(blocked.status).toBe(403);
+    expect(await errorCode(blocked)).toBe('forbidden');
+    expect(findServingCustomRouter).not.toHaveBeenCalled();
+  });
+
+  it('refuses the legacy bearer in uts-only mode', async () => {
+    const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {}, utsEnv('uts-only'));
+    expect(res.status).toBe(401);
+    expect(res.headers.get('www-authenticate')).toContain('invalid_token');
+  });
+
+  it('answers 503 with Retry-After while the feed is unavailable', async () => {
+    const unavailable = await createUtsFixture();
+    unavailable.setAvailable(false);
+    const gate = createUtsUserGate({
+      audience: AUTO_ROUTING_UTS_AUDIENCE,
+      routes: CUSTOM_ROUTER_UTS_ROUTES,
+    });
+    const caller = await authenticateCaller(
+      {
+        ...env,
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        WORKER_ENV: 'development',
+        UTS_FEED: unavailable.feed,
+      } as unknown as Env,
+      new Headers({
+        authorization: `Bearer ${await unavailable.mint({
+          aud: AUTO_ROUTING_UTS_AUDIENCE,
+          scope: AUTO_ROUTING_UTS_SCOPES.decide,
+          sub: USER_ID,
+        })}`,
+      }),
+      'decide',
+      undefined,
+      gate
+    );
+    expect(caller).toBeInstanceOf(Response);
+    expect((caller as Response).status).toBe(503);
+    expect((caller as Response).headers.get('retry-after')).not.toBeNull();
+  });
+
+  it('serves the UTS discovery document while the mode admits UTS', async () => {
+    const res = await app.request(
+      'https://auto-routing.example.com/.well-known/oauth-protected-resource',
+      {},
+      utsEnv('legacy-and-uts')
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      resource: 'http://localhost:8810',
+      authorization_servers: ['http://localhost:8800'],
+      bearer_methods_supported: ['header'],
+      scopes_supported: Object.values(AUTO_ROUTING_UTS_SCOPES),
+    });
   });
 });

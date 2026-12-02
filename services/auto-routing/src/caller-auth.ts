@@ -29,14 +29,17 @@ import {
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/organization-membership';
+import type { UtsUserGate } from '@kilocode/worker-uts-auth';
 import * as z from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { readAutoRoutingSecret } from './secrets';
 import {
   autoRoutingUserGate,
   userBearerEnv,
+  utsRouteOf,
   type AutoRoutingUtsEnv,
-  type UserRoute,
+  type CustomRouterRoute,
+  type UtsRouteName,
 } from './uts-route';
 
 export class CustomRouterError extends Error {
@@ -122,22 +125,36 @@ async function verifyCallerToken(
 export async function authenticateCaller(
   env: CallerEnv,
   headers: Headers,
-  route: UserRoute,
-  ctx?: SecretsExecutionContext
+  route: CustomRouterRoute,
+  ctx?: SecretsExecutionContext,
+  gate: UtsUserGate<UtsRouteName> = autoRoutingUserGate
 ): Promise<Caller | Response> {
   const token = extractBearerToken(headers.get('authorization'));
-  const credential = await autoRoutingUserGate.decide(token, userBearerEnv(env), route, promise =>
-    ctx?.waitUntil(promise)
+  const headerOrganizationId = headers.get(AUTO_ROUTING_ORGANIZATION_HEADER);
+  // The header selects the organization contract, so a token bound to another organization (or
+  // to none) is refused before any account or membership read.
+  const credential = await gate.decide(
+    token,
+    userBearerEnv(env),
+    utsRouteOf(route, headerOrganizationId),
+    promise => ctx?.waitUntil(promise),
+    headerOrganizationId ?? undefined
   );
   if (credential.kind === 'refused') return credential.response;
   let legacyPayload: KiloTokenPayload | undefined;
   let userId: string;
+  let organizationId: string | null;
   if (credential.kind === 'legacy') {
     if (!token) throw new CustomRouterError('unauthorized', 'Authentication required');
     legacyPayload = await verifyCallerToken(env, token, ctx);
     userId = legacyPayload.kiloUserId;
+    // The signed claim outranks the mutable header, as it does for every legacy Kilo bearer.
+    organizationId =
+      requestOrganizationId(legacyPayload.organizationId, headerOrganizationId) ?? null;
   } else {
     userId = credential.caller.userId;
+    // The gate already matched this against the header: the organization it names, or none.
+    organizationId = credential.caller.org;
   }
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 });
@@ -182,11 +199,6 @@ export async function authenticateCaller(
     });
   if (blacklisted) throw new CustomRouterError('forbidden', 'Access denied');
 
-  const organizationId =
-    requestOrganizationId(
-      legacyPayload?.organizationId,
-      headers.get(AUTO_ROUTING_ORGANIZATION_HEADER)
-    ) ?? null;
   let organizationRole: OrganizationRole | null = null;
   if (organizationId !== null) {
     if (!OrganizationIdSchema.safeParse(organizationId).success) {

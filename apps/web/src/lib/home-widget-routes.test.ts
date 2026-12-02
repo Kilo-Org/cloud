@@ -37,7 +37,12 @@ beforeEach(async () => {
   user = await insertTestUser();
   otherUser = await insertTestUser();
   identify(user, grant);
-  const data = buildHomeWidgetData({ userId: user.id, now: Date.now(), sessions: [] });
+  const data = buildHomeWidgetData({
+    userId: user.id,
+    organizationId: null,
+    now: Date.now(),
+    sessions: [],
+  });
   source.mockResolvedValue({
     ...data,
     home: buildHomeWidgetPresentation(data, Date.now()),
@@ -60,10 +65,7 @@ function widgetRows(rowToken: string) {
     .select()
     .from(user_activity_tokens)
     .where(
-      and(
-        eq(user_activity_tokens.token, rowToken),
-        eq(user_activity_tokens.kind, 'ios_widget')
-      )
+      and(eq(user_activity_tokens.token, rowToken), eq(user_activity_tokens.kind, 'ios_widget'))
     );
 }
 
@@ -162,9 +164,9 @@ describe('dedicated native widget routes', () => {
     });
     expect((await POST(post({ token, enabled: true }))).status).toBe(409);
     expect(
-      (await db.select().from(user_activity_tokens).where(eq(user_activity_tokens.token, token))).map(
-        row => row.kind
-      )
+      (
+        await db.select().from(user_activity_tokens).where(eq(user_activity_tokens.token, token))
+      ).map(row => row.kind)
     ).toEqual(['ios_activity']);
   });
 

@@ -64,9 +64,12 @@ export async function authenticateUtsHomeWidget(
     result.caller.clientId !== KILO_MOBILE_CLIENT_ID ||
     result.caller.actor !== null ||
     parsed.data.bot_user === true ||
-    parsed.data.req !== undefined ||
-    !WidgetGrantIdSchema.safeParse(parsed.data.sid).success
+    parsed.data.req !== undefined
   ) {
+    throw new TRPCError({ code: 'UNAUTHORIZED' });
+  }
+  const grantId = parsed.data.sid;
+  if (grantId === undefined || !WidgetGrantIdSchema.safeParse(grantId).success) {
     throw new TRPCError({ code: 'UNAUTHORIZED' });
   }
 
@@ -95,5 +98,5 @@ export async function authenticateUtsHomeWidget(
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
   }
-  return { userId, organizationId, grantId: parsed.data.sid };
+  return { userId, organizationId, grantId };
 }

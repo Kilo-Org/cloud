@@ -235,9 +235,24 @@ describe('glanceableDeliveryDeps widget targets', () => {
 
   it('delivers once per installation and never to a replaced grant row', async () => {
     fakeDb.rows = [
-      { id: 'row-old', token: 'widget-token', grant_id: 'old', updated_at: '2026-11-28T00:00:01.000Z' },
-      { id: 'row-new', token: 'widget-token', grant_id: 'new', updated_at: '2026-11-28T00:00:02.000Z' },
-      { id: 'row-legacy', token: 'legacy-token', grant_id: null, updated_at: '2026-11-28T00:00:00.000Z' },
+      {
+        id: 'row-old',
+        token: 'widget-token',
+        grant_id: 'old',
+        updated_at: '2026-11-28T00:00:01.000Z',
+      },
+      {
+        id: 'row-new',
+        token: 'widget-token',
+        grant_id: 'new',
+        updated_at: '2026-11-28T00:00:02.000Z',
+      },
+      {
+        id: 'row-legacy',
+        token: 'legacy-token',
+        grant_id: null,
+        updated_at: '2026-11-28T00:00:00.000Z',
+      },
     ];
     const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });

@@ -55,7 +55,7 @@ const UTS_WRITE_PATHS: ReadonlySet<string> = new Set([
   'rejectQuestion',
 ]);
 
-function utsIdentityFor(path: string, customerPath?: UtsCustomerPath): boolean {
+function utsIdentityFor(path: string, customerPath?: string): boolean {
   return customerPath === path || UTS_WRITE_PATHS.has(path);
 }
 

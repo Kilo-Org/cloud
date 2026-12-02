@@ -27,6 +27,14 @@ function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRo
   return { scope, requiresSession: true, org };
 }
 
+/** The personal or organization-bound route name for one forwarded operation. */
+function operationRouteName(
+  operation: 'sessions.read' | 'sessions.write',
+  organization: boolean
+): keyof typeof kiloApiOperationRoutes {
+  return organization ? `${operation}.org` : operation;
+}
+
 /**
  * One route per Cloud Agent control operation, and one for its organization-bound call. The
  * control-token exchange mints exactly one of these scopes per request; a personal token names no
@@ -253,13 +261,13 @@ export const authMiddleware = createMiddleware<HonoContext>(
         audience === 'kilo-api' ? (kiloApiWriteOperation ?? kiloApiReadOperation) : null;
       // A write grant may read the session it wrote to. The handler's ownership check limits the
       // read to that caller's session, and the grant widens to no other operation.
-      const kiloApiScopeRoute =
+      const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | null =
         kiloApiOperation === 'sessions.read' &&
         token !== null &&
         utsTokenScope(token) === 'kilo-api:cloud-agent.sessions.write'
           ? 'sessions.write'
           : kiloApiOperation;
-      if (audience === 'kilo-api' && kiloApiScopeRoute !== null && signedOrg !== undefined) {
+      if (audience === 'kilo-api' && kiloApiBaseRoute !== null && signedOrg !== undefined) {
         if (requestOrg !== undefined && requestOrg !== signedOrg) {
           return buildTrpcErrorResponse(
             403,
@@ -269,11 +277,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
         }
       }
       const kiloApiRoute =
-        kiloApiScopeRoute === null
+        kiloApiBaseRoute === null
           ? null
-          : signedOrg === undefined
-            ? kiloApiScopeRoute
-            : `${kiloApiScopeRoute}.org`;
+          : operationRouteName(kiloApiBaseRoute, signedOrg !== undefined);
       const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;
       const utsOrganization = signedOrg ?? requestOrg ?? undefined;
       if (

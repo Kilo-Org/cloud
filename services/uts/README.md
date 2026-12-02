@@ -207,14 +207,13 @@ cd services/uts-feed && pnpm exec wrangler dev --env local --persist-to ../../.w
 curl -s http://localhost:8801/.well-known/jwks.json
 ```
 
-A development run reads its runtime secrets (Deploys, "Runtime secrets") and the rotation job's
-`UTS_HYPERDRIVE_SWITCH_TOKEN` from a local bundle in place of STS: `UTS_LOCAL_SECRETS`, a JSON
-object of those names to non-empty values, served through the same bundle client
-(`src/secrets.ts`). Put it in a 0600 env file that `wrangler dev --env-file` reads, as the
-end-to-end scripts do. Unset, the run holds no secret, so each method that needs one is `off` or
-`misconfigured`; a value that is not such an object makes every secret read fail with an error that
-names the var and quotes no part of the value. Only development reads it, and only while `STS` is
-not bound; staging and production read `STS` alone. The standalone sign-in run
+A development run reads its runtime secrets (Deploys, "Runtime secrets") from a local bundle in
+place of STS: `UTS_LOCAL_SECRETS`, a JSON object of those names to non-empty values, served through
+the same bundle client (`src/secrets.ts`). Put it in a 0600 env file that `wrangler dev --env-file`
+reads, as the end-to-end scripts do. Unset, the run holds no secret, so each method that needs one
+is `off` or `misconfigured`. Invalid JSON fails secret reads with an error that names the variable
+without quoting its value. Only development reads it, and only while `STS` is not bound; staging
+and production read `STS` alone. The standalone sign-in run
 (`scripts/signin-e2e.ts`) needs `DEVICE_USER_CODE_KEY` inside `UTS_LOCAL_SECRETS` for its device
 grant steps.
 
@@ -585,9 +584,11 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
 - **Broker exchange** (`src/exchange/`, `grant_type=urn:ietf:params:oauth:grant-type:token-exchange`
   at `/token`): Kilo MCP authenticates with an STS bearer (audience `uts`, workload `kilo-mcp`,
   scope `uts:token-exchange`). The STS token is checked through the `StsCallerVerifier` port. The
-  deployed entry wires none until `@kilocode/verify` is on this branch, so the grant answers
-  `unsupported_grant_type` there and the metadata does not list it. The development entry checks
-  tokens of a local fake STS key set (`DEV_STS_JWKS_URL`, `src/dev-clients.ts`).
+  deployed entry wires the check against this environment's STS key set, so UTS offers the broker
+  exchange grant and lists `token-exchange` in its metadata once the identity store is bound;
+  Kilo MCP itself does not use the grant until its `KILO_MCP_AUTHORIZATION_SERVER` switches from
+  `legacy` to `uts`. The development entry checks tokens of a local fake STS key set
+  (`DEV_STS_JWKS_URL`, `src/dev-clients.ts`).
 
   The subject token is verified against signer keys held in isolate memory (`keys.ts`): a 5-minute
   copy, a re-read for an unknown `kid` at most every 10 seconds, and a copy under 1 hour old kept
@@ -1409,8 +1410,10 @@ proof names one). The web app calls `POST <issuer>/internal/...` with an STS tok
 - `/internal/app-events/read` and `/ack`: `uts:app-events.read`.
 
 Production admits the web app on exactly the two identity-import scopes above
-(`uts:accounts.import`, `uts:accounts.read`); every other `/internal/` route stays closed there,
-and production offers no exchange.
+(`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.
+The existing gates are unchanged: guided migration for the web app on its own scopes, web
+authority admission, and the bot-token policy allowlist. Its only exchange caller is the broker
+(`kilo-mcp`, scope `uts:token-exchange`), in every environment.
 
 The deployed token check uses `@kilocode/verify`. A missing identity-store binding or unavailable
 dependency is not a negative account check. The local development entry also accepts a stand-in
@@ -1960,7 +1963,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 |---|---|
 | `migrations/` | Ordered SQL migrations, `NNNN_name.sql` |
 | `scripts/migrator.ts` | Applies the migrations and records each file's SHA-256 |
-| `scripts/migrate.ts` | Command-line entry point for the migrator |
+| `scripts/migrate.sh` | Production migration launcher |
 | `scripts/connection.ts` | Connection rules for the admin login: plaintext to loopback only, otherwise verified TLS |
 | `scripts/platform-access.ts`, `scripts/check-platform-access.ts` | Deploy-time check of the platform roles |
 | `scripts/local-db.sh` | Local Postgres 17 container for development and tests |
@@ -2095,18 +2098,15 @@ are app (`IDENTITY_STORE`, `uts_app_a/b`), pat (`IDENTITY_STORE_PAT`, `uts_pat_a
   environment) and warns (`uts.login_rotation.retry`); a refusal waits 1 hour and logs an error
   (`uts.login_rotation.refused`).
 
-Secrets (decision Q88; nothing is provisioned before the rotation phase):
-
-| Name | Where | Value | Provisioned by |
-|---|---|---|---|
-| `UTS_HYPERDRIVE_SWITCH_TOKEN` | UTS STS bundle (`/workloads/uts`, policy `services/sts/policy/uts.yaml`, binding `STS` with caller `uts`) | Cloudflare API token of a dedicated account member, Hyperdrive edit only | A secret admin, per environment |
-| `uts_app_a` … `uts_reader_b` | `/db-switch/uts`, one secret per login | The first password of that login | Provisioning, per environment |
-
-Only `uts-rotation-<environment>` reads the seeds, through `ManagerClient.readLoginSeed`, with
-`readValue` on `/db-switch/uts` and nowhere else; the rotation phase grants it. No STS policy reads
-that folder (the `/db-switch` convention of design M8). The switch token stays in the STS bundle:
-the job sends it on every Cloudflare API call, the bundle is how a Worker gets its secrets, and
-moving it would widen the rotation identity's read grant beyond the seeds.
+When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_SEED_APP_A`,
+`UTS_DB_LOGIN_SEED_APP_B`, `UTS_DB_LOGIN_SEED_PAT_A`, `UTS_DB_LOGIN_SEED_PAT_B`,
+`UTS_DB_LOGIN_SEED_READER_A` and `UTS_DB_LOGIN_SEED_READER_B`. Put those seeds and the dedicated
+`UTS_HYPERDRIVE_SWITCH_TOKEN` only in the environment's `/workloads/uts-login-rotation` bundle.
+`STS_ROTATION` is a Worker-wide binding: the UTS Worker can read the bundle as `uts-login-rotation`.
+Only the rotation object uses that binding in code; the `uts` runtime bundle does not grant these
+credentials. This separates the STS policies, not the rotation object from the rest of the Worker.
+Rotation remains off. The manager login only submits rotation copies and checks their approval
+without reading back a value.
 
 The object reads a login's seed only when it holds no password for that login, or for a `lost`
 login. A secret admin deletes each seed once the job has rotated that login (the
@@ -2129,20 +2129,15 @@ rotated that login.
    config under load, with no failed query, must pass first (design trial check 4).
 3. **The switch token.** At provisioning, check the token with `GET /user/tokens/verify` and its
    policies: Hyperdrive edit only. The permission covers every Hyperdrive config in the account,
-   which is why the origins are pinned. With the real `uts-rotation-<environment>` identity, also
-   check the seed read: `GET /api/v4/secrets/<login>?projectId=<project>&environment=<slug>&secretPath=/db-switch/uts&viewSecretValue=true&expandSecretReferences=false&includeImports=false`
-   answers 200 with `secret.secretValue` for a seed that exists and 404 for one that does not, and
-   the same read of any other folder is refused.
+   which is why the origins are pinned. Check that `STS_ROTATION` can read the provisioned names
+   and that the normal `uts` bundle cannot read them. Never log the returned values.
 4. **The origins.** Pin the environment's direct host, port and database for each pool in
    `ORIGIN_PINS`.
 
-The job reads the switch token through the `STS` binding that `wrangler.jsonc` sets in both
-environments (Deploys, "Runtime secrets"); until `services/sts/policy/uts.yaml` lists the token,
-STS refuses the read and a run reports it.
-
 `pnpm exec tsx scripts/rotation-e2e.ts` runs the full a -> b -> a rotation locally: the mint Worker
 under `wrangler dev`, a stand-in manager and Cloudflare API on loopback (`UTS_E2E_PORT`, default
-9560, and +1 to +3), and a local Postgres (`UTS_E2E_ADMIN_URL`). Clients that loop queries must see
+9560, and +1 to +3), and a local Postgres (`UTS_E2E_ADMIN_URL`). It injects a synthetic rotation
+bundle through development-only `UTS_LOCAL_ROTATION_SECRETS`. Clients that loop queries must see
 no failure.
 
 ### Platform roles
@@ -2465,8 +2460,8 @@ passwords are synthetic, and the tests give the UTS logins a random password on 
 
 ```sh
 pnpm test                        # the suites that need no database
-pnpm db:up                       # start the container; prints UTS_MIGRATION_DATABASE_URL
-UTS_MIGRATION_DATABASE_URL=... pnpm db:migrate
+pnpm db:up                       # start the container
+pnpm db:migrate:local --apply    # omit --apply to inspect the pending list without writing
 pnpm test:postgres               # migrates a template database, then clones it per test file
 pnpm db:down
 ```
@@ -2486,15 +2481,47 @@ port.
 
 Migrations are plain SQL, not generated by drizzle-kit, because the identity store needs roles,
 grants, a partitioned table, an `xid8` column and stored functions, which drizzle-kit cannot
-express. The migrator runs each file in its own transaction as the database's admin login, over a
-connection made directly or through the Supabase session pooler (session mode, port 5432), never
-through Hyperdrive or the transaction pooler, and always with `sslmode=verify-full` and the Supabase
-CA (`Supabase Root 2021 CA`). It records each file with its SHA-256, and refuses to continue when
-an applied file changed, disappeared, or a new file sorts before an applied one. Add new files at
-the end; never edit an applied file.
+express. The migrator runs each file in its own transaction as the database's admin login. It
+records each file with its SHA-256, and refuses to continue when an applied file changed,
+disappeared, or a new file sorts before an applied one. Add new files at the end; never edit an
+applied file.
 
 An operator runs the migrator (design section 5.2): a break-glass read of the admin login's password
 from `/admin/identity-store`, approved by a secret admin, and a run that raises the same alert as
-SQL-editor use. The migrator and the access check refuse a host other than loopback unless the URL
-carries `sslmode=verify-full` and `sslrootcert=<Supabase CA file>`, and they accept no other URL
-parameter (`scripts/connection.ts`).
+SQL-editor use. The only supported production entry point is `scripts/migrate.sh` in the approved
+release checkout. Install the repository's pinned Node release (see `.nvmrc`) at the fixed,
+administrator-managed path `/usr/local/libexec/kilo/uts-migration-node`, and install the checkout's
+locked dependencies before running. The secure runner injects `UTS_MIGRATION_DATABASE_URL` without
+printing it. The launcher starts Node with a fixed executable and a clean environment containing
+only the credential and a fixed `PATH`; do not invoke the TypeScript module or a package runner
+directly in production. The URL must use the direct identity-store endpoint on port 5432, with
+`sslmode=verify-full` and `sslrootcert=<Supabase Root 2021 CA file>`. Do not use a pooler or
+Hyperdrive.
+
+Run the launcher from a fresh login shell on the operator machine.
+
+Before running, provision `~/.config/kilo/uts-migration-target.json` in the OS account's home
+directory, outside the checkout. The account must own the file and its parent directories under
+the home directory, and they must not be group- or world-writable. Do not use symlinks. The
+command does not accept a policy path override. Store `projectRef` and `caSha256` in this JSON
+file. Obtain the production identity-store project reference and root CA file from the provider's
+project settings, and record the lowercase SHA-256 of the exact PEM file bytes. Provision these
+pins independently of the credential URL; never derive them from it.
+
+First read the live ledger from the pinned database. `--status` is read-only, verifies the applied
+prefix against the release checkout, and prints each applied filename and SHA-256, then the ordered
+pending filenames. Stop on any mismatch. Approve the exact pending list for the window; use a
+reviewed release checkout ending at the approved migration, not one containing later changes.
+
+```sh
+./services/uts/scripts/migrate.sh --status
+./services/uts/scripts/migrate.sh --expect="$expected_migrations"
+./services/uts/scripts/migrate.sh --expect="$expected_migrations" --apply
+```
+
+The second command is a dry run. Dry run and apply both require the exact ordered pending list
+(`--expect=` for an empty list). Apply rechecks it under the migration lock and verifies the
+resulting ledger before printing applied names. Run `--status` again to record the final ledger.
+Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
+earlier migrations can have committed. Read the live ledger again and get approval for the new
+pending list before retrying; do not remove ledger rows or run unreviewed down SQL.

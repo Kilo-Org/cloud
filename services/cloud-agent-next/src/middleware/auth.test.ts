@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import {
   createUtsFixture,
@@ -237,6 +238,7 @@ describe('UTS session-reader admission', () => {
       c.json({
         scoped: c.get('utsSessionReaderUserId'),
         organization: c.get('utsSessionReaderOrganizationId'),
+        worktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
         userId: c.get('userId'),
         hasToken: c.get('authToken') !== undefined,
       })
@@ -530,6 +532,94 @@ describe('UTS session-reader admission', () => {
     }
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('accepts a live sole-worktree delete scope only on the enabled single POST', async () => {
+    const scope = 'cloud-agent-next:worktrees.delete-sole-session';
+    const path = '/trpc/deleteWorktree';
+    const options = {
+      path,
+      method: 'POST',
+      overrides: { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
+    };
+    const token = await mint({ scope });
+    const { response, secret } = await request(token, options);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ worktreeDeleteUserId: claims.sub, hasToken: false });
+    expect(validateKiloToken).not.toHaveBeenCalled();
+    expect(secret.get).not.toHaveBeenCalled();
+
+    for (const claims of [
+      { scope: 'cloud-agent-next:sessions.read' },
+      { scope, sid: FIXTURE_REVOKED_SESSION },
+      { scope, org: '11111111-1111-4111-8111-111111111111' },
+      { scope, client_id: 'kilo-cli' },
+    ]) {
+      expect([401, 403]).toContain((await request(await mint(claims), options)).response.status);
+    }
+    expect(validateKiloToken).not.toHaveBeenCalled();
+
+    for (const outside of [
+      { ...options, overrides: {} },
+      { ...options, method: 'GET' },
+      { ...options, path: `${path}?batch=1` },
+      { ...options, path: `${path},deleteSession?batch=1` },
+      { ...options, path: '/trpc/deleteHostedWorkspaceSession' },
+      { ...options, path: '/trpc/deleteSession' },
+    ]) {
+      expect((await request(token, outside)).response.status).toBe(401);
+    }
+
+    vi.mocked(validateKiloToken).mockResolvedValue({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+    const legacy = await request('legacy', options);
+    expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
+  });
+});
+
+describe('UTS resource metadata', () => {
+  const fixture = createUtsFixture();
+  const metadataBody = z.object({ scopes_supported: z.array(z.string()) });
+
+  async function advertisedScopes(overrides: Partial<Env>): Promise<string[]> {
+    const app = new Hono<HonoContext>();
+    app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
+    const response = await app.request('/.well-known/oauth-protected-resource', undefined, {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      ...overrides,
+    } as Env);
+    expect(response.status).toBe(200);
+    return metadataBody.parse(await response.json()).scopes_supported;
+  }
+
+  it.each<[Partial<Env>, string[]]>([
+    [{}, ['cloud-agent-next:sessions.read']],
+    [
+      { UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true' },
+      ['cloud-agent-next:sessions.read', 'cloud-agent-next:pending-interactions.read'],
+    ],
+    [
+      { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
+      ['cloud-agent-next:sessions.read', 'cloud-agent-next:worktrees.delete-sole-session'],
+    ],
+    [
+      {
+        UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
+        UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true',
+      },
+      [
+        'cloud-agent-next:sessions.read',
+        'cloud-agent-next:pending-interactions.read',
+        'cloud-agent-next:worktrees.delete-sole-session',
+      ],
+    ],
+  ])('advertises only the independently enabled scopes for %j', async (overrides, expected) => {
+    expect(await advertisedScopes(overrides)).toEqual(expected);
   });
 });
 

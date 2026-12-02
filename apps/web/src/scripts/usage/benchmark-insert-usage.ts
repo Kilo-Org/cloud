@@ -11,7 +11,7 @@ import type {
   UsageMetaData,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import stats from './stats.json';
-import { GatewayApiKindSchema } from '@kilocode/usage-contracts';
+import { GatewayApiKindSchema, RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
 
 const TOTAL_RECORDS = 100_000;
 
@@ -114,6 +114,7 @@ function generateRandomRecord(
   };
 
   const metadata: UsageMetaData = {
+    ...RoutingUsageMetadataSchema.parse({}),
     id,
     message_id: randomString(
       metaStats.message_id_avg_len,

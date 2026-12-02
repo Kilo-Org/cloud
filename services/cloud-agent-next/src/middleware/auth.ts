@@ -110,6 +110,12 @@ const allocationOffersRead = {
   org: 'required',
 } as const;
 
+const soleWorktreeDelete = {
+  scope: 'cloud-agent-next:worktrees.delete-sole-session',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
 /**
  * The read route a verified UTS identity may take today, and the organization the request names.
  * A named organization selects the organization-bound route, so the token's `org` must equal it.
@@ -134,7 +140,6 @@ function canonicalOrganizationId(value: string): string | null {
   const parsed = z.uuid().safeParse(value.toLowerCase());
   return parsed.success ? parsed.data : null;
 }
-
 const pendingInteractionsReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { getPendingInteractions: pendingInteractionsRead },
@@ -144,6 +149,17 @@ const allocationOffersReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { getSandboxSelectionOptions: allocationOffersRead },
 });
+
+const soleWorktreeDeleteReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { deleteWorktree: soleWorktreeDelete },
+});
+
+function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
+  return (
+    env.UTS_SOLE_WORKTREE_DELETE_ACCEPT === 'true' && env.USER_BEARER_ACCEPT === 'legacy-and-uts'
+  );
+}
 
 /** The scopes this deployment dispatches, so the metadata advertises only what a token can use. */
 function readerMetadataGate(env: HonoContext['Bindings']) {
@@ -156,6 +172,9 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   }
   if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
     routes.getSandboxSelectionOptions = allocationOffersRead;
+  }
+  if (acceptsSoleWorktreeDelete(env)) {
+    routes.deleteWorktree = soleWorktreeDelete;
   }
   return createUtsUserGate({ audience: 'cloud-agent-next', routes });
 }
@@ -191,7 +210,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
     const authHeader = c.req.header('authorization');
     const executionCtx = requestContext(c);
-    const pathname = new URL(c.req.url).pathname;
+    const url = new URL(c.req.url);
+    const { pathname } = url;
     const procedureName = extractProcedureName(pathname);
     const cloudAgentAuthorityAllowed =
       procedureName === 'prepareSession' ||
@@ -235,6 +255,11 @@ export const authMiddleware = createMiddleware<HonoContext>(
         kiloApiWriteSessionKey(procedureName) !== undefined
           ? 'sessions.write'
           : null;
+      const scopedDelete =
+        c.req.method === 'POST' &&
+        pathname === '/trpc/deleteWorktree' &&
+        url.search === '' &&
+        acceptsSoleWorktreeDelete(c.env);
       const claims =
         family === 'uts' && token !== null && (kiloApiWriteOperation || kiloApiReadOperation)
           ? readRoutingClaims(token)
@@ -267,7 +292,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;
       if (
         (acceptance === null || acceptance.uts) &&
-        (kiloApiRoute !== null ||
+        (kiloApiRoute !== null || scopedDelete ||
           (c.req.method === 'GET' &&
             (readRoute !== null || pendingInteractionsReadRoute || offersRead)))
       ) {
@@ -282,7 +307,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
                 waitUntil,
                 kiloApiRequestOrg
               )
-            : offersRead
+            : scopedDelete
+              ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
+              : offersRead
               ? await allocationOffersReaderGate.decide(
                   token,
                   env,
@@ -330,6 +357,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
             }
             c.set('utsAllocationOffersUserId', userId);
             c.set('utsAllocationOffersOrganizationId', org);
+          } else if (scopedDelete) {
+            c.set('utsSoleWorktreeDeleteUserId', userId);
           } else {
             // The handlers act for this user. The UTS token is never ctx.authToken: it is not a
             // Kilo credential, and code that verifies one must not receive it.

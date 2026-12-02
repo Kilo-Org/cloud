@@ -1408,9 +1408,9 @@ proof names one). The web app calls `POST <issuer>/internal/...` with an STS tok
 - `/internal/app-events/read` and `/ack`: `uts:app-events.read`.
 
 Production admits the web app on exactly the two identity-import scopes above
-(`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route:
-every other `/internal/` route stays closed there, and guided migration, web authority and
-bot-token minting keep their own separate gates. Its only exchange caller is the broker
+(`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.
+The existing gates are unchanged: guided migration for the web app on its own scopes, web
+authority admission, and the bot-token policy allowlist. Its only exchange caller is the broker
 (`kilo-mcp`, scope `uts:token-exchange`), in every environment.
 
 The deployed token check uses `@kilocode/verify`. A missing identity-store binding or unavailable

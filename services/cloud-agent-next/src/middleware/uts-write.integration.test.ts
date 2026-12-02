@@ -64,6 +64,7 @@ const fixture = await createUtsFixture();
 const env = {
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
   USER_BEARER_ACCEPT: 'legacy-and-uts',
+  UTS_KILO_API_WRITE_ACCEPT: 'true',
   ENVIRONMENT: 'development',
   UTS_FEED: fixture.feed,
   KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:3000',
@@ -81,6 +82,8 @@ app.use(
       authToken: c.get('authToken'),
       utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
       utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
+      utsWriteBearer: c.get('utsWriteBearer'),
+      utsAdmittedModelId: c.get('utsAdmittedModelId'),
       validatedSessionAccess: c.get('validatedSessionAccess'),
       request: c.req.raw,
     }),
@@ -97,7 +100,7 @@ async function writeBearer(organizationId = ORG_A) {
   });
 }
 
-async function post(path: string, bearer: string, input: Record<string, string>) {
+async function post(path: string, bearer: string, input: Record<string, string>, bindings = env) {
   const pending: Promise<unknown>[] = [];
   const response = await app.request(
     `/trpc/${path}`,
@@ -106,7 +109,7 @@ async function post(path: string, bearer: string, input: Record<string, string>)
       headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     },
-    env,
+    bindings,
     {
       waitUntil: promise => void pending.push(promise),
       passThroughOnException() {},
@@ -131,6 +134,24 @@ describe('UTS writes through auth, billing and tRPC', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.resetAllMocks();
+  });
+
+  it('keeps UTS writes off when only general UTS bearer admission is enabled', async () => {
+    const http = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', http);
+    const response = await post(
+      'answerPermission',
+      await writeBearer(),
+      {
+        sessionId: SESSION_A,
+        permissionId: 'perm',
+        response: 'reject',
+      },
+      { ...env, UTS_KILO_API_WRITE_ACCEPT: undefined }
+    );
+    expect(response.status).toBe(401);
+    expect(http).not.toHaveBeenCalled();
+    expect(answer).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -163,7 +184,12 @@ describe('UTS writes through auth, billing and tRPC', () => {
         Array.from({ length: 2 }, () => [
           'http://127.0.0.1:3000/api/cloud-agent-next/write-admission',
           `Bearer ${bearer}`,
-          { cloudAgentSessionId: SESSION_A, organizationId: ORG_A, requiresBalance: true },
+          {
+            cloudAgentSessionId: SESSION_A,
+            organizationId: ORG_A,
+            requiresBalance: true,
+            ...('model' in input && { modelId: input.model }),
+          },
         ])
       );
     }

@@ -31,6 +31,8 @@ import {
 import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../internal-service-auth.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { validateUtsWriteAdmission } from '../uts-write-admission.js';
+import { SendMessageV2Input } from '../router/schemas.js';
+import { fetchSessionMetadata } from '../session/metadata.js';
 
 const SESSION_SCOPED_MUTATIONS = new Set([
   'sendMessageV2',
@@ -119,16 +121,30 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         const response = projectSessionAccessHttpError(error);
         return buildTrpcErrorResponse(response.status, await response.text(), call.procedure);
       }
+      const requiresBalance = BALANCE_REQUIRED_MUTATIONS.has(call.procedure);
+      let modelId: string | undefined;
+      if (call.procedure === 'sendMessageV2') {
+        const send = SendMessageV2Input.safeParse(call.input);
+        if (!send.success)
+          return buildTrpcErrorResponse(400, 'Invalid request body', call.procedure);
+        modelId = 'payload' in send.data ? send.data.payload.model : send.data.model;
+        if (modelId === undefined) {
+          const metadata = await fetchSessionMetadata(c.env, userId, sessionId);
+          modelId = metadata?.agent?.model;
+        }
+      }
       const admission = await validateUtsWriteAdmission({
         env: c.env,
         bearer: utsWriteBearer,
         cloudAgentSessionId: sessionId,
         organizationId: access.organizationId,
-        requiresBalance: BALANCE_REQUIRED_MUTATIONS.has(call.procedure),
+        requiresBalance,
+        modelId,
       });
       if (!admission.success) {
         return buildTrpcErrorResponse(admission.status, admission.message, call.procedure);
       }
+      if (modelId !== undefined) c.set('utsAdmittedModelId', modelId);
       c.set('validatedSessionAccess', {
         kiloUserId: userId,
         cloudAgentSessionId: sessionId,

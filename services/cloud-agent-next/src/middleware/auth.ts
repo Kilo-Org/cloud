@@ -226,7 +226,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // request's organization through the handler's membership and ownership checks.
       const kiloApiReadOperation =
         c.req.method === 'GET' && readRoute !== null ? 'sessions.read' : null;
+      const utsWriteEnabled = c.env.UTS_KILO_API_WRITE_ACCEPT === 'true';
       const kiloApiWriteOperation =
+        utsWriteEnabled &&
         c.req.method === 'POST' &&
         procedureName !== null &&
         pathname === `/trpc/${procedureName}` &&
@@ -244,6 +246,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // sendMessage may look up the model through getSession before submitting a new turn.
       const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | null =
         kiloApiOperation === 'sessions.read' &&
+        utsWriteEnabled &&
         pathname === '/trpc/getSession' &&
         claims?.scope === 'kilo-api:cloud-agent.sessions.write'
           ? 'sessions.write'

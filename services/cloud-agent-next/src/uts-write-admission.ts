@@ -11,8 +11,8 @@ export async function validateUtsWriteAdmission(params: {
   cloudAgentSessionId: string;
   organizationId: string | null;
   requiresBalance: boolean;
+  modelId?: string;
 }): Promise<WriteAdmission> {
-  if (params.organizationId === null && !params.requiresBalance) return { success: true };
   const url = new URL(
     '/api/cloud-agent-next/write-admission',
     params.env.KILOCODE_BACKEND_BASE_URL || DEFAULT_BACKEND_URL
@@ -28,6 +28,7 @@ export async function validateUtsWriteAdmission(params: {
       cloudAgentSessionId: params.cloudAgentSessionId,
       organizationId: params.organizationId,
       requiresBalance: params.requiresBalance,
+      modelId: params.modelId,
     }),
   }).catch(() => null);
 

@@ -104,6 +104,7 @@ export async function answerWithAdmission(params: {
       cloudAgentSessionId: params.cloudAgentSessionId,
       organizationId: resolvedPayer.organizationId,
       requiresBalance: true,
+      modelId: dispatch.intent.agent?.model,
     });
     if (!admission.success) {
       return {
@@ -137,7 +138,13 @@ export async function answerWithAdmission(params: {
   };
   const admitted = await preflightAndAdmitPromptMessage(
     input,
-    { env: params.env, executionCtx: params.ctx, userId: params.userId, authToken },
+    {
+      env: params.env,
+      executionCtx: params.ctx,
+      userId: params.userId,
+      authToken,
+      ...(utsWriteBearer !== undefined && { utsWrite: true }),
+    },
     'kilo.answer',
     () =>
       withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneContinuationAdmissionResult>(

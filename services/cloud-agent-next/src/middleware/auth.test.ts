@@ -578,6 +578,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
         USER_BEARER_ACCEPT: 'legacy-and-uts',
         UTS_PREPARATION_READ_ACCEPT: 'true',
+        UTS_KILO_API_WRITE_ACCEPT: 'true',
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
       } as Env,

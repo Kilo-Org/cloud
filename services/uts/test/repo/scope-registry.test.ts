@@ -134,12 +134,16 @@ describe('the UTS scope registry', () => {
     expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({ status: 'allowed' });
   });
 
-  it('lets the browser extension request only the profile scope', () => {
+  it('limits extension grants to the profile and Cloud Agent scopes', () => {
     expect(
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.allowedClients.includes('kilo-extension'))
         .map(([scope]) => scope)
-    ).toEqual([KILO_API_PROFILE_READ_SCOPE]);
+    ).toEqual([
+      KILO_API_PROFILE_READ_SCOPE,
+      'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.sessions.write',
+    ]);
   });
 
   it('lets mobile bootstrap its account without granting unrelated Kilo API actions', () => {
@@ -152,6 +156,7 @@ describe('the UTS scope registry', () => {
     ).toEqual([
       KILO_API_PROFILE_READ_SCOPE,
       'kilo-api:organizations.read',
+      'kilo-api:cloud-agent.sessions.read',
       'kilo-api:home-widget.use',
     ]);
     expect(credentialScopeCheck('kilo-api:organizations.read', null)).toEqual({
@@ -378,6 +383,8 @@ describe('the UTS scope registry', () => {
       'kilo-api:auto-routing.read',
       'kilo-api:auto-routing.write',
       KILO_API_BENCHMARK_CATALOG_SCOPE,
+      'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.sessions.write',
       'kilo-api:credits.redeem',
       'kilo-api:feedback.write',
       'kilo-api:home-widget.use',

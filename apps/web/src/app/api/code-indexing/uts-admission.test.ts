@@ -55,7 +55,9 @@ jest.mock('@/lib/code-indexing/storage', () => {
     deletes: [] as unknown[],
     batches: [] as unknown[],
   };
+  const uploaded = new Map<string, string>();
   return {
+    __uploaded: uploaded,
     __calls: calls,
     getIndexStorage: () => ({
       getManifest: async (params: {
@@ -68,10 +70,12 @@ jest.mock('@/lib/code-indexing/storage', () => {
           organizationId: params.organizationId,
           projectId: params.projectId,
           gitBranch: params.gitBranch,
-          files: {},
-          totalFiles: 0,
+          files: Object.fromEntries(
+            [...uploaded].map(([filePath, fileHash]) => [fileHash, filePath])
+          ),
+          totalFiles: uploaded.size,
           lastUpdated: new Date().toISOString(),
-          totalLines: 0,
+          totalLines: uploaded.size,
           totalAILines: 0,
           percentageOfAILines: 0,
         };
@@ -82,11 +86,14 @@ jest.mock('@/lib/code-indexing/storage', () => {
       },
       delete: async (params: unknown) => {
         calls.deletes.push(params);
-        return 1;
+        const deleted = uploaded.size;
+        uploaded.clear();
+        return deleted;
       },
       deleteByFilePath: async () => {},
-      processBatch: async (batch: unknown) => {
+      processBatch: async (batch: { filePath: string; fileHash: string }[]) => {
         calls.batches.push(batch);
+        for (const chunk of batch) uploaded.set(chunk.filePath, chunk.fileHash);
       },
     }),
   };
@@ -115,6 +122,9 @@ const mockStorageCalls = jest.requireMock<{
     batches: unknown[];
   };
 }>('@/lib/code-indexing/storage').__calls;
+const mockUploaded = jest.requireMock<{ __uploaded: Map<string, string> }>(
+  '@/lib/code-indexing/storage'
+).__uploaded;
 
 let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
@@ -147,6 +157,7 @@ beforeEach(async () => {
     false
   );
   for (const list of Object.values(mockStorageCalls)) list.length = 0;
+  mockUploaded.clear();
 });
 
 afterEach(() => {
@@ -360,6 +371,62 @@ describe('code-indexing UTS admission', () => {
     expect(mockStorageCalls.batches.length).toBeGreaterThan(0);
     const firstBatch = mockStorageCalls.batches[0] as { organizationId: string }[];
     expect(firstBatch[0]?.organizationId).toBe(organization.id);
+  });
+
+  test('the managed sequence runs enabled, upsert, manifest, search and delete with five exact scopes', async () => {
+    const enabled = await enabledGet(
+      enabledRequest(
+        `?organizationId=${organization.id}`,
+        await token('kilo-api:indexing.enabled', organization.id)
+      )
+    );
+    expect(enabled.status).toBe(200);
+
+    const upserted = await upsertPut(
+      upsertRequest(await token('kilo-api:indexing.upsert', organization.id))
+    );
+    expect(upserted.status).toBe(200);
+
+    const manifest = await manifestGet(
+      new NextRequest(
+        `http://localhost:3000/api/code-indexing/manifest?organizationId=${organization.id}&projectId=project-1&gitBranch=main`,
+        {
+          headers: {
+            authorization: `Bearer ${await token('kilo-api:indexing.manifest', organization.id)}`,
+          },
+        }
+      )
+    );
+    expect(manifest.status).toBe(200);
+    await expect(manifest.json()).resolves.toMatchObject({
+      totalFiles: 1,
+      files: { 'hash-1': 'src/a.ts' },
+    });
+
+    const searched = await searchPost(
+      jsonRequest(
+        'http://localhost:3000/api/code-indexing/search',
+        { organizationId: organization.id, projectId: 'project-1', query: 'fixture' },
+        await token('kilo-api:indexing.search', organization.id)
+      )
+    );
+    expect(searched.status).toBe(200);
+
+    const deleted = await deletePost(
+      jsonRequest(
+        'http://localhost:3000/api/code-indexing/delete',
+        {
+          organizationId: organization.id,
+          projectId: 'project-1',
+          gitBranch: 'main',
+          filePaths: ['src/a.ts'],
+        },
+        await token('kilo-api:indexing.delete', organization.id),
+        { 'x-pathname': '/api/code-indexing/delete' }
+      )
+    );
+    expect(deleted.status).toBe(200);
+    await expect(deleted.json()).resolves.toMatchObject({ success: true, deletedFiles: 1 });
   });
 
   test('upsert refuses a multipart organization that changes the signed one before any write', async () => {

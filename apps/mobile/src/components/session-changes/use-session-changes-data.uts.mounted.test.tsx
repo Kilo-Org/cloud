@@ -103,17 +103,10 @@ it('loads a personal diff from a cold cache without a Web procedure', async () =
 
 it('leaves a legacy issuer without any session-diff action', async () => {
   issuer.usesUts = false;
-  fetchFixture.mockResolvedValueOnce(
-    Response.json({
-      success: true,
-      kiloSessionId: 'ses-1',
-      diff: { kind: 'value', files: [file] },
-    })
-  );
-  expect(await renderChanges()).toEqual({ kind: 'files', paths: ['src/a.ts'] });
-  expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([path]);
   const outcome = await renderChanges(false);
   await expect(waitFor(() => outcome.kind !== undefined)).rejects.toThrow();
+  expect(fetchFixture).not.toHaveBeenCalled();
+  expect(webDiff.reads).toBe(0);
 });
 
 it('renders a managed diff 404 as unavailable without retrying', async () => {

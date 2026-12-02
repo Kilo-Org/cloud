@@ -41,25 +41,32 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-// Auth middleware - validates customer token
-export const protectedProcedure = t.procedure.use(opts => {
-  if (opts.ctx.cloudAgentAuthority) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Cloud Agent authority only permits preparation',
-    });
-  }
-  if (!opts.ctx.userId || !opts.ctx.authToken) {
-    throw new TRPCError({
-      code: 'UNAUTHORIZED',
-      message: 'Authentication required',
-    });
-  }
-
-  return opts.next({
-    ctx: opts.ctx,
+function customerProcedure(utsPath?: 'getPreparationAttempts' | 'environment-build') {
+  return t.procedure.use(({ ctx, next, path }) => {
+    if (ctx.cloudAgentAuthority) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Cloud Agent authority only permits preparation',
+      });
+    }
+    const scopedRead =
+      utsPath === 'environment-build'
+        ? ctx.utsEnvironmentBuildReadUserId &&
+          PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] === true
+        : path === utsPath && ctx.utsSessionReaderUserId;
+    if (!scopedRead && (!ctx.userId || !ctx.authToken)) {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required',
+      });
+    }
+    return next({ ctx });
   });
-});
+}
+
+export const protectedProcedure = customerProcedure();
+export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
+export const personalEnvironmentBuildReadProcedure = customerProcedure('environment-build');
 
 /**
  * Protected procedure that additionally accepts a Cloud Agent parent authority
@@ -67,7 +74,7 @@ export const protectedProcedure = t.procedure.use(opts => {
  * current canonical parent authorization, and the target child's lineage before
  * the handler runs.
  */
-function managedProcedure(utsPath?: 'getSession') {
+function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (ctx.cloudAgentAuthority) {
       await assertCloudAgentManagementRequest({
@@ -93,33 +100,8 @@ function managedProcedure(utsPath?: 'getSession') {
 
 export const cloudAgentManagedProcedure = managedProcedure();
 export const cloudAgentSessionReadProcedure = managedProcedure('getSession');
-
-/**
- * The personal environment-build reads. A scoped browser-session identity the auth middleware
- * admitted on exactly these procedures needs no customer token; every other caller keeps the
- * customer path unchanged.
- */
-export const personalEnvironmentBuildReadProcedure = t.procedure.use(({ ctx, next, path }) => {
-  if (ctx.cloudAgentAuthority) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Cloud Agent authority only permits preparation',
-    });
-  }
-  if (ctx.utsEnvironmentBuildReadUserId === undefined) {
-    if (!ctx.userId || !ctx.authToken) {
-      throw new TRPCError({
-        code: 'UNAUTHORIZED',
-        message: 'Authentication required',
-      });
-    }
-    return next({ ctx });
-  }
-  if (PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] !== true) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent read scope mismatch' });
-  }
-  return next({ ctx });
-});
+export const cloudAgentPendingInteractionsReadProcedure =
+  managedProcedure('getPendingInteractions');
 
 export const cloudAgentAuthorityProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {

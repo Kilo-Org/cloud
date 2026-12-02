@@ -16,32 +16,51 @@ import {
   PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
 } from '../environment-build/personal-read.js';
 
-const SESSION_READER_PATH = '/trpc/getSession';
+const personalSessionRead = {
+  scope: 'cloud-agent-next:sessions.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
+const sessionReaderRoutes = {
+  getSession: personalSessionRead,
+  getPreparationAttempts: personalSessionRead,
+};
+
 const sessionReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
-  routes: {
-    getSession: {
-      scope: 'cloud-agent-next:sessions.read',
-      requiresSession: true,
-      org: 'forbidden',
-    },
-  },
+  routes: sessionReaderRoutes,
 });
 
+const pendingInteractionsReaderRoutes = {
+  ...sessionReaderRoutes,
+  getPendingInteractions: {
+    scope: 'cloud-agent-next:pending-interactions.read',
+    requiresSession: true,
+    org: 'forbidden',
+  },
+} as const;
+const pendingInteractionsReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: pendingInteractionsReaderRoutes,
+});
+
+const personalEnvironmentBuildRead = {
+  scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+const environmentBuildReaderRoutes = {
+  getEnvironmentBuildStatus: personalEnvironmentBuildRead,
+  getEnvironmentBuildLogs: personalEnvironmentBuildRead,
+};
 const environmentBuildReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
-  routes: {
-    getEnvironmentBuildStatus: {
-      scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
-      requiresSession: true,
-      org: 'forbidden',
-    },
-    getEnvironmentBuildLogs: {
-      scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
-      requiresSession: true,
-      org: 'forbidden',
-    },
-  },
+  routes: { ...sessionReaderRoutes, ...environmentBuildReaderRoutes },
+});
+const scopedReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { ...pendingInteractionsReaderRoutes, ...environmentBuildReaderRoutes },
 });
 
 function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
@@ -49,7 +68,16 @@ function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
 }
 
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
-  const response = sessionReaderGate.metadata(sessionReaderEnv(c.env));
+  const pending = c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+  const gate =
+    c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true'
+      ? pending
+        ? scopedReaderGate
+        : environmentBuildReaderGate
+      : pending
+        ? pendingInteractionsReaderGate
+        : sessionReaderGate;
+  const response = gate.metadata(sessionReaderEnv(c.env));
   return response.status === 404 ? c.notFound() : response;
 }
 
@@ -83,63 +111,46 @@ export const authMiddleware = createMiddleware<HonoContext>(
     let result: Awaited<ReturnType<typeof validateKiloToken>>;
     try {
       const mode = c.env.USER_BEARER_ACCEPT;
-      // The exact single read path matches tRPC's procedure, but never a mixed batch.
-      if (
-        mode &&
-        mode !== 'legacy-only' &&
-        c.req.method === 'GET' &&
-        pathname === SESSION_READER_PATH
-      ) {
-        const decision = await sessionReaderGate.decide(
+      // Only these exact, single GET paths may carry a scoped user identity into tRPC.
+      const sessionRead =
+        pathname === '/trpc/getSession'
+          ? 'getSession'
+          : pathname === '/trpc/getPreparationAttempts' &&
+              c.env.UTS_PREPARATION_READ_ACCEPT === 'true'
+            ? 'getPreparationAttempts'
+            : null;
+      const environmentBuildRead =
+        c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true'
+          ? PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname]
+          : undefined;
+      const scopedRead =
+        environmentBuildRead ??
+        (pathname === '/trpc/getPendingInteractions' &&
+        c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
+          ? 'getPendingInteractions'
+          : sessionRead);
+      if (mode && mode !== 'legacy-only' && c.req.method === 'GET' && scopedRead !== null) {
+        const decision = await scopedReaderGate.decide(
           extractBearerToken(authHeader ?? null),
           sessionReaderEnv(c.env),
-          'getSession',
+          scopedRead,
           promise => executionCtx?.waitUntil(promise)
         );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
             .warn('Session reader authentication refused');
-          return sessionReaderRefusal(decision.response, 'getSession');
+          return sessionReaderRefusal(decision.response, scopedRead);
         }
         if (decision.kind === 'uts') {
           // Keep the current app account check even while a block propagates to the UTS feed.
           const { userId } = decision.caller;
           const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
           if (!account || account.blocked) {
-            return buildTrpcErrorResponse(401, 'Invalid or expired token', 'getSession');
+            return buildTrpcErrorResponse(401, 'Invalid or expired token', scopedRead);
           }
-          c.set('utsSessionReaderUserId', userId);
-          return next();
-        }
-      }
-
-      // The two personal environment-build reads, each on its own exact GET path.
-      const environmentBuildRead =
-        c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true' && c.req.method === 'GET'
-          ? PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname]
-          : undefined;
-      if (mode && mode !== 'legacy-only' && environmentBuildRead !== undefined) {
-        const decision = await environmentBuildReaderGate.decide(
-          extractBearerToken(authHeader ?? null),
-          sessionReaderEnv(c.env),
-          environmentBuildRead,
-          promise => executionCtx?.waitUntil(promise)
-        );
-        if (decision.kind === 'refused') {
-          logger
-            .withFields({ reason: decision.reason })
-            .warn('Environment build reader authentication refused');
-          return sessionReaderRefusal(decision.response, environmentBuildRead);
-        }
-        if (decision.kind === 'uts') {
-          // The same app account check the session reader keeps.
-          const { userId } = decision.caller;
-          const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
-          if (!account || account.blocked) {
-            return buildTrpcErrorResponse(401, 'Invalid or expired token', environmentBuildRead);
-          }
-          c.set('utsEnvironmentBuildReadUserId', userId);
+          if (environmentBuildRead === undefined) c.set('utsSessionReaderUserId', userId);
+          else c.set('utsEnvironmentBuildReadUserId', userId);
           return next();
         }
       }

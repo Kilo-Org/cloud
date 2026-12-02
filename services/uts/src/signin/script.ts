@@ -54,6 +54,10 @@ const SCRIPT = `'use strict';
     const element = document.getElementById('status');
     if (element) element.textContent = message;
   };
+  // An operation that disables its controls registers how to release them: a page the browser
+  // restores from its history cache runs \`pageshow\` and asks each operation, never every button.
+  const restorations = [];
+  const onRestore = reset => restorations.push(reset);
 
   const RP_ID = document.body.dataset.rpId;
   const HOST = window.location.hostname;
@@ -176,6 +180,24 @@ const SCRIPT = `'use strict';
     return verified.data;
   };
 
+  // A refused decision, with whether the code is still pending: only then can the user try again.
+  const DECISION_ERRORS = {
+    no_session: 'Your sign-in ended. Enter the code again.',
+    unknown_code: 'That code is unknown or has expired. Check the code on your device.',
+    too_many_attempts: 'Too many wrong codes. Try again in an hour.',
+    session_changed: 'Your sign-in changed. Go back and enter the code again.',
+    gate_required: 'This sign-in needs a passkey check first. Try again.',
+    server_error: 'The decision did not go through. Try again.',
+    temporarily_unavailable: 'The decision did not go through. Try again in a moment.',
+  };
+  const DECISION_SETTLED = ['no_session', 'unknown_code', 'too_many_attempts', 'session_changed'];
+  const decisionFailure = data => {
+    const code = typeof data.error === 'string' ? data.error : 'failed';
+    const error = new Error(DECISION_ERRORS[code] || 'The decision did not go through.');
+    error.settled = DECISION_SETTLED.includes(code);
+    return error;
+  };
+
   const decide = async approve => {
     const element = document.getElementById('device-user-code');
     const decision = {
@@ -190,10 +212,7 @@ const SCRIPT = `'use strict';
       await assertion('step_up');
       result = await post(DECISION, decision);
     }
-    if (result.data.error === 'session_changed') {
-      throw new Error('Your sign-in changed. Go back and enter the code again.');
-    }
-    if (!result.ok) throw failure(result.data);
+    if (!result.ok) throw decisionFailure(result.data);
     return result.data.outcome;
   };
 
@@ -217,6 +236,7 @@ const SCRIPT = `'use strict';
         }
         status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
         element.disabled = false;
+        if (typeof element.focus === 'function') element.focus();
       }
     });
   };
@@ -233,14 +253,76 @@ const SCRIPT = `'use strict';
     await register(name);
     status('Passkey added.');
   });
-  on('device-approve', async () => {
-    await decide(true);
-    status('Device approved. You can return to your device.');
-  });
-  on('device-deny', async () => {
-    await decide(false);
-    status('Device sign-in denied.');
-  });
+  // The approval page's decision: Approve, Deny and sign out are one guarded state. All three
+  // are disabled while a decision or a sign-out is in flight, stay disabled once a decision
+  // settled, and come back only after a failure the user can retry or a restored page.
+  const deviceControls = ['device-approve', 'device-deny', 'device-sign-out']
+    .map(id => document.getElementById(id))
+    .filter(element => element !== null);
+  const deviceActions = document.getElementById('device-actions');
+  const signOutForm = document.getElementById('device-sign-out-form');
+  let deviceDecided = false;
+  let deviceInFlight = false;
+  const deviceSet = disabled => {
+    for (const element of deviceControls) element.disabled = disabled;
+  };
+  const deviceRelease = () => {
+    deviceInFlight = false;
+    if (!deviceDecided) deviceSet(false);
+    if (deviceActions) deviceActions.setAttribute('aria-busy', 'false');
+  };
+  const deviceSettle = () => {
+    deviceDecided = true;
+    for (const element of deviceControls) element.dataset.decided = 'true';
+  };
+  onRestore(deviceRelease);
+
+  const deviceDecision = async (approve, source) => {
+    if (deviceInFlight || deviceDecided) return;
+    deviceInFlight = true;
+    deviceSet(true);
+    if (deviceActions) deviceActions.setAttribute('aria-busy', 'true');
+    try {
+      const outcome = await decide(approve);
+      deviceSettle();
+      status(
+        outcome === 'approved'
+          ? 'Device approved. You can return to your device.'
+          : 'Device sign-in denied.'
+      );
+    } catch (error) {
+      const settled = error instanceof Error && error.settled === true;
+      if (error instanceof Error && error.message === UNAVAILABLE) {
+        showUnavailable();
+      } else {
+        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+      }
+      if (settled) deviceSettle();
+      else {
+        deviceRelease();
+        if (typeof source?.focus === 'function') source.focus();
+      }
+    } finally {
+      if (deviceActions) deviceActions.setAttribute('aria-busy', 'false');
+    }
+  };
+  for (const [id, approve] of [['device-approve', true], ['device-deny', false]]) {
+    const element = document.getElementById(id);
+    if (element) element.addEventListener('click', () => deviceDecision(approve, element));
+  }
+  // Signing out ends the session the decision is made in, so it is the same guarded state: no
+  // decision starts while its post is in flight, and a restored page releases all three.
+  if (signOutForm) {
+    signOutForm.addEventListener('submit', event => {
+      if (deviceInFlight || deviceDecided) {
+        event.preventDefault();
+        return;
+      }
+      deviceInFlight = true;
+      deviceSet(true);
+      if (deviceActions) deviceActions.setAttribute('aria-busy', 'true');
+    });
+  }
 
   // The tab's device code from a link (src/signin/device/continuation.ts). The fragment of
   // verification_uri_complete (\`#user_code=\`) or a continuation's handoff puts it in
@@ -363,28 +445,118 @@ const SCRIPT = `'use strict';
     });
   }
 
-  // The consent form's Allow button when the session needs the tier B passkey check first: the
-  // step-up runs, then the same button submits the form, which the page checked already.
+  // A form that posts a decision or a step: the browser leaves the page when the post succeeds,
+  // so locking it only matters while the post is in flight or when a failure returns the same
+  // page. The pressed button's choice is kept in a hidden field, because a disabled control is
+  // not part of the form's data; a restored page removes that field again, so it never adds a
+  // second choice to the next post. A restored page asks every operation to release its own
+  // controls (above); nothing here touches the document's buttons as a set.
+  const keepChoice = (form, submitter) => {
+    if (!submitter || typeof submitter.name !== 'string' || submitter.name === '') return null;
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = submitter.name;
+    input.value = submitter.value;
+    form.appendChild(input);
+    return input;
+  };
+  const dropChoice = choice => {
+    if (choice !== null && typeof choice.remove === 'function') choice.remove();
+  };
+  const lockForm = form => {
+    let locked = false;
+    let choice = null;
+    const release = () => {
+      locked = false;
+      dropChoice(choice);
+      choice = null;
+      form.removeAttribute('aria-busy');
+      for (const button of form.querySelectorAll('button')) button.disabled = false;
+    };
+    onRestore(release);
+    form.addEventListener('submit', event => {
+      if (locked) {
+        event.preventDefault();
+        return;
+      }
+      locked = true;
+      choice = keepChoice(form, event.submitter);
+      for (const button of form.querySelectorAll('button')) button.disabled = true;
+      form.setAttribute('aria-busy', 'true');
+    });
+  };
   const consentForm = document.getElementById('consent-form');
+  for (const form of document.querySelectorAll('form')) {
+    if (form === consentForm || form === signOutForm || !form.querySelector('button')) continue;
+    lockForm(form);
+  }
+  // Only a page the browser restored from its history cache releases anything; an ordinary
+  // \`pageshow\` runs on the first load, beside a submit it must not unlock.
+  window.addEventListener('pageshow', event => {
+    if (event && event.persisted === true) for (const reset of restorations) reset();
+  });
+
+  // The consent form's controls: allowing writes the consent and leaves for the app, denying
+  // answers with \`access_denied\`, so both are one decision. When the session needs the tier B
+  // passkey check first, Allow runs the step-up and then submits the form, which the page
+  // checked already. The choice is added to the form only at the final submission, so a
+  // cancelled step-up leaves nothing behind to duplicate it.
   if (consentForm) {
+    const controls = ['consent-allow', 'consent-deny']
+      .map(id => document.getElementById(id))
+      .filter(element => element !== null);
+    const enable = disabled => {
+      for (const element of controls) element.disabled = disabled;
+    };
+    let allowing = false;
+    let choice = null;
+    const release = () => {
+      allowing = false;
+      dropChoice(choice);
+      choice = null;
+      consentForm.removeAttribute('aria-busy');
+      enable(false);
+    };
+    onRestore(release);
+    const submitChoice = submitter => {
+      choice = keepChoice(consentForm, submitter);
+      consentForm.submit();
+    };
     consentForm.addEventListener('submit', async event => {
       const submitter = event.submitter;
-      if (!submitter || !submitter.hasAttribute('data-step-up')) return;
+      if (allowing) {
+        event.preventDefault();
+        return;
+      }
+      const stepUp = submitter !== null && submitter.hasAttribute('data-step-up');
       event.preventDefault();
-      submitter.disabled = true;
+      allowing = true;
+      enable(true);
+      consentForm.setAttribute('aria-busy', 'true');
+      if (!stepUp) {
+        submitChoice(submitter);
+        return;
+      }
+      // A box unticked between the two presses stops the second submit at validation, which
+      // fires \`invalid\` and no submit event; the page must not stay locked then.
+      const invalid = () => release();
+      consentForm.addEventListener('invalid', invalid, true);
       try {
         status('Confirm with your passkey.');
         await assertion('step_up');
         submitter.removeAttribute('data-step-up');
-        submitter.disabled = false;
+        release();
         consentForm.requestSubmit(submitter);
       } catch (error) {
+        release();
         if (error instanceof Error && error.message === UNAVAILABLE) {
           showUnavailable();
           return;
         }
         status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
-        submitter.disabled = false;
+        if (typeof submitter?.focus === 'function') submitter.focus();
+      } finally {
+        consentForm.removeEventListener('invalid', invalid, true);
       }
     });
   }

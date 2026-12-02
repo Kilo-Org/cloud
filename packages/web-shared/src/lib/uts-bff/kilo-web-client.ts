@@ -98,17 +98,13 @@ type AccountTokenTarget =
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
-  | { scope: CloudAgentReadScope; org?: never };
-
-/** The Cloud Agent reads whose credential names that service's canonical origin. */
-type CloudAgentReadScope =
-  | 'cloud-agent-next:sessions.read'
-  | 'cloud-agent-next:environment-build.read';
-
-const CLOUD_AGENT_READ_SCOPES: Readonly<Record<string, true>> = {
-  'cloud-agent-next:sessions.read': true,
-  'cloud-agent-next:environment-build.read': true,
-};
+  | {
+      scope:
+        | 'cloud-agent-next:sessions.read'
+        | 'cloud-agent-next:pending-interactions.read'
+        | 'cloud-agent-next:environment-build.read';
+      org?: never;
+    };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -399,7 +395,9 @@ export function createKiloWebClient(config: {
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
         const resource =
-          CLOUD_AGENT_READ_SCOPES[target.scope] === true
+          target.scope === 'cloud-agent-next:sessions.read' ||
+          target.scope === 'cloud-agent-next:pending-interactions.read' ||
+          target.scope === 'cloud-agent-next:environment-build.read'
             ? resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE)
             : target.scope === KILO_CHAT_USE_SCOPE
               ? resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE)

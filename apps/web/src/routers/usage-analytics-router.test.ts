@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 
-import { organization_memberships, usage_hourly_hours } from '@kilocode/db/schema';
+import {
+  organization_membership_removals,
+  organization_memberships,
+  organizations,
+  usage_hourly_hours,
+} from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  insertTestUser,
+  insertTestUserAndGoogleAuth,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
 import {
   insertUsageHourly,
@@ -1129,6 +1137,184 @@ describe('scopes', () => {
     test('allows the caller own id in the personal scope', async () => {
       await expect(summaryRequests({ userIds: [user.id] })).resolves.toBe(1);
     });
+  });
+});
+
+describe('resolveOrgUsers', () => {
+  async function createChildOrganization(name: string, parentId: string) {
+    const child = await createTestOrganization(name, user.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parentId })
+      .where(eq(organizations.id, child.id));
+    return child;
+  }
+
+  function legacyId(testUser: TestUser): string {
+    return `oauth/google:google-${testUser.id}`;
+  }
+
+  function resolvedUser(testUser: TestUser, id = testUser.id) {
+    return { id, name: testUser.google_user_name, email: testUser.google_user_email };
+  }
+
+  test('returns current child members and former child members who still belong to its parent', async () => {
+    const parent = await createTestOrganization('Parent', user.id, 0);
+    const child = await createChildOrganization('Selected child', parent.id);
+    const currentMember = await insertTestUserAndGoogleAuth({ google_user_name: 'Current member' });
+    const formerMember = await insertTestUserAndGoogleAuth({ google_user_name: 'Former member' });
+    await db.insert(organization_memberships).values([
+      { organization_id: child.id, kilo_user_id: currentMember.id, role: 'member' },
+      { organization_id: parent.id, kilo_user_id: formerMember.id, role: 'member' },
+      { organization_id: parent.id, kilo_user_id: other.id, role: 'billing_manager' },
+    ]);
+    await db.insert(organization_membership_removals).values({
+      organization_id: child.id,
+      kilo_user_id: formerMember.id,
+      previous_role: 'member',
+    });
+
+    await expect(
+      callerFor(other).resolveOrgUsers({
+        organizationIds: [child.id],
+        userIds: [
+          currentMember.id,
+          legacyId(formerMember),
+          formerMember.id,
+          legacyId(currentMember),
+        ],
+      })
+    ).resolves.toEqual({
+      users: [
+        resolvedUser(currentMember),
+        resolvedUser(formerMember, legacyId(formerMember)),
+        resolvedUser(formerMember),
+        resolvedUser(currentMember, legacyId(currentMember)),
+      ],
+    });
+    await expect(
+      callerFor().resolveOrgUsers({
+        organizationIds: [child.id],
+        userIds: [legacyId(formerMember)],
+      })
+    ).resolves.toEqual({ users: [resolvedUser(formerMember, legacyId(formerMember))] });
+  });
+
+  test('requires a removal from a selected child and current membership in its own parent', async () => {
+    const firstParent = await createTestOrganization('First parent', user.id, 0);
+    const secondParent = await createTestOrganization('Second parent', user.id, 0);
+    const firstChild = await createChildOrganization('First selected child', firstParent.id);
+    const secondChild = await createChildOrganization('Second selected child', secondParent.id);
+    const sibling = await createChildOrganization('Unselected sibling', firstParent.id);
+    const parentOnly = await insertTestUserAndGoogleAuth();
+    const removedFromSibling = await insertTestUserAndGoogleAuth();
+    const wrongParent = await insertTestUserAndGoogleAuth();
+    const formerMember = await insertTestUserAndGoogleAuth();
+    await db.insert(organization_memberships).values([
+      { organization_id: firstParent.id, kilo_user_id: parentOnly.id, role: 'member' },
+      { organization_id: firstParent.id, kilo_user_id: removedFromSibling.id, role: 'member' },
+      { organization_id: secondParent.id, kilo_user_id: wrongParent.id, role: 'member' },
+    ]);
+    await db.insert(organization_membership_removals).values([
+      { organization_id: sibling.id, kilo_user_id: removedFromSibling.id, previous_role: 'member' },
+      { organization_id: firstChild.id, kilo_user_id: wrongParent.id, previous_role: 'member' },
+      { organization_id: firstChild.id, kilo_user_id: formerMember.id, previous_role: 'member' },
+    ]);
+
+    await expect(
+      callerFor().resolveOrgUsers({
+        organizationIds: [firstChild.id, secondChild.id],
+        userIds: [parentOnly, removedFromSibling, wrongParent, formerMember].flatMap(member => [
+          member.id,
+          legacyId(member),
+        ]),
+      })
+    ).resolves.toEqual({ users: [] });
+  });
+
+  test('does not resolve a former member through a deleted parent', async () => {
+    const parent = await createTestOrganization('Deleted parent', other.id, 0);
+    const child = await createChildOrganization('Live child', parent.id);
+    const formerMember = await insertTestUserAndGoogleAuth();
+    await db.insert(organization_memberships).values({
+      organization_id: parent.id,
+      kilo_user_id: formerMember.id,
+      role: 'member',
+    });
+    await db.insert(organization_membership_removals).values({
+      organization_id: child.id,
+      kilo_user_id: formerMember.id,
+      previous_role: 'member',
+    });
+    const input = {
+      organizationIds: [child.id],
+      userIds: [formerMember.id, legacyId(formerMember)],
+    };
+    await expect(callerFor().resolveOrgUsers(input)).resolves.toEqual({
+      users: [resolvedUser(formerMember), resolvedUser(formerMember, legacyId(formerMember))],
+    });
+
+    await db.update(organizations).set({ deleted_at: NOW }).where(eq(organizations.id, parent.id));
+
+    await expect(callerFor().resolveOrgUsers(input)).resolves.toEqual({ users: [] });
+  });
+
+  test.each(['admin', 'member'] as const)(
+    'returns only the caller when they are an owner in one org but %s in another',
+    async role => {
+      const parent = await createTestOrganization('Parent', user.id, 0);
+      const child = await createChildOrganization('Selected child', parent.id);
+      const anotherOrg = await createTestOrganization('Another selected org', other.id, 0);
+      const formerMember = await insertTestUserAndGoogleAuth();
+      await db.insert(organization_memberships).values([
+        { organization_id: anotherOrg.id, kilo_user_id: user.id, role },
+        { organization_id: parent.id, kilo_user_id: formerMember.id, role: 'member' },
+      ]);
+      await db.insert(organization_membership_removals).values({
+        organization_id: child.id,
+        kilo_user_id: formerMember.id,
+        previous_role: 'member',
+      });
+
+      await expect(
+        callerFor().resolveOrgUsers({
+          organizationIds: [child.id, anotherOrg.id],
+          userIds: [user.id, other.id, formerMember.id, legacyId(formerMember)],
+        })
+      ).resolves.toEqual({ users: [resolvedUser(user)] });
+    }
+  );
+
+  test('requires access to every selected organization', async () => {
+    const org = await createTestOrganization('Caller organization', user.id, 0);
+    const inaccessibleOrg = await createTestOrganization('Inaccessible organization', other.id, 0);
+
+    await expect(
+      callerFor().resolveOrgUsers({
+        organizationIds: [org.id, inaccessibleOrg.id],
+        userIds: [user.id],
+      })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  test('does not use legacy aliases for self-only lookups', async () => {
+    const parent = await createTestOrganization('Parent', user.id, 0);
+    const child = await createChildOrganization('Selected child', parent.id);
+    const formerMember = await insertTestUserAndGoogleAuth();
+    const viewer = await insertTestUser({ id: legacyId(formerMember) });
+    await db.insert(organization_memberships).values([
+      { organization_id: parent.id, kilo_user_id: viewer.id, role: 'admin' },
+      { organization_id: parent.id, kilo_user_id: formerMember.id, role: 'member' },
+    ]);
+    await db.insert(organization_membership_removals).values({
+      organization_id: child.id,
+      kilo_user_id: formerMember.id,
+      previous_role: 'member',
+    });
+
+    await expect(
+      callerFor(viewer).resolveOrgUsers({ organizationIds: [child.id], userIds: [viewer.id] })
+    ).resolves.toEqual({ users: [] });
   });
 });
 

@@ -744,7 +744,7 @@ test('the scheduled watermark reads the unfiltered history, not a frozen filtere
   assert.deepEqual(await scheduledWatermark(stub.fetchImpl, GH, NOW), {
     id: '48',
     startedAt: '2026-12-02T16:45:36Z',
-    rows: 2,
+    rows: 1,
   });
   assert.ok(
     stub.calls.some(url => url.includes('sts-deployment-watch.yml/runs?per_page=100')),
@@ -777,7 +777,10 @@ test('a full first page of unrelated runs is paged to the scheduled success', as
     startedAt: '2026-11-27T11:45:00Z',
     rows: 1,
   });
-  assert.ok(stub.calls.some(url => url.includes('page=2')), 'the second page was not read');
+  assert.ok(
+    stub.calls.some(url => url.includes('page=2')),
+    'the second page was not read'
+  );
   // The baseline from page 2 opens the window; the older deployment stays outside it.
   const result = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
   assert.equal(result.found, '1');

@@ -36,7 +36,6 @@ const FEATURES = [
   'vscode-extension',
   'jetbrains-extension',
   'cli',
-  'autocomplete',
   'cloud-agent',
 ] as const satisfies ReadonlyArray<(typeof FEATURE_VALUES)[number]>;
 const MODES = ['code', 'build', 'architect', 'ask', 'debug', 'plan'] as const;

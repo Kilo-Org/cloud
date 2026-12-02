@@ -8,6 +8,7 @@
   "preview_urls": false,
   "observability": {
     "enabled": true,
+    "traces": { "enabled": false },
   },
   "logpush": true,
   "dev": {

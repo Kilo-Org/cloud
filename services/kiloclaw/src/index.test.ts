@@ -211,7 +211,10 @@ describe('controller google env validation', () => {
               stale: false,
               fetchedAt: '2026-01-01T00:00:00.000Z',
               secrets: {
-                GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET: { value: 'client-secret-fixture', version: 1 },
+                GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET: {
+                  value: 'client-secret-fixture',
+                  version: 1,
+                },
                 GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY: { value: 'key-fixture', version: 1 },
               },
               missing: [],

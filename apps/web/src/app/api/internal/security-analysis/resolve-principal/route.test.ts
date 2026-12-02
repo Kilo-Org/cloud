@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from 'jose';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import {
   agent_configs,
   github_app_installations,
@@ -11,15 +11,22 @@ import {
   platform_integrations,
   security_analysis_queue,
   security_findings,
+  work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import { JWKS_PATH, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import type * as StsContracts from '@kilocode/sts-contracts';
 import { UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type { verifyGitHubInstallationRepository as VerifyRepository } from '@/lib/integrations/platforms/github/adapter';
 import type { POST as PrincipalPost } from './route';
 import type { POST as LinkPost } from '../../work-grants/validate-link/route';
 
+jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
+  verifyGitHubInstallationRepository: jest.fn(),
+}));
+
+let verifyRepository: jest.MockedFunction<typeof VerifyRepository>;
 jest.mock('@/lib/internal-api-auth', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/internal-api-auth'),
   webStsDeployment: async () => ({
@@ -141,6 +148,10 @@ beforeAll(async () => {
     github_app_type: 'standard',
     github_connection_role: 'workflow',
   });
+  verifyRepository = jest.mocked((await import('@/lib/integrations/platforms/github/adapter')).verifyGitHubInstallationRepository);
+  verifyRepository.mockImplementation(async candidate =>
+    candidate.integrationId === integrationId && candidate.installationId === providerInstallationId &&
+    candidate.repositoryId === repository.id && candidate.repositoryFullName === repository.full_name);
   await db.insert(agent_configs).values(
     orgIds.map(owned_by_organization_id => ({
       ...(owned_by_organization_id === org
@@ -158,7 +169,6 @@ beforeAll(async () => {
       id,
       owned_by_organization_id: org,
       platform_integration_id: integrationId,
-      raw_data: sql`jsonb_build_object('github_repository_id', ${repository.id}::numeric)`,
       repo_full_name: 'fixture/repo',
       source: 'dependabot',
       source_id: id,
@@ -206,6 +216,19 @@ it('validates only the enrolled root on an active job under the actual owner', a
   expect((await request(requestBody)).status).toBe(204);
   const installation = eq(github_app_installations.id, installationId);
   const config = eq(agent_configs.id, configId);
+  const integration = eq(platform_integrations.id, integrationId);
+  try {
+    await db.update(platform_integrations).set({ github_connection_role: null }).where(integration);
+    expect((await request(requestBody)).status).toBe(204);
+    verifyRepository.mockResolvedValueOnce(false);
+    expect((await request(requestBody)).status).toBe(404);
+    expect(verifyRepository).toHaveBeenLastCalledWith({
+      integrationId, installationId: providerInstallationId, appType: 'standard',
+      repositoryId: repository.id, repositoryFullName: repository.full_name,
+    });
+  } finally {
+    await db.update(platform_integrations).set({ github_connection_role: 'workflow' }).where(integration);
+  }
   try {
     await db
       .update(github_app_installations)
@@ -267,22 +290,13 @@ it('validates only the enrolled root on an active job under the actual owner', a
   const revocation = { grant_id: rootGrantId, target: root };
   expect((await request(revocation)).status).toBe(404);
   try {
-    await db
-      .update(agent_configs)
-      .set({
-        is_enabled: false,
-        runtime_state: { uts_pending_work_grant_revocations: { [rootGrantId]: root } },
-      })
-      .where(config);
+    await db.insert(work_grant_root_retirements).values(revocation);
     expect((await request(revocation)).status).toBe(204);
     expect((await request(revocation, 'cloud-agent-next')).status).toBe(403);
     expect((await request({ ...revocation, target: requestBody.target })).status).toBe(400);
     expect((await request({ ...revocation, grant_id: randomUUID() })).status).toBe(404);
   } finally {
-    await db
-      .update(agent_configs)
-      .set({ is_enabled: true, runtime_state: securityLinkState })
-      .where(config);
+    await db.delete(work_grant_root_retirements).where(eq(work_grant_root_retirements.grant_id, rootGrantId));
   }
   expect((await request(requestBody, 'cloud-agent-next')).status).toBe(403);
   expect((await request(requestBody, 'uts', scope)).status).toBe(403);

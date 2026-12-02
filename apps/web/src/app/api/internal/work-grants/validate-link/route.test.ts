@@ -12,21 +12,30 @@ import {
   github_app_installations as installations,
   organizations,
   platform_integrations as integrations,
+  work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import { JWKS_PATH, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import type * as StsContracts from '@kilocode/sts-contracts';
 import { UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type * as GitLabAdapter from '@/lib/integrations/platforms/gitlab/adapter';
 import type { POST as LinkPost } from './route';
 
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   fetchGitLabMergeRequest: jest.fn(),
+  fetchGitLabProjectAccessLevel: jest.fn(),
+  GitLabAuthenticationError: jest.requireActual<typeof GitLabAdapter>('@/lib/integrations/platforms/gitlab/adapter').GitLabAuthenticationError,
 }));
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: async () => 'provider-fixture',
   getOrCreateProjectAccessToken: async () => null,
 }));
+jest.mock('@/lib/bot-users/bot-user-service', () => ({
+  getBotUserId: async () => 'fixture-review-bot-principal',
+}));
+
+let projectAccess: jest.MockedFunction<typeof GitLabAdapter.fetchGitLabProjectAccessLevel>;
 jest.mock('@/lib/code-reviews/dispatch/dispatch-pending-reviews', () => ({
   tryDispatchPendingReviews: async () => ({ dispatched: 0, notDispatched: 1, activeCount: 0 }),
 }));
@@ -343,7 +352,13 @@ beforeAll(async () => {
     target_branch: 'main',
   };
   // Load the webhook after Jest registers the stand-in for the forge adapter.
-  const { fetchGitLabMergeRequest } = await import('@/lib/integrations/platforms/gitlab/adapter');
+  const { fetchGitLabMergeRequest, fetchGitLabProjectAccessLevel } = await import('@/lib/integrations/platforms/gitlab/adapter');
+  projectAccess = jest.mocked(fetchGitLabProjectAccessLevel);
+  projectAccess.mockImplementation(async (_token, project, instance) => {
+    if (project === String(gitlabProject) && instance === gitlabInstance) return 30;
+    if (project === String(orgProject) && instance === undefined) return 30;
+    return null;
+  });
   const { handleMergeRequestCodeReview } =
     await import('@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler');
   jest
@@ -464,6 +479,9 @@ it('shares the GitLab webhook project allowlist regardless of stored mode', asyn
     expect(await getGitLabReviewProjectConfig(owner, gitlabProject)).toMatchObject({
       projectSelected: true,
     });
+    projectAccess.mockResolvedValueOnce(null);
+    await expectNotFound(gitlabQueued);
+    expect(projectAccess).toHaveBeenLastCalledWith('provider-fixture', String(gitlabProject), gitlabInstance);
     await expectValid(gitlabQueued);
   } finally {
     await db
@@ -557,15 +575,29 @@ it('preserves an installation root while excluding one repository and allows onl
       })
       .where(config);
     await expectNotFound(githubResumed);
-    await db
-      .update(agent_configs)
-      .set({ runtime_state: { uts_pending_work_grant_revocations: { [githubGrant]: githubRoot } } })
-      .where(config);
+    await db.insert(work_grant_root_retirements).values(revocation);
     await expectValid(revocation);
     await expectNotFound({ ...revocation, target: gitlabRoot });
     await expectNotFound({ ...revocation, grant_id: randomUUID() });
   } finally {
+    await db.delete(work_grant_root_retirements).where(eq(work_grant_root_retirements.grant_id, githubGrant));
     await db.update(agent_configs).set({ runtime_state: runtime }).where(config);
+  }
+});
+
+it('verifies an exact root retirement after its integration is gone', async () => {
+  const removedId = randomUUID();
+  const revocation = { grant_id: randomUUID(), target: `review-installation:${removedId}` };
+  try {
+    await db.transaction(async tx => {
+      await tx.insert(integrations).values({ id: removedId, owned_by_user_id: userId, platform: 'bitbucket', integration_type: 'workspace_access_token', integration_status: 'active' });
+      await tx.insert(work_grant_root_retirements).values(revocation);
+      await tx.delete(integrations).where(eq(integrations.id, removedId));
+    });
+    await expectValid(revocation);
+    await expectNotFound({ ...revocation, target: githubRoot });
+  } finally {
+    await db.delete(work_grant_root_retirements).where(eq(work_grant_root_retirements.grant_id, revocation.grant_id));
   }
 });
 

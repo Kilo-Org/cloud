@@ -1,10 +1,15 @@
 import { gitLabReviewProjectSelected } from '@/lib/agent-config/db/agent-configs';
+import { getBotUserId } from '@/lib/bot-users/bot-user-service';
+import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
+import { verifyGitHubInstallationRepository } from '@/lib/integrations/platforms/github/adapter';
+import { fetchGitLabProjectAccessLevel, GitLabAuthenticationError } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
   buildGitLabPlatformRepositoryId,
   GitLabInstanceUrlError,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { parseSecurityAgentConfig } from '@/lib/security-agent/core/constants';
+import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
   agent_configs,
   cloud_agent_code_review_attempts as attempts,
@@ -13,6 +18,7 @@ import {
   platform_integrations as integrations,
   security_analysis_queue as queue,
   security_findings as findings,
+  work_grant_root_retirements as retirements,
 } from '@kilocode/db/schema';
 import {
   UTS_WORK_GRANT_LINK_SCOPE,
@@ -20,6 +26,7 @@ import {
   WorkGrantRootRevokeSchema,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { TRPCError } from '@trpc/server';
 import { alias } from 'drizzle-orm/pg-core';
 import {
   and,
@@ -33,11 +40,12 @@ import {
   sql,
   type SQLWrapper,
 } from 'drizzle-orm';
-import type { z } from 'zod';
+import { z } from 'zod';
 
 const GRANTS = [{ scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
 const NO_STORE = { 'Cache-Control': 'no-store' };
 const laterAttempt = alias(attempts, 'later_attempt');
+const knownInstallation = alias(installations, 'known_installation');
 
 type WorkGrantLink = z.infer<typeof WorkGrantLinkSchema>;
 const LinkRequest = WorkGrantLinkSchema.or(WorkGrantRootRevokeSchema);
@@ -53,45 +61,23 @@ function repositoryNotExcluded(root: string, repositoryId: SQLWrapper) {
 }
 
 async function pendingRootRevocation(input: z.infer<typeof WorkGrantRootRevokeSchema>) {
-  const pending = sql`${agent_configs.runtime_state} -> 'uts_pending_work_grant_revocations' ->> ${input.grant_id} = ${input.target}`;
-  if (input.target.startsWith('security-config:')) {
-    const [match] = await db
-      .select({ id: agent_configs.id })
-      .from(agent_configs)
-      .where(
-        and(
-          eq(agent_configs.id, input.target.slice('security-config:'.length)),
-          eq(agent_configs.agent_type, 'security_scan'),
-          eq(agent_configs.platform, 'github'),
-          pending
-        )
-      )
-      .limit(1);
-    return match !== undefined;
-  }
   const [match] = await db
-    .select({ id: agent_configs.id })
-    .from(integrations)
-    .innerJoin(
-      agent_configs,
-      and(
-        eq(agent_configs.agent_type, 'code_review'),
-        eq(agent_configs.platform, integrations.platform),
-        sql`${agent_configs.owned_by_organization_id} IS NOT DISTINCT FROM ${integrations.owned_by_organization_id}`,
-        sql`${agent_configs.owned_by_user_id} IS NOT DISTINCT FROM ${integrations.owned_by_user_id}`
-      )
-    )
-    .where(and(eq(integrations.id, reviewIntegrationId(input.target)), pending))
+    .select({ id: retirements.grant_id })
+    .from(retirements)
+    .where(and(eq(retirements.grant_id, input.grant_id), eq(retirements.target, input.target)))
     .limit(1);
   return match !== undefined;
 }
 
 function activeGitHubInstallation() {
   return and(
-    eq(integrations.github_connection_role, 'workflow'),
+    eq(integrations.integration_type, 'app'),
+    isNull(integrations.suspended_at),
     isNull(integrations.github_disconnected_at),
     eq(installations.installation_id, integrations.platform_installation_id),
+    sql`${installations.github_app_type} = COALESCE(${integrations.github_app_type}, 'standard')`,
     eq(installations.lifecycle_state, 'active'),
+    isNull(installations.suspended_at),
     isNull(installations.auth_invalid_at),
     isNull(installations.deleted_at)
   );
@@ -99,10 +85,23 @@ function activeGitHubInstallation() {
 
 async function activeFinding(input: WorkGrantLink): Promise<boolean> {
   const [, findingId, attemptId] = input.target.split(':');
-  const repositoryId = sql`${findings.raw_data} -> 'github_repository_id'`;
+  const appType = sql<'standard' | 'lite'>`COALESCE(${integrations.github_app_type}, 'standard')`;
+  const repositoryId = sql<unknown>`jsonb_path_query_first(
+    CASE WHEN ${integrations.github_installation_id} IS NULL
+      THEN ${integrations.repositories} ELSE ${installations.repositories} END,
+    '$[*] ? (@.full_name == $name && @.id.type() == "number").id',
+    jsonb_build_object('name', ${findings.repo_full_name})
+  )`;
   const mode = sql`${agent_configs.config} ->> 'repository_selection_mode'`;
-  const [config] = await db
-    .select({ config: agent_configs.config })
+  const [match] = await db
+    .select({
+      config: agent_configs.config,
+      integrationId: integrations.id,
+      installationId: integrations.platform_installation_id,
+      appType,
+      repositoryFullName: findings.repo_full_name,
+      repositoryId,
+    })
     .from(findings)
     .innerJoin(queue, eq(queue.finding_id, findings.id))
     .innerJoin(
@@ -116,7 +115,7 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
         sql`${integrations.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`
       )
     )
-    .innerJoin(installations, eq(installations.id, integrations.github_installation_id))
+    .leftJoin(installations, eq(installations.id, integrations.github_installation_id))
     .innerJoin(
       agent_configs,
       and(
@@ -133,12 +132,25 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
         eq(findings.status, 'open'),
         sql`${queue.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
         sql`${queue.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`,
-        activeGitHubInstallation(),
-        sql`jsonb_typeof(${repositoryId}) = 'number' AND ${installations.repositories} @>
-          jsonb_build_array(jsonb_build_object('id', ${repositoryId}, 'full_name', ${findings.repo_full_name}))`,
+        or(
+          activeGitHubInstallation(),
+          and(
+            eq(integrations.integration_type, 'app'),
+            isNull(integrations.github_installation_id),
+            isNull(integrations.github_disconnected_at),
+            isNull(integrations.suspended_at),
+            notExists(db.select({ id: knownInstallation.id }).from(knownInstallation).where(and(
+              eq(knownInstallation.installation_id, integrations.platform_installation_id),
+              eq(knownInstallation.github_app_type, appType)
+            )))
+          )
+        ),
+        isNotNull(integrations.platform_installation_id),
+        or(eq(integrations.github_connection_role, 'workflow'), organizationWorkflowGitHubConnectionSql()),
+        sql`${repositoryId} IS NOT NULL`,
         sql`(${mode} IS NULL OR ${mode} = 'all' OR (${mode} = 'selected' AND
           (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${repositoryId})))`,
-        repositoryNotExcluded(input.root, sql`${findings.raw_data} ->> 'github_repository_id'`),
+        repositoryNotExcluded(input.root, sql`${repositoryId} #>> '{}'`),
         sql`${agent_configs.runtime_state} -> 'uts_work_grant_integrations' ->> ${input.root} = ${integrations.id}::text`,
         inArray(queue.queue_status, ['pending', 'running']),
         sql`encode(sha256(convert_to(${queue.claim_token}, 'UTF8')), 'hex') = ${attemptId}`,
@@ -151,7 +163,15 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
       )
     )
     .limit(1);
-  return config !== undefined && parseSecurityAgentConfig(config.config).auto_analysis_enabled;
+  if (!match?.installationId || !parseSecurityAgentConfig(match.config).auto_analysis_enabled) return false;
+  const id = z.number().int().positive().safeParse(match.repositoryId);
+  return id.success && await verifyGitHubInstallationRepository({
+    installationId: match.installationId,
+    integrationId: match.integrationId,
+    appType: match.appType,
+    repositoryId: id.data,
+    repositoryFullName: match.repositoryFullName,
+  });
 }
 
 function reviewRepositoryAccess() {
@@ -170,6 +190,7 @@ function reviewRepositoryAccess() {
     and(
       eq(integrations.platform, 'github'),
       activeGitHubInstallation(),
+      eq(integrations.github_connection_role, 'workflow'),
       sql`${numericId} IS NOT NULL`,
       sql`(${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${numericId}))
         OR ${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${id})))`,
@@ -196,6 +217,8 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
         THEN ${reviews.platform_project_id} END`,
       gitLabRepositoryId: sql<string | null>`CASE WHEN ${integrations.platform} = 'gitlab'
         THEN ${reviews.provider_repository_id} END`,
+      gitLabUserId: sql<string | null>`CASE WHEN ${integrations.platform} = 'gitlab'
+        THEN ${integrations.owned_by_user_id} END`,
     })
     .from(attempts)
     .innerJoin(reviews, eq(reviews.id, attempts.code_review_id))
@@ -265,14 +288,21 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
   if (!match) return false;
   if (match.gitLabProjectId === null) return true;
   try {
-    return (
-      buildGitLabPlatformRepositoryId({
-        instanceUrl: match.gitLabInstance ?? undefined,
-        projectId: match.gitLabProjectId,
-      }) === match.gitLabRepositoryId
-    );
+    const instanceUrl = match.gitLabInstance ?? undefined;
+    if (buildGitLabPlatformRepositoryId({ instanceUrl, projectId: match.gitLabProjectId }) !== match.gitLabRepositoryId) return false;
+    const userId = input.org === null ? match.gitLabUserId : await getBotUserId(input.org, 'code-review');
+    if (!userId) return false;
+    const token = await getValidGitLabToken({ id: integrationId, metadata: instanceUrl === undefined ? {} : { gitlab_instance_url: instanceUrl } }, {
+      userId,
+      ...(input.org === null ? {} : { organizationId: input.org }),
+    });
+    return (await fetchGitLabProjectAccessLevel(token, String(match.gitLabProjectId), instanceUrl)) !== null;
   } catch (error) {
-    if (error instanceof GitLabInstanceUrlError) return false;
+    if (
+      error instanceof GitLabInstanceUrlError ||
+      error instanceof GitLabAuthenticationError ||
+      (error instanceof TRPCError && (error.code === 'NOT_FOUND' || error.code === 'UNAUTHORIZED'))
+    ) return false;
     throw error;
   }
 }

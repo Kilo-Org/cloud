@@ -612,57 +612,6 @@ describe('security sync owner lease in PostgreSQL', () => {
     }
   });
 
-  it('attaches a verified immutable repository to a legacy finding without rebinding a recycled name', async () => {
-    const repo = `acme/identity-${randomUUID()}`;
-    const integrationId = await insertSyncIntegration(repo);
-    const provider = (id: number) =>
-      vi.stubGlobal('fetch', async (url: string) => {
-        if (url === `https://api.github.com/repositories/${id}`) {
-          return Response.json({ id, full_name: repo });
-        }
-        if (url === `https://api.github.com/repos/${repo}/dependabot/alerts?per_page=100`) {
-          return Response.json([relinkAlert]);
-        }
-        throw new Error('Unexpected fixture URL');
-      });
-    try {
-      stubRelinkFetch();
-      await syncOwner({
-        ...createSyncOwnerDeps(),
-        runId: 'legacy-finding-identity',
-        chunkIndex: 0,
-      });
-      const legacy = await readRelinkFinding(repo);
-      expect(legacy.raw_data?.github_repository_id).toBeUndefined();
-      provider(1);
-      await syncOwner({
-        ...createSyncOwnerDeps(),
-        runId: 'verified-finding-identity',
-        chunkIndex: 0,
-      });
-      expect(await readRelinkFinding(repo)).toMatchObject({
-        id: legacy.id,
-        raw_data: { github_repository_id: 1 },
-      });
-      await client.db
-        .update(platform_integrations)
-        .set({ repositories: [{ id: 2, full_name: repo, name: 'recycled', private: true }] })
-        .where(eq(platform_integrations.id, integrationId));
-      provider(2);
-      await syncOwner({
-        ...createSyncOwnerDeps(),
-        runId: 'recycled-finding-identity',
-        chunkIndex: 0,
-      });
-      expect(await readRelinkFinding(repo)).toMatchObject({
-        id: legacy.id,
-        raw_data: { github_repository_id: 1 },
-      });
-    } finally {
-      await cleanupRelink(repo, [integrationId]);
-    }
-  });
-
   it.each([
     ['empty canonical repositories', 'empty-repositories'],
     ['revoked canonical permissions', 'permissions'],

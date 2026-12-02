@@ -1,10 +1,11 @@
 const mockAuthorize = jest.fn();
 const mockAuth = jest.fn();
 const mockPermission = jest.fn();
+const mockRepository = jest.fn();
 
 jest.mock('@octokit/auth-app', () => ({ createAppAuth: jest.fn(() => mockAuth) }));
 jest.mock('@octokit/rest', () => ({
-  Octokit: jest.fn(() => ({ repos: { getCollaboratorPermissionLevel: mockPermission } })),
+  Octokit: jest.fn(() => ({ repos: { getCollaboratorPermissionLevel: mockPermission, get: mockRepository } })),
 }));
 jest.mock('./app-selector', () => ({ getGitHubAppCredentials: jest.fn() }));
 jest.mock('../../github/runtime-authorization', () => ({
@@ -18,6 +19,7 @@ import {
   getCollaboratorPermissionLevel,
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
+  verifyGitHubInstallationRepository,
 } from './adapter';
 import { GitHubRuntimeAuthorizationError } from '../../github/runtime-authorization';
 
@@ -58,6 +60,18 @@ describe('GitHub installation authorization', () => {
       'GitHub installation is unavailable for runtime use'
     );
     expect(mockAuth).not.toHaveBeenCalled();
+  });
+
+  it('requires a repository-scoped mint and a matching live ID at the stored checkout name', async () => {
+    const candidate = { installationId: 'installation-1', integrationId: 'pi_1', appType: 'standard' as const, repositoryId: 41, repositoryFullName: 'fixture/repo' };
+    mockRepository.mockResolvedValueOnce({ data: { id: 42, full_name: 'fixture/repo' } });
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(false);
+    expect(mockAuthorize).toHaveBeenCalledWith('installation-1', 'standard', 'pi_1', 'workflow');
+    expect(mockAuth).toHaveBeenCalledWith({ type: 'installation', repositoryIds: [41] });
+    mockRepository.mockResolvedValueOnce({ data: { id: 41, full_name: 'fixture/renamed' } });
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(false);
+    mockRepository.mockResolvedValueOnce({ data: { id: 41, full_name: 'fixture/repo' } });
+    await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(true);
   });
 
   it('uses default token authorization for collaborator permission lookups', async () => {

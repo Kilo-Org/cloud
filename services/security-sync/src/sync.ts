@@ -123,7 +123,7 @@ type ParsedSecurityFinding = {
   fixed_at: string | null;
   dependabot_html_url: string | null;
   first_detected_at: string;
-  raw_data: DependabotAlertRaw & { github_repository_id?: number };
+  raw_data: DependabotAlertRaw;
   cwe_ids: string[] | null;
   cvss_score: number | null;
   dependency_scope: 'development' | 'runtime' | null;
@@ -1102,43 +1102,7 @@ function mapDependabotStateToStatus(state: DependabotAlertState): SecurityFindin
   }
 }
 
-const GitHubRepositoryIdentity = z.object({
-  id: z.number().int().positive(),
-  full_name: z.string(),
-});
-
-async function verifyRepositoryIdentity(
-  token: string,
-  repoFullName: string,
-  expected: number | undefined
-) {
-  if (expected === undefined) return undefined;
-  const response = await fetch(`https://api.github.com/repositories/${expected}`, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'cloudflare-security-sync',
-    },
-    redirect: 'error',
-    signal: AbortSignal.timeout(5_000),
-  }).catch(() => null);
-  if (!response?.ok) {
-    await response?.body?.cancel();
-    return undefined;
-  }
-  const identity = GitHubRepositoryIdentity.safeParse(await response.json().catch(() => null));
-  return identity.success &&
-    identity.data.id === expected &&
-    identity.data.full_name === repoFullName
-    ? expected
-    : undefined;
-}
-
-function parseDependabotAlert(
-  alert: DependabotAlertRaw,
-  repositoryId: number | undefined
-): ParsedSecurityFinding {
+function parseDependabotAlert(alert: DependabotAlertRaw): ParsedSecurityFinding {
   const status = mapDependabotStateToStatus(alert.state);
 
   return {
@@ -1162,7 +1126,7 @@ function parseDependabotAlert(
     fixed_at: alert.fixed_at,
     dependabot_html_url: alert.html_url,
     first_detected_at: alert.created_at,
-    raw_data: repositoryId === undefined ? alert : { ...alert, github_repository_id: repositoryId },
+    raw_data: alert,
     cwe_ids: alert.security_advisory.cwes?.map(cwe => cwe.cwe_id) ?? null,
     cvss_score: alert.security_advisory.cvss?.score ?? null,
     dependency_scope: alert.dependency.scope ?? null,
@@ -1251,13 +1215,9 @@ async function upsertSecurityFinding(
 
   // Avoid WAL/TOAST churn on unchanged alerts. Metadata-only updates must not undo
   // a dismissal applied after the source fetch.
-  const repositoryIdentityKey = 'github_repository_id';
-  const sourceDataChangedPredicate = sql`(${security_findings.raw_data} - ${repositoryIdentityKey}::text)
-    IS DISTINCT FROM (EXCLUDED.${sql.identifier(security_findings.raw_data.name)} - ${repositoryIdentityKey}::text)`;
+  const sourceDataChangedPredicate = sql`${security_findings.raw_data} IS DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.raw_data.name)}`;
   const materialChangePredicate = sql`(
         ${sourceDataChangedPredicate}
-        OR ${security_findings.raw_data} -> ${repositoryIdentityKey}::text IS DISTINCT FROM
-          EXCLUDED.${sql.identifier(security_findings.raw_data.name)} -> ${repositoryIdentityKey}::text
         OR ${security_findings.sla_due_at} IS DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.sla_due_at.name)}
         OR ${security_findings.platform_integration_id} IS DISTINCT FROM EXCLUDED.${sql.identifier(security_findings.platform_integration_id.name)}
       )`;
@@ -1388,11 +1348,6 @@ async function upsertSecurityFinding(
         ${sql.identifier(security_findings.last_synced_at.name)} = now(),
         ${sql.identifier(security_findings.updated_at.name)} = now()
       WHERE EXISTS (SELECT 1 FROM existing_match) AND ${materialChangePredicate}
-        AND (
-          ${security_findings.raw_data} -> ${repositoryIdentityKey}::text IS NULL
-          OR ${security_findings.raw_data} -> ${repositoryIdentityKey}::text =
-            EXCLUDED.${sql.identifier(security_findings.raw_data.name)} -> ${repositoryIdentityKey}::text
-        )
       RETURNING
         ${security_findings.id} AS id,
         (xmax = 0) AS was_inserted,
@@ -2434,7 +2389,6 @@ export async function syncOwner(params: {
         runId,
         platformIntegrationId: config.platformIntegrationId,
         repoFullName: selectedRepoFullName,
-        repositoryId: config.repoNameToId.get(selectedRepoFullName),
         slaConfig: config.slaConfig,
         notificationPolicy,
         notificationRecipientUserIds,
@@ -2749,7 +2703,6 @@ async function syncRepo(params: {
   runId: string;
   platformIntegrationId: string;
   repoFullName: string;
-  repositoryId: number | undefined;
   slaConfig: SecurityAgentConfig;
   notificationPolicy: SecurityNotificationPolicy | null;
   notificationRecipientUserIds: string[];
@@ -2840,13 +2793,7 @@ async function syncRepo(params: {
 
   await clearIntegrationAuthInvalid(database, platformIntegrationId);
 
-  const verifiedRepositoryId =
-    fetchResult.alerts.length === 0
-      ? undefined
-      : await verifyRepositoryIdentity(token, repoFullName, params.repositoryId);
-  const findings = fetchResult.alerts.map(alert =>
-    parseDependabotAlert(alert, verifiedRepositoryId)
-  );
+  const findings = fetchResult.alerts.map(alert => parseDependabotAlert(alert));
   console.info(`Fetched ${fetchResult.alerts.length} alerts, parsed ${findings.length} findings`, {
     repo: repoFullName,
   });

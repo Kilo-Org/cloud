@@ -659,7 +659,7 @@ apps/web/src/routers/gitlab-router.ts	9fce93f28119d3f103e4d8189aaecd5effa14e5f4e
 apps/web/src/routers/kilo-pass-router.test.ts	336f4656178736332c0e47cb1c4ba28866e86bec4237d7d1b62582e062015259	none
 apps/web/src/routers/kilo-pass-router.ts	31ef126c306aea6f45bb7b8738908815afb335ecb20beebc153d0d31d0f9985d	none
 apps/web/src/routers/kiloclaw-billing-router.status.test.ts	052af03a6569cadf16e5237abe5592468259bb136cd695c9a9262f87591e370a	none
-apps/web/src/routers/kiloclaw-router.test.ts	09c70b806579bbcf5c688f00a721c1446a7b7ae75d2422445a11b16a177efa15	none
+apps/web/src/routers/kiloclaw-router.test.ts	df4920c753538c9cc3707e3d7fd4db1e065c76b7746d7226fa6f8a6227e96960	none
 apps/web/src/routers/kiloclaw-router.ts	0b6d427a4dfe8d65f85e9321e38c1237445513a40f05c48434546d510699401f	none
 apps/web/src/routers/kiloclaw-start-kilo-cli-run.test.ts	24e5108eeab62ceacfd73a5ab4fe827ac274a0bdaf3697c86806f76022fe67b9	none
 apps/web/src/routers/organizations/organization-admin-router.test.ts	d13f492dbbe8cd0d09e36ccd2bd211420a8026d762c0a5ed1d937c6239190d34	none

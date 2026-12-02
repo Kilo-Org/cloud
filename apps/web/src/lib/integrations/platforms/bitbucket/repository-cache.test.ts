@@ -30,7 +30,11 @@ import type {
 
 const mockFetchBitbucketRepositoriesFromTokenService =
   jest.fn<
-    (kiloUserId: string, organizationId?: string) => Promise<BitbucketRepositoryListResult>
+    (
+      kiloUserId: string,
+      organizationId?: string,
+      mint?: ForgeBrowserSession
+    ) => Promise<BitbucketRepositoryListResult>
   >();
 
 jest.mock('./token-service-client', () => ({

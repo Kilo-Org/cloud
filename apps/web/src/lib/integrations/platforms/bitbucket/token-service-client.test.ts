@@ -296,11 +296,7 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
     mockFetchResponse(new Response(null, { status: 403 }));
 
     await expect(
-      fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome(
-        'repository-list-user',
-        ORG,
-        session
-      )
+      fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome('repository-list-user', ORG, session)
     ).resolves.toEqual({ result: { status: 'not_connected' }, refusal: true });
   });
 
@@ -309,11 +305,7 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
     mockFetchResponse(jsonResponse({ status: 'not_connected' }));
 
     await expect(
-      fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome(
-        'repository-list-user',
-        ORG,
-        session
-      )
+      fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome('repository-list-user', ORG, session)
     ).resolves.toEqual({ result: { status: 'not_connected' }, refusal: false });
   });
 

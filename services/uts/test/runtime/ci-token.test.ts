@@ -633,7 +633,7 @@ describe('Gateway CI inference', () => {
     vi.useRealTimers();
   });
 
-  it('admits a workspace lease only at its attested Gateway destination and exact payer', async () => {
+  it.each([false, true])('admits only attested automation inference (repository source: %s)', async rooted => {
     const verify = await receiver();
     const authorizationId = crypto.randomUUID();
     const resourceId = `workspace_${authorizationId}`;
@@ -655,6 +655,7 @@ describe('Gateway CI inference', () => {
         env: config.environment,
         org: organizationId,
         workflow_grant: true,
+        ...(rooted ? { workflow_source: crypto.randomUUID() } : {}),
         workflow_root: crypto.randomUUID(),
         automation_runtime: true,
         target: resourceId,

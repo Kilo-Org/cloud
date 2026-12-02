@@ -274,7 +274,7 @@ describe('extension account session commitment', () => {
       throw new Error('expected a signed-in status');
     }
     const account = { grantId: signed.grantId, subject };
-    const rotated = `${UTS_REFRESH_TOKEN_PREFIX}${'C'.repeat(65)}`;
+    const rotated = `${UTS_REFRESH_TOKEN_PREFIX}${'A'.repeat(65)}`;
     const requests: URLSearchParams[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);

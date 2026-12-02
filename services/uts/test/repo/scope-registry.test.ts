@@ -525,7 +525,10 @@ describe('the UTS scope registry', () => {
 
 describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
-    'cloud-agent-next': ['cloud-agent-next:pending-interactions.read', 'cloud-agent-next:sessions.read'],
+    'cloud-agent-next': [
+      'cloud-agent-next:pending-interactions.read',
+      'cloud-agent-next:sessions.read',
+    ],
     'event-service': ['event-service:events.subscribe'],
     'kilo-chat': ['kilo-chat:chat.use'],
     'session-ingest': [

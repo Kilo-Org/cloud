@@ -31,7 +31,10 @@ export async function readScopedPendingInteractions(
   } catch (error) {
     if (error instanceof TRPCClientError) {
       if (error.data?.code === 'UNAUTHORIZED') {
-        throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' });
+        throw new TRPCError({
+          code: 'UNAUTHORIZED',
+          message: 'Browser session is no longer current',
+        });
       }
       if (error.data?.code === 'FORBIDDEN') {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' });

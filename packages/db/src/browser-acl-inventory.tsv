@@ -1595,7 +1595,7 @@ services/uts/test/db/signin.test.ts	295afd6842fabc9f86f4486ee6348a726f7c919c1d0a
 services/uts/test/db/subjects.test.ts	8a0581ec57d6bf38109ea22c5b98609469bdecd7355a11541fc30e487b402b22	none
 services/uts/test/db/third-party.test.ts	079fe2e08d0c2005bec21d8ea5e56883a0766e0828cfc2b94fe2977ce36e181d	none
 services/uts/test/db/web-sessions.test.ts	07e7ce74e35f79e876c9d7ab7849473e24206bfd0d7f34b70a8e18556998e7b6	none
-services/uts/test/repo/scope-registry.test.ts	f63c85ae1a0773c1e4602da95749e1fec340b70763772049df8cb1a535488563	none
+services/uts/test/repo/scope-registry.test.ts	10f75ce0ab5d2ddb48da608408d412264f05320289d38c31f14010e5686179a2	none
 services/uts/test/repo/scope-registry.ts	d42b9a2d7f429d3b6f88fc2cca84b9bd9f15321fcd506c0745119cb2abc95b27	none
 services/uts/test/repo/worker-configs.test.ts	902d93b3e215316f1a5baaab68bc038c53f9ece7af23ccbff8379fe3d6f33b08	none
 services/uts/test/repo/worker-configs.ts	9a76181367976fa59dea785e95690a7b48208de877ad61dd63cb7f0a8be4c899	none

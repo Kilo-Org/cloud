@@ -147,7 +147,9 @@ describe('the secrets copier table for kilo-ops', () => {
     }
 
     const { config } = readWorkerConfig(CONFIG_PATH);
-    expect(['sts', 'secrets-store']).toContain(config.vars?.SECRETS_SOURCE);
+    // Production admits only STS: the top-level profile has no source selector.
+    expect(config.vars?.ENVIRONMENT).toBe('production');
+    expect(config.vars).not.toHaveProperty('SECRETS_SOURCE');
     const sts = (config.services ?? []).find(service => service.binding === 'STS');
     expect(sts?.service, WORKLOAD).toBe('sts');
     expect(sts?.entrypoint, WORKLOAD).toBe('SecretsBroker');

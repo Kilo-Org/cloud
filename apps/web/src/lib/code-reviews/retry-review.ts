@@ -42,6 +42,7 @@ import {
   getValidGitLabToken,
 } from '@/lib/integrations/gitlab-service';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { gitLabReviewInstanceMatches } from './platform/gitlab-access';
 
 /**
  * Failure causes that cost one agent run to retry and nothing to diagnose,
@@ -134,6 +135,7 @@ export type CodeReviewRetryRefusalReason =
   | 'action_required'
   /** The owner switched Code Reviewer off. */
   | 'reviewer_disabled'
+  | 'gitlab_instance_unavailable'
   /** A manual Code Reviewer job runs only in local development. */
   | 'local_development_only'
   /** A newer push replaced this review; its head is not the pull request head. */
@@ -163,6 +165,13 @@ async function getRetryRefusal(
   const manualConfig = getManualCodeReviewConfig(review);
   if (manualConfig?.outputMode === 'kilo' && !isLocalCodeReviewDevelopmentEnabled()) {
     return 'local_development_only';
+  }
+  if (review.platform === PLATFORM.GITLAB && shouldPublishCodeReviewToProvider(review)) {
+    const integration = review.platform_integration_id
+      ? await getIntegrationById(review.platform_integration_id)
+      : null;
+    if (!integration || !gitLabReviewInstanceMatches(integration, review.gitlab_instance_url))
+      return 'gitlab_instance_unavailable';
   }
   if (manualConfig) return null;
 
@@ -335,11 +344,15 @@ async function finalizeRetryGateCheck(
   }
 
   if (platform === PLATFORM.GITLAB) {
+    if (
+      !review.gitlab_instance_url ||
+      !gitLabReviewInstanceMatches(integration, review.gitlab_instance_url)
+    )
+      return;
     const accessToken = review.platform_project_id
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
-    const metadata = integration.metadata as { gitlab_instance_url?: string } | null;
-    const instanceUrl = metadata?.gitlab_instance_url || 'https://gitlab.com';
+    const instanceUrl = review.gitlab_instance_url;
 
     await setCommitStatus(
       accessToken,
@@ -412,11 +425,15 @@ async function recreatePRGateCheck(review: CloudAgentCodeReview, actor: GitLabCr
   }
 
   if (platform === PLATFORM.GITLAB) {
+    if (
+      !review.gitlab_instance_url ||
+      !gitLabReviewInstanceMatches(integration, review.gitlab_instance_url)
+    )
+      return;
     const accessToken = review.platform_project_id
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
-    const metadata = integration.metadata as { gitlab_instance_url?: string } | null;
-    const instanceUrl = metadata?.gitlab_instance_url || 'https://gitlab.com';
+    const instanceUrl = review.gitlab_instance_url;
 
     await setCommitStatus(
       accessToken,

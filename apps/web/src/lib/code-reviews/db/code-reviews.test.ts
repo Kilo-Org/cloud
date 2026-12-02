@@ -534,19 +534,20 @@ describe('review identity', () => {
     const secondIdentity = 'https://gitlab-b.example.com/-/projects/42';
     const insert = (
       providerRepositoryId?: string,
-      gitLabInstanceUrl = 'https://gitlab-a.example.com'
+      gitLabInstanceUrl: string | null = 'https://gitlab-a.example.com',
+      headSha = 'shared-head'
     ) =>
       createCodeReview({
         ...scope,
         providerRepositoryId,
-        gitLabInstanceUrl,
+        gitLabInstanceUrl: gitLabInstanceUrl ?? undefined,
         platformProjectId: 42,
         prUrl: 'https://gitlab.example.com/group/repo/-/merge_requests/24',
         prTitle: 'GitLab repository identity',
         prAuthor: 'gitlab-user',
         baseRef: 'main',
         headRef: 'feature',
-        headSha: 'shared-head',
+        headSha,
       });
     const legacyId = await insert();
     createdReviewIds.push(legacyId);
@@ -584,6 +585,11 @@ describe('review identity', () => {
       headSha: 'verified-head',
     });
     expect(cancelled.map(row => row.id)).toEqual([legacyId]);
+    const [legacyLedger] = await db
+      .select({ status: operation_ledgers.status })
+      .from(operation_ledgers)
+      .where(eq(operation_ledgers.operation_key, `review:${legacyId}`));
+    expect(legacyLedger?.status).toBe('superseded');
     createdReviewIds.push(firstId);
     expect(await cancelSupersededReviewsForPR(legacy, 'other-head')).toEqual([]);
     const secondId = await insert(secondIdentity, 'https://gitlab-b.example.com');
@@ -594,6 +600,10 @@ describe('review identity', () => {
     expect(
       await findExistingReview({ ...scope, providerRepositoryId: secondIdentity }, 'shared-head')
     ).toMatchObject({ id: secondId, status: 'pending' });
+    const historicalId = await insert(undefined, null, 'historical-head');
+    createdReviewIds.push(historicalId);
+    await updateCodeReviewStatus(historicalId, 'failed');
+    await expect(resetCodeReviewForRetry(historicalId)).resolves.toBe(0);
   });
 
   it('persists Bitbucket reviews with the immutable provider repository UUID', async () => {

@@ -35,6 +35,7 @@ import {
 } from '@/lib/integrations/gitlab-service';
 import type { GitLabCredentialActor } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { gitLabReviewInstanceMatches } from '@/lib/code-reviews/platform/gitlab-access';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { CodeReviewPlatformSchema } from '@/lib/code-reviews/core/schemas';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -89,6 +90,8 @@ function retryRefusalMessage(reason: CodeReviewRetryRefusalReason): string {
       return 'Local Code Reviewer jobs can only be retried in local development.';
     case 'action_required':
       return 'Code Reviewer is disabled because configuration needs attention. Fix settings, enable Code Reviewer again, then retry this review.';
+    case 'gitlab_instance_unavailable':
+      return 'This review cannot be retried because its original GitLab instance is unknown or no longer connected.';
     case 'reviewer_disabled':
       return 'Enable Code Reviewer before retrying this review.';
     case 'superseded':
@@ -133,11 +136,15 @@ async function cancelPRGateCheck(review: CloudAgentCodeReview, actor: GitLabCred
       `[cancel] Finalized check run for ${review.repo_full_name}#${review.pr_number}`
     );
   } else if (platform === PLATFORM.GITLAB) {
+    if (
+      !review.gitlab_instance_url ||
+      !gitLabReviewInstanceMatches(integration, review.gitlab_instance_url)
+    )
+      return;
     const accessToken = review.platform_project_id
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
-    const metadata = integration.metadata as { gitlab_instance_url?: string } | null;
-    const instanceUrl = metadata?.gitlab_instance_url || 'https://gitlab.com';
+    const instanceUrl = review.gitlab_instance_url;
 
     await setCommitStatus(
       accessToken,

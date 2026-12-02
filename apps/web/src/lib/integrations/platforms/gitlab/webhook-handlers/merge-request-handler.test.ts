@@ -194,7 +194,7 @@ describe('project-bound GitLab webhook reviews', () => {
   const payload = mergeRequestPayload();
   payload.object_attributes = {
     ...payload.object_attributes,
-    action: 'open',
+    action: 'update',
     url: `${instanceUrl}/acme/widgets/-/merge_requests/42`,
     source_project_id: 999,
   };
@@ -218,7 +218,8 @@ describe('project-bound GitLab webhook reviews', () => {
     });
   });
 
-  it('records the canonical repository identity and fork checkout for a verified request', async () => {
+  it('records the verified fork checkout even when the first verified update is a merge commit', async () => {
+    mockIsMergeCommit.mockResolvedValue(true);
     mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
 
     const response = await handleMergeRequestCodeReview(payload, row, binding);
@@ -298,6 +299,27 @@ describe('shouldSkipUpdateForMergeCommit', () => {
 });
 
 describe('handleMergeRequestCodeReview', () => {
+  it('acknowledges a legacy delivery already recorded before instance provenance was stored', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: { selected_repository_ids: [123] },
+    });
+    mockFindExistingReview.mockImplementation(async scope =>
+      scope.gitLabInstanceUrl === undefined && scope.providerRepositoryId === null
+        ? { id: 'historical-review', session_id: null, gitlab_instance_url: null }
+        : null
+    );
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ reviewId: 'historical-review' });
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
   it('cancels superseded DB rows, interrupts queued/running only, and creates the new review', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({

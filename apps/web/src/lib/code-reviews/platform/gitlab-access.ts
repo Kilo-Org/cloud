@@ -7,6 +7,16 @@ import {
   getValidGitLabToken,
 } from '@/lib/integrations/gitlab-service';
 
+export function gitLabReviewInstanceMatches(
+  integration: PlatformIntegration,
+  expectedInstanceUrl: string | null | undefined
+): boolean {
+  return (
+    !!expectedInstanceUrl &&
+    normalizeGitLabInstanceUrl(getGitLabInstanceUrl(integration)) === expectedInstanceUrl
+  );
+}
+
 /**
  * Resolves a GitLab access token for a review's project.
  * Uses the exact project credential when a project ID is present.
@@ -16,11 +26,8 @@ export async function resolveGitLabAccessToken(
   projectId: number | null,
   expectedInstanceUrl?: string | null
 ): Promise<string> {
-  if (
-    expectedInstanceUrl &&
-    normalizeGitLabInstanceUrl(getGitLabInstanceUrl(integration)) !== expectedInstanceUrl
-  ) {
-    throw new Error('GitLab integration has moved to a different instance');
+  if (!gitLabReviewInstanceMatches(integration, expectedInstanceUrl)) {
+    throw new Error('GitLab review instance is unknown or no longer connected');
   }
   let userId: string;
   let organizationId: string | undefined;

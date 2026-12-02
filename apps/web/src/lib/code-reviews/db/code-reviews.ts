@@ -415,6 +415,7 @@ export async function createVerifiedGitLabWebhookReview(
       .returning({ id: cloud_agent_code_reviews.id });
     return { reviewId: review.id, cancelled };
   });
+  await settleCancelledReviews(result.cancelled, 'superseded');
   await admitCodeReviewLedgerRow({
     reviewId: result.reviewId,
     userId: params.owner.userId,
@@ -2067,6 +2068,7 @@ export async function resetCodeReviewForRetry(reviewId: string): Promise<number>
         and(
           eq(cloud_agent_code_reviews.id, reviewId),
           inArray(cloud_agent_code_reviews.status, ['failed', 'cancelled', 'interrupted']),
+          sql`NOT (${cloud_agent_code_reviews.platform} = 'gitlab' AND ${cloud_agent_code_reviews.gitlab_instance_url} IS NULL AND ${providerPublishingCondition()})`,
           // Null-safe: 'superseded' reviews stay retired even though 'cancelled' is in
           // the retriggable status list.
           sql`${cloud_agent_code_reviews.terminal_reason} IS DISTINCT FROM 'superseded'`

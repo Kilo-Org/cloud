@@ -255,32 +255,23 @@ export async function handleMergeRequestCodeReview(
       providerRepositoryId: providerRepositoryId ?? null,
       gitLabInstanceUrl: instanceUrl,
     } satisfies ReviewScope;
+    const dedupScope = providerRepositoryId
+      ? reviewScope
+      : { ...reviewScope, gitLabInstanceUrl: undefined };
 
     // Skip merge commits on update (e.g. merging base branch into feature branch).
     // Runs before cancellation so that an in-flight review at an earlier SHA is preserved:
     // a merge commit introduces no new feature work and should not supersede the existing review.
     if (
-      await shouldSkipUpdateForMergeCommit({
+      !binding &&
+      (await shouldSkipUpdateForMergeCommit({
         action: mr.action,
         check: async () => {
-          if (binding && boundAccessToken) {
-            return isMergeCommit(
-              boundAccessToken,
-              mr.source_project_id,
-              headSha,
-              binding.instanceUrl
-            );
-          }
-          const integrationForCheck = await getIntegrationById(integration.id);
-          if (!integrationForCheck) return false;
-          const checkMetadata = integrationForCheck.metadata as {
-            gitlab_instance_url?: string;
-          } | null;
-          const checkInstanceUrl = checkMetadata?.gitlab_instance_url || 'https://gitlab.com';
-          const accessToken = await getValidGitLabToken(integrationForCheck, credentialActor);
-          return isMergeCommit(accessToken, mr.source_project_id, headSha, checkInstanceUrl);
+          if (!fullIntegration) return false;
+          const accessToken = await getValidGitLabToken(fullIntegration, credentialActor);
+          return isMergeCommit(accessToken, mr.source_project_id, headSha, instanceUrl);
         },
-      })
+      }))
     ) {
       logExceptInTest('Skipping merge commit:', {
         mr_iid: mr.iid,
@@ -341,7 +332,7 @@ export async function handleMergeRequestCodeReview(
       });
     }
 
-    const existingReview = await findExistingReview(reviewScope, headSha);
+    const existingReview = await findExistingReview(dedupScope, headSha);
 
     if (existingReview) {
       logExceptInTest(
@@ -493,7 +484,14 @@ export async function handleMergeRequestCodeReview(
       { status: 202 }
     );
   } catch (error) {
-    if (getUniqueViolationConstraint(error) === 'UQ_code_reviews_active_publisher_instance') {
+    const constraint = getUniqueViolationConstraint(error);
+    if (constraint === 'UQ_code_reviews_webhook_integration_repo_pr_sha_identity') {
+      return NextResponse.json(
+        { message: 'Review already exists for this commit' },
+        { status: 200 }
+      );
+    }
+    if (constraint === 'UQ_code_reviews_active_publisher_instance') {
       return NextResponse.json(
         { message: 'A review is already publishing for this merge request' },
         { status: 503 }
@@ -656,6 +654,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
     if (!fullIntegration) return;
     const metadata = fullIntegration.metadata as { gitlab_instance_url?: string } | null;
     const instanceUrl = normalizeGitLabInstanceUrl(metadata?.gitlab_instance_url);
+    if (instanceUrl !== args.reviewScope.gitLabInstanceUrl) return;
 
     try {
       // Update the DB row first. If this fails we never touched the new SHA,

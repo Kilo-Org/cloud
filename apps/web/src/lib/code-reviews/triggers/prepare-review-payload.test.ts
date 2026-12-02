@@ -136,6 +136,9 @@ function defineReview(
     head_sha: 'headsha123',
     platform: 'github',
     status: 'pending',
+    ...(overrides.platform === 'gitlab'
+      ? { gitlab_instance_url: 'https://gitlab.example.com' }
+      : {}),
     ...overrides,
   };
 }
@@ -702,6 +705,8 @@ describe('prepareReviewPayload', () => {
         repoFullName: REPO,
         prNumber: 123,
         platformIntegrationId: gitlabIntegration.id,
+        gitLabInstanceUrl: 'https://gitlab.example.com',
+        providerRepositoryId: null,
       },
       'headsha123'
     );
@@ -999,6 +1004,7 @@ describe('prepareReviewPayload', () => {
         defineReview(testUser.id, trailingSlashIntegration.id, {
           platform: 'gitlab',
           platform_project_id: 456,
+          gitlab_instance_url: 'https://gitlab.example.com/gitlab',
           pr_url: `https://gitlab.example.com/gitlab/${REPO}/-/merge_requests/123`,
         })
       )
@@ -1345,6 +1351,8 @@ describe('prepareReviewPayload', () => {
         repoFullName: REPO,
         prNumber,
         platformIntegrationId: gitlabIntegration.id,
+        gitLabInstanceUrl: 'https://gitlab.example.com',
+        providerRepositoryId: null,
       },
       'headsha123'
     );

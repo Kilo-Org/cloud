@@ -201,7 +201,9 @@ describe('POST /api/exa with the UTS receiver', () => {
 
     expect(response.status).toBe(401);
     expectNoUpstreamOrUsage();
-    expect(await db.select().from(exa_usage_log).where(eq(exa_usage_log.kilo_user_id, user.id))).toHaveLength(0);
+    expect(
+      await db.select().from(exa_usage_log).where(eq(exa_usage_log.kilo_user_id, user.id))
+    ).toHaveLength(0);
   });
 
   it('gates only /search: a UTS token on another path is refused even with the flag on', async () => {
@@ -215,7 +217,9 @@ describe('POST /api/exa with the UTS receiver', () => {
 
     expect(response.status).toBe(401);
     expectNoUpstreamOrUsage();
-    expect(await db.select().from(exa_usage_log).where(eq(exa_usage_log.kilo_user_id, user.id))).toHaveLength(0);
+    expect(
+      await db.select().from(exa_usage_log).where(eq(exa_usage_log.kilo_user_id, user.id))
+    ).toHaveLength(0);
   });
 
   it('keeps a dual-audience legacy bearer on /search with the flag on', async () => {
@@ -229,12 +233,17 @@ describe('POST /api/exa with the UTS receiver', () => {
 
     expect(response.status).toBe(200);
     expect(mockedFetch).toHaveBeenCalledTimes(1);
-    expect(await db.select().from(exa_usage_log).where(eq(exa_usage_log.kilo_user_id, user.id))).toHaveLength(1);
+    expect(
+      await db.select().from(exa_usage_log).where(eq(exa_usage_log.kilo_user_id, user.id))
+    ).toHaveLength(1);
   });
 
   it('charges a personal UTS search the same payer as the legacy bearer', async () => {
     process.env[EXA_FLAG_ENV] = 'true';
-    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID(), microdollars_used: 0 });
+    const user = await insertTestUser({
+      api_token_pepper: crypto.randomUUID(),
+      microdollars_used: 0,
+    });
 
     expect(
       (await callRoute('/search', { authorization: `Bearer ${await searchToken(user)}` })).status
@@ -245,7 +254,10 @@ describe('POST /api/exa with the UTS receiver', () => {
     ).toBe(200);
     await flushAfterCallbacks();
 
-    const rows = await db.select().from(exa_usage_log).where(eq(exa_usage_log.kilo_user_id, user.id));
+    const rows = await db
+      .select()
+      .from(exa_usage_log)
+      .where(eq(exa_usage_log.kilo_user_id, user.id));
     expect(rows).toHaveLength(2);
     for (const row of rows) {
       expect(row).toMatchObject({
@@ -307,7 +319,10 @@ describe('POST /api/exa with the UTS receiver', () => {
     ).toBe(200);
     await flushAfterCallbacks();
 
-    const rows = await db.select().from(exa_usage_log).where(eq(exa_usage_log.kilo_user_id, user.id));
+    const rows = await db
+      .select()
+      .from(exa_usage_log)
+      .where(eq(exa_usage_log.kilo_user_id, user.id));
     expect(rows).toHaveLength(2);
     for (const row of rows) {
       expect(row).toMatchObject({
@@ -357,6 +372,8 @@ describe('POST /api/exa with the UTS receiver', () => {
     expect(response.status).toBeGreaterThanOrEqual(401);
     expect(response.status).toBeLessThan(500);
     expectNoUpstreamOrUsage();
-    expect(await db.select().from(exa_usage_log).where(eq(exa_usage_log.kilo_user_id, user.id))).toHaveLength(0);
+    expect(
+      await db.select().from(exa_usage_log).where(eq(exa_usage_log.kilo_user_id, user.id))
+    ).toHaveLength(0);
   });
 });

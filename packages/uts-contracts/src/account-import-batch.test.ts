@@ -44,7 +44,15 @@ describe('account import batches', () => {
 
   it('rejects an oversized batch without inspecting its snapshots', () => {
     const readId = vi.fn(() => first.app_user_id);
-    const oversized = [{ ...first, get app_user_id() { return readId(); } }, ...accounts];
+    const oversized = [
+      {
+        ...first,
+        get app_user_id() {
+          return readId();
+        },
+      },
+      ...accounts,
+    ];
     expect(AccountImportBatchRequestSchema.safeParse({ accounts: oversized }).success).toBe(false);
     expect(readId).not.toHaveBeenCalled();
   });

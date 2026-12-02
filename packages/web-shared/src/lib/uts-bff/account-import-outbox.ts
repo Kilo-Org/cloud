@@ -225,7 +225,9 @@ export type UtsImportSettlement =
     };
 
 export const reconcileUtsImport: UtsImportSettlement = {
-  status: 'pending', reason: 'authority_version_advanced', retryMs: 30_000,
+  status: 'pending',
+  reason: 'authority_version_advanced',
+  retryMs: 30_000,
 };
 
 function afterMs(ms: number) {

@@ -423,7 +423,11 @@ it.each([false, true])(
     process.env.UTS_WEB_ORGANIZATION_AUTHORITY_HOLD = 'on';
     process.env.UTS_WEB_AUTHORITY_HEARTBEAT = 'on';
     await db.insert(uts_web_authority_versions).values({
-      stream: 'user', subject: user.id, source_version: 7, hold_required: true, enrolled_epoch: randomUUID(),
+      stream: 'user',
+      subject: user.id,
+      source_version: 7,
+      hold_required: true,
+      enrolled_epoch: randomUUID(),
     });
     const account = { ...githubAccount };
     await db.insert(user_auth_provider).values({
@@ -446,8 +450,11 @@ it.each([false, true])(
       const prepared = await loadUtsAccountSnapshot(user.id, 'bulk');
       if (prepared.outcome !== 'snapshot') throw new Error('Missing fixture snapshot');
       const fence = {
-        subject: user.id, version: 7, email: mailbox,
-        epoch: prepared.fence?.epoch ?? '', proofFingerprint: prepared.fence?.proofFingerprint ?? '',
+        subject: user.id,
+        version: 7,
+        email: mailbox,
+        epoch: prepared.fence?.epoch ?? '',
+        proofFingerprint: prepared.fence?.proofFingerprint ?? '',
       };
       expect(await db.transaction(tx => holdsMatchImportVersions(tx, [fence]))).toBe(true);
       expect(await loadUtsAccountSnapshot(user.id)).toMatchObject({ outcome: 'snapshot' });
@@ -582,7 +589,9 @@ it.each([false, true])(
         });
       }
     } finally {
-      await db.delete(uts_web_authority_versions).where(eq(uts_web_authority_versions.subject, user.id));
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, user.id));
       await db
         .delete(uts_auth_import_handoffs)
         .where(eq(uts_auth_import_handoffs.user_id, user.id));

@@ -322,25 +322,42 @@ export async function confirmWebEnrollment(
     const digest = await bootstrapReceiptDigest(expected);
     if (answer.receiptDigest !== digest || (await bootstrapReceiptDigest(answer)) !== digest)
       return false;
-    const finalization = { epoch, subject, sourceVersion, requestId: answer.requestId, receiptDigest: digest };
+    const finalization = {
+      epoch,
+      subject,
+      sourceVersion,
+      requestId: answer.requestId,
+      receiptDigest: digest,
+    };
     return async () => {
       if (signal.aborted) return false;
       try {
         const token = await stsServiceToken('production', {
-          audience: UTS_INTERNAL_AUDIENCE, scope: UTS_ACCOUNT_IMPORT_SCOPE,
+          audience: UTS_INTERNAL_AUDIENCE,
+          scope: UTS_ACCOUNT_IMPORT_SCOPE,
         });
-        const response = await fetch(new URL(UTS_AUTHORITY_IMPORT_FINALIZATION_PATH, UTS_ENDPOINTS.production.issuer), {
-          method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(finalization), signal, redirect: 'error',
-        });
+        const response = await fetch(
+          new URL(UTS_AUTHORITY_IMPORT_FINALIZATION_PATH, UTS_ENDPOINTS.production.issuer),
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(finalization),
+            signal,
+            redirect: 'error',
+          }
+        );
         if (response.status !== 200) {
           await response.body?.cancel();
           return false;
         }
         const confirmed = AuthorityImportFinalizationSchema.safeParse(await response.json()).data;
-        return confirmed?.epoch === epoch && confirmed.subject === subject &&
-          confirmed.sourceVersion === sourceVersion && confirmed.requestId === answer.requestId &&
-          confirmed.receiptDigest === digest;
+        return (
+          confirmed?.epoch === epoch &&
+          confirmed.subject === subject &&
+          confirmed.sourceVersion === sourceVersion &&
+          confirmed.requestId === answer.requestId &&
+          confirmed.receiptDigest === digest
+        );
       } catch {
         return false;
       }

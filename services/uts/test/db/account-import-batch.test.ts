@@ -176,13 +176,16 @@ async function pulse() {
 type BatchFixtureAccount = AccountImportRequest & { enrollment?: AccountImportEnrollment };
 
 async function admitted(accounts: AccountImportRequest[]) {
-  const enrolled = await Promise.all(accounts.map(async account => ({
-    ...account,
-    enrollment: { epoch, snapshotDigest: await accountImportSnapshotDigest(account) },
-  })));
+  const enrolled = await Promise.all(
+    accounts.map(async account => ({
+      ...account,
+      enrollment: { epoch, snapshotDigest: await accountImportSnapshotDigest(account) },
+    }))
+  );
   // Seed the receiver's exact reservation at the import boundary. Admission and finalization
   // are exercised separately; this fixture can apply races after the reservation commits.
-  await observer.query(`
+  await observer.query(
+    `
     INSERT INTO uts.web_authority_import_admissions(environment, subject, epoch, source_version,
       request_id, receipt_digest, snapshot_digest, expires_at)
     SELECT $1, item.subject, $2, item.version, $3, decode($4, 'hex'), decode(item.digest, 'hex'),
@@ -190,16 +193,37 @@ async function admitted(accounts: AccountImportRequest[]) {
     FROM jsonb_to_recordset($5) AS item(subject text, version bigint, digest text)
     ON CONFLICT (environment, subject) DO UPDATE SET source_version = excluded.source_version,
       snapshot_digest = excluded.snapshot_digest, expires_at = excluded.expires_at
-  `, [environment, epoch, randomUUID(), 'a'.repeat(64), JSON.stringify(enrolled.map(account => ({
-    subject: account.app_user_id, version: account.source_version, digest: account.enrollment.snapshotDigest,
-  })))]);
+  `,
+    [
+      environment,
+      epoch,
+      randomUUID(),
+      'a'.repeat(64),
+      JSON.stringify(
+        enrolled.map(account => ({
+          subject: account.app_user_id,
+          version: account.source_version,
+          digest: account.enrollment.snapshotDigest,
+        }))
+      ),
+    ]
+  );
   return enrolled;
 }
 
 async function batch(accounts: BatchFixtureAccount[], signal?: AbortSignal) {
-  const bulk = bulkReadinessDeps({ ...env,
-    UTS_AUTHORITY_ENROLLMENT_COHORT: JSON.stringify({ epoch, subjects: accounts.map(account => account.app_user_id) }),
-  }, config, context, continuity);
+  const bulk = bulkReadinessDeps(
+    {
+      ...env,
+      UTS_AUTHORITY_ENROLLMENT_COHORT: JSON.stringify({
+        epoch,
+        subjects: accounts.map(account => account.app_user_id),
+      }),
+    },
+    config,
+    context,
+    continuity
+  );
   return route(
     await signedBody(path, JSON.stringify({ accounts }), UTS_ACCOUNT_IMPORT_SCOPE, { signal }),
     { ...deps, bulk }
@@ -290,7 +314,11 @@ it('requires a scoped Web signature, current mailbox/heartbeat qualification and
   const exactly = body.padEnd(ACCOUNT_IMPORT_BATCH_MAX_BYTES);
   expect(await route(await signedBody(path, exactly, UTS_ACCOUNT_IMPORT_SCOPE))).toMatchObject({
     status: 200,
-    body: { results: [{ app_user_id: item.app_user_id, outcome: 'refused', error: 'enrollment_not_admitted' }] },
+    body: {
+      results: [
+        { app_user_id: item.app_user_id, outcome: 'refused', error: 'enrollment_not_admitted' },
+      ],
+    },
   });
   expect(await present([item])).toEqual([]);
 });
@@ -301,21 +329,36 @@ it('refuses absent, expired, wrong-epoch, wrong-version and tampered reservation
   const [expired, wrongEpoch, wrongVersion, tampered, fresh] = await admitted(
     Array.from({ length: 5 }, () => snapshot())
   );
-  await owner.query('UPDATE uts.web_authority_import_admissions SET expires_at = clock_timestamp() WHERE subject = $1', [expired.app_user_id]);
+  await owner.query(
+    'UPDATE uts.web_authority_import_admissions SET expires_at = clock_timestamp() WHERE subject = $1',
+    [expired.app_user_id]
+  );
   const { enrollment: _, ...wrongVersionSnapshot } = wrongVersion;
   const changedVersion = { ...wrongVersionSnapshot, source_version: 6 };
   const accounts = [
-    { ...unreserved, enrollment: { epoch, snapshotDigest: await accountImportSnapshotDigest(unreserved) } },
+    {
+      ...unreserved,
+      enrollment: { epoch, snapshotDigest: await accountImportSnapshotDigest(unreserved) },
+    },
     expired,
     { ...wrongEpoch, enrollment: { ...wrongEpoch.enrollment, epoch: randomUUID() } },
-    { ...changedVersion, enrollment: { epoch, snapshotDigest: await accountImportSnapshotDigest(changedVersion) } },
+    {
+      ...changedVersion,
+      enrollment: { epoch, snapshotDigest: await accountImportSnapshotDigest(changedVersion) },
+    },
     { ...tampered, primary_email: 'different@batch.fixture.invalid' },
     fresh,
   ];
   const reply = await batch(accounts);
   expect(reply.status).toBe(200);
   expect(validateAccountImportBatchAnswer(accounts, reply.body)?.results).toEqual([
-    ...accounts.slice(0, -1).map(account => ({ app_user_id: account.app_user_id, outcome: 'refused', error: 'enrollment_not_admitted' })),
+    ...accounts
+      .slice(0, -1)
+      .map(account => ({
+        app_user_id: account.app_user_id,
+        outcome: 'refused',
+        error: 'enrollment_not_admitted',
+      })),
     { app_user_id: fresh.app_user_id, account_id: fresh.app_user_id, outcome: 'imported' },
   ]);
   expect(await present(accounts)).toEqual([fresh.app_user_id]);
@@ -609,9 +652,9 @@ it.each(['heartbeat', 'abort'] as const)(
 
 it('commits four concurrent full batches with exact receipts and replays each only by its own ids', async () => {
   await pulse();
-  const groups = await Promise.all(Array.from({ length: 4 }, () =>
-    admitted(Array.from({ length: 50 }, () => snapshot()))
-  ));
+  const groups = await Promise.all(
+    Array.from({ length: 4 }, () => admitted(Array.from({ length: 50 }, () => snapshot())))
+  );
   const responses = await Promise.all(groups.map(accounts => batch(accounts)));
   for (const [index, accounts] of groups.entries()) {
     expect(responses[index].status).toBe(200);

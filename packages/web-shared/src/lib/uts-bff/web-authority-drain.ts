@@ -134,8 +134,10 @@ export function createWebAuthoritySender({
         answer.outcome !== 'refused'
       ) {
         if (kind === 'sso-organization') {
-          return 'exact' in answer && answer.exact === true &&
-            'operation_id' in answer && answer.operation_id === operation_id
+          return 'exact' in answer &&
+            answer.exact === true &&
+            'operation_id' in answer &&
+            answer.operation_id === operation_id
             ? { state: 'done', exactSso: true }
             : { state: 'retry', retryAfter };
         }
@@ -457,7 +459,12 @@ export async function drainWebAuthority({
     rows.map(async row => {
       const prepared = await materializeSso(row, leaseId, lookupSso);
       const result = 'state' in prepared ? prepared : await send(prepared);
-      if (result.state === 'done' && result.exactSso && row.kind === 'sso-organization' && !('state' in prepared)) {
+      if (
+        result.state === 'done' &&
+        result.exactSso &&
+        row.kind === 'sso-organization' &&
+        !('state' in prepared)
+      ) {
         const policy = ssoBody.safeParse(prepared.body).data;
         if (policy) {
           counts[await settleSsoDelivered(row, leaseId, policy)]++;

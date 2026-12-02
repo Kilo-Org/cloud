@@ -132,7 +132,11 @@ export function createUtsBulkImportTransport({
       const signal = AbortSignal.any([budget, AbortSignal.timeout(HTTP_BUDGET_MS)]);
       try {
         const response = await fetchImpl(admissionUrl, {
-          method: 'POST', headers, body: JSON.stringify({ admissions }), redirect: 'error', signal,
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ admissions }),
+          redirect: 'error',
+          signal,
         });
         const status = response.status;
         const delay = retryAfterMs(response.headers.get('Retry-After'));
@@ -140,18 +144,30 @@ export function createUtsBulkImportTransport({
           void response.body?.cancel().catch(() => undefined);
           return { kind: 'unavailable', reason: 'http_status', status, retryAfterMs: delay };
         }
-        const receipt = AuthorityImportAdmissionAnswerSchema.safeParse(await readReply(response)).data;
-        if (receipt?.results.length !== admissions.length || !receipt.results.every((result, index) => {
-          const ref = admissions[index];
-          return result.epoch === ref.epoch && result.subject === ref.subject &&
-            result.sourceVersion === ref.sourceVersion && result.snapshotDigest === ref.snapshotDigest;
-        })) {
+        const receipt = AuthorityImportAdmissionAnswerSchema.safeParse(
+          await readReply(response)
+        ).data;
+        if (
+          receipt?.results.length !== admissions.length ||
+          !receipt.results.every((result, index) => {
+            const ref = admissions[index];
+            return (
+              result.epoch === ref.epoch &&
+              result.subject === ref.subject &&
+              result.sourceVersion === ref.sourceVersion &&
+              result.snapshotDigest === ref.snapshotDigest
+            );
+          })
+        ) {
           return { kind: 'unavailable', reason: 'invalid_receipt', status, retryAfterMs: delay };
         }
       } catch (error) {
-        const reason = !signal.aborted || error !== signal.reason
-          ? 'transport_error'
-          : budget.aborted && signal.reason === budget.reason ? 'work_budget' : 'http_timeout';
+        const reason =
+          !signal.aborted || error !== signal.reason
+            ? 'transport_error'
+            : budget.aborted && signal.reason === budget.reason
+              ? 'work_budget'
+              : 'http_timeout';
         return { kind: 'unavailable', reason, status: null, retryAfterMs: 0 };
       }
     }

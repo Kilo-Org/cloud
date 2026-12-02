@@ -72,15 +72,25 @@ it('reports an HTTP status and its requested cooldown separately from a lost rec
 
 it('does not dispatch snapshots if an admission receipt names different evidence', async () => {
   const admissions = accounts.map(({ app_user_id }) => ({
-    epoch: randomUUID(), subject: app_user_id, sourceVersion: 1, snapshotDigest: 'a'.repeat(64),
+    epoch: randomUUID(),
+    subject: app_user_id,
+    sourceVersion: 1,
+    snapshotDigest: 'a'.repeat(64),
   }));
-  const fetchImpl = jest.fn(async () => Response.json({
-    results: admissions.map(ref => ({ ...ref, snapshotDigest: 'b'.repeat(64), outcome: 'admitted' })),
-  }));
+  const fetchImpl = jest.fn(async () =>
+    Response.json({
+      results: admissions.map(ref => ({
+        ...ref,
+        snapshotDigest: 'b'.repeat(64),
+        outcome: 'admitted',
+      })),
+    })
+  );
   const beforeStart = jest.fn(allowed);
   const send = createUtsBulkImportTransport({ issuer, mint: async () => 'fixture', fetchImpl });
   expect(await send({ ...wire, admissions }, beforeStart, deadline)).toMatchObject({
-    kind: 'unavailable', reason: 'invalid_receipt',
+    kind: 'unavailable',
+    reason: 'invalid_receipt',
   });
   expect(beforeStart).not.toHaveBeenCalled();
   expect(fetchImpl).toHaveBeenCalledTimes(1);

@@ -326,7 +326,9 @@ export async function reserveUtsBulkDispatch(
       webAuthorityAdmissionEnabled() &&
       (!authorityVersions ||
         authorityVersions.length !== claims.length ||
-        !authorityVersions.every((item, index): item is ImportAuthorityFence => item?.subject === claims[index].userId) ||
+        !authorityVersions.every(
+          (item, index): item is ImportAuthorityFence => item?.subject === claims[index].userId
+        ) ||
         !(await holdsMatchImportVersions(tx, authorityVersions)))
     )
       return { kind: 'stopped' };
@@ -358,21 +360,30 @@ export async function settleUtsBulkAccounts(
   if (decisions.length === 0) return [];
   return db.transaction(async tx => {
     if (!(await lockUtsBulkOwner(tx, owner))) return [];
-    const versioned = decisions.filter(({ settlement }) =>
-      settlement.status === 'completed' && settlement.sourceVersion !== undefined
+    const versioned = decisions.filter(
+      ({ settlement }) =>
+        settlement.status === 'completed' && settlement.sourceVersion !== undefined
     );
-    const current = versioned.length === 0 ? undefined : await readLockedImportVersions(tx, versioned.map(({ claim }) => claim.userId));
+    const current =
+      versioned.length === 0
+        ? undefined
+        : await readLockedImportVersions(
+            tx,
+            versioned.map(({ claim }) => claim.userId)
+          );
     const values = sql.join(
-      decisions.map(
-        ({ claim, settlement: decision }) => {
-          const settlement = decision.status === 'completed' && decision.sourceVersion !== undefined &&
-            (current?.get(claim.userId) ?? 0) > decision.sourceVersion ? reconcileUtsImport : decision;
-          return sql`(
+      decisions.map(({ claim, settlement: decision }) => {
+        const settlement =
+          decision.status === 'completed' &&
+          decision.sourceVersion !== undefined &&
+          (current?.get(claim.userId) ?? 0) > decision.sourceVersion
+            ? reconcileUtsImport
+            : decision;
+        return sql`(
       ${claim.subjectKey}::text, ${claim.userId}::text, ${claim.claimId}::uuid, ${claim.attempts}::integer,
       ${settlement.status}::text, ${settlement.reason}::text, ${settlement.status === 'pending' ? settlement.retryMs : 0}::double precision
     )`;
-        }
-      ),
+      }),
       sql`, `
     );
     const { rows } = await tx.execute<{

@@ -166,26 +166,60 @@ describe('Web lifecycle authority outbox', () => {
     fixtureIds.push(org.id);
     const domain = 'ack.fixture.invalid';
     await db.transaction(async tx => {
-      await tx.update(organizations).set({ sso_domain: domain }).where(eq(organizations.id, org.id));
+      await tx
+        .update(organizations)
+        .set({ sso_domain: domain })
+        .where(eq(organizations.id, org.id));
       await enqueueSsoAuthority(tx, org.id, { actor, domain, released: false });
     });
-    const [operation] = await db.select().from(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.subject, org.id));
+    const [operation] = await db
+      .select()
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, org.id));
     const operation_id = operation.operation_id;
-    const fetch = jest.spyOn(globalThis, 'fetch')
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(Response.json({ outcome: 'already_applied', operation_id }))
-      .mockResolvedValueOnce(Response.json({ outcome: 'already_applied', operation_id, exact: true }));
-    const dispatch = () => drainWebAuthority({
-      lookupSso: async () => ({ id: 'org_fixture', connectionIds: ['conn_fixture'], verifiedDomains: [domain] }),
-      send: createWebAuthoritySender({ issuer: 'http://127.0.0.1:8800', mint: async () => 'fixture' }),
-    });
-    const policy = () => db.select({ settled: uts_web_authority_versions.settled_sso }).from(uts_web_authority_versions)
-      .where(eq(uts_web_authority_versions.subject, org.id));
+      .mockResolvedValueOnce(
+        Response.json({ outcome: 'already_applied', operation_id, exact: true })
+      );
+    const dispatch = () =>
+      drainWebAuthority({
+        lookupSso: async () => ({
+          id: 'org_fixture',
+          connectionIds: ['conn_fixture'],
+          verifiedDomains: [domain],
+        }),
+        send: createWebAuthoritySender({
+          issuer: 'http://127.0.0.1:8800',
+          mint: async () => 'fixture',
+        }),
+      });
+    const policy = () =>
+      db
+        .select({ settled: uts_web_authority_versions.settled_sso })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, org.id));
     try {
       expect(await dispatch()).toMatchObject({ retry: 1, done: 0 });
       expect(await policy()).toEqual([{ settled: null }]);
-      await db.update(uts_web_authority_outbox).set({ due_at: sql`now()` }).where(eq(uts_web_authority_outbox.operation_id, operation_id));
+      await db
+        .update(uts_web_authority_outbox)
+        .set({ due_at: sql`now()` })
+        .where(eq(uts_web_authority_outbox.operation_id, operation_id));
       expect(await dispatch()).toMatchObject({ retry: 0, done: 1 });
-      expect(await policy()).toEqual([{ settled: [org.id, operation.source_version, 'org_fixture', 'required', ['conn_fixture'], [domain]] }]);
+      expect(await policy()).toEqual([
+        {
+          settled: [
+            org.id,
+            operation.source_version,
+            'org_fixture',
+            'required',
+            ['conn_fixture'],
+            [domain],
+          ],
+        },
+      ]);
     } finally {
       fetch.mockRestore();
     }

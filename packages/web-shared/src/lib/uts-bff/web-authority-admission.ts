@@ -14,7 +14,10 @@ import {
   uts_web_organization_authority_intents,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { getDeliveredEmailAddress, getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import {
+  getDeliveredEmailAddress,
+  getLowerDomainFromEmail,
+} from '@kilocode/web-shared/lib/email-address';
 import { tryLockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { resolveSsoAuthoritiesForDomains } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
@@ -42,7 +45,9 @@ export async function readWebAuthorityAdmission(tx: DrizzleTransaction, ids: rea
       subject: versions.subject,
       version: versions.source_version,
       deleted: versions.deleted,
-      epoch: sql<string | null>`CASE WHEN ${versions.hold_required} THEN ${versions.enrolled_epoch} END`,
+      epoch: sql<
+        string | null
+      >`CASE WHEN ${versions.hold_required} THEN ${versions.enrolled_epoch} END`,
       pending: sql<boolean>`
       EXISTS (SELECT 1 FROM ${uts_web_authority_intents} i WHERE i.subject = ${versions.subject}) OR
       EXISTS (SELECT 1 FROM ${uts_web_authority_outbox} q WHERE q.stream = 'user' AND q.subject = ${versions.subject}) OR
@@ -118,7 +123,10 @@ const methodColumns = {
   created_at: user_auth_provider.created_at,
   uts_import_proof: user_auth_provider.uts_import_proof,
 };
-export type SnapshotMethod = Pick<typeof user_auth_provider.$inferSelect, keyof typeof methodColumns>;
+export type SnapshotMethod = Pick<
+  typeof user_auth_provider.$inferSelect,
+  keyof typeof methodColumns
+>;
 
 export function groupByAccount<Row extends { userId: string }>(rows: Row[]): Map<string, Row[]> {
   const groups = new Map<string, Row[]>();
@@ -167,7 +175,9 @@ export function mailboxProofFingerprint(methods: ProofMethod[]): string {
   // Proof changes invalidate the import without advancing the sequence that binds remote holds.
   methods.sort((a, b) => {
     if (a.provider !== b.provider) return a.provider < b.provider ? -1 : 1;
-    return a.provider_account_id < b.provider_account_id ? -1 : Number(a.provider_account_id !== b.provider_account_id);
+    return a.provider_account_id < b.provider_account_id
+      ? -1
+      : Number(a.provider_account_id !== b.provider_account_id);
   });
   return createHash('sha256').update(JSON.stringify(methods)).digest('hex');
 }
@@ -186,13 +196,14 @@ export async function holdsMatchImportVersions(
   if (!(await tryLockSsoDomainAuthorities(tx, domains))) return false;
   const ids = expected.map(row => row.subject);
   const mailboxes = new Map(
-    (await tx
-      .select({ id: kilocode_users.id, email: kilocode_users.google_user_email })
-      .from(kilocode_users)
-      .where(sql`${kilocode_users.id} = ANY(${sql.param(ids)}::text[])`)
-      .orderBy(kilocode_users.id)
-      .for('update', { skipLocked: true }))
-      .map(({ id, email }) => [id, getDeliveredEmailAddress(email)])
+    (
+      await tx
+        .select({ id: kilocode_users.id, email: kilocode_users.google_user_email })
+        .from(kilocode_users)
+        .where(sql`${kilocode_users.id} = ANY(${sql.param(ids)}::text[])`)
+        .orderBy(kilocode_users.id)
+        .for('update', { skipLocked: true })
+    ).map(({ id, email }) => [id, getDeliveredEmailAddress(email)])
   );
   if (mailboxes.size !== ids.length) return false;
   const current = await readWebAuthorityAdmission(tx, ids);
@@ -223,7 +234,9 @@ export async function readLockedImportVersions(tx: DrizzleTransaction, ids: stri
   const rows = await tx
     .select({ subject: versions.subject, version: versions.source_version })
     .from(versions)
-    .where(and(eq(versions.stream, 'user'), sql`${versions.subject} = ANY(${sql.param(ids)}::text[])`))
+    .where(
+      and(eq(versions.stream, 'user'), sql`${versions.subject} = ANY(${sql.param(ids)}::text[])`)
+    )
     .orderBy(versions.subject)
     .for('share');
   return new Map(rows.map(row => [row.subject, row.version]));

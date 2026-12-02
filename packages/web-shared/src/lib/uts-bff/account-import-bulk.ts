@@ -67,8 +67,9 @@ export async function runUtsBulkImport(
   const deliveryCounts: Record<string, number> = {};
   const abort = new AbortController();
   const deadline = AbortSignal.any([budget, abort.signal, AbortSignal.timeout(WORK_WINDOW_MS)]);
-  const run = deadline.aborted ? null : await readUtsBulkRun(request);
-  if (run === null) return { active: false as const };
+  const activeRun = deadline.aborted ? null : await readUtsBulkRun(request);
+  if (activeRun === null) return { active: false as const };
+  const run = activeRun;
   const readRegistration = makeContinuityReader(deadline);
   const readContinuity = createUtsImportContinuityReader(deadline, async () => {
     const result = await readRegistration();
@@ -189,12 +190,24 @@ export async function runUtsBulkImport(
           sourceVersion: fence.version,
           snapshotDigest: await accountImportSnapshotDigest(parsed.data),
         };
-        const encoded = JSON.stringify(admission ? {
-          ...parsed.data, enrollment: { epoch: admission.epoch, snapshotDigest: admission.snapshotDigest },
-        } : parsed.data);
+        const encoded = JSON.stringify(
+          admission
+            ? {
+                ...parsed.data,
+                enrollment: { epoch: admission.epoch, snapshotDigest: admission.snapshotDigest },
+              }
+            : parsed.data
+        );
         const bytes = Buffer.byteLength(encoded);
         if (bytes + ENVELOPE_BYTES <= ACCOUNT_IMPORT_BATCH_MAX_BYTES) {
-          wire.push({ claim, encoded, bytes, version: parsed.data.source_version, fence, admission });
+          wire.push({
+            claim,
+            encoded,
+            bytes,
+            version: parsed.data.source_version,
+            fence,
+            admission,
+          });
           continue;
         }
       }

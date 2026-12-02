@@ -140,8 +140,7 @@ export async function drainUtsAccounts(
                 };
         } else if (source.outcome !== 'snapshot') {
           decision =
-            source.reason === 'sso_policy_misconfigured' ||
-            isDeferredUtsImportSource(source.reason)
+            source.reason === 'sso_policy_misconfigured' || isDeferredUtsImportSource(source.reason)
               ? {
                   settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
                   refusal: source.reason,
@@ -154,14 +153,20 @@ export async function drainUtsAccounts(
           decision = { settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 } };
         } else {
           const { fence, snapshot } = source;
-          if (webAuthorityAdmissionEnabled() &&
-            (!fence || !(await db.transaction(tx => holdsMatchImportVersions(tx, [fence]))))) {
+          if (
+            webAuthorityAdmissionEnabled() &&
+            (!fence || !(await db.transaction(tx => holdsMatchImportVersions(tx, [fence]))))
+          ) {
             decision = {
               settlement: { status: 'pending', reason: 'authority_work_pending', retryMs: backoff },
               refusal: 'authority_work_pending',
             };
           } else {
-            decision = decideDelivery(await send(snapshot, deadline), backoff, snapshot.source_version);
+            decision = decideDelivery(
+              await send(snapshot, deadline),
+              backoff,
+              snapshot.source_version
+            );
           }
         }
 

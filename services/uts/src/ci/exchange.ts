@@ -1,6 +1,7 @@
 import {
   type CiTokenResponse,
   GITHUB_ACTIONS_ISSUER,
+  isGatewayCiClientId,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UtsAccessTokenClaimsSchema,
   audienceOfResource,
@@ -91,7 +92,8 @@ const GithubClaimsSchema = z.object({
   ref: z.string().min(1).max(255),
   sha: z.string().regex(/^[0-9a-f]{40}$/),
   event_name: z.string().regex(/^[a-z_]{1,64}$/),
-  job_workflow_ref: z.string().min(1).max(512),
+  job_workflow_ref: z.string().min(1).max(512).optional(),
+  workflow_ref: z.string().min(1).max(512).optional(),
   run_id: Digits,
   run_attempt: Digits,
   jti: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
@@ -158,24 +160,27 @@ async function verifyGithubToken(
 }
 
 /** Step 4: the bindings of the one policy the token's environment and workflow entry selected. */
-function meetsBindings(claims: GithubClaims, policy: CiPolicy): boolean {
+function meetsBindings(claims: GithubClaims, policy: CiPolicy, workflowRef: string): boolean {
   return (
     policy.refs.includes(claims.ref) &&
-    claims.job_workflow_ref.endsWith(`@${claims.ref}`) &&
+    workflowRef.endsWith(`@${claims.ref}`) &&
+    (isGatewayCiClientId(policy.name)
+      ? claims.workflow_ref === workflowRef
+      : claims.job_workflow_ref !== undefined) &&
     policy.events.some(event => event === claims.event_name) &&
     (claims.sub === ciSubject(policy) ||
       (policy.legacySubject === true && claims.sub === ciLegacySubject(policy)))
   );
 }
 
-function runOf(claims: GithubClaims): CiRun {
+function runOf(claims: GithubClaims, workflowRef: string): CiRun {
   return {
     repositoryId: claims.repository_id,
     githubEnvironment: claims.environment,
     ref: claims.ref,
     sha: claims.sha,
     eventName: claims.event_name,
-    jobWorkflowRef: claims.job_workflow_ref,
+    jobWorkflowRef: workflowRef,
     runId: claims.run_id,
     runAttempt: claims.run_attempt,
     subjectTokenId: claims.jti,
@@ -258,12 +263,14 @@ export async function handleCiTokenExchange(
 
   // 4. The policy. The loader admits one policy per repository, GitHub environment and workflow
   // file, so at most one policy passes the selection.
+  const workflowRef = claims.job_workflow_ref ?? claims.workflow_ref;
+  if (workflowRef === undefined) return invalidGrant();
   const policy = ci.policies.find(
     candidate =>
       candidate.repositoryId === claims.repository_id &&
       candidate.repositoryOwnerId === claims.repository_owner_id &&
       candidate.environment === claims.environment &&
-      candidate.jobWorkflowRefs.includes(claims.job_workflow_ref)
+      candidate.jobWorkflowRefs.includes(workflowRef)
   );
   if (policy === undefined) {
     refused('no_policy', null);
@@ -275,10 +282,10 @@ export async function handleCiTokenExchange(
     accountId: policy.subject,
     scope,
     lifetimeSeconds: policy.lifetimeSeconds,
-    run: runOf(claims),
+    run: runOf(claims, workflowRef),
     refusal: null,
   };
-  if (!meetsBindings(claims, policy)) {
+  if (!meetsBindings(claims, policy, workflowRef)) {
     refused('binding_mismatch', policy.name);
     await auditRefusal(ci, { ...input, refusal: 'binding_mismatch' });
     return invalidGrant();

@@ -716,10 +716,12 @@ describe('browser-session API', () => {
   });
 
   it('mints one token for one registered scope and its exact resource origin', async () => {
+    const mintedAt = now();
     const sessions = fakeSessions({
       mint: async () => ({
         outcome: 'issued',
         sessionId: SESSION_ID,
+        sessionDeadline: new Date((mintedAt + 30) * 1000 + 999),
         subjectId: SUBJECT,
         orgId: null,
         orgRole: null,
@@ -734,10 +736,13 @@ describe('browser-session API', () => {
         path('token'),
         await fields('token', { scope: 'uts:browser-session.read', resource: ISSUER })
       ),
-      webDeps(sessions)
+      webDeps(sessions, { now: () => mintedAt * 1000 })
     );
     const body = BrowserSessionTokenSchema.parse(await ok.json());
+    expect(body.session_deadline).toBe(mintedAt + 30);
+    expect(body.expires_in).toBe(30);
     expect(decodeJwt(body.access_token)).toMatchObject({
+      exp: mintedAt + 30,
       sid: SESSION_ID,
       scope: 'uts:browser-session.read',
     });
@@ -768,6 +773,30 @@ describe('browser-session API', () => {
     expect(sessions.calls).toHaveLength(1);
   });
 
+  it('refuses a session with no positive token lifetime before signing', async () => {
+    const mintedAt = now();
+    const scope = 'uts:browser-session.read';
+    const sessions = fakeSessions({
+      mint: async () => ({
+        ...minted([scope]),
+        outcome: 'issued',
+        sessionId: SESSION_ID,
+        sessionDeadline: new Date(mintedAt * 1000),
+      }),
+    });
+    const refused = await call(
+      formRequest(path('token'), await fields('token', { scope, resource: ISSUER })),
+      webDeps(sessions, {
+        now: () => mintedAt * 1000,
+        sign: async () => {
+          throw new Error('must not sign for an ended session');
+        },
+      })
+    );
+    expect(refused.status).toBe(401);
+    expect(await errorOf(refused)).toBe('invalid_session');
+  });
+
   it('mints an organization-bound token only as the statement allows, and refuses a bad org', async () => {
     const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
     const scope = 'git-token-service:bitbucket.repositories.read';
@@ -776,6 +805,7 @@ describe('browser-session API', () => {
       mint: async () => ({
         outcome: 'issued',
         sessionId: SESSION_ID,
+        sessionDeadline: session().idleExpiresAt,
         subjectId: SUBJECT,
         orgId: org,
         orgRole: 'member',

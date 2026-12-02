@@ -258,7 +258,8 @@ export async function signMinted(
   deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
   client: MintClient,
   grantId: string,
-  minted: Minted
+  minted: Minted,
+  browserSession?: { nowMs: number; deadlineSeconds: number; ended: () => Response }
 ): Promise<SignedMint | Response> {
   const clientId = client.clientId;
   if (clientScopeRefusal(minted.scopes, client, deps.scopes) !== null) {
@@ -273,9 +274,19 @@ export async function signMinted(
       'the grant names no organization, or another role, for its scopes'
     );
   }
-  const nowMs = Date.now();
+  const nowMs = browserSession?.nowMs ?? Date.now();
   const nowSeconds = Math.floor(nowMs / 1000);
-  const claims = accessTokenClaims(deps.config, clientId, grantId, minted, nowSeconds);
+  if (browserSession !== undefined && browserSession.deadlineSeconds <= nowSeconds) {
+    return browserSession.ended();
+  }
+  const claims = accessTokenClaims(
+    deps.config,
+    clientId,
+    grantId,
+    minted,
+    nowSeconds,
+    browserSession?.deadlineSeconds
+  );
   const signed = await deps.sign(grantId, claims);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') return oauthError('server_error', 500);

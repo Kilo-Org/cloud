@@ -58,7 +58,7 @@ export type ReadResult =
 export type MintInput = HandleInput & { scope: string; stepUp: boolean; orgId: string | null };
 /** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
 export type MintResult =
-  | ({ outcome: 'issued'; sessionId: string } & Minted)
+  | ({ outcome: 'issued'; sessionId: string; sessionDeadline: Date } & Minted)
   | { outcome: 'invalid_session' | 'org_denied' | 'step_up_required' | 'assertion_replay' };
 
 /** A revoking call's outcome and the feed entries to publish (also on a repeat). */
@@ -167,6 +167,7 @@ const MintRowSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('issued'),
     subject_id: z.string().min(1).max(255),
     web_session_id: z.uuid(),
+    session_deadline: z.date(),
     signed_in_at: z.date(),
     sign_in_methods: z.array(z.string()).min(1),
     ...TokenColumns,
@@ -296,6 +297,7 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
       return {
         outcome: 'issued',
         sessionId: row.web_session_id,
+        sessionDeadline: row.session_deadline,
         subjectId: row.subject_id,
         orgId: row.bound_org_id,
         orgRole: row.org_role,

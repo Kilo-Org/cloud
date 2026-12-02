@@ -105,9 +105,15 @@ type AccountTokenTarget =
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
   | {
-      scope: 'cloud-agent-next:sessions.read' | 'cloud-agent-next:pending-interactions.read';
+      scope:
+        | 'cloud-agent-next:sessions.read'
+        | 'cloud-agent-next:pending-interactions.read'
+        | 'session-ingest:sessions.read'
+        | 'session-ingest:sessions.share';
       org?: never;
     }
+  /** One tenant's allocation offers; the grant names that organization and only that one. */
+  | { scope: 'cloud-agent-next:allocation-offers.read'; org: string }
   | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never }
   /** The account-wide live instance roster, on the Session Ingest origin. */
   | { scope: typeof SESSION_INGEST_INSTANCES_READ_SCOPE; org?: never };
@@ -130,9 +136,20 @@ export type KiloWebClient = {
   touchSession(handle: string): Promise<KiloWebOutcome<null>>;
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
+  /**
+   * The same mint, with the browser session deadline (Unix seconds) the issuer capped the
+   * access token at. `null` when the issuer does not send it yet.
+   */
+  mintAccountTokenWithDeadline(
+    handle: string,
+    target: AccountTokenTarget
+  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
+
+// Deploy Web before UTS; the previous issuer does not send the deadline.
+const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
 
 /** The clock-free order of a session's times, and its liveness by this server's clock. */
 function isUsableSession(session: BrowserSession): boolean {
@@ -326,6 +343,57 @@ export function createKiloWebClient(config: {
     return SessionHandleSchema.safeParse(handle).success ? run() : { kind: 'invalid_session' };
   }
 
+  const mintAccountTokenWithDeadline: KiloWebClient['mintAccountTokenWithDeadline'] = (
+    handle,
+    target
+  ) =>
+    onHandle(handle, async () => {
+      let resource: string | null = config.issuer;
+      switch (target.scope) {
+        case KILO_CHAT_USE_SCOPE:
+          resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
+          break;
+        case 'cloud-agent-next:sessions.read':
+        case 'cloud-agent-next:pending-interactions.read':
+        case 'cloud-agent-next:allocation-offers.read':
+          resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
+          break;
+        case 'session-ingest:sessions.read':
+        case 'session-ingest:sessions.share':
+          resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
+          break;
+        case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
+          resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
+          break;
+        case SESSION_INGEST_INSTANCES_READ_SCOPE:
+          resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
+          break;
+      }
+      if (resource === null) {
+        return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
+      }
+      const answer = await call(
+        UTS_BROWSER_SESSION_TOKEN_PATH,
+        {
+          session_handle: handle,
+          scope: target.scope,
+          resource,
+          ...(target.org === undefined ? {} : { org: target.org }),
+        },
+        BrowserMintResponseSchema
+      );
+      if (answer.kind !== 'ok') return answer;
+      return answer.value.scope === target.scope
+        ? {
+            kind: 'ok',
+            value: {
+              token: answer.value.access_token,
+              sessionDeadline: answer.value.session_deadline ?? null,
+            },
+          }
+        : malformed();
+    });
+
   return {
     async signRecoveryRequest(input) {
       const key = await readSigningKey(AbortSignal.timeout(CALL_BUDGET_MS));
@@ -390,7 +458,7 @@ export function createKiloWebClient(config: {
             scope: UTS_BROWSER_SESSION_READ_SCOPE,
             resource: config.issuer,
           },
-          BrowserSessionTokenSchema
+          BrowserMintResponseSchema
         );
         if (answer.kind !== 'ok') return answer;
         return answer.value.scope === UTS_BROWSER_SESSION_READ_SCOPE
@@ -398,42 +466,12 @@ export function createKiloWebClient(config: {
           : malformed();
       }),
 
-    mintAccountToken: (handle, target) =>
-      onHandle(handle, async () => {
-        let resource: string | null = config.issuer;
-        switch (target.scope) {
-          case KILO_CHAT_USE_SCOPE:
-            resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
-            break;
-          case 'cloud-agent-next:sessions.read':
-          case 'cloud-agent-next:pending-interactions.read':
-            resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
-            break;
-          case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
-            resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
-            break;
-          case SESSION_INGEST_INSTANCES_READ_SCOPE:
-            resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
-            break;
-        }
-        if (resource === null) {
-          return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
-        }
-        const answer = await call(
-          UTS_BROWSER_SESSION_TOKEN_PATH,
-          {
-            session_handle: handle,
-            scope: target.scope,
-            resource,
-            ...(target.org === undefined ? {} : { org: target.org }),
-          },
-          BrowserSessionTokenSchema
-        );
-        if (answer.kind !== 'ok') return answer;
-        return answer.value.scope === target.scope
-          ? { kind: 'ok', value: answer.value.access_token }
-          : malformed();
-      }),
+    mintAccountToken: async (handle, target) => {
+      const minted = await mintAccountTokenWithDeadline(handle, target);
+      return minted.kind === 'ok' ? { kind: 'ok', value: minted.value.token } : minted;
+    },
+
+    mintAccountTokenWithDeadline,
 
     endSession: handle =>
       onHandle(handle, async () => {

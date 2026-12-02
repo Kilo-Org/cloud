@@ -39,12 +39,13 @@ export function accessTokenClaims(
   clientId: string,
   grantId: string,
   minted: Minted,
-  nowSeconds: number
+  nowSeconds: number,
+  expiresAtSeconds = Infinity
 ): UtsAccessTokenClaims[] {
   return minted.scopes.map((scope, index) =>
     UtsAccessTokenClaimsSchema.parse({
       iss: config.endpoints.issuer,
-      exp: nowSeconds + accessTokenLifetimeSeconds(scope),
+      exp: Math.min(nowSeconds + accessTokenLifetimeSeconds(scope), expiresAtSeconds),
       aud: audienceOfScope(scope),
       sub: minted.subjectId,
       client_id: clientId,

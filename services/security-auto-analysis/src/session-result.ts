@@ -128,8 +128,10 @@ async function fetchScopedAnalysisResult(
   );
   if (response.status === 413) return { kind: 'too_large' };
   if (
-    response.status >= 400 && response.status < 500 &&
-    response.status !== 408 && response.status !== 429
+    response.status >= 400 &&
+    response.status < 500 &&
+    response.status !== 408 &&
+    response.status !== 429
   ) {
     return { kind: 'refused' };
   }

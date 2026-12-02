@@ -404,7 +404,9 @@ describe('finalizeCompletedAnalysisCallback', () => {
         })
       );
       await consumeAnalysisCallbackBatch(
-        { messages: [{ body: { findingId, attemptToken: ATTEMPT_TOKEN, payload }, ack, retry }] } as never,
+        {
+          messages: [{ body: { findingId, attemptToken: ATTEMPT_TOKEN, payload }, ack, retry }],
+        } as never,
         {} as CloudflareEnv,
         finalize
       );

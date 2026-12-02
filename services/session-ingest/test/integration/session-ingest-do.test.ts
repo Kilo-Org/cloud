@@ -215,7 +215,12 @@ describe('SessionIngestDO integration', () => {
             { type: 'part', data: { id: 'part_large', messageID: 'msg_result' } },
             {
               type: 'part',
-              data: { id: 'part_text', messageID: 'msg_result', type: 'text', text: 'Final result' },
+              data: {
+                id: 'part_text',
+                messageID: 'msg_result',
+                type: 'text',
+                text: 'Final result',
+              },
             },
           ],
           kiloUserId,

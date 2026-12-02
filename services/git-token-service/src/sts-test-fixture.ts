@@ -1,0 +1,6 @@
+import { testBundle } from '../../sts/test/worker-bundle-fixture';
+import type { GitTokenServiceSecretName } from './secrets';
+
+export function testSts(values: Partial<Record<GitTokenServiceSecretName, string>>) {
+  return { getBundle: async () => testBundle('git-token-service', values) };
+}

@@ -22,13 +22,7 @@ function mockEnv(overrides: Partial<Env> = {}): Env {
 }
 
 function unavailableEnv(): Env {
-  return {
-    STS: {
-      getBundle: async () => {
-        throw new Error('test secret provider unavailable');
-      },
-    } as unknown as Env['STS'],
-  } as Env;
+  return mockEnv({ STS: stsBinding({ GATEWAY_TOKEN_SECRET: undefined }) });
 }
 
 describe('botAuthMiddleware', () => {

@@ -54,10 +54,9 @@ it('returns the session deadline next to a minted account token', async () => {
     return answer(KILO_CHAT_USE_SCOPE);
   });
 
-  const outcome = await clientWith('production', fetchImpl).mintAccountTokenWithDeadline(
-    HANDLE,
-    { scope: KILO_CHAT_USE_SCOPE }
-  );
+  const outcome = await clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
+    scope: KILO_CHAT_USE_SCOPE,
+  });
   expect(outcome).toEqual({
     kind: 'ok',
     value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },

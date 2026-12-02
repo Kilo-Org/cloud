@@ -792,31 +792,10 @@ jobs:
       - name: Phase 4 verifier inventory
         run: node --test scripts/verifier-inventory.test.mjs
 
-  # The browser credential tables are readable only by the Web application
-  # role. This applies every shared Postgres migration and the STS lease setup
-  # to a disposable database, then asserts the final privileges: the Web role
-  # reads and updates both tables, and no other role — nor a grant to PUBLIC —
-  # can read them. It runs on every run, so a new migration that widens access
-  # fails here even when no other job reads the schema. It installs nothing and
-  # the required `test` job needs it, so a regression still blocks the merge.
+  # Check actual table privileges after all shared migrations and STS lease setup.
   browser-acl:
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
-    services:
-      postgres:
-        image: pgvector/pgvector:pg18
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        options: >-
-          --tmpfs /var/lib/postgresql
-          --health-cmd pg_isready
-          --health-interval 2s
-          --health-timeout 5s
-          --health-retries 25
-        ports:
-          - 5432:5432
-    env:
-      BROWSER_ACL_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:

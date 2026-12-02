@@ -1,74 +1,75 @@
 #!/usr/bin/env bash
-# Proves the browser credential tables are readable only by the Web application
-# role after every shared Postgres migration and the STS lease setup.
-#
-# The check starts from an empty database, applies every migration in journal
-# order, runs the lease setup the way it is operated, and then runs the
-# assertion SQL in browser-acl-matrix.sql.
-#
-# CI supplies the disposable server: BROWSER_ACL_POSTGRES_CONTAINER names its
-# postgres container. Locally, without it, the script uses the dev compose
-# postgres.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd -- "$here/../../../.." && pwd)
-migrations=$root/packages/db/src/migrations
-db="browser_acl_$(date +%s)_$RANDOM"
-files=/tmp/browser-acl-$db
-container=${BROWSER_ACL_POSTGRES_CONTAINER:-}
+migrations=packages/db/src/migrations
+tags=$(jq -er '.entries[].tag' "$root/$migrations/meta/_journal.json")
 
 unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
 
-if [[ -z "$container" ]]; then
-  container=$(docker compose -f "$root/dev/docker-compose.yml" ps -q postgres)
-  if [[ -z "$container" ]]; then
-    echo 'start the dev postgres first: docker compose -f dev/docker-compose.yml up -d --wait postgres' >&2
-    exit 1
-  fi
-fi
+check() (
+  local order=$1 container attempt ready=false lease_dir=/leases
+  container=$(docker_local run -d --rm --network none --tmpfs /var/lib/postgresql \
+    --env POSTGRES_HOST_AUTH_METHOD=trust \
+    --mount "type=bind,source=$root/$migrations,target=/migrations,readonly" \
+    --mount "type=bind,source=$here,target=$lease_dir,readonly" \
+    pgvector/pgvector:pg18)
+  trap 'docker_local stop "$container" >/dev/null' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
-psql() {
-  docker exec -i "$container" psql -X -q -v ON_ERROR_STOP=1 -U postgres "$@"
-}
-
-cleanup() {
-  psql -d postgres -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" >/dev/null 2>&1 || true
-  docker exec "$container" rm -rf "$files" >/dev/null 2>&1 || true
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-docker exec "$container" mkdir -p "$files"
-docker cp "$here/setup.sql" "$container:$files/setup.sql"
-docker cp "$here/report.sql" "$container:$files/report.sql"
-docker cp "$here/browser-acl-matrix.sql" "$container:$files/check.sql"
-
-psql -d postgres -c "CREATE DATABASE \"$db\""
-# uts_reader exists in production before 0392 runs, so this exercises 0392's
-# revoke branch. anon and authenticated deliberately do not exist: the report
-# covers them. 0407 names them behind to_regrole, so their absence is fine.
-psql -d "$db" -c 'CREATE ROLE uts_reader NOLOGIN'
-psql -d "$db" -c 'CREATE ROLE browser_acl_public_probe NOLOGIN'
-
-# One session, as drizzle migrates: a concurrent-index migration closes the open
-# transaction with COMMIT, builds the index outside one, then opens the next
-# with BEGIN.
-{
-  echo 'BEGIN;'
-  for migration in "$migrations"/*.sql; do
-    printf '\n-- %s\n' "$(basename "$migration")"
-    cat "$migration"
-    echo
+  # The image initially opens only a Unix socket for its temporary init server.
+  # Wait for the final server, reachable solely inside the network namespace.
+  for ((attempt = 0; attempt < 50; attempt++)); do
+    if docker_local exec "$container" pg_isready -q -h 127.0.0.1 -U postgres; then
+      ready=true
+      break
+    fi
+    sleep 0.2
   done
-  echo 'COMMIT;'
-} | psql -d "$db"
+  if [[ "$ready" != true ]]; then
+    docker_local logs "$container" >&2
+    return 1
+  fi
 
-# The lease setup runs after the migrations, as a later operation would, so its
-# grant loop sees the browser tables and must exclude them; the assertion also
-# checks the loop granted the ordinary tables.
-psql -d "$db" -v replica_admin_password=browser-acl-disposable-fixture-only \
-  -f "$files/setup.sql" >/dev/null
+  sql() {
+    docker_local exec -i "$container" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d postgres "$@"
+  }
+  setup_lease() {
+    sql -v replica_admin_password=browser-acl-disposable-fixture-only -f "$lease_dir/setup.sql" >/dev/null
+  }
 
-psql -d "$db" -f "$files/check.sql"
+  echo "Browser ACL ($order): applying $(wc -l <<< "$tags" | tr -d ' ') journal migrations"
+  sql <<'SQL'
+CREATE ROLE anon NOLOGIN;
+CREATE ROLE authenticated NOLOGIN;
+CREATE ROLE service_role NOLOGIN;
+CREATE ROLE uts_reader NOLOGIN;
+CREATE ROLE browser_acl_public_probe NOLOGIN;
+SQL
+  if [[ "$order" == setup-first ]]; then setup_lease; fi
+
+  # Keep the migrations in one session: concurrent-index migrations close the
+  # open transaction and reopen it after the index build, as in Drizzle.
+  {
+    echo 'BEGIN;'
+    while IFS= read -r tag; do
+      printf '\\i /migrations/%s.sql\n' "$tag"
+    done <<< "$tags"
+    echo 'COMMIT;'
+  } | sql
+
+  if [[ "$order" == setup-last ]]; then
+    setup_lease
+    if [[ $(sql -c "SELECT has_table_privilege('kilo_lease_replica_read', 'public.kiloclaw_instances', 'SELECT')") != t ]]; then
+      echo 'FAIL browser ACL: lease reader lost ordinary table access' >&2
+      return 1
+    fi
+  fi
+  sql -v setup_order="$order" -f "$lease_dir/browser-acl-matrix.sql"
+)
+
+check setup-first
+check setup-last

@@ -87,7 +87,10 @@ export const EnvVarsSchema = z.object({
   /** Empty or absent: this environment serves no signed key-set snapshot. */
   JWKS_SNAPSHOT_KEY_VERSION: JwksSnapshotKeyVersionSchema.optional(),
   JWKS_SNAPSHOT_SIGNER: z.enum(['worker', 'key-set']).default('worker'),
-  JWKS_SNAPSHOT_PUBLIC_KEY: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
+  JWKS_SNAPSHOT_PUBLIC_KEY: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{43}$/)
+    .optional(),
 });
 
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */

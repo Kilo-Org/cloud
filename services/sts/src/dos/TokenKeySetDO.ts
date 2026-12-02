@@ -181,7 +181,11 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const issuedAt = Date.now();
     const revoked = RevokedKidsSchema.parse(revokedKids).join(',');
     const cached = this.#snapshot;
-    if (cached?.version === version && cached.revokedKids === revoked && cached.expiresAt > issuedAt) {
+    if (
+      cached?.version === version &&
+      cached.revokedKids === revoked &&
+      cached.expiresAt > issuedAt
+    ) {
       return { jws: cached.jws, cacheUntil: cached.expiresAt };
     }
     const key = await this.#loadSnapshotKey(version);

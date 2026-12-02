@@ -142,11 +142,8 @@ export function createAuthMiddleware(
     const utsRoute = c.get('uts_route');
     if (utsRoute !== undefined) {
       const ctx = requestContext(c);
-      const decision = await gate.decide(
-        presented,
-        userBearerEnv(c.env),
-        utsRoute,
-        promise => ctx?.waitUntil(promise)
+      const decision = await gate.decide(presented, userBearerEnv(c.env), utsRoute, promise =>
+        ctx?.waitUntil(promise)
       );
 
       if (decision.kind === 'refused') {

@@ -50,7 +50,7 @@ async function harnessWith(fixture: UtsFixture, checkIdentity: AttributionIdenti
     downstreamCalls += 1;
     return c.json({ reached: true, credential: c.get('credential_kind') });
   });
-  return { fixture, checkIdentity, app, downstreamCalls: () => downstreamCalls };
+  return { fixture, app, downstreamCalls: () => downstreamCalls };
 }
 
 async function setup(checkIdentity: AttributionIdentityCheck) {
@@ -147,7 +147,8 @@ describe('the attribution UTS arm is off by default', () => {
 
 describe('the attribution UTS arm on a legacy-and-uts deployment', () => {
   it('admits a signed token for the route scope and reports the live membership role', async () => {
-    const harness = await setup(jest.fn(admitsMember));
+    const checkIdentity = jest.fn(admitsMember);
+    const harness = await setup(checkIdentity);
     const token = await readToken(harness.fixture);
     // The legacy signer is unreadable here: a UTS request never reaches the legacy check.
     const env = environment(harness.fixture, { noLegacySecret: true });
@@ -168,8 +169,8 @@ describe('the attribution UTS arm on a legacy-and-uts deployment', () => {
       credential: 'uts',
     });
     // The verified caller is what the account rule gets, and a UTS token carries no pepper.
-    expect(harness.checkIdentity).toHaveBeenCalledTimes(1);
-    const claims = harness.checkIdentity.mock.calls[0]?.[1];
+    expect(checkIdentity).toHaveBeenCalledTimes(1);
+    const claims = checkIdentity.mock.calls[0]?.[1];
     expect(claims).toEqual({
       credential: 'uts',
       kiloUserId: USER_ID,
@@ -294,7 +295,11 @@ describe('the attribution UTS arm on a legacy-and-uts deployment', () => {
   it('answers a retryable 503 while the verifier cannot read the feed', async () => {
     const fixture = await createUtsFixture();
     fixture.setAvailable(false);
-    const { response, status, calls } = await call(fixture, 'identityRead', await readToken(fixture));
+    const { response, status, calls } = await call(
+      fixture,
+      'identityRead',
+      await readToken(fixture)
+    );
 
     expect(status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('5');

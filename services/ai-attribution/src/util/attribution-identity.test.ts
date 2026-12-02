@@ -1,6 +1,9 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
-import { findAttributionIdentityVerdict, type AttributionIdentityClaims } from './attribution-identity';
+import {
+  findAttributionIdentityVerdict,
+  type AttributionIdentityClaims,
+} from './attribution-identity';
 
 const USER_ID = 'user-123';
 const ORGANIZATION_ID = 'org-123';
@@ -35,7 +38,12 @@ const activeMember = (pepper: string | null): AccountRow[] => [
 ];
 
 function legacyClaims(apiTokenPepper: string | null | undefined): AttributionIdentityClaims {
-  return { credential: 'legacy', kiloUserId: USER_ID, organizationId: ORGANIZATION_ID, apiTokenPepper };
+  return {
+    credential: 'legacy',
+    kiloUserId: USER_ID,
+    organizationId: ORGANIZATION_ID,
+    apiTokenPepper,
+  };
 }
 
 const utsClaims: AttributionIdentityClaims = {
@@ -54,9 +62,9 @@ describe('findAttributionIdentityVerdict', () => {
       membership: [{ role: 'member' }],
     });
 
-    await expect(findAttributionIdentityVerdict(db, legacyClaims('pepper-current'))).resolves.toEqual(
-      admitted('member')
-    );
+    await expect(
+      findAttributionIdentityVerdict(db, legacyClaims('pepper-current'))
+    ).resolves.toEqual(admitted('member'));
   });
 
   it('refuses a legacy token whose pepper is not the account pepper', async () => {
@@ -147,13 +155,22 @@ describe('findAttributionIdentityVerdict', () => {
   it('admits a UTS token against an account whose stored pepper does not match a claim', async () => {
     // A UTS token names no pepper: the verifier that admitted it already refused a revoked session
     // or key, so the pepper comparison is the legacy credential's alone.
-    const db = database({ account: activeMember('pepper-current'), membership: [{ role: 'member' }] });
+    const db = database({
+      account: activeMember('pepper-current'),
+      membership: [{ role: 'member' }],
+    });
 
-    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(admitted('member'));
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
+      admitted('member')
+    );
   });
 
   it.each([
-    ['a blocked account', { blockedAt: null, blockedReason: 'abuse', apiTokenPepper: null }, 'identity_blocked'],
+    [
+      'a blocked account',
+      { blockedAt: null, blockedReason: 'abuse', apiTokenPepper: null },
+      'identity_blocked',
+    ],
     ['a missing account', undefined, 'identity_missing'],
   ])('refuses a UTS token from %s', async (_label, account, refusal) => {
     const db = database({ account: account ? [account] : [], membership: [{ role: 'member' }] });

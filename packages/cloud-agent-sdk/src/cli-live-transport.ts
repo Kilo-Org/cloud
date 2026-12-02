@@ -790,15 +790,13 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         let resyncTimer: ReturnType<typeof setTimeout> | undefined;
         const pendingRefreshes = new Map<KiloSessionId, number>();
         type PartDelta = Extract<ChatEvent, { type: 'message.part.delta' }>;
-        const touchedChildren = new Map<
-          string,
-          {
-            messages: Map<string, boolean>;
-            parts: Set<string>;
-            deferredDeltas: Map<string, PartDelta[]>;
-            deferredDeltaCount: number;
-          }
-        >();
+        type ChildRecovery = {
+          messages: Map<string, boolean>;
+          parts: Set<string>;
+          deferredDeltas: Map<string, PartDelta[]>;
+          deferredDeltaCount: number;
+        };
+        const touchedChildren = new Map<string, ChildRecovery>();
 
         let bufferedCliEvents: UserWebCliEvent[] | null = [];
         let readSessionId = config.kiloSessionId;
@@ -839,6 +837,18 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           schedulePendingRefresh();
         };
 
+        function releaseChildDeltas(touched: ChildRecovery): void {
+          for (const [partId, deltas] of touched.deferredDeltas) {
+            if (touched.parts.has(partId)) continue;
+            for (const event of deltas) {
+              if (touched.messages.get(event.messageId) === true) continue;
+              touched.parts.add(partId);
+              sink.onChatEvent(event);
+            }
+          }
+          touched.deferredDeltas.clear();
+        }
+
         const replayCurrentSnapshot = (
           reportError: boolean,
           sessionId = config.kiloSessionId
@@ -858,14 +868,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
               drainBufferedCliEvents();
             } else {
               touchedChildren.delete(sessionId);
-              if (touched) {
-                for (const [partId, deltas] of touched.deferredDeltas) {
-                  if (touched.parts.has(partId)) continue;
-                  for (const event of deltas) {
-                    if (touched.messages.get(event.messageId) !== true) sink.onChatEvent(event);
-                  }
-                }
-              }
+              if (touched) releaseChildDeltas(touched);
               schedulePendingRefresh();
             }
           };
@@ -1099,18 +1102,22 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 case 'message.part.updated':
                   touched.parts.add(event.part.id);
                   break;
-                case 'message.part.delta':
+                case 'message.part.delta': {
                   if (config.hasPartBaseline?.(event.messageId, event.partId)) {
                     touched.parts.add(event.partId);
                     break;
                   }
-                  if (touched.deferredDeltaCount < CLI_SNAPSHOT_BUFFER_MAX_EVENTS) {
-                    const pending = touched.deferredDeltas.get(event.partId);
-                    if (pending) pending.push(event);
-                    else touched.deferredDeltas.set(event.partId, [event]);
-                    touched.deferredDeltaCount++;
+                  if (touched.deferredDeltaCount === CLI_SNAPSHOT_BUFFER_MAX_EVENTS) {
+                    if (touched.deferredDeltas.size > 0) releaseChildDeltas(touched);
+                    touched.parts.add(event.partId);
+                    break;
                   }
+                  const pending = touched.deferredDeltas.get(event.partId);
+                  if (pending) pending.push(event);
+                  else touched.deferredDeltas.set(event.partId, [event]);
+                  touched.deferredDeltaCount++;
                   return;
+                }
                 case 'message.part.removed':
                   touched.parts.add(event.partId);
                   break;

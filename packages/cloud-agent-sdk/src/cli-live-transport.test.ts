@@ -4463,12 +4463,26 @@ describe('CliLiveTransport page-seam + reconnect', () => {
   );
 
   it.each([
-    ['existing baseline', true, true, 'AB'],
-    ['absent baseline with stored part', false, true, 'A'],
-    ['absent baseline without stored part', false, false, 'B'],
+    ['existing baseline', true, true, 'AB', false],
+    ['absent baseline with stored part', false, true, 'A', false],
+    ['absent baseline without stored part', false, false, 'B', false],
+    [
+      'overflow without stored part',
+      false,
+      false,
+      `${'x'.repeat(CLI_SNAPSHOT_BUFFER_MAX_EVENTS)}BC`,
+      true,
+    ],
+    [
+      'overflow with stale stored part',
+      false,
+      true,
+      `${'x'.repeat(CLI_SNAPSHOT_BUFFER_MAX_EVENTS)}BC`,
+      true,
+    ],
   ] as const)(
     'recovers child deltas with %s',
-    async (_scenario, hasBaseline, pageHasPart, expected) => {
+    async (_scenario, hasBaseline, pageHasPart, expected, overflow) => {
       jest.useFakeTimers();
       try {
         const child = kiloId(`ses_${'2'.repeat(26)}`);
@@ -4495,18 +4509,26 @@ describe('CliLiveTransport page-seam + reconnect', () => {
           data: null,
         });
         await jest.advanceTimersByTimeAsync(5000);
-        userWebConnection.emitCli({
-          ...childFrame,
-          event: 'message.part.delta',
-          data: {
-            sessionID: child,
-            messageID: info.id,
-            partID: part.id,
-            field: 'text',
-            delta: 'B',
-          },
-        });
+        const emitDelta = (delta: string) =>
+          userWebConnection.emitCli({
+            ...childFrame,
+            event: 'message.part.delta',
+            data: { sessionID: child, messageID: info.id, partID: part.id, field: 'text', delta },
+          });
+        if (overflow) {
+          for (let i = 0; i < CLI_SNAPSHOT_BUFFER_MAX_EVENTS; i++) emitDelta('x');
+          expect(storage.getPart(info.id, part.id)).toBeUndefined();
+        }
+        emitDelta('B');
+        if (overflow) {
+          expect(storage.getPart(info.id, part.id)).toMatchObject({
+            text: `${'x'.repeat(CLI_SNAPSHOT_BUFFER_MAX_EVENTS)}B`,
+          });
+          emitDelta('C');
+        }
         if (hasBaseline) expect(storage.getPart(info.id, part.id)).toMatchObject({ text: 'AB' });
+        else if (overflow)
+          expect(storage.getPart(info.id, part.id)).toMatchObject({ text: expected });
         else expect(storage.getPart(info.id, part.id)).toBeUndefined();
         held.resolve({
           ...makeLivePage({ id: child }),

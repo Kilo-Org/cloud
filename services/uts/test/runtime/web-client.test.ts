@@ -824,7 +824,10 @@ describe('browser-session API', () => {
     ).toBe(401);
     expect(store.calls).toEqual([]);
     const continuation = await signed(KEY, claims, { typ: KILO_WEB_STAFF_CONTINUATION_TYP });
-    const options = await handlePasskeyOptions(request(UTS_PASSKEY_OPTIONS_PATH, continuation), staff);
+    const options = await handlePasskeyOptions(
+      request(UTS_PASSKEY_OPTIONS_PATH, continuation),
+      staff
+    );
     expect(options.status).toBe(200);
     expect(store.calls).toHaveLength(1);
     const {

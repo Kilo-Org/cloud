@@ -1,5 +1,4 @@
 import type { ControlPlaneSandboxPeer } from '../../../src/control-plane/session/session-do.js';
-import type { AllocationKind } from '../../../src/control-plane/sandbox/allocation.js';
 import type { ControlRuntimeCredentialProxyFenceScope } from '../../../src/control-plane/sandbox/sandbox-do.js';
 import {
   initialAllocationState,
@@ -175,15 +174,6 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
 
   async getStatusSnapshot(): Promise<SandboxStatusSnapshot> {
     return this.statusSnapshot;
-  }
-
-  /** The raw logical allocation state terminal maintenance reads. */
-  allocationKind: AllocationKind = 'connected';
-  /** The wrapper bound to the allocation, compared against a record's wrapper. */
-  wrapperId: string | null = null;
-
-  async getAllocationState(): Promise<{ kind: AllocationKind; wrapperId: string | null }> {
-    return { kind: this.allocationKind, wrapperId: this.wrapperId };
   }
 
   /** The stored billing projection returned by `getWorkspaceBillingProjection`. */

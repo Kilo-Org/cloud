@@ -367,10 +367,13 @@ async function resumePersonalSessionErase(
   try {
     const tombstone = await withDORetry(
       () => getSessionIngestDO(c.env, { kiloUserId, sessionId }),
-      async stub => ({ deleted: await stub.isDeleted(), pending: await stub.pendingErase() }),
+      async stub => ({
+        retired: await stub.isRetired(kiloUserId, sessionId),
+        pending: await stub.pendingErase(),
+      }),
       'SessionIngestDO.tombstone'
     );
-    if (!tombstone.deleted) {
+    if (!tombstone.retired) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
     if (

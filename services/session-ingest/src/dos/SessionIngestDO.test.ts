@@ -112,6 +112,8 @@ describe('SessionIngestDO ingest ordering', () => {
     const operations: string[] = [];
     const metaValues = new Map<string, string | null>();
     const getResults = [
+      undefined, // deleted
+      undefined, // pendingDelete
       undefined,
       undefined,
       undefined,

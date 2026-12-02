@@ -138,6 +138,7 @@ function ingestRequest(body: string, contentLength = new TextEncoder().encode(bo
 function r2StagingStub(env: Parameters<typeof getSessionIngestDO>[0]) {
   return {
     isDeleted: async () => false,
+    isRetired: async () => false,
     stageR2Object: async (
       params: { key: string },
       body: ReadableStream<Uint8Array> | Uint8Array
@@ -380,7 +381,7 @@ describe('api routes', () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     const isDeleted = vi.fn(async () => true);
-    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted } as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted, isRetired: isDeleted } as never);
 
     const app = makeApiApp();
     const res = await app.fetch(
@@ -409,14 +410,12 @@ describe('api routes', () => {
       probeOrder.push('insert-transaction');
       return fn(db);
     });
+    const availabilityProbe = vi.fn(async () => {
+      probeOrder.push('availability-probe');
+      return false;
+    });
     vi.mocked(getSessionIngestDO).mockImplementation(
-      () =>
-        ({
-          isDeleted: vi.fn(async () => {
-            probeOrder.push('availability-probe');
-            return false;
-          }),
-        }) as never
+      () => ({ isDeleted: availabilityProbe, isRetired: availabilityProbe }) as never
     );
 
     const app = makeApiApp();
@@ -577,8 +576,10 @@ describe('api routes', () => {
         status_updated_at: null,
       },
     ]);
+    const tombstone = vi.fn(async () => true).mockResolvedValueOnce(false);
     vi.mocked(getSessionIngestDO).mockReturnValue({
-      isDeleted: vi.fn(async () => true).mockResolvedValueOnce(false),
+      isDeleted: tombstone,
+      isRetired: tombstone,
     } as never);
     const sessionCache = { putValidated: vi.fn(async () => undefined) };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
@@ -607,8 +608,10 @@ describe('api routes', () => {
     fns.delete.mockImplementation(() => {
       throw new Error('parent row is still referenced by descendants');
     });
+    const tombstone = vi.fn(async () => true).mockResolvedValueOnce(false);
     vi.mocked(getSessionIngestDO).mockReturnValue({
-      isDeleted: vi.fn(async () => true).mockResolvedValueOnce(false),
+      isDeleted: tombstone,
+      isRetired: tombstone,
     } as never);
 
     const res = await makeApiApp().fetch(
@@ -646,7 +649,7 @@ describe('api routes', () => {
       },
     ]);
     const isDeleted = vi.fn(async () => false);
-    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted } as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted, isRetired: isDeleted } as never);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
       putValidated: vi.fn(async () => undefined),
     } as never);
@@ -689,10 +692,12 @@ describe('api routes', () => {
         status_updated_at: null,
       },
     ]);
+    const tombstone = vi.fn(async () => {
+      throw new Error('DO unavailable');
+    });
     vi.mocked(getSessionIngestDO).mockReturnValue({
-      isDeleted: vi.fn(async () => {
-        throw new Error('DO unavailable');
-      }),
+      isDeleted: tombstone,
+      isRetired: tombstone,
     } as never);
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);

@@ -89,7 +89,9 @@ const {
     clearPendingErase: vi.fn(async (sessionId: string) => {
       manifests.delete(sessionId);
     }),
-    isRetired: vi.fn(async (sessionId: string) => deleted.has(sessionId)),
+    isRetired: vi.fn(
+      async (sessionId: string) => deleted.has(sessionId) || generations.has(sessionId)
+    ),
     ingestState,
   };
 });
@@ -349,7 +351,7 @@ describe('Session Ingest personal browser deletion', () => {
     expect(await publicIdOf(child)).toBeUndefined();
     expect(retire).toHaveBeenCalledTimes(2);
     expect(clearSession.mock.calls).toEqual([[child], [root]]);
-    expect(seal).toHaveBeenCalledWith(child, expect.any(String));
+    expect(seal).toHaveBeenCalledWith(child, expect.any(String), undefined);
     expect(seal).toHaveBeenCalledWith(
       root,
       expect.any(String),

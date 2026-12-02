@@ -1,15 +1,4 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
-import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import type { Organization, User } from '@kilocode/db/schema';
-import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
-import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
-import type * as KiloTokenSigningModule from '@/lib/auth/kilo-token-signing';
-import type { ForgeBrowserSession } from './forge-token-mint';
-
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
   const actual = jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server');
   return { ...actual, GIT_TOKEN_SERVICE_API_URL: 'https://git-token-service.example.test' };
@@ -20,6 +9,18 @@ jest.mock('@/lib/auth/kilo-token-signing', () => ({
   ...jest.requireActual<typeof KiloTokenSigningModule>('@/lib/auth/kilo-token-signing'),
   generateBoundedInternalServiceToken: jest.fn(async () => 'legacy-bounded-token'),
 }));
+
+
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import type { Organization, User } from '@kilocode/db/schema';
+import { platform_integrations, platform_oauth_credentials } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { eq } from 'drizzle-orm';
+import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
+import type * as KiloTokenSigningModule from '@/lib/auth/kilo-token-signing';
+import type { ForgeBrowserSession } from './forge-token-mint';
 
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import { mintForgeAccountToken } from './forge-token-mint';

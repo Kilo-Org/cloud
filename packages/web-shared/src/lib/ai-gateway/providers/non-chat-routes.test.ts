@@ -140,31 +140,13 @@ describe('resolveEmbeddingOrDecisionRoute', () => {
       }
     );
 
-    it('reports a retryable failure when any key failed with one', async () => {
-      const permanent: ByokKmsFailure = { error: new Error('refused'), retryable: false };
+    it('fails at once instead of waiting on the KMS service again for a later key', async () => {
       const decrypt = storeKeys(key('openrouter'), key('vercel-ai-gateway'));
-      decrypt.mockImplementation(async providerId =>
-        providerId === 'openrouter'
-          ? { ok: false, failure: permanent }
-          : { ok: false, failure: kmsFailure }
-      );
+      decrypt.mockResolvedValue({ ok: false, failure: kmsFailure });
       vercelServes('embedding', vercelModelId);
 
       await expect(resolveEmbeddingResult()).resolves.toEqual({ ok: false, failure: kmsFailure });
-    });
-
-    it('yields to the owner’s next key, as on chat', async () => {
-      const decrypt = storeKeys(key('openrouter'), key('vercel-ai-gateway'));
-      decrypt.mockImplementation(async providerId =>
-        providerId === 'openrouter'
-          ? { ok: false, failure: kmsFailure }
-          : { ok: true, value: credential(providerId) }
-      );
-      vercelServes('embedding', vercelModelId);
-
-      const route = await resolveEmbedding();
-
-      expect(route.userByok).toEqual([credential('vercel-ai-gateway')]);
+      expect(decrypt).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -9,7 +9,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   preferRetryableFailure,
-  type ByokKmsFailure,
   type ByokKmsResult,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import { createByokRouteRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
@@ -112,17 +111,12 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
     if (allowedProviderIds.length > 0) {
       const { keys, decrypt } = await loadEnabledKeysInRouteOrder(user, organizationId);
       const candidates = keys.filter(key => allowedProviderIds.includes(key.providerId));
-      // A key the KMS service did not open yields to the owner's next key, as on chat. When no key
-      // serves, such a failure, a retryable one first, fails the request instead of a route Kilo pays for.
-      let kmsFailure: ByokKmsFailure | undefined;
-      let providerKeysTried = false;
+      // A key the KMS service did not open fails the request at once, within one KMS budget,
+      // instead of a route Kilo pays for.
       for (const key of candidates) {
         if (key.providerId === 'openrouter') {
           const credential = await decrypt(key);
-          if (!credential.ok) {
-            kmsFailure = preferRetryableFailure(kmsFailure, credential.failure);
-            continue;
-          }
+          if (!credential.ok) return credential;
           return {
             ok: true,
             value: {
@@ -134,10 +128,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
         if (key.providerId === 'vercel-ai-gateway') {
           if (!(await servesOnVercel())) continue;
           const credential = await decrypt(key);
-          if (!credential.ok) {
-            kmsFailure = preferRetryableFailure(kmsFailure, credential.failure);
-            continue;
-          }
+          if (!credential.ok) return credential;
           return {
             ok: true,
             value: {
@@ -146,8 +137,7 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
             },
           };
         }
-        if (providerKeysTried || !(await servesOnVercel())) continue;
-        providerKeysTried = true;
+        if (!(await servesOnVercel())) continue;
         const providerKeys = candidates.filter(
           candidate => !isGatewayUserByokProviderId(candidate.providerId)
         );
@@ -159,19 +149,18 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
         if (credentials.length > 0) {
           return { ok: true, value: { provider: VERCEL_AI_GATEWAY, userByok: credentials } };
         }
-        const unopened = results.flatMap(result =>
+        const [firstUnopened, ...laterUnopened] = results.flatMap(result =>
           result.status === 'fulfilled' && !result.value.ok ? [result.value.failure] : []
         );
-        if (unopened.length === 0) {
-          const [failure] = results;
-          throw failure?.status === 'rejected' ? failure.reason : new Error('No provider key');
+        if (firstUnopened) {
+          return {
+            ok: false,
+            failure: laterUnopened.reduce(preferRetryableFailure, firstUnopened),
+          };
         }
-        kmsFailure = unopened.reduce<ByokKmsFailure | undefined>(
-          preferRetryableFailure,
-          kmsFailure
-        );
+        const [failure] = results;
+        throw failure?.status === 'rejected' ? failure.reason : new Error('No provider key');
       }
-      if (kmsFailure) return { ok: false, failure: kmsFailure };
     }
   }
 

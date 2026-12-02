@@ -133,11 +133,10 @@ export const GithubRunSchema = z.strictObject({
 });
 export type GithubRun = z.infer<typeof GithubRunSchema>;
 
-/** Runs once `job_workflow_ref` equals a listed entry, which the policy schema bounds. */
-function githubRun(payload: JWTPayload): GithubRun | null {
-  const jobWorkflowRef = claim(payload, 'job_workflow_ref');
+/** Runs once the matched workflow ref equals a listed entry, which the policy schema bounds. */
+function githubRun(payload: JWTPayload, jobWorkflowRef: string): GithubRun | null {
   const runId = claim(payload, 'run_id');
-  if (jobWorkflowRef === null || runId === null || !RUN_NUMBER.test(runId)) return null;
+  if (runId === null || !RUN_NUMBER.test(runId)) return null;
   const run = { jobWorkflowRef, runId };
   const runAttempt = claim(payload, 'run_attempt');
   return runAttempt !== null && RUN_NUMBER.test(runAttempt) ? { ...run, runAttempt } : run;
@@ -520,7 +519,7 @@ export class IdentityVerifier {
       ...(vercelTarget === undefined ? {} : { vercelTarget }),
       attestationExp: exp,
       attestationIat: iat,
-      run: provider === 'github' ? githubRun(payload) : null,
+      run: null,
       github:
         provider === 'github' && this.options.githubClaims ? attestedGithubRun(payload) : null,
     });
@@ -563,7 +562,10 @@ export class IdentityVerifier {
           if (claim(payload, 'repository_owner_id') !== identity.repositoryOwnerId) continue;
           // The loader admits one policy per repository, GitHub environment and workflow file, so
           // at most one policy gets past these two checks.
-          const jobWorkflowRef = claim(payload, 'job_workflow_ref');
+          const jobWorkflowRef =
+            identity.directWorkflow === true && payload.job_workflow_ref === undefined
+              ? claim(payload, 'workflow_ref')
+              : claim(payload, 'job_workflow_ref');
           if (
             claim(payload, 'environment') !== (identity.environment ?? null) ||
             jobWorkflowRef === null ||
@@ -574,6 +576,9 @@ export class IdentityVerifier {
           }
           // From here the token names this policy's workflow: a failed binding is a rejection,
           // not an unknown workload.
+          if (identity.directWorkflow === true && claim(payload, 'workflow_ref') !== jobWorkflowRef) {
+            return rejected(policy.workload, 'identity_rejected');
+          }
           if (identity.repoContextRef !== undefined) {
             const callerWorkflowRef = claim(payload, 'workflow_ref');
             if (callerWorkflowRef !== identity.repoContextRef.callerWorkflowRef) {
@@ -591,7 +596,7 @@ export class IdentityVerifier {
             mismatchedWorkload = policy.workload;
             continue;
           }
-          return verified(policy.workload);
+          return { ...verified(policy.workload), run: githubRun(payload, jobWorkflowRef) };
         }
         case 'vercel-oidc': {
           if (claim(payload, 'owner_id') !== identity.teamId) continue;

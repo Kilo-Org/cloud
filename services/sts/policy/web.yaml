@@ -148,6 +148,7 @@ environmentGrants:
       - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
       - uts:accounts.read
+      - uts:ci-bot-account.provision
       - ai-attribution:admin.read
       - ai-attribution:admin.write
       - uts-feed:revocation.read

@@ -23,6 +23,7 @@ type Expected = {
   workflows: string[];
   events: string[];
   jobWorkflowEvents?: Record<string, string[]>;
+  directWorkflow?: true;
   secrets: string[];
 };
 
@@ -98,6 +99,24 @@ const EXPECTED: Expected[] = [
     events: ['schedule', 'workflow_dispatch'],
     secrets: ['KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK', 'KILOCODE_V2_SYNC_SLACK_WEBHOOK'],
   },
+  {
+    workload: 'ci-kilocode-docs-sync',
+    environment: 'agent',
+    ref: MAIN,
+    workflows: ['docs-sync.yml'],
+    events: ['schedule', 'workflow_dispatch'],
+    directWorkflow: true,
+    secrets: [],
+  },
+  {
+    workload: 'ci-kilocode-v2-port-tracker',
+    environment: 'agent',
+    ref: MAIN,
+    workflows: ['v2-port-tracker.yml'],
+    events: ['push', 'workflow_dispatch'],
+    directWorkflow: true,
+    secrets: [],
+  },
 ];
 
 const pinned = (file: string, ref = MAIN) => `${WORKFLOWS}/${file}@${ref}`;
@@ -167,8 +186,8 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         workload: expected.workload,
         environments: ['production'],
         secrets: expected.secrets,
-        audiences: [],
-        scopes: [],
+        audiences: expected.directWorkflow ? ['uts'] : [],
+        scopes: expected.directWorkflow ? ['uts:bot-token.mint'] : [],
         identity: {
           kind: 'github-oidc',
           repository: 'Kilo-Org/kilocode',
@@ -314,22 +333,73 @@ describe('shipped Kilo-Org/kilocode policies', () => {
   it('refuses docs-sync without the exact job workflow, repository, owner and subject', async () => {
     const { verify } = await fixture('production');
     const base = {
-      ...claims('automation', 'docs-sync.yml', 'schedule'),
-      sub: 'repo:Kilo-Org/kilocode:environment:automation',
+      ...claims('agent', 'docs-sync.yml', 'schedule'),
+      sub: 'repo:Kilo-Org/kilocode:environment:agent',
     };
     const changes: Record<string, string>[] = [
       { job_workflow_ref: pinned('docs-sync.yaml') },
       { job_workflow_ref: pinned('x-docs-sync.yml') },
       { repository_id: '999999999' },
       { repository_owner_id: '1' },
-      { sub: 'repo:Kilo-Org/kilocode:environment:agent' },
-      { sub: 'repo:Kilo-Org/other:environment:automation' },
+      { sub: 'repo:Kilo-Org/kilocode:environment:automation' },
+      { sub: 'repo:Kilo-Org/other:environment:agent' },
+      { workflow_ref: pinned('other.yml') },
     ];
     for (const change of changes) {
       expect(await verify({ ...base, ...change }), JSON.stringify(change)).toMatchObject({
         status: 'denied',
       });
     }
+    const { job_workflow_ref: _, ...direct } = base;
+    expect(await verify(direct)).toMatchObject({
+      status: 'verified',
+      workload: 'ci-kilocode-docs-sync',
+    });
+    expect(await verify({ ...direct, workflow_ref: pinned('other.yml') })).toMatchObject({
+      status: 'denied',
+    });
+    expect(await verify({ ...direct, job_workflow_ref: pinned('other.yml') })).toMatchObject({
+      status: 'denied',
+    });
+  });
+
+  it('separates the Landing mint identity from the existing bundle identity', async () => {
+    const { verify } = await fixture('production');
+    const workflow = 'Kilo-Org/kilocode-landing/.github/workflows/kilo-review.yml@refs/heads/main';
+    const body = {
+      repository: 'Kilo-Org/kilocode-landing',
+      repository_id: '1033243276',
+      repository_owner_id: OWNER_ID,
+      ref: MAIN,
+      workflow_ref: workflow,
+      event_name: 'workflow_dispatch',
+      run_id: '4242',
+    };
+    const subject = `repo:Kilo-Org@${OWNER_ID}/kilocode-landing@1033243276:environment:`;
+    const direct = { ...body, sub: `${subject}review-bot`, environment: 'review-bot' };
+    expect(await verify(direct)).toMatchObject({
+      status: 'verified',
+      workload: 'ci-kilocode-landing-review-bot',
+    });
+    expect(await verify({ ...direct, event_name: 'push' })).toMatchObject({ status: 'denied' });
+    expect(
+      await verify({ ...direct, sub: 'repo:Kilo-Org/kilocode-landing:environment:review-bot' })
+    ).toMatchObject({ status: 'denied' });
+    expect(
+      await verify({
+        ...body,
+        sub: `${subject}production`,
+        environment: 'production',
+        job_workflow_ref: workflow,
+      })
+    ).toMatchObject({ status: 'verified', workload: 'ci-kilocode-landing-review' });
+    expect(policyIndex.get('production', 'ci-kilocode-landing-review-bot')).toMatchObject({
+      audiences: ['uts'],
+      scopes: ['uts:bot-token.mint'],
+      secrets: [],
+      dynamic: [],
+      environmentGrants: {},
+    });
   });
 
   it('refuses publish.yml from the release environment, which is not the trusted one', async () => {

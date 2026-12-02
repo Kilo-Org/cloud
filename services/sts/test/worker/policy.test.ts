@@ -227,6 +227,7 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts:ci-bot-account.provision',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -1616,6 +1617,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
     'uts:bot-token.mint': 'UTS',
+    'uts:ci-bot-account.provision': 'UTS',
     'uts:accounts.import': 'UTS',
     'uts:accounts.read': 'UTS',
     'uts:accounts.guided.start': 'UTS guided reconnect; grant requires rollout approval',
@@ -1763,7 +1765,13 @@ describe('Bouncer Watch credentials', () => {
           .forEnvironment(environment)
           .filter(policy => policy.scopes.includes(scope))
           .map(policy => policy.workload);
-        expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+        const ciHolders =
+          scope === 'uts:bot-token.mint'
+            ? ['ci-kilocode-docs-sync', 'ci-kilocode-landing-review-bot', 'ci-kilocode-v2-port-tracker']
+            : [];
+        expect(holders.sort()).toEqual(
+          environment === 'production' ? ['bouncer-watch', ...ciHolders] : []
+        );
       }
     }
   });

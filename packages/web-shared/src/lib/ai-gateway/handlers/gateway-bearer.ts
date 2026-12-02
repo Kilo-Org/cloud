@@ -31,6 +31,7 @@ export type GatewayBearer =
   | { kind: 'legacy-in-dual' }
   | { kind: 'uts'; subject: string }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
+  | { kind: 'uts-ci-bot'; subject: string; organizationId: string }
   | { kind: 'refused'; auth: RefusedAuth };
 
 const LEGACY = { kind: 'legacy' } as const;
@@ -138,10 +139,17 @@ async function resolveDualBearer(
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 
-async function getGatewayUtsAccount(subject: string, organizationId: string | undefined) {
+async function getGatewayUtsAccount(
+  subject: string,
+  organizationId: string | undefined,
+  requireBot = false
+) {
   try {
     const user = await findUserById(subject, readDb);
     if (!user) return refuse({ status: 401, error: 'invalid_token', reason: 'user_missing' });
+    if (requireBot && !user.is_bot) {
+      return refuse({ status: 403, error: 'insufficient_scope', reason: 'ci_bot_account' });
+    }
     if (await isUserBlacklistedByDomain(user, readDb)) {
       return refuse({
         status: 403,
@@ -197,6 +205,9 @@ async function authorizePresentedBearer(
 ) {
   if (bearer.kind === 'refused') return bearer.auth;
   if (bearer.kind === 'uts-ci') return getGatewayUtsAccount(bearer.subject, bearer.organizationId);
+  if (bearer.kind === 'uts-ci-bot') {
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId, true);
+  }
   if (bearer.kind === 'uts') {
     return getGatewayUtsAccount(bearer.subject, headers.get(ORGANIZATION_ID_HEADER) ?? undefined);
   }

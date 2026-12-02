@@ -28,6 +28,7 @@ export const wiringSuites = [
   'scripts/r2-temp-credentials.test.mjs',
   'scripts/sts-bundle-action.test.mjs',
   'scripts/cloud-agent-e2e-workflow.test.mjs',
+  'scripts/ci/mcp-catalog-token.test.mjs',
 ];
 
 export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;

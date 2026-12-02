@@ -36,20 +36,25 @@ Start the app from the repo root (`pnpm dev:start`), then from `e2e/`:
 
 `URL` overrides the base URL and `POSTGRES_URL` the database used for seeding. Both default to what
 `pnpm dev:start` uses, port offset included: `http://localhost:<3000 + offset>` and `POSTGRES_URL` from
-the repo root's `.env.local`.
+the repo root's `.env.local` (then `apps/web/.env.test.local`, the file `pnpm test:db` writes). Point
+`URL` at a remote environment and `POSTGRES_URL` is only needed by tests that seed data.
 
 ## CI
 
-`.github/workflows/e2e.yml` runs on pull requests and the merge queue. It is not a required check, and
-it skips fork PRs, which get no secrets. The job starts Postgres, runs migrations, installs `e2e/`
-with the `ANACONDA_PACKAGES_READ_TOKEN` secret (on that step only), starts `next dev` with
-`ci/start-web.mjs`, compiles the tested routes with `ci/warm-up.mjs`, and runs `pnpm test`. The
-report, failure traces and the server log are uploaded as the `e2e-report` artifact for 7 days.
+`.github/workflows/e2e.yml` runs on pull requests that touch `apps/web/`, `packages/`, `e2e/`, the root
+lockfile or the workflow itself. It is not a required check, and it skips fork and Dependabot PRs, which
+get no secrets. The job starts Postgres, runs migrations, installs `e2e/` with the
+`ANACONDA_PACKAGES_READ_TOKEN` secret (on that step only), type-checks and lints `e2e/`, starts `next dev`
+with `ci/start-web.mjs`, compiles the tested routes with `ci/warm-up.mjs`, and runs `pnpm test`. The
+report, failure screenshots and the server log are uploaded as the `e2e-report` artifact for 7 days.
+Traces are off in CI: they would record the fake-login cookies, and this public repo's artifacts are
+public too.
 
 To reproduce it locally, from the repo root: `pnpm dev:stop`, then `pnpm test:db` (starts and migrates
 this worktree's Postgres), `node e2e/ci/start-web.mjs` and `node e2e/ci/warm-up.mjs`; then
 `CI=1 URL=http://localhost:3000 pnpm test` in `e2e/`. `PORT` moves `start-web.mjs` and `warm-up.mjs`
-off 3000; set `URL` to match.
+off 3000; set `URL` to match. Seeding reads `apps/web/.env.test.local` when the root `.env.local` has no
+`POSTGRES_URL`, so both point at the database `pnpm test:db` started.
 
 ## Layout
 

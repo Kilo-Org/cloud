@@ -5,7 +5,15 @@ name: E2E (playwright-utils)
 
 on:
   pull_request:
-  merge_group:
+    # Only what the tests exercise or depend on; unrelated PRs skip the run.
+    paths:
+      - 'apps/web/**'
+      - 'packages/**'
+      - 'e2e/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.nvmrc'
+      - '.github/workflows/e2e.yml'
   workflow_dispatch:
 
 permissions:
@@ -17,8 +25,10 @@ concurrency:
 
 jobs:
   e2e:
-    # Fork PRs get no secrets, so the private package can't be installed; skip instead of failing.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Fork and Dependabot PRs get no secrets, so the private package can't be installed; skip instead of failing.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -73,6 +83,11 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.ANACONDA_PACKAGES_READ_TOKEN }}
         run: pnpm install --frozen-lockfile --ignore-workspace --ignore-scripts --store-dir "$RUNNER_TEMP/e2e-pnpm-store"
 
+      # Root lint/format skip e2e/, so this is the only check of the package; fail before starting the app.
+      - name: Type check and lint e2e
+        working-directory: e2e
+        run: pnpm validate && pnpm lint
+
       - name: Run database migrations
         run: pnpm drizzle migrate
 
@@ -112,6 +127,7 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: e2e-report
+          # Report, failure screenshots and the server log. Traces are off in CI (playwright.config.ts).
           path: |
             e2e/playwright-report
             e2e/test-results

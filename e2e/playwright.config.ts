@@ -26,7 +26,8 @@ export default defineConfig({
     // The defaults add Cloudflare Access headers (for Anaconda's CF-protected envs) to every browser
     // request, third-party origins included. Kilo's local app isn't behind CF Access, so send none.
     extraHTTPHeaders: {},
-    trace: process.env.CI ? { mode: 'retain-on-failure', sources: false } : 'retain-on-failure',
+    // No traces in CI: they record the fake-login cookies, and the public repo's artifacts are public too.
+    trace: process.env.CI ? 'off' : 'retain-on-failure',
     screenshot: 'only-on-failure',
     baseURL: BASE_URL,
   },

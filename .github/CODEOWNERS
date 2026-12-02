@@ -7,4 +7,4 @@
 /.github/CODEOWNERS                         @iscekic @eshurakov @intentionally-left-nil @chrarnoldus
 
 # QA reviews every change to the isolated UI test package.
-/e2e/ @yz-anaconda
+/e2e/ @yz-anaconda @vvemulapalli11 @RidaZubair @Umanan23 @Maryiam-ai

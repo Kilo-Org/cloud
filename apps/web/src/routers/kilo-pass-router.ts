@@ -76,7 +76,7 @@ import {
   ImpactReferralRewardStatus,
 } from '@kilocode/db/schema-types';
 import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { and, asc, desc, eq, gte, inArray, isNull, ne, sql, sum } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, gte, inArray, isNull, ne, sql, sum } from 'drizzle-orm';
 import * as z from 'zod';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { computeKiloPassBonusCreditsUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
@@ -435,6 +435,22 @@ async function getLatestBonusLikeItemForSubscriptionId(params: {
   const issuanceId = lastIssuance[0]?.id;
   if (!issuanceId) return null;
 
+  // A bonus written after renewal can still belong to the previous base issuance.
+  const currentPeriodBase = db
+    .select({ id: kilo_pass_issuance_items.id })
+    .from(kilo_pass_issuance_items)
+    .innerJoin(
+      credit_transactions,
+      eq(kilo_pass_issuance_items.credit_transaction_id, credit_transactions.id)
+    )
+    .where(
+      and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base),
+        gte(credit_transactions.created_at, params.periodStartIso)
+      )
+    );
+
   const unlockedItems = await db
     .select({
       kind: kilo_pass_issuance_items.kind,
@@ -445,7 +461,8 @@ async function getLatestBonusLikeItemForSubscriptionId(params: {
       and(
         eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
         inArray(kilo_pass_issuance_items.kind, KILO_PASS_BONUS_LIKE_ITEM_KINDS),
-        gte(kilo_pass_issuance_items.created_at, params.periodStartIso)
+        gte(kilo_pass_issuance_items.created_at, params.periodStartIso),
+        exists(currentPeriodBase)
       )
     )
     .orderBy(asc(kilo_pass_issuance_items.kind))

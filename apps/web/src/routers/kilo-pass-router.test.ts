@@ -540,6 +540,7 @@ async function insertBaseCreditsIssuance(params: {
     | KiloPassIssuanceItemKind.PromoFirstMonth50Pct
     | KiloPassIssuanceItemKind.ReferralBonus;
   bonusAmountUsd?: number;
+  bonusCreatedAt?: string;
 }): Promise<void> {
   const issuedMonth = new Date().toISOString().slice(0, 7);
   const issueMonth = params.issueMonth ?? `${issuedMonth}-01`;
@@ -602,7 +603,7 @@ async function insertBaseCreditsIssuance(params: {
         amount_microdollars: 500_000,
         is_free: true,
         description: `kilo-pass-bonus-test-${Date.now()}`,
-        created_at: params.createdAt,
+        created_at: params.bonusCreatedAt ?? params.createdAt,
       })
       .returning({ id: credit_transactions.id });
 
@@ -616,7 +617,7 @@ async function insertBaseCreditsIssuance(params: {
       credit_transaction_id: bonusCreditTxn.id,
       amount_usd: params.bonusAmountUsd ?? 5,
       bonus_percent_applied: 0.5,
-      created_at: params.createdAt,
+      created_at: params.bonusCreatedAt ?? params.createdAt,
     });
   }
 
@@ -1168,9 +1169,10 @@ describe('kiloPassRouter', () => {
     });
 
     it('keeps unlocked state when a bonus-like item exists and the threshold is null', async () => {
+      freezeKiloPassClock('2026-06-15T12:00:00.000Z');
       const stripeMock = getStripeMock();
-      const currentPeriodEndSeconds = 1_700_123_456;
-      const currentPeriodStartSeconds = currentPeriodEndSeconds - 2_592_000;
+      const currentPeriodEndSeconds = Date.parse('2026-07-01T00:00:00.000Z') / 1000;
+      const currentPeriodStartSeconds = Date.parse('2026-06-01T00:00:00.000Z') / 1000;
       stripeMock.subscriptions.retrieve.mockResolvedValue({
         id: 'sub_test_monthly_bonus_issued',
         status: 'active',
@@ -1199,7 +1201,10 @@ describe('kiloPassRouter', () => {
         subscriptionId,
         kiloUserId: user.id,
         kiloPassThreshold: null,
+        issueMonth: '2026-06-01',
+        createdAt: '2026-06-01T00:00:00.000Z',
         bonusKind: KiloPassIssuanceItemKind.Bonus,
+        bonusCreatedAt: '2026-06-02T00:00:00.000Z',
       });
 
       const caller = await createCallerForUser(user.id);
@@ -2544,56 +2549,62 @@ describe('kiloPassRouter', () => {
       expect(result.subscription?.currentPeriodUsageUsd).toBe(3);
     });
 
-    it('does not report a previous-period bonus as issued for the current period', async () => {
-      freezeKiloPassClock('2026-06-15T12:00:00.000Z');
-      const stripeMock = getStripeMock();
-      stripeMock.subscriptions.retrieve.mockResolvedValue({
-        id: 'sub_test_stale_bonus_item',
-        status: 'active',
-        items: {
-          data: [
-            {
-              current_period_start: Date.parse('2026-06-01T00:00:00.000Z') / 1000,
-              current_period_end: Date.parse('2026-07-01T00:00:00.000Z') / 1000,
-            },
-          ],
-        },
-      });
+    it.each([
+      ['before', '2026-05-01T00:00:00.000Z'],
+      ['after', '2026-06-02T00:00:00.000Z'],
+    ])(
+      'does not report a bonus on a previous-period base as issued when added %s renewal',
+      async (timing, bonusCreatedAt) => {
+        freezeKiloPassClock('2026-06-15T12:00:00.000Z');
+        const stripeMock = getStripeMock();
+        const stripeSubscriptionId = `sub_test_stale_bonus_item_${timing}`;
+        stripeMock.subscriptions.retrieve.mockResolvedValue({
+          id: stripeSubscriptionId,
+          status: 'active',
+          items: {
+            data: [
+              {
+                current_period_start: Date.parse('2026-06-01T00:00:00.000Z') / 1000,
+                current_period_end: Date.parse('2026-07-01T00:00:00.000Z') / 1000,
+              },
+            ],
+          },
+        });
 
-      const user = await insertTestUser({
-        google_user_email: 'kilo-pass-get-state-stale-bonus-item@example.com',
-      });
-      const { id: subscriptionId } = await insertSubscription({
-        kiloUserId: user.id,
-        stripeSubscriptionId: 'sub_test_stale_bonus_item',
-        tier: KiloPassTier.Tier19,
-        cadence: KiloPassCadence.Monthly,
-        status: 'active',
-        currentStreakMonths: 1,
-        startedAt: '2026-01-01T00:00:00.000Z',
-      });
-      await insertBaseCreditsIssuance({
-        subscriptionId,
-        kiloUserId: user.id,
-        issueMonth: '2026-05-01',
-        stripeInvoiceId: 'in_test_stale_bonus_item',
-        createdAt: '2026-05-01T00:00:00.000Z',
-        bonusKind: KiloPassIssuanceItemKind.Bonus,
-        bonusAmountUsd: 5,
-        usageBaselineMicrodollars: 10_000_000,
-      });
+        const user = await insertTestUser();
+        const { id: subscriptionId } = await insertSubscription({
+          kiloUserId: user.id,
+          stripeSubscriptionId,
+          tier: KiloPassTier.Tier19,
+          cadence: KiloPassCadence.Monthly,
+          status: 'active',
+          currentStreakMonths: 1,
+          startedAt: '2026-01-01T00:00:00.000Z',
+        });
+        await insertBaseCreditsIssuance({
+          subscriptionId,
+          kiloUserId: user.id,
+          issueMonth: '2026-05-01',
+          stripeInvoiceId: `in_test_stale_bonus_item_${timing}`,
+          createdAt: '2026-05-01T00:00:00.000Z',
+          bonusKind: KiloPassIssuanceItemKind.Bonus,
+          bonusAmountUsd: 5,
+          bonusCreatedAt,
+          usageBaselineMicrodollars: 10_000_000,
+        });
 
-      const result = await (await createCallerForUser(user.id)).kiloPass.getState();
+        const result = await (await createCallerForUser(user.id)).kiloPass.getState();
 
-      expect(result.subscription?.isBonusUnlocked).toBe(false);
-      expect(result.subscription?.isBonusAvailableToUnlock).toBe(true);
-      expect(result.subscription?.currentPeriodBonus).toEqual({
-        status: 'available',
-        kind: null,
-        actualAmountUsd: null,
-        projectedAmountUsd: expect.any(Number),
-      });
-    });
+        expect(result.subscription?.isBonusUnlocked).toBe(false);
+        expect(result.subscription?.isBonusAvailableToUnlock).toBe(true);
+        expect(result.subscription?.currentPeriodBonus).toEqual({
+          status: 'available',
+          kind: null,
+          actualAmountUsd: null,
+          projectedAmountUsd: expect.any(Number),
+        });
+      }
+    );
   });
 
   describe('isEligibleForFirstMonthPromo in getState', () => {

@@ -39,13 +39,13 @@ export async function readKilo2AgentBoard(
   onDiagnostic?: ControlDiagnosticReporter
 ) {
   const query = kilo2LocationQuery(directory);
-  async function read(requestSignal: AbortSignal) {
+  async function read(requestSignal: AbortSignal, onDiscriminatorAbort?: () => void) {
     const result = boardResultSchema.parse(
       await api.request(`/api/rpc/kilocode.board/get?${query}`, {
         method: 'POST',
         body: { input: { sessionID, limit: AGENT_BOARD_PAGE_LIMIT } },
         signal: requestSignal,
-        readRpcUnavailable: true,
+        readRpcUnavailable: { onAbort: onDiscriminatorAbort },
       })
     );
     requestSignal.throwIfAborted();
@@ -53,8 +53,18 @@ export async function readKilo2AgentBoard(
     return result.output;
   }
 
+  const initialStarted = performance.now();
   try {
-    return await read(signal);
+    return await read(signal, () => {
+      emitControlDiagnostic(onDiagnostic, 'control.request', {
+        phase: 'failed',
+        boardRead: 'initial_discriminator_aborted',
+        elapsedMs: Math.round(performance.now() - initialStarted),
+        kiloSessionId: sessionID,
+        statusCode: 400,
+        aborted: true,
+      });
+    });
   } catch (error) {
     if (!isRpcUnavailable(error)) throw error;
   }

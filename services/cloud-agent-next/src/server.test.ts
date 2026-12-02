@@ -3091,6 +3091,7 @@ describe('server control log routes', () => {
   it('projects only allowlisted board fields on a new write and not on replay', async () => {
     const sessionId = 'workspace_test';
     const outcomes = [
+      ['initial_discriminator_aborted', 'failed'],
       ['startup_retry', 'retry_scheduled'],
       ['recovered', 'completed'],
       ['unsupported', 'completed'],
@@ -3156,7 +3157,7 @@ describe('server control log routes', () => {
       ['Agent board startup read'],
     ]);
     expect(loggerWarnMock.mock.calls).toEqual(
-      Array.from({ length: 3 }, () => ['Agent board startup read'])
+      Array.from({ length: 4 }, () => ['Agent board startup read'])
     );
     expect(loggerErrorMock).not.toHaveBeenCalled();
   });

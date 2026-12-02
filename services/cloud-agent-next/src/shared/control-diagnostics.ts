@@ -209,7 +209,14 @@ export const controlDiagnosticFieldsSchema = z
     kind: z.enum(['preparation', 'execution', 'finalizing']).optional(),
     status: z.enum(['completed', 'failed', 'cancelled']).optional(),
     boardRead: z
-      .enum(['startup_retry', 'recovered', 'unsupported', 'readiness_failed', 'retry_failed'])
+      .enum([
+        'initial_discriminator_aborted',
+        'startup_retry',
+        'recovered',
+        'unsupported',
+        'readiness_failed',
+        'retry_failed',
+      ])
       .optional(),
     nativeStatus: z.enum(['missing', ...syncStatusSchema.options]).optional(),
     syncStatus: syncStatusSchema.optional(),

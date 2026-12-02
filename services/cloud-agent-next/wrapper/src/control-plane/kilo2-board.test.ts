@@ -173,8 +173,12 @@ test('waits for a populated location plugin list before retrying the same board 
   ]);
 });
 
-test('a second typed unavailable becomes the existing unsupported board result', async () => {
-  const { requests, diagnostics, onDiagnostic } = native(unavailable, ready, unavailable);
+const cloudSessionId = 'workspace_test';
+
+async function runBoardRequest(
+  onDiagnostic: ReturnType<typeof native>['onDiagnostic'],
+  timeoutMs?: number
+) {
   const client = createKilo2Harness({ server, directory, lifecycle: createKilo2Lifecycle() });
   const emitted: ControlPlaneWrapperFrame[] = [];
   const handler = createControlPlaneKiloRequests({
@@ -182,14 +186,20 @@ test('a second typed unavailable becomes the existing unsupported board result',
     preparedRoute: () => ({ runtimeKey: 'runtime-1', directory }),
     clientFor: () => client.reads,
     onDiagnostic,
+    timeoutMs,
   });
-  const sessionId = 'workspace_test';
   await handler.handle({
     type: 'kilo.request',
     requestId: 'req_1',
-    session: { sessionId, kiloSessionId: board.ownerSessionID, directory },
+    session: { sessionId: cloudSessionId, kiloSessionId: board.ownerSessionID, directory },
     operation: { name: 'session.board' },
   });
+  return emitted;
+}
+
+test('a second typed unavailable becomes the existing unsupported board result', async () => {
+  const { requests, diagnostics, onDiagnostic } = native(unavailable, ready, unavailable);
+  const emitted = await runBoardRequest(onDiagnostic);
   expect(emitted).toEqual([
     {
       type: 'kilo.result',
@@ -208,11 +218,69 @@ test('a second typed unavailable becomes the existing unsupported board result',
       phase: 'retry_scheduled',
       boardRead: 'startup_retry',
       statusCode: 400,
-      sessionId,
+      sessionId: cloudSessionId,
     }),
-    diagnostic({ phase: 'completed', boardRead: 'unsupported', statusCode: 400, sessionId }),
+    diagnostic({
+      phase: 'completed',
+      boardRead: 'unsupported',
+      statusCode: 400,
+      sessionId: cloudSessionId,
+    }),
   ]);
 });
+
+test.each(['initial', 'retry'] as const)(
+  'reports an aborted %s HTTP 400 body read without changing the timeout result',
+  async attempt => {
+    let bodyReads = 0;
+    const pendingBody = (signal: AbortSignal) =>
+      new Response(
+        new ReadableStream({
+          async pull() {
+            bodyReads++;
+            await pendingResponse(signal);
+          },
+        }),
+        { status: 400 }
+      );
+    const { requests, diagnostics, onDiagnostic } = native(
+      ...(attempt === 'initial' ? [pendingBody] : [unavailable, ready, pendingBody])
+    );
+
+    expect(await runBoardRequest(onDiagnostic, 50)).toEqual([
+      {
+        type: 'kilo.result',
+        requestId: 'req_1',
+        ok: false,
+        error: { code: 'timeout', message: 'Native request timed out', retryable: true },
+      },
+    ]);
+    expect(bodyReads).toBe(1);
+    if (attempt === 'initial') {
+      expect(requests.map(request => request.path)).toEqual([boardPath]);
+      expect(diagnostics).toEqual([
+        diagnostic({
+          phase: 'failed',
+          boardRead: 'initial_discriminator_aborted',
+          statusCode: 400,
+          aborted: true,
+          sessionId: cloudSessionId,
+        }),
+      ]);
+    } else {
+      expect(requests.map(request => request.path)).toEqual([boardPath, pluginPath, boardPath]);
+      expect(diagnostics).toEqual([
+        diagnostic({
+          phase: 'retry_scheduled',
+          boardRead: 'startup_retry',
+          statusCode: 400,
+          sessionId: cloudSessionId,
+        }),
+        diagnostic({ phase: 'failed', boardRead: 'retry_failed', sessionId: cloudSessionId }),
+      ]);
+    }
+  }
+);
 
 test.each([
   ['missing session', '{"type":"not_found"}'],

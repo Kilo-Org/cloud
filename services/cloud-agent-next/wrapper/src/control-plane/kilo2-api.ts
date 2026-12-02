@@ -35,7 +35,7 @@ export function createKilo2Api(server: KiloServer) {
       method?: string;
       body?: unknown;
       signal?: AbortSignal;
-      readRpcUnavailable?: boolean;
+      readRpcUnavailable?: { onAbort?: () => void };
     } = {}
   ): Promise<unknown> {
     const signal = options.signal ?? AbortSignal.timeout(20_000);
@@ -55,7 +55,13 @@ export function createKilo2Api(server: KiloServer) {
         const body = z
           .object({ type: z.literal('rpc.unavailable') })
           .safeParse(await response.json().catch(() => undefined));
-        signal.throwIfAborted();
+        if (signal.aborted) {
+          try {
+            options.readRpcUnavailable.onAbort?.();
+          } finally {
+            signal.throwIfAborted();
+          }
+        }
         if (body.success) type = body.data.type;
       }
       throw new Kilo2HttpError(response.status, path.split('?')[0], type);

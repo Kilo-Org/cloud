@@ -13,6 +13,7 @@ import {
 describe('control diagnostic schema compatibility', () => {
   it('accepts only the closed board outcomes and does not change native stderr projection', () => {
     const outcomes = [
+      ['initial_discriminator_aborted', 'failed'],
       ['startup_retry', 'retry_scheduled'],
       ['recovered', 'completed'],
       ['unsupported', 'completed'],

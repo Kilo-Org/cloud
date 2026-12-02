@@ -164,7 +164,7 @@ export const SignedInView = ({
   const [mode, setMode] = useState<SidePanelMode>('browser');
   const userSelectedMode = useRef(false);
   const { organizationOptions, selectOrganization, selectedOrganizationId } =
-    useOrganizationCreditAccount(auth.token);
+    useOrganizationCreditAccount(credential, auth.token);
 
   // Hydrate persisted panel mode on mount (async WXT storage).
   useEffect(() => {

@@ -9,7 +9,7 @@ import { fetchKiloOrganizations } from '@/src/shared/kilo-api-client';
 import type { KiloOrganizationOption } from '@/src/shared/kilo-api-client';
 import { getSelectableOrganizationId } from '@/src/shared/organization-selection';
 import { getOrganizationsQueryKey } from '@/src/shared/side-panel-query-options';
-import { useAccountCredential } from './account-credential-context';
+import type { AccountCredential } from '@/src/shared/account-credential';
 
 const selectedOrganizationStorageKey = 'local:kiloSelectedOrganizationId';
 const apiBaseUrl = getKiloApiBaseUrl();
@@ -22,11 +22,13 @@ interface UseOrganizationCreditAccountResult {
   selectedOrganizationId: string;
 }
 
-export const useOrganizationCreditAccount = (token: string): UseOrganizationCreditAccountResult => {
+export const useOrganizationCreditAccount = (
+  credential: AccountCredential,
+  token: string
+): UseOrganizationCreditAccountResult => {
   const [organizationOptions, setOrganizationOptions] = useState<KiloOrganizationOption[]>([]);
   const [selectedOrganizationId, setSelectedOrganizationId] = useState('');
   const selectedOrganizationIdRef = useRef('');
-  const credential = useAccountCredential();
   const { data: organizations, isError } = useQuery({
     queryFn: async ({ signal }) =>
       fetchKiloOrganizations({

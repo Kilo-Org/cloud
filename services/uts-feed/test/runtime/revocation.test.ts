@@ -368,8 +368,10 @@ describe('FeedReader entrypoint', () => {
     'event-service',
     'kilo-ai-attribution',
     'kilo-chat',
+    'notifications',
     'session-ingest',
     'session-sync',
+    'user-data-export',
   ];
 
   it.each([

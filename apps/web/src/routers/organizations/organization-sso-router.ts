@@ -16,7 +16,7 @@ import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organizations } from '@kilocode/db/schema';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { OrganizationSSODomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
 import {
   type OrganizationSsoConfigView,
@@ -36,6 +36,7 @@ import {
   enqueueSsoAuthority,
   webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 
 const OrgIdSchema = OrganizationIdInputSchema;
 
@@ -90,9 +91,7 @@ async function releaseSsoDomain(
     return null;
   }
 
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended('sso-domain:' || ${locked.ssoDomain}, 0))`
-  );
+  await lockSsoDomainAuthorities(tx, [locked.ssoDomain]);
   await tx
     .update(organizations)
     .set({ sso_domain: null })
@@ -343,9 +342,11 @@ export const organizationSsoRouter = createTRPCRouter({
           });
         }
 
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock(hashtextextended('sso-domain:' || ${ssoDomain}, 0))`
-        );
+        // A reassignment stops claiming the organization's recorded domain and
+        // starts claiming the requested one, so it fences both. Locking only the
+        // destination would let a reader of the released domain's authority run
+        // between the decision and the write.
+        await lockSsoDomainAuthorities(tx, [organization.sso_domain, ssoDomain]);
         const existingAuthority = await resolveSsoAuthorityForDomain(ssoDomain, tx);
         if (
           existingAuthority.status === 'misconfigured' ||

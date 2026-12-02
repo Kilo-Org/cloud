@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  exaUtsReceiverEnabled,
+  KILO_API_UTS_SCOPES,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
@@ -106,14 +111,22 @@ async function recordExaUsageWithinDeadline(record: ExaUsageRecord, remainingMs:
 
 export async function POST(request: NextRequest) {
   const invocationStartedAt = performance.now();
+  const exaPath = extractExaPath(new URL(request.url));
   const { user, authFailedResponse, organizationId } = await getUserFromAuth({
     adminOnly: false,
     expectedAudience: KILO_GATEWAY_AUDIENCE,
+    ...(exaPath === '/search' && exaUtsReceiverEnabled()
+      ? {
+          uts: {
+            scope: KILO_API_UTS_SCOPES.exaSearch,
+            requiresSession: true,
+            organizationId: request.headers.get(ORGANIZATION_ID_HEADER) ?? undefined,
+          },
+        }
+      : {}),
   });
   if (authFailedResponse) return authFailedResponse;
 
-  const url = new URL(request.url);
-  const exaPath = extractExaPath(url);
   if (!exaPath) {
     return NextResponse.json(
       { error: `Invalid path. Allowed: ${EXA_ALLOWED_PATHS.join(', ')}` },

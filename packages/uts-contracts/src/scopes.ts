@@ -107,6 +107,8 @@ export const UTS_PROBE_READ_SCOPE = 'uts:probe.read';
  * reads). It does not cover `/api/user`, which stays on the legacy credential.
  */
 export const KILO_API_PROFILE_READ_SCOPE = 'kilo-api:profile.read';
+/** Search the web through the Kilo API (`POST /api/exa/search`). */
+export const KILO_API_EXA_SEARCH_SCOPE = 'kilo-api:exa.search';
 /**
  * The mobile home-screen widget's two Kilo API routes: read the widget snapshot
  * (`GET /api/mobile/widgets`) and register or remove the widget's own push token
@@ -291,6 +293,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     orgRoles: 'any',
   }),
   'kilo-api:auto-routing.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
+  [KILO_API_EXA_SEARCH_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [MOBILE, EXTENSION], {
     requiresSession: true,
   }),
   'kilo-api:sessions.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),

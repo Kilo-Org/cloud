@@ -96,7 +96,12 @@ import {
   readBrowserAuthority,
   type BrowserAuthorityFamily,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  THIRD_PARTY_CLIENTS,
+  firstPartyClient,
+  utsScopeEntry,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -652,6 +657,7 @@ export type RequiredPermissions = {
    * credentials and leaves a usable session and refresh token behind.
    */
   allowRefusedAccountSelfCleanup?: boolean;
+  /** The legacy bearer's audience. The UTS verifier is always scoped to the Kilo API. */
   expectedAudience?: string;
   // Derive from an actual Request URL or fixed route path, never a request header.
   requestPathname?: string;
@@ -1382,9 +1388,6 @@ async function resolveKiloApiBearer(
   authorization: string | null
 ): Promise<GetAuthResponse | LegacyBearerPath> {
   if (opts.adminOnly) throw new Error('an admin route cannot accept UTS tokens');
-  if (opts.expectedAudience !== undefined && opts.expectedAudience !== KILO_API_AUDIENCE) {
-    throw new Error(`a UTS route serves ${KILO_API_AUDIENCE} only`);
-  }
   const acceptance = kiloApiBearerAcceptance();
   if (acceptance === null) {
     console.error(`kilo-api bearer: ${KILO_API_BEARER_ACCEPT_ENV} is outside the closed set`);
@@ -1451,6 +1454,22 @@ async function resolveKiloApiBearer(
       { error: 'invalid_token' },
       { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
     );
+  }
+  // The scope's own client allowlist, checked on the verified claim before any account read. A
+  // token the scope registry does not list for its client cannot act through this route, even
+  // when UTS minted it for another service. `third_party` covers every client that is not a
+  // registered first-party one: UTS only mints such a token for a registered metadata document.
+  const scopeEntry = utsScopeEntry(uts.scope);
+  const clientId = verified.caller.clientId;
+  if (
+    scopeEntry === null ||
+    (!scopeEntry.allowedClients.includes(clientId) &&
+      !(
+        scopeEntry.allowedClients.includes(THIRD_PARTY_CLIENTS) &&
+        firstPartyClient(clientId) === null
+      ))
+  ) {
+    return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
   const { subject, org, actor } = verified.caller;
   if (actor !== null) {
@@ -1660,7 +1679,11 @@ async function resolveUserFromAuth(
       runtimeProxyAttestationVerified,
       requestPathname: opts.requestPathname,
       observeAdmission: true,
-      singleLegacyAudience: dualMode,
+      // Q40 is the Kilo API route's rule: one `kilo-api` audience at most. A route whose legacy
+      // policy is another audience, such as Exa's Gateway audience, keeps that policy in both
+      // modes, so its dual-audience tokens stay accepted exactly as before.
+      singleLegacyAudience:
+        dualMode && (opts.expectedAudience ?? KILO_API_AUDIENCE) === KILO_API_AUDIENCE,
     });
     if (authorizationValidationResult.error != undefined) {
       // Only the Q40 refusal of a dual-mode route (a token the audience policy admitted, but with

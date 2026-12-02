@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_EXA_SEARCH_SCOPE } from '@kilocode/uts-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
@@ -54,6 +55,10 @@ export function kiloApiBearerAcceptance(
   return isAcceptMode(value) ? ACCEPTANCE[value] : null;
 }
 
+export function exaUtsReceiverEnabled(): boolean {
+  return process.env.EXA_UTS_RECEIVER_ENABLED === 'true';
+}
+
 /**
  * The UTS scope each opted-in route requires. A route names one of these in code; no request
  * value selects it. Phase 3 registers each scope in `UTS_SCOPE_REGISTRY` before UTS mints it.
@@ -79,6 +84,8 @@ export const KILO_API_UTS_SCOPES = {
   feedbackWrite: `${KILO_API_AUDIENCE}:feedback.write`,
   /** `POST /api/profile/redeem-promocode`; the route also requires a UTS session, so no PAT. */
   creditsRedeem: `${KILO_API_AUDIENCE}:credits.redeem`,
+  /** `POST /api/exa/search`; the org header, if sent, must match the signed org. */
+  exaSearch: KILO_API_EXA_SEARCH_SCOPE,
 } as const;
 export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
 
@@ -95,9 +102,9 @@ export const KILO_API_RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-res
 export type KiloApiUtsRoute = {
   scope: KiloApiUtsScope;
   /**
-   * The organization the route acts in, read by route code from its own path or query. It is the
-   * only organization context of a UTS request: without it the route is personal, and neither a
-   * signed `org` claim nor the organization header selects one.
+   * The organization the route acts in, selected by the route from its request. Without it the
+   * route is personal. A signed organization must match the selected one and the header may
+   * never elevate a personal token into an organization token.
    */
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */

@@ -104,6 +104,7 @@ describe('POST /api/exa/[...path]', () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       EXA_API_KEY: 'test-exa-key',
+      EXA_UTS_RECEIVER_ENABLED: undefined,
       USAGE_INGEST_PUBLISH_SECRET: undefined,
       USAGE_PUBLISHER_AUTH: 'legacy',
     });

@@ -112,7 +112,6 @@ describe('UTS deployment selection', () => {
   test.each(Object.values(KILO_API_UTS_SCOPES))('uses the owner entry for %s', scope => {
     const entry = utsScopeEntry(scope);
     expect(entry?.audience).toBe('kilo-api');
-    expect(entry?.allowedClients).toContain('kilo-cli');
     expect(entry?.delegable).toBe(false);
     const transport = environmentTransport('development');
     expect(transport.scopeRegistry('kilo-api', scope)).toEqual({

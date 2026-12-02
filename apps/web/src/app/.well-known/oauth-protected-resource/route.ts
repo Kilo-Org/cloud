@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import {
+  exaUtsReceiverEnabled,
   KILO_API_UTS_SCOPES,
   kiloApiBearerAcceptance,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -31,7 +32,9 @@ export async function GET(): Promise<NextResponse> {
       resource: verifier.resource,
       authorization_servers: [verifier.issuer],
       bearer_methods_supported: ['header'],
-      scopes_supported: Object.values(KILO_API_UTS_SCOPES),
+      scopes_supported: Object.values(KILO_API_UTS_SCOPES).filter(
+        scope => scope !== KILO_API_UTS_SCOPES.exaSearch || exaUtsReceiverEnabled()
+      ),
       resource_name: 'Kilo API',
     },
     { headers: { 'cache-control': 'public, max-age=300' } }

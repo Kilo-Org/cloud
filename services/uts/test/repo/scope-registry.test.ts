@@ -1,5 +1,6 @@
 import {
   KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_API_EXA_SEARCH_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
@@ -134,12 +135,12 @@ describe('the UTS scope registry', () => {
     expect(credentialScopeCheck(KILO_API_PROFILE_READ_SCOPE, null)).toEqual({ status: 'allowed' });
   });
 
-  it('lets the browser extension request only the profile scope', () => {
+  it('limits the browser extension to profile and web search', () => {
     expect(
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.allowedClients.includes('kilo-extension'))
         .map(([scope]) => scope)
-    ).toEqual([KILO_API_PROFILE_READ_SCOPE]);
+    ).toEqual([KILO_API_PROFILE_READ_SCOPE, KILO_API_EXA_SEARCH_SCOPE]);
   });
 
   it('lets mobile bootstrap its account without granting unrelated Kilo API actions', () => {
@@ -152,6 +153,7 @@ describe('the UTS scope registry', () => {
     ).toEqual([
       KILO_API_PROFILE_READ_SCOPE,
       'kilo-api:organizations.read',
+      KILO_API_EXA_SEARCH_SCOPE,
       'kilo-api:home-widget.use',
     ]);
     expect(credentialScopeCheck('kilo-api:organizations.read', null)).toEqual({
@@ -305,6 +307,7 @@ describe('the UTS scope registry', () => {
     ['notifications:badges.write', ['kilo-mobile'], null],
     ['event-service:events.subscribe', ['kilo-web', 'kilo-mobile', 'kilo-cli'], null],
     ['kilo-chat:chat.use', ['kilo-web'], null],
+    [KILO_API_EXA_SEARCH_SCOPE, ['kilo-mobile', 'kilo-extension'], null],
     ['kilo-api:home-widget.use', ['kilo-mobile'], null],
     ['cloud-agent-next:allocation-offers.read', ['kilo-web'], 'any'],
   ] as const)(
@@ -373,6 +376,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:auto-routing.write',
       KILO_API_BENCHMARK_CATALOG_SCOPE,
       'kilo-api:credits.redeem',
+      KILO_API_EXA_SEARCH_SCOPE,
       'kilo-api:feedback.write',
       'kilo-api:home-widget.use',
       'kilo-api:mcp.read',

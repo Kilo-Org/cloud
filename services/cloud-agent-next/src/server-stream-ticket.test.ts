@@ -487,6 +487,78 @@ describe('server /terminal ticket nonce consume', () => {
   });
 });
 
+describe.each([
+  { route: '/stream', request: () => streamRequest(signStreamTicket()) },
+  {
+    route: '/terminal',
+    request: () =>
+      terminalRequest(signTerminalTicket(), 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'),
+  },
+])('$route WebSocket handshake', ({ route, request }) => {
+  it('returns 503 when nonce consumption is interrupted, without consuming again or forwarding', async () => {
+    const env = createEnv();
+    const consume = vi
+      .fn()
+      .mockRejectedValue(new Error('Durable Object reset because its code was updated.'));
+    env.STREAM_TICKET_NONCE_DO.get.mockReturnValue({ consume });
+
+    const response = await fetchWorker(request(), env);
+
+    expect(response.status).toBe(503);
+    await expect(response.text()).resolves.toBe(
+      'WebSocket ticket verification temporarily unavailable'
+    );
+    expect(consume).toHaveBeenCalledOnce();
+    expect(env.SANDBOX_SESSION.get).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 when forwarding is interrupted and leaves the ticket spent', async () => {
+    const env = createEnv();
+    installNonceStore(env);
+    const upgrade = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('Opaque runtime failure'), { retryable: true }));
+    env.SANDBOX_SESSION.get.mockReturnValue({ fetch: upgrade });
+
+    const response = await fetchWorker(request(), env);
+
+    expect(response.status).toBe(503);
+    await expect(response.text()).resolves.toBe('WebSocket upgrade temporarily unavailable');
+    expect(env.STREAM_TICKET_NONCE_DO.get).toHaveBeenCalledOnce();
+    expect(upgrade).toHaveBeenCalledOnce();
+    const replay = await fetchWorker(request(), env);
+    expect(replay.status).toBe(401);
+    expect(upgrade).toHaveBeenCalledOnce();
+  });
+
+  it('preserves an upgrade rejection returned by the session object', async () => {
+    const env = createEnv();
+    installNonceStore(env);
+    const rejection = new Response('Session not found', { status: 404 });
+    env.SANDBOX_SESSION.get.mockReturnValue({ fetch: vi.fn().mockResolvedValue(rejection) });
+
+    const response = await fetchWorker(request(), env);
+
+    expect(response.status).toBe(404);
+    await expect(response.text()).resolves.toBe('Session not found');
+  });
+
+  it('does not map an unclassified upgrade exception to unavailable', async () => {
+    const env = createEnv();
+    installNonceStore(env);
+    const error = new Error('Upgrade implementation failed');
+    env.SANDBOX_SESSION.get.mockReturnValue({ fetch: vi.fn().mockRejectedValue(error) });
+
+    const result = fetchWorker(request(), env);
+
+    if (route === '/terminal') {
+      await expect(result).rejects.toBe(error);
+    } else {
+      expect((await result).status).toBe(500);
+    }
+  });
+});
+
 describe('server stream ticket nonce expiry pass-through', () => {
   it('passes the ticket expiry to the nonce DO on consume', async () => {
     const env = createEnv();

@@ -5,10 +5,10 @@ export class ResponseTooLargeError extends Error {
   }
 }
 
-async function readBoundedBytes(
+export async function readBoundedBytes(
   stream: ReadableStream<unknown>,
   maxBytes: number
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;

@@ -5,8 +5,7 @@ import {
 } from '@kilocode/db/github-identity';
 
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateBoundedInternalServiceToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
-import { GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { gitTokenServiceAuth } from '../git-token-service-auth';
 
 export async function disconnectStoredGitHubUserAuthorization(
   kiloUserId: string,
@@ -16,21 +15,18 @@ export async function disconnectStoredGitHubUserAuthorization(
     throw new Error('Git token service disconnect is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(kiloUserId, {
-    audience: GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
-    expiresIn: TOKEN_EXPIRY.fiveMinutes,
-  });
+  const path = '/internal/github-user-authorizations/disconnect';
+  const body = JSON.stringify(expected);
   let response: Response;
   try {
-    response = await fetch(
-      `${GIT_TOKEN_SERVICE_API_URL}/internal/github-user-authorizations/disconnect`,
-      {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(expected),
-        signal: AbortSignal.timeout(30_000),
-      }
-    );
+    const { headers, redirect } = await gitTokenServiceAuth(path, kiloUserId, undefined, body);
+    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body,
+      ...(redirect === undefined ? {} : { redirect }),
+      signal: AbortSignal.timeout(30_000),
+    });
   } catch {
     throw new Error('GitHub authorization disconnect request failed');
   }

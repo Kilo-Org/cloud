@@ -2,8 +2,7 @@ import 'server-only';
 
 import { z } from 'zod';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateBoundedInternalServiceToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
-import { GITHUB_USER_ACCESS_TOKEN_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { gitTokenServiceAuth } from '../git-token-service-auth';
 
 export const GitHubUserAccessTokenOpSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('fetch') }).strict(),
@@ -138,25 +137,22 @@ async function callTokenService(
   if (!GIT_TOKEN_SERVICE_API_URL) {
     return { status: 'temporarily_unavailable' };
   }
-  const serviceToken = await generateBoundedInternalServiceToken(userId, {
-    expiresIn: TOKEN_EXPIRY.fiveMinutes,
-    audience: GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
-  });
+  const path = '/internal/github-user-authorizations/token';
+  const requestBody = JSON.stringify(body);
   let response: Response;
   try {
-    response = await fetch(
-      `${GIT_TOKEN_SERVICE_API_URL}/internal/github-user-authorizations/token`,
-      {
-        method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${serviceToken}`,
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      }
-    );
+    const { headers, redirect } = await gitTokenServiceAuth(path, userId, undefined, requestBody);
+    response = await fetch(`${GIT_TOKEN_SERVICE_API_URL}${path}`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: requestBody,
+      ...(redirect === undefined ? {} : { redirect }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
   } catch {
     return { status: 'temporarily_unavailable' };
   }

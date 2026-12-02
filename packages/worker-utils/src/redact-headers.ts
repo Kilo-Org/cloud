@@ -1,5 +1,6 @@
 import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
+  GIT_TOKEN_USER_ASSERTION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from './internal-auth-observation';
 
@@ -11,6 +12,7 @@ const SENSITIVE_HEADERS = new Set([
   'x-api-key',
   'x-kilo-briefing-settlement',
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+  GIT_TOKEN_USER_ASSERTION_HEADER,
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   'x-gitlab-token',
   'x-hub-signature',

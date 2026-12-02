@@ -84,15 +84,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
       const policy = policyIndex.get(environment, workload);
       expect(policy, workload).toMatchObject({
         environments: [environment],
-        secrets:
-          workload === 'ci-deploy-cloud'
-            ? [
-                'NOTEBOOK_CLOUD_APP_SESSION_KEYS',
-                'PAGES_KILO_EXCHANGE_SECRET',
-                'PAGES_SLACK_BOT_TOKEN',
-                'PAGES_SLACK_SIGNING_SECRET',
-              ]
-            : [],
+        secrets: [],
         audiences: [],
         scopes: [],
         identity: {

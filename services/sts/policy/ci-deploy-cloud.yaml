@@ -15,14 +15,7 @@ identity:
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
   events: [workflow_run, schedule, workflow_dispatch]
-secrets:
-  # The Pages Worker secrets read by the deploy-time sync in deploy-workers.yml. The job already
-  # holds the Cloudflare deploy token, so this adds no privilege; values live under
-  # /ci/ci-deploy-cloud (or /shared) in Infisical.
-  - NOTEBOOK_CLOUD_APP_SESSION_KEYS
-  - PAGES_KILO_EXCHANGE_SECRET
-  - PAGES_SLACK_BOT_TOKEN
-  - PAGES_SLACK_SIGNING_SECRET
+secrets: []
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: cloud-workers-deploy

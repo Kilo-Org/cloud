@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   SECRET_NAMES,
@@ -109,6 +110,8 @@ test('runBulk sends the values on stdin, keeps them out of the environment and w
 
 test('main prints names only and leaves GITHUB_OUTPUT untouched', async () => {
   const fake = fetchWith([{ value: 'a.b.c' }, bundle(values)]);
+  const outputPath = '/tmp/pages-worker-secrets-proof-output';
+  if (existsSync(outputPath)) throw new Error('proof path must start absent');
   let stdout = '';
   const original = process.stdout.write;
   process.stdout.write = chunk => {
@@ -121,7 +124,7 @@ test('main prints names only and leaves GITHUB_OUTPUT untouched', async () => {
         STS_URL: STS,
         ACTIONS_ID_TOKEN_REQUEST_URL: 'https://example.test/oidc',
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
-        GITHUB_OUTPUT: '/tmp/does-not-exist',
+        GITHUB_OUTPUT: outputPath,
       },
       fetchImpl: fake.fetchImpl,
       spawnImpl: () => ({ status: 0 }),
@@ -132,4 +135,5 @@ test('main prints names only and leaves GITHUB_OUTPUT untouched', async () => {
   }
   assert.match(stdout, /wrote 4 names: NOTEBOOK_CLOUD_APP_SESSION_KEYS/);
   for (const value of Object.values(values)) assert.ok(!stdout.includes(value));
+  assert.equal(existsSync(outputPath), false);
 });

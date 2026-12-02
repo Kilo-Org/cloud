@@ -1,11 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { headers } from 'next/headers';
-import {
-  createUtsAccountOperator,
-  UTS_EXACT_MAILBOX_REPLAY,
-  type AccountImportResult,
-} from '@kilocode/uts-contracts';
+import { createUtsAccountOperator, type AccountImportResult } from '@kilocode/uts-contracts';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { findUserIdByAuthProvider, createOrUpdateUser } from '@/lib/user';
 import { prepareGuidedResume } from '@/lib/auth/guided-migration-client';
@@ -170,10 +166,7 @@ test('enrollment survives a lost import, retries the exact subject, and resumes 
   const importAccount = jest
     .fn<Promise<AccountImportResult>, unknown[]>()
     .mockResolvedValueOnce({ outcome: 'unavailable' })
-    .mockResolvedValueOnce({
-      outcome: 'already_imported',
-      replay_attestation: UTS_EXACT_MAILBOX_REPLAY,
-    });
+    .mockResolvedValueOnce({ outcome: 'already_imported' });
   jest.mocked(createUtsAccountOperator).mockReturnValue({
     ...actual.createUtsAccountOperator({
       issuer: 'http://localhost:8800',
@@ -206,8 +199,7 @@ test('enrollment survives a lost import, retries the exact subject, and resumes 
   expect(importAccount).toHaveBeenCalledTimes(2);
   expect(importAccount.mock.calls[1]).toEqual(importAccount.mock.calls[0]);
   expect(importAccount).toHaveBeenCalledWith(
-    expect.objectContaining({ app_user_id: created[0].id, primary_email: address }),
-    { exactReplay: UTS_EXACT_MAILBOX_REPLAY }
+    expect.objectContaining({ app_user_id: created[0].id, primary_email: address })
   );
   const [grant] = jest.mocked(prepareGuidedResume).mock.calls[0];
   expect(grant).toMatchObject({

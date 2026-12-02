@@ -108,15 +108,15 @@ export async function POST(request: NextRequest): Promise<Response> {
       });
     }
 
+    const moveAccount = guidedPagePath(MOVE_ACCOUNT_PATH, intent.flow ?? undefined);
     if (provider !== 'email' || !facts.verifiedEmail || selected.kind !== 'initial') {
-      return refused(MOVE_ACCOUNT_PATH);
+      return refused(moveAccount);
     }
     const domain = getLowerDomainFromEmail(account.google_user_email);
-    if (!domain || (await isBlockedTLD(account.google_user_email)))
-      return refused(MOVE_ACCOUNT_PATH);
+    if (!domain || (await isBlockedTLD(account.google_user_email))) return refused(moveAccount);
     const sso = await resolveSsoAuthorityForDomain(domain);
     if (sso.status === 'misconfigured') return unavailable();
-    if (sso.status === 'required') return refused(MOVE_ACCOUNT_PATH);
+    if (sso.status === 'required') return refused(moveAccount);
     const result = await completeGuidedEnrollment({
       receipt,
       proof,
@@ -126,8 +126,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       flow: intent.flow,
     });
     if (result === 'unavailable') return unavailable();
-    if (result === 'refused')
-      return refused(guidedPagePath(MOVE_ACCOUNT_PATH, intent.flow ?? undefined));
+    if (result === 'refused') return refused(moveAccount);
     const location = intent.flow
       ? `${GUIDED_ENROLLMENT_RESUME_PATH}?${new URLSearchParams({ attempt, flow: intent.flow })}`
       : '/users/sign_in';

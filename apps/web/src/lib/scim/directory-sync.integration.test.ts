@@ -7,6 +7,7 @@ import {
   organizations,
   transactional_email_log,
   user_auth_provider,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import type { DirectorySyncDeleteResult } from '@kilocode/scim-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -82,6 +83,7 @@ const organizationBilling = jest.requireMock<{
 
 import {
   addDirectoryMembership,
+  assertDirectoryMailboxProof,
   deleteDirectoryOrganization,
   deleteDirectorySubOrganization,
   DirectorySyncConflictError,
@@ -91,6 +93,7 @@ import {
   upsertDirectorySubOrganization,
   upsertDirectoryUser,
 } from './directory-sync';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 // WorkOS identifiers, shaped like the real ones from a directory-sync payload.
 let suffix: string;
@@ -473,6 +476,33 @@ describe('upsertDirectoryOrganization', () => {
     expect(row.ssoDomain).toBe(domain);
   });
 
+  test('replays an unchanged binding while its domain key is locked', async () => {
+    const domain = `unchanged-${suffix}.test`;
+    const id = await seedOrganizationWithDomain(domain);
+    let replay: Promise<unknown> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await lockSsoDomainAuthorities(tx, [domain]);
+        replay = upsertDirectoryOrganization(directoryId, {
+          workOSOrganizationId,
+          name: `SCIM Org ${suffix}`,
+          capturedDomains: [domain],
+        });
+        const blocker = await backendPid(tx);
+        const result = await Promise.race([
+          replay,
+          blockedBackend(blocker).then(
+            () => 'blocked',
+            () => 'not observed'
+          ),
+        ]);
+        expect(result).toEqual({ id, created: false });
+      });
+    } finally {
+      await replay;
+    }
+  });
+
   test('a reordered or extended domain list does not move a captured domain', async () => {
     const primary = `acme-${suffix}.test`;
     const secondary = `subsidiary-${suffix}.test`;
@@ -548,6 +578,44 @@ describe('upsertDirectorySubOrganization', () => {
 
     const [child] = await db.select().from(organizations).where(eq(organizations.id, first));
     expect(child.name).toBe(`kilo-admins-${suffix}`);
+  });
+
+  test('refuses to rebind a group away from an enrolled directory root', async () => {
+    const rootId = await seedOrganizationWithDomain(`held-${suffix}.test`);
+    const childId = await seedSubOrganization();
+    const otherDirectoryId = `directory_rebind_${suffix}`;
+    trackOrganization(
+      (
+        await upsertDirectoryOrganization(otherDirectoryId, {
+          workOSOrganizationId: `org_rebind_${suffix}`,
+          name: 'Other directory',
+        })
+      ).id
+    );
+    const previous = process.env;
+    process.env = { ...previous, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on' };
+    try {
+      await db.insert(uts_web_authority_versions).values({
+        stream: 'organization',
+        subject: rootId,
+        source_version: 1,
+        hold_required: true,
+      });
+      await expect(
+        upsertDirectorySubOrganization(directoryGroupId, {
+          directoryId: otherDirectoryId,
+          directoryIdpId,
+          name: 'Moved group',
+        })
+      ).rejects.toThrow('SSO changes are paused');
+      const [child] = await db.select().from(organizations).where(eq(organizations.id, childId));
+      expect(child.parent_organization_id).toBe(rootId);
+    } finally {
+      process.env = previous;
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, rootId));
+    }
   });
 
   test('rejects a group whose directory has no organization', async () => {
@@ -2104,5 +2172,70 @@ describe('live-row scoping', () => {
       .where(and(eq(organizations.directory_id, directoryId), isNull(organizations.deleted_at)));
 
     expect(live).toEqual([]);
+  });
+});
+
+describe('SCIM mailbox authority proof', () => {
+  test('binds a move to the locked owner, provider mapping and destination', async () => {
+    const ownerId = await seedOrganization();
+    const domain = `mail-${suffix}.test`;
+    await db.update(organizations).set({ sso_domain: domain }).where(eq(organizations.id, ownerId));
+    const [owner] = await db
+      .select({ externalOrgId: organizations.external_org_id })
+      .from(organizations)
+      .where(eq(organizations.id, ownerId));
+    if (!owner?.externalOrgId) throw new Error('missing directory provider mapping');
+    const subject = await insertTestUser();
+    createdUserIds.push(subject.id);
+    const destination = `moved-${suffix}@${domain}`;
+    const proof = {
+      ownerId,
+      ownerDomain: domain,
+      externalOrgId: owner.externalOrgId,
+      verifiedDomains: [],
+      emailDomain: domain,
+    };
+    const lockedOwner = { id: ownerId, domain, externalOrgId: owner.externalOrgId };
+
+    await expect(
+      db.transaction(tx =>
+        assertDirectoryMailboxProof(tx, proof, lockedOwner, subject.id, destination)
+      )
+    ).resolves.toBeUndefined();
+
+    // The domain was cleared after the proof was accepted.
+    await expect(
+      db.transaction(tx =>
+        assertDirectoryMailboxProof(
+          tx,
+          proof,
+          { ...lockedOwner, domain: null },
+          subject.id,
+          destination
+        )
+      )
+    ).rejects.toThrow();
+
+    // The provider mapping was replaced after the proof was accepted.
+    await expect(
+      db.transaction(tx =>
+        assertDirectoryMailboxProof(
+          tx,
+          proof,
+          { ...lockedOwner, externalOrgId: 'org_replacement' },
+          subject.id,
+          destination
+        )
+      )
+    ).rejects.toThrow();
+
+    // Another account took the destination address after the pre-check.
+    const holder = await insertTestUser({ google_user_email: destination });
+    createdUserIds.push(holder.id);
+    await expect(
+      db.transaction(tx =>
+        assertDirectoryMailboxProof(tx, proof, lockedOwner, subject.id, destination)
+      )
+    ).rejects.toMatchObject({ code: 'address_held_by_another_account' });
   });
 });

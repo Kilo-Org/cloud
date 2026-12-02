@@ -21,7 +21,10 @@ import {
   runHeldWebAuthorityMutation,
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
-import { requiresWebOrganizationAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
+import {
+  assertNoHeldOrganizationAuthority,
+  requiresWebOrganizationAuthorityHold,
+} from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { lookupSso } from '@/lib/organizations/workos-authority';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { randomUUID } from 'node:crypto';
@@ -41,7 +44,7 @@ import {
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import type { OrganizationAuthorityEffect } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
-import { and, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or, type SQL } from 'drizzle-orm';
 
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import {
@@ -297,6 +300,11 @@ async function captureDirectoryDomain(
       throw directoryNotFound(directoryId);
     }
 
+    // An unchanged binding that already records a domain writes nothing. It
+    // must return before taking any domain key: a default-off activation
+    // replay would otherwise contend with unrelated domain writers.
+    if (!bindDirectoryId && organization.ssoDomain !== null) return null;
+
     await lockSsoDomainAuthorities(tx, [organization.ssoDomain, ...candidates]);
 
     // An organization that already has a domain keeps it, whether or not the
@@ -474,6 +482,8 @@ export async function upsertDirectorySubOrganization(
           sso_domain: organizations.sso_domain,
           parent_organization_id: organizations.parent_organization_id,
           deleted_at: organizations.deleted_at,
+          directory_id: organizations.directory_id,
+          directory_idp_id: organizations.directory_idp_id,
         })
         .from(organizations)
         .where(inArray(organizations.id, candidateOrganizationIds))
@@ -503,6 +513,13 @@ export async function upsertDirectorySubOrganization(
         oldParent?.sso_domain,
         newParent.sso_domain,
       ]);
+      if (
+        child.parent_organization_id !== newParent.id ||
+        child.directory_id !== input.directoryId ||
+        child.directory_idp_id !== input.directoryIdpId
+      ) {
+        await assertNoHeldOrganizationAuthority(tx, candidateOrganizationIds);
+      }
 
       const { rowCount } = await tx
         .update(organizations)
@@ -721,6 +738,7 @@ async function applyDirectoryUserChanges(
   const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
   const changes: Partial<typeof kilocode_users.$inferInsert> = {};
   let movedMailbox = false;
+  let proof: DirectoryMailboxProof | undefined;
 
   if (displayName !== '' && displayName !== bound.name) {
     changes.google_user_name = displayName;
@@ -729,7 +747,7 @@ async function applyDirectoryUserChanges(
   // Case-insensitive: the stored spelling is authoritative, so a change that
   // only differs in case is not a move to a different mailbox.
   if (input.email.toLowerCase() !== bound.email.toLowerCase()) {
-    await assertDirectoryOwnsEmailDomain(input.directoryId, input.email);
+    proof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email);
 
     const holder = await findUserByNormalizedEmail(input.email);
     if (holder && holder.id !== bound.id) {
@@ -780,29 +798,36 @@ async function applyDirectoryUserChanges(
     subject: bound.id,
     async plan(tx) {
       const [owner] = await tx
-        .select({ id: organizations.id, domain: organizations.sso_domain })
+        .select({
+          id: organizations.id,
+          domain: organizations.sso_domain,
+          externalOrgId: organizations.external_org_id,
+        })
         .from(organizations)
         .where(directoryOwner(input.directoryId))
         .for('update');
-      if (owner) {
-        await lockSsoDomainAuthorities(tx, [
-          owner.domain,
-          getLowerDomainFromEmail(bound.email),
-          getLowerDomainFromEmail(input.email),
-        ]);
-      }
+      if (!owner || !proof) throw new WebAuthorityHoldUnavailable();
+      await lockSsoDomainAuthorities(tx, [
+        owner.domain,
+        getLowerDomainFromEmail(bound.email),
+        getLowerDomainFromEmail(input.email),
+      ]);
+      // Bind the owner, provider mapping, domain proof and destination
+      // conflict to the plan, so a domain cleared or rebound after the proof
+      // was accepted cannot authorize this move.
+      await assertDirectoryMailboxProof(tx, proof, owner, bound.id, input.email);
       const [current] = await tx
         .select({ email: kilocode_users.google_user_email })
         .from(kilocode_users)
         .where(and(eq(kilocode_users.id, bound.id), eq(kilocode_users.external_id, externalId)))
         .for('update');
-      if (!owner || !current || current.email !== bound.email)
-        throw new WebAuthorityHoldUnavailable();
+      if (!current || current.email !== bound.email) throw new WebAuthorityHoldUnavailable();
       return {
         mutation: [
           'scim-mailbox-move',
           owner.id,
           owner.domain,
+          owner.externalOrgId,
           externalId,
           bound.email,
           input.email,
@@ -855,7 +880,10 @@ async function applyDirectoryUserChanges(
  * domain is a real refusal only an administrator clears. An unreachable
  * WorkOS is neither, and holds the cursor instead.
  */
-async function assertDirectoryOwnsEmailDomain(directoryId: string, email: string): Promise<void> {
+async function assertDirectoryOwnsEmailDomain(
+  directoryId: string,
+  email: string
+): Promise<DirectoryMailboxProof> {
   const emailDomain = getLowerDomainFromEmail(email);
 
   const refuse = (code: DirectorySyncConflictCode, reason: string): never => {
@@ -910,7 +938,15 @@ async function assertDirectoryOwnsEmailDomain(directoryId: string, email: string
   }
 
   // The SSO domain, when there is one, needs no network call.
-  if (policy.status === 'required' && emailDomain === policy.domain) return;
+  if (policy.status === 'required' && emailDomain === policy.domain) {
+    return {
+      ownerId: owner.id,
+      ownerDomain: policy.domain,
+      externalOrgId: owner.externalOrgId,
+      verifiedDomains: [],
+      emailDomain,
+    };
+  }
 
   // Otherwise the address is allowed only by a DNS-verified organization
   // domain, and without `external_org_id` there is nothing to ask WorkOS
@@ -953,7 +989,15 @@ async function assertDirectoryOwnsEmailDomain(directoryId: string, email: string
       : new VerifiedDomainLookupError(String(error));
   }
 
-  if (verified.includes(emailDomain)) return;
+  if (verified.includes(emailDomain)) {
+    return {
+      ownerId: owner.id,
+      ownerDomain: policy.status === 'required' ? policy.domain : null,
+      externalOrgId: owner.externalOrgId,
+      verifiedDomains: verified,
+      emailDomain,
+    };
+  }
 
   return refuse(
     'domain_not_captured',
@@ -961,6 +1005,63 @@ async function assertDirectoryOwnsEmailDomain(directoryId: string, email: string
       ? 'the organization has no DNS-verified domain, and a domain verified only by hand does not authorize a bind'
       : `the organization's DNS-verified domains are ${verified.join(', ')}`
   );
+}
+
+/**
+ * The exact evidence a directory mailbox bind was authorized by: the live
+ * directory root, the provider mapping, and the domain proof that admitted the
+ * address. The held plan revalidates it under the writer locks before applying.
+ */
+export type DirectoryMailboxProof = {
+  ownerId: string;
+  ownerDomain: string | null;
+  externalOrgId: string | null;
+  verifiedDomains: readonly string[];
+  emailDomain: string;
+};
+
+/**
+ * Revalidates a proof against the owner row the plan has locked, and rechecks
+ * the destination mailbox conflict under that lock. A domain cleared, rebound,
+ * or provider mapping replaced after the proof was accepted refuses the move
+ * instead of binding the stale authorization to the new state.
+ */
+export async function assertDirectoryMailboxProof(
+  tx: DrizzleTransaction,
+  proof: DirectoryMailboxProof,
+  lockedOwner: { id: string; domain: string | null; externalOrgId: string | null },
+  subject: string,
+  email: string
+): Promise<void> {
+  if (
+    lockedOwner.id !== proof.ownerId ||
+    lockedOwner.domain !== proof.ownerDomain ||
+    lockedOwner.externalOrgId !== proof.externalOrgId ||
+    getLowerDomainFromEmail(email) !== proof.emailDomain ||
+    !(proof.verifiedDomains.includes(proof.emailDomain) || proof.ownerDomain === proof.emailDomain)
+  ) {
+    throw new WebAuthorityHoldUnavailable();
+  }
+  const normalized = normalizeEmail(email);
+  const [holder] = await tx
+    .select({ id: kilocode_users.id })
+    .from(kilocode_users)
+    .where(
+      or(
+        eq(kilocode_users.normalized_email, normalized),
+        and(
+          isNull(kilocode_users.normalized_email),
+          sql`lower(${kilocode_users.google_user_email}) = lower(${email.trim()})`
+        )
+      )
+    )
+    .for('update');
+  if (holder && holder.id !== subject) {
+    throw new DirectorySyncConflictError(
+      'address_held_by_another_account',
+      `Cannot move directory user ${subject} to an address another Kilo account already holds`
+    );
+  }
 }
 
 /**
@@ -1345,10 +1446,30 @@ export async function revokeAllDirectoryMemberships(
             .for('update');
           if (bound?.externalId !== externalId) throw new WebAuthorityHoldUnavailable();
           const candidates = await readMemberships(tx);
-          for (const id of candidates.map(row => row.id).sort()) {
+          const candidateIds = [
+            ...new Set(candidates.flatMap(row => (row.parent ? [row.id, row.parent] : [row.id]))),
+          ].sort();
+          // #13514's rebind writer moves a group between roots under the
+          // hierarchy keys and the organization rows, in that order. Take both
+          // before the directory-scoped read, so a group that moves now is seen
+          // at its new binding; the memberships themselves stay fenced below.
+          await lockOrganizationHierarchyMutations(tx, candidateIds);
+          if (candidateIds.length > 0) {
+            await tx
+              .select({ id: organizations.id })
+              .from(organizations)
+              .where(inArray(organizations.id, candidateIds))
+              .orderBy(organizations.id)
+              .for('update');
+          }
+          for (const id of candidateIds) {
             await lockOrganizationMembershipMutation(tx, id, user.id);
           }
           const current = await readMemberships(tx);
+          const locked = new Set(candidateIds);
+          if (current.some(row => !locked.has(row.id) || (row.parent && !locked.has(row.parent)))) {
+            throw new WebAuthorityHoldUnavailable();
+          }
           groupIds = current
             .filter(row => row.directoryGroupId !== null)
             .map(row => row.id)
@@ -1360,7 +1481,14 @@ export async function revokeAllDirectoryMemberships(
           const ids = [...groupIds, ...parentIds];
           return ids.length
             ? {
-                mutation: ['scim-revoke-all', externalId, input.directoryId, ...ids],
+                mutation: [
+                  'scim-revoke-all',
+                  externalId,
+                  input.directoryId,
+                  ...current
+                    .toSorted((a, b) => a.id.localeCompare(b.id))
+                    .flatMap(row => [row.id, row.parent, row.directoryGroupId]),
+                ],
                 effects: effects(ids),
               }
             : null;

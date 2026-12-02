@@ -363,7 +363,8 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         status: 'denied',
       });
     }
-    const { job_workflow_ref: _, ...direct } = base;
+    const direct: Record<string, string> = { ...base };
+    delete direct.job_workflow_ref;
     expect(await verify(direct)).toMatchObject({
       status: 'verified',
       workload: 'ci-kilocode-docs-sync',

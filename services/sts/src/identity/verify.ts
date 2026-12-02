@@ -512,7 +512,10 @@ export class IdentityVerifier {
     if (provider === 'vercel' && payload.aud !== this.options.audience) {
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    const verified = (workload: WorkloadName, vercelTarget?: string): VerifyOutcome => ({
+    const verified = (
+      workload: WorkloadName,
+      vercelTarget?: string
+    ): Extract<VerifyOutcome, { status: 'verified' }> => ({
       status: 'verified',
       workload,
       provider,

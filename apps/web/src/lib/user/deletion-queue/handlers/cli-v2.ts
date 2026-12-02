@@ -102,10 +102,10 @@ type LeafDeleteResult =
 
 async function deleteLeafSession(
   context: DeletionHandlerContext,
-  init: RequestInit,
+  credential: Record<string, string>,
   userId: string,
   sessionId: string,
-  endpoint: string
+  scoped: boolean
 ): Promise<LeafDeleteResult> {
   // Compatibility: the old path DELETEd first. Keep the null-first order so
   // share URLs die even if the later DELETE fails.
@@ -115,7 +115,29 @@ async function deleteLeafSession(
     .where(
       and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, sessionId))
     );
-  const result = await deletionFetch(context, `${endpoint}${encodeURIComponent(sessionId)}`, init);
+  const result = scoped
+    ? await deletionFetch(
+        context,
+        `${SESSION_INGEST_WORKER_URL}/internal/account-erasure/delete-leaf`,
+        {
+          method: 'POST',
+          redirect: 'error',
+          headers: { ...credential, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            requestId: context.requestId,
+            claimToken: context.claimToken,
+            sessionId,
+          }),
+        }
+      )
+    : await deletionFetch(
+        context,
+        `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`,
+        {
+          method: 'DELETE',
+          headers: credential,
+        }
+      );
   if ('outcome' in result) return { kind: 'failed', outcome: result.outcome };
 
   if (result.response.status === 409) {
@@ -228,7 +250,8 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
     };
   }
 
-  const credential = await serviceSenderHeaders({
+  const scoped = leafErasureSender.kind === 'sts';
+  const erasureCredential = {
     sender: leafErasureSender,
     variable: 'SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH',
     label: 'session ingest account erasure',
@@ -239,18 +262,8 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
         audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
       })}`,
     }),
-  });
-  const scoped = leafErasureSender.kind === 'sts';
-  const endpoint = scoped
-    ? `${SESSION_INGEST_WORKER_URL}/internal/account-erasure/${encodeURIComponent(context.requestId)}/users/${encodeURIComponent(userId)}/session/`
-    : `${SESSION_INGEST_WORKER_URL}/api/session/`;
-  const init: RequestInit = scoped
-    ? {
-        method: 'DELETE',
-        redirect: 'error',
-        headers: { ...credential, 'X-Kilo-Deletion-Claim': context.claimToken },
-      }
-    : { method: 'DELETE', headers: credential };
+  };
+  let credential = scoped ? undefined : await serviceSenderHeaders(erasureCredential);
   while (true) {
     const stop = continueIfLowTime(context, progress);
     if (stop) return stop;
@@ -263,8 +276,18 @@ export const handleCliV2Sessions: DeletionHandler = async ({ request, step, cont
       return { kind: 'succeeded', progress };
     }
 
+    if (!credential) {
+      try {
+        credential = await serviceSenderHeaders(erasureCredential);
+      } catch {
+        return { kind: 'retry', errorCode: 'session_erasure_credential_unavailable', progress };
+      }
+    }
+    const batchCredential = credential;
     const results = await Promise.all(
-      leaves.map(leaf => deleteLeafSession(context, init, userId, leaf.session_id, endpoint))
+      leaves.map(leaf =>
+        deleteLeafSession(context, batchCredential, userId, leaf.session_id, scoped)
+      )
     );
 
     let firstFailure: DeletionHandlerOutcome | null = null;

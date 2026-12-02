@@ -1594,6 +1594,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   const UNGRANTED: Readonly<Record<string, string>> = {
     'ai-attribution:admin.read': 'receiver contract only; the Web grant is separate',
     'ai-attribution:admin.write': 'receiver contract only; the Web grant is separate',
+    'session-ingest:account-erasure.delete-leaf': 'dormant receiver; the Web grant is separate',
     'web:security-notifications.dispatch':
       'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
     'cloud-agent-next:session.prepare': CLOUD_AGENT_NEXT_UNGRANTED,

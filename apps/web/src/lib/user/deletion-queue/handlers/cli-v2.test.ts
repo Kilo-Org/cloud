@@ -78,61 +78,94 @@ describe('handleCliV2Sessions', () => {
     }
   });
 
-  it('sends a workload-only leaf erasure bound to the claimed job and owner', async () => {
-    jest.replaceProperty(process, 'env', {
-      ...process.env,
-      SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-    });
-    const fixtureBearer = 'synthetic-workload-assertion';
-    jest.mocked(serviceSenderToken).mockResolvedValueOnce({ kind: 'token', token: fixtureBearer });
-    const user = await insertTestUser();
-    const sessionId = newSessionId('scoped-delete');
-    await insertSession(user.id, sessionId);
-    const [request] = await db
-      .insert(user_deletion_requests)
-      .values({
-        user_id: user.id,
-        target_email: user.google_user_email,
-        status: UserDeletionRequestStatus.InProgress,
-        cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
-      })
-      .returning();
-    if (!request) throw new Error('expected a persisted test erasure request');
-    const context = { ...handlerContext(), requestId: request.id, claimToken: crypto.randomUUID() };
-    const fetchSpy = mockDeletionFetch(async () => {
-      await deleteSessionRow(user.id, sessionId);
-      return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
-    });
+  it.each(['empty', 'mint-failed', 'authorized'] as const)(
+    'handles %s in workload-only leaf erasure',
+    async scenario => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        SESSION_INGEST_ACCOUNT_ERASURE_SENDER_AUTH: 'sts',
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
+      });
+      const fixtureBearer = 'synthetic-workload-assertion';
+      const mint = jest.mocked(serviceSenderToken).mockReset();
+      if (scenario === 'mint-failed') {
+        mint.mockResolvedValueOnce({
+          kind: 'failed',
+          failure: { errorName: 'FixtureMintFailure' },
+        });
+      } else if (scenario === 'authorized') {
+        mint.mockResolvedValueOnce({ kind: 'token', token: fixtureBearer });
+      }
+      const user = await insertTestUser();
+      const sessionId = newSessionId('scoped-delete');
+      if (scenario !== 'empty') await insertSession(user.id, sessionId);
+      const [request] = await db
+        .insert(user_deletion_requests)
+        .values({
+          user_id: user.id,
+          target_email: user.google_user_email,
+          status: UserDeletionRequestStatus.InProgress,
+          cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+        })
+        .returning();
+      if (!request) throw new Error('expected a persisted test erasure request');
+      const context = {
+        ...handlerContext(),
+        requestId: request.id,
+        claimToken: crypto.randomUUID(),
+      };
+      const fetchSpy = mockDeletionFetch(async () => {
+        await deleteSessionRow(user.id, sessionId);
+        return new Response(JSON.stringify({ cleanup: 'done' }), { status: 404 });
+      });
 
-    await expect(
-      handleCliV2Sessions({
-        request,
-        step: runningStep(SYNC_ERASURE_PROGRESS),
-        context,
-      })
-    ).resolves.toEqual({
-      kind: 'succeeded',
-      progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
-    });
-    expect(serviceSenderToken).toHaveBeenCalledWith('production', {
-      audience: 'session-ingest',
-      scope: 'session-ingest:account-erasure.delete-leaf',
-    });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(fetchSpy).toHaveBeenCalledWith(
-      `https://test-ingest.example.com/internal/account-erasure/${context.requestId}/users/${encodeURIComponent(user.id)}/session/${sessionId}`,
-      expect.objectContaining({
-        method: 'DELETE',
-        redirect: 'error',
-        headers: {
-          Authorization: `Bearer ${fixtureBearer}`,
-          'X-Kilo-Deletion-Claim': context.claimToken,
-        },
-      })
-    );
-  });
+      const outcome = await handleCliV2Sessions({ request, step: runningStep(), context });
+      const syncUrl = `${SYNC_BASE}${encodeURIComponent(user.id)}/erase`;
+      expect(fetchSpy).toHaveBeenCalledWith(syncUrl, expect.objectContaining({ method: 'POST' }));
+      if (scenario === 'empty') {
+        expect(outcome).toEqual({ kind: 'succeeded', progress: SYNC_ERASURE_PROGRESS });
+        expect(mint).not.toHaveBeenCalled();
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        return;
+      }
+      if (scenario === 'mint-failed') {
+        expect(outcome).toEqual({
+          kind: 'retry',
+          errorCode: 'session_erasure_credential_unavailable',
+          progress: SYNC_ERASURE_PROGRESS,
+        });
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(await remainingSessionIds(user.id)).toEqual([sessionId]);
+        return;
+      }
+      expect(outcome).toEqual({
+        kind: 'succeeded',
+        progress: { ...SYNC_ERASURE_PROGRESS, processed_count: 1 },
+      });
+      expect(mint).toHaveBeenCalledWith('production', {
+        audience: 'session-ingest',
+        scope: 'session-ingest:account-erasure.delete-leaf',
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(fetchSpy).toHaveBeenCalledWith(
+        'https://test-ingest.example.com/internal/account-erasure/delete-leaf',
+        expect.objectContaining({
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            Authorization: `Bearer ${fixtureBearer}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            requestId: context.requestId,
+            claimToken: context.claimToken,
+            sessionId,
+          }),
+        })
+      );
+    }
+  );
 
   describe.each([
     { name: 'disabled', enabled: false },

@@ -314,7 +314,12 @@ describe('STS scope registry', () => {
       'user-data-export': {
         scopes: ['user-data-export:internal.dispatch', 'user-data-export:internal.download'],
       },
-      'session-ingest': { scopes: ['session-ingest:session-access.invalidate'] },
+      'session-ingest': {
+        scopes: [
+          'session-ingest:session-access.invalidate',
+          'session-ingest:account-erasure.delete-leaf',
+        ],
+      },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
       'session-sync': { scopes: ['session-sync:internal.call'] },
       notifications: {

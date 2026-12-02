@@ -326,8 +326,13 @@ describe('response classes', () => {
     expect((await readState(target)).parked).toEqual([]);
   });
 
-  it('parks a terminal conflict code immediately and moves the cursor past it', async () => {
-    const target = stub('terminal-409');
+  it.each([
+    'sub_organization_cannot_nest',
+    'held_organization_rebind_unsupported',
+    'held_membership_removal_limit_exceeded',
+    'held_mailbox_requires_captured_domain',
+  ])('parks %s immediately and moves the cursor past it', async code => {
+    const target = stub(`terminal-409-${code}`);
     harness({
       pages: [[groupEvent('evt_1'), groupEvent('evt_2')]],
       routes: [
@@ -335,7 +340,7 @@ describe('response classes', () => {
           method: 'PUT',
           path: '/sub-organizations/dir_grp_01',
           replies: [
-            { status: 409, code: 'sub_organization_cannot_nest' },
+            { status: 409, code },
             { status: 200, body: { id: 'org_2', created: true } },
           ],
         },

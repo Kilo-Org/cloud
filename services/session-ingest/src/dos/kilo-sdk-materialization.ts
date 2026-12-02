@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, gte, lt } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, isNotNull, lt, or, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 
@@ -18,7 +18,11 @@ import {
 } from '@kilocode/session-ingest-contracts';
 
 import { ingestItems } from '../db/sqlite-schema';
-import { parsePartItemIdentity, streamMessagePartRows } from '../util/compaction';
+import {
+  comparePartIngestOrder,
+  parsePartItemIdentity,
+  streamMessagePartRows,
+} from '../util/compaction';
 
 export const MAX_KILO_SDK_HISTORY_MATERIALIZATION_BYTES = 8 * 1024 * 1024;
 export const MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES = 8 * 1024 * 1024;
@@ -27,6 +31,21 @@ const KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE = 64;
 // Bound cold positive-limit scans to two SQLite batches before failing unsafe continuation.
 export const KILO_SDK_HISTORY_BOUNDED_MESSAGE_SCAN_ROW_WORK_CAP =
   2 * KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE;
+
+const RESULT_MAX_TEXT_BYTES = 256 * 1024;
+const RESULT_MAX_SOURCE_BYTES = 1024 * 1024;
+const RESULT_MAX_MESSAGES = 32;
+const RESULT_MAX_PARTS = 128;
+
+type LatestAssistantResult =
+  | { kind: 'value'; text: string | null }
+  | { kind: 'too_large' }
+  | { kind: 'unavailable' };
+
+type AssistantResultPartRow = Pick<
+  typeof ingestItems.$inferSelect,
+  'id' | 'ingested_at' | 'item_id' | 'item_data_r2_key'
+> & { item_data: string | null; part_kind: string | null };
 
 type KiloSdkHistoryReadPhase = 'message_scan' | 'page_parts';
 
@@ -219,6 +238,107 @@ export async function readKiloSdkMessages(
     nextCursor: enumerated.nextCursor,
     omittedItemCount,
   };
+}
+
+/** Reads the most recent assistant message with text, without exporting history or the diff. */
+export async function readLatestAssistantResult(
+  db: DrizzleSqliteDODatabase,
+  r2: R2Bucket
+): Promise<LatestAssistantResult> {
+  const encoder = new TextEncoder();
+  let remainingBytes = RESULT_MAX_SOURCE_BYTES;
+  let remainingParts = RESULT_MAX_PARTS;
+  const messages = db
+    .select({
+      itemId: ingestItems.item_id,
+      role: sql<string | null>`json_extract(${ingestItems.item_data}, '$.role')`,
+      r2Key: ingestItems.item_data_r2_key,
+    })
+    .from(ingestItems)
+    .where(eq(ingestItems.item_type, 'message'))
+    .orderBy(desc(ingestItems.ingested_at), desc(ingestItems.id))
+    .limit(RESULT_MAX_MESSAGES + 1)
+    .all();
+
+  for (const [index, message] of messages.entries()) {
+    if (index === RESULT_MAX_MESSAGES) return { kind: 'too_large' };
+    let role = message.role;
+    if (message.r2Key) {
+      const item = await readBoundedItemData(
+        { item_data: '{}', item_data_r2_key: message.r2Key },
+        r2,
+        remainingBytes
+      );
+      if (item.kind === 'too_large') return { kind: 'too_large' };
+      if (item.kind !== 'value') return { kind: 'unavailable' };
+      remainingBytes -= item.byteLength;
+      role = typeof item.value.role === 'string' ? item.value.role : null;
+    }
+    if (role !== 'assistant') continue;
+
+    let textBytes = 0;
+    const textParts: Array<{ id: number; ingested_at: number | null; text: string }> = [];
+    for (const row of streamMessagePartRows<AssistantResultPartRow>({
+      messageId: message.itemId.slice('message/'.length),
+      order: 'row-id',
+      batchSize: 4,
+      fetchPage: (range, after, limit) =>
+        db
+          .select({
+            id: ingestItems.id,
+            ingested_at: ingestItems.ingested_at,
+            item_id: ingestItems.item_id,
+            item_data: sql<
+              string | null
+            >`CASE WHEN length(CAST(${ingestItems.item_data} AS BLOB)) <= ${remainingBytes} THEN ${ingestItems.item_data} END`,
+            item_data_r2_key: ingestItems.item_data_r2_key,
+            part_kind: sql<string | null>`json_extract(${ingestItems.item_data}, '$.type')`,
+          })
+          .from(ingestItems)
+          .where(
+            and(
+              eq(ingestItems.item_type, 'part'),
+              gte(ingestItems.item_id, range.start),
+              lt(ingestItems.item_id, range.end),
+              or(
+                sql`json_extract(${ingestItems.item_data}, '$.type') = 'text'`,
+                // Historical offloads stored no inline kind. Try them under the read budget;
+                // an unclassified oversized blob is not proof that the result text is large.
+                and(
+                  isNotNull(ingestItems.item_data_r2_key),
+                  sql`json_type(${ingestItems.item_data}, '$.type') IS NULL`
+                )
+              ),
+              after ? gt(ingestItems.id, after.id) : undefined
+            )
+          )
+          .orderBy(ingestItems.id)
+          .limit(limit)
+          .all(),
+    })) {
+      if (remainingParts-- === 0 || row.item_data === null) return { kind: 'too_large' };
+      const item = await readBoundedItemData(
+        { item_data: row.item_data, item_data_r2_key: row.item_data_r2_key },
+        r2,
+        remainingBytes
+      );
+      if (item.kind === 'too_large') {
+        return { kind: row.part_kind === 'text' ? 'too_large' : 'unavailable' };
+      }
+      if (item.kind !== 'value') return { kind: 'unavailable' };
+      remainingBytes -= item.byteLength;
+      const text = item.value.text;
+      if (item.value.type !== 'text' || typeof text !== 'string' || text.length === 0) continue;
+      textBytes += encoder.encode(text).byteLength;
+      if (textBytes > RESULT_MAX_TEXT_BYTES) return { kind: 'too_large' };
+      textParts.push({ id: row.id, ingested_at: row.ingested_at, text });
+    }
+    if (textParts.length > 0) {
+      textParts.sort(comparePartIngestOrder);
+      return { kind: 'value', text: textParts.map(part => part.text).join('') };
+    }
+  }
+  return { kind: 'value', text: null };
 }
 
 // Message rows use `message/<id>` item ids. Part rows (`msg_…/prt_…`) and the

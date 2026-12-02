@@ -18,6 +18,7 @@ import {
 } from './middleware/kilo-jwt-auth';
 import { api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
+import { securityAnalysisResultApi } from './routes/security-analysis-result';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
@@ -191,6 +192,7 @@ app.use(
   )
 );
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
+app.route('/', securityAnalysisResultApi);
 
 // Public session endpoint: resolve the purpose-bound share token, then return
 // the public transcript for the current session generation.

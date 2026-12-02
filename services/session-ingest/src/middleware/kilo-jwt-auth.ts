@@ -7,6 +7,7 @@ import {
 import {
   findKiloUserPepper,
   verifyKiloBearerOrInternalAssertionAgainstCurrentPepper,
+  type KiloBearerRefusal,
 } from '@kilocode/worker-utils/kilo-token-auth';
 import {
   CloudAgentNextRuntimeAuthorizationClaimSchema,
@@ -32,6 +33,10 @@ import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
 import { requestContext } from '../request-context';
 import { resolveConnectionTicket } from '../dos/connection-ticket';
+import {
+  isActiveSessionsRead,
+  observeActiveSessionsAuthRefusal,
+} from '../active-sessions-auth-observation';
 
 export type KiloJwtAuthVariables = {
   user_id: string;
@@ -162,10 +167,14 @@ export const rejectUnscopedUtsBearer = createMiddleware<KiloJwtAuthEnv>(async (c
   if (upgrade && c.req.raw.method === 'GET' && c.req.path === CLI_WEBSOCKET_PATH) {
     return rejectCliWebsocket('invalid-token');
   }
-  return refuseUtsBearer();
+  const response = refuseUtsBearer();
+  return isActiveSessionsRead(c.req.method, c.req.path)
+    ? observeActiveSessionsAuthRefusal(response, 'unscoped_uts_bearer')
+    : response;
 });
 
 export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
+  const activeRead = isActiveSessionsRead(c.req.method, c.req.path);
   // An admitted legacy web upgrade consumes only the one-use ticket, not a bearer.
   const websocketUpgrade = c.req.header('Upgrade') === 'websocket';
   if (websocketUpgrade && c.req.path === WEB_WEBSOCKET_PATH) {
@@ -235,13 +244,18 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
   if (!token) {
     if (cliWebsocketUpgrade) return rejectCliWebsocket('missing-token');
-    return c.json({ success: false, error: 'Missing or malformed Authorization header' }, 401);
+    const response = c.json(
+      { success: false, error: 'Missing or malformed Authorization header' },
+      401
+    );
+    return activeRead ? observeActiveSessionsAuthRefusal(response, 'missing_token') : response;
   }
 
   const ctx = requestContext(c);
 
   let auth;
   let deletionAudience = false;
+  const activeReadRefusal: { reason?: KiloBearerRefusal } = {};
   try {
     const deletionAuth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
       token,
@@ -252,10 +266,13 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     });
     if (deletionAuth) {
       if (!isSessionLeafDelete(c.req.method, c.req.path)) {
-        return c.json(
+        const response = c.json(
           { success: false, error: 'Deletion token cannot be used for this request' },
           403
         );
+        return activeRead
+          ? observeActiveSessionsAuthRefusal(response, 'deletion_credential_not_allowed')
+          : response;
       }
       auth = deletionAuth;
       deletionAudience = true;
@@ -265,22 +282,32 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         nextAuthSecret: { get: () => readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', ctx) },
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: SESSION_INGEST_AUDIENCE, mode: 'allow-legacy' },
+        onRefusal: activeRead
+          ? reason => {
+              activeReadRefusal.reason = reason;
+            }
+          : undefined,
       });
     }
   } catch (error) {
     // Secret-store or database failure. Stay retryable: a 401 here would tell
     // the client its credential is bad and stop it from retrying.
+    const response = c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+    if (activeRead) return observeActiveSessionsAuthRefusal(response, 'verification_unavailable');
     console.error('Auth infrastructure failure', {
       operation: 'kilo-bearer-verify',
       errorClass: error instanceof Error ? error.name : typeof error,
       errorMessage: error instanceof Error ? error.message : String(error),
     });
-    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+    return response;
   }
 
   if (!auth) {
     if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
-    return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+    const response = c.json({ success: false, error: 'Invalid or expired token' }, 401);
+    return activeRead
+      ? observeActiveSessionsAuthRefusal(response, activeReadRefusal.reason ?? 'bearer_refused')
+      : response;
   }
 
   const runtimeAuthorization = CloudAgentNextRuntimeAuthorizationClaimSchema.safeParse(
@@ -303,15 +330,21 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         bearer: token,
       });
     } catch (error) {
+      const response = c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+      if (activeRead)
+        return observeActiveSessionsAuthRefusal(response, 'runtime_attestation_unavailable');
       console.error('Auth infrastructure failure', {
         operation: 'runtime-proxy-attestation-verify',
         errorClass: error instanceof Error ? error.name : typeof error,
         errorMessage: error instanceof Error ? error.message : String(error),
       });
-      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+      return response;
     }
     if (!attested) {
-      return c.json({ success: false, error: 'Invalid runtime proxy attestation' }, 401);
+      const response = c.json({ success: false, error: 'Invalid runtime proxy attestation' }, 401);
+      return activeRead
+        ? observeActiveSessionsAuthRefusal(response, 'runtime_attestation_invalid')
+        : response;
     }
   }
 

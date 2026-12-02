@@ -606,7 +606,8 @@ export type PersistPreflightOutcomeResult =
 export async function persistPreflightOutcomeTx(
   tx: DrizzleTransaction,
   request: UserDeletionRequest,
-  outcome: DeletionPreflightOutcome
+  outcome: DeletionPreflightOutcome,
+  preparedAccess: { subject: string; nowIso: string } | null = null
 ): Promise<PersistPreflightOutcomeResult> {
   if (outcome.kind === 'skipped') {
     return { kind: 'skipped', reason: outcome.reason };
@@ -638,10 +639,13 @@ export async function persistPreflightOutcomeTx(
 
   const adoptedUserId = outcome.adoptedUserId;
   if (adoptedUserId) {
+    if (preparedAccess && preparedAccess.subject !== adoptedUserId)
+      throw new Error('Deletion authority target changed');
     await disableUserAccessForDeletion(tx, {
       userId: adoptedUserId,
       requestedByKiloUserId: request.requested_by_kilo_user_id,
-      nowIso: new Date().toISOString(),
+      nowIso: preparedAccess?.nowIso ?? new Date().toISOString(),
+      prepared: preparedAccess !== null,
     });
   }
 

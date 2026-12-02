@@ -47,6 +47,24 @@ it('names the canonical Kilo Chat origin for its one chat target in production',
   expect(sent?.get('resource')).toBe('https://chat.kiloapps.io');
 });
 
+it('returns the session deadline next to a minted account token', async () => {
+  let sent: URLSearchParams | undefined;
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent = init.body instanceof URLSearchParams ? init.body : undefined;
+    return answer(KILO_CHAT_USE_SCOPE);
+  });
+
+  const outcome = await clientWith('production', fetchImpl).mintAccountTokenWithDeadline(
+    HANDLE,
+    { scope: KILO_CHAT_USE_SCOPE }
+  );
+  expect(outcome).toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
+  });
+  expect(sent?.get('include_session_deadline')).toBe('true');
+});
+
 it('opts in when touching a session and accepts a response from the previous issuer', async () => {
   const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
     expect(body).toBeInstanceOf(URLSearchParams);

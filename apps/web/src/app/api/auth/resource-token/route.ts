@@ -22,7 +22,11 @@ const UtsPersonalResourceTokenBodySchema = z.strictObject({
 
 const DEFAULT_RETRY_AFTER_SECONDS = 5;
 
-function refusal(error: string, status: 400 | 401 | 403 | 503, retryAfterSeconds: number | null = null) {
+function refusal(
+  error: string,
+  status: 400 | 401 | 403 | 503,
+  retryAfterSeconds: number | null = null
+) {
   return NextResponse.json(
     { error },
     {

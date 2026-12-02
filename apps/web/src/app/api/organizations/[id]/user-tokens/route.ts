@@ -30,7 +30,11 @@ function isSameOriginRequest(request: NextRequest): boolean {
   return origin !== null && origin === request.nextUrl.origin;
 }
 
-function refusal(error: string, status: 400 | 401 | 403 | 503, retryAfterSeconds: number | null = null) {
+function refusal(
+  error: string,
+  status: 400 | 401 | 403 | 503,
+  retryAfterSeconds: number | null = null
+) {
   return NextResponse.json(
     { error },
     {

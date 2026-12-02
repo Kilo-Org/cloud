@@ -260,9 +260,7 @@ async function effectiveMembershipEvents(
     inheritable(eventRole) !== null ||
     inheritable(postRole) !== null;
   if (!fanOut) {
-    return [
-      { ...event, body: { ...event.body, app_organization_id: target.id, role: postRole } },
-    ];
+    return [{ ...event, body: { ...event.body, app_organization_id: target.id, role: postRole } }];
   }
 
   const children = await tx
@@ -276,7 +274,10 @@ async function effectiveMembershipEvents(
       )
     )
     .where(
-      and(eq(organizations.parent_organization_id, organizationId), isNull(organizations.deleted_at))
+      and(
+        eq(organizations.parent_organization_id, organizationId),
+        isNull(organizations.deleted_at)
+      )
     );
 
   const inheritedFromTarget = inheritable(postRole);
@@ -391,7 +392,10 @@ export async function enqueueInheritedMembershipReconciliation(
         )
       )
     );
-  const rolesBySubject = new Map<string, { direct: OrganizationRole | null; parent: OrganizationRole | null }>();
+  const rolesBySubject = new Map<
+    string,
+    { direct: OrganizationRole | null; parent: OrganizationRole | null }
+  >();
   for (const row of rows) {
     const entry = rolesBySubject.get(row.subject) ?? { direct: null, parent: null };
     if (row.orgId === childOrganizationId) entry.direct = row.role;
@@ -460,9 +464,7 @@ export async function enqueueInheritedMembershipBackfill(tx: DrizzleTransaction)
     .select({ id: organizations.id })
     .from(organizations)
     .innerJoin(parentOrgs, eq(parentOrgs.id, organizations.parent_organization_id))
-    .where(
-      and(isNull(organizations.deleted_at), isNull(parentOrgs.deleted_at))
-    )
+    .where(and(isNull(organizations.deleted_at), isNull(parentOrgs.deleted_at)))
     .orderBy(organizations.id);
   for (const child of children) {
     await enqueueInheritedMembershipReconciliation(tx, child.id);

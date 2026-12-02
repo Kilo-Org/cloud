@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_memberships,
@@ -690,9 +690,7 @@ describe('effective inherited membership', () => {
       );
     });
 
-    expect(await membershipsOf(member.id)).toEqual([
-      { organizationId: parent.id, role: 'member' },
-    ]);
+    expect(await membershipsOf(member.id)).toEqual([{ organizationId: parent.id, role: 'member' }]);
     expect(await membershipsOf(member.id)).not.toEqual(
       expect.arrayContaining([{ organizationId: child.id, role: 'member' }])
     );

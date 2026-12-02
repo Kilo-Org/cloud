@@ -210,9 +210,10 @@ it('refuses a stale session when the SSO check reads it', async () => {
       readSession: jest.fn(async () => ({ kind: 'invalid_session' })),
     },
   });
-  await expect(
-    mintBrowserResourceToken({ ...INPUT, requireSso: true })
-  ).resolves.toMatchObject({ kind: 'refused', reason: 'no_session' });
+  await expect(mintBrowserResourceToken({ ...INPUT, requireSso: true })).resolves.toMatchObject({
+    kind: 'refused',
+    reason: 'no_session',
+  });
 });
 
 it('refuses without a browser-session setup and never mints', async () => {

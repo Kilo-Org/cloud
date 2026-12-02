@@ -44,16 +44,25 @@ async function membershipQueueDepth(): Promise<number> {
   const [row] = await db
     .select({ count: sql<number>`count(*)::integer` })
     .from(uts_web_authority_outbox)
-    .where(and(eq(uts_web_authority_outbox.kind, 'membership'), isNotNull(uts_web_authority_outbox.dead_reason)));
+    .where(
+      and(
+        eq(uts_web_authority_outbox.kind, 'membership'),
+        isNotNull(uts_web_authority_outbox.dead_reason)
+      )
+    );
   return row?.count ?? 0;
 }
 
 export async function run(): Promise<void> {
   if (process.env[GATE] !== 'on') {
-    throw new Error(`Refusing to run: set ${GATE}=on to enqueue the inherited-membership backfill.`);
+    throw new Error(
+      `Refusing to run: set ${GATE}=on to enqueue the inherited-membership backfill.`
+    );
   }
   if (!webAuthorityEnabled()) {
-    throw new Error('Refusing to run: the web authority outbox is not enabled for this deployment.');
+    throw new Error(
+      'Refusing to run: the web authority outbox is not enabled for this deployment.'
+    );
   }
 
   const children = await db.transaction(tx => enqueueInheritedMembershipBackfill(tx));

@@ -46,7 +46,10 @@ jest.mock('@/lib/auth/browser-resource-token', () => ({
   mintBrowserResourceToken: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
-  resolveEffectiveOrganizationSsoPolicy: jest.fn(async () => ({ status: 'not_required', organizationId: 'org' })),
+  resolveEffectiveOrganizationSsoPolicy: jest.fn(async () => ({
+    status: 'not_required',
+    organizationId: 'org',
+  })),
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateOrganizationApiToken: jest.fn(async () => ({ token: 'legacy', expiresAt: 'expiry' })),
@@ -87,7 +90,9 @@ beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.ORG_RESOURCE_TOKEN_ISSUER;
   delete process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY;
-  jest.mocked(resolveEffectiveOrganizationSsoPolicy).mockResolvedValue({ status: 'not_required', organizationId: 'org' });
+  jest
+    .mocked(resolveEffectiveOrganizationSsoPolicy)
+    .mockResolvedValue({ status: 'not_required', organizationId: 'org' });
   jest.mocked(isResourceTokenIssuanceEnabled).mockReturnValue(false);
   mockGetAuthorizedOrgContext.mockResolvedValue(orgContext());
 });
@@ -225,6 +230,7 @@ describe('UTS issuer', () => {
       );
       const scope =
         kind === 'billing_manager' ? 'kilo-gateway:inference' : 'ai-attribution:identity.read';
+      if (kind !== 'billing_manager') process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY = 'on';
       const response = await post(JSON.stringify({ scope }));
       expect(response.status).toBe(403);
       expect(mintBrowserResourceToken).not.toHaveBeenCalled();
@@ -318,15 +324,13 @@ describe('UTS issuer', () => {
   });
 
   it('passes the organization effective SSO requirement to the mint', async () => {
-    jest
-      .mocked(resolveEffectiveOrganizationSsoPolicy)
-      .mockResolvedValue({
-        status: 'required',
-        organizationId: 'org',
-        source: 'direct_parent',
-        sourceOrganizationId: 'parent',
-        domain: 'parent.example',
-      });
+    jest.mocked(resolveEffectiveOrganizationSsoPolicy).mockResolvedValue({
+      status: 'required',
+      organizationId: 'org',
+      source: 'direct_parent',
+      sourceOrganizationId: 'parent',
+      domain: 'parent.example',
+    });
     jest.mocked(mintBrowserResourceToken).mockResolvedValue({
       kind: 'refused',
       reason: 'denied',

@@ -4346,7 +4346,7 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     transport.destroy();
   });
 
-  it.each(['removal', 'overflow'] as const)(
+  it.each(['message.removed', 'message.part.removed', 'overflow'] as const)(
     'uses fresh child history after reconnect: %s',
     async scenario => {
       jest.useFakeTimers();
@@ -4376,13 +4376,29 @@ describe('CliLiveTransport page-seam + reconnect', () => {
               .mockResolvedValueOnce(makeLivePage())
               .mockReturnValueOnce(held.promise)
               .mockReturnValueOnce(reconnectRead.promise)
-              .mockResolvedValueOnce(
-                scenario === 'removal' ? makeLivePage({ id: child }) : childPage
-              ),
+              .mockResolvedValueOnce(childPage),
           }
         );
         transport.connect();
         await Promise.resolve();
+        const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+        if (scenario !== 'overflow') {
+          userWebConnection.emitCli({
+            ...childFrame,
+            event: 'message.updated',
+            data: { info: stubUserMessage({ id: part.messageID, sessionID: child }) },
+          });
+          userWebConnection.emitCli({
+            ...childFrame,
+            event: 'message.part.updated',
+            data: { part },
+          });
+          expect(chatEvents.map(event => event.type)).toEqual([
+            'message.updated',
+            'message.part.updated',
+          ]);
+          chatEvents.length = 0;
+        }
         userWebConnection.emitCli({
           sessionId: child,
           parentSessionId: KILO_SESSION_ID,
@@ -4406,7 +4422,6 @@ describe('CliLiveTransport page-seam + reconnect', () => {
           expect.objectContaining({ type: 'message.part.delta', delta: 'still live' }),
         ]);
 
-        const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
         const staleUpdate = {
           ...childFrame,
           event: 'message.part.updated',
@@ -4414,18 +4429,19 @@ describe('CliLiveTransport page-seam + reconnect', () => {
         };
         userWebConnection.emitCli(staleUpdate);
         userWebConnection.emitReconnect();
-        if (scenario === 'removal') {
+        if (scenario !== 'overflow') {
           userWebConnection.emitCli({
             ...childFrame,
-            event: 'message.removed',
-            data: { sessionID: child, messageID: part.messageID },
+            event: scenario,
+            data: { sessionID: child, messageID: part.messageID, partID: part.id },
           });
+          expect(chatEvents.at(-1)).toMatchObject({ type: scenario, messageId: part.messageID });
         } else {
           for (let i = 0; i < CLI_SNAPSHOT_BUFFER_MAX_EVENTS; i++) {
             userWebConnection.emitCli(staleUpdate);
           }
         }
-        expect(chatEvents.map(event => event.type)).toEqual(['message.part.delta']);
+        const beforeReplay = chatEvents.length;
         reconnectRead.resolve(makeLivePage());
         await jest.advanceTimersByTimeAsync(5000);
         expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([
@@ -4434,15 +4450,23 @@ describe('CliLiveTransport page-seam + reconnect', () => {
           KILO_SESSION_ID,
           child,
         ]);
-        const childParts = chatEvents.filter(event => event.type === 'message.part.updated');
+        const replayed = chatEvents.slice(beforeReplay);
+        const childParts = replayed.filter(event => event.type === 'message.part.updated');
         expect(childParts).toEqual(
-          scenario === 'removal'
+          scenario !== 'overflow'
             ? []
             : [
                 expect.objectContaining({
                   part: expect.objectContaining({ text: 'fresh history' }),
                 }),
               ]
+        );
+        expect(replayed.map(event => event.type)).toEqual(
+          scenario === 'message.removed'
+            ? []
+            : scenario === 'message.part.removed'
+              ? ['message.updated']
+              : ['message.updated', 'message.part.updated']
         );
         userWebConnection.emitCli({
           ...childFrame,

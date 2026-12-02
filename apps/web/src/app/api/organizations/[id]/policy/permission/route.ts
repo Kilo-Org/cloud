@@ -6,8 +6,15 @@ import {
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import { getNamedPolicyMemberSnapshot } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
-import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { getUserFromAccountBearerOrUts, uuidSchema } from '@kilocode/web-shared/lib/user/server';
+import {
+  KILO_API_UTS_SCOPES,
+  permissionPolicyUtsAuthEnabled,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import {
+  getUserFromAccountBearer,
+  getUserFromAccountBearerOrUts,
+  uuidSchema,
+} from '@kilocode/web-shared/lib/user/server';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const cacheControl = 'private, no-store';
@@ -23,12 +30,14 @@ export async function GET(
   try {
     const rawId = (await params).id;
     const id = uuidSchema.safeParse(rawId);
-    const auth = await getUserFromAccountBearerOrUts(request.headers, {
-      scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
-      organizationId: rawId,
-      requiresSession: true,
-      allowedClients: ['kilo-cli'],
-    });
+    const auth = permissionPolicyUtsAuthEnabled()
+      ? await getUserFromAccountBearerOrUts(request.headers, {
+          scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+          organizationId: rawId,
+          requiresSession: true,
+          allowedClients: ['kilo-cli'],
+        })
+      : await getUserFromAccountBearer(request.headers);
     if (!auth.user) {
       auth.authFailedResponse.headers.set('Cache-Control', cacheControl);
       return auth.authFailedResponse;

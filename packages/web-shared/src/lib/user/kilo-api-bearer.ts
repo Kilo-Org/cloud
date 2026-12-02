@@ -28,6 +28,12 @@ export type KiloApiBearerAcceptMode = (typeof KILO_API_BEARER_ACCEPT_MODES)[numb
 
 export const KILO_API_BEARER_ACCEPT_ENV = 'KILO_API_BEARER_ACCEPT';
 
+export const PERMISSION_POLICY_UTS_AUTH_ENV = 'PERMISSION_POLICY_UTS_AUTH';
+
+export function permissionPolicyUtsAuthEnabled(): boolean {
+  return process.env[PERMISSION_POLICY_UTS_AUTH_ENV] === 'true';
+}
+
 export type KiloApiBearerAcceptance = {
   legacy: boolean;
   singleLegacyAudience: boolean;

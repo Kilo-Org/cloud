@@ -11,6 +11,7 @@ import {
   createKiloChatTokenResponse,
 } from '@/lib/kilo-chat/token';
 import { GET as getProfile } from '@/app/api/profile/route';
+import { GET as getResourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import {
   ai_gateway_config,
   kilocode_users,
@@ -30,12 +31,14 @@ import {
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  UTS_FIXTURE_ISSUER,
   UTS_FIXTURE_RESOURCE,
   createUtsFixture,
   emptyRevocationList,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { createKiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
+import { PERMISSION_POLICY_UTS_AUTH_ENV } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { and, eq, inArray } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { createHmac } from 'node:crypto';
@@ -178,6 +181,7 @@ describe('organization permission policy with UTS', () => {
   const revokedSession = 'revoked-policy-session';
   let fixture: Awaited<ReturnType<typeof createUtsFixture>>;
   let originalMode: string | undefined;
+  let originalPolicyGate: string | undefined;
 
   beforeAll(async () => {
     fixture = await createUtsFixture([], (audience, requestedScope) => {
@@ -189,10 +193,13 @@ describe('organization permission policy with UTS', () => {
   beforeEach(() => {
     originalMode = process.env.KILO_API_BEARER_ACCEPT;
     process.env.KILO_API_BEARER_ACCEPT = 'legacy-and-uts-additive';
+    originalPolicyGate = process.env[PERMISSION_POLICY_UTS_AUTH_ENV];
+    process.env[PERMISSION_POLICY_UTS_AUTH_ENV] = 'true';
     const list = emptyRevocationList();
     list.revoked_sids.push(revokedSession);
     mockVerifierState.mockReturnValue({
       status: 'ready',
+      issuer: UTS_FIXTURE_ISSUER,
       resource: UTS_FIXTURE_RESOURCE,
       verifier: createKiloApiUserVerifier(fixture.transport({ list, available: true })),
       prewarmFeedToken: () => {},
@@ -202,6 +209,8 @@ describe('organization permission policy with UTS', () => {
   afterEach(() => {
     if (originalMode === undefined) delete process.env.KILO_API_BEARER_ACCEPT;
     else process.env.KILO_API_BEARER_ACCEPT = originalMode;
+    if (originalPolicyGate === undefined) delete process.env[PERMISSION_POLICY_UTS_AUTH_ENV];
+    else process.env[PERMISSION_POLICY_UTS_AUTH_ENV] = originalPolicyGate;
     mockVerifierState.mockReset();
   });
 
@@ -214,6 +223,19 @@ describe('organization permission policy with UTS', () => {
       ...claims,
     });
   }
+
+  test('keeps UTS off and the legacy bearer working until the route is enabled', async () => {
+    const token = await tokenFor();
+    delete process.env[PERMISSION_POLICY_UTS_AUTH_ENV];
+    expect((await request({ token })).status).toBe(401);
+    expect((await request({ token: await accountToken(member) })).status).toBe(200);
+    expect(mockVerifierState).not.toHaveBeenCalled();
+    expect((await (await getResourceMetadata()).json()).scopes_supported).not.toContain(scope);
+
+    process.env[PERMISSION_POLICY_UTS_AUTH_ENV] = 'true';
+    expect((await request({ token })).status).toBe(200);
+    expect((await (await getResourceMetadata()).json()).scopes_supported).toContain(scope);
+  });
 
   test('returns the same OS-specific representation and conditional response as the legacy bearer', async () => {
     await setAllowlist();

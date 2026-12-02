@@ -2,12 +2,13 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { createGitHubBotLinkState } from '@/lib/bot/github-link-state';
+import { createGitHubBotLinkState, rememberGitHubBotConsent } from '@/lib/bot/github-link-state';
 import { verifyGitHubLinkToken } from '@/lib/bot/github-link-token';
 import { getGitHubAppCredentials } from '@/lib/integrations/platforms/github/app-selector';
 import { getPlatformIntegrationById } from '@/lib/bot/platform-helpers';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { botGrantEnrollmentEnabled } from '@/lib/bot-grants';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_CALLBACK_PATH = '/api/integrations/github/callback';
@@ -32,7 +33,7 @@ function errorPage(title: string, message: string, status: number): Response {
   );
 }
 
-export async function GET(request: NextRequest) {
+async function link(request: NextRequest) {
   const token = request.nextUrl.searchParams.get('token');
   const verifiedToken = await verifyGitHubLinkToken(token);
 
@@ -73,6 +74,15 @@ export async function GET(request: NextRequest) {
     return errorPage('Access Denied', 'You are not the owner of this GitHub integration.', 403);
   }
 
+  const enroll = botGrantEnrollmentEnabled();
+  if (enroll && request.method === 'GET') {
+    return new Response(`<!doctype html><title>Link Kilo to GitHub</title><h1>Link Kilo to GitHub</h1>
+      <p>Allow Kilo to use your account for AI requests and Cloud Agent sessions when you ask the bot in this GitHub installation, until you unlink or lose access.</p>
+      <form method="post" action="/github/link?token=${encodeURIComponent(token ?? '')}"><button>Continue to GitHub</button></form>`, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' },
+    });
+  }
+
   const appType = integration.github_app_type ?? 'standard';
   const credentials = await getGitHubAppCredentials(appType);
   const authorizeUrl = new URL(GITHUB_AUTHORIZE_URL);
@@ -81,17 +91,20 @@ export async function GET(request: NextRequest) {
     'redirect_uri',
     new URL(GITHUB_CALLBACK_PATH, GITHUB_CALLBACK_BASE_URL).toString()
   );
-  authorizeUrl.searchParams.set(
-    'state',
-    await createGitHubBotLinkState(
-      user.id,
-      verifiedToken.installationId,
-      '/github/link',
-      appType,
-      integration.id
-    )
-  );
-  authorizeUrl.searchParams.set('scope', 'read:user');
+  const state = await createGitHubBotLinkState(user.id, verifiedToken.installationId, '/github/link', appType, integration.id);
+  if (enroll) await rememberGitHubBotConsent(state);
+  authorizeUrl.searchParams.set('state', state);
 
   return NextResponse.redirect(authorizeUrl);
+}
+
+export async function GET(request: NextRequest) {
+  return link(request);
+}
+
+export async function POST(request: NextRequest) {
+  if (!botGrantEnrollmentEnabled() || request.headers.get('origin') !== new URL(APP_URL).origin) {
+    return new Response(null, { status: 403 });
+  }
+  return link(request);
 }

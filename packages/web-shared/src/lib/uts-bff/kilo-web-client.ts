@@ -1,6 +1,9 @@
 import 'server-only';
 import {
   BrowserSessionEndSchema,
+  UTS_WORKFLOW_GRANTS_PATH,
+  WorkflowGrantResponseSchema,
+  type WorkflowGrantRequest,
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
   BrowserSessionTokenSchema,
@@ -136,6 +139,7 @@ export type KiloWebClient = {
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
+  createWorkflowGrant(handle: string, grant: WorkflowGrantRequest): Promise<KiloWebOutcome<string>>;
 };
 
 /** The clock-free order of a session's times, and its liveness by this server's clock. */
@@ -216,7 +220,7 @@ export function createKiloWebClient(config: {
 
   async function call<T>(
     path: string,
-    fields: Record<string, string>,
+    fields: Record<string, string> | URLSearchParams,
     schema: z.ZodType<T>,
     recovery?: BrowserRecoveryBinding
   ): Promise<KiloWebOutcome<T>> {
@@ -235,17 +239,16 @@ export function createKiloWebClient(config: {
     let response: Response;
     let text: string;
     try {
+      const form = new URLSearchParams(fields);
+      form.set('client_assertion_type', UTS_CLIENT_ASSERTION_TYPE);
+      form.set('client_assertion', assertion);
       response = await fetchImpl(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Accept: 'application/json',
         },
-        body: new URLSearchParams({
-          ...fields,
-          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
-          client_assertion: assertion,
-        }),
+        body: form,
         redirect: 'manual',
         cache: 'no-store',
         signal,
@@ -440,6 +443,16 @@ export function createKiloWebClient(config: {
         return answer.value.scope === target.scope
           ? { kind: 'ok', value: answer.value.access_token }
           : malformed();
+      }),
+
+    createWorkflowGrant: (handle, grant) =>
+      onHandle(handle, async () => {
+        const form = new URLSearchParams({ session_handle: handle, purpose: grant.purpose });
+        for (const scope of grant.scopes) form.append('scope', scope);
+        if (grant.org !== undefined) form.set('org', grant.org);
+        if (grant.target !== undefined) form.set('target', grant.target);
+        const answer = await call(UTS_WORKFLOW_GRANTS_PATH, form, WorkflowGrantResponseSchema);
+        return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.grant_id } : answer;
       }),
 
     endSession: handle =>

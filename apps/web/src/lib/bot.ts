@@ -11,6 +11,7 @@ import type { LinearAdapter } from '@chat-adapter/linear';
 import type { SlackAdapter } from '@chat-adapter/slack';
 import { captureException } from '@sentry/nextjs';
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
+import { retireBotActorLink } from '@/lib/bot-grants';
 import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
@@ -69,6 +70,9 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
     const user = await findUserById(kiloUserId);
 
     if (!user) {
+      if (identity.platform === 'slack' || identity.platform === 'github') {
+        await retireBotActorLink({ integrationId: platformIntegration.id, providerAccountId: identity.userId, subject: kiloUserId });
+      }
       await unlinkKiloUser(chatBot.getState(), identity);
       await botPlatform.promptLinkAccount({
         thread,
@@ -81,6 +85,9 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
     }
 
     if (!(await canKiloUserAccessPlatformIntegration(platformIntegration, user.id))) {
+      if (identity.platform === 'slack' || identity.platform === 'github') {
+        await retireBotActorLink({ integrationId: platformIntegration.id, providerAccountId: identity.userId, subject: kiloUserId });
+      }
       await unlinkKiloUser(chatBot.getState(), identity);
       await botPlatform.promptLinkAccount({
         thread,

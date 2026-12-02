@@ -142,10 +142,7 @@ export type Env = {
   CF_DEPLOY_ACCOUNT_ID: string;
   LEASE_REPLICA_SWEEP_BINDINGS: string;
   JWKS_SNAPSHOT_KEY_VERSION?: string;
-  /**
-   * The dedicated Ed25519 key that signs the key-set snapshot, as a PKCS#8 PEM (a Worker secret;
-   * never a plain var). Absent: an enabled route answers 503.
-   */
+  /** Bootstrap the pinned Ed25519 signing key into private key-set DO storage. */
   JWKS_SNAPSHOT_SIGNING_KEY_PKCS8?: string;
   STS_BUNDLE_DO: DurableObjectNamespace<BundleDO>;
   STS_REFRESHER_DO: DurableObjectNamespace<RefresherDO>;

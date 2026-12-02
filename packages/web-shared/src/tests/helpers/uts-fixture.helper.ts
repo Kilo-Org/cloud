@@ -1,11 +1,14 @@
 import { SignJWT, base64url, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import type { CryptoKey as JoseKey } from 'jose';
-import type { RevocationListWire } from '@kilocode/verify';
+import type { RevocationListWire, PatRecord } from '@kilocode/verify';
+import { createPatString, hashPat } from '@kilocode/verify';
 import type { PatLookupBinding } from '@kilocode/uts-contracts';
 import {
   KILO_API_UTS_SCOPES,
   type KiloApiUtsTransport,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+
+export type { PatRecord };
 
 /**
  * A local UTS for tests: real Ed25519 token and feed keys, a signed feed head over the list bytes,
@@ -46,6 +49,26 @@ export function emptyRevocationList(): RevocationListWire {
     revoked_kids: [],
     revoked_pat_ids: [],
     blocked_accounts: [],
+  };
+}
+
+/** A PAT string and the lowercase-hex hash the mint Worker answers lookups by. */
+export async function newFixturePat(): Promise<{ pat: string; hash: string }> {
+  const pat = createPatString();
+  return { pat, hash: await hashPat(pat) };
+}
+
+/**
+ * A `PatLookupBinding` over `pats`, answering as the mint Worker does for one deployment: `found`
+ * for a hash it holds, `not_found` for every other. A test that needs another answer assigns
+ * `lookup`, and one that needs a feed revocation writes the record's id into the feed list.
+ */
+export function fixturePatLookup(pats: Map<string, PatRecord>): PatLookupBinding {
+  return {
+    lookup: async hash => {
+      const found = pats.get(hash);
+      return found === undefined ? { status: 'not_found' } : { status: 'found', record: found };
+    },
   };
 }
 

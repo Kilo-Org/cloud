@@ -84,9 +84,11 @@ import type { UtsEnvironmentTransportConfig } from '@kilocode/web-shared/lib/use
 import {
   createUtsFixture,
   emptyRevocationList,
+  fixturePatLookup,
+  newFixturePat,
+  type PatRecord,
   type UtsFixture,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
-import { createPatString, hashPat, type PatRecord } from '@kilocode/verify';
 import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
@@ -402,12 +404,7 @@ describe('gateway models audience authentication', () => {
     const user = await insertTestUser();
     const list = emptyRevocationList();
     const held = new Map<string, PatRecord>();
-    const patLookup = {
-      lookup: async (hash: string): Promise<unknown> => {
-        const record = held.get(hash);
-        return record === undefined ? { status: 'not_found' } : { status: 'found', record };
-      },
-    };
+    const patLookup = fixturePatLookup(held);
     const transport = fixture.transport({ list, available: true, patLookup });
     mockUtsTransport.mockReturnValue({
       status: 'configured',
@@ -422,7 +419,7 @@ describe('gateway models audience authentication', () => {
 
     /** A PAT of this scope as the mint Worker holds it, with `overrides` merged in. */
     async function issuePat(overrides: Partial<PatRecord> = {}) {
-      const pat = createPatString();
+      const { pat, hash } = await newFixturePat();
       const record: PatRecord = {
         patId: crypto.randomUUID(),
         subject: user.id,
@@ -432,7 +429,7 @@ describe('gateway models audience authentication', () => {
         expiresAt: Math.floor(Date.now() / 1000) + 86_400,
         ...overrides,
       };
-      held.set(await hashPat(pat), record);
+      held.set(hash, record);
       return { pat, record };
     }
 
@@ -508,7 +505,7 @@ describe('gateway models audience authentication', () => {
       });
     }
 
-    expect((await patDecision(createPatString())).status).toBe(401);
+    expect((await patDecision((await newFixturePat()).pat)).status).toBe(401);
 
     patLookup.lookup = async () => {
       throw new Error('lookup unreachable');

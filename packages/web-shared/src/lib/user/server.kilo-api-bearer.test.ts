@@ -53,7 +53,7 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { DrizzleQueryError } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
-import { createPatString, hashPat, type PatRecord } from '@kilocode/verify';
+import { createPatString, type PatRecord } from '@kilocode/verify';
 import { audienceOfScope } from '@kilocode/uts-contracts';
 import { getUserFromAuth, type RequiredPermissions } from './server';
 import {
@@ -73,6 +73,8 @@ import {
   UTS_FIXTURE_RESOURCE,
   createUtsFixture,
   emptyRevocationList,
+  fixturePatLookup,
+  newFixturePat,
   type UtsFixture,
   type UtsFixtureFeed,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
@@ -161,14 +163,9 @@ async function issuedPat(
     org: record.org ?? null,
     expiresAt: record.expiresAt ?? Math.floor(Date.now() / 1000) + 86_400,
   };
-  const pat = createPatString();
-  pats.set(await hashPat(pat), held);
-  feed.patLookup = {
-    lookup: async hash => {
-      const found = pats.get(hash);
-      return found === undefined ? { status: 'not_found' } : { status: 'found', record: found };
-    },
-  };
+  const { pat, hash } = await newFixturePat();
+  pats.set(hash, held);
+  feed.patLookup = fixturePatLookup(pats);
   reloadVerifier();
   return { pat, record: held };
 }

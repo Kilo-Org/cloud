@@ -1160,12 +1160,14 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
     ],
   };
   /**
-   * The phase 2 C1 grants of phase 4 scopes, production only: the web app's manual sync and finding
-   * dismissal enqueues at Security Sync.
+   * Production-only phase 4 scope grants for the Web and Security Sync callers.
    */
   const PRODUCTION_GRANTED: Readonly<
     Record<string, readonly { audience: string; scope: string }[]>
-  > = { web: [STS_SECURITY_SYNC_MANUAL_SYNC, STS_SECURITY_SYNC_DISMISS_FINDING] };
+  > = {
+    web: [STS_SECURITY_SYNC_MANUAL_SYNC, STS_SECURITY_SYNC_DISMISS_FINDING],
+    'cloudflare-security-sync': [STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH],
+  };
   const shipped = STS_ENVIRONMENTS.flatMap(environment =>
     defaultMintAuthority.policies
       .forEnvironment(environment)

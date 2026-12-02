@@ -382,6 +382,11 @@ rotating the canonical row changes the dependent bundles without editing the ref
 | `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |
 | `ai.kilo.sts.policy.changed` | `addedAliases` and `removedAliases` list approved names as `environment:workload:LOCAL->SHARED` (Vercel staging includes the deployment target before `LOCAL`). A retarget appears in both lists. `aliasesTruncated` flags audit size limits. If the old approvals are unavailable, `aliasBaselineUnknown` is true and the event lists the current approvals as additions without inferring removals. |
 
+`addedAudiences` and `addedScopes` compare stored policy snapshots, not the policies that can mint
+in the deployment's environment. A production-only workload's top-level grants can appear in a
+staging event even though staging still refuses that workload. Verify environment admission
+separately before treating an audit addition as usable access.
+
 Existing callers see the same secret data until a reference is written, except that literal `${`
 values are withheld. The resolver upgrade changes bundle ETags even if every value stays the same.
 Before downgrading to an STS version without reference support:

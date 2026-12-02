@@ -58,6 +58,7 @@ import {
   STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
+  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_BYOC_CREDENTIALS_READ,
   STS_WEB_BYOC_CREDENTIALS_WRITE,
@@ -255,6 +256,7 @@ describe('STS scope registry', () => {
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
           'web:bot-token.watch.mint',
+          'web:bot-token.benchmark.mint',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -530,6 +532,7 @@ describe('STS scope registry', () => {
     ],
     ['web:mcp-catalog-token.mint', 'web', STS_WEB_MCP_CATALOG_TOKEN_MINT],
     ['web:bot-token.watch.mint', 'web', STS_WEB_WATCH_BOT_TOKEN_MINT],
+    ['web:bot-token.benchmark.mint', 'web', STS_WEB_BENCHMARK_BOT_TOKEN_MINT],
     [
       'community-contributions-dashboard:opencode.sync',
       'community-contributions-dashboard',

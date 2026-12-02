@@ -1,5 +1,6 @@
 import 'server-only';
 import type { PreparationAttempt } from '@kilocode/cloud-agent-sdk';
+import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
@@ -28,6 +29,9 @@ export async function readFirstPageStreamState(
     organizationId === null &&
     ctx.scopedUtsBrowserSession === true
   ) {
+    if (!SESSION_ID_RE.test(cloudAgentSessionId)) {
+      return { watermarkEventId: null, preparationAttempts: [] };
+    }
     return readUtsFirstPageStreamState(ctx, cloudAgentSessionId);
   }
 

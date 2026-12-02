@@ -140,6 +140,17 @@ it('sends one scope mint and exactly two unbatched GETs without legacy or intern
   expect(mockLegacyMint).not.toHaveBeenCalled();
 });
 
+it('keeps historical transcripts readable without minting a token for a retired runtime ID', async () => {
+  const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+  await expect(readFirstPageStreamState(ctx, null, 'retired-runtime')).resolves.toEqual({
+    watermarkEventId: null,
+    preparationAttempts: [],
+  });
+  expect(mockSetup).not.toHaveBeenCalled();
+  expect(mockLegacyMint).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it.each([
   ['unset', undefined, null, ctx],
   ['nonexact selector', 'UTS', null, ctx],

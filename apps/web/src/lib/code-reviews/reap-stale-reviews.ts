@@ -13,7 +13,7 @@ import { CodeReviewPlatformSchema } from '@/lib/code-reviews/core/schemas';
 import { NON_TERMINAL_CODE_REVIEW_STATUSES } from '@/lib/code-reviews/dispatch/dispatch-constants';
 import { shouldPublishCodeReviewToProvider } from '@/lib/code-reviews/manual-config';
 import {
-  getGitLabInstanceUrl,
+  gitLabReviewInstanceMatches,
   resolveGitLabAccessToken,
 } from '@/lib/code-reviews/platform/gitlab-access';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
@@ -218,6 +218,11 @@ async function closeProviderGate(review: CloudAgentCodeReview): Promise<boolean>
     return true;
   }
 
+  if (
+    !review.gitlab_instance_url ||
+    !gitLabReviewInstanceMatches(integration, review.gitlab_instance_url)
+  )
+    return false;
   const accessToken = await resolveGitLabAccessToken(
     integration,
     review.platform_project_id,
@@ -229,7 +234,7 @@ async function closeProviderGate(review: CloudAgentCodeReview): Promise<boolean>
     review.head_sha,
     'canceled',
     { targetUrl: detailsUrl, description: REAP_CHECK_SUMMARY },
-    getGitLabInstanceUrl(integration)
+    review.gitlab_instance_url
   );
   return true;
 }

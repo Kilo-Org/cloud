@@ -335,6 +335,12 @@ export async function handleMergeRequestCodeReview(
     const existingReview = await findExistingReview(dedupScope, headSha);
 
     if (existingReview) {
+      if (!binding || existingReview.gitlab_instance_url !== binding.instanceUrl) {
+        return NextResponse.json(
+          { message: 'Review already exists for this commit' },
+          { status: 200 }
+        );
+      }
       logExceptInTest(
         `Duplicate code review detected for ${project.path_with_namespace}!${mr.iid} @ ${headSha}`
       );

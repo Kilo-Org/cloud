@@ -299,26 +299,31 @@ describe('shouldSkipUpdateForMergeCommit', () => {
 });
 
 describe('handleMergeRequestCodeReview', () => {
-  it('acknowledges a legacy delivery already recorded before instance provenance was stored', async () => {
-    mockGetBotUserId.mockResolvedValue('bot-user-1');
-    mockGetAgentConfigForOwner.mockResolvedValue({
-      is_enabled: true,
-      config: { selected_repository_ids: [123] },
-    });
-    mockFindExistingReview.mockImplementation(async scope =>
-      scope.gitLabInstanceUrl === undefined && scope.providerRepositoryId === null
-        ? { id: 'historical-review', session_id: null, gitlab_instance_url: null }
-        : null
-    );
+  it.each([null, 'https://other.gitlab.example.com'])(
+    'acknowledges a legacy duplicate without identifiers (%s)',
+    async gitlab_instance_url => {
+      mockGetBotUserId.mockResolvedValue('bot-user-1');
+      mockGetAgentConfigForOwner.mockResolvedValue({
+        is_enabled: true,
+        config: { selected_repository_ids: [123] },
+      });
+      mockFindExistingReview.mockImplementation(async scope =>
+        scope.gitLabInstanceUrl === undefined && scope.providerRepositoryId === null
+          ? { id: 'historical-review', session_id: 'historical-session', gitlab_instance_url }
+          : null
+      );
 
-    const response = await handleMergeRequestCodeReview(
-      mergeRequestPayload(),
-      platformIntegration()
-    );
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({ reviewId: 'historical-review' });
-    expect(mockCreateCodeReview).not.toHaveBeenCalled();
-  });
+      const response = await handleMergeRequestCodeReview(
+        mergeRequestPayload(),
+        platformIntegration()
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        message: 'Review already exists for this commit',
+      });
+      expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    }
+  );
 
   it('cancels superseded DB rows, interrupts queued/running only, and creates the new review', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');

@@ -36,3 +36,20 @@ RESET lock_timeout;
 RESET statement_timeout;
 --> statement-breakpoint
 BEGIN;
+--> statement-breakpoint
+WITH connected AS (
+  SELECT id, updated_at,
+         COALESCE(NULLIF(metadata->>'gitlab_instance_url', ''), 'https://gitlab.com') AS instance_url
+  FROM platform_integrations
+  WHERE platform = 'gitlab'
+    AND COALESCE(jsonb_typeof(metadata->'gitlab_instance_url'), 'string') = 'string'
+)
+UPDATE cloud_agent_code_reviews AS review
+SET gitlab_instance_url = connected.instance_url
+FROM connected
+WHERE review.platform = 'gitlab'
+  AND review.platform_integration_id = connected.id
+  AND review.gitlab_instance_url IS NULL
+  AND connected.updated_at < review.created_at
+  AND connected.instance_url ~ '^https://[a-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*$'
+  AND review.pr_url = connected.instance_url || '/' || review.repo_full_name || '/-/merge_requests/' || review.pr_number;

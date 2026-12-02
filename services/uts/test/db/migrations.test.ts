@@ -114,4 +114,15 @@ describe('identity-store migrations', () => {
       await rm(dir, { recursive: true });
     }
   });
+
+  it('rejects two files with the same migration number', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'uts-migrations-'));
+    try {
+      await writeFile(path.join(dir, '0045_first.sql'), 'SELECT 1');
+      await writeFile(path.join(dir, '0045_second.sql'), 'SELECT 2');
+      await expect(loadMigrations(dir)).rejects.toThrow(/More than one migration uses number 0045/);
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
 });

@@ -120,3 +120,7 @@ services/uts/test/repo/e2e-database-urls\.test\.ts
 # paths so the historical commit does not fail the scan.
 scripts/secrets-migration/batch-copy/vercel-production-export\.test\.mjs
 scripts/secrets-migration/batch-copy/vercel-export-build\.test\.mjs
+
+# UTS migration-gate fixtures use only disposable Postgres containers with synthetic logins.
+# The credential-shaped fixture URLs remain in branch history.
+^services/uts/test/migration-gate\.sh$

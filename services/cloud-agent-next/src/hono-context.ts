@@ -6,6 +6,8 @@ export type HonoContext = {
   Variables: {
     cloudAgentAuthority?: CloudAgentAuthority;
     utsSessionReaderUserId?: string;
+    utsAllocationOffersUserId?: string;
+    utsAllocationOffersOrganizationId?: string;
     userId?: string;
     authToken?: string;
     botId?: string;

@@ -1,5 +1,9 @@
 import type { ControlPlaneSandboxPeer } from '../../../src/control-plane/session/session-do.js';
 import type { ControlRuntimeCredentialProxyFenceScope } from '../../../src/control-plane/sandbox/sandbox-do.js';
+import {
+  initialAllocationState,
+  type AllocationView,
+} from '../../../src/control-plane/sandbox/allocation.js';
 import type {
   PreviewSandboxScope,
   PreviewTargetResult,
@@ -48,6 +52,9 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
   deliverDelayMs = 0;
   deliverError: Error | null = null;
   statusError: Error | null = null;
+  /** Optional status queues: each call throws the next error, else returns the next view. */
+  statusErrors: Error[] = [];
+  statusViews: ControlPlaneRouteView[] = [];
   readonly statusCalls: string[] = [];
   /** Optional fence returned by `getRuntimeCredentialProxyFence` (H4 tests). */
   runtimeCredentialProxyFence: ControlRuntimeCredentialProxyFenceScope | null = null;
@@ -125,9 +132,11 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
   async status(payload: { sessionId: string }) {
     this.statusCalls.push(payload.sessionId);
     if (this.statusError !== null) throw this.statusError;
+    const error = this.statusErrors.shift();
+    if (error !== undefined) throw error;
     return {
       sessionId: payload.sessionId,
-      view: injectAttempt(this.prepareView, this.attemptId),
+      view: injectAttempt(this.statusViews.shift() ?? this.prepareView, this.attemptId),
       workspacePreparing: this.workspacePreparing,
       workspaceStopEpoch: this.stopEpoch,
       workspaceStopAt: this.stopAt,
@@ -136,6 +145,22 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
 
   async getRuntimeCredentialProxyFence(): Promise<ControlRuntimeCredentialProxyFenceScope | null> {
     return this.runtimeCredentialProxyFence;
+  }
+
+  async getAllocationState(): Promise<AllocationView> {
+    const fence = this.runtimeCredentialProxyFence;
+    return {
+      ...initialAllocationState(),
+      provider: 'cloudflare-containers',
+      configuration: null,
+      ...(fence && {
+        kind: 'connected',
+        allocationId: fence.allocationId,
+        connectionId: fence.connectionId,
+        providerRef: fence.providerInstanceId,
+        wrapperId: fence.wrapperInstanceId,
+      }),
+    };
   }
 
   /** The synthetic peer never has an accepted scope handle. */

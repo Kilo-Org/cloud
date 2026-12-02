@@ -1462,9 +1462,9 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             );
           };
 
-          expect(
-            (await infer({ bot_purpose: 'discord-bot', bot_provider: 'slack' })).status
-          ).toBe(403);
+          expect((await infer({ bot_purpose: 'discord-bot', bot_provider: 'slack' })).status).toBe(
+            403
+          );
           expect(mockedGetProvider).not.toHaveBeenCalled();
 
           expect((await infer({ bot_purpose: 'slack-bot', bot_provider: 'slack' })).status).toBe(

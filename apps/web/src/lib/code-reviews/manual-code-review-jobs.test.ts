@@ -326,9 +326,7 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
   });
 
   it('leaves the provider repository id null when the provider omits the target project', async () => {
-    mockFetchGitLabMergeRequest.mockResolvedValue(
-      mergeRequest({ target_project_id: undefined })
-    );
+    mockFetchGitLabMergeRequest.mockResolvedValue(mergeRequest({ target_project_id: undefined }));
 
     await expect(
       createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })

@@ -636,7 +636,7 @@ describe('settled run classification (production migrations and real SQLite)', (
     vi.restoreAllMocks();
   });
 
-  it('fails dead lanes with their most severe recorded cause and all-rejected entries as unsupported', async () => {
+  it.each([0, 5])('settles a configuration stop after %i failures', async previousAttempts => {
     const engineIdentity = computeEngineIdentity('decider', 'efficient');
     const now = new Date().toISOString();
     sqlite
@@ -728,13 +728,15 @@ describe('settled run classification (production migrations and real SQLite)', (
         run_id, repetitions, outcome, attempted_at)
        VALUES ('efficient', 'lane/configuration', '', ?, ?, 1, 'failed', ?)`
     );
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < previousAttempts; attempt++) {
       insertAttempt.run(engineIdentity, `prior-failure-${attempt}`, iso(T0 + attempt * HOUR));
     }
-    sqlite.exec(
-      `UPDATE benchmark_profiles SET failure_attempts = 5, model_failure_attempts = 5
-       WHERE model = 'lane/configuration'`
-    );
+    sqlite
+      .prepare(
+        `UPDATE benchmark_profiles SET failure_attempts = ?, model_failure_attempts = ?
+         WHERE model = 'lane/configuration'`
+      )
+      .run(previousAttempts, previousAttempts);
 
     await dispatchScheduler(env);
 
@@ -750,8 +752,8 @@ describe('settled run classification (production migrations and real SQLite)', (
         model: 'lane/configuration',
         status: 'failed',
         failure_class: 'unknown',
-        failure_attempts: 5,
-        model_failure_attempts: 5,
+        failure_attempts: previousAttempts,
+        model_failure_attempts: previousAttempts,
       },
       {
         model: 'lane/dead',
@@ -781,12 +783,21 @@ describe('settled run classification (production migrations and real SQLite)', (
           "SELECT COUNT(*) AS n FROM profile_attempt_history WHERE model = 'lane/configuration'"
         )
         .get()
-    ).toEqual({ n: 5 });
+    ).toEqual({ n: previousAttempts });
     expect(
       sqlite
         .prepare("SELECT failure_class FROM run_lane_failures WHERE model = 'lane/configuration'")
         .get()
     ).toEqual({ failure_class: 'server_misconfigured' });
+    const failed = await listCurrentFailedProfiles(env.BENCH_DB, {
+      engineIdentity,
+      repetitions: 1,
+    });
+    expect(failed.find(row => row.model === 'lane/configuration')?.failure).toMatchObject({
+      kind: 'retryable',
+      attempts: previousAttempts,
+      reason: 'The benchmark Gateway receiver is misconfigured.',
+    });
     expect(sqlite.prepare('SELECT status FROM benchmark_runs WHERE id = ?').get(RUN_ID)).toEqual({
       status: 'completed',
     });

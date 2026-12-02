@@ -2850,26 +2850,22 @@ async function processScheduledChunk(
       gatewayMisconfigured ||
       claim.attempts >= SCHEDULER_MAX_ATTEMPTS
     ) {
-      await failChunk(env.BENCH_DB, id, token);
-      await recordLaneFailure(env.BENCH_DB, {
-        runId: claim.run_id,
-        model: claim.model,
-        variant: claim.variant,
-        rep: claim.rep,
-        chunk: claim.chunk,
-        shard: 0,
-        failureClass: gatewayMisconfigured
-          ? 'server_misconfigured'
-          : LANE_FAILURE_CLASS_BY_WAIT_REASON[reason],
-      });
-      for (const caseId of z.array(z.string()).parse(JSON.parse(claim.case_ids))) {
-        await queueOutputRecovery(env, {
-          runId: claim.run_id,
-          model: claim.model,
-          variant: claim.variant,
-          rep: claim.rep,
-          caseId,
-        });
+      const failed = await failChunk(
+        env.BENCH_DB,
+        id,
+        token,
+        gatewayMisconfigured ? 'server_misconfigured' : LANE_FAILURE_CLASS_BY_WAIT_REASON[reason]
+      );
+      if (failed) {
+        for (const caseId of z.array(z.string()).parse(JSON.parse(claim.case_ids))) {
+          await queueOutputRecovery(env, {
+            runId: claim.run_id,
+            model: claim.model,
+            variant: claim.variant,
+            rep: claim.rep,
+            caseId,
+          });
+        }
       }
     } else {
       const delaySeconds = schedulerBackoffSeconds(claim.attempts);

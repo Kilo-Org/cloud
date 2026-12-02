@@ -352,9 +352,10 @@ export function createUtsUserGate<Route extends string>(
     ) {
       return challenged('client_not_allowed', metadataUrl, route.scope);
     }
-    const lifetimeLimit = caller.actor === null
-      ? entry.maxLifetimeSeconds
-      : Math.min(entry.maxLifetimeSeconds, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
+    const lifetimeLimit =
+      caller.actor === null
+        ? entry.maxLifetimeSeconds
+        : Math.min(entry.maxLifetimeSeconds, UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
     if (result.claims.exp - result.claims.iat > lifetimeLimit) {
       return challenged('lifetime', metadataUrl);
     }

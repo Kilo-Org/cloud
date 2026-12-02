@@ -36,7 +36,14 @@ export type MintWorkflowTokenInput = {
 };
 
 export type MintWorkflowTokenResult =
-  | { outcome: 'issued'; tokenId: string; subjectId: string; orgId: string | null; purpose: string; grantId: string }
+  | {
+      outcome: 'issued';
+      tokenId: string;
+      subjectId: string;
+      orgId: string | null;
+      purpose: string;
+      grantId: string;
+    }
   | {
       outcome:
         | 'grant_inactive'
@@ -134,7 +141,12 @@ export function identityStoreWorkflowGrants(store: IdentityStore): WorkflowGrant
         MintRowSchema
       );
       if (row.outcome !== 'issued') return { outcome: row.outcome };
-      if (row.token_id === null || row.subject_id === null || row.purpose === null || row.grant_id === null) {
+      if (
+        row.token_id === null ||
+        row.subject_id === null ||
+        row.purpose === null ||
+        row.grant_id === null
+      ) {
         throw new Error('an issued workflow token returned no token, subject, purpose or grant');
       }
       return {

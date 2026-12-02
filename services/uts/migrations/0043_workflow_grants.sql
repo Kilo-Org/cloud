@@ -13,8 +13,8 @@
 --   subject-wide revocation, and a membership no longer holding a role the scope allows.
 -- * Revocation writes one `workflow_grant` feed entry per grant, kept 20 minutes (the longest
 --   token lifetime plus margin), so a verifier refuses the tokens already issued. An account
---   deletion cascades; a subject-wide revocation is checked at every mint against the account's
---   `revoked_before` and the grant's `created_at`.
+--   deletion cascades; subject-wide revocation and organization removal end the affected grants
+--   and publish their SIDs in the same transaction.
 
 SET LOCAL ROLE uts_owner;
 
@@ -40,9 +40,10 @@ CREATE TABLE uts.workflow_grants (
 CREATE INDEX workflow_grants_account_idx ON uts.workflow_grants (account_id);
 
 CREATE FUNCTION uts.end_workflow_grants_of(p_account_id text, p_org_id uuid) RETURNS void
-LANGUAGE sql
+LANGUAGE plpgsql
 SET search_path = pg_catalog, pg_temp
 AS $$
+BEGIN
   WITH ended AS (
     UPDATE uts.workflow_grants AS workflow
     SET status = 'revoked', revoked_at = now()
@@ -53,6 +54,7 @@ AS $$
   INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
   SELECT 'workflow_grant', ended.id::text, now() + interval '20 minutes' FROM ended
   ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING;
+END
 $$;
 
 CREATE FUNCTION uts.end_subject_workflow_grants() RETURNS trigger

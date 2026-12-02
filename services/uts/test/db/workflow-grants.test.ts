@@ -4,7 +4,11 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { JtiUse } from '../../src/bff/client-auth';
-import { type DeviceRevokeResult, type WebSessionStore, identityStoreWebSessions } from '../../src/bff/store';
+import {
+  type DeviceRevokeResult,
+  type WebSessionStore,
+  identityStoreWebSessions,
+} from '../../src/bff/store';
 import { IdentityStore } from '../../src/db/client';
 import {
   type CreateWorkflowGrantResult,
@@ -104,9 +108,13 @@ async function created(
 }
 
 async function waitForBlocked(observer: pg.Client, blocker: pg.Client, count: number) {
-  const { rows: [backend] } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  const {
+    rows: [backend],
+  } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
   await vi.waitFor(async () => {
-    const { rows: [result] } = await observer.query<{ count: number }>(
+    const {
+      rows: [result],
+    } = await observer.query<{ count: number }>(
       `SELECT count(*)::integer AS count FROM pg_stat_activity
        WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
       [backend.pid]
@@ -160,11 +168,19 @@ describe('uts.create_workflow_grant', () => {
     try {
       await owner.query('SELECT uts.lock_subject($1)', [accountId]);
       pending = grants.create({
-        environment, handleHash: sha256(session.handle), assertion: assertion(),
-        purpose: 'code-review', requestingWorkload: 'web', scopes: [SCOPE], orgId: null,
+        environment,
+        handleHash: sha256(session.handle),
+        assertion: assertion(),
+        purpose: 'code-review',
+        requestingWorkload: 'web',
+        scopes: [SCOPE],
+        orgId: null,
       });
       await waitForBlocked(observer, owner, 1);
-      await owner.query("SELECT uts.revoke_everything_of($1, 'account_reset', interval '20 minutes')", [accountId]);
+      await owner.query(
+        "SELECT uts.revoke_everything_of($1, 'account_reset', interval '20 minutes')",
+        [accountId]
+      );
       await owner.query('COMMIT');
     } finally {
       await owner.query('ROLLBACK');
@@ -179,18 +195,42 @@ describe('uts.create_workflow_grant', () => {
     const session = await sessionFor(accountId);
     const connection = `conn_${randomUUID()}`;
     const workosOrg = `org_${randomUUID()}`;
-    await owner.query("INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)", [org, accountId]);
-    await owner.query("INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)", [org]);
-    await owner.query('INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)', [otherOrg, connection, workosOrg]);
-    await owner.query("UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3 WHERE id = $1", [session.sessionId, connection, workosOrg]);
-    const consent = () => grants.create({
-      environment, handleHash: sha256(session.handle), assertion: assertion(),
-      purpose: 'code-review', requestingWorkload: 'web', scopes: [SCOPE], orgId: org,
-    });
+    await owner.query(
+      "INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)",
+      [org, accountId]
+    );
+    await owner.query(
+      "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)",
+      [org]
+    );
+    await owner.query(
+      'INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)',
+      [otherOrg, connection, workosOrg]
+    );
+    await owner.query(
+      "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3 WHERE id = $1",
+      [session.sessionId, connection, workosOrg]
+    );
+    const consent = () =>
+      grants.create({
+        environment,
+        handleHash: sha256(session.handle),
+        assertion: assertion(),
+        purpose: 'code-review',
+        requestingWorkload: 'web',
+        scopes: [SCOPE],
+        orgId: org,
+      });
     expect(await consent()).toEqual({ outcome: 'org_denied' });
     const requestedConnection = `conn_${randomUUID()}`;
-    await owner.query('INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)', [org, requestedConnection, workosOrg]);
-    await owner.query('UPDATE uts.browser_sessions SET sso_connection_id = $2 WHERE id = $1', [session.sessionId, requestedConnection]);
+    await owner.query(
+      'INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)',
+      [org, requestedConnection, workosOrg]
+    );
+    await owner.query('UPDATE uts.browser_sessions SET sso_connection_id = $2 WHERE id = $1', [
+      session.sessionId,
+      requestedConnection,
+    ]);
     expect(await consent()).toMatchObject({ outcome: 'created' });
   });
 
@@ -315,7 +355,10 @@ describe('uts.mint_workflow_token', () => {
   it('ends workflow consent and publishes the SID on subject-wide revocation', async () => {
     const accountId = await member();
     const grantId = await liveGrant(accountId);
-    await owner.query("SELECT uts.revoke_everything_of($1, 'account_reset', interval '20 minutes')", [accountId]);
+    await owner.query(
+      "SELECT uts.revoke_everything_of($1, 'account_reset', interval '20 minutes')",
+      [accountId]
+    );
     const { rows } = await owner.query(
       `SELECT workflow.status, revocations.subject_id FROM uts.workflow_grants AS workflow
        JOIN uts.revocations ON kind = 'workflow_grant' AND subject_id = workflow.id::text
@@ -331,13 +374,21 @@ describe('uts.mint_workflow_token', () => {
     const grantId = await liveGrant(accountId, { orgId: ORG });
     const personalGrant = await liveGrant(accountId);
     const app = await db.connect('uts_app_a');
-    const sync = (role: string | null, version: number) => app.query(
-      'SELECT * FROM uts.sync_org_membership($1, $2, $3, $4, $5, $6, $7, $8)',
-      [environment, randomUUID(), accountId, ORG, role, 'fixture', 'web', version]
-    );
+    const sync = (role: string | null, version: number) =>
+      app.query('SELECT * FROM uts.sync_org_membership($1, $2, $3, $4, $5, $6, $7, $8)', [
+        environment,
+        randomUUID(),
+        accountId,
+        ORG,
+        role,
+        'fixture',
+        'web',
+        version,
+      ]);
     const removed = await sync(null, 2);
     expect(removed.rows[0]).toMatchObject({
-      outcome: 'applied', feed_entries: [expect.objectContaining({ kind: 'workflow_grant', id: grantId })],
+      outcome: 'applied',
+      feed_entries: [expect.objectContaining({ kind: 'workflow_grant', id: grantId })],
     });
     await sync('member', 3);
     expect((await mint(accountId, grantId)).outcome).toBe('grant_inactive');
@@ -393,16 +444,24 @@ describe('POST /account/devices/revoke of a workflow grant', () => {
     if (result.outcome !== 'created') throw new Error('the grant was not created');
     const observer = await db.connectAsOwner();
     const other = identityStoreWebSessions(new IdentityStore(await db.connect('uts_app_a')));
-    const revoke = (store: WebSessionStore) => store.revokeDevice({
-      environment, handleHash: sha256(session.handle), assertion: assertion(), sid: result.grantId,
-    });
+    const revoke = (store: WebSessionStore) =>
+      store.revokeDevice({
+        environment,
+        handleHash: sha256(session.handle),
+        assertion: assertion(),
+        sid: result.grantId,
+      });
     await owner.query('BEGIN');
     let results: Promise<DeviceRevokeResult[]> | undefined;
     try {
-      await owner.query('SELECT id FROM uts.workflow_grants WHERE id = $1 FOR UPDATE', [result.grantId]);
+      await owner.query('SELECT id FROM uts.workflow_grants WHERE id = $1 FOR UPDATE', [
+        result.grantId,
+      ]);
       results = Promise.all([revoke(sessions), revoke(other)]);
       await vi.waitFor(async () => {
-        const { rows: [row] } = await observer.query<{ count: number }>(
+        const {
+          rows: [row],
+        } = await observer.query<{ count: number }>(
           `SELECT count(*)::integer AS count FROM pg_stat_activity
            WHERE datname = current_database() AND usename = 'uts_app_a' AND wait_event_type = 'Lock'`
         );
@@ -411,9 +470,16 @@ describe('POST /account/devices/revoke of a workflow grant', () => {
     } finally {
       await owner.query('COMMIT');
     }
-    expect(await results).toEqual(Array.from({ length: 2 }, () => ({
-      outcome: 'ended', feedEntries: [expect.objectContaining({ kind: 'workflow_grant', id: result.grantId })],
-    })));
-    expect((await auditRows(accountId)).filter(audit => audit.type === 'ai.kilo.uts.workflow_grant.revoked')).toHaveLength(1);
+    expect(await results).toEqual(
+      Array.from({ length: 2 }, () => ({
+        outcome: 'ended',
+        feedEntries: [expect.objectContaining({ kind: 'workflow_grant', id: result.grantId })],
+      }))
+    );
+    expect(
+      (await auditRows(accountId)).filter(
+        audit => audit.type === 'ai.kilo.uts.workflow_grant.revoked'
+      )
+    ).toHaveLength(1);
   });
 });

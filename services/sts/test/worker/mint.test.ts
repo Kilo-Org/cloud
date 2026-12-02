@@ -215,11 +215,22 @@ scopes: ['uts:workflow-token.mint']
     }),
   };
   const request = { tokens: [entry] };
-  const minted = await serveWorkerMint(env, config, 'workflow-fixture', request, waitUntil, workflowAuthority);
+  const minted = await serveWorkerMint(
+    env,
+    config,
+    'workflow-fixture',
+    request,
+    waitUntil,
+    workflowAuthority
+  );
   if (minted.status !== 'ok' || minted.tokens[0].status !== 'issued') {
     throw new Error(`expected an issued workflow mint credential: ${minted.status}`);
   }
-  expect(decodeJwt(minted.tokens[0].token)).toMatchObject({ aud: entry.audience, scope: entry.scope, sub: 'service:workflow-fixture' });
+  expect(decodeJwt(minted.tokens[0].token)).toMatchObject({
+    aud: entry.audience,
+    scope: entry.scope,
+    sub: 'service:workflow-fixture',
+  });
   expect(await mintAsShipped('production', 'web', entry)).toMatchObject({
     status: 'ok',
     tokens: [{ ...entry, status: 'denied', reason: 'scope_not_allowed' }],

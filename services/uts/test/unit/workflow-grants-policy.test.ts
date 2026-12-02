@@ -78,7 +78,11 @@ describe('workflow-token policies', () => {
       status: 'misconfigured',
       problems: [`${at}: a scope is not registered`],
     });
-    for (const scope of ['uts:pats.manage', 'uts:probe.read', 'git-token-service:github-user-authorizations.disconnect']) {
+    for (const scope of [
+      'uts:pats.manage',
+      'uts:probe.read',
+      'git-token-service:github-user-authorizations.disconnect',
+    ]) {
       expect(load([{ ...policy, scopes: [scope] }])).toEqual({
         status: 'misconfigured',
         problems: [`${at}: a scope cannot be held through a workflow grant`],

@@ -72,6 +72,7 @@ export type FixtureClaims = {
   sid?: string | undefined;
   org?: string | undefined;
   act?: { sub: string; client_id?: string; act?: { sub: string; client_id?: string } } | undefined;
+  req?: string;
   iat?: number;
   exp?: number;
   iss?: string;
@@ -197,7 +198,9 @@ export async function createUtsFixture(
  * test controls its allowed clients and organization binding.
  */
 export function fixtureScopeRegistry(
-  scopes: Readonly<Record<string, { allowedClients: readonly string[]; orgMember?: boolean; delegable?: boolean }>>
+  scopes: Readonly<
+    Record<string, { allowedClients: readonly string[]; orgMember?: boolean; delegable?: boolean }>
+  >
 ): (scope: string) => UtsRegistryEntry | null {
   return scope => {
     const entry = Object.hasOwn(scopes, scope) ? scopes[scope] : undefined;

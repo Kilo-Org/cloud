@@ -227,13 +227,18 @@ describe('POST /account/workflow-grants', () => {
     expect(response.status).toBe(404);
   });
 
-  it('hides the disabled consent route even from non-POST requests', async () => {
+  it('hides both disabled workflow routes even from non-POST requests', async () => {
     const response = await handleWorkflowGrantRequest(
       new Request(`${config.endpoints.issuer}${UTS_WORKFLOW_GRANTS_PATH}`),
       UTS_WORKFLOW_GRANTS_PATH,
       grantDeps({ policies: { status: 'off' } })
     );
     expect(response.status).toBe(404);
+    const mint = await handleWorkflowTokenRequest(
+      new Request(`${config.endpoints.issuer}${UTS_WORKFLOW_TOKENS_PATH}`),
+      tokenDeps({ policies: { status: 'off' } })
+    );
+    expect(mint.status).toBe(404);
   });
 
   it('reports unavailable BFF keys as a retryable outage', async () => {
@@ -241,7 +246,9 @@ describe('POST /account/workflow-grants', () => {
   });
 
   it('refuses unattended GitHub authorization disconnect consent', async () => {
-    expect((await call({ scope: 'git-token-service:github-user-authorizations.disconnect' })).status).toBe(400);
+    expect(
+      (await call({ scope: 'git-token-service:github-user-authorizations.disconnect' })).status
+    ).toBe(400);
   });
 
   it('refuses a bad purpose, a repeated scope, a CLI-only scope and a missing assertion', async () => {
@@ -282,7 +289,7 @@ describe('POST /internal/workflow-tokens', () => {
       tokenDeps({ grants: store.access })
     );
     expect(response.status).toBe(200);
-    const body = (await response.json()) as Record<string, unknown>;
+    const body = WorkflowTokenResponseSchema.parse(await response.json());
     expect(body).toMatchObject({
       token_type: 'Bearer',
       expires_in: 300,
@@ -297,7 +304,7 @@ describe('POST /internal/workflow-tokens', () => {
       purposes: ['code-review'],
       lifetimeSeconds: 300,
     });
-    const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token as string));
+    const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token));
     expect(claims).toMatchObject({
       iss: config.endpoints.issuer,
       aud: 'cloud-agent-next',
@@ -327,12 +334,21 @@ describe('POST /internal/workflow-tokens', () => {
       },
     });
     const ctx = createExecutionContext();
-    const verify = () => verifier.verify(`Bearer ${body.access_token}`, { issuer: 'uts', scope: SCOPE }, ctx);
+    const verify = () =>
+      verifier.verify(`Bearer ${body.access_token}`, { issuer: 'uts', scope: SCOPE }, ctx);
     expect(await verify()).toMatchObject({ ok: true });
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.now() + 31_000);
     const now = Date.now();
-    feed.entries = [{ kind: 'workflow_grant', id: GRANT, revokedAt: now, expiresAt: now + 1_200_000 }];
+    feed.entries = [
+      {
+        kind: 'workflow_grant',
+        id: GRANT,
+        revokedBefore: null,
+        revokedAt: now,
+        expiresAt: now + 1_200_000,
+      },
+    ];
     expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
   });
 
@@ -342,9 +358,19 @@ describe('POST /internal/workflow-tokens', () => {
     let now = iatBeforeCheck;
     const store = recordingGrants(undefined, async () => {
       now = iatBeforeCheck + 2;
-      return { outcome: 'issued', tokenId: crypto.randomUUID(), subjectId: 'app-user-42', orgId: ORG, purpose: 'code-review', grantId: GRANT };
+      return {
+        outcome: 'issued',
+        tokenId: crypto.randomUUID(),
+        subjectId: 'app-user-42',
+        orgId: ORG,
+        purpose: 'code-review',
+        grantId: GRANT,
+      };
     });
-    const response = await handleWorkflowTokenRequest(mintRequest({ grant_id: GRANT, scope: SCOPE }, token), tokenDeps({ grants: store.access, nowSeconds: () => now }));
+    const response = await handleWorkflowTokenRequest(
+      mintRequest({ grant_id: GRANT, scope: SCOPE }, token),
+      tokenDeps({ grants: store.access, nowSeconds: () => now })
+    );
     expect(response.status).toBe(200);
     const body = WorkflowTokenResponseSchema.parse(await response.json());
     expect(decodeJwt(body.access_token).iat).toBe(iatBeforeCheck);

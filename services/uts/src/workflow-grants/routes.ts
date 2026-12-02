@@ -18,7 +18,13 @@ import { type Params, readForm } from '../oauth/params';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import { type WebClientKeys, authenticateWebClient } from '../bff/client-auth';
-import { invalidClient, invalidSession, orgDenied, slowDown, webClientUnavailable } from '../bff/responses';
+import {
+  invalidClient,
+  invalidSession,
+  orgDenied,
+  slowDown,
+  webClientUnavailable,
+} from '../bff/responses';
 import { handleRetryAfter, type HandleWindows } from '../bff/limits';
 import { workflowGrantScopeRefusal, type ScopeRegistry } from '../scopes/policy';
 import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';

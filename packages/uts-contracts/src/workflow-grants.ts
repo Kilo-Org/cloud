@@ -46,7 +46,8 @@ export function workflowScopeEligible(scope: string, entry: UtsScopeEntry): bool
     !entry.privileged &&
     entry.subjects.kind !== 'staff' &&
     entry.audience !== UTS_ACCOUNT_AUDIENCE &&
-    (entry.delegable || (entry.issuance === 'grant' && entry.allowedClients.includes(KILO_WEB_CLIENT_ID)))
+    (entry.delegable ||
+      (entry.issuance === 'grant' && entry.allowedClients.includes(KILO_WEB_CLIENT_ID)))
   );
 }
 

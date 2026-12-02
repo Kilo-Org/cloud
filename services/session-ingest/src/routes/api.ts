@@ -58,6 +58,7 @@ import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
 import { clearSessionLocalState } from '../services/session-local-state';
 import {
   runSessionDeleteTransaction,
+  SessionDeleteCleanupTimeoutError,
   SessionDeleteRaceError,
   type SessionDeleteTransaction,
 } from '../services/session-delete-serialization';
@@ -181,44 +182,50 @@ type SessionDeletedRow = Pick<
   | 'created_on_platform'
 >;
 
-function hasParentCycle(
-  rows: readonly { session_id: string; parent_session_id: string | null }[]
+/**
+ * A cycle that the path-guarded CTE can reach must run through the root: a
+ * node in a parent cycle has its parent inside the cycle, so it can never be a
+ * child of a node outside it. Following the root's parent chain therefore
+ * finds it.
+ */
+function rootParentLoops(
+  rows: readonly { session_id: string; parent_session_id: string | null }[],
+  rootSessionId: string
 ): boolean {
   const parentOf = new Map(rows.map(row => [row.session_id, row.parent_session_id]));
-  for (const start of parentOf.keys()) {
-    let current: string | null = start;
-    const seen = new Set<string>();
-    while (current !== null && parentOf.has(current)) {
-      if (seen.has(current)) return true;
-      seen.add(current);
-      current = parentOf.get(current) ?? null;
-    }
+  let current = parentOf.get(rootSessionId) ?? null;
+  const seen = new Set<string>();
+  while (current !== null && parentOf.has(current)) {
+    if (current === rootSessionId || seen.has(current)) return true;
+    seen.add(current);
+    current = parentOf.get(current) ?? null;
   }
   return false;
 }
 
 /**
- * The owned personal subtree rooted at `sessionId`, deepest first. The path
- * guard terminates a cyclic parent chain, so a cycle is rejected explicitly
- * rather than deleting part of a corrupt tree. With `lock`, the rows are held
- * for update so a concurrent insert or reclassification cannot slip in.
+ * The owned personal subtree rooted at `sessionId`, child rows first. One
+ * session can be reachable by more than one path, so reachability is
+ * deduplicated by session id and the child-first order is computed once here.
+ * The rows are locked for update, so a concurrent insert or reclassification
+ * cannot slip between validation and the delete.
  */
 async function loadPersonalSessionTree(
-  executor: Pick<SessionDeleteTransaction, 'execute' | 'select'>,
+  tx: SessionDeleteTransaction,
   kiloUserId: string,
-  sessionId: string,
-  lock: boolean
+  sessionId: string
 ): Promise<{ kind: 'not_found' } | { kind: 'workspace_conflict' } | { kind: 'ok'; ids: string[] }> {
-  const tree = await executor.execute<{ session_id: string; parent_session_id: string | null }>(sql`
+  const tree = await tx.execute<{ session_id: string; parent_session_id: string | null }>(sql`
     ${ownedSessionTree(kiloUserId, sessionId)}
-    SELECT session_id, parent_session_id FROM tree ORDER BY depth DESC, session_id
+    SELECT session_id, parent_session_id, MIN(depth) AS depth
+    FROM tree
+    GROUP BY session_id, parent_session_id
+    ORDER BY depth DESC, session_id
   `);
   if (tree.rows.length === 0) return { kind: 'not_found' };
-  if (hasParentCycle(tree.rows)) return { kind: 'not_found' };
-  // A descendant reachable by more than one path appears once per path; keep the
-  // first occurrence, which the ordering places deepest.
-  const ids = [...new Set(tree.rows.map(row => row.session_id))];
-  const query = executor
+  if (rootParentLoops(tree.rows, sessionId)) return { kind: 'not_found' };
+  const ids = tree.rows.map(row => row.session_id);
+  const rows = await tx
     .select({
       session_id: cli_sessions_v2.session_id,
       organization_id: cli_sessions_v2.organization_id,
@@ -229,8 +236,8 @@ async function loadPersonalSessionTree(
     .from(cli_sessions_v2)
     .where(
       and(eq(cli_sessions_v2.kilo_user_id, kiloUserId), inArray(cli_sessions_v2.session_id, ids))
-    );
-  const rows = lock ? await query.for('update') : await query;
+    )
+    .for('update');
   if (rows.length !== ids.length || rows.some(row => row.organization_id !== null)) {
     return { kind: 'not_found' };
   }
@@ -247,20 +254,53 @@ async function loadPersonalSessionTree(
   return { kind: 'ok', ids };
 }
 
+/** Stays well inside the 30 s idle-transaction bound of the Worker database client. */
+const PERSONAL_DELETE_CLEANUP_BUDGET_MS = 20_000;
+
+/**
+ * Clears every cache and ingest object for the locked tree. The budget bounds
+ * how long the row locks are held: on expiry the transaction rolls back with
+ * every row intact and the caller can retry the idempotent cleanup.
+ */
+async function clearPersonalTreeLocalState(
+  env: Env,
+  kiloUserId: string,
+  orderedSessionIds: string[]
+): Promise<void> {
+  const cleanup = (async () => {
+    for (const sessionId of orderedSessionIds) {
+      await clearSessionLocalState(env, kiloUserId, sessionId);
+    }
+  })();
+  // A timed-out cleanup keeps running in the background; it is idempotent and
+  // must not become an unhandled rejection.
+  cleanup.catch(() => undefined);
+  const timeout = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => timeout.reject(new SessionDeleteCleanupTimeoutError()),
+    PERSONAL_DELETE_CLEANUP_BUDGET_MS
+  );
+  try {
+    await Promise.race([cleanup, timeout.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 type PersonalDeleteOutcome =
   | { kind: 'not_found' }
   | { kind: 'workspace_conflict' }
-  | { kind: 'retry' }
   | { kind: 'deleted'; ids: string[]; rows: SessionDeletedRow[] };
 
 /**
  * Deletes one owned personal session subtree for a scoped browser bearer.
  *
- * Local state is cleared while every owned row still exists, so a retry repeats
- * an idempotent cleanup and a new session cannot reuse the ID before the delete
- * commits. The delete re-reads and locks the tree in a repeatable-read
- * transaction: a concurrent insert, reclassification or write-write race
- * refuses the request instead of deleting a partial or non-personal tree.
+ * One repeatable-read transaction locks and validates the owned rows first.
+ * The organization-assignment writer blocks on that lock, which is the fence:
+ * local state then clears while the rows still exist, and the delete commits
+ * only after the cleanup succeeded. A cleanup failure rolls back with every row
+ * intact, and a retry repeats the idempotent cleanup. A concurrent insert or
+ * write-write race is retried once, then refused.
  */
 async function deletePersonalSessionTree(
   c: Context<ApiContext>,
@@ -268,37 +308,18 @@ async function deletePersonalSessionTree(
   sessionId: string
 ) {
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
-  const initial = await loadPersonalSessionTree(db, kiloUserId, sessionId, false);
-  if (initial.kind === 'not_found') {
-    return c.json({ success: false, error: 'session_not_found' }, 404);
-  }
-  if (initial.kind === 'workspace_conflict') {
-    return c.json({ success: false, error: WORKSPACE_IDENTITY_CONFLICT }, 409);
-  }
-
-  for (const id of initial.ids) {
-    await clearSessionLocalState(c.env, kiloUserId, id);
-  }
-
   let deleted: PersonalDeleteOutcome;
   try {
     deleted = await runSessionDeleteTransaction(db, async tx => {
-      const current = await loadPersonalSessionTree(tx, kiloUserId, sessionId, true);
-      if (current.kind !== 'ok') return current;
-      // The cleaned set must be the set deleted: a child inserted in between was
-      // not cleaned, so the caller retries with the new tree.
-      if (
-        current.ids.length !== initial.ids.length ||
-        current.ids.some((id, index) => id !== initial.ids[index])
-      ) {
-        return { kind: 'retry' } as const;
-      }
+      const tree = await loadPersonalSessionTree(tx, kiloUserId, sessionId);
+      if (tree.kind !== 'ok') return tree;
+      await clearPersonalTreeLocalState(c.env, kiloUserId, tree.ids);
       const rows = await tx
         .delete(cli_sessions_v2)
         .where(
           and(
             eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-            inArray(cli_sessions_v2.session_id, current.ids)
+            inArray(cli_sessions_v2.session_id, tree.ids)
           )
         )
         .returning({
@@ -309,10 +330,13 @@ async function deletePersonalSessionTree(
           git_branch: cli_sessions_v2.git_branch,
           created_on_platform: cli_sessions_v2.created_on_platform,
         });
-      return { kind: 'deleted', ids: current.ids, rows } as const;
+      return { kind: 'deleted', ids: tree.ids, rows } as const;
     });
   } catch (error) {
-    if (error instanceof SessionDeleteRaceError) {
+    if (
+      error instanceof SessionDeleteRaceError ||
+      error instanceof SessionDeleteCleanupTimeoutError
+    ) {
       return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
     }
     throw error;
@@ -323,9 +347,6 @@ async function deletePersonalSessionTree(
   }
   if (deleted.kind === 'workspace_conflict') {
     return c.json({ success: false, error: WORKSPACE_IDENTITY_CONFLICT }, 409);
-  }
-  if (deleted.kind === 'retry') {
-    return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
   }
   notifyDeletedSessionRows(c, kiloUserId, deleted.ids, deleted.rows);
   return c.json({ success: true }, 200);

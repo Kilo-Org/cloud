@@ -346,6 +346,50 @@ describe('Session Ingest personal browser deletion', () => {
     expect(await publicIdOf(child)).toBeNull();
   });
 
+  it('deletes a personal chain deeper than the legacy traversal cap', async () => {
+    const ids: string[] = [];
+    let parent: string | undefined;
+    for (let depth = 0; depth < 12; depth += 1) {
+      const id = await seedSession(null, parent === undefined ? {} : { parent_session_id: parent });
+      ids.push(id);
+      parent = id;
+    }
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    expect((await request(`/api/session/${ids[0]}`, deleteBearer, deletion, env)).status).toBe(200);
+    for (const id of ids) expect(await publicIdOf(id)).toBeUndefined();
+  });
+
+  it('refuses when a concurrent organization assignment holds the row before validation', async () => {
+    const root = await seedSession();
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const locked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const assignment = client.db.transaction(async tx => {
+      await tx
+        .update(cli_sessions_v2)
+        .set({ organization_id: orgId })
+        .where(
+          and(eq(cli_sessions_v2.session_id, root), eq(cli_sessions_v2.kilo_user_id, userId))
+        );
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+    const pending = request(`/api/session/${root}`, deleteBearer, deletion, env);
+    release.resolve();
+    const response = await pending;
+    await assignment;
+
+    expect(response.status).toBe(404);
+    expect(clear).not.toHaveBeenCalled();
+    expect(clearSession).not.toHaveBeenCalled();
+    const [row] = await client.db
+      .select({ organizationId: cli_sessions_v2.organization_id })
+      .from(cli_sessions_v2)
+      .where(and(eq(cli_sessions_v2.session_id, root), eq(cli_sessions_v2.kilo_user_id, userId)));
+    expect(row?.organizationId).toBe(orgId);
+  });
+
   it('deletes only the caller’s row when another owner holds the same session ID', async () => {
     const id = await seedSession();
     await client.db.insert(cli_sessions_v2).values({ session_id: id, kilo_user_id: otherUserId });

@@ -1671,6 +1671,7 @@ it('never trusts a stop marker carried by an admitted upstream reply', async () 
 
 it.each([
   ['infra_unavailable', 503],
+  ['server_misconfigured', 500],
   ['model_permanently_failed', 402],
 ] as const)('carries the agreed %s stop without inventing usage', async (reason, status) => {
   const fetch = vi

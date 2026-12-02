@@ -21,6 +21,7 @@
  */
 import { withTimeout } from '@kilocode/worker-utils';
 import {
+  BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_CASE_ADMIT_PATH,
   BENCHMARK_CASE_INFERENCE_GATEWAY_PATH,
@@ -29,6 +30,7 @@ import {
   BENCHMARK_CASE_INFERENCE_PATH,
   BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
   BenchmarkCaseAdmitRequestSchema,
+  BenchmarkCaseInferenceMisconfiguredSchema,
   BenchmarkInferenceApiSchema,
   benchmarkGatewayAssignmentParts,
   isVirtualAutoModelId,
@@ -95,6 +97,8 @@ export const BENCHMARK_CASE_STOP_REASONS = [
   // call: nothing was spent, so the case is neither graded nor paused nor counted as a
   // model attempt. The lane retries through normal backoff under the usual admission fence.
   'infra_unavailable',
+  // The Gateway refused before admission because its receiver is misconfigured. Do not retry.
+  'server_misconfigured',
   // The exact model is already terminally failed. Terminal for the pair, without a new
   // attempt or another permanent-failure vote.
   'model_permanently_failed',
@@ -397,13 +401,12 @@ export function caseUpstreamHeaders(
   return headers;
 }
 
-function refusalReason(response: Response, body: unknown): string | null {
-  if (response.headers.get('x-kilo-benchmark-admission') !== 'refused') return null;
-  if (typeof body !== 'object' || body === null || !('error' in body)) return 'unknown';
+function refusalReason(body: unknown): string | null {
+  if (typeof body !== 'object' || body === null || !('error' in body)) return null;
   const error = body.error;
-  if (typeof error !== 'object' || error === null || !('reason' in error)) return 'unknown';
+  if (typeof error !== 'object' || error === null || !('reason' in error)) return null;
   const reason = error.reason;
-  return typeof reason === 'string' && reason.length > 0 ? reason : 'unknown';
+  return typeof reason === 'string' && reason.length > 0 ? reason : null;
 }
 
 /**
@@ -710,7 +713,7 @@ export async function handleCaseInference(
       // error — carries no admission header at all, and treating that as admitted is what let a
       // pre-provider 503 grade a zero and readify a profile. Only an explicit `admitted` is a
       // provider call this route may stream.
-      const admission = response.headers.get('x-kilo-benchmark-admission');
+      const admission = response.headers.get(BENCHMARK_ADMISSION_HEADER);
       if (admission === 'admitted') {
         if (response.body === null) return response;
         // `Response.body` is `ReadableStream<any>` in the DOM lib; this route only ever forwards
@@ -735,13 +738,18 @@ export async function handleCaseInference(
           response.status >= 400 ? response.status : 503
         );
 
-      const refusal = refusalReason(
-        response,
-        await response
-          .clone()
-          .json()
-          .catch(() => null)
-      );
+      const refusalBody: unknown = await response.json().catch(() => null);
+      if (
+        response.status === 500 &&
+        BenchmarkCaseInferenceMisconfiguredSchema.safeParse(refusalBody).success
+      ) {
+        return stopResponse(
+          'server_misconfigured',
+          failure('server_misconfigured', 'The benchmark Gateway receiver is misconfigured.'),
+          500
+        );
+      }
+      const refusal = refusalReason(refusalBody);
       if (refusal === 'outstanding_receipt') {
         // The gateway still sees this payer's earlier permit as unbooked, even though we waited
         // for it before forwarding. Do not replay: a second forward would open a provider call

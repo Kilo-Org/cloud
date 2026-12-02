@@ -7,6 +7,7 @@ import {
   BENCHMARK_USAGE_ID_HEADER,
   BenchmarkInferenceApiSchema,
   type BenchmarkGatewayAssignment,
+  type BenchmarkCaseInferenceMisconfigured,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import { NextRequest } from 'next/server';
@@ -144,8 +145,17 @@ async function authenticateCaseInference(
     return {
       ok: false,
       response: Response.json(
-        { error: 'server_misconfigured' },
-        { status: 500, headers: { 'cache-control': 'no-store' } }
+        {
+          error: {
+            code: 'server_misconfigured',
+            reason: 'server_misconfigured',
+            retryable: false,
+          },
+        } satisfies BenchmarkCaseInferenceMisconfigured,
+        {
+          status: 500,
+          headers: { 'cache-control': 'no-store', [BENCHMARK_ADMISSION_HEADER]: 'refused' },
+        }
       ),
     };
   }

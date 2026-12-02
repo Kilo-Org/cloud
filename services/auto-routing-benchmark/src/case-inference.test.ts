@@ -803,6 +803,36 @@ describe('a reply that never reached admission', () => {
     expect(await response.json()).toMatchObject({ error: { code: 'admission_unknown' } });
   });
 
+  it.each([
+    ['explicit non-retryable refusal', 'refused', false, 'server_misconfigured'],
+    ['no admission marker', null, false, 'admission_unknown'],
+    ['retryable refusal', 'refused', true, 'admission_unknown'],
+  ] as const)(
+    'classifies a Gateway configuration error with %s',
+    async (_label, admission, retryable, code) => {
+      gatewayReplies = [
+        Response.json(
+          { error: { code: 'server_misconfigured', reason: 'server_misconfigured', retryable } },
+          { status: 500, headers: admission === null ? {} : admissionHeaders(admission) }
+        ),
+      ];
+      const refusePayer = vi.fn(async () => true);
+      const response = await handleCaseInference(deps({ refusePayer }), {
+        api: 'chat/completions',
+        request: await request(),
+        db,
+      });
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get(BENCHMARK_CASE_STOP_HEADER)).toBe(
+        code === 'server_misconfigured' ? code : 'infra_unavailable'
+      );
+      expect(await response.json()).toMatchObject({ error: { code } });
+      expect(refusePayer).not.toHaveBeenCalled();
+      expect(upstream).toHaveLength(1);
+    }
+  );
+
   it('never rotates or detaches a payer for a rejected assignment envelope', async () => {
     // The gateway answers 401 for an envelope it cannot authenticate. That proves nothing
     // about the payer, so the route must stop without rotating to another account and

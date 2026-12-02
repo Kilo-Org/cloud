@@ -53,6 +53,7 @@ const CASE_STOP_REASONS = new Set([
   // infra_unavailable: Worker could not verify billing/gateway before any provider call.
   // model_permanently_failed: the pair is terminally failed. Both are the shared names.
   'infra_unavailable',
+  'server_misconfigured',
   'model_permanently_failed',
 ]);
 const PROXY_DROPPED_HEADERS = new Set([

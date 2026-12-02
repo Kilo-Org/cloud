@@ -334,11 +334,16 @@ describe('denied-models service-token admission', () => {
   it('refuses an invalid benchmark receiver mode without reading credentials or the request body', async () => {
     process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'both';
     const request = await caseInferenceRequest(DELIVERED);
+    const readHeader = jest.spyOn(request.headers, 'get');
     const response = await handleBenchmarkCaseInference(request);
 
     expect(response.status).toBe(500);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    await expect(response.json()).resolves.toEqual({ error: 'server_misconfigured' });
+    expect(response.headers.get('x-kilo-benchmark-admission')).toBe('refused');
+    await expect(response.json()).resolves.toEqual({
+      error: { code: 'server_misconfigured', reason: 'server_misconfigured', retryable: false },
+    });
+    expect(readHeader).not.toHaveBeenCalled();
     expect(request.bodyUsed).toBe(false);
     expect(installedRead).not.toHaveBeenCalled();
     expect(handleLlmProxyRequest).not.toHaveBeenCalled();

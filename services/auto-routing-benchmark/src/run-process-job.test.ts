@@ -1627,6 +1627,25 @@ describe('processJob — scheduler-owned execution', () => {
       expect(deferThrottledChunk).not.toHaveBeenCalled();
     });
 
+    it('fails a misconfigured Gateway chunk without retrying or grading it', async () => {
+      vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
+        ...successfulCliResult,
+        text: '',
+        exitCode: 1,
+        costUsd: 0,
+        stop: { reason: 'server_misconfigured', status: 500 },
+      });
+
+      await processJob(env, deciderMessage());
+
+      expect(failChunk).toHaveBeenCalledWith(env.BENCH_DB, 'chunk-1', 'token-1');
+      expect(deferChunk).not.toHaveBeenCalled();
+      expect(restartPaidCase).not.toHaveBeenCalled();
+      expect(savePendingDeciderOutput).not.toHaveBeenCalled();
+      expect(upsertCaseResult).not.toHaveBeenCalled();
+      expect(runDeciderCaseViaCli).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps the ledger and stops without a grade when an infra stop already billed', async () => {
       vi.mocked(runDeciderCaseViaCli).mockResolvedValueOnce({
         ...successfulCliResult,

@@ -146,6 +146,7 @@ import { syncRoutingTableVersionPointer } from './routing-table-response';
 import {
   addPriorAttempt,
   type AttemptUsage,
+  BENCHMARK_CASE_STOP_REASONS,
   BenchmarkCaseCancelledError,
   BenchmarkCaseNotStartedError,
   CONTAINER_NOT_REACHED_PREFIX,
@@ -2108,6 +2109,8 @@ class PaidCaseUnfundedError extends Error {
  */
 class BenchmarkInfraUnavailableError extends Error {}
 
+class BenchmarkGatewayMisconfiguredError extends Error {}
+
 class BenchmarkThrottleError extends Error {}
 
 class BenchmarkCatalogLoadError extends Error {
@@ -2147,14 +2150,7 @@ export const PROFILE_MODEL_UNAVAILABLE_FAILURE_REASON =
  * is dead code, and a pre-admission stop would be persisted as gradeable pending output.
  */
 const ContainerStopSchema = z.object({
-  reason: z.enum([
-    'paused',
-    'no_payer',
-    'cancelled',
-    'not_live',
-    'infra_unavailable',
-    'model_permanently_failed',
-  ]),
+  reason: z.enum(BENCHMARK_CASE_STOP_REASONS),
   status: z.number().int(),
 });
 
@@ -2730,6 +2726,7 @@ async function processScheduledChunk(
     const outputDeadline =
       error instanceof AmbiguousBenchmarkExecutionError ? error.outputDeadline : null;
     const awaitingOutput = outputDeadline !== null && Date.now() < outputDeadline;
+    const gatewayMisconfigured = error instanceof BenchmarkGatewayMisconfiguredError;
     const reason =
       error instanceof BenchmarkModelUnavailableError
         ? 'model_unavailable'
@@ -2850,6 +2847,7 @@ async function processScheduledChunk(
       );
     } else if (
       error instanceof AmbiguousBenchmarkExecutionError ||
+      gatewayMisconfigured ||
       claim.attempts >= SCHEDULER_MAX_ATTEMPTS
     ) {
       await failChunk(env.BENCH_DB, id, token);
@@ -4027,6 +4025,11 @@ async function processDeciderJob(
         // model keeps its record clean. The controller pauses the request on this signal.
         const unfunded = caseInferenceRefusal(result);
         if (unfunded !== null) throw new PaidCaseUnfundedError(unfunded);
+        if (result.stop?.reason === 'server_misconfigured') {
+          throw new BenchmarkGatewayMisconfiguredError(
+            'The benchmark Gateway receiver is misconfigured.'
+          );
+        }
         const throttled = isUnbilledTransientProviderResult(result);
         const unsupported = isUnsupportedModelResult(result, message.model);
         // The billing route itself was unavailable: unbilled infrastructure, retried through

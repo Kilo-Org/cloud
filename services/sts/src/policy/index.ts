@@ -33,7 +33,6 @@ import ciKilocodeAppKeyV2Policy from '../../policy/ci-kilocode-app-key-v2.yaml';
 import ciKilocodeCommunityPolicy from '../../policy/ci-kilocode-community.yaml';
 import ciKilocodeLandingReviewPolicy from '../../policy/ci-kilocode-landing-review.yaml';
 import ciKilocodeNotifyPolicy from '../../policy/ci-kilocode-notify.yaml';
-import ciKilocodeOpencodeWatchPolicy from '../../policy/ci-kilocode-opencode-watch.yaml';
 import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-jetbrains.yaml';
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
@@ -124,7 +123,6 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilocode-community.yaml': ciKilocodeCommunityPolicy,
   'ci-kilocode-landing-review.yaml': ciKilocodeLandingReviewPolicy,
   'ci-kilocode-notify.yaml': ciKilocodeNotifyPolicy,
-  'ci-kilocode-opencode-watch.yaml': ciKilocodeOpencodeWatchPolicy,
   'ci-kilocode-release-jetbrains.yaml': ciKilocodeReleaseJetbrainsPolicy,
   'ci-kilocode-release.yaml': ciKilocodeReleasePolicy,
   'ci-kilocode-scan-notify.yaml': ciKilocodeScanNotifyPolicy,

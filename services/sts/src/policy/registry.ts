@@ -32,7 +32,6 @@ export const POLICY_FILES = [
   'ci-kilocode-scan-notify.yaml',
   'ci-kilocode-community.yaml',
   'ci-kilocode-notify.yaml',
-  'ci-kilocode-opencode-watch.yaml',
   'ai-gateway.yaml',
   'ai-gateway-secure-proxy.yaml',
   'auto-routing.yaml',

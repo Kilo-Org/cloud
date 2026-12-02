@@ -66,6 +66,11 @@ describe('kiloApiBearerFamily', () => {
     expect(kiloApiBearerFamily(`${header}.`)).toBe('uts');
   });
 
+  test('a delimiter-less access token is UTS, so no dual mode falls back to legacy', () => {
+    const header = compact({ alg: 'EdDSA', typ: 'at+jwt' }).split('.')[0];
+    expect(kiloApiBearerFamily(header)).toBe('uts');
+  });
+
   test.each([
     ['HS256 legacy token', compact({ alg: 'HS256', typ: 'JWT' })],
     ['EdDSA without the access-token type', compact({ alg: 'EdDSA', typ: 'JWT' })],

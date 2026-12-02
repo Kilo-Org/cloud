@@ -411,6 +411,7 @@ describe('gateway models audience authentication', () => {
     const cases = [
       ['signature', await fixture.foreignToken(claims), 401],
       ['malformed', `${(await fixture.token(claims)).split('.')[0]}.`, 401],
+      ['truncated header', (await fixture.token(claims)).split('.')[0], 401],
       ['audience', await fixture.token({ ...claims, aud: KILO_API_AUDIENCE }), 403],
       ['scope', await fixture.token({ ...claims, scope: 'kilo-api:profile.read' }), 403],
       ['environment', await fixture.token({ ...claims, env: 'staging' }), 401],

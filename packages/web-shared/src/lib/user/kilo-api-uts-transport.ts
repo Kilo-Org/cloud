@@ -37,26 +37,35 @@ function decodeSegment(segment: string): unknown {
   }
 }
 
+function utsProtectedHeader(segment: string): boolean {
+  const header = decodeSegment(segment);
+  return (
+    typeof header === 'object' &&
+    header !== null &&
+    'alg' in header &&
+    header.alg === 'EdDSA' &&
+    'typ' in header &&
+    header.typ === 'at+jwt'
+  );
+}
+
 /**
  * The family a presented bearer belongs to, read from its shape before any verification, so each
  * credential reaches exactly one verifier: a `kilo_pat_` PAT or a JWS whose header names `EdDSA`
  * and `typ: at+jwt` is UTS; every other bearer is legacy, which verifies HS256 only, so no token
  * the legacy path accepts is ever UTS. Only the header segment is read, and at most
  * `MAX_ENCODED_HEADER_LENGTH` characters of it. A failure in one family never retries in the other.
+ *
+ * A truncated compact JWS whose delimiter is missing still names its family when the whole bearer
+ * is an intact UTS protected header: it is UTS, so a dual mode refuses it as a UTS credential
+ * instead of letting a failed UTS presentation reach legacy admission or a public fallback.
  */
 export function kiloApiBearerFamily(token: string): 'legacy' | 'uts' {
   if (token.startsWith(PAT_PREFIX)) return 'uts';
-  const headerEnd = token.slice(0, MAX_ENCODED_HEADER_LENGTH + 1).indexOf('.');
-  if (headerEnd <= 0) return 'legacy';
-  const header = decodeSegment(token.slice(0, headerEnd));
-  return typeof header === 'object' &&
-    header !== null &&
-    'alg' in header &&
-    header.alg === 'EdDSA' &&
-    'typ' in header &&
-    header.typ === 'at+jwt'
-    ? 'uts'
-    : 'legacy';
+  const head = token.slice(0, MAX_ENCODED_HEADER_LENGTH + 1);
+  const headerEnd = head.indexOf('.');
+  if (headerEnd === 0) return 'legacy';
+  return utsProtectedHeader(headerEnd === -1 ? head : head.slice(0, headerEnd)) ? 'uts' : 'legacy';
 }
 
 /**

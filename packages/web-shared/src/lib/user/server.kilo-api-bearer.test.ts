@@ -224,12 +224,14 @@ describe('kilo-api bearer acceptance: legacy-and-uts-additive', () => {
       userBearerFamily: 'uts',
     });
 
-    bearer(`${token.split('.')[0]}.`, { cookie: 'next-auth.session-token=fixture' });
-    const refused = await getUserFromAuth(ROUTE);
-    expect(refused.user).toBeNull();
-    expect(refused.authFailedResponse?.status).toBe(401);
-    expect(refused.utsRefusal).toEqual({ error: 'invalid_token' });
-    expect(mockGetServerSession).not.toHaveBeenCalled();
+    for (const truncated of [`${token.split('.')[0]}.`, token.split('.')[0]]) {
+      bearer(truncated, { cookie: 'next-auth.session-token=fixture' });
+      const refused = await getUserFromAuth(ROUTE);
+      expect({ truncated, user: refused.user }).toEqual({ truncated, user: null });
+      expect(refused.authFailedResponse?.status).toBe(401);
+      expect(refused.utsRefusal).toEqual({ error: 'invalid_token' });
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    }
   });
 });
 

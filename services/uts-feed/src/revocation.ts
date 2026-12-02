@@ -45,15 +45,19 @@ export const FEED_LIST_CACHE_SECONDS = 10 * 60;
 /** The wait a refused feed read asks for: a feed object backfills every 5 seconds. */
 export const FEED_RETRY_AFTER_SECONDS = 5;
 
+export type FeedUnavailable = { status: 'unavailable'; retryAfterSeconds?: number };
+
+export type HttpsReadOptions = { limiter: RateLimit | undefined };
+
 export type HeadRead =
   | { status: 'ok'; head: string; listHash: string; issuedAt: number }
-  | { status: 'unavailable' }
+  | FeedUnavailable
   | { status: 'misconfigured' };
 
 export type ListRead =
   | { status: 'ok'; bytes: Uint8Array<ArrayBuffer> }
   | { status: 'not_found' }
-  | { status: 'unavailable' }
+  | FeedUnavailable
   | { status: 'misconfigured' };
 
 /** When each feed object last failed, per isolate and environment, as plain data. */
@@ -160,11 +164,124 @@ export function feedCacheKey(config: FeedConfig, path: string): Request {
   );
 }
 
-async function headFromObjects(reads: FeedReadsBinding, config: FeedConfig): Promise<HeadRead> {
+const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS + 500;
+const HTTPS_RESULT_MS = 1_000;
+const HTTPS_LIST_SLOTS = 32;
+const HTTPS_MAX_HELD_LIST_BYTES = 512 * 1024;
+const HTTPS_POLL_MS = 20;
+const UNAVAILABLE = { status: 'unavailable' } as const;
+const UPSTREAM_BUSY = { status: 'unavailable', retryAfterSeconds: 10 } as const;
+
+type ReadSlot<T> = { deadline: number; result?: { value: T | FeedUnavailable; until: number } };
+type HttpsReadState = {
+  environment: UtsEnvironment;
+  cacheSegment: string;
+  head: Map<string, ReadSlot<HeadRead>>;
+  lists: Map<string, ReadSlot<ListRead>>;
+};
+let httpsState: HttpsReadState | undefined;
+
+function httpsStateFor(config: FeedConfig): HttpsReadState {
+  if (
+    httpsState?.environment !== config.environment ||
+    httpsState.cacheSegment !== config.cacheSegment
+  ) {
+    httpsState = {
+      environment: config.environment,
+      cacheSegment: config.cacheSegment,
+      head: new Map(),
+      lists: new Map(),
+    };
+  }
+  return httpsState;
+}
+
+/** One charge per cache fill, which calls each feed object at most once before RPC retries. */
+async function allowHttpsFill(config: FeedConfig, options: HttpsReadOptions): Promise<boolean> {
+  if (config.environment !== 'production') return true;
+  try {
+    if (options.limiter === undefined) throw new Error('missing HTTPS upstream limiter');
+    return (await options.limiter.limit({ key: 'feed-reads' })).success;
+  } catch {
+    console.error(JSON.stringify({ event: 'uts_feed.https.upstream_limiter_unavailable' }));
+    return false;
+  }
+}
+
+async function waitForHttpsRead<T>(slot: ReadSlot<T>): Promise<T | FeedUnavailable> {
+  while (Date.now() < slot.deadline) {
+    const result = slot.result;
+    if (result !== undefined) return result.value;
+    await scheduler.wait(HTTPS_POLL_MS);
+  }
+  return UNAVAILABLE;
+}
+
+/** Workers cannot await another request's I/O; join a fill by polling plain isolate state. */
+async function coalesceHttpsRead<T extends HeadRead | ListRead>(
+  slots: Map<string, ReadSlot<T>>,
+  key: string,
+  maxSlots: number,
+  config: FeedConfig,
+  options: HttpsReadOptions,
+  ctx: ExecutionContext,
+  read: (deadline: number) => Promise<T>
+): Promise<T | FeedUnavailable> {
+  const now = Date.now();
+  const held = slots.get(key);
+  const result = held?.result;
+  if (
+    result !== undefined &&
+    now < result.until &&
+    (!('issuedAt' in result.value) || servable(result.value.issuedAt, now))
+  ) {
+    return result.value;
+  }
+  if (held !== undefined && held.result === undefined && now < held.deadline) {
+    return await waitForHttpsRead(held);
+  }
+  if (held === undefined && slots.size >= maxSlots) {
+    // Never evict an active fill to admit a different hash.
+    for (const [otherKey, slot] of slots) {
+      if (slot.result !== undefined || now >= slot.deadline) {
+        slots.delete(otherKey);
+        break;
+      }
+    }
+    if (slots.size >= maxSlots) return UPSTREAM_BUSY;
+  }
+  const slot: ReadSlot<T> = { deadline: now + HTTPS_READ_DEADLINE_MS };
+  slots.set(key, slot);
+  const pending = (async () => {
+    const value = (await allowHttpsFill(config, options))
+      ? await read(slot.deadline)
+      : UPSTREAM_BUSY;
+    slot.result = { value, until: Date.now() + HTTPS_RESULT_MS };
+    // Joined waiters still hold this slot, but new requests must re-read failures and large lists.
+    if (
+      (value.status !== 'ok' ||
+        ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&
+      slots.get(key) === slot
+    ) {
+      slots.delete(key);
+    }
+    return value;
+  })();
+  ctx.waitUntil(pending);
+  return await pending;
+}
+
+async function headFromObjects(
+  reads: FeedReadsBinding,
+  config: FeedConfig,
+  deadline?: number
+): Promise<HeadRead> {
   const state = failuresFor(config.environment);
   let misconfigured = 0;
   const order = readOrder(state, Date.now());
   for (const feed of order) {
+    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline)
+      return UNAVAILABLE;
     const answer = await objectCall(() => reads.head(feed), FeedReadsHeadSchema, 'uts_feed.head');
     const now = Date.now();
     if (answer?.status === 'ok' && servable(answer.issuedAt, now)) {
@@ -195,7 +312,8 @@ async function headFromObjects(reads: FeedReadsBinding, config: FeedConfig): Pro
 export async function serveHead(
   reads: FeedReadsBinding,
   config: FeedConfig,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
+  https?: HttpsReadOptions
 ): Promise<HeadRead> {
   const key = feedCacheKey(config, 'head');
   const cached = await caches.default.match(key);
@@ -206,18 +324,31 @@ export async function serveHead(
       return { status: 'ok', head, ...claims };
     }
   }
-  const read = await headFromObjects(reads, config);
-  if (read.status === 'ok') {
-    ctx.waitUntil(
-      caches.default.put(
-        key,
-        new Response(read.head, {
-          headers: { 'Cache-Control': `max-age=${FEED_HEAD_CACHE_SECONDS}` },
-        })
-      )
-    );
-  }
-  return read;
+  const read = async (deadline?: number) => {
+    const result = await headFromObjects(reads, config, deadline);
+    if (result.status === 'ok') {
+      ctx.waitUntil(
+        caches.default.put(
+          key,
+          new Response(result.head, {
+            headers: { 'Cache-Control': `max-age=${FEED_HEAD_CACHE_SECONDS}` },
+          })
+        )
+      );
+    }
+    return result;
+  };
+  if (https === undefined) return await read();
+  const result = await coalesceHttpsRead(
+    httpsStateFor(config).head,
+    'head',
+    1,
+    config,
+    https,
+    ctx,
+    read
+  );
+  return result.status === 'ok' && !servable(result.issuedAt, Date.now()) ? UNAVAILABLE : result;
 }
 
 const encoder = new TextEncoder();
@@ -232,7 +363,8 @@ export async function serveList(
   reads: FeedReadsBinding,
   config: FeedConfig,
   listHash: unknown,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
+  https?: HttpsReadOptions
 ): Promise<ListRead> {
   const hash = FeedListHashSchema.safeParse(listHash);
   if (!hash.success) return { status: 'not_found' };
@@ -242,20 +374,43 @@ export async function serveList(
     const bytes = new Uint8Array(await cached.arrayBuffer());
     if ((await feedListHash(bytes)) === hash.data) return { status: 'ok', bytes };
   }
+  const read = (deadline?: number) => listFromObjects(reads, config, hash.data, key, ctx, deadline);
+  if (https === undefined) return await read();
+  return await coalesceHttpsRead(
+    httpsStateFor(config).lists,
+    hash.data,
+    HTTPS_LIST_SLOTS,
+    config,
+    https,
+    ctx,
+    read
+  );
+}
+
+async function listFromObjects(
+  reads: FeedReadsBinding,
+  config: FeedConfig,
+  hash: string,
+  key: Request,
+  ctx: ExecutionContext,
+  deadline?: number
+): Promise<ListRead> {
   const state = failuresFor(config.environment);
   const order = readOrder(state, Date.now());
   let notFound = 0;
   let misconfigured = 0;
   for (const feed of order) {
+    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline)
+      return UNAVAILABLE;
     const answer = await objectCall(
-      () => reads.list(feed, hash.data),
+      () => reads.list(feed, hash),
       FeedReadsListSchema,
       'uts_feed.list'
     );
     if (answer?.status === 'ok') {
       // The copy gives the bytes their own ArrayBuffer, the type the verifier's port takes.
       const bytes = new Uint8Array(encoder.encode(answer.list));
-      if ((await feedListHash(bytes)) === hash.data) {
+      if ((await feedListHash(bytes)) === hash) {
         ctx.waitUntil(
           caches.default.put(
             key,
@@ -280,7 +435,8 @@ export async function serveList(
   return misconfigured === order.length ? { status: 'misconfigured' } : { status: 'unavailable' };
 }
 
-/** Test seam: forgets which feed objects failed, as a new isolate starts. */
+/** Test seam: clears the state that a new isolate would not have. */
 export function resetFeedFailures(): void {
   failures = null;
+  httpsState = undefined;
 }

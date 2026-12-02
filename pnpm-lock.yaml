@@ -1147,6 +1147,9 @@ importers:
       '@kilocode/usage-contracts':
         specifier: workspace:*
         version: link:../../packages/usage-contracts
+      '@kilocode/uts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/uts-contracts
       '@kilocode/verify':
         specifier: workspace:*
         version: link:../../packages/verify
@@ -1396,6 +1399,9 @@ importers:
       js-yaml:
         specifier: 4.3.2
         version: 4.3.2
+      jsonc-parser:
+        specifier: 3.3.1
+        version: 3.3.1
       jsonwebtoken:
         specifier: 'catalog:'
         version: 9.0.3
@@ -2530,6 +2536,9 @@ importers:
       '@kilocode/secrets-client':
         specifier: workspace:*
         version: link:../../packages/secrets-client
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/sts-contracts
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
@@ -2686,6 +2695,9 @@ importers:
       '@kilocode/usage-contracts':
         specifier: workspace:*
         version: link:../../packages/usage-contracts
+      '@kilocode/uts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/uts-contracts
       '@kilocode/verify':
         specifier: workspace:*
         version: link:../../packages/verify
@@ -4158,6 +4170,9 @@ importers:
       '@kilocode/secrets-client':
         specifier: workspace:*
         version: link:../../packages/secrets-client
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/sts-contracts
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
@@ -4183,6 +4198,9 @@ importers:
       '@typescript/native-preview':
         specifier: 'catalog:'
         version: 7.0.0-dev.20260707.2
+      jose:
+        specifier: 'catalog:'
+        version: 6.2.17
       typescript:
         specifier: 'catalog:'
         version: 7.0.2

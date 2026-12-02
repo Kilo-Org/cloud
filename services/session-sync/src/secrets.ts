@@ -11,18 +11,14 @@ import {
  * `SESSION_SYNC_SECRET` resolves from `/workloads/session-sync`.
  * services/sts/policy/session-sync.yaml grants them.
  */
-export type SessionSyncSecretName =
-  | 'NEXTAUTH_SECRET'
-  | 'SESSION_SYNC_SECRET'
-  | 'INTERNAL_API_SECRET';
-
-const LEGACY_BINDINGS = {
+const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
   SESSION_SYNC_SECRET: 'SESSION_SYNC_SECRET',
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
-} as const satisfies Record<SessionSyncSecretName, string>;
+} as const;
 
-type LegacyBindingName = (typeof LEGACY_BINDINGS)[SessionSyncSecretName];
+export type SessionSyncSecretName = keyof typeof BINDINGS;
+type LegacyBindingName = (typeof BINDINGS)[SessionSyncSecretName];
 type SecretBinding = { get(): Promise<string> };
 
 export type SessionSyncSecretsEnv = Partial<Record<LegacyBindingName, string | SecretBinding>> & {
@@ -46,8 +42,11 @@ export async function readSessionSyncSecret(
   ctx?: SecretsExecutionContext,
   minBytes?: number
 ): Promise<string> {
-  if (env.ENVIRONMENT === 'staging' || env.SESSION_SYNC_LOCAL_SECRET_BINDINGS === 'true') {
-    const bindingName = LEGACY_BINDINGS[name];
+  if (
+    env.ENVIRONMENT === 'staging' ||
+    (env.ENVIRONMENT === 'development' && env.SESSION_SYNC_LOCAL_SECRET_BINDINGS === 'true')
+  ) {
+    const bindingName = BINDINGS[name];
     const value = env[bindingName];
     if (value === undefined) throw new Error(`${bindingName} is not configured`);
     if (typeof value === 'string') return value;

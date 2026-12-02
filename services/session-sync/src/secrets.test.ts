@@ -55,6 +55,20 @@ describe('readSessionSyncSecret', () => {
     ).rejects.toThrow(/STS service binding is missing/);
   });
 
+  it('ignores the local binding flag in production and reads the STS bundle', async () => {
+    const sts = stsBinding();
+    const get = vi.fn(async () => 'local-signing-key');
+    const env = {
+      ENVIRONMENT: 'production',
+      SESSION_SYNC_LOCAL_SECRET_BINDINGS: 'true',
+      SESSION_SYNC_SECRET: { get },
+      STS: sts.binding,
+    };
+    expect(await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET')).toBe('bundle-value');
+    expect(get).not.toHaveBeenCalled();
+    expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+
   it('keeps raw-local string bindings', async () => {
     const env = {
       ENVIRONMENT: 'development',

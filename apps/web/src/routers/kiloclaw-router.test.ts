@@ -181,7 +181,7 @@ let createCaller: (ctx: { user: Awaited<ReturnType<typeof insertTestUser>> }) =>
         messageId: string;
         conversationCreated: boolean;
       }
-    | { ok: false; code: 'no_instance' }
+    | { ok: false; code: 'no_instance' | 'refused' | 'retryable' | 'unconfirmed' }
   >;
 };
 const kiloclawClientMock = jest.requireMock<KiloClawClientMock>(

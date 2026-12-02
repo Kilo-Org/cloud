@@ -1,6 +1,6 @@
 import 'server-only';
 import { evaluateStepUp } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
+import { isStaffStepUpEnabled } from '@kilocode/web-shared/lib/admin/admin-guard';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 
@@ -12,7 +12,7 @@ export const stepUpRouter = createTRPCRouter({
    * network with a current browser session.
    */
   getStatus: adminProcedure.query(async ({ ctx }) => {
-    if (!isAdminStepUpEnabled() && ctx.credential !== 'uts_session') {
+    if (!isStaffStepUpEnabled(ctx.credential)) {
       return {
         enrolled: false,
         passkeyCount: 0,

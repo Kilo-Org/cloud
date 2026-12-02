@@ -701,6 +701,7 @@ describe('functions', () => {
       { routine: 'complete_email_link', grantee: 'uts_app' },
       { routine: 'complete_passkey_sign_in', grantee: 'uts_app' },
       { routine: 'complete_passkey_step_up', grantee: 'uts_app' },
+      { routine: 'complete_staff_passkey_step_up', grantee: 'uts_app' },
       { routine: 'complete_provider_sign_in', grantee: 'uts_app' },
       { routine: 'create_bot_key', grantee: 'uts_app' },
       { routine: 'create_device_code', grantee: 'uts_app' },

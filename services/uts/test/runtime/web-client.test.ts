@@ -179,6 +179,7 @@ function webDeps(sessions: FakeSessions, overrides: Partial<WebClientDeps> = {})
     publish: recordingPublisher().publish,
     bridge: { status: 'off' },
     windows: new Map(),
+    staffWindows: new Map(),
     now: Date.now,
     ...overrides,
   };
@@ -731,7 +732,7 @@ describe('browser-session API', () => {
     const web = webDeps(sessions, {
       config: {
         ...config,
-        staffCompany: { connection: 'conn_Company', organization: 'org_Company' },
+        staffOrganizationId: '083f7f90-b2b9-4a0a-8e73-83c9d3191c86',
       },
     });
     const clientIp = '192.0.2.4';
@@ -977,10 +978,14 @@ describe('browser-session API', () => {
   it('answers 429 slow_down with Retry-After past 60 calls a minute for one handle', async () => {
     const sessions = fakeSessions({
       read: async () => ({ outcome: 'active', session: session() }),
+      issueStaffGrant: async () => ({ outcome: 'staff_proof_required' }),
     });
     const handle = randomCredential();
     let tick = Date.now();
-    const web = webDeps(sessions, { now: () => tick });
+    const web = webDeps(sessions, {
+      now: () => tick,
+      config: { ...config, staffOrganizationId: '083f7f90-b2b9-4a0a-8e73-83c9d3191c86' },
+    });
     for (let index = 0; index < 60; index += 1) {
       expect(
         (await call(formRequest(path('read'), await fields('read', {}, handle)), web)).status
@@ -990,12 +995,14 @@ describe('browser-session API', () => {
     expect(limited.status).toBe(429);
     expect(await errorOf(limited)).toBe('slow_down');
     expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    const staff = await call(formRequest(path('staff-grant'), await fields('staff-grant', { client_ip: '192.0.2.4' }, handle)), web);
+    expect(staff.status).toBe(403);
     expect((await call(formRequest(path('read'), await fields('read')), web)).status).toBe(200);
     tick += 61_000;
     expect(
       (await call(formRequest(path('read'), await fields('read', {}, handle)), web)).status
     ).toBe(200);
-    expect(sessions.calls).toHaveLength(62);
+    expect(sessions.calls).toHaveLength(63);
   });
 });
 

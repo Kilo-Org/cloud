@@ -54,7 +54,7 @@ export type ReadResult =
   | { outcome: 'active'; session: WebSession }
   | { outcome: 'invalid_session' | 'assertion_replay' };
 
-type StaffGrantInput = HandleInput & { connection: string; organization: string; ip: string };
+type StaffGrantInput = HandleInput & { organizationId: string; ip: string };
 type StaffGrantResult =
   | { outcome: 'issued'; subject: string; sessionId: string; grantId: string; expiresAt: Date }
   | { outcome: 'invalid_session' | 'assertion_replay' | 'staff_proof_required' };
@@ -305,8 +305,8 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
 
     async issueStaffGrant(input) {
       const row = await one(
-        'SELECT * FROM uts.issue_web_staff_grant($1, $2, $3, $4, $5, $6, $7, $8)',
-        [...handleValues(input), input.connection, input.organization, input.ip],
+        'SELECT * FROM uts.issue_web_staff_grant($1, $2, $3, $4, $5, $6, $7)',
+        [...handleValues(input), input.organizationId, input.ip],
         StaffGrantRowSchema
       );
       if (row.outcome !== 'issued') return { outcome: row.outcome };

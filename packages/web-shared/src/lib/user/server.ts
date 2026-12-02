@@ -1,4 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import type { StaffGrantCheck } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import 'server-only';
 import type { AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import {
@@ -309,7 +310,13 @@ async function resolveUtsBrowserSession(
       return ended('pending');
     }
     return {
-      auth: { ...auth, browserSessionFamily: 'uts' },
+      auth: {
+        ...auth,
+        browserSessionFamily: 'uts',
+        ...(auth.user.is_admin && isUtsStaffFederationEnabled()
+          ? { checkStaffGrant: bff.staffGrantCheck(setup, handle, session) }
+          : {}),
+      },
       expires: new Date(session.expires_at * 1000).toISOString(),
       ended: null,
     };
@@ -672,6 +679,7 @@ type GetAuthResponse =
       credential?: undefined;
       webSessionId?: undefined;
       webSessionPepper?: undefined;
+      checkStaffGrant?: undefined;
       authenticatedAt?: undefined;
       ssoSourceOrganizationId?: undefined;
       /**
@@ -723,6 +731,7 @@ type GetAuthResponse =
       webSessionId?: string;
       /** Server-only pepper the session was minted with, for primary re-reads. */
       webSessionPepper?: string | null;
+      checkStaffGrant?: StaffGrantCheck;
       /** Unix seconds when the browser session signed in. */
       authenticatedAt?: number;
       /**
@@ -826,6 +835,7 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
         credential,
         webSessionId: result.webSessionId,
         webSessionPepper: result.webSessionPepper,
+        checkStaffGrant: result.checkStaffGrant,
         headers: headersList,
         surface,
         route,
@@ -963,6 +973,7 @@ export async function getUserFromSessionForStepUp(): Promise<GetAuthResponse> {
     credential: result.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
     webSessionId: result.webSessionId,
     webSessionPepper: result.webSessionPepper,
+    checkStaffGrant: result.checkStaffGrant,
     headers: headersList,
     surface: 'rest',
     route: routeFromHeaders(headersList),
@@ -1011,6 +1022,7 @@ export async function requireStaffAuthorityForRequest(
     credential: auth.credential,
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,
+    checkStaffGrant: auth.checkStaffGrant,
     headers: headersList,
     surface: params.surface ?? 'rest',
     route: routeFromHeaders(headersList),

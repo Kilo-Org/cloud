@@ -235,7 +235,7 @@ const SCRIPT = `'use strict';
   });
   on('staff-step-up', async () => {
     status('Waiting for your passkey.');
-    await assertion('step_up');
+    await assertion('staff_step_up');
     status('Passkey verified.');
     document.getElementById('staff-verified').hidden = false;
   });

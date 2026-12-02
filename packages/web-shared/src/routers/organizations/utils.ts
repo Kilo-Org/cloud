@@ -6,7 +6,6 @@ import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organ
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
   requireSupportWriteUseStepUp,
-  supportStepUpCredential,
 } from '@kilocode/web-shared/lib/admin/support-step-up';
 import {
   ORGANIZATION_BILLING_ROLES,
@@ -597,7 +596,7 @@ async function resolveAccess(
         upstreamStepUpDecision: staff.decision ?? undefined,
         claimStore: ctx.stepUpClaims,
         claimKey: `${organizationId}:${surface}:${key ?? ''}`,
-        credential: supportStepUpCredential(ctx.credential),
+        credential: ctx.credential,
         webSessionId: ctx.webSessionId ?? null,
         route: ctx.trpcPath ?? null,
         method: ctx.trpcType ?? null,

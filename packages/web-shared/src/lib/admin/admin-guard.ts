@@ -26,8 +26,17 @@ import {
   runStepUpGuard,
   stepUpRequirement,
 } from '@kilocode/web-shared/lib/admin/step-up-guard';
-import { checkBrowserStaffGrant } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { stepUpEnabledForSession } from '@kilocode/web-shared/lib/admin/step-up-policy';
+import type { StaffGrantCheck } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isUtsStaffFederationEnabled } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+
+export function isStaffStepUpEnabled(credential: PrivilegedCredentialKind | undefined): boolean {
+  return stepUpEnabledForSession(
+    credential === 'uts_session' ? 'uts' : 'nextauth',
+    isAdminStepUpEnabled(),
+    isUtsStaffFederationEnabled()
+  );
+}
 
 /**
  * How the admission treats the passkey step-up for one request.
@@ -70,6 +79,7 @@ export type StaffAdmissionRequest = {
    * browser session: a context that did not prove one never gets staff authority.
    */
   credential: PrivilegedCredentialKind | undefined;
+  checkStaffGrant?: StaffGrantCheck;
   webSessionId: string | null | undefined;
   webSessionPepper: string | null | undefined;
   headers: Headers;
@@ -158,14 +168,9 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
 
   if (uts) {
     const clientIp = staffNetworkClientAddress(request.headers);
-    if (clientIp === null || !request.webSessionId) return refused({ kind: 'uts_session' });
-    const grant = await checkBrowserStaffGrant({
-      cookieHeader: request.headers.get('cookie'),
-      clientIp,
-      userId: current.id,
-      sessionId: request.webSessionId,
-      pepper: current.web_session_pepper ?? null,
-    });
+    if (clientIp === null || !request.webSessionId || !request.checkStaffGrant)
+      return refused({ kind: 'uts_session' });
+    const grant = await request.checkStaffGrant(clientIp);
     if (grant.kind === 'denied') return refused({ kind: 'uts_session', proofUrl: grant.proofUrl });
     if (grant.kind === 'unavailable')
       return refused({ kind: 'staff_unavailable', retryAfterSeconds: grant.retryAfterSeconds });
@@ -185,7 +190,7 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
       webSessionId: request.webSessionId,
       actionClass: request.actionClass,
       target,
-      enabled: uts || isAdminStepUpEnabled(),
+      enabled: isStaffStepUpEnabled(request.credential),
       route: request.route,
       method: request.method,
       surface: request.surface,

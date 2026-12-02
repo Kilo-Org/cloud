@@ -17,6 +17,14 @@ export const STEP_UP_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 export const STEP_UP_ENROLLMENT_FRESH_SIGNIN_MS = 10 * 60 * 1000;
 export const STEP_UP_RETENTION_AFTER_EXPIRY_MS = 24 * 60 * 60 * 1000;
 
+export function stepUpEnabledForSession(
+  family: 'uts' | 'nextauth' | null | undefined,
+  legacyEnabled: boolean,
+  staffFederationEnabled: boolean
+): boolean {
+  return family === 'uts' ? staffFederationEnabled : legacyEnabled;
+}
+
 export type StepUpProofPurpose = 'session' | 'operation';
 
 export type StepUpPolicy = {

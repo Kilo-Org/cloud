@@ -42,6 +42,7 @@ import {
 import {
   admitStaff,
   differentOperationError,
+  isStaffStepUpEnabled,
   staffRefusalTrpcError,
   type StaffAdmission,
   type StaffAuthorization,
@@ -56,7 +57,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import { stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
-import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
+import type { StaffGrantCheck } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { captureMessage, setTag, trpcMiddleware } from '@sentry/nextjs';
 import {
   AccountBlockedError,
@@ -130,6 +131,7 @@ export type TRPCContext = {
    */
   webSessionId?: string;
   webSessionPepper?: string | null;
+  checkStaffGrant?: StaffGrantCheck;
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
   /**
@@ -374,6 +376,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     internalApiUse,
     webSessionId,
     webSessionPepper,
+    checkStaffGrant,
     refusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
@@ -430,6 +433,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     tokenSource: tokenSource ?? null,
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,
+    checkStaffGrant,
     browserSessionFamily,
     userBearerFamily,
     ip: clientIpFromHeaders(headersList),
@@ -651,6 +655,7 @@ export type StaffAuthorityContext = Pick<
   | 'credential'
   | 'webSessionId'
   | 'webSessionPepper'
+  | 'checkStaffGrant'
   | 'headersList'
   | 'trpcPath'
   | 'trpcType'
@@ -735,6 +740,7 @@ export async function requireStaffAuthority(
       credential: ctx.credential,
       webSessionId: ctx.webSessionId,
       webSessionPepper: ctx.webSessionPepper,
+      checkStaffGrant: ctx.checkStaffGrant,
       headers: ctx.headersList ?? new Headers(),
       surface,
       route,
@@ -773,6 +779,7 @@ export async function requireStaffAuthority(
 const STEP_UP_STATUS_PROCEDURE = 'stepUp.getStatus';
 
 function adminProcedureProof(params: {
+  stepUpEnabled: boolean;
   path: string;
   actionClass: PrivilegedActionClass;
   targetKind: PrivilegedTargetKind;
@@ -794,7 +801,7 @@ function adminProcedureProof(params: {
     authorize: params.authorize,
     target: async () => {
       const unbound: PrivilegedTarget = { kind: params.targetKind, id: null };
-      if (!isAdminStepUpEnabled() || !isOperationStepUpClass(params.actionClass)) return unbound;
+      if (!params.stepUpEnabled || !isOperationStepUpClass(params.actionClass)) return unbound;
       const field = targetIdFieldForAdminProcedure(params.path);
       if (field === null) return unbound;
       const id = targetIdFromInput(field, await params.getRawInput());
@@ -858,6 +865,7 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
       const proof = adminProcedureProof({
         path,
         actionClass: attribution.actionClass,
+        stepUpEnabled: isStaffStepUpEnabled(ctx.credential),
         targetKind: attribution.targetKind,
         getRawInput,
         authorize: async current => markStaffSession(current),
@@ -867,6 +875,7 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         credential: ctx.credential,
         webSessionId: ctx.webSessionId,
         webSessionPepper: ctx.webSessionPepper,
+        checkStaffGrant: ctx.checkStaffGrant,
         headers: ctx.headersList ?? new Headers(),
         surface: 'trpc',
         route: path,

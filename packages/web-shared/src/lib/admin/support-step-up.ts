@@ -8,7 +8,7 @@ import {
   type AdminStepUpState,
   type PrivilegedCredentialKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { staffRefusalTrpcError } from '@kilocode/web-shared/lib/admin/admin-guard';
+import { isStaffStepUpEnabled, staffRefusalTrpcError } from '@kilocode/web-shared/lib/admin/admin-guard';
 import { runStepUpGuard, stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
 import {
   isOperationStepUpClass,
@@ -106,13 +106,13 @@ export async function requireSupportWriteUseStepUp(params: {
   claimStore?: Set<string>;
   /** The operation this request is confirming, as it appears in the set. */
   claimKey?: string;
-  credential?: SupportStepUpCredential;
+  credential?: PrivilegedCredentialKind;
   webSessionId?: string | null;
   route?: string | null;
   method?: string | null;
   surface?: SupportSurface;
 }): Promise<boolean> {
-  if (!isAdminStepUpEnabled()) {
+  if (!isStaffStepUpEnabled(params.credential)) {
     refuse('support_write');
   }
   if (params.claimStore && params.claimKey && params.claimStore.has(params.claimKey)) {
@@ -132,7 +132,7 @@ export async function requireSupportWriteUseStepUp(params: {
       action: 'support_write_use',
       actionClass: 'support_write',
       organizationId: params.organizationId,
-      credential: params.credential,
+      credential: supportStepUpCredential(params.credential),
       webSessionId: params.webSessionId ?? null,
       route: params.route ?? null,
       method: params.method ?? null,

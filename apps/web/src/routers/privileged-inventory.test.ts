@@ -1847,7 +1847,7 @@ describe('admin procedures that resolve their own step-up', () => {
   function filesCallingSupportStepUp(): string[] {
     return walkFiles(ROUTERS_ROOT)
       .filter(file => file.endsWith('.ts') && !file.endsWith('.test.ts'))
-      .filter(file => fs.readFileSync(file, 'utf8').includes('supportStepUpPort.requireFresh('));
+      .filter(file => fs.readFileSync(file, 'utf8').includes('await requireSupportGrantStepUp('));
   }
 
   test('every listed route is a mounted mutation with an inventory entry', () => {
@@ -1879,7 +1879,7 @@ describe('admin procedures that resolve their own step-up', () => {
     const callSites = files
       .map(file => fs.readFileSync(file, 'utf8'))
       .join('\n')
-      .match(/supportStepUpPort\.requireFresh\(/g);
+      .match(/await requireSupportGrantStepUp\(/g);
 
     expect(callSites).toHaveLength(ADMIN_STEP_UP_SELF_GUARDED_ROUTES.length);
   });

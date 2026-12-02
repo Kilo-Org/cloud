@@ -779,41 +779,39 @@ export async function readBrowserSession(
   };
 }
 
-export async function checkBrowserStaffGrant(input: {
-  cookieHeader: string | null;
-  clientIp: string;
-  userId: string;
-  sessionId: string;
-  pepper: string | null;
-}): Promise<
+type StaffGrantOutcome =
   | { kind: 'granted' }
   | { kind: 'denied'; proofUrl?: string }
-  | { kind: 'unavailable'; retryAfterSeconds: number | null }
-> {
-  const setup = browserSessionSetup();
-  if (setup === null) return { kind: 'unavailable', retryAfterSeconds: null };
-  const cookies = requestSessionCookies(setup, input.cookieHeader);
-  if (
-    cookies.status !== 'one' ||
-    !isBrowserSessionBindingCurrent(cookies.cookie.binding, input.pepper)
-  ) {
+  | { kind: 'unavailable'; retryAfterSeconds: number | null };
+
+export type StaffGrantCheck = (clientIp: string) => Promise<StaffGrantOutcome>;
+
+export function staffGrantCheck(setup: BrowserSessionSetup, handle: string, session: BrowserSession): StaffGrantCheck {
+  let checked: { clientIp: string; result: Promise<StaffGrantOutcome> } | undefined;
+  const check: StaffGrantCheck = async clientIp => {
+    const answer = await setup.client.issueStaffGrant(handle, clientIp);
+    if (answer.kind === 'retryable') {
+      return { kind: 'unavailable', retryAfterSeconds: answer.retryAfterSeconds };
+    }
+    if (answer.kind === 'failed' && answer.error === 'access_denied') {
+      return { kind: 'denied', proofUrl: new URL(UTS_STAFF_STEP_UP_PAGE_PATH, setup.issuer).href };
+    }
+    if (
+      answer.kind === 'ok' &&
+      answer.value.subject === session.subject &&
+      answer.value.session_id === session.session_id &&
+      answer.value.expires_at > Math.floor(Date.now() / 1000)
+    ) {
+      return { kind: 'granted' };
+    }
     return { kind: 'denied' };
-  }
-  const answer = await setup.client.issueStaffGrant(cookies.cookie.handle, input.clientIp);
-  if (answer.kind === 'retryable')
-    return { kind: 'unavailable', retryAfterSeconds: answer.retryAfterSeconds };
-  if (answer.kind === 'failed' && answer.error === 'access_denied') {
-    return { kind: 'denied', proofUrl: new URL(UTS_STAFF_STEP_UP_PAGE_PATH, setup.issuer).href };
-  }
-  if (
-    answer.kind === 'ok' &&
-    answer.value.subject === input.userId &&
-    answer.value.session_id === input.sessionId &&
-    answer.value.expires_at > Math.floor(Date.now() / 1000)
-  ) {
-    return { kind: 'granted' };
-  }
-  return { kind: 'denied' };
+  };
+  return clientIp => {
+    if (checked?.clientIp === clientIp) return checked.result;
+    const result = check(clientIp);
+    checked = { clientIp, result };
+    return result;
+  };
 }
 
 /**

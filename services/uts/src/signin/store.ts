@@ -98,6 +98,7 @@ export type SignInResult =
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;
   sessionTokenHash: Uint8Array;
+  staff?: { organizationId: string; ip: string };
 };
 
 export type StepUpResult =
@@ -505,7 +506,9 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
 
     async completeStepUp(input) {
       const row = await one(
-        'SELECT * FROM uts.complete_passkey_step_up($1, $2, $3, $4, $5, $6, $7)',
+        input.staff === undefined
+          ? 'SELECT * FROM uts.complete_passkey_step_up($1, $2, $3, $4, $5, $6, $7)'
+          : 'SELECT * FROM uts.complete_staff_passkey_step_up($1, $2, $3, $4, $5, $6, $7, $8, $9)',
         [
           input.environment,
           input.challengeHash,
@@ -514,6 +517,7 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
           input.previousCount,
           input.newCount,
           input.backedUp,
+          ...(input.staff === undefined ? [] : [input.staff.organizationId, input.staff.ip]),
         ],
         StepUpRowSchema
       );

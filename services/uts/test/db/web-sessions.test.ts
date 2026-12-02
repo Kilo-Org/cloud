@@ -13,6 +13,7 @@ import {
 } from '../../src/bff/store';
 import { IdentityStore } from '../../src/db/client';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
+import { identityStoreSignIn, type SignInStore } from '../../src/signin/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import {
   TestDatabase,
@@ -34,6 +35,7 @@ let owner: pg.Client;
 let sessions: WebSessionStore;
 let grants: GrantStore;
 let subjects: SubjectStore;
+let signIn: SignInStore;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -42,6 +44,7 @@ beforeAll(async () => {
   sessions = identityStoreWebSessions(new IdentityStore(app));
   grants = identityStoreGrants(new IdentityStore(app));
   subjects = identityStoreSubjects(new IdentityStore(app));
+  signIn = identityStoreSignIn(new IdentityStore(app));
 });
 afterAll(() => db.drop());
 
@@ -799,9 +802,14 @@ describe('staff grants', () => {
       ssoAge?: number;
       passkeyAge?: number;
       otherSessionProof?: boolean;
+      gateOnly?: boolean;
     } = {}
   ) {
     const { accountId, handle, sessionId } = await webSession();
+    const organizationId = randomUUID();
+    const companyConnection = randomUUID();
+    await owner.query(`INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+      VALUES ($1, $2, 'org_Company')`, [organizationId, companyConnection]);
     const methods = options.methods ?? ['sso'];
     const sso = methods.includes('sso');
     await owner.query(
@@ -811,11 +819,12 @@ describe('staff grants', () => {
       [
         sessionId,
         methods,
-        sso ? (options.connection ?? 'conn_Company') : null,
+        sso ? (options.connection ?? companyConnection) : null,
         sso ? (options.organization ?? 'org_Company') : null,
         options.ssoAge ?? 1200,
       ]
     );
+    let verify: (() => Promise<unknown>) | undefined;
     if (options.passkeyAge !== undefined) {
       const proofSession = options.otherSessionProof
         ? await insertBrowserSession(owner, accountId)
@@ -827,32 +836,59 @@ describe('staff grants', () => {
          VALUES ($1, $2, $3, false, false, 'localhost', 'key', $4, $5) RETURNING id`,
         [accountId, randomBytes(32), randomBytes(32), randomBytes(32), gate]
       );
-      await owner.query(
-        `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
-           completed_at, expires_at)
-         VALUES ($1, $2, 'gate', $3, now() - ($4 * interval '1 second'),
-           now() - ($4 * interval '1 second') + interval '10 minutes')`,
-        [accountId, proofSession, passkey.rows[0].id, options.passkeyAge]
-      );
+      const passkeyId = passkey.rows[0].id;
+      if (options.passkeyAge === 0) {
+        const { rows } = await owner.query<{ token_hash: Buffer }>(
+          'SELECT token_hash FROM uts.browser_sessions WHERE id = $1', [sessionId]
+        );
+        const sessionTokenHash = rows[0].token_hash;
+        const challengeHash = randomBytes(32);
+        const created = await signIn.createChallenge({
+          ceremony: 'step_up', challengeHash, rpId: 'localhost', sessionTokenHash, newUserHandle: null,
+        });
+        expect(created.outcome).toBe('created');
+        verify = () => signIn.completeStepUp({
+          environment, challengeHash, sessionTokenHash, passkeyId,
+          previousCount: BigInt(0), newCount: BigInt(1), backedUp: false,
+          staff: { organizationId, ip: '192.0.2.4' },
+        });
+      } else {
+        const dedicated = !options.gateOnly && sso && (options.ssoAge ?? 0) <= 43_200;
+        await owner.query(
+          `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+             completed_at, expires_at, sso_auth_time, client_ip)
+           SELECT $1, $2, $3, $4, now() - ($5 * interval '1 second'),
+             now() - ($5 * interval '1 second') + interval '5 minutes',
+             CASE WHEN $3 = 'admin' THEN s.auth_time END,
+             CASE WHEN $3 = 'admin' THEN '192.0.2.4'::inet END
+           FROM uts.browser_sessions AS s WHERE s.id = $6`,
+          [accountId, proofSession, dedicated ? 'admin' : 'gate', passkeyId, options.passkeyAge, sessionId]
+        );
+      }
     }
     const issue = (ip = '192.0.2.4') =>
       sessions.issueStaffGrant({
         ...handleInput(handle),
-        connection: 'conn_Company',
-        organization: 'org_Company',
+        organizationId,
         ip,
       });
-    return { issue, accountId, sessionId, handle };
+    return { issue, accountId, sessionId, handle, verify, organizationId };
   }
 
   it('keeps the grant within the original passkey window and network, and honors session revocation', async () => {
-    const { issue, accountId, sessionId, handle } = await staffSession({ passkeyAge: 3 });
+    const { issue, accountId, sessionId, handle, verify, organizationId } = await staffSession({ passkeyAge: 0 });
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
+    if (!verify) throw new Error('missing staff ceremony');
+    await expect(verify()).resolves.toMatchObject({ outcome: 'completed' });
+    await expect(verify()).resolves.toEqual({ outcome: 'challenge_used' });
     const issued = await issue();
     expect(issued).toMatchObject({ outcome: 'issued', subject: accountId, sessionId });
     if (issued.outcome !== 'issued') throw new Error('expected staff grant');
-    expect(issued.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 297_000);
+    expect(issued.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 300_000);
     await expect(issue()).resolves.toEqual(issued);
     await expect(issue('192.0.2.5')).resolves.toEqual({ outcome: 'staff_proof_required' });
+    await owner.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [organizationId]);
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
     expect((await sessions.end(handleInput(handle))).outcome).toBe('ended');
     await expect(issue()).resolves.toEqual({ outcome: 'invalid_session' });
   });
@@ -864,6 +900,7 @@ describe('staff grants', () => {
     ['another organization', { organization: 'org_Other', passkeyAge: 3 }],
     ['stale SSO', { ssoAge: 43_201, passkeyAge: 3 }],
     ['no explicit passkey proof', { methods: ['sso', 'passkey'] }],
+    ['generic account passkey proof', { passkeyAge: 3, gateOnly: true }],
     ['stale passkey proof', { passkeyAge: 301 }],
     ['proof on another session', { passkeyAge: 3, otherSessionProof: true }],
   ] as const)('refuses %s', async (_name, options) => {

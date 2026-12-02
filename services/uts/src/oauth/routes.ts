@@ -155,6 +155,7 @@ export type OAuthService = { kind: 'unprovisioned' } | { kind: 'ready'; deps: OA
 
 /** The browser-session API's per-handle call windows, per isolate (src/bff/limits.ts). */
 const handleWindows: HandleWindows = new Map();
+const staffHandleWindows: HandleWindows = new Map();
 
 /**
  * Turns the sign-in pages' hand-off into the one the authorization endpoint uses. The deployed
@@ -295,6 +296,7 @@ export function oauthService(
             ? { status: 'on', authority: noSsoAuthority, keys: () => legacyBridgeKeys(env) }
             : { status: 'off' },
         windows: handleWindows,
+        staffWindows: staffHandleWindows,
         now: Date.now,
       },
       clients: thirdPartyClients({
@@ -341,7 +343,7 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
 }
 
 async function handleStaffStepUpPage(request: Request, deps: SignInDeps): Promise<Response | null> {
-  if (deps.config.staffCompany === undefined) return null;
+  if (deps.config.staffOrganizationId === undefined) return null;
   if (request.method !== 'GET')
     return oauthError('invalid_request', 405, 'use GET', { Allow: 'GET' });
   const client = firstPartyClient(KILO_WEB_CLIENT_ID);

@@ -87,12 +87,13 @@ const PasskeyNameSchema = z
   .regex(/^[^\p{Cc}\p{Cf}]{1,100}$/u);
 
 const OptionsRequestSchema = z.strictObject({
-  ceremony: z.enum(['sign_in', 'registration', 'step_up']),
+  ceremony: z.enum(['sign_in', 'registration', 'step_up', 'staff_step_up']),
 });
 
 const VerifyRequestSchema = z.discriminatedUnion('ceremony', [
   z.strictObject({ ceremony: z.literal('sign_in'), response: AuthenticationResponseSchema }),
   z.strictObject({ ceremony: z.literal('step_up'), response: AuthenticationResponseSchema }),
+  z.strictObject({ ceremony: z.literal('staff_step_up'), response: AuthenticationResponseSchema }),
   z.strictObject({
     ceremony: z.literal('registration'),
     response: RegistrationResponseSchema,
@@ -141,14 +142,15 @@ function descriptorsJson(passkeys: readonly PasskeyDescriptor[]) {
 }
 
 /** A fresh challenge: 32 random bytes, and the SHA-256 the identity store keeps. */
-async function newChallenge(): Promise<{ value: Uint8Array<ArrayBuffer>; hash: Uint8Array }> {
+async function newChallenge(staff: boolean): Promise<{ value: Uint8Array<ArrayBuffer>; hash: Uint8Array }> {
   const value = crypto.getRandomValues(new Uint8Array(32));
-  return { value, hash: await sha256(base64url(value)) };
+  return { value, hash: await sha256(`${staff ? 'staff:' : ''}${base64url(value)}`) };
 }
 
 /** The SHA-256 of a response's challenge, or null when the client data holds no valid one. */
 async function challengeHashOf(
-  clientDataJSON: string
+  clientDataJSON: string,
+  staff = false
 ): Promise<{ challenge: string; hash: Uint8Array } | null> {
   let challenge: string;
   try {
@@ -157,7 +159,7 @@ async function challengeHashOf(
     return null;
   }
   if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return null;
-  return { challenge, hash: await sha256(challenge) };
+  return { challenge, hash: await sha256(`${staff ? 'staff:' : ''}${challenge}`) };
 }
 
 async function sessionHashOf(request: Request): Promise<Uint8Array | null> {
@@ -169,7 +171,11 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   const body = await readSameOriginJson(request, OptionsRequestSchema, MAX_BODY_BYTES);
   if (body instanceof Response) return body;
   const { rpId } = deps.config.relyingParty;
-  const { ceremony } = body;
+  const staff = body.ceremony === 'staff_step_up';
+  if (staff && (!deps.config.staffOrganizationId || !requestNetwork(request).clientIp)) {
+    return refused('no_session');
+  }
+  const ceremony = body.ceremony === 'staff_step_up' ? 'step_up' : body.ceremony;
   const sessionTokenHash = ceremony === 'sign_in' ? null : await sessionHashOf(request);
   if (ceremony !== 'sign_in' && sessionTokenHash === null) return refused('no_session');
   if (ceremony === 'sign_in') {
@@ -177,7 +183,7 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
     const limited = anonymousWriteRefusal(address, 'passkey_sign_in_challenge');
     if (limited !== null) return limited;
   }
-  const challenge = await newChallenge();
+  const challenge = await newChallenge(staff);
 
   try {
     const created = await deps.signIn(async store =>
@@ -267,16 +273,18 @@ type Verified = z.output<typeof VerifyRequestSchema>;
 
 async function verifySignIn(
   request: Request,
-  body: Extract<Verified, { ceremony: 'sign_in' | 'step_up' }>,
+  body: Extract<Verified, { ceremony: 'sign_in' | 'step_up' | 'staff_step_up' }>,
   deps: SignInDeps,
   store: SignInStore
 ): Promise<Response> {
-  const challenge = await challengeHashOf(body.response.response.clientDataJSON);
+  const staff = body.ceremony === 'staff_step_up';
+  const ceremony = body.ceremony === 'staff_step_up' ? 'step_up' : body.ceremony;
+  const challenge = await challengeHashOf(body.response.response.clientDataJSON, staff);
   if (challenge === null) return refused('unknown_challenge');
-  const sessionTokenHash = body.ceremony === 'step_up' ? await sessionHashOf(request) : null;
-  if (body.ceremony === 'step_up' && sessionTokenHash === null) return refused('no_session');
+  const sessionTokenHash = ceremony === 'step_up' ? await sessionHashOf(request) : null;
+  if (ceremony === 'step_up' && sessionTokenHash === null) return refused('no_session');
   const read = await store.readAssertion({
-    ceremony: body.ceremony,
+    ceremony,
     challengeHash: challenge.hash,
     credentialId: Buffer.from(body.response.rawId, 'base64url'),
     sessionTokenHash,
@@ -287,13 +295,13 @@ async function verifySignIn(
     challenge.challenge,
     read,
     deps,
-    body.ceremony
+    ceremony
   );
   if (result === null) {
     await store.recordPasskeyFailure(
       deps.config.environment,
       read.passkeyId,
-      body.ceremony,
+      ceremony,
       'assertion invalid'
     );
     return refused('passkey_refused');
@@ -306,12 +314,16 @@ async function verifySignIn(
     backedUp: result.backedUp,
   };
 
-  if (body.ceremony === 'step_up') {
+  if (ceremony === 'step_up') {
     if (sessionTokenHash === null) return refused('no_session');
+    const organizationId = staff ? deps.config.staffOrganizationId : undefined;
+    const ip = staff ? requestNetwork(request).clientIp : null;
+    if (staff && (!organizationId || !ip)) return refused('no_session');
     const stepUp = await store.completeStepUp({
       ...use,
       environment: deps.config.environment,
       sessionTokenHash,
+      ...(organizationId && ip ? { staff: { organizationId, ip } } : {}),
     });
     if (stepUp.outcome !== 'completed') {
       return refused(stepUp.outcome === 'counter_conflict' ? 'challenge_used' : stepUp.outcome);

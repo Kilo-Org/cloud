@@ -1,5 +1,8 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
-import type { MintBinding } from '@kilocode/service-token-client';
+import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
+
+/** The same `STS` handle as the web service-token client declares it. */
+type ServiceTokenBinding = NonNullable<WebInternalAuthEnv['STS']>;
 
 /**
  * A deterministic STS binding for unit tests that exercise a secret read. Values that are
@@ -11,7 +14,7 @@ import type { MintBinding } from '@kilocode/service-token-client';
 export function stsBinding(
   secrets: Record<string, string | undefined>,
   workload = 'auto-routing-benchmark'
-): BundleBinding & MintBinding {
+): BundleBinding & ServiceTokenBinding {
   return {
     getBundle: async () => {
       const present = Object.entries(secrets).filter(
@@ -34,5 +37,5 @@ export function stsBinding(
     mintTokens: async () => {
       throw new Error('unexpected service token mint');
     },
-  } as BundleBinding & MintBinding;
+  } as BundleBinding & ServiceTokenBinding;
 }

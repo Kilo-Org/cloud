@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
 import { buildGraderUsage, writeGraderUsage } from './grader-usage';
 
@@ -43,6 +44,7 @@ describe('writeGraderUsage', () => {
       {
         KILO_WEB_API_BASE_URL: 'https://web.test',
         INTERNAL_API_SECRET_PROD: { get: async () => 'secret' } as unknown as SecretsStoreSecret,
+        STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
       },
       usage
     );

@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   BENCHMARK_PLATFORM_PROJECT_ID,
   CustomRouterPoolPinsRequestSchema,
@@ -133,6 +134,7 @@ const paidBindings = (database: D1Database = db) =>
     BENCH_DB: database,
     KILO_WEB_API_BASE_URL: 'https://web.test',
     INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
+    STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   }) as unknown as Env;
 
 function env(): Env {
@@ -1395,6 +1397,7 @@ describe('receipt reconciliation', () => {
           INTERNAL_API_SECRET_PROD: { get: secret } as unknown as SecretsStoreSecret,
           WEB_INTERNAL_AUTH: 'sts',
           STS: {
+            ...stsBinding({ INTERNAL_API_SECRET: 'secret' }),
             async mintTokens(request) {
               minted.push(request);
               return {
@@ -2939,6 +2942,7 @@ describe('paid request staging liveness', () => {
       BENCH_DB: faulty,
       KILO_WEB_API_BASE_URL: 'https://web.test',
       INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
+      STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
     } as never);
     // The fault is infrastructure: neither request is closed, failed or charged…
     expect(faults.planRead).toBeGreaterThan(0);

@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as z from 'zod';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   BenchmarkModelSummarySchema,
   BenchmarkRegistryResponseSchema,
@@ -239,6 +240,7 @@ function schedulerDatabase(db: DatabaseSync): D1Database {
 const env = {
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
   BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
+  STS: stsBinding({ INTERNAL_API_SECRET: 'bench-token', BOT_TOKEN_MINT_SECRET: 'mint-secret' }),
   BENCH_DB: undefined,
   BENCH_QUEUE: { sendBatch: queueSendBatch, send: queueSend },
   BENCHMARK_SCHEDULER_CONFIG: '{}',

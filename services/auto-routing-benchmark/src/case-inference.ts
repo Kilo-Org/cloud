@@ -840,7 +840,7 @@ async function signGatewayAssignment(
 export type CaseInferenceBindings = {
   BENCH_DB: D1Database;
   KILO_WEB_API_BASE_URL: string;
-  INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
+  STS?: NonNullable<Env['STS']>;
 };
 
 function selectedModelRequest(

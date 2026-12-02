@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import { TAXONOMY_ROUTE_KEYS, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
 import {
   LOCAL_STS_ISSUER,
@@ -347,6 +348,7 @@ const successfulCliResult = {
 const env = {
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
   BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
+  STS: stsBinding({ INTERNAL_API_SECRET: 'internal-secret', BOT_TOKEN_MINT_SECRET: 'mint-secret' }),
   KILO_CLI_API_URL: 'http://host.docker.internal:3000',
   KILO_WEB_API_BASE_URL: 'http://host.docker.internal:3000',
   BENCH_RESULT_URL: 'https://bench.test/container/case-result',
@@ -811,7 +813,7 @@ describe('processJob — scheduler-owned execution', () => {
         BENCHMARK_BOT_MINT_SENDER_AUTH: 'sts',
         KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
         BOT_TOKEN_MINT_SECRET: { get: legacyGet },
-        STS: { mintTokens },
+        STS: { ...stsBinding({ BOT_TOKEN_MINT_SECRET: 'mint-secret' }), mintTokens },
       };
       const approved = frozenApproved ? frozen : changed;
       const observed: unknown[] = [];
@@ -3743,6 +3745,10 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
     return {
       INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
       BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
+      STS: stsBinding({
+        INTERNAL_API_SECRET: 'internal-secret',
+        BOT_TOKEN_MINT_SECRET: 'mint-secret',
+      }),
       KILO_CLI_API_URL: 'http://host.docker.internal:3000',
       KILO_WEB_API_BASE_URL: 'http://host.docker.internal:3000',
       BENCH_RESULT_URL: 'https://bench.test/container/case-result',

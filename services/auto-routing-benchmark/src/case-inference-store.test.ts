@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stsBinding } from './test-support/sts-bundle';
 import {
   BENCHMARK_CASE_ADMIT_PATH,
   BENCHMARK_CASE_INFERENCE_PATH,
@@ -214,6 +215,7 @@ beforeEach(() => {
     INTERNAL_API_SECRET_PROD: {
       get: async () => SECRET,
     },
+    STS: stsBinding({ INTERNAL_API_SECRET: SECRET }),
   } as unknown as Bindings;
   seedRun();
 });

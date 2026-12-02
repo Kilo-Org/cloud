@@ -284,7 +284,7 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
   ) {
     await db.delete(intents).where(and(owned, eq(intents.phase, 'reserved'), isCurrent));
   }
-  const prepared = matches(answer, request);
+  const prepared = answer?.outcome === 'prepared' ? matches(answer, request) : null;
   if (prepared?.outcome !== 'prepared') throw new WebOrganizationAuthorityHoldUnavailable();
   const phase = mutation.beforeApply ? 'external_pending' : 'prepared';
   const saved = await db

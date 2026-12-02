@@ -83,7 +83,7 @@ async function sessionGrant(
   const stepUp = stepUpRefusal(minted.scopes, deps);
   if (stepUp !== null) return stepUp;
   const signed = await signMinted(deps, WEB_CLIENT, session.sessionId, minted, {
-    nowMs: deps.now(),
+    now: deps.now,
     issuedAtSeconds: Math.floor(minted.mintTime.getTime() / 1000),
     deadlineSeconds: Math.floor(
       Math.min(session.idleExpiresAt.getTime(), session.expiresAt.getTime()) / 1000
@@ -93,7 +93,13 @@ async function sessionGrant(
   if (signed instanceof Response) return signed;
   return jsonResponse(
     {
-      ...tokenResponseBody(signed.claims, signed.tokens, null, signed.nowMs),
+      ...tokenResponseBody(
+        signed.claims,
+        signed.tokens,
+        null,
+        signed.nowMs,
+        Math.ceil(signed.nowMs / 1000)
+      ),
       ...extra,
       session_handle: handle,
       ...sessionFields(session),

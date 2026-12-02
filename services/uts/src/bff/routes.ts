@@ -132,7 +132,7 @@ async function mintSessionToken(
   if (result.outcome !== 'issued') return refusal(result.outcome);
   const deadlineSeconds = Math.floor(result.sessionDeadline.getTime() / 1000);
   const signed = await signMinted(deps, client, result.sessionId, result, {
-    nowMs: deps.now(),
+    now: deps.now,
     issuedAtSeconds: Math.floor(result.mintTime.getTime() / 1000),
     deadlineSeconds,
     ended: invalidSession,
@@ -143,7 +143,7 @@ async function mintSessionToken(
     {
       access_token: signed.tokens[0],
       token_type: 'Bearer',
-      expires_in: claims.exp - claims.iat,
+      expires_in: claims.exp - Math.ceil(signed.nowMs / 1000),
       ...(deadlineParam.status === 'present' ? { session_deadline: deadlineSeconds } : {}),
       scope: claims.scope,
     },

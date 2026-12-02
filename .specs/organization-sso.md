@@ -14,6 +14,7 @@ Active.
 - Amended 2026-11-12 to bound directory sync's conflict retries per directory.
 - Amended 2026-12-02 for directory activation adopting existing organizations and for administrative directory group binding.
 - Amended 2026-12-02 for multiple SSO domains per organization.
+- Amended 2026-12-02 to describe inherited parent-organization roles in Isolation.
 
 ## Definitions
 
@@ -102,9 +103,10 @@ Active.
 
 ### Isolation
 
-1. Parent and child organizations MUST retain independent owners, roles, and data.
-2. A child owner MUST NOT gain access to the parent's WorkOS configuration or administrative controls.
-3. The API MAY expose a read-only Effective SSO policy to child members for user-interface behavior.
+1. Parent and child organizations MUST retain independent membership rows, billing, and data. Access inheritance MUST be limited to a live direct child of a live parent: a caller holding `owner`, `admin`, or `billing_manager` (`ORGANIZATION_PARENT_ACCESS_ROLES`) in the parent holds that same effective role in the child without a child membership row, while a parent `member` inherits nothing. A parent owner, admin, or billing manager MAY read the child's usage through that inherited role.
+2. Managing a parent organization's child memberships MUST require a direct `owner`, `admin`, or `billing_manager` membership in that parent; a role inherited from the grandparent organization MUST NOT authorize it.
+3. A child owner MUST NOT gain access to the parent's WorkOS configuration or administrative controls.
+4. The API MAY expose a read-only Effective SSO policy to child members for user-interface behavior.
 
 ### Policy Transitions
 

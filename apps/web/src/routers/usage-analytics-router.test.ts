@@ -1296,6 +1296,26 @@ describe('resolveOrgUsers', () => {
       })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
+
+  test('does not use legacy aliases for self-only lookups', async () => {
+    const parent = await createTestOrganization('Parent', user.id, 0);
+    const child = await createChildOrganization('Selected child', parent.id);
+    const formerMember = await insertTestUserAndGoogleAuth();
+    const viewer = await insertTestUser({ id: legacyId(formerMember) });
+    await db.insert(organization_memberships).values([
+      { organization_id: parent.id, kilo_user_id: viewer.id, role: 'admin' },
+      { organization_id: parent.id, kilo_user_id: formerMember.id, role: 'member' },
+    ]);
+    await db.insert(organization_membership_removals).values({
+      organization_id: child.id,
+      kilo_user_id: formerMember.id,
+      previous_role: 'member',
+    });
+
+    await expect(
+      callerFor(viewer).resolveOrgUsers({ organizationIds: [child.id], userIds: [viewer.id] })
+    ).resolves.toEqual({ users: [] });
+  });
 });
 
 describe('query failures', () => {

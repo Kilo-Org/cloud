@@ -1,6 +1,6 @@
 import { OpenCodeEditor } from '@/components/auth/OpenCodeEditor';
 import { DelayedLinks } from '@/components/auth/DelayedLinks';
-import { getExtensionUrl, IDE_ENROLLMENT_HANDOFF } from '@/components/auth/getExtensionUrl';
+import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromSessionForCredentialIssuanceOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { cookies } from 'next/headers';
@@ -8,6 +8,9 @@ import { redirect } from 'next/navigation';
 import { KiloCardLayout } from '@/components/KiloCardLayout';
 import { ManualSetupSteps } from '@/components/auth/ManualSetupSteps';
 import { OpenIdeAutomatically } from '@/components/auth/OpenIdeAutomatically';
+
+/** Marker passed to a managed editor instead of an API key. */
+const IDE_ENROLLMENT_HANDOFF = 'ide-enrollment';
 
 export default async function RedirectPage({
   searchParams,

@@ -33,11 +33,7 @@ export async function GET(
     organizationId,
     '/api/organizations/[id]/defaults',
     undefined,
-    {
-      requestMethod: request.method,
-      uts: KILO_API_UTS_SCOPES.organizationsRead,
-      allowPersonalUtsInOrganization: true,
-    }
+    { requestMethod: request.method, uts: KILO_API_UTS_SCOPES.organizationsRead }
   );
   if (!success) {
     return nextResponse;

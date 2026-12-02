@@ -107,8 +107,6 @@ export type KiloApiUtsRoute = {
    * signed `org` claim nor the organization header selects one.
    */
   organizationId?: string;
-  /** This route verifies an account grant and independently checks the exact requested membership. */
-  allowPersonalInOrganization?: boolean;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
   /**

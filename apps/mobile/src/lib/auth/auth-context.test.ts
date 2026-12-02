@@ -3,8 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const store = new Map<string, string>();
 
-// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
-vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 
 // Lets tests hold credential writes open at the SecureStore boundary so the
 // epoch fence can be exercised both while a write is queued and mid-write.

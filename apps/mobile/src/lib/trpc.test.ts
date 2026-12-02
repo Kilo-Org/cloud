@@ -5,8 +5,6 @@ import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { QueryClient } from '@tanstack/react-query';
 import { type TelemetryBreadcrumb, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 
-// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
-vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 
 const httpLinkMock = vi.hoisted(() => vi.fn());
 const httpBatchLinkMock = vi.hoisted(() => vi.fn());

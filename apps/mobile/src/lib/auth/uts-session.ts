@@ -6,7 +6,6 @@ import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, writeStoredValue } from './secure-store-value';
-import { MOBILE_USES_UTS } from './token-issuer';
 import { MOBILE_SCOPES, mobileUtsConfig, mobileUtsRecordKey, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
@@ -20,10 +19,6 @@ import { mobileGrantRecordSchema } from './uts-record-schema';
 const storageOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 type StoredRecord = Infer<typeof mobileGrantRecordSchema>;
 type StoredGrant = Exclude<StoredRecord, { kind: 'retired' }>;
-
-function retainLegacyRetirement(record: StoredRecord | null): boolean {
-  return MOBILE_USES_UTS || record?.kind === 'retired' || record?.legacyRetired === true;
-}
 
 export type MobileUtsSession = {
   key: string;
@@ -216,7 +211,7 @@ export async function retireMobileGrant(allowLegacy = false): Promise<void> {
     if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
       throw error;
     }
-    await (MOBILE_USES_UTS && !allowLegacy
+    await (!allowLegacy
       ? writeRecord({ kind: 'retired' })
       : deleteStoredValue(storeKey(), storageOptions));
     active = undefined;
@@ -225,12 +220,12 @@ export async function retireMobileGrant(allowLegacy = false): Promise<void> {
   if (record === null || record.kind === 'retired') {
     if (allowLegacy && record?.kind === 'retired') {
       await deleteStoredValue(storeKey(), storageOptions);
-    } else if (record === null && MOBILE_USES_UTS && !allowLegacy) {
+    } else if (record === null && !allowLegacy) {
       await writeRecord({ kind: 'retired' });
     }
     return;
   }
-  const marker = retainLegacyRetirement(record) ? { legacyRetired: true as const } : {};
+  const marker = { legacyRetired: true as const };
   const retiring: StoredGrant = {
     kind: 'revoking',
     refreshToken: record.refreshToken,

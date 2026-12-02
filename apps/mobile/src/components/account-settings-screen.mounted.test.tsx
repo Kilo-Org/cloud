@@ -16,11 +16,6 @@ const connection = vi.hoisted(() => ({
   enabled: false,
   token: undefined as string | undefined,
 }));
-vi.mock('@/lib/auth/token-issuer', () => ({
-  get MOBILE_USES_UTS() {
-    return connection.enabled;
-  },
-}));
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
     token: connection.token,

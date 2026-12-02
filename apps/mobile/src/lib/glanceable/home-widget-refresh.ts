@@ -22,7 +22,6 @@ import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/li
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
 import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { API_BASE_URL } from '@/lib/config';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
 import { trpcClient } from '@/lib/trpc';
@@ -54,12 +53,6 @@ export const HomeWidgetRefresh =
 const terminalResponseSchema = z.object({ terminal: z.literal('privacy') });
 let configurationEpoch = 0;
 let clearPromise: Promise<void> | null = null;
-let credential: {
-  scopeKey: string;
-  accountEpoch: number;
-  token: string;
-  expiresAt: number;
-} | null = null;
 
 function report(error: unknown, operation: string): void {
   Sentry.captureException(error, {
@@ -77,20 +70,10 @@ function report(error: unknown, operation: string): void {
  * glanceable layer treats as recoverable, so the latch names the org
  * confirmation epoch it was taken at and a restored org releases it.
  */
-let revokedCredential: {
-  scopeKey: string;
-  authEpoch: number;
-  orgConfirmationEpoch: number;
-} | null = null;
-let reportedRevocationAuthEpoch: number | null = null;
-
 /** Test seam: forget this process's credential and configuration state. */
 export function _resetHomeWidgetRefreshForTests(): void {
   configurationEpoch = 0;
   clearPromise = null;
-  credential = null;
-  revokedCredential = null;
-  reportedRevocationAuthEpoch = null;
 }
 
 /**
@@ -100,33 +83,6 @@ export function _resetHomeWidgetRefreshForTests(): void {
  * a breadcrumb the network layer already records, so it files no event; only an
  * error the network layer does not own is a defect worth reporting.
  */
-async function handleRefreshFailure(
-  error: unknown,
-  state: { scopeKey: string; authEpoch: number }
-): Promise<void> {
-  if (isTrpcClientError(error) && readTrpcErrorField(error, 'code') === 'UNAUTHORIZED') {
-    revokedCredential = { ...state, orgConfirmationEpoch: getGlanceableOrgConfirmationEpoch() };
-    // `clear` also drops the cached credential, so the next allowed attempt
-    // starts from a fresh query instead of the dead token.
-    await clearHomeWidgetRefresh();
-    if (reportedRevocationAuthEpoch !== state.authEpoch) {
-      reportedRevocationAuthEpoch = state.authEpoch;
-      // The latch already handled the revocation: breadcrumb, not an issue.
-      Sentry.addBreadcrumb({
-        category: 'home_widget',
-        level: 'warning',
-        message: 'Widget credential is no longer authorized',
-        data: { 'error.subsystem': 'home_widget', 'error.operation': 'widget_credential_revoked' },
-      });
-    }
-    return;
-  }
-  if (isAlreadyReportedNetworkError(error)) {
-    return;
-  }
-  report(error, 'configure_native_refresh');
-}
-
 async function clearNativeRefresh(): Promise<void> {
   try {
     configurationEpoch =
@@ -142,7 +98,6 @@ async function clearNativeRefresh(): Promise<void> {
 /** Clears protected native state even when no publisher remains mounted. */
 export async function clearHomeWidgetRefresh(): Promise<void> {
   configurationEpoch += 1;
-  credential = null;
   clearPromise ??= clearNativeRefresh();
   await clearPromise;
 }
@@ -150,8 +105,8 @@ export async function clearHomeWidgetRefresh(): Promise<void> {
 /**
  * Fixture capture only: mirror the active app language into the app-group locale
  * key the widget extension reads for its layout direction. `configure` is the
- * production writer, but fixture mode holds `syncHomeWidgetRefresh` back and
- * clears native state, so nothing else keeps the chrome in step with the copy.
+ * native writer, but fixture mode clears native state, so nothing else keeps
+ * the chrome in step with the copy.
  * The Android module has no such key; the optional call is a no-op there.
  */
 export async function syncFixtureWidgetLocale(): Promise<void> {
@@ -159,109 +114,6 @@ export async function syncFixtureWidgetLocale(): Promise<void> {
     await HomeWidgetRefresh?.setFixtureLocale?.(getHomeWidgetCopy().locale);
   } catch (error) {
     report(error, 'set_fixture_locale');
-  }
-}
-
-/** The foreground app renews a dedicated read-only credential, never shares its refresh token. */
-export async function syncHomeWidgetRefresh(context: {
-  userId: string;
-  organizationId: string | null;
-}): Promise<void> {
-  if (MOBILE_USES_UTS || HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
-    return;
-  }
-  if (clearPromise !== null) {
-    await clearPromise;
-  }
-  const data = getLastHomeWidgetData();
-  if (
-    data === null ||
-    data.snapshot.status === 'signed_out' ||
-    data.snapshot.status === 'privacy' ||
-    isSignOutTeardownActive() ||
-    isGlanceableOrgLost()
-  ) {
-    await clearHomeWidgetRefresh();
-    return;
-  }
-  const scopeKey = buildOpaqueScopeKey(context);
-  if (data.snapshot.scopeKey !== scopeKey) {
-    return;
-  }
-  configurationEpoch += 1;
-  let epoch = configurationEpoch;
-  const authEpoch = currentAuthEpoch();
-  const blankEpoch = getTerminalBlankEpoch();
-  const superseded = () =>
-    configurationEpoch !== epoch ||
-    currentAuthEpoch() !== authEpoch ||
-    getTerminalBlankEpoch() !== blankEpoch ||
-    isSignOutTeardownActive() ||
-    isGlanceableOrgLost() ||
-    isGlanceableFixtureHeld() ||
-    getLastHomeWidgetData()?.snapshot.scopeKey !== scopeKey;
-  if (
-    revokedCredential?.scopeKey === scopeKey &&
-    revokedCredential.authEpoch === authEpoch &&
-    revokedCredential.orgConfirmationEpoch === getGlanceableOrgConfirmationEpoch()
-  ) {
-    return;
-  }
-  try {
-    epoch = Math.max(epoch, HomeWidgetRefresh.getOperationEpoch() + 1);
-    configurationEpoch = epoch;
-    let configuredCredential = credential;
-    if (
-      configuredCredential?.scopeKey !== scopeKey ||
-      configuredCredential.accountEpoch !== authEpoch ||
-      configuredCredential.expiresAt <= Date.now() + 86_400_000
-    ) {
-      const issued = await trpcClient.activeSessions.widgetCredential.query({
-        organizationId: context.organizationId,
-      });
-      if (superseded()) {
-        return;
-      }
-      configuredCredential = { ...issued, scopeKey, accountEpoch: authEpoch };
-      credential = configuredCredential;
-    }
-    if (superseded()) {
-      return;
-    }
-    const now = Date.now();
-    const copy = getHomeWidgetCopy();
-    // The payload crosses the bridge as JSON text and the native side parses it.
-    // A null field — a Personal scope's `organizationId`, a row without an
-    // approval key — otherwise fails Expo's Kotlin/Swift argument conversion
-    // with "Cannot convert '[object Object]' to a Kotlin type", which rejects
-    // every `configure` and leaves the widget with no credential to refresh.
-    const payload = JSON.stringify({
-      endpoint: `${API_BASE_URL}/api/mobile/widgets`,
-      token: configuredCredential.token,
-      organizationId: context.organizationId,
-      scopeKey,
-      accountEpoch: authEpoch,
-      operationEpoch: epoch,
-      copy,
-      locale: copy.locale,
-      data,
-      home: buildHomeWidgetPresentation(data, now),
-      refreshAt: homeWidgetRefreshAt(data, now),
-      presentationTimeline: buildHomeWidgetPresentationTimeline(data, now),
-    });
-    try {
-      await HomeWidgetRefresh.configure(payload);
-    } catch (error) {
-      if (!superseded() && !deferUnavailableKeychain(error)) {
-        report(error, 'configure_native_refresh');
-      }
-    }
-  } catch (error) {
-    // These are session credential failures, not a refusal of the widget
-    // credential. The next unlocked sync asks again.
-    if (!superseded() && !isExpectedAuthFailure(error)) {
-      await handleRefreshFailure(error, { scopeKey, authEpoch });
-    }
   }
 }
 

@@ -18,11 +18,6 @@ vi.mock('@/lib/auth/token-owner', () => ({
   getAuthTokenForRequest: auth.legacy,
   usesManagedMobileCredential: () => auth.managed,
 }));
-vi.mock('@/lib/auth/token-issuer', () => ({
-  get MOBILE_USES_UTS() {
-    return auth.managed;
-  },
-}));
 vi.mock('@/lib/auth/uts-session', () => ({ mobileAccessToken: auth.scoped }));
 vi.mock('expo/fetch', () => ({ fetch: auth.fetch }));
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: vi.fn() } }));

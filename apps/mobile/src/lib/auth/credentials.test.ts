@@ -8,8 +8,6 @@ const store = new Map<string, string>();
 
 /* eslint-disable import/first */
 // vi.mock is hoisted by Vitest before the real import resolves.
-// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
-vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 vi.mock('expo-secure-store', () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'WHEN_UNLOCKED_THIS_DEVICE_ONLY',
   getItem: vi.fn((key: string) => store.get(key) ?? null),

@@ -87,7 +87,6 @@ import { shouldStartAnalytics } from '@/lib/analytics-consent';
 import { isPostHogReady, subscribeToPostHogReady } from '@/lib/analytics/posthog';
 import { drainStartupTimings } from '@/lib/startup-drain';
 import { isStartupComplete, markStartup, markStartupComplete } from '@/lib/startup-timing';
-import { prefetchCurrentUser } from '@/lib/startup-prefetch';
 import { useAnalyticsConsentGate } from '@/lib/hooks/use-analytics-consent-gate';
 import { useForceUpdate } from '@/lib/hooks/use-force-update';
 import { useAppLifecycle } from '@/lib/hooks/use-app-lifecycle';
@@ -128,8 +127,6 @@ import {
   setupNotificationPermissionGate,
   setupNotificationResponseHandler,
 } from '@/lib/notifications';
-import { restorePersistedCacheOnColdStart } from '@/lib/persist/read-cache';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { queryClient } from '@/lib/query-client';
 import { useTRPC } from '@/lib/trpc';
 import { readNotificationPreviewsIfLoaded } from '@/lib/hooks/agent-push-preference';
@@ -206,7 +203,6 @@ captureLaunchDeepLink();
 // by the mounted layout (useSystemSearchOpenListener below). Both feed the
 // pending deep-link slot the layout already consumes.
 captureSystemSearchLaunch();
-prefetchCurrentUser();
 preloadStartupFonts();
 
 function RootLayoutNav({
@@ -297,7 +293,7 @@ function RootLayoutNav({
     authenticatedOwner.restored
   );
   const offlineUserId =
-    (!MOBILE_USES_UTS || token !== undefined) && userId === undefined && userIdUnreachable
+    token !== undefined && userId === undefined && userIdUnreachable
       ? restoredUserId
       : null;
   const accountUserId = userId ?? offlineUserId ?? undefined;
@@ -394,12 +390,6 @@ function RootLayoutNav({
   // Cold-start read-cache restore: best effort, never blocks startup. Starts
   // before the auth gate resolves so allowlisted queries can hydrate under
   // the splash; the authenticated mount abandons or rescopes it on identity.
-  useEffect(() => {
-    if (!MOBILE_USES_UTS) {
-      void restorePersistedCacheOnColdStart(queryClient);
-    }
-  }, []);
-
   // Restore a deep-link destination persisted before process death. Waits for
   // auth bootstrap to settle into a state where the account binding is known:
   // a persisted record is account-bound, and the token owner publishes the

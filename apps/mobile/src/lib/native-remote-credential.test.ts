@@ -26,11 +26,6 @@ vi.mock('@/lib/auth/token-owner', async importOriginal => ({
   getActiveToken: () => ({ expiresAtMs: mocks.expiresAtMs }),
   isSignOutTeardownActive: () => mocks.tearingDown,
 }));
-vi.mock('@/lib/auth/token-issuer', () => ({
-  get MOBILE_USES_UTS() {
-    return mocks.hosted;
-  },
-}));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 vi.mock('expo-secure-store', () => ({}));
 vi.mock('@/lib/auth/uts-session-sync', () => ({

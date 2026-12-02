@@ -5,7 +5,6 @@ import { addPushToStartTokenListener } from 'expo-widgets';
 
 import { getActiveAgentsLiveActivity } from '@/glanceable-ios/active-agents-live-activity';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import {
   attemptLogoutReconciliation,
@@ -131,7 +130,7 @@ async function registerToken(target: Registration, token: string): Promise<void>
         return;
       }
       target.tokens.add(token);
-      if (MOBILE_USES_UTS && target.kind === 'ios_push_to_start' && target.userId !== null) {
+      if (target.kind === 'ios_push_to_start' && target.userId !== null) {
         rememberSessionTokenIdentity(
           'scope:ios_push_to_start',
           { userId: target.userId, organizationId: target.organizationId },

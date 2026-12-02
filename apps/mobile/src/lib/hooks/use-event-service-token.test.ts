@@ -1,67 +1,35 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearEventServiceTokenCache, useEventServiceTokenGetter } from './use-event-service-token';
+import { describe, expect, it, vi } from 'vitest';
+import { useEventServiceTokenGetter } from './use-event-service-token';
 
 const mocks = vi.hoisted(() => ({
-  getAuthToken: vi.fn<() => Promise<string | null>>(),
-  getTokenQuery: vi.fn<() => Promise<{ token: string; userId: string; expiresAt: string }>>(),
+  mobileAccessToken: vi.fn(async (scope: string, origin: string, epoch: number) => {
+    return `${scope}|${origin}|${epoch}`;
+  }),
 }));
 
-// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
-vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 vi.mock('react', () => ({
   useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
 }));
-vi.mock('@/lib/auth/token-owner', () => ({ getAuthTokenForRequest: mocks.getAuthToken }));
-vi.mock('@/lib/trpc', () => ({
-  trpcClient: { kiloChat: { getToken: { query: mocks.getTokenQuery } } },
-}));
-
-const response = {
-  token: 'event-token',
-  userId: 'user-1',
-  expiresAt: '2099-03-13 14:30:00+00',
-};
+vi.mock('@/lib/auth/auth-epoch', () => ({ currentAuthEpoch: () => 7 }));
+vi.mock('@/lib/auth/uts-config', () => ({ EVENT_SCOPE: 'event-service:events.subscribe' }));
+vi.mock('@/lib/auth/uts-session', () => ({ mobileAccessToken: mocks.mobileAccessToken }));
+vi.mock('@/lib/config', () => ({ EVENT_SERVICE_URL: 'wss://events.example.test' }));
 
 describe('event-service authentication', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    clearEventServiceTokenCache();
-    mocks.getAuthToken.mockResolvedValue('auth-token-1');
-    mocks.getTokenQuery.mockResolvedValue(response);
-  });
-
-  it('shares concurrent token requests and caches a PostgreSQL expiry', async () => {
+  it('answers with a scoped managed token for the event-service origin', async () => {
     const getToken = useEventServiceTokenGetter();
-    await expect(Promise.all([getToken(), getToken()])).resolves.toEqual([
-      'event-token',
-      'event-token',
-    ]);
-    await expect(getToken()).resolves.toBe('event-token');
-    expect(mocks.getTokenQuery).toHaveBeenCalledTimes(1);
+    await expect(getToken()).resolves.toBe(
+      'event-service:events.subscribe|https://events.example.test|7'
+    );
+    expect(mocks.mobileAccessToken).toHaveBeenCalledWith(
+      'event-service:events.subscribe',
+      'https://events.example.test',
+      7
+    );
   });
 
-  it('does not reuse another account token', async () => {
-    const getToken = useEventServiceTokenGetter();
-    await getToken();
-    mocks.getAuthToken.mockResolvedValue('auth-token-2');
-    mocks.getTokenQuery.mockResolvedValue({ ...response, token: 'second-token', userId: 'user-2' });
-    await expect(getToken()).resolves.toBe('second-token');
-    expect(mocks.getTokenQuery).toHaveBeenCalledTimes(2);
-  });
-
-  it('retries after failure and refreshes expired tokens', async () => {
-    const getToken = useEventServiceTokenGetter();
-    mocks.getTokenQuery.mockRejectedValueOnce(new Error('network down'));
-    await expect(getToken()).rejects.toThrow('network down');
-    mocks.getTokenQuery.mockResolvedValueOnce({ ...response, expiresAt: '2000-01-01 00:00:00+00' });
-    await getToken();
-    await expect(getToken()).resolves.toBe('event-token');
-    expect(mocks.getTokenQuery).toHaveBeenCalledTimes(3);
-  });
-
-  it('rejects signed-out requests without contacting the server', async () => {
-    mocks.getAuthToken.mockResolvedValue(null);
-    await expect(useEventServiceTokenGetter()()).rejects.toThrow('not authenticated');
-    expect(mocks.getTokenQuery).not.toHaveBeenCalled();
+  it('propagates a refused grant instead of substituting a credential', async () => {
+    mocks.mobileAccessToken.mockRejectedValueOnce(new Error('grant refused'));
+    await expect(useEventServiceTokenGetter()()).rejects.toThrow('grant refused');
   });
 });

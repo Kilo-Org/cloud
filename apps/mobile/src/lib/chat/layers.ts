@@ -19,13 +19,11 @@ import * as Crypto from 'expo-crypto';
 import { type SQLiteDatabase } from 'expo-sqlite';
 
 import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { GATEWAY_SCOPE, mobileUtsConfig } from '@/lib/auth/uts-config';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { API_BASE_URL } from '@/lib/config';
-import { chatFetch, managedChatFetch, remoteChatFetch } from './fetch';
+import { managedChatFetch, remoteChatFetch } from './fetch';
 import { backendHeaders } from './backend-request';
 import { rememberKiloImageModels } from './backend-capabilities';
 import { listChatBackends } from './backend-store';
@@ -112,27 +110,6 @@ const layerCatalog = Layer.succeed(ModelCatalog, {
 });
 
 /**
- * The signed-in credential, read for every call.
- *
- * The app's token expires and is refreshed under this, and a chat outlives
- * both. Reading it per call is why: a source that held a string would start
- * failing with 401 while still believing in it.
- */
-const layerToken = Layer.succeed(TokenSource, {
-  get: () =>
-    Effect.tryPromise({
-      try: async () => {
-        const token = await getAuthTokenForRequest();
-        if (token === null) {
-          throw new Error('the app is signed out');
-        }
-        return token;
-      },
-      catch: cause => new TokenError({ cause }),
-    }),
-} satisfies TokenSourceService);
-
-/**
  * The tools a session may name, for the organization whose credit pays.
  *
  * The set is not frozen: the settings group switch, the Kilo MCP server and the
@@ -165,11 +142,6 @@ export function organizationIdOf(org: ChatOrg): string | undefined {
 }
 
 export function layerChatGateway(org: ChatOrg) {
-  if (!MOBILE_USES_UTS) {
-    return layerKiloGateway({ baseUrl: API_BASE_URL, org, fetch: chatFetch }).pipe(
-      Layer.provide(Layer.mergeAll(layerCatalog, layerToken, layerBackoff(2)))
-    );
-  }
   let admission: { epoch: number; origin: string; authorization: string } | undefined = undefined;
   const scopedToken = Layer.succeed(TokenSource, {
     get: () =>
@@ -203,7 +175,6 @@ export function layerChatGateway(org: ChatOrg) {
       if (
         !selected ||
         !isCurrentAuthEpoch(selected.epoch) ||
-        !MOBILE_USES_UTS ||
         request.headers.authorization !== selected.authorization ||
         new URL(url).pathname !== '/api/gateway/v1/chat/completions'
       ) {

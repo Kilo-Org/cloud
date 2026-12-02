@@ -26,7 +26,6 @@ import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-da
 import {
   clearHomeWidgetRefresh,
   restoreNativeHomeWidgetData,
-  syncHomeWidgetRefresh,
 } from './home-widget-refresh';
 import { persistGlanceableSink, restorePersistedGlanceable } from './persist';
 import { type GlanceablePublisher } from './publisher';
@@ -211,7 +210,6 @@ export function GlanceablePublisherMount(): null {
         data.snapshot.status !== 'signed_out' &&
         data.snapshot.status !== 'privacy'
       ) {
-        void syncHomeWidgetRefresh(context);
       }
     };
     const unsubscribe = subscribeHomeWidgetData(sync);

@@ -25,8 +25,6 @@ const KEYCHAIN_LOCKED = new Error('keychain unavailable');
 
 // The adoption hands the token to the delivery and reads the keychain; both are
 // native graphs this suite never needs to run.
-// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
-vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 vi.mock('@/lib/glanceable/delivery-registration', () => ({}));
 vi.mock('expo-secure-store', () => ({ getItemAsync: mocks.getItemAsync }));
 vi.mock('@/lib/glanceable/persist', () => ({

@@ -42,11 +42,6 @@ vi.mock('@/lib/native-remote/use-native-session', () => ({
 }));
 vi.mock('@/components/native-remote/native-remote-demo', () => ({ NativeRemoteDemo: mocks.demo }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => mocks }));
-vi.mock('@/lib/auth/token-issuer', () => ({
-  get MOBILE_USES_UTS() {
-    return mocks.hosted;
-  },
-}));
 vi.mock('@/lib/organization-context', () => ({ useOrganization: () => mocks }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: () => null }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));

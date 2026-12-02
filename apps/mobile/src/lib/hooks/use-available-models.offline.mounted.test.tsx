@@ -24,8 +24,6 @@ const world = vi.hoisted(() => ({
 }));
 
 // `vi.mock` factories are hoisted above static imports, so they import lazily.
-// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
-vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 vi.mock('@/lib/trpc', async () => {
   const { createTRPCContext } = await import('@trpc/tanstack-react-query');
   const { createTRPCClient, httpLink } = await import('@trpc/client');

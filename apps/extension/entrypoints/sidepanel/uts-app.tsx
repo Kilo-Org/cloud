@@ -50,11 +50,17 @@ async function operate(
   signal: AbortSignal
 ): Promise<UtsSessionStatus> {
   try {
-    return kind === 'checking'
-      ? await checkUtsSession(target, signal)
-      : kind === 'authorizing'
-        ? await signInUts(target, browser.identity, signal)
-        : await signOutUts(target);
+    switch (kind) {
+      case 'checking': {
+        return await checkUtsSession(target, signal);
+      }
+      case 'authorizing': {
+        return await signInUts(target, browser.identity, signal);
+      }
+      case 'signingOut': {
+        return await signOutUts(target);
+      }
+    }
   } catch {
     return { canSignOut: false, kind: 'unavailable' };
   }
@@ -64,6 +70,9 @@ const grantOf = (status: UtsSessionStatus): AccountGrant | null =>
   status.kind === 'signedIn'
     ? { grantId: status.grantId, subject: status.subject }
     : null;
+
+const signedInGrantId = (state: ViewState): string =>
+  state.kind === 'signedIn' ? state.grant.grantId : '';
 
 const signedInState = (status: Extract<UtsSessionStatus, { kind: 'signedIn' }>): AccountState => ({
   email: status.email,
@@ -114,12 +123,17 @@ interface Content {
   heading: string;
 }
 
-function phaseContent(
-  state: ViewState,
-  legacyDetected: boolean,
-  run: (kind: Operation) => void,
-  retryCleanup: () => void
-): Content {
+function phaseContent({
+  state,
+  legacyDetected,
+  run,
+  retryCleanup,
+}: {
+  state: ViewState;
+  legacyDetected: boolean;
+  run: (kind: Operation) => void;
+  retryCleanup: () => void;
+}): Content {
   const signOut = (): void => {
     run('signingOut');
   };
@@ -204,7 +218,6 @@ export function UtsApp({
   const legacyRef = useRef(legacyDetected);
   legacyRef.current = legacyDetected;
 
-  const panelGrant = state.kind === 'signedIn' ? state.grant : null;
   const auth = useMemo((): StoredAuth | undefined => {
     if (state.kind !== 'signedIn') {
       return undefined;
@@ -262,13 +275,16 @@ export function UtsApp({
 
       if (status.kind === 'signedIn') {
         const grant = grantOf(status);
+        if (grant === null) {
+          return;
+        }
         const sameAsPanel =
           previous.kind === 'signedIn' &&
           grant !== null &&
           previous.grant.grantId === grant.grantId;
         if (pending !== null && !sameAsPanel) {
           await runCleanup('switch', pending, signedInState(status));
-          await claimGrant(storage, grant as AccountGrant);
+          await claimGrant(storage, grant);
           if (await readLegacyRetirementPending(storage)) {
             await retireLegacy();
           }
@@ -286,7 +302,7 @@ export function UtsApp({
         const legacyToken = legacyAuth?.token;
         const ownership =
           owner !== null
-            ? owner.grantId === (grant as AccountGrant).grantId
+            ? owner.grantId === grant.grantId
               ? 'same'
               : 'different'
             : legacyToken === undefined
@@ -297,21 +313,21 @@ export function UtsApp({
         if (ownership === 'different' || ownership === 'same') {
           if (ownership === 'different') {
             await runCleanup('switch', owner?.grantId ?? '', null);
-            await claimGrant(storage, grant as AccountGrant);
+            await claimGrant(storage, grant);
             setState(signedInState(status));
             return;
           }
-          await claimGrant(storage, grant as AccountGrant);
+          await claimGrant(storage, grant);
         } else if (ownership === 'unknown' && legacyRef.current) {
           // The returning account cannot be identified without sending its credential: keep the
           // data, under a key no signed-in surface reads.
           await runCleanup('switch', '', null);
           await isolateAccountStorage(storage, status.subject);
-          await claimGrant(storage, grant as AccountGrant);
+          await claimGrant(storage, grant);
           setState(signedInState(status));
           return;
         } else {
-          await claimGrant(storage, grant as AccountGrant);
+          await claimGrant(storage, grant);
         }
         await retireLegacy();
         setState(signedInState(status));
@@ -320,7 +336,8 @@ export function UtsApp({
 
       if (status.kind === 'unavailable') {
         if (previous.kind === 'signedIn') {
-          return; // A transient failure keeps the working panel.
+          // A transient failure keeps the working panel.
+          return;
         }
         setState({ canSignOut: status.canSignOut, kind: 'unavailable' });
         return;
@@ -358,16 +375,17 @@ export function UtsApp({
             // Stop local use of the grant first: cleanup is the barrier, revocation follows it.
             await runCleanup(
               'signout',
-              stateRef.current.kind === 'signedIn' ? stateRef.current.grant.grantId : '',
+              signedInGrantId(stateRef.current),
               null
             );
             if (stateRef.current.kind === 'cleaning') {
-              return; // The barrier failed; revocation waits so Retry keeps the grant.
+              // The barrier failed; revocation waits so Retry keeps the grant.
+              return;
             }
             const revoked = await signOutUts(target).catch(
               () => ({ kind: 'revocationPending' }) as const
             );
-            setState(revoked);
+            setState(revoked.kind === 'signedOut' ? revoked : { kind: 'revocationPending' });
             return;
           }
           await commit(status);
@@ -463,7 +481,7 @@ export function UtsApp({
     );
   }
 
-  const { action, detail, heading } = phaseContent(state, legacyDetected, run, retryCleanup);
+  const { action, detail, heading } = phaseContent({ legacyDetected, retryCleanup, run, state });
   return (
     <Shell>
       <ShellHeader />

@@ -38,15 +38,13 @@ export const isolateAccountStorage = async (
   storageArea: AccountStorageArea,
   label: string
 ): Promise<void> => {
-  const snapshot = await storageArea.snapshot('local');
-  const moved: LocalStorageKey[] = [];
-  for (const [name, value] of Object.entries(snapshot)) {
-    const key: LocalStorageKey = `local:${name}`;
-    if (DEVICE_OWNED_LOCAL_STORAGE_KEYS.has(key)) {
-      continue;
-    }
-    await storageArea.setItem(`local:kiloUnclaimed:${label}:${name}`, value);
-    moved.push(key);
-  }
-  await storageArea.removeItems(moved);
+  const entries = Object.entries(await storageArea.snapshot('local')).filter(
+    ([name]) => !DEVICE_OWNED_LOCAL_STORAGE_KEYS.has(`local:${name}`)
+  );
+  await Promise.all(
+    entries.map(([name, value]) =>
+      Promise.resolve(storageArea.setItem(`local:kiloUnclaimed:${label}:${name}`, value))
+    )
+  );
+  await storageArea.removeItems(entries.map(([name]): LocalStorageKey => `local:${name}`));
 };

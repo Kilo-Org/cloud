@@ -16,6 +16,9 @@ const createLocalStorage = (
           local.delete(key.slice('local:'.length));
         }
       },
+      setItem: (key, value) => {
+        local.set(key.slice('local:'.length), value);
+      },
       snapshot: base => {
         expect(base).toBe('local');
         return Object.fromEntries(local);

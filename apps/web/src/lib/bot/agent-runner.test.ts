@@ -245,6 +245,7 @@ function runParams(platform: 'github' | 'slack' | 'linear' = 'github') {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(botCloudAgentToken).mockResolvedValue(null);
   toolInput = { prompt: 'Review PR #42 without changing it', mode: 'ask' };
   mockGenerate.mockImplementation(async () => {
     const result = await agentOptions().tools.spawnCloudAgentSession.execute(toolInput);

@@ -1430,7 +1430,7 @@ describe('binary support organization access', () => {
     // one admission: it records the success, and the later step-up refusal as
     // a failure, without a second proof check.
     const { organization, admin } = await orgAndAdmin();
-    const route = 'organizations.sso.updateSsoDomain';
+    const route = 'organizations.sso.addSsoDomain';
     await insertStepUpProof(admin.id, await enroll(admin.id), undefined, undefined, {
       route,
       organizationId: organization.id,
@@ -1438,7 +1438,7 @@ describe('binary support organization access', () => {
     const router = createTRPCRouter({
       organizations: createTRPCRouter({
         sso: createTRPCRouter({
-          updateSsoDomain: adminProcedure
+          addSsoDomain: adminProcedure
             .meta({
               adminAudit: {
                 kind: 'declarative',
@@ -1462,7 +1462,7 @@ describe('binary support organization access', () => {
     });
 
     await expect(
-      caller.organizations.sso.updateSsoDomain({ organizationId: organization.id })
+      caller.organizations.sso.addSsoDomain({ organizationId: organization.id })
     ).resolves.toBe('owner');
     expect(await unconsumedProofCount(admin.id)).toBe(0);
     expect(events.find(event => event.kind === 'kilo_admin_elevation')).toMatchObject({
@@ -1472,7 +1472,7 @@ describe('binary support organization access', () => {
 
     // The proof was spent; the next call is a new operation.
     await expect(
-      caller.organizations.sso.updateSsoDomain({ organizationId: organization.id })
+      caller.organizations.sso.addSsoDomain({ organizationId: organization.id })
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
       cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),

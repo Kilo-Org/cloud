@@ -1,9 +1,10 @@
 import 'server-only';
 import { z } from 'zod';
+import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
-import { stsEnvironmentOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
+import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const scope = { audience: 'web', scope: 'web:bot-link.validate' };
 const answer = z.strictObject({ valid: z.boolean() });
@@ -26,7 +27,9 @@ export async function validateGatewayBotLink({
   const url = parseInternalServiceEndpoint(APP_URL, '/api/internal/work-grants/validate-bot-link');
   if (!url) return null;
   try {
-    const token = await stsServiceToken(stsEnvironmentOfDeployment(process.env), scope);
+    const issuer = stsIssuerOfDeployment(process.env, STS_URL);
+    if (!issuer) return null;
+    const token = await stsServiceTokenFrom(issuer, scope);
     const response = await fetch(url, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },

@@ -1961,9 +1961,9 @@ describe('round-1 review fixes', () => {
   it('keeps a revoked CI trust policy and an ended sandbox grant final', async () => {
     const accountId = await insertAccount(owner);
     await owner.query(
-      `INSERT INTO uts.sandbox_grants (account_id, sandbox_session_id, allowed_scopes, expires_at, status, ended_at)
-       VALUES ($1, $2, '{uts:probe.read}', now() + interval '1 hour', 'ended', now())`,
-      [accountId, randomUUID()]
+      `INSERT INTO uts.sandbox_grants (account_id, sandbox_session_id, authorization_id, allocation_id, allowed_scopes, expires_at, status, ended_at)
+       VALUES ($1, $2, $3, $4, '{uts:probe.read}', now() + interval '1 hour', 'ended', now())`,
+      [accountId, randomUUID(), `auth-${randomUUID()}`, `alloc-${randomUUID()}`]
     );
     await owner.query(
       `INSERT INTO uts.ci_trust_policies (account_id, gate_pass_id, repository, repository_id,

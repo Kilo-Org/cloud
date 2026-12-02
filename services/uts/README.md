@@ -788,6 +788,41 @@ or the auto-routing benchmark, gets one short-lived UTS access token for that ac
   registry and granted to each minting workload's STS policy; STS and its policy files are owned
   outside this service.
 
+## Sandbox grant issue and broker mint
+
+A Cloud Agent run reaches its destinations through a credential broker that holds no user bearer
+(design 5.10; contract C5). UTS records one grant per sandbox session at launch and the broker
+mints one short-lived access token per destination scope from it (`src/sandbox/`; wire contract
+`sandbox.ts` in `@kilocode/uts-contracts`).
+
+- **Switch.** The Worker var `UTS_SANDBOX_GRANT_ROUTES=on` serves
+  `POST /internal/sandbox-grants` and `POST /internal/sandbox-tokens`; any other value answers
+  `404 not_found`. The STS admission of their two scopes admits only the `cloud-agent-next`
+  workload, so production stays closed until its activation.
+- **Issue.** `{ "sub", "session_id", "authorization_id", "allocation_id", "org"?, "scopes",
+  "ttl" }` with `Authorization: Bearer <STS token>` for `uts:sandbox-grant.issue`. The statement
+  binds the grant to all five ids, the scopes and the organization; `ttl` is 60 seconds to 24
+  hours. A repeated launch with the same binding answers the same `{ "grant_id" }`; another
+  binding for the session is `session_conflict`. A grant never carries a credential-changing,
+  step-up, privileged, staff-only, account-API or exchange-only scope, and an organization scope
+  needs the `org` the account is an active member of.
+- **Broker mint.** `{ "grant_id", "scope" }` with `Authorization: Bearer <STS token>` for
+  `uts:sandbox-token.mint`. The grant must be active and unexpired, its account active, and the
+  scope one the grant lists; the answer is `200 { access_token, token_type, expires_in, audience,
+  scope }`, at most 5 minutes and no longer than the grant's remainder. The token carries `sub` =
+  the grant account, `sid` = the grant, `org` = the grant organization, `client_id` and `req` =
+  `cloud-agent-next`, and `act: { sub: "cloud-agent-next" }`; no refresh token. Renewal mints
+  again.
+- **End.** A grant that ends writes one `sandbox_grant` entry to the revocation feed for 10
+  minutes past its expiry, so every minted token stops. Account block and session termination end
+  the grant; blocking the account also writes the subject entry.
+- **Refusals.** `400 invalid_request` (body), `400 invalid_scope` (a scope the grant route may not
+  carry, or one the mint route does not serve), `401 invalid_token`, `403 insufficient_scope`
+  (another scope or workload), `403 access_denied` with the statement reason
+  (`account_inactive`, `membership_denied`, `session_conflict`; `unknown_grant`,
+  `grant_ended`, `scope_not_granted`, `account_inactive`), `404 not_found` (off), `503
+  temporarily_unavailable` with `Retry-After` (identity store, signer), `500 server_error`.
+
 ## Account API, PATs and org bot keys
 
 Every account route takes a UTS access token for the `uts` audience with the route's scope and a

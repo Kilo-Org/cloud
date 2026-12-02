@@ -1,7 +1,13 @@
+-- Drizzle runs every pending migration inside one transaction. Close it before
+-- this migration's own transaction and reopen it at the end so the following
+-- migrations still run in the migrator's transaction.
+--
 -- Each ADD COLUMN takes an ACCESS EXCLUSIVE lock on a busy table, so give it its
 -- own transaction, take the lock with a short wait, and retry inside the block:
 -- a failed attempt releases the request, so traffic is never blocked for longer
 -- than the timeout.
+COMMIT;
+--> statement-breakpoint
 BEGIN;
 --> statement-breakpoint
 SET LOCAL lock_timeout = '1s';
@@ -33,3 +39,5 @@ BEGIN
 END $$;
 --> statement-breakpoint
 COMMIT;
+--> statement-breakpoint
+BEGIN;

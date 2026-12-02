@@ -66,8 +66,9 @@ don't need to manage tokens manually.
 
 One-time prerequisites:
 
-1. Create `apps/web/.env.local` with at least `NEXTAUTH_SECRET` and `INTERNAL_API_SECRET`; the dev-start script syncs worker values from it
-2. Accept Fly.io org invites and `fly auth login` (see above)
+1. Create `apps/web/.env.local` with `NEXTAUTH_SECRET`, `INTERNAL_API_SECRET`, `GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET` and `GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY`; the dev-start script syncs them into `.dev.vars`
+2. Set `AGENT_ENV_VARS_PRIVATE_KEY` in `dev-start.conf` or `.dev.vars` directly
+3. Accept Fly.io org invites and `fly auth login` (see above)
 
 Then, from the `kiloclaw/` directory:
 
@@ -343,7 +344,7 @@ Set them in `apps/web/.env.local` by hand:
 | `KILOCLAW_API_URL` | Worker URL, e.g. `http://localhost:8795` |
 | `INTERNAL_API_SECRET` | Must match `INTERNAL_API_SECRET` in `.dev.vars` |
 
-Migrations and the root dev commands read the root `.env.local` (for example `POSTGRES_URL`); `pnpm dev:setup-env` writes it.
+Migrations and the root dev commands read the root `.env.local` (for example `POSTGRES_URL`); `pnpm dev:setup-env` writes it. The Next.js dev server reads `apps/web/.env.local`, which wins over the root file (`scripts/dev.sh` symlinks the root file only when the app copy is absent), so both files must set the same local `POSTGRES_URL`.
 
 ## Wrangler Bindings
 

@@ -1955,7 +1955,7 @@ describe('POST /admin/debug-cli', () => {
 
   it('mints one credential per destination when the unsplit mint is retired', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
-    const runnerFetch = vi.fn(async () =>
+    const runnerFetch = vi.fn(async (_request: Request) =>
       Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
     );
     const runnerEnv = env as unknown as Record<string, unknown>;

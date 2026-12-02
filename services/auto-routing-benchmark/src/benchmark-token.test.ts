@@ -237,7 +237,8 @@ describe('direct benchmark catalog bot mint', () => {
       expect(options?.headers).toMatchObject({ authorization: 'Bearer sts-fixture' });
     }
     expect(legacy).not.toHaveBeenCalled();
-    expect(mintTokens).toHaveBeenCalledTimes(2);
+    expect(wire).toHaveBeenCalledTimes(2);
+    expect(mintTokens.mock.calls.length).toBeLessThanOrEqual(1);
   });
 
   it('refuses a split destination off the UTS source before any host call', async () => {

@@ -29,7 +29,7 @@ type RefusedAuth = {
 export type GatewayBearer =
   | { kind: 'legacy' }
   | { kind: 'legacy-in-dual' }
-  | { kind: 'uts'; subject: string }
+  | { kind: 'uts'; subject: string; boundOrganizationId?: string }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
   | { kind: 'refused'; auth: RefusedAuth };
 
@@ -198,7 +198,12 @@ async function authorizePresentedBearer(
   if (bearer.kind === 'refused') return bearer.auth;
   if (bearer.kind === 'uts-ci') return getGatewayUtsAccount(bearer.subject, bearer.organizationId);
   if (bearer.kind === 'uts') {
-    return getGatewayUtsAccount(bearer.subject, headers.get(ORGANIZATION_ID_HEADER) ?? undefined);
+    const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
+    const bound = bearer.boundOrganizationId?.toLowerCase();
+    if (bound !== undefined && requested?.toLowerCase() !== bound) {
+      return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
+    }
+    return getGatewayUtsAccount(bearer.subject, bound ?? requested);
   }
   const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
   if (!auth.user) {

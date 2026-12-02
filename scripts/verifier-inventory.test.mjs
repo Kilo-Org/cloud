@@ -384,6 +384,12 @@ const EXCEPTIONS = {
     reason: sharedWorker,
     signals: { 'helper-call': 1 },
   },
+  'packages/worker-utils/src/export-dispatch-target.ts': {
+    reason:
+      'Definition of the export dispatch target binding: the listed apps/web producer mints it and the listed user-data-export surface verifies it against the same secret; the receiver also matches the bearer jti, export and generation.',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['export async function verifyExportDispatchTarget('],
+  },
   'packages/worker-utils/src/internal-service-receiver.ts': {
     reason:
       'The shared internal-route STS receiver and bearer-scope hint use @kilocode/verify; the hint only selects a receiver, and that receiver verifies the token. Adopting Workers are the verification surfaces.',

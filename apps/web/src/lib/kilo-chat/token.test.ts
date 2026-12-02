@@ -40,6 +40,7 @@ const SID = randomUUID();
 const HANDLE = 'A'.repeat(43);
 const SIGNING_KEY = new Uint8Array(32);
 const ENV_KEY = 'KILO_CHAT_TOKEN_ISSUER';
+const EVENT_ENV_KEY = 'KILO_CHAT_EVENT_TOKEN_ISSUER';
 
 const user = { id: SUBJECT } as User;
 const session: KiloChatSession = {
@@ -88,19 +89,24 @@ function currentAuthority(userId = SUBJECT) {
 }
 
 let original: string | undefined;
+let originalEvent: string | undefined;
 
 beforeAll(() => {
   original = process.env[ENV_KEY];
+  originalEvent = process.env[EVENT_ENV_KEY];
 });
 
 afterAll(() => {
   if (original === undefined) delete process.env[ENV_KEY];
   else process.env[ENV_KEY] = original;
+  if (originalEvent === undefined) delete process.env[EVENT_ENV_KEY];
+  else process.env[EVENT_ENV_KEY] = originalEvent;
 });
 
 beforeEach(() => {
   jest.resetAllMocks();
   delete process.env[ENV_KEY];
+  delete process.env[EVENT_ENV_KEY];
   generateApiToken.mockResolvedValue('legacy-token');
   mockBrowserSessionSetup.mockReturnValue(setup);
   readBrowserAuthority.mockResolvedValue(currentAuthority());
@@ -113,7 +119,19 @@ it('defaults to legacy and only `uts` selects the UTS issuer', () => {
   expect(kiloChatTokenIssuer({ [ENV_KEY]: 'uts' })).toBe('uts');
 });
 
+it('keeps the legacy Event mint by default, even when Chat opts in to UTS', async () => {
+  process.env[ENV_KEY] = 'uts';
+
+  expect(await issueKiloChatEventServiceToken({ user, cookieHeader: null })).toMatchObject({
+    kind: 'issued',
+    response: { token: 'legacy-token', userId: SUBJECT, issuer: 'legacy' },
+  });
+  expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
+  expect(mockMint).not.toHaveBeenCalled();
+});
+
 it('mints only the Event subscription scope even when Chat is legacy', async () => {
+  process.env[EVENT_ENV_KEY] = 'uts';
   const scope = 'event-service:events.subscribe';
   const token = await chatToken({ aud: 'event-service', scope });
   mockMint.mockResolvedValue({ kind: 'ok', value: token });
@@ -127,6 +145,7 @@ it('mints only the Event subscription scope even when Chat is legacy', async () 
 });
 
 it('refuses a Chat token returned by the Event mint without falling back to legacy', async () => {
+  process.env[EVENT_ENV_KEY] = 'uts';
   mockMint.mockResolvedValue({ kind: 'ok', value: await chatToken() });
 
   expect(await issueKiloChatEventServiceToken(session)).toMatchObject({
@@ -138,6 +157,7 @@ it('refuses a Chat token returned by the Event mint without falling back to lega
 });
 
 it('refuses Event issuance without the live browser session and never mints legacy', async () => {
+  process.env[EVENT_ENV_KEY] = 'uts';
   expect(await issueKiloChatEventServiceToken({ user, cookieHeader: null })).toMatchObject({
     kind: 'refused',
     status: 401,

@@ -150,9 +150,27 @@ it('a Chat issuer hint change does not restart an Event mint', async () => {
   expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT, CHAT, CHAT]);
 });
 
-it.each([undefined, 'legacy'])('rejects a non-UTS Event response (%s)', async issuer => {
-  mockFetch.mockResolvedValueOnce(tokenResponse('event-token', 60 * 60 * 1000, { issuer }));
+it('rejects an untagged Event response', async () => {
+  mockFetch.mockResolvedValueOnce(tokenResponse('event-token', 60 * 60 * 1000));
   await expect(getKiloChatEventServiceToken()).rejects.toThrow('Unexpected token issuer');
+});
+
+it('uses a legacy credential only when the Event server issues it', async () => {
+  mockFetch.mockResolvedValueOnce(
+    tokenResponse('legacy-event-token', 60 * 60 * 1000, { issuer: 'legacy' })
+  );
+  expect(await getKiloChatEventServiceToken()).toBe('legacy-event-token');
+  expect(mockFetch).toHaveBeenCalledWith(EVENT, { method: 'POST' });
+});
+
+it('does not replace a refused Event mint with a cached legacy Chat credential', async () => {
+  mockFetch
+    .mockResolvedValueOnce(chatLegacy('legacy-chat-token'))
+    .mockResolvedValueOnce(Response.json({ error: 'uts_session_stale' }, { status: 401 }));
+
+  expect(await getKiloChatToken()).toBe('legacy-chat-token');
+  await expect(getKiloChatEventServiceToken()).rejects.toThrow('uts_session_stale');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([CHAT, EVENT]);
 });
 
 it.each([

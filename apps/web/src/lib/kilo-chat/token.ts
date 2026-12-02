@@ -197,8 +197,12 @@ export async function issueKiloChatToken(session: KiloChatSession): Promise<Kilo
   return mintBrowserServiceToken(session, KILO_CHAT_USE_SCOPE);
 }
 
-export function issueKiloChatEventServiceToken(
+export async function issueKiloChatEventServiceToken(
   session: KiloChatSession
 ): Promise<KiloChatTokenIssuance> {
+  if (process.env.KILO_CHAT_EVENT_TOKEN_ISSUER !== 'uts') {
+    const response = await createKiloChatTokenResponse(session.user);
+    return { kind: 'issued', response: { ...response, issuer: 'legacy' } };
+  }
   return mintBrowserServiceToken(session, EVENT_SUBSCRIBE_SCOPE);
 }

@@ -5,7 +5,7 @@ export const kiloChatTokenResponseSchema = z.object({
   expiresAt: z.iso.datetime(),
   userId: z.string().min(1),
   /**
-   * Absent from the unchanged legacy Chat response; present on UTS responses.
+   * Absent from the unchanged legacy Chat response; present on Event and UTS responses.
    */
   issuer: z.enum(['legacy', 'uts']).optional(),
 });

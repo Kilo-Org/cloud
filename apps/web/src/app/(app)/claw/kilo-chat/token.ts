@@ -19,7 +19,7 @@ export function kiloChatRefreshAt(receivedAt: number, expiresAt: number): number
   return expiresAt - Math.min(MAX_EARLY_REFRESH_MS, lifetime * EARLY_REFRESH_FRACTION);
 }
 
-async function fetchToken(path: string, requiredIssuer?: TokenIssuer): Promise<CachedToken> {
+async function fetchToken(path: string, requireIssuer: boolean): Promise<CachedToken> {
   const res = await fetch(path, { method: 'POST' });
   if (!res.ok) {
     const body = await res.text().catch(() => '');
@@ -27,7 +27,7 @@ async function fetchToken(path: string, requiredIssuer?: TokenIssuer): Promise<C
   }
   const data: unknown = await res.json();
   const parsed = kiloChatTokenResponseSchema.parse(data);
-  if (requiredIssuer !== undefined && parsed.issuer !== requiredIssuer) {
+  if (requireIssuer && parsed.issuer === undefined) {
     throw new Error(`Unexpected token issuer from ${path}`);
   }
   return {
@@ -36,7 +36,7 @@ async function fetchToken(path: string, requiredIssuer?: TokenIssuer): Promise<C
   };
 }
 
-function createTokenCache(path: string, requiredIssuer?: TokenIssuer) {
+function createTokenCache(path: string, requireIssuer = false) {
   let cached: CachedToken | null = null;
   let inflight: Promise<CachedToken> | null = null;
   let failedAt = 0;
@@ -56,7 +56,7 @@ function createTokenCache(path: string, requiredIssuer?: TokenIssuer) {
       if (failedAt && Date.now() - failedAt < RETRY_BACKOFF_MS) {
         throw new Error('Token fetch on cooldown after recent failure');
       }
-      inflight = fetchToken(path, requiredIssuer)
+      inflight = fetchToken(path, requireIssuer)
         .then(entry => {
           if (requested === generation) {
             cached = entry;
@@ -85,7 +85,7 @@ function createTokenCache(path: string, requiredIssuer?: TokenIssuer) {
 }
 
 const chat = createTokenCache('/api/kilo-chat/token');
-const event = createTokenCache('/api/kilo-chat/event-token', 'uts');
+const event = createTokenCache('/api/kilo-chat/event-token', true);
 let chatIssuerHint: TokenIssuer | null = null;
 
 export function getKiloChatToken(hint: TokenIssuer | null = null): Promise<string> {

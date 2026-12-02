@@ -23,6 +23,7 @@ STS-backed secrets live in Infisical under the service's workload folder and are
 - `PROFILE_PAT_ISSUER` - `uts` enables personal inference token creation and management for UTS browser sessions. Set to `manage` to stop creating tokens while keeping list and revoke available. Unset or `legacy` keeps the existing profile API key flow. The UTS modes keep a separately labeled legacy key for older Kilo clients. [SERVER]
 - `ORG_BOT_KEY_ISSUER` - `uts` enables org-owned inference key creation and management for owners and admins signed in via UTS. Set to `manage` to stop issuing keys without disabling list, keep, or revoke. Unset or `legacy` leaves the bot key panel and routes off. The organization member token route is unchanged. [SERVER]
 - `KILO_CHAT_TOKEN_ISSUER` - `uts` makes the Kilo Chat token endpoint mint a UTS `kilo-chat:chat.use` token from the caller's live UTS browser session. Unset or `legacy` keeps the existing one-hour Kilo JWT for the Kilo Chat worker. [SERVER]
+- `KILO_CHAT_EVENT_TOKEN_ISSUER` - `uts` makes the Event token endpoint mint only `event-service:events.subscribe` from the caller's live UTS browser session. Unset or any other value keeps the legacy Event JWT. Enable only after the Event worker accepts both token families and browser UTS sign-in and reconnect are live. [SERVER]
 
 Before enabling issuance, qualify the UTS browser sign-in and the matching inference credential reader, including revocation. When stopping issuance after activation, leave the reader and `manage` mode available for existing credentials.
 

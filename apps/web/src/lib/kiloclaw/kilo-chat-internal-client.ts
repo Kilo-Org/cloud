@@ -126,19 +126,23 @@ function readKiloChatDestination(requireInternalUrl: boolean): KiloChatDestinati
   return { ok: true, baseUrl: raw };
 }
 
-type SettledCredential =
+type CredentialRead =
   | { kind: 'headers'; headers: Record<string, string> }
-  | { kind: 'error'; error: unknown }
-  | { kind: 'deadline' };
+  | { kind: 'error'; error: unknown };
 
-function settleBeforeDeadline(
-  credential: Promise<{ kind: 'headers'; headers: Record<string, string> } | { kind: 'error'; error: unknown }>,
+type SettledCredential = CredentialRead | { kind: 'deadline' };
+
+async function settleBeforeDeadline(
+  credential: Promise<CredentialRead>,
   deadline: number
 ): Promise<SettledCredential> {
-  const expired = Promise.withResolvers<'deadline'>();
-  const timer = setTimeout(() => expired.resolve('deadline'), Math.max(0, deadline - Date.now()));
+  const expired = Promise.withResolvers<{ kind: 'deadline' }>();
+  const timer = setTimeout(
+    () => expired.resolve({ kind: 'deadline' }),
+    Math.max(0, deadline - Date.now())
+  );
   try {
-    return Promise.race([credential, expired.promise]);
+    return await Promise.race([credential, expired.promise]);
   } finally {
     clearTimeout(timer);
   }

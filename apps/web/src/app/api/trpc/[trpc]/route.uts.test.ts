@@ -47,9 +47,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {
-  const actual = jest.requireActual<typeof import('@kilocode/web-shared/lib/drizzle')>(
-    '@kilocode/web-shared/lib/drizzle'
-  );
+  const actual = jest.requireActual<typeof WebDb>('@kilocode/web-shared/lib/drizzle');
   return {
     ...actual,
     readDb: new Proxy(actual.readDb, {
@@ -113,6 +111,7 @@ import { organization_memberships, type User } from '@kilocode/db/schema';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type * as WebDb from '@kilocode/web-shared/lib/drizzle';
 import {
   directOrganizationMembershipCondition,
   hasEffectiveOrganizationAccess,

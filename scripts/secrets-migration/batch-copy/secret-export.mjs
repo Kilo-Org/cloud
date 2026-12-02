@@ -47,6 +47,12 @@ export const ALLOWED = Object.freeze({
     'INTERNAL_API_SECRET',
   ]),
   'workers/kilo-mcp': Object.freeze(['MCP_TOKEN_SECRET']),
+  'workers/pages-dev': Object.freeze([
+    'NOTEBOOK_CLOUD_APP_SESSION_KEYS',
+    'PAGES_KILO_EXCHANGE_SECRET',
+    'PAGES_SLACK_BOT_TOKEN',
+    'PAGES_SLACK_SIGNING_SECRET',
+  ]),
   'workers/kiloclaw': Object.freeze([
     'AGENT_ENV_VARS_PRIVATE_KEY',
     'FLY_API_TOKEN',

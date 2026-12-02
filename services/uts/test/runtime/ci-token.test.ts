@@ -15,6 +15,10 @@ import {
   FEED_REFRESH_AFTER_MS,
   createVerifier,
 } from '@kilocode/verify';
+import {
+  issueRuntimeProxyAttestation,
+  verifyRuntimeProxyAttestation,
+} from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyGatewayUtsAccess } from '../../../../packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access';
@@ -607,13 +611,18 @@ describe('Gateway CI inference', () => {
         revocation: feed.source,
       },
     });
-    return async (token: string, ci?: { payer?: string; requestedOrganizationId?: string }) => {
+    return async (
+      token: string,
+      ci?: { payer?: string; requestedOrganizationId?: string },
+      automation?: Parameters<typeof verifyGatewayUtsAccess>[4]
+    ) => {
       const background: Promise<unknown>[] = [];
       const result = await verifyGatewayUtsAccess(
         `Bearer ${token}`,
         verifier,
         { waitUntil: promise => background.push(promise) },
-        ci && { payer: ci.payer, requestedOrganizationId: ci.requestedOrganizationId ?? null }
+        ci && { payer: ci.payer, requestedOrganizationId: ci.requestedOrganizationId ?? null },
+        automation
       );
       await Promise.all(background);
       return result;
@@ -622,6 +631,65 @@ describe('Gateway CI inference', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('admits a workspace lease only at its attested Gateway destination and exact payer', async () => {
+    const verify = await receiver();
+    const authorizationId = crypto.randomUUID();
+    const resourceId = `workspace_${authorizationId}`;
+    const userId = 'fixture-automation-user';
+    const now = Math.floor(Date.now() / 1000);
+    const signed = await oauthDeps(unexpectedStore).sign(authorizationId, [
+      UtsAccessTokenClaimsSchema.parse({
+        iss: config.endpoints.issuer,
+        aud: KILO_GATEWAY_AUDIENCE,
+        sub: userId,
+        client_id: 'kilo-web',
+        iat: now,
+        exp: now + 300,
+        jti: crypto.randomUUID(),
+        sid: authorizationId,
+        scope: 'kilo-gateway:inference',
+        act: { sub: 'cloud-agent-next' },
+        req: 'cloud-agent-next',
+        env: config.environment,
+        org: organizationId,
+        workflow_grant: true,
+        workflow_root: crypto.randomUUID(),
+        automation_runtime: true,
+        target: resourceId,
+      }),
+    ]);
+    if (signed.status !== 'signed' || !signed.tokens[0]) throw new Error('fixture signer unavailable');
+    const bearer = signed.tokens[0];
+    const secret = 'fixture-runtime-proxy-signing-key';
+    const valid = await issueRuntimeProxyAttestation({
+      secret, audience: KILO_GATEWAY_AUDIENCE, bearer, userId, authorizationId, resourceId,
+    });
+    const wrongWorkspace = await issueRuntimeProxyAttestation({
+      secret, audience: KILO_GATEWAY_AUDIENCE, bearer, userId, authorizationId,
+      resourceId: `workspace_${crypto.randomUUID()}`,
+    });
+    const forIngest = await issueRuntimeProxyAttestation({
+      secret, audience: 'session-ingest', bearer, userId, authorizationId, resourceId,
+    });
+    const at = (value: string, requestedOrganizationId = organizationId) => ({
+      requestedOrganizationId,
+      attest: (subject: string, id: string, target: string) => verifyRuntimeProxyAttestation({
+        value, secret, audience: KILO_GATEWAY_AUDIENCE, bearer,
+        userId: subject, authorizationId: id, resourceId: target,
+      }),
+    });
+    expect(await verify(bearer)).toMatchObject({ kind: 'refused', status: 403 });
+    expect(await verify(bearer, undefined, at(valid, crypto.randomUUID()))).toMatchObject({
+      kind: 'refused', status: 403,
+    });
+    for (const proof of ['', wrongWorkspace, forIngest]) {
+      expect(await verify(bearer, undefined, at(proof))).toMatchObject({ kind: 'refused', status: 401 });
+    }
+    expect(await verify(bearer, undefined, at(valid))).toEqual({
+      kind: 'uts', subject: userId, boundOrganizationId: organizationId,
+    });
   });
 
   it.each([

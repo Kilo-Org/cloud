@@ -68,6 +68,7 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   env: AcceptedEnvironmentSchema,
   workflow_grant: z.literal(true).optional(),
   workflow_root: z.uuid().optional(),
+  automation_runtime: z.literal(true).optional(),
   bot_purpose: z.string().optional(),
   bot_provider: z.string().optional(),
   workflow_source: z.uuid().optional(),

@@ -53,7 +53,11 @@ export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  chat?: { payer: string | undefined; requestedOrganizationId: string | null }
+  chat?: { payer: string | undefined; requestedOrganizationId: string | null },
+  automation?: {
+    requestedOrganizationId: string | null;
+    attest: (subject: string, delegationId: string, workspace: string) => Promise<boolean>;
+  }
 ) {
   const result = await verifier.verify(authorization, { issuer: 'uts', scope: SCOPE }, context);
   if (!result.ok) {
@@ -71,6 +75,44 @@ export async function verifyGatewayUtsAccess(
   }
   const { actor, clientId, org, subject } = result.caller;
   const { claims } = result;
+  if (claims.automation_runtime === true) {
+    const workspace = claims.sid === undefined ? undefined : `workspace_${claims.sid}`;
+    if (
+      !automation ||
+      actor?.sub !== 'cloud-agent-next' ||
+      actor.act !== undefined ||
+      claims.req !== 'cloud-agent-next' ||
+      clientId !== 'kilo-web' ||
+      claims.workflow_grant !== true ||
+      claims.workflow_root === undefined ||
+      claims.sid === undefined ||
+      workspace === undefined ||
+      claims.target !== workspace ||
+      claims.bot_purpose !== undefined ||
+      claims.bot_provider !== undefined ||
+      claims.exp - claims.iat > 300 ||
+      (claims.bot_user !== undefined &&
+        (claims.bot_user !== true || org === null || subject !== `bot-webhook-${org}`))
+    ) return insufficientScope('automation_grant_shape');
+    const requested = automation.requestedOrganizationId;
+    if ((requested === null ? null : canonicalUuid(requested)) !== org ||
+        (requested !== null && org === null)) {
+      return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'automation_payer' } as const;
+    }
+    let attested: boolean;
+    try {
+      attested = await automation.attest(subject, claims.sid, workspace);
+    } catch {
+      return {
+        kind: 'refused', status: 503, error: 'temporarily_unavailable',
+        reason: 'automation_attestation_unavailable', retryAfter: '60',
+      } as const;
+    }
+    if (!attested) {
+      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'automation_attestation' } as const;
+    }
+    return { kind: 'uts', subject, ...(org === null ? {} : { boundOrganizationId: org }) } as const;
+  }
   if (
     (actor !== null && !GATEWAY_INFERENCE_ACTORS.includes(actor.sub)) ||
     claims.req !== undefined ||

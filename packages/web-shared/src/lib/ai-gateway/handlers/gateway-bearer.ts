@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { RUNTIME_PROXY_ATTESTATION_HEADER } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -106,9 +107,14 @@ export function resolveGatewayBearer(
     authorization,
     token,
     acceptance,
-    route !== undefined
-      ? { ci: route === 'ci-chat', requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER) }
-      : undefined
+    route === undefined
+      ? undefined
+      : {
+          ci: route === 'ci-chat',
+          requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER),
+          proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+          bearer: token,
+        }
   );
 }
 
@@ -116,7 +122,7 @@ async function resolveDualBearer(
   authorization: string,
   token: string,
   acceptance: KiloApiBearerAcceptance,
-  chat?: { ci: boolean; requestedOrganizationId: string | null }
+  chat?: { ci: boolean; requestedOrganizationId: string | null; bearer: string; proof: string | null }
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
   if (kiloApiBearerFamily(token) === 'legacy') {

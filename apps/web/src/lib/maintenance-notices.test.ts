@@ -6,6 +6,7 @@ import {
   maintenance_window_notifications,
   maintenance_windows,
   organization_memberships,
+  organizations,
   type User,
 } from '@kilocode/db/schema';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -49,7 +50,7 @@ async function insertWindow(overrides: Partial<typeof maintenance_windows.$infer
 async function notificationRows(
   windowId: string,
   kind: 'notice' | 'cancellation'
-): Promise<{ organizationId: string; recipient: string; sent: boolean }[]> {
+): Promise<{ organizationId: string | null; recipient: string; sent: boolean }[]> {
   const rows = await db
     .select({
       organizationId: maintenance_window_notifications.organization_id,
@@ -111,7 +112,7 @@ describe('dispatchMaintenanceNotices', () => {
     const second = await dispatchMaintenanceNotices(NOW);
 
     expect(second.noticesSent).toBe(0);
-    expect(second.noticesSkipped).toBe(2);
+    expect(second.noticeWindows).toBe(0);
     expect(await notificationRows(window.id, 'notice')).toHaveLength(2);
   });
 
@@ -165,6 +166,11 @@ describe('dispatchMaintenanceNotices', () => {
     expect(summary.cancellationsSent).toBe(0);
     expect(await notificationRows(window.id, 'notice')).toHaveLength(0);
     expect(await notificationRows(window.id, 'cancellation')).toHaveLength(0);
+    const [row] = await db
+      .select({ completed: maintenance_windows.cancellations_completed_at })
+      .from(maintenance_windows)
+      .where(eq(maintenance_windows.id, window.id));
+    expect(row.completed).not.toBeNull();
   });
 
   it('emails a cancellation once for a window that already sent notices', async () => {
@@ -185,11 +191,79 @@ describe('dispatchMaintenanceNotices', () => {
     const second = await dispatchMaintenanceNotices(NOW);
 
     expect(first.cancellationsSent).toBe(1);
-    expect(second.cancellationsSkipped).toBe(1);
+    expect(second.cancellationsSent).toBe(0);
+    expect(second.cancellationWindows).toBe(0);
     const cancellations = await notificationRows(window.id, 'cancellation');
     expect(cancellations).toHaveLength(1);
     expect(cancellations[0].recipient).toBe(owner.google_user_email);
     expect(cancellations[0].sent).toBe(true);
+  });
+
+  it('sends one email per person across a parent and its sub-organizations', async () => {
+    const parent = await createTestOrganization('Parent', owner.id, 0);
+    const child = await createTestOrganization('Child', owner.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    const window = await insertWindow();
+
+    const summary = await dispatchMaintenanceNotices(NOW);
+
+    expect(summary.noticesSent).toBe(1);
+    const rows = await notificationRows(window.id, 'notice');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].recipient).toBe(owner.google_user_email);
+  });
+
+  it('finishes a window over multiple ticks when the batch limit is reached', async () => {
+    const org = await createTestOrganization('Acme', owner.id, 0);
+    const secondOwner = await insertTestUser({
+      google_user_email: `second-owner-${Math.random()}@example.com`,
+    });
+    await joinOrg(org.id, secondOwner.id, 'owner');
+    const window = await insertWindow();
+
+    const first = await dispatchMaintenanceNotices(NOW, { maxSends: 1 });
+
+    expect(first.noticesSent).toBe(1);
+    expect(first.batchLimitReached).toBe(true);
+    const [afterFirst] = await db
+      .select({ completed: maintenance_windows.notices_completed_at })
+      .from(maintenance_windows)
+      .where(eq(maintenance_windows.id, window.id));
+    expect(afterFirst.completed).toBeNull();
+
+    const second = await dispatchMaintenanceNotices(NOW, { maxSends: 1 });
+
+    expect(second.noticesSent).toBe(1);
+    expect(second.batchLimitReached).toBe(false);
+    const [afterSecond] = await db
+      .select({ completed: maintenance_windows.notices_completed_at })
+      .from(maintenance_windows)
+      .where(eq(maintenance_windows.id, window.id));
+    expect(afterSecond.completed).not.toBeNull();
+    expect(await notificationRows(window.id, 'notice')).toHaveLength(2);
+  });
+
+  it('re-takes a stale claim left by a crashed tick', async () => {
+    const org = await createTestOrganization('Acme', owner.id, 0);
+    const window = await insertWindow();
+    await db.insert(maintenance_window_notifications).values({
+      window_id: window.id,
+      organization_id: org.id,
+      kind: 'notice',
+      recipient: owner.google_user_email!,
+      claimed_at: '2026-12-02T11:00:00.000Z',
+      sent_at: null,
+    });
+
+    const summary = await dispatchMaintenanceNotices(NOW);
+
+    expect(summary.noticesSent).toBe(1);
+    const rows = await notificationRows(window.id, 'notice');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].sent).toBe(true);
   });
 
   it('marks ended windows completed instead of notifying them', async () => {

@@ -36,6 +36,7 @@ describe('GET /api/cron/maintenance-notices', () => {
       cancellationsSent: 1,
       cancellationsSkipped: 0,
       cancellationsFailed: 0,
+      batchLimitReached: false,
     });
   });
 

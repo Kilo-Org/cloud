@@ -662,9 +662,8 @@ Secure Proxy's `KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT`). Each receiver 
 workload check, so a grant alone opens no route to another caller.
 
 `ai-gateway` (Vercel project `kilocode-ai-gateway`, see [Vercel callers](#vercel-callers)) has grants
-for production and its custom staging target. It holds no UTS feed read in either environment.
-Bouncer's `bouncer:decide` and `bouncer:usage.write` are production grants; the gateway sends no
-signup call.
+for production and its custom staging target. Only production holds `uts-feed:revocation.read`,
+`bouncer:decide` and `bouncer:usage.write`. The gateway sends no signup call.
 
 `web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle only when the deployment's
 `SECRETS_SOURCE` is `sts` (`packages/web-shared/src/lib/sts-secret-reader.ts`), from

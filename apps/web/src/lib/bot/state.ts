@@ -1,10 +1,7 @@
 import { createRedisState } from '@chat-adapter/state-redis';
 import { createMemoryState } from '@chat-adapter/state-memory';
 import type { Logger, StateAdapter } from 'chat';
-import {
-  readServerSecret,
-  serverSecretFromSts,
-} from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 
 type RedisState = ReturnType<typeof createRedisState>;
 type RedisClient = ReturnType<RedisState['getClient']>;

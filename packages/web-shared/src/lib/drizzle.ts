@@ -66,8 +66,7 @@ const IS_SCRIPT = process.env.IS_SCRIPT === 'true';
  * DB credentials.
  */
 const POSTGRES_URL_VARIABLE = selectedPostgresUrlVariable();
-const environmentUrl =
-  IS_SCRIPT || process.env.VERCEL_ENV === undefined ? environmentPostgresUrl() : null;
+const environmentUrl = IS_SCRIPT || process.env.VERCEL !== '1' ? environmentPostgresUrl() : null;
 
 function environmentPostgresUrl(): string {
   // Base url + test worker suffix (shared). It selects POSTGRES_URL_PRODUCTION or

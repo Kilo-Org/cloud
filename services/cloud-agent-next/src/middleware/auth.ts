@@ -104,6 +104,12 @@ const pendingInteractionsRead = {
   org: 'forbidden',
 } as const;
 
+const previewOptionsRead = {
+  scope: 'cloud-agent-next:preview-options.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
 const allocationOffersRead = {
   scope: 'cloud-agent-next:allocation-offers.read',
   requiresSession: true,
@@ -145,6 +151,11 @@ const pendingInteractionsReaderGate = createUtsUserGate({
   routes: { getPendingInteractions: pendingInteractionsRead },
 });
 
+const previewOptionsReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getPreviewOptions: previewOptionsRead },
+});
+
 const allocationOffersReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { getSandboxSelectionOptions: allocationOffersRead },
@@ -169,6 +180,9 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   };
   if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
     routes.getPendingInteractions = pendingInteractionsRead;
+  }
+  if (env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true') {
+    routes.getPreviewOptions = previewOptionsRead;
   }
   if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
     routes.getSandboxSelectionOptions = allocationOffersRead;
@@ -239,6 +253,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+      const previewOptionsReadRoute =
+        pathname === '/trpc/getPreviewOptions' &&
+        c.env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true';
       const offersRead =
         pathname === '/trpc/getSandboxSelectionOptions' &&
         c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
@@ -295,7 +312,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
         (kiloApiRoute !== null ||
           scopedDelete ||
           (c.req.method === 'GET' &&
-            (readRoute !== null || pendingInteractionsReadRoute || offersRead)))
+            (readRoute !== null ||
+              pendingInteractionsReadRoute ||
+              previewOptionsReadRoute ||
+              offersRead)))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
@@ -325,12 +345,19 @@ export const authMiddleware = createMiddleware<HonoContext>(
                       waitUntil,
                       readRoute.requestOrg
                     )
-                  : await pendingInteractionsReaderGate.decide(
-                      token,
-                      env,
-                      'getPendingInteractions',
-                      waitUntil
-                    );
+                  : previewOptionsReadRoute
+                    ? await previewOptionsReaderGate.decide(
+                        token,
+                        env,
+                        'getPreviewOptions',
+                        waitUntil
+                      )
+                    : await pendingInteractionsReaderGate.decide(
+                        token,
+                        env,
+                        'getPendingInteractions',
+                        waitUntil
+                      );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })

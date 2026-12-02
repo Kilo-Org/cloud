@@ -510,6 +510,7 @@ export type Env = {
   /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
   UTS_PREPARATION_READ_ACCEPT?: string;
   UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
+  UTS_PREVIEW_OPTIONS_READ_ACCEPT?: string;
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;

@@ -41,7 +41,11 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' | 'deleteWorktree';
+type UtsCustomerPath =
+  | 'getPreparationAttempts'
+  | 'getSandboxSelectionOptions'
+  | 'getPreviewOptions'
+  | 'deleteWorktree';
 
 function utsIdentityFor(path: string, customerPath?: string): boolean {
   return customerPath === path || kiloApiWriteSessionKey(path) !== undefined;
@@ -81,6 +85,7 @@ export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWo
 export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
   'getSandboxSelectionOptions'
 );
+export const cloudAgentPreviewOptionsReadProcedure = customerProcedure('getPreviewOptions');
 
 /**
  * Protected procedure that additionally accepts a Cloud Agent parent authority

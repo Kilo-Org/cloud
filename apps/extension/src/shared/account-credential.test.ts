@@ -27,8 +27,6 @@ describe('account credential', () => {
 
   it('routes preferences to their own scopes', () => {
     expect(trpcScopeFor('modelPreferences.get')).toBe('kilo-api:model-preferences.read');
-    expect(trpcScopeFor('modelPreferences.addFavorite')).toBe(
-      'kilo-api:model-preferences.write'
-    );
+    expect(trpcScopeFor('modelPreferences.addFavorite')).toBe('kilo-api:model-preferences.write');
   });
 });

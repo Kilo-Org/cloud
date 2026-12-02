@@ -1,5 +1,9 @@
 /* eslint-disable max-lines, vitest/max-expects, vitest/no-conditional-in-test -- one suite covers the extension session's commit, refresh and per-scope token supply */
-import { FirstPartyRefreshTokenSchema, UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
+import {
+  FirstPartyRefreshTokenSchema,
+  UTS_REFRESH_TOKEN_PREFIX,
+  encodeBase64Url,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { TestContext } from 'vitest';

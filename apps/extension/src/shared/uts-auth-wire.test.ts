@@ -190,7 +190,9 @@ describe('browser authorization', () => {
       scope: EXTENSION_UTS_SCOPE_LIST.join(' '),
       state: nonceMatcher,
     });
-    expect(sent.searchParams.getAll('resource')).toStrictEqual([...targetResources(dev, EXTENSION_UTS_SCOPE_LIST)]);
+    expect(sent.searchParams.getAll('resource')).toStrictEqual([
+      ...targetResources(dev, EXTENSION_UTS_SCOPE_LIST),
+    ]);
     expect(sent.searchParams.get('state')).not.toBe(result.code_verifier);
     expect(result).toMatchObject({ code, redirect_uri: chrome });
   });
@@ -200,7 +202,9 @@ describe('browser authorization', () => {
     const { sent } = await authorizationUrl(production, redirect);
     expect(`${sent.origin}${sent.pathname}`).toBe(`${production.issuer}/authorize`);
     expect(sent.searchParams.get('redirect_uri')).toBe(redirect);
-    expect(sent.searchParams.getAll('resource')).toStrictEqual([...targetResources(production, EXTENSION_UTS_SCOPE_LIST)]);
+    expect(sent.searchParams.getAll('resource')).toStrictEqual([
+      ...targetResources(production, EXTENSION_UTS_SCOPE_LIST),
+    ]);
   });
 
   it('refuses the other environment’s callback identity before launching a browser', async () => {
@@ -285,7 +289,9 @@ describe('token exchange per environment', () => {
     expect(minted.account.subject).toBe(subject);
     expect([...minted.tokens.keys()]).toStrictEqual([...EXTENSION_UTS_SCOPE_LIST]);
     expect(issuer.requests.map(request => request.url)).toStrictEqual([`${dev.issuer}/token`]);
-    expect(issuer.requests[0]?.body.getAll('resource')).toStrictEqual([...targetResources(dev, EXTENSION_UTS_SCOPE_LIST)]);
+    expect(issuer.requests[0]?.body.getAll('resource')).toStrictEqual([
+      ...targetResources(dev, EXTENSION_UTS_SCOPE_LIST),
+    ]);
     expect(issuer.requests[0]?.body.get('scope')).toBe(EXTENSION_UTS_SCOPE_LIST.join(' '));
   });
 

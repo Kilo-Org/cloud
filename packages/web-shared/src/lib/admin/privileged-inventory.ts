@@ -604,6 +604,7 @@ const restEntries: PrivilegedInventoryEntry[] = [
     id: 'rest.appShell.handoffStart',
     surface: 'rest',
     route: '/app-shell/handoff/start',
+    read: 'support_read',
     write: 'support_write',
     target: 'organization',
   },

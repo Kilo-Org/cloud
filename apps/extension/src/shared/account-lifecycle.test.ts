@@ -54,7 +54,7 @@ describe('account lifecycle markers', () => {
 describe('legacy ownership', () => {
   it('reads the device-code claim from the token without sending it', () => {
     /* `generateApiToken` signs exactly this shape for a device-code extension token. */
-    expect(legacyAccountId(jwtWith({ kiloUserId: 'user-1', apiTokenPepper: 'pepper' }))).toBe(
+    expect(legacyAccountId(jwtWith({ apiTokenPepper: 'pepper', kiloUserId: 'user-1' }))).toBe(
       'user-1'
     );
     expect(legacyAccountId(jwtWith({ user_id: 'user-2' }))).toBe('user-2');

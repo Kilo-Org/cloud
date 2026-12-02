@@ -32,13 +32,13 @@ describe('account storage on sign-out', () => {
     const endpoints = { endpoints: [{ hubId: 'hub', key: 'key', ws: 'ws://127.0.0.1:1' }] };
     const { local, storage } = createLocalStorage({
       analyticsLastActiveDay: '2026-11-19:marker',
+      kiloAccountCleanup: { grant: 'grant-1', mode: 'clear', reason: 'signout' },
+      kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
       kiloAgentConversation: { events: [] },
       kiloAgentConversations: { conversations: [] },
       kiloAgentDrafts: {},
       kiloAgentMemories: [],
       kiloAgentWorkflows: [],
-      kiloAccountCleanup: { grant: 'grant-1', mode: 'clear', reason: 'signout' },
-      kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
       kiloAuth: { token: 'token-1', userEmail: 'user@kilo.ai' },
       kiloLegacyRetirement: true,
       'kiloUnclaimed:user-1:kiloAgentConversations': { conversations: [] },
@@ -61,9 +61,9 @@ describe('account storage on sign-out', () => {
       kiloAccountCleanup: { grant: 'grant-1', mode: 'clear', reason: 'signout' },
       kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
       kiloLegacyRetirement: true,
-      'kiloUnclaimed:user-1:kiloAgentConversations': { conversations: [] },
       kiloLocalAgentEndpoints: endpoints,
       kiloLocalAgentSettings: { enabled: true },
+      'kiloUnclaimed:user-1:kiloAgentConversations': { conversations: [] },
     });
   });
 

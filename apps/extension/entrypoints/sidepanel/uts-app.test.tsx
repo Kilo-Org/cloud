@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-/* eslint-disable jest/no-hooks, require-await, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/require-top-level-describe -- The fixture mocks stand in for the panel's modules, and each test resets their state. */
+/* eslint-disable jest/no-hooks, require-await, vitest/no-hooks, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title, vitest/prefer-expect-resolves, vitest/prefer-called-with, vitest/require-top-level-describe -- The fixture mocks stand in for the panel's modules, and each test resets their state. */
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';

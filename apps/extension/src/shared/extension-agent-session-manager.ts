@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- factory function assembles all SDK callbacks; splitting would scatter related transport logic across files */
-import type { CreateTRPCClient } from '@trpc/client';
+import type { inferRouterProxyClient } from '@trpc/client';
 import { z } from 'zod';
 import { createBrowserLifecycleHooks, createSessionManager } from '@kilocode/cloud-agent-sdk';
 import type {
@@ -52,7 +52,7 @@ const ACTIVE_HISTORY_LIVENESS_GRACE_READS = 3;
 
 const skipBatchOptions = { context: { skipBatch: true } } as const;
 
-type TrpcClient = CreateTRPCClient<MobileRouter>;
+type TrpcClient = inferRouterProxyClient<MobileRouter>;
 
 /** Shape of the paged `getSessionMessagesPage` query result. */
 type SessionMessagesPageResult = Awaited<

@@ -67,7 +67,7 @@ describe('createExtensionTrpcClient', () => {
 
     const client = createExtensionTrpcClient({
       apiBaseUrl: FAKE_BASE_URL,
-      credential: credentialWith(async () => 'my-token'),
+      credential: credentialWith(() => Promise.resolve('my-token')),
     });
 
     await client['cloudAgentNext']['sendMessage'].mutate(PROMPT_PAYLOAD);
@@ -81,7 +81,7 @@ describe('createExtensionTrpcClient', () => {
 
     const client = createExtensionTrpcClient({
       apiBaseUrl: `${FAKE_BASE_URL}/`,
-      credential: credentialWith(async () => 'my-token'),
+      credential: credentialWith(() => Promise.resolve('my-token')),
     });
 
     await client['cloudAgentNext']['sendMessage'].mutate(PROMPT_PAYLOAD);
@@ -92,7 +92,7 @@ describe('createExtensionTrpcClient', () => {
 
   it('sends the write scope token for a Cloud Agent mutation', async () => {
     respondWithTRPCResult({ ok: true });
-    const credential = credentialWith(async () => 'my-bearer-token');
+    const credential = credentialWith(() => Promise.resolve('my-bearer-token'));
 
     const client = createExtensionTrpcClient({ apiBaseUrl: FAKE_BASE_URL, credential });
 
@@ -106,7 +106,7 @@ describe('createExtensionTrpcClient', () => {
 
   it('sends the read scope token for a Cloud Agent query', async () => {
     respondWithTRPCResult({ sessions: [] });
-    const credential = credentialWith(async () => 'read-token');
+    const credential = credentialWith(() => Promise.resolve('read-token'));
 
     const client = createExtensionTrpcClient({ apiBaseUrl: FAKE_BASE_URL, credential });
 
@@ -120,7 +120,7 @@ describe('createExtensionTrpcClient', () => {
   it('sends the preference scopes for their own procedures', async () => {
     respondWithTRPCResult({ favorites: [], lastSelected: null });
     respondWithTRPCResult({ success: true });
-    const credential = credentialWith(async scope => `${scope}-token`);
+    const credential = credentialWith(scope => Promise.resolve(`${scope}-token`));
 
     const client = createExtensionTrpcClient({ apiBaseUrl: FAKE_BASE_URL, credential });
 
@@ -138,9 +138,9 @@ describe('createExtensionTrpcClient', () => {
     respondWithTRPCResult({ ok: true });
 
     let callCount = 0;
-    const credential = credentialWith(async () => {
+    const credential = credentialWith(() => {
       callCount += 1;
-      return `token-${callCount}`;
+      return Promise.resolve(`token-${callCount}`);
     });
 
     const client = createExtensionTrpcClient({ apiBaseUrl: FAKE_BASE_URL, credential });

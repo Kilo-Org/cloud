@@ -878,9 +878,9 @@ export const AgentChatPanel = ({
         toRemoteMcpToolCallEvents: toolCalls =>
           toRemoteMcpToolCallEvents(toolCalls, remoteMcpRoutes),
         token: gatewayToken,
-        webSearchToken,
         updateAssistantMessage: runState.updateRunAssistantMessage,
         updateThinkingBlock: runState.updateRunThinkingBlock,
+        webSearchToken,
         workflowToolContext: {
           allowWorkflowsInSafeMode,
           claimTab: (tabId, caller) =>

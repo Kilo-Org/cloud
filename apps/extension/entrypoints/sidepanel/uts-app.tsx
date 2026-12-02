@@ -52,16 +52,17 @@ async function operate(
  * again, so leaving it behind only keeps a dead secret on disk. Removal is retried on every
  * signed-in check because a storage failure is not a reason to hide a working session.
  */
-async function retireLegacyCredential(): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      await clearStoredAuth(storage);
+async function retireLegacyCredential(attempt = 0): Promise<void> {
+  try {
+    await clearStoredAuth(storage);
+  } catch {
+    if (attempt >= 2) {
       return;
-    } catch {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 500);
-      await promise;
     }
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 500);
+    await promise;
+    await retireLegacyCredential(attempt + 1);
   }
 }
 
@@ -76,6 +77,16 @@ function ActionButton({ children, onClick }: ActionButtonProps): JSX.Element {
       {children}
     </button>
   );
+}
+
+function signedOutDetail(
+  reason: UtsAuthFailure | undefined,
+  legacyDetected: boolean
+): string | undefined {
+  if (reason !== undefined) {
+    return failureText[reason];
+  }
+  return legacyDetected ? 'Your old sign-in no longer works. Reconnect with your Kilo account.' : undefined;
 }
 
 interface Content {
@@ -113,12 +124,7 @@ function phaseContent(
             {legacyDetected ? 'Reconnect to Kilo' : 'Sign in'}
           </ActionButton>
         ),
-        detail:
-          phase.reason === undefined
-            ? legacyDetected
-              ? 'Your old sign-in no longer works. Reconnect with your Kilo account.'
-              : undefined
-            : failureText[phase.reason],
+        detail: signedOutDetail(phase.reason, legacyDetected),
         heading: legacyDetected ? 'Reconnect to Kilo' : 'Sign in to Kilo',
       };
     }
@@ -222,9 +228,10 @@ export function UtsApp({
   }, [phase, run]);
 
   if (phase.kind === 'signedIn') {
+    const auth = { token: `uts:${phase.subject}`, userEmail: phase.email };
     return (
       <SignedInView
-        auth={{ token: `uts:${phase.subject}`, userEmail: phase.email }}
+        auth={auth}
         credential={utsCredential(target, phase.subject)}
         onSignOut={() => {
           run('signingOut');

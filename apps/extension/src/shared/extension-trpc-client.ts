@@ -1,11 +1,11 @@
 import { createTRPCClient, httpLink } from '@trpc/client';
-import type { CreateTRPCClient } from '@trpc/client';
+import type { inferRouterProxyClient } from '@trpc/client';
 import type { MobileRouter } from '@kilocode/trpc/mobile';
 import { trpcScopeFor } from './account-credential';
 import type { AccountCredential } from './account-credential';
 
 /** The client type the panel's Agents surface consumes. */
-export type ExtensionTrpcClient = CreateTRPCClient<MobileRouter>;
+export type ExtensionTrpcClient = inferRouterProxyClient<MobileRouter>;
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 

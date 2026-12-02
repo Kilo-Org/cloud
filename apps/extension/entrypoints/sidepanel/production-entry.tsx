@@ -26,27 +26,25 @@ export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX
 
   const evaluate = useCallback(
     async (active: { current: boolean }): Promise<void> => {
-      let hasUtsSession: boolean;
-      try {
-        hasUtsSession = (await readSession(target.environment)) !== undefined;
-      } catch {
+      const hasUtsSession = await readSession(target.environment).then(
+        (session): boolean | 'unreadable' => session !== undefined,
+        (): 'unreadable' => 'unreadable'
+      );
+      if (hasUtsSession === 'unreadable') {
         if (active.current) {
           setEntry({ kind: 'unreadable' });
         }
         return;
       }
-      let legacyAuth: unknown;
-      try {
-        legacyAuth = await loadStoredAuth(storage);
-      } catch {
-        // The legacy token is never read for a decision about the account; only its presence
-        // changes the reconnect copy. An unreadable key is treated as absent.
-        legacyAuth = undefined;
-      }
+      /*
+       * The legacy token is never read for a decision about the account; only its presence
+       * changes the reconnect copy. An unreadable key is treated as absent.
+       */
+      const legacyAuth = await loadStoredAuth(storage).catch(() => undefined);
       if (active.current) {
-        setEntry(hasUtsSession ? { kind: 'next', legacyDetected: false } : {
+        setEntry({
           kind: 'next',
-          legacyDetected: legacyAuth !== undefined,
+          legacyDetected: hasUtsSession ? false : legacyAuth !== undefined,
         });
       }
     },

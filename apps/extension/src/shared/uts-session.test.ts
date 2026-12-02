@@ -1,5 +1,6 @@
 import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import type { TestContext } from 'vitest';
 import { checkUtsSession, signInUts, signOutUts, utsAccessToken } from './uts-session';
 import type { UtsSessionStatus } from './uts-session';
@@ -148,6 +149,7 @@ function lockRequest(
 }
 
 const sessions = new Map<string, Awaited<ReturnType<typeof readSession>>>();
+const attributesSchema = z.object({ aud: z.string(), scope: z.string() }).loose();
 
 function setup(context: TestContext): void {
   vi.resetAllMocks();
@@ -240,12 +242,13 @@ describe('extension account session commitment', () => {
     const gateway = await utsAccessToken(dev, 'kilo-gateway:inference', new AbortController().signal);
 
     expect(network.urls.length).toBe(requestsAfterSignIn);
-    const payload = JSON.parse(
-      Buffer.from(gateway.split('.')[1] ?? '', 'base64url').toString('utf8')
-    ) as { aud: string; scope: string };
-    expect(payload).toStrictEqual(
-      expect.objectContaining({ aud: 'kilo-gateway', scope: 'kilo-gateway:inference' })
+    const payload = attributesSchema.parse(
+      JSON.parse(Buffer.from(gateway.split('.')[1] ?? '', 'base64url').toString('utf8'))
     );
+    expect(payload).toStrictEqual({
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+    });
   });
 
   it('refreshes at the selected environment’s issuer only', async context => {

@@ -180,7 +180,7 @@ export const useModelPreferences = ({
         setToggleError(next.toggleError);
       });
     },
-    [auth.token, credential, keyFingerprint, queryClient, queryKey, status]
+    [credential, keyFingerprint, queryClient, queryKey, status]
   );
 
   return {

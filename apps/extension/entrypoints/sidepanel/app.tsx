@@ -1,3 +1,4 @@
+/* eslint-disable import/max-dependencies -- the release entry composes the panel, its auth states and the account stores */
 import { browser, storage } from '#imports';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';

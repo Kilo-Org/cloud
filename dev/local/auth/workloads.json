@@ -21,6 +21,7 @@
   "security-auto-analysis": { "secrets": [], "scopes": ["web:security-notifications.lifecycle"] },
   "cloudflare-security-sync": { "secrets": [], "scopes": ["web:security-notifications.dispatch"] },
   "session-ingest": { "secrets": ["SESSION_SHARE_JWT_SECRET"], "scopes": [] },
+  "session-sync": { "secrets": ["SESSION_SYNC_SECRET"], "scopes": [] },
   "user-data-export": { "secrets": [], "scopes": ["web:user-data-exports.ready"] },
   "cloud-agent-next": {
     "secrets": ["AGENT_ENV_VARS_PRIVATE_KEY"],

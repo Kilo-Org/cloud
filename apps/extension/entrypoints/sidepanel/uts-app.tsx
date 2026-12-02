@@ -96,6 +96,13 @@ function classifyOwnership({
   return legacyOwnership(legacyToken, subject);
 }
 
+const endedState = (status: UtsSessionStatus): AccountState =>
+  status.kind === 'signedOut'
+    ? { kind: 'signedOut', ...(status.reason === undefined ? {} : { reason: status.reason }) }
+    : status.kind === 'revocationPending'
+      ? { kind: 'revocationPending' }
+      : { canSignOut: true, kind: 'unavailable' };
+
 const signedInGrantId = (state: ViewState): string =>
   state.kind === 'signedIn' ? state.grant.grantId : '';
 
@@ -271,7 +278,11 @@ export function UtsApp({
    * stores are gone, and the marker written first makes a failed attempt or a restart resume here.
    */
   const runCleanup = useCallback(
-    async (reason: CleanupReason, forGrant: string, next: AccountState | null): Promise<void> => {
+    async (
+      reason: CleanupReason,
+      forGrant: string,
+      next: AccountState | null
+    ): Promise<boolean> => {
       update({ kind: 'cleaning', reason, retry: next });
       await Promise.resolve(markCleanup(storage, forGrant));
       try {
@@ -279,17 +290,18 @@ export function UtsApp({
         await clearCleanupMarker(storage);
         await Promise.resolve(storage.removeItem(ACCOUNT_OWNER_KEY));
       } catch {
-        // The cleaning state stays; Retry resumes it.
-        return;
+        // The cleaning state stays; Retry resumes it and no next state may mount.
+        return false;
       }
       if (reason === 'signout') {
         const revoked = await signOutUts(target).catch(
           () => ({ kind: 'revocationPending' }) as const
         );
         update(revoked.kind === 'signedOut' ? revoked : { kind: 'revocationPending' });
-        return;
+        return true;
       }
       update(next ?? { kind: 'signedOut' });
+      return true;
     },
     [queryClient, target]
   );
@@ -324,7 +336,9 @@ export function UtsApp({
           previous.grant.grantId === grant.grantId;
         const mustResumeCleanup = pending !== null && !sameAsPanel;
         if (mustResumeCleanup) {
-          await runCleanup('switch', pending, signedInState(status));
+          if ((await runCleanup('switch', pending, signedInState(status))) === false) {
+            return;
+          }
           await claimGrant(storage, grant);
           if (await readLegacyRetirementPending(storage)) {
             await retireLegacy();
@@ -349,7 +363,9 @@ export function UtsApp({
         });
         if (ownership === 'different' || ownership === 'same') {
           if (ownership === 'different') {
-            await runCleanup('switch', owner?.grantId ?? '', null);
+            if ((await runCleanup('switch', owner?.grantId ?? '', null)) === false) {
+              return;
+            }
             await claimGrant(storage, grant);
             update(signedInState(status));
             return;
@@ -358,7 +374,9 @@ export function UtsApp({
         } else if (ownership === 'unknown' && legacyRef.current) {
           // The returning account cannot be identified without sending its credential: keep the
           // data, under a key no signed-in surface reads.
-          await runCleanup('switch', '', null);
+          if ((await runCleanup('switch', '', null)) === false) {
+            return;
+          }
           await isolateAccountStorage(storage, status.subject);
           await claimGrant(storage, grant);
           update(signedInState(status));
@@ -385,7 +403,7 @@ export function UtsApp({
       const reason: CleanupReason =
         status.kind === 'signedOut' && status.reason === 'expired' ? 'expired' : 'absent';
       if (hadGrant) {
-        await runCleanup(reason, '', { ...status } as AccountState);
+        await runCleanup(reason, storedOwner?.grantId ?? '', endedState(status));
         return;
       }
       update(status as AccountState);

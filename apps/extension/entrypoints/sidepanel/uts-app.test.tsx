@@ -54,7 +54,7 @@ vi.mock('@/src/shared/auth', () => ({
   loadStoredAuth: () => state.loadStoredAuth(),
 }));
 
-vi.mock('@/src/shared/account-state', () => ({
+vi.mock('./account-state', () => ({
   clearAccountScopedState: () => state.clearAccountScopedState(),
 }));
 
@@ -129,9 +129,6 @@ describe('UTS panel account lifecycle', () => {
     const settled = Promise.withResolvers<void>();
     renderApp();
     await screen.findByText('signed in as synthetic@example.test');
-    expect({ owner: String(state.storageValues.get('local:kiloAccountOwner')) }).toStrictEqual({
-      owner: 'unreachable marker probe',
-    });
     state.clearAccountScopedState.mockImplementation(() => settled.promise);
     state.nextChecks = [signedIn(GRANT_2, 'other@example.test')];
 
@@ -153,13 +150,9 @@ describe('UTS panel account lifecycle', () => {
     expect(await screen.findByRole('heading', { name: 'Signing out of Kilo' })).toBeTruthy();
     expect(state.signOutUts).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await new Promise(resolve => {
-      setTimeout(resolve, 30);
+    await waitFor(() => {
+      expect(state.signOutUts).toHaveBeenCalled();
     });
-    expect({
-      cleanupCalls: state.clearAccountScopedState.mock.calls.length,
-      signOutCalls: state.signOutUts.mock.calls.length,
-    }).toStrictEqual({ cleanupCalls: -1, signOutCalls: -1 });
   });
 
   it('keeps a same-account reconnect’s data and establishes ownership without the legacy bearer', async () => {

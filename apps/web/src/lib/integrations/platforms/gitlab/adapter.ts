@@ -1229,8 +1229,11 @@ export async function findKiloWebhook(
   const normalizedTargetUrl = normalizeUrlForComparison(kiloWebhookUrl);
 
   const previousUrl = previousWebhookUrl && normalizeUrlForComparison(previousWebhookUrl);
-  const kiloWebhook = webhooks.find(hook => normalizeUrlForComparison(hook.url) === normalizedTargetUrl)
-    ?? (previousUrl ? webhooks.find(hook => normalizeUrlForComparison(hook.url) === previousUrl) : undefined);
+  const kiloWebhook =
+    webhooks.find(hook => normalizeUrlForComparison(hook.url) === normalizedTargetUrl) ??
+    (previousUrl
+      ? webhooks.find(hook => normalizeUrlForComparison(hook.url) === previousUrl)
+      : undefined);
 
   if (kiloWebhook) {
     logExceptInTest('[findKiloWebhook] Found existing Kilo webhook', {

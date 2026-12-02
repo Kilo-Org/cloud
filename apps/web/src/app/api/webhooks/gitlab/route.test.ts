@@ -78,7 +78,11 @@ function integration(overrides: Partial<GitLabWebhookIntegration> = {}): GitLabW
   };
 }
 
-function gitlabRequest(token: string | null, body: unknown = mergeRequestPayload(), query = ''): NextRequest {
+function gitlabRequest(
+  token: string | null,
+  body: unknown = mergeRequestPayload(),
+  query = ''
+): NextRequest {
   const headers = new Headers({ 'content-type': 'application/json' });
   headers.set('x-gitlab-event', 'Merge Request Hook');
   headers.set('x-gitlab-event-uuid', 'event-uuid-1');
@@ -119,10 +123,19 @@ describe('GitLab webhook route', () => {
   });
 
   it('authenticates the configured project against the instance that issued its hook', async () => {
-    const row = { ...integration(), platform: 'gitlab', metadata: { webhook_secret: WEBHOOK_SECRET } };
+    const row = {
+      ...integration(),
+      platform: 'gitlab',
+      metadata: { webhook_secret: WEBHOOK_SECRET },
+    };
     mockGetIntegrationById.mockResolvedValue(row);
     mockVerifyGitLabWebhookToken.mockImplementation((received, expected) => received === expected);
-    const token = deriveGitLabProjectWebhookToken(WEBHOOK_SECRET, row.id, 123, 'https://gitlab.com');
+    const token = deriveGitLabProjectWebhookToken(
+      WEBHOOK_SECRET,
+      row.id,
+      123,
+      'https://gitlab.com'
+    );
     const query = `?integration=${row.id}&project=123`;
 
     const accepted = await POST(gitlabRequest(token, mergeRequestPayload(), query));
@@ -139,9 +152,13 @@ describe('GitLab webhook route', () => {
   });
 
   it('rejects repeated project-routing parameters before looking up an integration', async () => {
-    const response = await POST(gitlabRequest(
-      WEBHOOK_SECRET, mergeRequestPayload(), `?integration=${integration().id}&project=123&project=123`
-    ));
+    const response = await POST(
+      gitlabRequest(
+        WEBHOOK_SECRET,
+        mergeRequestPayload(),
+        `?integration=${integration().id}&project=123&project=123`
+      )
+    );
     expect(response.status).toBe(401);
     expect(mockGetIntegrationById).not.toHaveBeenCalled();
     expect(mockFindGitLabIntegrationByWebhookToken).not.toHaveBeenCalled();

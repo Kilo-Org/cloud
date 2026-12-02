@@ -216,10 +216,12 @@ describe('project-bound GitLab webhook reviews', () => {
     const response = await handleMergeRequestCodeReview(payload, row, binding);
 
     expect(response.status).toBe(202);
-    expect(mockCreateCodeReview).toHaveBeenCalledWith(expect.objectContaining({
-      providerRepositoryId: `${instanceUrl}/-/projects/123`,
-      headRef: 'refs/merge-requests/42/head',
-    }));
+    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerRepositoryId: `${instanceUrl}/-/projects/123`,
+        headRef: 'refs/merge-requests/42/head',
+      })
+    );
   });
 
   it.each([

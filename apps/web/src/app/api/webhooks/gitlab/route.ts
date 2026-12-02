@@ -7,7 +7,10 @@ import {
   findGitLabIntegrationByWebhookToken,
   getIntegrationById,
 } from '@/lib/integrations/db/platform-integrations';
-import { deriveGitLabProjectWebhookToken, gitLabProjectWebhookQuery } from '@/lib/integrations/platforms/gitlab/project-webhook-auth';
+import {
+  deriveGitLabProjectWebhookToken,
+  gitLabProjectWebhookQuery,
+} from '@/lib/integrations/platforms/gitlab/project-webhook-auth';
 import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { z } from 'zod';
 import { handleMergeRequest } from '@/lib/integrations/platforms/gitlab/webhook-handlers';
@@ -53,15 +56,18 @@ export async function POST(request: NextRequest) {
       return new NextResponse('Unauthorized - Invalid webhook target', { status: 401 });
     }
 
-    const projectIntegration = target?.success ? await getIntegrationById(target.data.integration) : undefined;
-    const metadata = projectWebhookMetadata.safeParse(projectIntegration?.metadata);
-    const binding = target?.success && projectIntegration?.platform === PLATFORM.GITLAB && metadata.success
-      ? {
-          integration: projectIntegration,
-          projectId: target.data.project,
-          instanceUrl: normalizeGitLabInstanceUrl(metadata.data.gitlab_instance_url),
-        }
+    const projectIntegration = target?.success
+      ? await getIntegrationById(target.data.integration)
       : undefined;
+    const metadata = projectWebhookMetadata.safeParse(projectIntegration?.metadata);
+    const binding =
+      target?.success && projectIntegration?.platform === PLATFORM.GITLAB && metadata.success
+        ? {
+            integration: projectIntegration,
+            projectId: target.data.project,
+            instanceUrl: normalizeGitLabInstanceUrl(metadata.data.gitlab_instance_url),
+          }
+        : undefined;
     const integration = target?.success
       ? binding && metadata.success
         ? {
@@ -172,13 +178,16 @@ export async function POST(request: NextRequest) {
         });
         return NextResponse.json({ error: 'Invalid payload' }, { status: 400 });
       }
-      if (binding && (
-        parseResult.data.project.id !== binding.projectId ||
-        parseResult.data.object_attributes.target_project_id !== binding.projectId
-      )) {
-        return NextResponse.json({ error: 'Webhook target does not match merge request' }, { status: 403 });
+      if (
+        binding &&
+        (parseResult.data.project.id !== binding.projectId ||
+          parseResult.data.object_attributes.target_project_id !== binding.projectId)
+      ) {
+        return NextResponse.json(
+          { error: 'Webhook target does not match merge request' },
+          { status: 403 }
+        );
       }
-
 
       const action = parseResult.data.object_attributes.action || 'unknown';
 

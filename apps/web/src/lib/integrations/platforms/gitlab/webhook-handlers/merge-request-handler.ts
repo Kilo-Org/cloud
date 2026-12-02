@@ -19,8 +19,17 @@ import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { Owner } from '@/lib/code-reviews/core';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
-import { addReactionToMR, fetchGitLabMergeRequest, isMergeCommit, setCommitStatus } from '../adapter';
-import { buildGitLabPlatformRepositoryId, buildGitLabMergeRequestUrl, normalizeGitLabInstanceUrl } from '../instance-url';
+import {
+  addReactionToMR,
+  fetchGitLabMergeRequest,
+  isMergeCommit,
+  setCommitStatus,
+} from '../adapter';
+import {
+  buildGitLabPlatformRepositoryId,
+  buildGitLabMergeRequestUrl,
+  normalizeGitLabInstanceUrl,
+} from '../instance-url';
 import { z } from 'zod';
 import { resolveMergeRequestCheckoutRef } from './merge-request-checkout-ref';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
@@ -67,13 +76,19 @@ async function verifyProjectWebhookCheckout(
   const { object_attributes: mr, project } = payload;
   const projectPath = project.path_with_namespace.split('/');
   if (projectPath.some(segment => !segment || segment === '.' || segment === '..')) return false;
-  const canonicalUrl = buildGitLabMergeRequestUrl(binding.instanceUrl, project.path_with_namespace, mr.iid);
-  const provider = gitLabWebhookMergeRequestIdentity.safeParse(await fetchGitLabMergeRequest({
-    accessToken,
-    projectId: binding.projectId,
-    mrIid: mr.iid,
-    instanceUrl: binding.instanceUrl,
-  }));
+  const canonicalUrl = buildGitLabMergeRequestUrl(
+    binding.instanceUrl,
+    project.path_with_namespace,
+    mr.iid
+  );
+  const provider = gitLabWebhookMergeRequestIdentity.safeParse(
+    await fetchGitLabMergeRequest({
+      accessToken,
+      projectId: binding.projectId,
+      mrIid: mr.iid,
+      instanceUrl: binding.instanceUrl,
+    })
+  );
   if (!provider.success) return false;
   const detail = provider.data;
   return (
@@ -91,7 +106,6 @@ async function verifyProjectWebhookCheckout(
     mr.url === canonicalUrl
   );
 }
-
 
 export async function handleMergeRequestCodeReview(
   payload: MergeRequestPayload,
@@ -213,7 +227,10 @@ export async function handleMergeRequestCodeReview(
       : undefined;
     if (binding && boundAccessToken !== undefined) {
       if (!(await verifyProjectWebhookCheckout(payload, binding, headSha, boundAccessToken))) {
-        return NextResponse.json({ message: 'Merge request no longer matches webhook' }, { status: 200 });
+        return NextResponse.json(
+          { message: 'Merge request no longer matches webhook' },
+          { status: 200 }
+        );
       }
       if (!(await binding.claimDelivery())) {
         return NextResponse.json({ message: 'Duplicate event' }, { status: 200 });
@@ -237,7 +254,12 @@ export async function handleMergeRequestCodeReview(
         action: mr.action,
         check: async () => {
           if (binding && boundAccessToken) {
-            return isMergeCommit(boundAccessToken, mr.source_project_id, headSha, binding.instanceUrl);
+            return isMergeCommit(
+              boundAccessToken,
+              mr.source_project_id,
+              headSha,
+              binding.instanceUrl
+            );
           }
           const integrationForCheck = await getIntegrationById(integration.id);
           if (!integrationForCheck) return false;
@@ -298,7 +320,7 @@ export async function handleMergeRequestCodeReview(
     // Status cleanup must run before the duplicate-review return so
     // redeliveries still clean up stale statuses on superseded SHAs even
     // when the new review already exists.
-    const fullIntegration = binding?.integration ?? await getIntegrationById(integration.id);
+    const fullIntegration = binding?.integration ?? (await getIntegrationById(integration.id));
     const metadata = fullIntegration?.metadata as {
       gitlab_instance_url?: string;
     } | null;

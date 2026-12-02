@@ -93,15 +93,23 @@ describe('syncWebhooksForRepositories', () => {
     mockUpdateProjectWebhook.mockResolvedValueOnce(existing);
 
     const { result, updatedWebhooks } = await syncWebhooksForRepositories(
-      'token', webhook, [123], [123], { '123': { hook_id: 42, created_at: existing.created_at } }
+      'token',
+      webhook,
+      [123],
+      [123],
+      { '123': { hook_id: 42, created_at: existing.created_at } }
     );
 
     expect(result.updated).toEqual([{ projectId: 123, hookId: 42 }]);
     expect(updatedWebhooks['123']?.project_bound).toBe(true);
     expect(mockCreateProjectWebhook).not.toHaveBeenCalled();
     expect(mockUpdateProjectWebhook).toHaveBeenCalledWith(
-      'token', 123, 42, expect.stringContaining(`?integration=${integrationId}&project=123`),
-      expect.not.stringMatching(/^webhook-secret$/), 'https://gitlab.com'
+      'token',
+      123,
+      42,
+      expect.stringContaining(`?integration=${integrationId}&project=123`),
+      expect.not.stringMatching(/^webhook-secret$/),
+      'https://gitlab.com'
     );
   });
 

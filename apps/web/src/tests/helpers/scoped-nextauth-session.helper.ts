@@ -35,5 +35,8 @@ export async function scopedNextAuthSessionCookie(
     false
   );
   if (!response.ok) throw new Error(`Could not publish scoped session: ${response.status}`);
-  return response.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
+  return response.headers
+    .getSetCookie()
+    .map(value => value.split(';')[0])
+    .join('; ');
 }

@@ -214,12 +214,37 @@ describe('UTS browser session routes', () => {
     );
   });
 
+  test('a loopback navigation through the Next dev bind starts at the registered Web origin', async () => {
+    const path = '/api/auth/uts/start?callbackPath=/profile';
+    const url = `http://0.0.0.0:3000${path}`;
+    const headers = {
+      host: 'localhost:3000',
+      'x-forwarded-host': 'localhost:3000',
+      'x-forwarded-proto': 'http',
+    };
+    const bootstrap = await start(navigation(url, headers));
+    expect(bootstrap.status).toBe(303);
+    expect(bootstrap.headers.get('Location')).toBe(`${APP}${path}`);
+
+    const binding = firstPair(bootstrap.headers.getSetCookie()[0]);
+    const started = await start(navigation(url, { ...headers, cookie: binding }));
+    expect(started.status).toBe(303);
+    const location = new URL(started.headers.get('Location') ?? '');
+    expect(`${location.origin}${location.pathname}`).toBe('http://localhost:8800/authorize');
+    expect(location.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
+  });
+
   test('start refuses another origin and a navigation from another site', async () => {
     expect((await start(navigation('http://localhost:4000/api/auth/uts/start'))).status).toBe(403);
     expect(
       (await start(navigation(`${APP}/api/auth/uts/start`, { 'sec-fetch-site': 'cross-site' })))
         .status
     ).toBe(403);
+    const conflicting = await start(
+      navigation(`${APP}/api/auth/uts/start`, { 'x-forwarded-host': 'other.test' })
+    );
+    expect(conflicting.status).toBe(403);
+    expect(conflicting.headers.getSetCookie()).toEqual([]);
   });
 
   test('the callback publishes the scoped authority and binding cookies; a forged state does not', async () => {

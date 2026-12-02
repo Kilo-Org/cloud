@@ -37,7 +37,7 @@ export async function GET(request: NextRequest): Promise<Response> {
           text: 'A new sign-in is unavailable. Your current session has not ended.',
         });
   }
-  if (request.nextUrl.origin !== setup.appOrigin || !isSameOriginNavigation(request)) {
+  if (!isAppOriginRequest(setup, request, new URL(request.url)) || !isSameOriginNavigation(request)) {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
   const secure = setup.appOrigin.startsWith('https://');
@@ -65,9 +65,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         text: 'Your sign-in has changed. Reload the account page.',
       });
     }
-    if (isAppOriginRequest(setup, request, new URL(request.url))) {
-      expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
-    }
+    expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
     if (selected.kind === 'unbound') {
       return browserSessionResponse({
         status: 303,

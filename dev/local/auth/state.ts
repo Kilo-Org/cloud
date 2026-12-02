@@ -96,7 +96,10 @@ export function localFixtureValues(
           name,
           name === 'UTS_KILO_WEB_CLIENT_KEY'
             ? JSON.stringify(localWebJwk())
-            : readFileSync(privateFile(`${workload}.${name}`, () => syntheticValue(name)), 'utf8'),
+            : readFileSync(
+                privateFile(`${workload}.${name}`, () => syntheticValue(name)),
+                'utf8'
+              ),
         ])
       ),
     ])

@@ -28,10 +28,11 @@ const post = (url: string, token: string, data: unknown) =>
 const bundle = await post(`${stsOrigin}/v1/bundle`, web, {});
 assert.equal(bundle.status, 200, 'local STS reads the synthetic manager');
 const bundleBody = z
-  .object({ secrets: z.record(z.string(), z.unknown()) })
+  .object({ secrets: z.record(z.string(), z.object({ value: z.string() })) })
   .parse(await bundle.json());
 assert.deepEqual(Object.keys(bundleBody.secrets), ['UTS_KILO_WEB_CLIENT_KEY']);
-const signingKey = z.string().parse(bundleBody.secrets.UTS_KILO_WEB_CLIENT_KEY);
+const signingKey = bundleBody.secrets.UTS_KILO_WEB_CLIENT_KEY?.value;
+assert(signingKey, 'local STS serves the Web signing key');
 assert(
   z.object({ alg: z.literal('EdDSA'), use: z.literal('sig') }).safeParse(JSON.parse(signingKey))
     .success,

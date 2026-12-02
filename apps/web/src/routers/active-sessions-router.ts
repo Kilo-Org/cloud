@@ -9,6 +9,7 @@ import {
   fetchWithinBudget,
   readJsonWithinBudget,
   readTextWithinBudget,
+  untilAborted,
 } from '@/lib/bounded-service-fetch';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -325,7 +326,11 @@ async function mintInstancesReadToken(
     throw staleBrowserSession();
   }
 
-  const authority = await readBrowserAuthority(ctx.headersList.get('cookie'), SECURE_BROWSER);
+  const authority = await untilAborted(
+    readBrowserAuthority(ctx.headersList.get('cookie'), SECURE_BROWSER),
+    signal,
+    instancesReadUnavailable
+  );
   if (authority.kind === 'unavailable') throw instancesReadUnavailable();
   if (
     authority.kind !== 'current' ||

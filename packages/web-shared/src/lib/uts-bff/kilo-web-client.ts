@@ -208,6 +208,7 @@ export function createKiloWebClient(config: {
   const fetchImpl = config.fetch ?? fetch;
 
   async function readSigningKey(signal: AbortSignal): Promise<KiloWebOutcome<KiloWebSigningKey>> {
+    if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
     const expired = Promise.withResolvers<'timeout'>();
     signal.addEventListener('abort', () => expired.resolve('timeout'), { once: true });
     let key: KiloWebSigningKeyAnswer | 'timeout';
@@ -239,6 +240,7 @@ export function createKiloWebClient(config: {
     // budget tightens it.
     const timeout = AbortSignal.timeout(CALL_BUDGET_MS);
     const signal = outerSignal === undefined ? timeout : AbortSignal.any([timeout, outerSignal]);
+    if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
     const key = await readSigningKey(signal);
     if (key.kind !== 'ok') return key;
     const url = `${config.issuer}${path}`;

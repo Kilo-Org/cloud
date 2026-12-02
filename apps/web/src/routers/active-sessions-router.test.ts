@@ -1060,6 +1060,29 @@ describe('active-sessions-router', () => {
       expect(transport?.signal).toBeInstanceOf(AbortSignal);
     });
 
+    it('stops a stalled authority lookup at the shared deadline with no mint and no Worker call', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      const controller = new AbortController();
+      const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+      mockReadBrowserAuthority.mockImplementation(async () => {
+        controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+        await new Promise(resolve => setTimeout(resolve, 10));
+        return { kind: 'unbound' };
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      try {
+        const caller = await utsCaller();
+        await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+        });
+        expect(mockMintAccountToken).not.toHaveBeenCalled();
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        timeout.mockRestore();
+      }
+    });
+
     it('refuses without a live UTS browser authority and never falls back', async () => {
       process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockReadBrowserAuthority.mockResolvedValue({ kind: 'unbound' });

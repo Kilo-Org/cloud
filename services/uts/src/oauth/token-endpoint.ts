@@ -18,6 +18,7 @@ import { requestNetwork } from '../signin/network';
 import {
   type MintClient,
   type ScopeRegistry,
+  accountOnlyRefusal,
   clientScopeRefusal,
   orgScopeRefusal,
 } from '../scopes/policy';
@@ -277,6 +278,14 @@ export async function signMinted(
       'invalid_grant',
       400,
       'the grant names no organization, or another role, for its scopes'
+    );
+  }
+  if (accountOnlyRefusal(minted.scopes, minted.orgId, deps.scopes) !== null) {
+    console.error(JSON.stringify({ event: 'uts.token.account_scope_refused', client: clientId }));
+    return oauthError(
+      'invalid_grant',
+      400,
+      'the grant names an organization for an account-only scope'
     );
   }
   const nowMs = browserSession?.now() ?? Date.now();

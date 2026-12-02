@@ -64,6 +64,17 @@ it('returns the session deadline next to a minted account token', async () => {
   expect(sent?.get('include_session_deadline')).toBe('true');
 });
 
+it('rejects a pre-aborted caller signal before key work', async () => {
+  const fetchImpl = jest.fn();
+  const outcome = await clientWith('production', fetchImpl).mintAccountTokenWithDeadline(
+    HANDLE,
+    { scope: KILO_CHAT_USE_SCOPE },
+    AbortSignal.abort()
+  );
+  expect(outcome).toEqual({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
 it('opts in when touching a session and accepts a response from the previous issuer', async () => {
   const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
     expect(body).toBeInstanceOf(URLSearchParams);

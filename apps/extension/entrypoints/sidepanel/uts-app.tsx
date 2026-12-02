@@ -1,10 +1,11 @@
 /* eslint-disable import/max-dependencies, max-lines -- the release panel composes its auth states, the account stores and the signed-in surface */
-import { browser } from '#imports';
+import { browser, storage } from '#imports';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { clearAccountScopedState } from './account-state';
 import { utsCredential } from '@/src/shared/account-credential';
+import { clearStoredAuth } from '@/src/shared/auth';
 import type { StoredAuth } from '@/src/shared/auth';
 import type { UtsAuthFailure } from '@/src/shared/uts-auth-wire';
 import { sessionChanges } from '@/src/shared/uts-session-store';
@@ -25,6 +26,25 @@ const failureText = {
   issuer: 'Kilo sign-in is unavailable. Try again.',
   profile: 'Kilo could not confirm the account for this session.',
 } satisfies Record<UtsAuthFailure, string>;
+/*
+ * A confirmed UTS session retires the install's legacy device-code credential: it is never used
+ * again, so leaving it behind only keeps a dead secret on disk. A storage failure is retried and
+ * never blocks the session.
+ */
+async function retireLegacyCredential(attempt = 0): Promise<void> {
+  try {
+    await clearStoredAuth(storage);
+  } catch {
+    if (attempt >= 2) {
+      return;
+    }
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 500);
+    await promise;
+    await retireLegacyCredential(attempt + 1);
+  }
+}
+
 const buttonClassName =
   'h-9 rounded-md border border-border bg-surface-overlay px-3 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
 
@@ -209,6 +229,9 @@ export function UtsApp({
     async (status: UtsSessionStatus): Promise<void> => {
       if (identityChange(status, identity.current, legacyRef.current) === 'change') {
         await clearAccountScopedState(queryClient);
+      }
+      if (status.kind === 'signedIn' && legacyRef.current) {
+        await retireLegacyCredential();
       }
       identity.current = signedInIdentity(status);
       setPhase(status);

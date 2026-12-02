@@ -1146,6 +1146,11 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
+      {
+        snippet:
+          'scoped&&auth.user.is_admin&&isUtsStaffFederationEnabled()?{staffBrowser:bff.staffBrowserAuthority(setup,handle,session,scoped.generation)}:{}',
+        use: 'guard',
+      },
     ],
   },
   {

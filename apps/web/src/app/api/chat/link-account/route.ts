@@ -192,6 +192,10 @@ export async function GET(request: Request) {
   if (!access.ok) {
     return errorPage('Access Denied', access.error, 403);
   }
+  if (identity.platform === 'slack' && botGrantEnrollmentEnabled() && (
+    linkPayload.installation?.id !== access.integration.id ||
+    linkPayload.installation.organizationId !== access.integration.owned_by_organization_id
+  )) return errorPage('Link Expired', 'Return to the chat to request a new link.', 400);
 
   return page(
     'Link your Kilo account',
@@ -281,6 +285,10 @@ export async function POST(request: Request) {
   }
 
   if (identity.platform === 'slack' && botGrantEnrollmentEnabled()) {
+    if (linkPayload.installation?.id !== access.integration.id ||
+      linkPayload.installation.organizationId !== access.integration.owned_by_organization_id) {
+      return errorPage('Link Expired', 'Return to the chat to request a new link.', 400);
+    }
     const enrolled = await enrollBotGrant(request, {
       platform: 'slack',
       integrationId: access.integration.id,

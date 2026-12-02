@@ -50,7 +50,7 @@ async function link(request: NextRequest) {
   if (authFailedResponse) {
     const signInUrl = new URL('/users/sign_in', APP_URL);
     signInUrl.searchParams.set('callbackPath', `/github/link?token=${token}`);
-    return NextResponse.redirect(signInUrl);
+    return NextResponse.redirect(signInUrl, request.method === 'POST' ? 303 : 307);
   }
 
   const integration = await getPlatformIntegrationById(verifiedToken.platformIntegrationId).catch(
@@ -92,10 +92,11 @@ async function link(request: NextRequest) {
     new URL(GITHUB_CALLBACK_PATH, GITHUB_CALLBACK_BASE_URL).toString()
   );
   const state = await createGitHubBotLinkState(user.id, verifiedToken.installationId, '/github/link', appType, integration.id);
-  if (enroll) await rememberGitHubBotConsent(state);
+  if (enroll) await rememberGitHubBotConsent(state, integration.owned_by_organization_id);
   authorizeUrl.searchParams.set('state', state);
+  authorizeUrl.searchParams.set('scope', 'read:user');
 
-  return NextResponse.redirect(authorizeUrl);
+  return NextResponse.redirect(authorizeUrl, request.method === 'POST' ? 303 : 307);
 }
 
 export async function GET(request: NextRequest) {

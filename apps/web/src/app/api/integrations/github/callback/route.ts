@@ -145,7 +145,7 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
     return htmlPage('Link Failed', 'You are not the owner of this GitHub integration.', 403);
   }
 
-  if (botGrantEnrollmentEnabled() && (state.platformIntegrationId !== integration.id || !rawState || !(await consumeGitHubBotConsent(rawState)))) {
+  if (botGrantEnrollmentEnabled() && (state.platformIntegrationId !== integration.id || !rawState || !(await consumeGitHubBotConsent(rawState, integration.owned_by_organization_id)))) {
     return htmlPage('Link Failed', 'Request a fresh GitHub account link.', 400);
   }
 
@@ -200,7 +200,7 @@ export async function GET(request: NextRequest) {
     if (botGrantEnrollmentEnabled() && request.nextUrl.origin === 'https://app.kilocode.ai' &&
       request.nextUrl.origin !== new URL(APP_URL).origin && searchParams.has('code') &&
       (await verifyGitHubBotLinkState(rawState)) !== null) {
-      return NextResponse.redirect(new URL(`${request.nextUrl.pathname}${request.nextUrl.search}`, APP_URL));
+      return NextResponse.redirect(new URL(`/api/integrations/github/callback${request.nextUrl.search}`, APP_URL), { headers: { 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' } });
     }
     let rejectionReason: InstallStateRejectionReason | 'missing' = 'missing';
 

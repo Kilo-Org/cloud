@@ -16,7 +16,7 @@ import {
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 
 type BrowserReadContext = Pick<
   TRPCContext,
@@ -63,9 +63,10 @@ async function createScopedBrowserQuery<Scope extends keyof BrowserReadProcedure
   const origin = setup && resourceOriginOf(setup.environment, CLOUD_AGENT_NEXT_AUDIENCE);
   if (setup === null || origin === null) throw unavailable();
 
-  const authority = await readBrowserAuthority(
-    headersList.get('cookie'),
-    NEXTAUTH_URL.startsWith('https://')
+  const authority = await untilAborted(
+    readBrowserAuthority(headersList.get('cookie'), NEXTAUTH_URL.startsWith('https://')),
+    signal,
+    unavailable
   );
   if (signal.aborted) throw unavailable();
   if (authority.kind === 'unavailable') throw unavailable();
@@ -80,7 +81,11 @@ async function createScopedBrowserQuery<Scope extends keyof BrowserReadProcedure
   if (!credential || !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)) {
     throw staleSession();
   }
-  const minted = await setup.client.mintAccountToken(credential.handle, { scope });
+  const minted = await untilAborted(
+    setup.client.mintAccountToken(credential.handle, { scope }),
+    signal,
+    unavailable
+  );
   if (signal.aborted) throw unavailable();
   if (minted.kind === 'invalid_session') throw staleSession();
   if (minted.kind !== 'ok') throw unavailable();

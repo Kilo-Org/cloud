@@ -726,14 +726,15 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     expect(mockLegacyMint).not.toHaveBeenCalled();
   });
 
-  it('rejects malformed Worker lineage before ancestry can use it', async () => {
+  it.each([
+    ['a malformed parent', { ...payload, parentCloudAgentSessionId: 42 }],
+    ['an empty response', {}],
+    ['a different session', { ...payload, sessionId: PARENT_SESSION_ID }],
+    ['a different user', { ...payload, userId: OTHER_USER_ID }],
+  ])('rejects %s before ancestry can use it', async (_case, data) => {
     await insertAnchor();
     await insertParent();
-    jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        Response.json({ result: { data: { ...payload, parentCloudAgentSessionId: 42 } } })
-      );
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ result: { data } }));
     const caller = createCaller(browser());
 
     await expect(

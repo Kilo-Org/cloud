@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 import { SignJWT } from 'jose';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import type { User } from '@kilocode/db/schema';
@@ -201,6 +202,58 @@ it('does not downgrade an authorized source whose browser session ended', async 
   mockMint.mockResolvedValue({ kind: 'invalid_session' });
   await expect(readFirstPageStreamState(ctx, null, sessionId)).rejects.toMatchObject({
     code: 'UNAUTHORIZED',
+  });
+  expect(mockLegacyMint).not.toHaveBeenCalled();
+});
+
+it.each(['authority lookup', 'token mint'] as const)(
+  'returns unavailable before a stalled %s completes',
+  async stage => {
+    const controller = new AbortController();
+    jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const dependency = stage === 'authority lookup' ? mockReadAuthority : mockMint;
+    const result = await dependency.getMockImplementation()?.();
+    const started = Promise.withResolvers<void>();
+    const stalled = Promise.withResolvers<unknown>();
+    dependency.mockImplementationOnce(() => {
+      started.resolve();
+      return stalled.promise;
+    });
+    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+    const read = readFirstPageStreamState(ctx, null, sessionId);
+    try {
+      await started.promise;
+      controller.abort();
+      await expect(Promise.race([read, setImmediate('still pending')])).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+    } finally {
+      stalled.resolve(result);
+    }
+    await setImmediate();
+    if (stage === 'authority lookup') expect(mockMint).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  }
+);
+
+it.each([
+  ['empty', {}],
+  [
+    'different session',
+    { ...session, sessionId: 'workspace_aac6a39c-070f-4fe2-9492-9ea257b81073' },
+  ],
+  ['different user', { ...session, userId: 'other-user' }],
+])('does not use stream metadata from a %s Worker response', async (_case, workerSession) => {
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async input =>
+    Response.json({
+      result: {
+        data: new URL(String(input)).pathname === '/trpc/getSession' ? workerSession : attempts,
+      },
+    })
+  );
+  await expect(readFirstPageStreamState(ctx, null, sessionId)).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
   });
   expect(mockLegacyMint).not.toHaveBeenCalled();
 });

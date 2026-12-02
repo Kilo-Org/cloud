@@ -9,9 +9,15 @@ import { createScopedSessionQueries } from './scoped-browser-read';
 type BrowserReadContext = Parameters<typeof createScopedSessionQueries>[0];
 const preparationAttemptsSchema = z.array(preparationAttemptPageSchema);
 const sessionParentSchema = baseGetSessionNextOutputSchema.pick({
+  sessionId: true,
+  userId: true,
   parentCloudAgentSessionId: true,
 });
-const sessionWatermarkSchema = baseGetSessionNextOutputSchema.pick({ latestEventId: true });
+const sessionWatermarkSchema = baseGetSessionNextOutputSchema.pick({
+  sessionId: true,
+  userId: true,
+  latestEventId: true,
+});
 
 export function usesPersonalUtsRuntimeRead(
   ctx: Pick<TRPCContext, 'scopedUtsBrowserSession'>,
@@ -37,13 +43,29 @@ function parseResult<T>(schema: z.ZodType<T>, result: unknown): T {
   return parsed.data;
 }
 
+function parseSessionResult<T extends { sessionId: string; userId: string }>(
+  schema: z.ZodType<T>,
+  result: unknown,
+  sessionId: string,
+  userId: string
+): T {
+  const session = parseResult(schema, result);
+  if (session.sessionId !== sessionId || session.userId !== userId) throw unavailable();
+  return session;
+}
+
 export async function readPersonalUtsSession(
   ctx: BrowserReadContext,
   cloudAgentSessionId: string,
   signal?: AbortSignal
 ) {
   const read = await createScopedSessionQueries(ctx, cloudAgentSessionId, unavailable, signal);
-  return parseResult(baseGetSessionNextOutputSchema, await read.getSession());
+  return parseSessionResult(
+    baseGetSessionNextOutputSchema,
+    await read.getSession(),
+    cloudAgentSessionId,
+    ctx.user.id
+  );
 }
 
 export async function readPersonalUtsSessionParent(
@@ -51,7 +73,12 @@ export async function readPersonalUtsSessionParent(
   cloudAgentSessionId: string
 ) {
   const read = await createScopedSessionQueries(ctx, cloudAgentSessionId, unavailable);
-  return parseResult(sessionParentSchema, await read.getSession()).parentCloudAgentSessionId;
+  return parseSessionResult(
+    sessionParentSchema,
+    await read.getSession(),
+    cloudAgentSessionId,
+    ctx.user.id
+  ).parentCloudAgentSessionId;
 }
 
 export async function readUtsFirstPageStreamState(
@@ -61,7 +88,11 @@ export async function readUtsFirstPageStreamState(
   const read = await createScopedSessionQueries(ctx, cloudAgentSessionId, unavailable);
   try {
     const [session, attempts] = await Promise.all([
-      read.getSession().then(result => parseResult(sessionWatermarkSchema, result)),
+      read
+        .getSession()
+        .then(result =>
+          parseSessionResult(sessionWatermarkSchema, result, cloudAgentSessionId, ctx.user.id)
+        ),
       read.getPreparationAttempts(),
     ]);
     const preparationAttempts = parseResult(preparationAttemptsSchema, attempts);

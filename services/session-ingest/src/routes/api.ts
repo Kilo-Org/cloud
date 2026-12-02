@@ -3,7 +3,12 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { sql, eq, and, inArray, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  cli_session_retirements,
+  cli_sessions_v2,
+  organization_memberships,
+  organizations,
+} from '@kilocode/db/schema';
 import {
   DEFAULT_KILO_SDK_MESSAGE_PAGE_SIZE,
   getSessionMessagesSchema,
@@ -58,11 +63,7 @@ import {
 import { signSessionShareToken } from '../services/session-share-token';
 import { requestContext } from '../request-context';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
-import {
-  logUnavailableSessionRetirement,
-  sessionRetirementForCreation,
-} from '../services/session-creation-fence';
-import { deleteScopeEnabled } from '../middleware/kilo-jwt-auth';
+import { sessionRetirementForCreation } from '../services/session-creation-fence';
 import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
 import { clearSessionLocalState } from '../services/session-local-state';
 import {
@@ -461,6 +462,10 @@ async function deletePersonalSessionTree(
           git_branch: cli_sessions_v2.git_branch,
           created_on_platform: cli_sessions_v2.created_on_platform,
         });
+      await tx
+        .insert(cli_session_retirements)
+        .values(tree.ids.map(sessionId => ({ session_id: sessionId })))
+        .onConflictDoNothing();
       const entries: SessionEraseEntry[] = tree.ids.map(sessionId => ({
         sessionId,
         generation: crypto.randomUUID(),
@@ -649,17 +654,13 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   const personalOnly = c.get('userBearer') === 'uts';
 
   const result = await db.transaction(async tx => {
-    if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
-      return { status: 'not_admitted' } as const;
-    }
-    const retirement = await sessionRetirementForCreation(tx, c.env, {
+    const retirement = await sessionRetirementForCreation(tx, {
       kiloUserId,
       sessionId: body.sessionId,
     });
     if (retirement.kind === 'retired') return { status: 'session_retired' } as const;
-    if (retirement.kind === 'unavailable') {
-      if (deleteScopeEnabled(c.env)) throw retirement.error;
-      logUnavailableSessionRetirement({ kiloUserId, sessionId: body.sessionId }, retirement.error);
+    if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
+      return { status: 'not_admitted' } as const;
     }
 
     const [createdRow] = await tx

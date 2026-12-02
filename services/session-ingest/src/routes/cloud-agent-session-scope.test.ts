@@ -36,6 +36,7 @@ vi.mock('@kilocode/worker-utils', async importOriginal => ({
 }));
 
 import { getWorkerDb } from '@kilocode/db/client';
+import { cli_session_retirements } from '@kilocode/db/schema';
 import {
   cloudAgentSessionScopeHeaders,
   cloudAgentSessionScopeV2Headers,
@@ -107,9 +108,13 @@ function makeDb(selectResults: unknown[][], insertResult: unknown[], updateResul
   const forConditions: SQL[] = [];
   const insertedValues: unknown[] = [];
   const selectConditions: SQL[] = [];
+  let selectedTable: unknown;
 
   const select = {
-    from: vi.fn(() => select),
+    from: vi.fn((table: unknown) => {
+      selectedTable = table;
+      return select;
+    }),
     where: vi.fn((condition: SQL) => {
       selectConditions.push(condition);
       return select;
@@ -120,7 +125,8 @@ function makeDb(selectResults: unknown[][], insertResult: unknown[], updateResul
       if (condition) forConditions.push(condition);
       return selectResults.shift() ?? [];
     }),
-    then: (resolve: (rows: unknown[]) => unknown) => resolve(selectResults.shift() ?? []),
+    then: (resolve: (rows: unknown[]) => unknown) =>
+      resolve(selectedTable === cli_session_retirements ? [] : (selectResults.shift() ?? [])),
   };
   const update = {
     set: vi.fn(values => {

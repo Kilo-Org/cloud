@@ -7392,6 +7392,17 @@ export const cli_sessions_v2 = pgTable(
 export type CliSessionV2 = typeof cli_sessions_v2.$inferSelect;
 export type NewCliSessionV2 = typeof cli_sessions_v2.$inferInsert;
 
+/**
+ * Retired personal Session Ingest IDs. Appended by the transaction that commits
+ * a scoped personal delete, under the per-ID retirement fence, and read by
+ * every creator under that same fence. A retired ID therefore refuses
+ * recreation even when its Durable Object cannot answer. Nothing removes a row.
+ */
+export const cli_session_retirements = pgTable('cli_session_retirements', {
+  session_id: text().primaryKey(),
+  retired_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+});
+
 export const cloud_agent_pr_watches = pgTable(
   'cloud_agent_pr_watches',
   {

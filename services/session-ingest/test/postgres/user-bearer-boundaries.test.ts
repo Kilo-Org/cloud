@@ -7,7 +7,7 @@ import {
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { SESSION_INGEST_DELETE_SCOPE } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { app } from '../../src/app';
@@ -57,6 +57,7 @@ const {
     stalledRetireFor: new Map<string, Promise<void>>(),
     onRetireStart: new Map<string, () => void>(),
     beforeErase: new Map<string, () => Promise<void>>(),
+    failIsRetiredFor: new Set<string>(),
   };
   return {
     cache,
@@ -106,9 +107,10 @@ const {
     clearPendingErase: vi.fn(async (sessionId: string) => {
       manifests.delete(sessionId);
     }),
-    isRetired: vi.fn(
-      async (sessionId: string) => deleted.has(sessionId) || generations.has(sessionId)
-    ),
+    isRetired: vi.fn(async (sessionId: string) => {
+      if (ingestState.failIsRetiredFor.has(sessionId)) throw new Error('probe unavailable');
+      return deleted.has(sessionId) || generations.has(sessionId);
+    }),
     ingestState,
   };
 });
@@ -233,6 +235,7 @@ beforeEach(() => {
   ingestState.beforeSeal.clear();
   ingestState.afterSeal.clear();
   ingestState.beforeErase.clear();
+  ingestState.failIsRetiredFor.clear();
   ingestState.failRetireFor.clear();
   ingestState.failSealFor.clear();
   ingestState.stalledRetireFor.clear();
@@ -324,6 +327,13 @@ function taggedConnection(name: string) {
   const url = new URL(connectionString);
   url.searchParams.set('application_name', name);
   return url.toString();
+}
+
+function envWithLockTimeout(ms: number) {
+  const env = makeEnv();
+  const url = new URL(connectionString);
+  url.searchParams.set('options', `-c lock_timeout=${ms}ms`);
+  return { ...env, HYPERDRIVE: { ...env.HYPERDRIVE, connectionString: url.toString() } };
 }
 
 function deletionEnvFor(name: string) {
@@ -661,6 +671,76 @@ describe('Session Ingest personal browser deletion', () => {
     );
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ success: false, error: 'session_retired' });
+  });
+
+  it('refuses an ID with a committed retirement while the Durable Object cannot answer', async () => {
+    const id = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    await client.db.execute(sql`
+      INSERT INTO cli_session_retirements (session_id) VALUES (${id}) ON CONFLICT DO NOTHING
+    `);
+    ingestState.failIsRetiredFor.add(id);
+    const writeBearer = await mutationBearer('session-ingest:sessions.write');
+
+    const response = await request(
+      '/api/session',
+      writeBearer,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: id }),
+      },
+      makeEnv()
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ success: false, error: 'session_retired' });
+    await client.db.execute(sql`DELETE FROM cli_session_retirements WHERE session_id = ${id}`);
+  });
+
+  it('does not let a stalled retirement fence hold another session create for the same user', async () => {
+    const blocked = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const other = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const writeBearer = await mutationBearer('session-ingest:sessions.write');
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = client.db.transaction(async tx => {
+      await tx.execute(sql`
+        SELECT pg_advisory_xact_lock(
+          hashtextextended(jsonb_build_array('session-retirement', ${userId}::text, ${blocked}::text)::text, 0::bigint)
+        )
+      `);
+      held.resolve();
+      await release.promise;
+    });
+    await held.promise;
+    const create = (sessionId: string, env = makeEnv()) =>
+      request(
+        '/api/session',
+        writeBearer,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
+        },
+        env
+      );
+    try {
+      const slow = create(blocked);
+      expect((await create(other, envWithLockTimeout(300))).status).toBe(200);
+      release.resolve();
+      expect((await slow).status).toBe(200);
+    } finally {
+      release.resolve();
+      await holder;
+    }
+    await client.db
+      .delete(cli_sessions_v2)
+      .where(
+        and(
+          eq(cli_sessions_v2.kilo_user_id, userId),
+          inArray(cli_sessions_v2.session_id, [blocked, other])
+        )
+      );
   });
 
   it('resumes a partially erased delete instead of answering 404', async () => {

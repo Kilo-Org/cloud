@@ -1,3 +1,4 @@
+import { cli_session_retirements } from '@kilocode/db/schema';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Hono } from 'hono';
@@ -225,14 +226,21 @@ function makeDbFakes() {
 
   // Drizzle select chain: db.select({}).from(table).where().limit()
   const selectResult = vi.fn<() => Promise<unknown[]>>(async () => []);
+  const retirementResult = vi.fn<() => Promise<unknown[]>>(async () => []);
+  let selectedTable: unknown;
   const select = {
-    from: vi.fn(() => select),
+    from: vi.fn((table: unknown) => {
+      selectedTable = table;
+      return select;
+    }),
     leftJoin: vi.fn(() => select),
     where: vi.fn((_condition: unknown) => select),
     orderBy: vi.fn(() => select),
     limit: vi.fn(() => select),
     for: vi.fn(() => select),
-    then: vi.fn((resolve: (v: unknown) => unknown) => resolve(selectResult())),
+    then: vi.fn((resolve: (v: unknown) => unknown) =>
+      resolve(selectedTable === cli_session_retirements ? retirementResult() : selectResult())
+    ),
   };
 
   // Drizzle update chain: db.update(table).set({}).where().returning()
@@ -293,6 +301,7 @@ function makeDbFakes() {
       delete: deleteFn,
       deleteWhere: del.where,
       selectResult,
+      retirementResult,
       updateResult,
       deleteResult,
       executeResult,
@@ -377,12 +386,14 @@ describe('api routes', () => {
     expect(unshareRes.status).toBe(400);
   });
 
-  it('POST /session answers a conflict for an id the ingest plane rejects', async () => {
+  it('POST /session refuses an ID with a committed retirement', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
-    fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
-    const isDeleted = vi.fn(async () => true);
-    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted, isRetired: isDeleted } as never);
+    fns.retirementResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
+    const probe = vi.fn(async () => {
+      throw new Error('probe unavailable');
+    });
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted: probe, isRetired: probe } as never);
 
     const app = makeApiApp();
     const res = await app.fetch(
@@ -396,7 +407,6 @@ describe('api routes', () => {
 
     expect(res.status).toBe(409);
     await expect(res.json()).resolves.toEqual({ success: false, error: 'session_retired' });
-    expect(isDeleted).toHaveBeenCalledOnce();
     expect(fns.insert).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
@@ -502,7 +512,7 @@ describe('api routes', () => {
         status_updated_at: null,
       },
     ]);
-    const tombstone = vi.fn(async () => true).mockResolvedValueOnce(false);
+    const tombstone = vi.fn(async () => true);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       isDeleted: tombstone,
       isRetired: tombstone,
@@ -534,7 +544,7 @@ describe('api routes', () => {
     fns.delete.mockImplementation(() => {
       throw new Error('parent row is still referenced by descendants');
     });
-    const tombstone = vi.fn(async () => true).mockResolvedValueOnce(false);
+    const tombstone = vi.fn(async () => true);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       isDeleted: tombstone,
       isRetired: tombstone,
@@ -590,7 +600,7 @@ describe('api routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(isDeleted).toHaveBeenCalledTimes(2);
+    expect(isDeleted).toHaveBeenCalledTimes(1);
     expect(fns.delete).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).toHaveBeenCalledWith(
       expect.anything(),
@@ -621,7 +631,6 @@ describe('api routes', () => {
     const tombstone = vi.fn<() => Promise<boolean>>(async () => {
       throw new Error('DO unavailable');
     });
-    tombstone.mockResolvedValueOnce(false);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       isDeleted: tombstone,
       isRetired: tombstone,

@@ -112,15 +112,14 @@ async function handleV1Create(
   const kiloUserId = c.get('user_id');
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await db.transaction(async tx => {
-    if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
-      return { status: 'user_not_admitted' } as const;
-    }
-    const retirement = await sessionRetirementForCreation(tx, c.env, {
+    const retirement = await sessionRetirementForCreation(tx, {
       kiloUserId,
       sessionId: body.sessionId,
     });
-    if (retirement.kind === 'unavailable') throw retirement.error;
     if (retirement.kind === 'retired') return { status: 'session_deleted' } as const;
+    if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
+      return { status: 'user_not_admitted' } as const;
+    }
 
     const [root] = await tx
       .select({
@@ -319,15 +318,14 @@ async function handleV2Create(
   const kiloUserId = c.get('user_id');
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await db.transaction(async tx => {
-    if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
-      return { status: 'user_not_admitted' } as const;
-    }
-    const retirement = await sessionRetirementForCreation(tx, c.env, {
+    const retirement = await sessionRetirementForCreation(tx, {
       kiloUserId,
       sessionId: body.sessionId,
     });
-    if (retirement.kind === 'unavailable') throw retirement.error;
     if (retirement.kind === 'retired') return { status: 'session_deleted' } as const;
+    if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
+      return { status: 'user_not_admitted' } as const;
+    }
 
     const parentResolution = await resolveScopedCreateParent(tx, {
       kiloUserId,

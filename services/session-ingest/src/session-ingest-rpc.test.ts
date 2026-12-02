@@ -54,6 +54,7 @@ vi.mock('./ingest/metadata', () => ({ applyMetadataChanges: vi.fn() }));
 
 import { getWorkerDb } from '@kilocode/db/client';
 import {
+  cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_worktrees,
   organization_memberships,
@@ -461,7 +462,7 @@ function makeDbFakes(rows: MappingRow[]) {
   return { db, select, selectResult, whereCondition: () => whereCondition };
 }
 
-function makeRpc(db: ReturnType<typeof makeDbFakes>['db'], scopedDelete = false) {
+function makeRpc(db: ReturnType<typeof makeDbFakes>['db']) {
   vi.mocked(getWorkerDb).mockReturnValue(db as never);
   const ctx = {
     waitUntil: () => undefined,
@@ -469,9 +470,6 @@ function makeRpc(db: ReturnType<typeof makeDbFakes>['db'], scopedDelete = false)
   } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
   const env = {
     HYPERDRIVE: { connectionString: 'postgres://test' },
-    ...(scopedDelete
-      ? { USER_BEARER_ACCEPT: 'legacy-and-uts', SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' }
-      : {}),
   } as unknown as ConstructorParameters<typeof SessionIngestRPC>[1];
   return new SessionIngestRPC(ctx, env);
 }
@@ -480,6 +478,7 @@ function makeRootWriteDb(params: {
   created?: Record<string, unknown>;
   existing?: Record<string, unknown>;
   member?: boolean;
+  retired?: boolean;
 }) {
   const values = vi.fn(() => insert);
   const insert = {
@@ -510,7 +509,9 @@ function makeRootWriteDb(params: {
       resolve(
         selectedTable === organization_memberships && params.member !== false
           ? [{ id: 'membership' }]
-          : []
+          : selectedTable === cli_session_retirements && params.retired === true
+            ? [{ session_id: 'retired' }]
+            : []
       ),
   };
   const worktreeInsert = {
@@ -579,7 +580,7 @@ describe('createSessionForCloudAgent', () => {
     vi.mocked(getSessionIngestDO)
       .mockReset()
       .mockReturnValue({
-        isRetired: vi.fn(async () => false),
+        isDeleted: vi.fn(async () => false),
       } as never);
   });
 
@@ -992,7 +993,7 @@ describe('createSessionForCloudAgent', () => {
     const fake = makeRootWriteDb({ created: row });
     const rpc = makeRpc(fake.db as never);
     vi.mocked(getSessionIngestDO).mockReturnValue({
-      isRetired: vi.fn(async () => true),
+      isDeleted: vi.fn(async () => true),
     } as never);
 
     await expect(rpc.createSessionForCloudAgent(params)).resolves.toEqual({
@@ -1005,8 +1006,8 @@ describe('createSessionForCloudAgent', () => {
   it('refuses an unavailable clone destination before reading the source', async () => {
     const fake = makeRootWriteDb({ created: { session_id: params.sessionId } });
     const rpc = makeRpc(fake.db as never);
-    const isRetired = vi.fn(async () => true);
-    vi.mocked(getSessionIngestDO).mockReturnValue({ isRetired } as never);
+    const isDeleted = vi.fn(async () => true);
+    vi.mocked(getSessionIngestDO).mockReturnValue({ isDeleted } as never);
 
     await expect(
       rpc.createSessionForCloudAgent({
@@ -1014,11 +1015,11 @@ describe('createSessionForCloudAgent', () => {
         cloneFromKiloSessionId: 'ses_abcdefghijklmnopqrstuvwxyz',
       })
     ).resolves.toEqual({ status: 'rejected', code: 'session_retired' });
-    expect(isRetired).toHaveBeenCalledOnce();
+    expect(isDeleted).toHaveBeenCalledOnce();
     expect(fake.values).not.toHaveBeenCalled();
   });
 
-  it('refuses a destination retired between the early probe and the insert', async () => {
+  it('refuses an ID with a committed retirement', async () => {
     const row = {
       session_id: params.sessionId,
       kilo_user_id: params.kiloUserId,
@@ -1028,34 +1029,8 @@ describe('createSessionForCloudAgent', () => {
       parent_session_id: null,
       updated_at: '2026-01-01T00:00:00.000Z',
     };
-    const fake = makeRootWriteDb({ created: row });
-    const rpc = makeRpc(fake.db as never, true);
-    vi.mocked(getSessionIngestDO).mockReturnValue({
-      isRetired: vi.fn(async () => true).mockResolvedValueOnce(false),
-    } as never);
-
-    await expect(rpc.createSessionForCloudAgent(params)).resolves.toEqual({
-      status: 'rejected',
-      code: 'session_retired',
-    });
-    expect(fake.values).not.toHaveBeenCalled();
-  });
-
-  it('refuses a known tombstone even when scoped deletion is off', async () => {
-    const row = {
-      session_id: params.sessionId,
-      kilo_user_id: params.kiloUserId,
-      cloud_agent_session_id: params.cloudAgentSessionId,
-      cloud_agent_session_scope_id: params.cloudAgentSessionId,
-      organization_id: params.organizationId,
-      parent_session_id: null,
-      updated_at: '2026-01-01T00:00:00.000Z',
-    };
-    const fake = makeRootWriteDb({ created: row });
+    const fake = makeRootWriteDb({ created: row, retired: true });
     const rpc = makeRpc(fake.db as never);
-    vi.mocked(getSessionIngestDO).mockReturnValue({
-      isRetired: vi.fn(async () => true).mockResolvedValueOnce(false),
-    } as never);
 
     await expect(rpc.createSessionForCloudAgent(params)).resolves.toEqual({
       status: 'rejected',
@@ -1064,7 +1039,7 @@ describe('createSessionForCloudAgent', () => {
     expect(fake.values).not.toHaveBeenCalled();
   });
 
-  it('keeps root creation available on a DO probe outage when scoped deletion is off', async () => {
+  it('keeps root creation available on a DO probe outage', async () => {
     const fake = makeRootWriteDb({ created: { session_id: params.sessionId } });
     const rpc = makeRpc(fake.db as never);
     vi.mocked(getSessionIngestDO).mockReturnValue({

@@ -1099,7 +1099,11 @@ export class SessionIngestDO extends DurableObject<Env> {
             .delete(ingestMeta)
             .where(inArray(ingestMeta.key, ['metricsEmitted', 'closeReason']))
             .run();
-          await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS, expectedOrganizationId, true);
+          await this.scheduleAlarm(
+            Date.now() + INACTIVITY_TIMEOUT_MS,
+            expectedOrganizationId,
+            true
+          );
         } else {
           writeIngestMetaIfChanged(this.db, {
             key: 'closeReason',

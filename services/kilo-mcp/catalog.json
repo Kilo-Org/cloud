@@ -30564,6 +30564,7 @@
             "type": "object",
             "properties": {
               "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
                 "type": [
                   "number",
                   "string"
@@ -30952,6 +30953,7 @@
             "type": "object",
             "properties": {
               "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
                 "type": [
                   "number",
                   "string"
@@ -34742,6 +34744,7 @@
             "type": "object",
             "properties": {
               "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
                 "type": [
                   "number",
                   "string"
@@ -34963,6 +34966,7 @@
             "type": "object",
             "properties": {
               "repositoryId": {
+                "description": "GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.",
                 "type": [
                   "number",
                   "string"

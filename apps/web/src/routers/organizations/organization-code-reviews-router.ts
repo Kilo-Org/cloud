@@ -85,12 +85,11 @@ import {
   type CodeReviewStoredConfig,
 } from '@kilocode/app-shared/code-review';
 import {
-  excludedBaseBranchesForFullSave,
   excludedBaseBranchesInputSchema,
-  repositoryExcludedBaseBranchesForFullSave,
+  refineExclusionRepositoryIdsForPlatform,
   repositoryExcludedBaseBranchesFromStored,
   repositoryExcludedBaseBranchesInputSchema,
-  repositoryExcludedBaseBranchesToStored,
+  storedExclusionFieldsForWrite,
 } from '@/lib/code-reviews/core/branch-exclusion-config';
 
 const PlatformSchema = z.enum(['github', 'gitlab', 'bitbucket']).default('github');
@@ -169,6 +168,12 @@ const SaveReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   councilEnabledRepositoryIds: z.array(z.union([z.number(), z.string()])).optional(),
   // GitLab-specific: auto-configure webhooks
   autoConfigureWebhooks: z.boolean().optional().default(true),
+}).superRefine((value, ctx) => {
+  refineExclusionRepositoryIdsForPlatform(
+    value.platform,
+    value.repositoryExcludedBaseBranches,
+    ctx
+  );
 });
 
 // Field-merge PATCH schema for organization review agent configurations.
@@ -211,6 +216,12 @@ const PatchReviewConfigInputSchema = OrganizationIdInputSchema.extend({
   // GitLab-specific: only consulted when `selectedRepositoryIds` or
   // `selectedRepositoryDelta` is also present in the patch.
   autoConfigureWebhooks: z.boolean().optional(),
+}).superRefine((value, ctx) => {
+  refineExclusionRepositoryIdsForPlatform(
+    value.platform,
+    value.repositoryExcludedBaseBranches,
+    ctx
+  );
 });
 
 const CreateManualReviewJobInputSchema = OrganizationIdInputSchema.extend(
@@ -686,9 +697,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         const previousRepoIds =
           (previousConfig?.config as CodeReviewAgentConfig | undefined)?.selected_repository_ids ||
           [];
-        // An older or non-web client may omit the exclusion lists on a full save. Each omitted
-        // field keeps the previously stored value; only an explicit array replaces it.
-        const previousCfg = previousConfig?.config as CodeReviewAgentConfig | undefined;
         let selectedRepositoryIds = requireRepositoryIdsForPlatform(
           platform,
           input.selectedRepositoryIds
@@ -754,14 +762,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             selected_repository_ids: selectedRepositoryIds,
             manually_added_repositories: isBitbucket ? [] : input.manuallyAddedRepositories || [],
             repository_model_overrides: repositoryModelOverrides,
-            excluded_base_branches: excludedBaseBranchesForFullSave(
-              input.excludedBaseBranches,
-              previousCfg?.excluded_base_branches
-            ),
-            repository_excluded_base_branches: repositoryExcludedBaseBranchesForFullSave(
-              input.repositoryExcludedBaseBranches,
-              previousCfg?.repository_excluded_base_branches
-            ),
+            ...storedExclusionFieldsForWrite(input),
             council,
             council_enabled_repository_ids: input.councilEnabledRepositoryIds ?? [],
             disable_review_md: isBitbucket ? true : (input.disableReviewMd ?? true),
@@ -971,10 +972,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             modelSlug: o.model_slug,
             thinkingEffort: o.thinking_effort ?? null,
           })),
-          excludedBaseBranches: prevCfg.excluded_base_branches ?? [],
-          repositoryExcludedBaseBranches: repositoryExcludedBaseBranchesFromStored(
-            prevCfg.repository_excluded_base_branches
-          ),
           disableReviewMd: isBitbucket ? true : (prevCfg.disable_review_md ?? true),
           reviewGuidelineSourceRepositories: prevCfg.review_guideline_source_repositories ?? [],
           skipBotPullRequests: prevCfg.skip_bot_pull_requests ?? true,
@@ -1117,10 +1114,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             selected_repository_ids: effectiveSelectedRepositoryIds as Array<number | string>,
             manually_added_repositories: manuallyAddedRepositories,
             repository_model_overrides: repositoryModelOverrides,
-            excluded_base_branches: merged.excludedBaseBranches ?? [],
-            repository_excluded_base_branches: repositoryExcludedBaseBranchesToStored(
-              merged.repositoryExcludedBaseBranches ?? []
-            ),
+            ...storedExclusionFieldsForWrite(input),
             council,
             council_enabled_repository_ids: councilEnabledRepositoryIds,
             disable_review_md: disableReviewMd,

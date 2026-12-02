@@ -25,7 +25,9 @@ const ExcludedBaseBranchesSchema = z
   .superRefine(rejectDuplicateBranchNames);
 
 const RepositoryExcludedBaseBranchesEntryInputSchema = z.object({
-  repositoryId: z.union([z.number(), z.string()]),
+  repositoryId: z
+    .union([z.number(), z.string()])
+    .describe('GitHub/GitLab: numeric repository ID. Bitbucket: canonical lowercase UUID string.'),
   repoFullName: z.string().max(511),
   branches: z
     .array(ExcludedBaseBranchNameSchema)
@@ -56,7 +58,12 @@ const RepositoryExcludedBaseBranchesInputSchema = z
 /** Owner-wide target branches. Omission preserves the stored list; `[]` clears it. */
 export const excludedBaseBranchesInputSchema = ExcludedBaseBranchesSchema.optional();
 
-/** Per-repository target branches. Omission preserves the stored list; `[]` clears it. */
+/**
+ * Per-repository target branches. Omission leaves the stored list untouched (the DB conflict
+ * update copies the absent key under the write lock); `[]` clears it. Repository IDs must match
+ * the selected platform: numbers for GitHub and GitLab, canonical lowercase UUIDs for Bitbucket
+ * (see `refineExclusionRepositoryIdsForPlatform`, attached to each input schema).
+ */
 export const repositoryExcludedBaseBranchesInputSchema =
   RepositoryExcludedBaseBranchesInputSchema.optional();
 
@@ -80,24 +87,73 @@ export function repositoryExcludedBaseBranchesFromStored(
   }));
 }
 
-/**
- * The owner-wide list to persist from a FULL save. A client that omits the
- * field keeps the stored list; an explicit array, including `[]`, replaces it.
- */
-export function excludedBaseBranchesForFullSave(
-  input: string[] | undefined,
-  previous: string[] | undefined
-): string[] {
-  return input ?? previous ?? [];
-}
+export type BranchExclusionWriteFields = {
+  excluded_base_branches?: string[];
+  repository_excluded_base_branches?: RepositoryExcludedBaseBranchesEntry[];
+};
 
 /**
- * The per-repository list to persist from a FULL save, in stored shape. Omission
- * keeps the stored list; an explicit array, including `[]`, replaces it.
+ * The only stored exclusion fields a settings mutation supplies, in stored shape.
+ *
+ * An omitted field is absent from the result and is left untouched in the DB: the
+ * `ON CONFLICT DO UPDATE` in `agent-configs.ts` copies an absent exclusion key from
+ * the stored row under the write lock, so a save that read the row before a
+ * concurrent writer committed cannot overwrite that writer's list. An explicit
+ * field, including `[]`, is present and replaces the stored value.
+ *
+ * The mapper never reads a previous row, on full save or patch.
  */
-export function repositoryExcludedBaseBranchesForFullSave(
-  input: RepositoryExcludedBaseBranchesInput[] | undefined,
-  previous: RepositoryExcludedBaseBranchesEntry[] | undefined
-): RepositoryExcludedBaseBranchesEntry[] {
-  return input !== undefined ? repositoryExcludedBaseBranchesToStored(input) : (previous ?? []);
+export function storedExclusionFieldsForWrite(input: {
+  excludedBaseBranches?: string[] | undefined;
+  repositoryExcludedBaseBranches?: RepositoryExcludedBaseBranchesInput[] | undefined;
+}): BranchExclusionWriteFields {
+  return {
+    ...(input.excludedBaseBranches !== undefined
+      ? { excluded_base_branches: input.excludedBaseBranches }
+      : {}),
+    ...(input.repositoryExcludedBaseBranches !== undefined
+      ? {
+          repository_excluded_base_branches: repositoryExcludedBaseBranchesToStored(
+            input.repositoryExcludedBaseBranches
+          ),
+        }
+      : {}),
+  };
+}
+
+// Bitbucket normalizes its repository IDs to canonical lowercase UUIDs before the webhook
+// compares them exactly; GitHub and GitLab use numeric repository IDs. The platform rule is
+// enforced here so an unmatchable ID is refused with BAD_REQUEST instead of being stored.
+const CANONICAL_REPOSITORY_UUID = z
+  .string()
+  .uuid()
+  .refine(value => value === value.toLowerCase());
+
+/**
+ * Refines the exclusion repository IDs against the selected platform. The platform
+ * itself is already defaulted to GitHub by each input schema before this runs.
+ */
+export function refineExclusionRepositoryIdsForPlatform(
+  platform: string,
+  entries: Array<{ repositoryId: number | string }> | undefined,
+  ctx: z.RefinementCtx
+): void {
+  if (!entries) return;
+  for (const [index, entry] of entries.entries()) {
+    const valid =
+      platform === 'bitbucket'
+        ? typeof entry.repositoryId === 'string' &&
+          CANONICAL_REPOSITORY_UUID.safeParse(entry.repositoryId).success
+        : typeof entry.repositoryId === 'number';
+    if (!valid) {
+      ctx.addIssue({
+        code: 'custom',
+        message:
+          platform === 'bitbucket'
+            ? 'Bitbucket repository IDs must be canonical lowercase UUIDs'
+            : 'GitHub and GitLab repository IDs must be numbers',
+        path: [index, 'repositoryId'],
+      });
+    }
+  }
 }

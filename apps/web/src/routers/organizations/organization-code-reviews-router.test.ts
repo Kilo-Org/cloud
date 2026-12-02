@@ -24,6 +24,7 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
 // pulls in the real gitlab-service. Using global `jest` keeps the mocks hoisted.
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { createCallerForUser } from '@/routers/test-utils';
+import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getAgentConfig } from '@/lib/agent-config/db/agent-configs';
@@ -1350,6 +1351,39 @@ describe('organization review agent router: target branch exclusions', () => {
     autoConfigureWebhooks: false,
   };
 
+  // A canonical lowercase UUID with hex letters, as the Bitbucket webhook normalizes and compares
+  // exactly. The letters make an uppercased value genuinely noncanonical.
+  const BITBUCKET_REPO = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
+
+  function bitbucketReadiness() {
+    return {
+      connected: true,
+      ready: true,
+      integrationId: 'integration-id',
+      workspace: {
+        uuid: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        slug: 'acme',
+        displayName: 'Acme Workspace',
+      },
+      missingRequiredScopes: [],
+      repositoryCache: {
+        status: 'available' as const,
+        repositories: [{ id: BITBUCKET_REPO, fullName: 'acme/api' }],
+        syncedAt: '2026-06-24T08:00:00.000Z',
+      },
+    };
+  }
+
+  const baseBitbucketSave = {
+    platform: 'bitbucket' as const,
+    reviewStyle: 'balanced' as const,
+    focusAreas: [] as string[],
+    modelSlug: 'test-model',
+    repositorySelectionMode: 'selected' as const,
+    selectedRepositoryIds: [BITBUCKET_REPO],
+    autoConfigureWebhooks: false,
+  };
+
   it('round-trips trimmed names, same display names, and numeric vs string IDs', async () => {
     const { owner, organization } = await createFixtureOrganization();
     const caller = await createCallerForUser(owner.id);
@@ -1360,7 +1394,7 @@ describe('organization review agent router: target branch exclusions', () => {
       excludedBaseBranches: ['  release  '],
       repositoryExcludedBaseBranches: [
         { repositoryId: 17, repoFullName: 'acme/one', branches: [' main '] },
-        { repositoryId: '17', repoFullName: 'acme/one', branches: ['develop'] },
+        { repositoryId: 18, repoFullName: 'acme/one', branches: ['develop'] },
       ],
     });
 
@@ -1370,7 +1404,7 @@ describe('organization review agent router: target branch exclusions', () => {
         excluded_base_branches: ['release'],
         repository_excluded_base_branches: [
           { repository_id: 17, repo_full_name: 'acme/one', branches: ['main'] },
-          { repository_id: '17', repo_full_name: 'acme/one', branches: ['develop'] },
+          { repository_id: 18, repo_full_name: 'acme/one', branches: ['develop'] },
         ],
       })
     );
@@ -1382,7 +1416,7 @@ describe('organization review agent router: target branch exclusions', () => {
     expect(returned.excludedBaseBranches).toEqual(['release']);
     expect(returned.repositoryExcludedBaseBranches).toEqual([
       { repositoryId: 17, repoFullName: 'acme/one', branches: ['main'] },
-      { repositoryId: '17', repoFullName: 'acme/one', branches: ['develop'] },
+      { repositoryId: 18, repoFullName: 'acme/one', branches: ['develop'] },
     ]);
   });
 
@@ -1486,6 +1520,262 @@ describe('organization review agent router: target branch exclusions', () => {
     returned = await read();
     expect(returned.excludedBaseBranches).toEqual(['develop']);
     expect(returned.repositoryExcludedBaseBranches).toEqual([]);
+  });
+
+  it('accepts canonical Bitbucket UUIDs and rejects braced, uppercase or numeric IDs on save and patch', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue(bitbucketReadiness());
+    const caller = await createCallerForUser(owner.id);
+
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseBitbucketSave,
+      excludedBaseBranches: ['release'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: BITBUCKET_REPO, repoFullName: 'acme/api', branches: ['main'] },
+      ],
+    });
+
+    // A valid nonempty patch updates the stored entry.
+    await caller.organizations.reviewAgent.patchReviewConfig({
+      organizationId: organization.id,
+      platform: 'bitbucket',
+      repositoryExcludedBaseBranches: [
+        { repositoryId: BITBUCKET_REPO, repoFullName: 'acme/api', branches: ['develop'] },
+      ],
+    });
+    const stored = await getAgentConfig(organization.id, 'code_review', 'bitbucket');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        excluded_base_branches: ['release'],
+        repository_excluded_base_branches: [
+          { repository_id: BITBUCKET_REPO, repo_full_name: 'acme/api', branches: ['develop'] },
+        ],
+      })
+    );
+
+    const beforeRejections = stored?.config;
+    const invalidIds: Array<number | string> = [
+      `{${BITBUCKET_REPO}}`,
+      BITBUCKET_REPO.toUpperCase(),
+      17,
+    ];
+    for (const repositoryId of invalidIds) {
+      await expect(
+        caller.organizations.reviewAgent.saveReviewConfig({
+          organizationId: organization.id,
+          ...baseBitbucketSave,
+          repositoryExcludedBaseBranches: [
+            { repositoryId, repoFullName: 'acme/api', branches: ['main'] },
+          ],
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      await expect(
+        caller.organizations.reviewAgent.patchReviewConfig({
+          organizationId: organization.id,
+          platform: 'bitbucket',
+          repositoryExcludedBaseBranches: [
+            { repositoryId, repoFullName: 'acme/api', branches: ['main'] },
+          ],
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+
+    // The rejected calls left the durable settings exactly as the valid patch left them.
+    expect((await getAgentConfig(organization.id, 'code_review', 'bitbucket'))?.config).toEqual(
+      beforeRejections
+    );
+  });
+
+  it('rejects a string repository ID for the organization save and patch (default GitHub)', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    const stringIdEntry = { repositoryId: '17', repoFullName: 'acme/one', branches: ['main'] };
+
+    // The save omits the platform field entirely, so the schema default (GitHub) applies.
+    await expect(
+      caller.organizations.reviewAgent.saveReviewConfig({
+        organizationId: organization.id,
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'test-model',
+        autoConfigureWebhooks: false,
+        repositoryExcludedBaseBranches: [stringIdEntry],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'github',
+        repositoryExcludedBaseBranches: [stringIdEntry],
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  });
+
+  it('keeps a list a concurrent writer committed when the organization save omits it', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseSave,
+      excludedBaseBranches: ['seed-global'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 1, repoFullName: 'acme/seed', branches: ['seed'] },
+      ],
+    });
+
+    await runWithConcurrentAgentConfigWrite({
+      owner: { type: 'org', id: organization.id },
+      platform: 'github',
+      concurrentConfigPatch: {
+        excluded_base_branches: ['concurrent-global'],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent'] },
+        ],
+      },
+      settingsCall: () =>
+        caller.organizations.reviewAgent.saveReviewConfig({
+          organizationId: organization.id,
+          ...baseSave,
+          excludedBaseBranches: [],
+        }),
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        excluded_base_branches: [],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent'] },
+        ],
+      })
+    );
+  });
+
+  it('keeps concurrent lists when the organization patch omits them', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const caller = await createCallerForUser(owner.id);
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseSave,
+      excludedBaseBranches: ['seed-global'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: 1, repoFullName: 'acme/seed', branches: ['seed'] },
+      ],
+    });
+
+    await runWithConcurrentAgentConfigWrite({
+      owner: { type: 'org', id: organization.id },
+      platform: 'github',
+      concurrentConfigPatch: {
+        excluded_base_branches: ['concurrent-global'],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent'] },
+        ],
+      },
+      settingsCall: () =>
+        caller.organizations.reviewAgent.patchReviewConfig({
+          organizationId: organization.id,
+          platform: 'github',
+          reviewStyle: 'strict',
+        }),
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'github');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        excluded_base_branches: ['concurrent-global'],
+        repository_excluded_base_branches: [
+          { repository_id: 17, repo_full_name: 'acme/one', branches: ['concurrent'] },
+        ],
+      })
+    );
+  });
+
+  // The Bitbucket save keeps `preserveCodeReviewFeatureSettings` false, so this covers the
+  // exclusion preservation with the review-memory/analytics overlay off.
+  it('keeps a concurrently written list when the Bitbucket save omits it', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue(bitbucketReadiness());
+    const caller = await createCallerForUser(owner.id);
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseBitbucketSave,
+      excludedBaseBranches: ['seed-global'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: BITBUCKET_REPO, repoFullName: 'acme/api', branches: ['seed'] },
+      ],
+    });
+
+    await runWithConcurrentAgentConfigWrite({
+      owner: { type: 'org', id: organization.id },
+      platform: 'bitbucket',
+      concurrentConfigPatch: {
+        excluded_base_branches: ['concurrent-global'],
+        repository_excluded_base_branches: [
+          { repository_id: BITBUCKET_REPO, repo_full_name: 'acme/api', branches: ['concurrent'] },
+        ],
+      },
+      settingsCall: () =>
+        caller.organizations.reviewAgent.saveReviewConfig({
+          organizationId: organization.id,
+          ...baseBitbucketSave,
+          excludedBaseBranches: [],
+        }),
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'bitbucket');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        excluded_base_branches: [],
+        repository_excluded_base_branches: [
+          { repository_id: BITBUCKET_REPO, repo_full_name: 'acme/api', branches: ['concurrent'] },
+        ],
+      })
+    );
+  });
+
+  it('keeps concurrent lists when the Bitbucket patch omits them', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue(bitbucketReadiness());
+    const caller = await createCallerForUser(owner.id);
+    await caller.organizations.reviewAgent.saveReviewConfig({
+      organizationId: organization.id,
+      ...baseBitbucketSave,
+      excludedBaseBranches: ['seed-global'],
+      repositoryExcludedBaseBranches: [
+        { repositoryId: BITBUCKET_REPO, repoFullName: 'acme/api', branches: ['seed'] },
+      ],
+    });
+
+    await runWithConcurrentAgentConfigWrite({
+      owner: { type: 'org', id: organization.id },
+      platform: 'bitbucket',
+      concurrentConfigPatch: {
+        excluded_base_branches: ['concurrent-global'],
+        repository_excluded_base_branches: [
+          { repository_id: BITBUCKET_REPO, repo_full_name: 'acme/api', branches: ['concurrent'] },
+        ],
+      },
+      settingsCall: () =>
+        caller.organizations.reviewAgent.patchReviewConfig({
+          organizationId: organization.id,
+          platform: 'bitbucket',
+          reviewStyle: 'strict',
+        }),
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'bitbucket');
+    expect(stored?.config).toEqual(
+      expect.objectContaining({
+        excluded_base_branches: ['concurrent-global'],
+        repository_excluded_base_branches: [
+          { repository_id: BITBUCKET_REPO, repo_full_name: 'acme/api', branches: ['concurrent'] },
+        ],
+      })
+    );
   });
 
   it('rejects invalid branch names, too many branches, and duplicate IDs', async () => {

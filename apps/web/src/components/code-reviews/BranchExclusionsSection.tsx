@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -13,7 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { MAX_EXCLUDED_BASE_BRANCHES } from '@kilocode/db/schema-types';
+import { decideBranchExclusionAdd, type BranchExclusionAddDecision } from './branch-exclusion-add';
 
 export type BranchExclusionRepositoryEntry = {
   repositoryId: number | string;
@@ -36,53 +36,76 @@ function repositoryKey(repositoryId: number | string): string {
   return `${typeof repositoryId === 'number' ? 'n' : 's'}:${repositoryId}`;
 }
 
-function addBranch(branches: string[], branch: string): string[] {
-  const trimmed = branch.trim();
-  if (!trimmed || branches.includes(trimmed)) return branches;
-  return [...branches, trimmed];
-}
-
 function BranchAdder({
-  onAdd,
+  decide,
+  onAccept,
   disabled,
   label,
 }: {
-  onAdd: (branch: string) => void;
+  decide: (value: string) => BranchExclusionAddDecision;
+  onAccept: (branch: string) => void;
   disabled: boolean;
   label: string;
 }) {
   const [value, setValue] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const errorId = useId();
+
   const submit = () => {
-    if (!value.trim()) return;
-    onAdd(value);
-    setValue('');
+    const decision = decide(value);
+    if (decision.accepted) {
+      onAccept(decision.branch);
+      setValue('');
+      setError(null);
+      return;
+    }
+    if (decision.silent) {
+      setValue('');
+      setError(null);
+      return;
+    }
+    // Keep the text so the person can correct it.
+    setError(decision.error);
   };
+
   return (
-    <div className="flex flex-col gap-2 sm:flex-row">
-      <Input
-        value={value}
-        onChange={event => setValue(event.target.value)}
-        onKeyDown={event => {
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            submit();
-          }
-        }}
-        placeholder="branch-name"
-        aria-label={label}
-        disabled={disabled}
-        className="min-h-11 sm:min-h-9"
-      />
-      <Button
-        type="button"
-        variant="outline"
-        onClick={submit}
-        disabled={disabled || value.trim() === ''}
-        className="min-h-11 sm:min-h-9 sm:w-auto"
-      >
-        <Plus />
-        Add
-      </Button>
+    <div className="space-y-1">
+      <div className="flex flex-col gap-2 sm:flex-row">
+        <Input
+          value={value}
+          onChange={event => {
+            setValue(event.target.value);
+            if (error) setError(null);
+          }}
+          onKeyDown={event => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              submit();
+            }
+          }}
+          placeholder="branch-name"
+          aria-label={label}
+          aria-invalid={error !== null}
+          aria-describedby={error !== null ? errorId : undefined}
+          disabled={disabled}
+          className="min-h-11 sm:min-h-9"
+        />
+        <Button
+          type="button"
+          variant="outline"
+          onClick={submit}
+          disabled={disabled || value.trim() === ''}
+          className="min-h-11 sm:min-h-9 sm:w-auto"
+        >
+          <Plus />
+          Add
+        </Button>
+      </div>
+      {error !== null && (
+        <p id={errorId} role="alert" className="text-destructive text-sm">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
@@ -142,7 +165,6 @@ export function BranchExclusionsSection({
   const addableRepositories = availableRepositories.filter(
     repository => !listedRepositoryKeys.has(repositoryKey(repository.id))
   );
-  const globalAtLimit = excludedBaseBranches.length >= MAX_EXCLUDED_BASE_BRANCHES;
 
   const setRepositoryBranches = (entry: BranchExclusionRepositoryEntry, branches: string[]) => {
     if (branches.length === 0) {
@@ -163,14 +185,13 @@ export function BranchExclusionsSection({
   };
 
   const addBranchToPendingRepository = (branch: string) => {
-    const trimmed = branch.trim();
     const repository = addableRepositories.find(
       candidate => repositoryKey(candidate.id) === pendingRepositoryKey
     );
-    if (!repository || !trimmed) return;
+    if (!repository) return;
     onRepositoryExcludedBaseBranchesChange([
       ...repositoryExcludedBaseBranches,
-      { repositoryId: repository.id, repoFullName: repository.full_name, branches: [trimmed] },
+      { repositoryId: repository.id, repoFullName: repository.full_name, branches: [branch] },
     ]);
     setPendingRepositoryKey(null);
   };
@@ -198,14 +219,17 @@ export function BranchExclusionsSection({
         />
         <BranchAdder
           label="Excluded branch for all repositories"
-          disabled={disabled || globalAtLimit}
-          onAdd={branch => onExcludedBaseBranchesChange(addBranch(excludedBaseBranches, branch))}
+          disabled={disabled}
+          decide={value =>
+            decideBranchExclusionAdd({
+              value,
+              scope: 'global',
+              existingBranches: excludedBaseBranches,
+              repositoryEntryCount: repositoryExcludedBaseBranches.length,
+            })
+          }
+          onAccept={branch => onExcludedBaseBranchesChange([...excludedBaseBranches, branch])}
         />
-        {globalAtLimit && (
-          <p className="text-muted-foreground text-sm">
-            At most {MAX_EXCLUDED_BASE_BRANCHES} owner-wide branches.
-          </p>
-        )}
       </div>
 
       <div className="space-y-3 border-t pt-4">
@@ -228,7 +252,15 @@ export function BranchExclusionsSection({
             <BranchAdder
               label={`Excluded branch for ${entry.repoFullName}`}
               disabled={disabled}
-              onAdd={branch => setRepositoryBranches(entry, addBranch(entry.branches, branch))}
+              decide={value =>
+                decideBranchExclusionAdd({
+                  value,
+                  scope: 'repository',
+                  existingBranches: entry.branches,
+                  repositoryEntryCount: repositoryExcludedBaseBranches.length,
+                })
+              }
+              onAccept={branch => setRepositoryBranches(entry, [...entry.branches, branch])}
             />
           </div>
         ))}
@@ -259,7 +291,16 @@ export function BranchExclusionsSection({
               key={pendingRepositoryKey ?? 'no-repository'}
               label="Excluded branch for the selected repository"
               disabled={disabled || pendingRepositoryKey === null}
-              onAdd={addBranchToPendingRepository}
+              decide={value =>
+                decideBranchExclusionAdd({
+                  value,
+                  scope: 'repository',
+                  existingBranches: [],
+                  createsRepositoryEntry: true,
+                  repositoryEntryCount: repositoryExcludedBaseBranches.length,
+                })
+              }
+              onAccept={addBranchToPendingRepository}
             />
           </div>
         )}

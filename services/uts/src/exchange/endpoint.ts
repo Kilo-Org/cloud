@@ -139,12 +139,13 @@ function one(params: Params, name: string): string | null {
  * `audience`, the resource the calling workload serves (`kilo-mcp` for Kilo MCP), so a workload
  * exchanges only tokens issued to itself, and its scope must belong to that audience.
  */
-async function verifySubject(
+export async function verifySubject(
   token: string,
   config: UtsConfig,
   keys: AccessTokenKeys,
   audience: string,
-  nowSeconds: number
+  nowSeconds: number,
+  kind: 'direct' | 'work_launch' = 'direct'
 ): Promise<SubjectCheck> {
   let header;
   try {
@@ -178,7 +179,7 @@ async function verifySubject(
     !parsed.success ||
     parsed.data.env !== config.environment ||
     parsed.data.iat > nowSeconds + SKEW_SECONDS ||
-    parsed.data.act !== undefined ||
+    (kind === 'direct' && parsed.data.act !== undefined) ||
     parsed.data.aud !== audience ||
     audienceOfScope(parsed.data.scope) !== audience
   ) {

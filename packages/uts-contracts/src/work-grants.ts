@@ -7,6 +7,10 @@ export const UTS_WORK_GRANT_DERIVE_PATH = '/internal/work-grants/derive';
 export const UTS_WORK_GRANT_DERIVE_SCOPE = 'uts:work-grant.derive';
 export const UTS_WORK_GRANT_LINK_PATH = '/api/internal/work-grants/validate-link';
 export const UTS_WORK_GRANT_LINK_SCOPE = 'web:work-grant-link.validate';
+export const UTS_BOT_RUNTIME_ISSUE_PATH = '/internal/work-grants/runtime';
+export const UTS_BOT_RUNTIME_ISSUE_SCOPE = 'uts:work-grant.runtime';
+export const UTS_BOT_LINK_PATH = '/api/internal/work-grants/validate-bot-link';
+export const UTS_BOT_LINK_SCOPE = 'web:bot-link.validate';
 export const UTS_SECURITY_PRINCIPAL_PATH = '/api/internal/security-analysis/resolve-principal';
 export const UTS_SECURITY_PRINCIPAL_SCOPE = 'web:security-analysis.principal.resolve';
 
@@ -17,6 +21,27 @@ export const UtsWorkGrantTargetSchema = z
   .max(512)
   .regex(/^[^\s\p{Cc}]+$/u);
 export const UtsFindingTargetSchema = z.templateLiteral(['finding:', z.uuid()]);
+export const UtsInstallationTargetSchema = z.templateLiteral(['installation:', z.uuid()]);
+export const BotRuntimeSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
+export const BotRuntimeIssueSchema = z.strictObject({
+  launch_token: z.string().min(1).max(4096),
+  session_id: BotRuntimeSessionIdSchema.refine(id => id === id.toLowerCase()),
+  session_deadline: z.number().int().positive().max(253402300799),
+});
+export const BOT_LAUNCH_PURPOSES = {
+  'cloud-agent-next:slack.session.launch': 'slack-bot',
+  'cloud-agent-next:github-bot.session.launch': 'github-bot',
+  'cloud-agent-next:discord.session.launch': 'discord-bot',
+} as const;
+export const BotRuntimeLinkSchema = z.strictObject({
+  grantId: z.uuid(),
+  subject: z.string().min(1).max(255),
+  purpose: z.enum(['slack-bot', 'github-bot', 'discord-bot']),
+  target: UtsInstallationTargetSchema,
+  organizationId: z.uuid().nullable(),
+});
+export type BotRuntimeLink = z.infer<typeof BotRuntimeLinkSchema>;
+export const BotRuntimeLinkResultSchema = z.strictObject({ valid: z.boolean() });
 export const UtsSecurityConfigTargetSchema = z.templateLiteral(['security-config:', z.uuid()]);
 export const UtsReviewInstallationTargetSchema = z.templateLiteral([
   'review-installation:',
@@ -42,7 +67,10 @@ const SecurityRunInput = z.strictObject({
 const ReviewRunInput = z.strictObject({
   grant_id: z.uuid(),
   target: UtsReviewAttemptTargetSchema,
-  scope: z.enum(['cloud-agent-next:review-session.start', 'cloud-agent-next:review-session.resume']),
+  scope: z.enum([
+    'cloud-agent-next:review-session.start',
+    'cloud-agent-next:review-session.resume',
+  ]),
 });
 export const WorkGrantDeriveSchema = z.union([SecurityRunInput, ReviewRunInput]);
 export const WorkGrantLinkSchema = z.union([

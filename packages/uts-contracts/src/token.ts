@@ -89,7 +89,9 @@ export const UtsAccessTokenClaimsSchema = z
   .refine(
     claims =>
       claims.workflow_root === undefined ||
-      (claims.workflow_grant === true && claims.sid !== undefined && claims.sid !== claims.workflow_root),
+      (claims.workflow_grant === true &&
+        claims.sid !== undefined &&
+        claims.sid !== claims.workflow_root),
     'a workflow root must accompany a distinct child SID'
   )
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat');

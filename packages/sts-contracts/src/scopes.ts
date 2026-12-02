@@ -844,6 +844,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:workflow-token.mint',
       'uts:work-grant.revoke',
       'uts:work-grant.derive',
+      'uts:work-grant.runtime',
       STS_UTS_ACCOUNTS_IMPORT.scope,
       STS_UTS_ACCOUNTS_READ.scope,
       STS_UTS_ACCOUNTS_GUIDED_START.scope,

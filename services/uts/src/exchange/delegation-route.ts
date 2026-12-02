@@ -19,6 +19,7 @@ import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { ExchangeService } from './endpoint';
 import { type ExchangeWindows, windowRetryAfter } from './limits';
+import { renewBotRuntime, type BotRuntime } from './bot-runtime';
 
 function slowDown(limit: RuntimeDelegationSlowDown['limit'], wait: number): Response {
   return jsonResponse({ error: 'slow_down', limit }, 429, {
@@ -31,6 +32,7 @@ type RuntimeDelegationDeps = {
   config: UtsConfig;
   callers: ServiceTokenVerifier | undefined;
   runtime: ExchangeService['runtime'];
+  botRuntime?: BotRuntime;
   sign: SignerAccess;
   now: () => number;
   windows: ExchangeWindows;
@@ -87,6 +89,16 @@ export async function handleRuntimeDelegation(
     const input = { id, actor: caller.workload, environment: deps.config.environment };
     if (operation === 'revoke') {
       await deps.runtime.store.revoke(input);
+      if (deps.botRuntime !== undefined) {
+        const revoked = await deps.botRuntime.store.revoke(input);
+        if (
+          revoked === null ||
+          (revoked.entries.length !== 0 &&
+            (await deps.botRuntime.publish(revoked.entries)) !== 'published')
+        ) {
+          return temporarilyUnavailable();
+        }
+      }
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
     const pepper = await deps.runtime.pepper(id);
@@ -98,7 +110,12 @@ export async function handleRuntimeDelegation(
       issuedAt: new Date(now * 1000),
       maxLifetimeSeconds: UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
     });
-    if (authorized === null) return oauthError('invalid_grant', 400);
+    if (authorized === null) {
+      return deps.botRuntime === undefined
+        ? oauthError('invalid_grant', 400)
+        : await renewBotRuntime(deps.botRuntime, id, pepper, now);
+    }
+    if (authorized.outcome === 'pepper_unavailable') return temporarilyUnavailable();
     const claims = UtsAccessTokenClaimsSchema.parse({
       iss: deps.config.endpoints.issuer,
       aud: KILO_GATEWAY_AUDIENCE,

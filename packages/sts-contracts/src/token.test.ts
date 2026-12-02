@@ -279,6 +279,7 @@ describe('STS scope registry', () => {
           'uts:workflow-token.mint',
           'uts:work-grant.revoke',
           'uts:work-grant.derive',
+          'uts:work-grant.runtime',
           'uts:accounts.import',
           'uts:accounts.read',
           'uts:accounts.guided.start',

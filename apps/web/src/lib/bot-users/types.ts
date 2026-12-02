@@ -1,4 +1,10 @@
-export type BotType = 'code-review' | 'security-scan' | 'slack-bot' | 'discord-bot' | 'webhook-bot' | 'ci';
+export type BotType =
+  | 'code-review'
+  | 'security-scan'
+  | 'slack-bot'
+  | 'discord-bot'
+  | 'webhook-bot'
+  | 'ci';
 
 /**
  * Bot user naming patterns

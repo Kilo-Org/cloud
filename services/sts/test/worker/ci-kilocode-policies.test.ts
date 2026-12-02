@@ -53,7 +53,12 @@ const EXPECTED: Expected[] = [
     workload: 'ci-kilocode-app-key',
     environment: 'automation',
     ref: MAIN,
-    workflows: ['nix-hashes.yml', 'prepare-jetbrains-release.yml', 'docs-sync.yml'],
+    workflows: [
+      'nix-hashes.yml',
+      'prepare-jetbrains-release.yml',
+      'docs-sync.yml',
+      'v2-port-tracker.yml',
+    ],
     events: ['push', 'workflow_dispatch'],
     jobWorkflowEvents: { 'docs-sync.yml': ['schedule', 'workflow_dispatch'] },
     secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
@@ -577,6 +582,7 @@ secrets: [APP_SECRET]
           pinned('nix-hashes.yml'),
           pinned('prepare-jetbrains-release.yml'),
           pinned('docs-sync.yml'),
+          pinned('v2-port-tracker.yml'),
         ],
         events: ['push', 'workflow_dispatch'],
       });

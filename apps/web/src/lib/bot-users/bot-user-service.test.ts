@@ -233,11 +233,15 @@ describe('ensureBotUserForOrg', () => {
     expect(await membershipsOf(id)).toEqual([
       expect.objectContaining({ organization_id: org.id, role: 'member' }),
     ]);
-    await db.update(organization_memberships).set({ role: 'owner' })
+    await db
+      .update(organization_memberships)
+      .set({ role: 'owner' })
       .where(eq(organization_memberships.kilo_user_id, id));
     await expect(ensureBotUserForOrg(org.id, 'ci')).rejects.toThrow(InternalBotUnusableError);
     await db.delete(organization_memberships).where(eq(organization_memberships.kilo_user_id, id));
-    await db.update(kilocode_users).set({ blocked_reason: 'soft-deleted' })
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'soft-deleted' })
       .where(eq(kilocode_users.id, id));
     await expect(ensureBotUserForOrg(org.id, 'ci')).rejects.toThrow(InternalBotUnusableError);
     expect(await membershipsOf(id)).toEqual([]);

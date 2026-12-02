@@ -94,13 +94,26 @@ describe('uts.mint_bot_token', () => {
     };
     expect(await ensure()).toBe(true);
     expect(await ensure()).toBe(true);
-    const ciInput = input(id, { orgId: org, workload: 'ci-kilocode-docs-sync', lifetimeSeconds: 600 });
+    const ciInput = input(id, {
+      orgId: org,
+      workload: 'ci-kilocode-docs-sync',
+      lifetimeSeconds: 600,
+    });
     expect((await store.mint(ciInput)).outcome).toBe('issued');
-    await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', ['owner', id]);
+    await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', [
+      'owner',
+      id,
+    ]);
     expect(await ensure()).toBe(false);
     expect((await store.mint(ciInput)).outcome).toBe('membership_denied');
-    await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', ['member', id]);
-    await owner.query("UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1", [id]);
+    await owner.query('UPDATE uts.org_memberships SET role = $1 WHERE account_id = $2', [
+      'member',
+      id,
+    ]);
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1",
+      [id]
+    );
     expect(await ensure()).toBe(false);
     expect((await store.mint(ciInput)).outcome).toBe('account_inactive');
   });
@@ -114,9 +127,9 @@ describe('uts.mint_bot_token', () => {
       [id, randomUUID()]
     );
     const app = await db.connect('uts_app_a');
-    expect((await app.query('SELECT uts.ensure_ci_bot_account($1) AS ensured', [org])).rows).toEqual([
-      { ensured: false },
-    ]);
+    expect(
+      (await app.query('SELECT uts.ensure_ci_bot_account($1) AS ensured', [org])).rows
+    ).toEqual([{ ensured: false }]);
     expect((await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [id])).rows).toEqual([]);
   });
 

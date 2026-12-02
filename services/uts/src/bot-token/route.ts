@@ -130,7 +130,9 @@ export async function handleBotTokenRequest(
     return oauthError('invalid_target', 400, 'audience must be the audience of the scope');
   }
   const policy = ci
-    ? (policies.length === 1 ? policies[0] : undefined)
+    ? policies.length === 1
+      ? policies[0]
+      : undefined
     : policies.find(candidate => candidate.account === account);
   if (policy === undefined) {
     if (typeof account === 'string') refused('unknown_account', workload, account);

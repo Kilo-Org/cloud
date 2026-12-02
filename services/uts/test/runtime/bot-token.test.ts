@@ -151,7 +151,9 @@ it('provisions only for the signed Web caller, exact scope and configured payer'
 
   expect((await invoke(WORKLOAD, UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE)).status).toBe(403);
   expect((await invoke('web', UTS_AUTHORITY_SCOPE)).status).toBe(403);
-  expect((await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, crypto.randomUUID())).status).toBe(403);
+  expect(
+    (await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, crypto.randomUUID())).status
+  ).toBe(403);
   expect(ensure).not.toHaveBeenCalled();
   const response = await invoke('web', UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE, ORG.toUpperCase());
   expect(response.status).toBe(200);
@@ -163,17 +165,28 @@ it('derives the CI bot subject and rejects an account chosen by the caller', asy
   const workload = 'ci-kilocode-docs-sync';
   const account = `bot-ci-${ORG}`;
   const store = recordingStore();
-  const policies = botTokenPolicies({
-    CI_BOT_PAYER_ORGANIZATION_ID: ORG,
-    BOT_TOKEN_POLICIES: JSON.stringify([{
-      workload, account, org: ORG, scopes: [KILO_GATEWAY_INFERENCE_SCOPE], lifetimeSeconds: 600,
-    }]),
-  }, utsScopeEntry);
+  const policies = botTokenPolicies(
+    {
+      CI_BOT_PAYER_ORGANIZATION_ID: ORG,
+      BOT_TOKEN_POLICIES: JSON.stringify([
+        {
+          workload,
+          account,
+          org: ORG,
+          scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+          lifetimeSeconds: 600,
+        },
+      ]),
+    },
+    utsScopeEntry
+  );
   if (policies.status !== 'on') throw new Error('CI bot policy did not load');
   const ports = deps({ mint: { ...policies, store: store.access } });
   const token = await stsToken(workload);
   const body = { audience: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE };
-  expect((await handleBotTokenRequest(mintRequest({ ...body, account }, token), ports)).status).toBe(400);
+  expect(
+    (await handleBotTokenRequest(mintRequest({ ...body, account }, token), ports)).status
+  ).toBe(400);
   expect(store.calls).toEqual([]);
   const response = await handleBotTokenRequest(mintRequest(body, token), ports);
   expect(response.status).toBe(200);

@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { CiBotAccountInputSchema, UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE } from '@kilocode/uts-contracts';
+import {
+  CiBotAccountInputSchema,
+  UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
+} from '@kilocode/uts-contracts';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { type WaitUntil, withIdentityStore } from '../db/client';
@@ -15,7 +18,10 @@ export async function handleCiBotAccount(
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const check = await verify(request.headers.get('Authorization'), UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE);
+  const check = await verify(
+    request.headers.get('Authorization'),
+    UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE
+  );
   if (check.status === 'unavailable') {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
       'Retry-After': String(check.retryAfterSeconds),

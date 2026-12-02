@@ -1767,7 +1767,11 @@ describe('Bouncer Watch credentials', () => {
           .map(policy => policy.workload);
         const ciHolders =
           scope === 'uts:bot-token.mint'
-            ? ['ci-kilocode-docs-sync', 'ci-kilocode-landing-review-bot', 'ci-kilocode-v2-port-tracker']
+            ? [
+                'ci-kilocode-docs-sync',
+                'ci-kilocode-landing-review-bot',
+                'ci-kilocode-v2-port-tracker',
+              ]
             : [];
         expect(holders.sort()).toEqual(
           environment === 'production' ? ['bouncer-watch', ...ciHolders] : []

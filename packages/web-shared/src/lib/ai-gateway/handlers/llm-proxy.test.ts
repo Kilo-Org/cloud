@@ -1045,13 +1045,19 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         const upstreamCalls = mockedUpstreamRequest.mock.calls.length;
         member.mockResolvedValueOnce(false);
         expect(
-          (await handleLlmProxyRequest(makeRequest(makeBody(), { authorization: `Bearer ${token}` })))
-            .status
+          (
+            await handleLlmProxyRequest(
+              makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+            )
+          ).status
         ).toBe(403);
         jest.mocked(findUserById).mockResolvedValueOnce({ ...bot, is_bot: false });
         expect(
-          (await handleLlmProxyRequest(makeRequest(makeBody(), { authorization: `Bearer ${token}` })))
-            .status
+          (
+            await handleLlmProxyRequest(
+              makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+            )
+          ).status
         ).toBe(403);
         for (const change of [
           { req: 'ci-kilocode-docs-sync' },
@@ -1060,8 +1066,11 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         ]) {
           const wrong = await fixture.token({ ...grant, ...change });
           expect(
-            (await handleLlmProxyRequest(makeRequest(makeBody(), { authorization: `Bearer ${wrong}` })))
-              .status
+            (
+              await handleLlmProxyRequest(
+                makeRequest(makeBody(), { authorization: `Bearer ${wrong}` })
+              )
+            ).status
           ).toBe(403);
         }
         expect(
@@ -1077,7 +1086,11 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         expect(
           (
             await handleLlmProxyRequest(
-              makeRequest({ model: 'openai/gpt-4o', input: 'hello' }, { authorization: `Bearer ${token}` }, '/responses')
+              makeRequest(
+                { model: 'openai/gpt-4o', input: 'hello' },
+                { authorization: `Bearer ${token}` },
+                '/responses'
+              )
             )
           ).status
         ).toBe(403);

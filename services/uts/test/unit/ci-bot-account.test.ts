@@ -66,7 +66,12 @@ describe('CI bot provisioning', () => {
       ensure
     );
     expect(unusable.status).toBe(409);
-    const unavailable = await handleCiBotAccount(request({ organizationId }), organizationId, verify, null);
+    const unavailable = await handleCiBotAccount(
+      request({ organizationId }),
+      organizationId,
+      verify,
+      null
+    );
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers.get('Retry-After')).toBeTruthy();
   });

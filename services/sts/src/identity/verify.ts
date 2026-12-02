@@ -576,7 +576,10 @@ export class IdentityVerifier {
           }
           // From here the token names this policy's workflow: a failed binding is a rejection,
           // not an unknown workload.
-          if (identity.directWorkflow === true && claim(payload, 'workflow_ref') !== jobWorkflowRef) {
+          if (
+            identity.directWorkflow === true &&
+            claim(payload, 'workflow_ref') !== jobWorkflowRef
+          ) {
             return rejected(policy.workload, 'identity_rejected');
           }
           if (identity.repoContextRef !== undefined) {

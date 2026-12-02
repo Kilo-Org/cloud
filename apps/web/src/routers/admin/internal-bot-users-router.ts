@@ -67,13 +67,16 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
         audience: 'uts',
         scope: UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
       });
-      const response = await fetch(new URL(UTS_CI_BOT_ACCOUNT_PATH, UTS_ENDPOINTS.production.issuer), {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(input),
-        redirect: 'error',
-        signal: AbortSignal.timeout(8000),
-      });
+      const response = await fetch(
+        new URL(UTS_CI_BOT_ACCOUNT_PATH, UTS_ENDPOINTS.production.issuer),
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(input),
+          redirect: 'error',
+          signal: AbortSignal.timeout(8000),
+        }
+      );
       if (response.status === 409) {
         throw new TRPCError({ code: 'CONFLICT', message: 'CI bot account is unusable in UTS' });
       }
@@ -81,7 +84,10 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
         response.status !== 200 ||
         !CiBotAccountResponseSchema.safeParse(await response.json().catch(() => null)).success
       ) {
-        throw new TRPCError({ code: 'BAD_GATEWAY', message: 'UTS did not confirm CI bot provisioning' });
+        throw new TRPCError({
+          code: 'BAD_GATEWAY',
+          message: 'UTS did not confirm CI bot provisioning',
+        });
       }
       return { id: bot.id };
     }),

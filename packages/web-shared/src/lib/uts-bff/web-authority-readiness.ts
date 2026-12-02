@@ -10,7 +10,9 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { sendUtsAuthorityHeartbeat } from './account-operator';
 
-const subjectScopes = new Set(Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope));
+const subjectScopes = new Set(
+  Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope)
+);
 
 async function checkSenderScopes() {
   await Promise.all(

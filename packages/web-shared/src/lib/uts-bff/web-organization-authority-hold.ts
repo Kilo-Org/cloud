@@ -32,7 +32,13 @@ export type OrganizationAuthorityMutation<Result> = {
   organizationId: string;
   plan: (tx: DrizzleTransaction) => Promise<Plan | null>;
   beforeApply?: () => Promise<void>;
-  apply: (tx: DrizzleTransaction) => Promise<{ value: Result; effect: OrganizationAuthorityEffect; workosOrganizationId: string }>;
+  apply: (
+    tx: DrizzleTransaction
+  ) => Promise<{
+    value: Result;
+    effect: OrganizationAuthorityEffect;
+    workosOrganizationId: string;
+  }>;
 };
 
 type Transport = (
@@ -179,9 +185,14 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
   if (!request) return null;
   const answer = await send(request);
   const owned = and(eq(intents.intent_id, request.intent_id), eq(intents.lease_id, leaseId));
-  if (answer?.outcome === 'refused' &&
-    (answer.error === 'heartbeat_stale' || answer.error === 'version_conflict' ||
-     answer.error === 'scope_conflict' || answer.error === 'domain_conflict' || answer.error === 'policy_conflict')) {
+  if (
+    answer?.outcome === 'refused' &&
+    (answer.error === 'heartbeat_stale' ||
+      answer.error === 'version_conflict' ||
+      answer.error === 'scope_conflict' ||
+      answer.error === 'domain_conflict' ||
+      answer.error === 'policy_conflict')
+  ) {
     await db.delete(intents).where(and(owned, eq(intents.phase, 'reserved'), isCurrent));
   }
   const prepared = matches(answer, request);
@@ -227,8 +238,12 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
       .for('update');
     if (!current) throw new WebOrganizationAuthorityHoldUnavailable();
     const result = await mutation.apply(tx);
-    if (JSON.stringify(OrganizationAuthorityEffectSchema.parse(result.effect)) !== JSON.stringify(request.effect) ||
-      (request.effect.kind === 'sync' && request.effect.workos_organization_id !== result.workosOrganizationId)) {
+    if (
+      JSON.stringify(OrganizationAuthorityEffectSchema.parse(result.effect)) !==
+        JSON.stringify(request.effect) ||
+      (request.effect.kind === 'sync' &&
+        request.effect.workos_organization_id !== result.workosOrganizationId)
+    ) {
       throw new WebOrganizationAuthorityHoldUnavailable();
     }
     await tx
@@ -238,10 +253,7 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
         workos_organization_id: result.workosOrganizationId,
       })
       .where(orgVersion(mutation.organizationId));
-    await tx
-      .update(intents)
-      .set({ phase: 'committed', due_at: changed })
-      .where(owned);
+    await tx.update(intents).set({ phase: 'committed', due_at: changed }).where(owned);
     return result.value;
   });
 }

@@ -228,9 +228,14 @@ export async function runHeldWebAuthorityMutation<Result>(
   if (!request) return null;
   const prepared = await transport.command('prepare', request);
   const owns = intentOwner(request.intent_id, lease);
-  if (prepared?.outcome === 'refused' &&
-    (prepared.error === 'heartbeat_stale' || prepared.error === 'membership_not_ready' || prepared.error === 'version_conflict')) {
-    await db.delete(uts_web_authority_intents)
+  if (
+    prepared?.outcome === 'refused' &&
+    (prepared.error === 'heartbeat_stale' ||
+      prepared.error === 'membership_not_ready' ||
+      prepared.error === 'version_conflict')
+  ) {
+    await db
+      .delete(uts_web_authority_intents)
       .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'reserved')));
   }
   if (

@@ -322,10 +322,20 @@ async function captureDirectoryDomain(
         continue;
       }
       if (authority.status === 'misconfigured') continue;
-      return { domain, captured: true, directoryId: organization.directoryId, providerId: organization.externalId };
+      return {
+        domain,
+        captured: true,
+        directoryId: organization.directoryId,
+        providerId: organization.externalId,
+      };
     }
     return bindDirectoryId
-      ? { domain: null, captured: false, directoryId: organization.directoryId, providerId: organization.externalId }
+      ? {
+          domain: null,
+          captured: false,
+          directoryId: organization.directoryId,
+          providerId: organization.externalId,
+        }
       : null;
   };
 
@@ -375,25 +385,28 @@ async function captureDirectoryDomain(
   }
   const authority = await lookupSso(organizationId);
   if (!authority) throw new WebAuthorityHoldUnavailable();
-  let planned: { choice: DirectoryAuthorityChoice; effect: OrganizationAuthorityEffect } | null = null;
+  let planned: { choice: DirectoryAuthorityChoice; effect: OrganizationAuthorityEffect } | null =
+    null;
   await runHeldWebAuthorityMutation({
     organizationId,
     async plan(tx) {
       const choice = await select(tx);
       if (!choice) return null;
       const { domain, directoryId, providerId } = choice;
-      if (
-        providerId !== authority.id ||
-        (domain && !authority.verifiedDomains.includes(domain))
-      ) {
+      if (providerId !== authority.id || (domain && !authority.verifiedDomains.includes(domain))) {
         throw new WebAuthorityHoldUnavailable();
       }
-      planned = { choice, effect: {
-        kind: 'sync', actor: 'system:scim-domain-capture', workos_organization_id: authority.id,
-        workos_connection_ids: authority.connectionIds,
-        verified_domains: domain ? [domain] : [],
-        enforcement: domain ? 'required' : 'optional',
-      } };
+      planned = {
+        choice,
+        effect: {
+          kind: 'sync',
+          actor: 'system:scim-domain-capture',
+          workos_organization_id: authority.id,
+          workos_connection_ids: authority.connectionIds,
+          verified_domains: domain ? [domain] : [],
+          enforcement: domain ? 'required' : 'optional',
+        },
+      };
       return {
         domains: domain ? [domain] : [],
         effect: planned.effect,

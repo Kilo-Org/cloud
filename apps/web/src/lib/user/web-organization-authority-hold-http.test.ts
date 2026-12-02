@@ -74,14 +74,12 @@ async function setup() {
   await db
     .insert(organizations)
     .values({ id: organizationId, name: 'Synthetic held organization' });
-  await db
-    .insert(uts_web_authority_versions)
-    .values({
-      stream: 'organization',
-      subject: organizationId,
-      source_version: 10,
-      hold_required: true,
-    });
+  await db.insert(uts_web_authority_versions).values({
+    stream: 'organization',
+    subject: organizationId,
+    source_version: 10,
+    hold_required: true,
+  });
   expect(await pulse(AbortSignal.timeout(5000))).toBe(true);
 }
 

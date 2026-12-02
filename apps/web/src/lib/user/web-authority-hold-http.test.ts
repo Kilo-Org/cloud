@@ -271,14 +271,21 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     });
     try {
       expireHeartbeat();
-      await expect(renewWebAuthorityReadiness(signal, verifyScopes, heartbeat)).resolves.toBe(false);
-      await db.update(uts_web_authority_outbox)
+      await expect(renewWebAuthorityReadiness(signal, verifyScopes, heartbeat)).resolves.toBe(
+        false
+      );
+      await db
+        .update(uts_web_authority_outbox)
         .set({ lease_id: null, dead_reason: 'credential_recovery_required' })
         .where(eq(uts_web_authority_outbox.operation_id, operation_id));
-      await expect(renewWebAuthorityReadiness(signal, verifyScopes, heartbeat)).resolves.toBe(false);
+      await expect(renewWebAuthorityReadiness(signal, verifyScopes, heartbeat)).resolves.toBe(
+        false
+      );
       await expect(transport.ready()).resolves.toBe(false);
     } finally {
-      await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.operation_id, operation_id));
+      await db
+        .delete(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.operation_id, operation_id));
     }
   });
   afterEach(async () => {

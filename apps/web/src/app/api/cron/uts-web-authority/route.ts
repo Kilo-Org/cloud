@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
-import { drainWebAuthorityHold, webAuthorityHoldEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import {
+  drainWebAuthorityHold,
+  webAuthorityHoldEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { drainWebOrganizationAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -35,7 +38,9 @@ export async function GET(request: Request) {
       counts.retry === 0 &&
       counts.expired === 0 &&
       (holds === 'idle' || holds === 'committed' || holds === 'aborted') &&
-      (organizationHolds === 'idle' || organizationHolds === 'committed' || organizationHolds === 'aborted') &&
+      (organizationHolds === 'idle' ||
+        organizationHolds === 'committed' ||
+        organizationHolds === 'aborted') &&
       (await renewWebAuthorityReadiness(request.signal));
     const result = { ...counts, holds, organizationHolds, ready };
     console.info('[cron/uts-web-authority] completed', result);

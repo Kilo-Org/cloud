@@ -4,7 +4,10 @@ import { organizations } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { runHeldWebAuthorityMutation } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
-import { WebOrganizationAuthorityHoldUnavailable, type OrganizationAuthorityEffect } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
+import {
+  WebOrganizationAuthorityHoldUnavailable,
+  type OrganizationAuthorityEffect,
+} from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
 import { lookupSso, type WorkosAuthority } from './workos-authority';
 
 type SsoMutation<Result> = {
@@ -38,7 +41,8 @@ export async function runHeldSsoMutation<Result>(input: SsoMutation<Result>) {
     } else {
       if (!observed) throw new WebOrganizationAuthorityHoldUnavailable();
       effect = {
-        kind: 'sync', actor: input.actor,
+        kind: 'sync',
+        actor: input.actor,
         workos_organization_id: observed.id,
         workos_connection_ids: input.mode === 'delete' ? [] : observed.connectionIds,
         verified_domains: input.targetDomain ? [input.targetDomain] : [],
@@ -93,7 +97,8 @@ export async function runHeldSsoMutation<Result>(input: SsoMutation<Result>) {
       async apply(tx) {
         if (
           !observed ||
-          (effect.kind === 'bootstrap' && (observed.connectionIds.length > 0 || observed.verifiedDomains.length > 0)) ||
+          (effect.kind === 'bootstrap' &&
+            (observed.connectionIds.length > 0 || observed.verifiedDomains.length > 0)) ||
           (input.targetDomain && !observed.verifiedDomains.includes(input.targetDomain))
         ) {
           throw new WebOrganizationAuthorityHoldUnavailable();

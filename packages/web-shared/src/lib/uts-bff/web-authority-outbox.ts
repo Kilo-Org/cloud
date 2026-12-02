@@ -272,7 +272,9 @@ async function enqueue(
         eq(uts_web_authority_versions.stream, stream),
         eq(uts_web_authority_versions.hold_required, true),
         eq(uts_web_authority_versions.deleted, false),
-        inArray(uts_web_authority_versions.subject, [...new Set(events.map(event => event.subject))])
+        inArray(uts_web_authority_versions.subject, [
+          ...new Set(events.map(event => event.subject)),
+        ])
       )
     )
     .limit(1);

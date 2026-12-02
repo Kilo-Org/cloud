@@ -24740,6 +24740,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "create"
@@ -24775,6 +24778,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "update"
@@ -25789,6 +25795,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "create"
@@ -25824,6 +25833,9 @@
                         "maxLength": 80
                       },
                       "document": {},
+                      "restrictToOrganization": {
+                        "type": "boolean"
+                      },
                       "type": {
                         "type": "string",
                         "const": "update"

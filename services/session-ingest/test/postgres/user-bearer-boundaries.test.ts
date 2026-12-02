@@ -141,9 +141,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (!client) return;
   try {
-    await client.db
-      .delete(cli_sessions_v2)
-      .where(sql`kilo_user_id in (${userId}, ${otherUserId})`);
+    await client.db.delete(cli_sessions_v2).where(sql`kilo_user_id in (${userId}, ${otherUserId})`);
     await client.db.delete(organizations).where(eq(organizations.id, orgId));
     await client.db.delete(kilocode_users).where(sql`id in (${userId}, ${otherUserId})`);
   } finally {

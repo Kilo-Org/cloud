@@ -174,19 +174,16 @@ export interface Env extends CallbackCopyBindings {
   CLOUD_AGENT_NEXT_CALLER_AUTH?: string;
   CLOUD_AGENT_NEXT?: Fetcher;
 
-  // Runtime secrets, read only through `src/secrets.ts`, which selects the source with
-  // `SECRETS_SOURCE`. They are optional so a direct `this.env.<secret>` read fails type-checking
-  // instead of silently skipping the flag.
+  // Runtime secrets, read only through `src/secrets.ts` as the STS bundle. They are optional so a
+  // direct `this.env.<secret>` read fails type-checking instead of silently skipping the reader.
   INTERNAL_API_SECRET?: string;
   CALLBACK_TOKEN_SECRET?: string;
   BACKEND_AUTH_TOKEN?: string;
-  SECRETS_SOURCE?: string;
   /**
-   * `true` turns on the once-per-isolate comparison of each runtime secret between the two
-   * sources after a review request is admitted with the legacy shared secret
-   * (`src/secrets-compare.ts`). Any other value reads nothing.
+   * The one-shot `callback-secret-copy` wrapper asserts its legacy source with this plain var.
+   * The serving reader no longer selects a source.
    */
-  SECRETS_COMPARE_ENABLED?: string;
+  SECRETS_SOURCE?: string;
   /**
    * STS `SecretsBroker`, `props.caller` `kilo-code-review-worker`: one binding serves both entry
    * points, the bundle read (`BundleBinding`) and the status-write token mint (`MintBinding`).

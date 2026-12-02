@@ -54,9 +54,7 @@
     // `sts` (the bundle over the `STS` binding). Production reads `sts`; an absent value means
     // `secrets-store`, and any other value refuses every read. The `sts` source never falls back
     // to the Secrets Store. Rollback is a redeploy with this set back to `secrets-store`.
-    "SECRETS_SOURCE": "sts",
     // Keep serving from STS without reading the rollback bindings in the background.
-    "SECRETS_COMPARE_ENABLED": "false",
   },
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/

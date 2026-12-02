@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
   readCodeReviewInfraSecret,
-  secretsSource,
   type CodeReviewInfraSecretName,
 } from './secrets';
 
@@ -28,141 +27,38 @@ function okBundle(secrets: Record<string, string>, missing: string[] = []) {
   };
 }
 
-const OLD_ALIASES = {
-  CALLBACK_TOKEN_SECRET: 'old-alias-value',
-  BACKEND_AUTH_TOKEN: 'old-alias-value',
-};
-const fullBundle = {
-  ...OLD_ALIASES,
-  ...Object.fromEntries(NAMES.map(name => [name, 'bundle-value'])),
-};
-
 /** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
-function stsBinding(bundle = okBundle(fullBundle)) {
+function stsBinding(bundle = okBundle({ INTERNAL_API_SECRET: 'bundle-internal' })) {
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
   return { binding: { getBundle } satisfies BundleBinding, getBundle };
 }
 
-function storeSecret(value: string) {
-  const get = vi.fn(async () => value);
-  return { secret: { get }, get };
-}
-
-/** Every binding this deployment holds, all from one store value. */
-function legacyEnv(secret: { get(): Promise<string> }) {
-  return {
-    INTERNAL_API_SECRET: secret,
-    CALLBACK_TOKEN_SECRET: secret,
-    BACKEND_AUTH_TOKEN: secret,
-  };
-}
-
-describe('secretsSource', () => {
-  it('defaults to the legacy binding source', () => {
-    expect(secretsSource({})).toBe('secrets-store');
-  });
-
-  it.each(['secrets-store', 'sts'] as const)('accepts %s', source => {
-    expect(secretsSource({ SECRETS_SOURCE: source })).toBe(source);
-  });
-
-  it('fails closed on an unknown source', () => {
-    expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
-  });
-});
-
 describe('readCodeReviewInfraSecret', () => {
-  it.each(NAMES)(
-    'reads %s from its binding by default and from the bundle under sts',
-    async name => {
-      const store = storeSecret('legacy-value');
-      const sts = stsBinding();
-      const env = { ...legacyEnv(store.secret), STS: sts.binding };
-
-      expect(await readCodeReviewInfraSecret(env, name)).toBe('legacy-value');
-      expect(sts.getBundle).not.toHaveBeenCalled();
-
-      expect(await readCodeReviewInfraSecret({ ...env, SECRETS_SOURCE: 'sts' }, name)).toBe(
-        'bundle-value'
-      );
-      expect(store.get).toHaveBeenCalledOnce();
-      expect(sts.getBundle).toHaveBeenCalledOnce();
-
-      // Flipping the variable back reads the legacy binding again.
-      expect(
-        await readCodeReviewInfraSecret({ ...env, SECRETS_SOURCE: 'secrets-store' }, name)
-      ).toBe('legacy-value');
-      expect(store.get).toHaveBeenCalledTimes(2);
-      expect(sts.getBundle).toHaveBeenCalledOnce();
-    }
-  );
-
-  it('reads a plain Worker secret, which arrives as a string', async () => {
-    expect(
-      await readCodeReviewInfraSecret(
-        { BACKEND_AUTH_TOKEN: 'plain-value' },
-        'CODE_REVIEW_WORKER_AUTH_TOKEN'
-      )
-    ).toBe('plain-value');
+  it.each(NAMES)('reads %s from the bundle', async name => {
+    const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
+    expect(await readCodeReviewInfraSecret({ STS: sts.binding }, name)).toBe('bundle-value');
+    expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
-  it.each(NAMES)('refuses %s when the bundle does not serve it', async name => {
-    const store = storeSecret('legacy-value');
-    const sts = stsBinding(okBundle(OLD_ALIASES, [name]));
-    const env = { ...legacyEnv(store.secret), STS: sts.binding, SECRETS_SOURCE: 'sts' };
-
-    await expect(readCodeReviewInfraSecret(env, name)).rejects.toBeInstanceOf(
-      SecretUnavailableError
-    );
-    expect(store.get).not.toHaveBeenCalled();
-  });
-
-  it('refuses every read without the STS binding or on an unknown source', async () => {
-    const store = storeSecret('legacy-value');
-    const env = { ...legacyEnv(store.secret), SECRETS_SOURCE: 'sts' };
-
-    await expect(readCodeReviewInfraSecret(env, 'CODE_REVIEW_WORKER_AUTH_TOKEN')).rejects.toThrow(
-      /STS service binding is missing/
-    );
+  it('refuses a name the bundle does not serve', async () => {
+    const sts = stsBinding(okBundle({}, ['CODE_REVIEW_WORKER_AUTH_TOKEN']));
     await expect(
-      readCodeReviewInfraSecret(
-        { ...env, SECRETS_SOURCE: 'infisical' },
-        'CODE_REVIEW_WORKER_AUTH_TOKEN'
-      )
-    ).rejects.toThrow(/SECRETS_SOURCE/);
-    expect(store.get).not.toHaveBeenCalled();
+      readCodeReviewInfraSecret({ STS: sts.binding }, 'CODE_REVIEW_WORKER_AUTH_TOKEN')
+    ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
-  it('fails closed when the legacy binding is absent', async () => {
+  it('fails closed without the STS binding', async () => {
     await expect(readCodeReviewInfraSecret({}, 'INTERNAL_API_SECRET')).rejects.toThrow(
-      /INTERNAL_API_SECRET is not configured/
+      /STS service binding is missing/
     );
   });
 
   it('serves every read in an isolate from one bundle call', async () => {
-    const sts = stsBinding();
-    const env = { STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
+    const env = { STS: sts.binding };
 
-    for (const name of NAMES) {
-      expect(await readCodeReviewInfraSecret(env, name)).toBe('bundle-value');
-    }
+    expect(await readCodeReviewInfraSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
+    expect(await readCodeReviewInfraSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(sts.getBundle).toHaveBeenCalledOnce();
-  });
-
-  it('returns an empty value as stored from either source', async () => {
-    const store = storeSecret('');
-    const sts = stsBinding(okBundle({ ...fullBundle, CODE_REVIEW_WORKER_AUTH_TOKEN: '' }));
-
-    // The middleware applies its own empty-value policy (it refuses an empty token); the reader
-    // must not substitute anything.
-    expect(
-      await readCodeReviewInfraSecret(legacyEnv(store.secret), 'CODE_REVIEW_WORKER_AUTH_TOKEN')
-    ).toBe('');
-    expect(
-      await readCodeReviewInfraSecret(
-        { STS: sts.binding, SECRETS_SOURCE: 'sts' },
-        'CODE_REVIEW_WORKER_AUTH_TOKEN'
-      )
-    ).toBe('');
   });
 });

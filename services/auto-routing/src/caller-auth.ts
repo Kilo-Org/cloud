@@ -98,7 +98,7 @@ async function verifyCallerToken(
   ctx?: SecretsExecutionContext
 ): Promise<KiloTokenPayload> {
   // A lazy binding, not an eager read: `getCachedSecret` keeps the resolved value for the
-  // isolate, so one read serves every later request whichever source `SECRETS_SOURCE` selects.
+  // isolate, so one read serves every later request.
   const secret = await getCachedSecret(
     { get: () => readAutoRoutingSecret(env, 'NEXTAUTH_SECRET', ctx) },
     'NEXTAUTH_SECRET'

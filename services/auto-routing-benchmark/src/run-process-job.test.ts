@@ -69,9 +69,6 @@ vi.mock('./probe/executor', () => ({
   runCancellableProbeCase: vi.fn(),
 }));
 vi.mock('./openrouter', () => ({ createSystemOneClient: vi.fn() }));
-// The comparison's own behaviour is covered by secrets-compare.test.ts; here only the hook call is
-// observed.
-vi.mock('./secrets-compare', () => ({ secretsComparison: { accepted: vi.fn() } }));
 
 // These suites publish a fully measured pool; the ineligible branch is covered by
 // `src/probe/eligibility.test.ts` and `src/probe/publish.test.ts`.
@@ -250,7 +247,6 @@ import {
   SCHEDULER_MAX_THROTTLE_DEFERRALS,
   type SchedulerClaim,
 } from './scheduler';
-import { secretsComparison } from './secrets-compare';
 import { OPENROUTER_SYSTEM_ONE_URL } from '@kilocode/auto-routing-contracts/classifier';
 
 const tokenGet = vi.fn<() => Promise<string>>();
@@ -4176,147 +4172,5 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
     expect(
       (sqlite.prepare('SELECT COUNT(*) AS c FROM case_results').get() as { c: number }).c
     ).toBe(0);
-  });
-});
-
-describe('processJob — classifier secrets comparison', () => {
-  const SERVING_KEY = 'serving-openrouter-key';
-  const classifierCase = CLASSIFIER_CASES[0];
-  const classifierMessage = {
-    runId,
-    kind: 'classifier' as const,
-    model,
-    rep: 0,
-    caseIds: [classifierCase.id],
-  };
-
-  function choice(selected: string, probabilities: Record<string, number>) {
-    return { type: 'choice', choice: selected, confidence: 0.7, probabilities };
-  }
-
-  /** A 2xx System One answer that decodes into a valid classification. */
-  function acceptedClassification() {
-    return Response.json({
-      id: 'gen-1',
-      model: 'typesafe/jev-1.13',
-      answers: {
-        routeKey: choice('debugging/test_repair', {
-          'debugging/test_repair': 0.8,
-          'implementation/feature_development': 0.2,
-        }),
-        contextComplexity: choice('medium', { small: 0.2, medium: 0.7, large: 0.1 }),
-        reasoningComplexity: choice('low', { low: 0.8, medium: 0.2, high: 0 }),
-        riskLevel: choice('medium', { low: 0.3, medium: 0.6, high: 0.1 }),
-        executionMode: choice('code_change', { code_change: 0.9, answer_only: 0.1 }),
-        requiresTools: { type: 'noul', noul: 0.92 },
-      },
-      usage: { input_tokens: 1, output_tokens: 0, cost: 0.0001 },
-    });
-  }
-
-  function stubSystemOne(answer: () => Response) {
-    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => answer());
-    vi.stubGlobal('fetch', fetchMock);
-    return fetchMock;
-  }
-
-  beforeEach(() => {
-    vi.mocked(createSystemOneClient).mockResolvedValue({
-      apiKey: SERVING_KEY,
-      attributionHeaders: {},
-    });
-  });
-
-  it('hands the comparison the exact key OpenRouter accepted, after the result is stored', async () => {
-    const fetchMock = stubSystemOne(acceptedClassification);
-    const ctx = { waitUntil: vi.fn() };
-
-    await processJob(env, classifierMessage, ctx);
-
-    expect(fetchMock).toHaveBeenCalledOnce();
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe(OPENROUTER_SYSTEM_ONE_URL);
-    expect(init.headers).toMatchObject({ Authorization: `Bearer ${SERVING_KEY}` });
-    expect(secretsComparison.accepted).toHaveBeenCalledOnce();
-    expect(secretsComparison.accepted).toHaveBeenCalledWith(env, ctx, SERVING_KEY);
-    expect(upsertCaseResult).toHaveBeenCalledWith(
-      env.BENCH_DB,
-      expect.objectContaining({ case_id: classifierCase.id, error: null })
-    );
-    expect(vi.mocked(upsertCaseResult).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(secretsComparison.accepted).mock.invocationCallOrder[0]
-    );
-  });
-
-  it('times the classification before the comparison hook runs', async () => {
-    stubSystemOne(acceptedClassification);
-    let clock = 1_000;
-    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
-    // Any time the hook takes would land in the stored latency if it were measured afterwards.
-    vi.mocked(secretsComparison.accepted).mockImplementationOnce(() => {
-      clock += 5_000;
-    });
-
-    try {
-      await processJob(env, classifierMessage, { waitUntil: vi.fn() });
-    } finally {
-      now.mockRestore();
-    }
-
-    expect(secretsComparison.accepted).toHaveBeenCalledOnce();
-    expect(upsertCaseResult).toHaveBeenCalledWith(
-      env.BENCH_DB,
-      expect.objectContaining({ case_id: classifierCase.id, error: null, latency_ms: 0 })
-    );
-  });
-
-  it('skips the comparison and keeps fallback latency when the result write fails', async () => {
-    stubSystemOne(acceptedClassification);
-    let clock = 1_000;
-    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
-    // A comparison started before the write would add this time to the fallback row.
-    vi.mocked(secretsComparison.accepted).mockImplementation(() => {
-      clock += 5_000;
-    });
-    vi.mocked(upsertCaseResult).mockRejectedValueOnce(new Error('D1 write rejected'));
-
-    try {
-      await processJob(env, classifierMessage, { waitUntil: vi.fn() });
-
-      expect(secretsComparison.accepted).not.toHaveBeenCalled();
-      expect(upsertCaseResult).toHaveBeenCalledTimes(2);
-      expect(upsertCaseResult).toHaveBeenNthCalledWith(
-        1,
-        env.BENCH_DB,
-        expect.objectContaining({ case_id: classifierCase.id, error: null, latency_ms: 0 })
-      );
-      expect(upsertCaseResult).toHaveBeenNthCalledWith(
-        2,
-        env.BENCH_DB,
-        expect.objectContaining({
-          case_id: classifierCase.id,
-          error: expect.stringContaining('D1 write rejected'),
-          latency_ms: 0,
-        })
-      );
-    } finally {
-      now.mockRestore();
-      vi.mocked(secretsComparison.accepted).mockReset();
-    }
-  });
-
-  it.each([
-    ['OpenRouter refuses the key', () => new Response('{"error":"unauthorized"}', { status: 401 })],
-    ['the 2xx answer is not a classification', () => Response.json({ id: 'gen-1' })],
-  ])('does not compare when %s', async (_case, answer) => {
-    stubSystemOne(answer);
-
-    await processJob(env, classifierMessage, { waitUntil: vi.fn() });
-
-    expect(secretsComparison.accepted).not.toHaveBeenCalled();
-    expect(upsertCaseResult).toHaveBeenCalledWith(
-      env.BENCH_DB,
-      expect.objectContaining({ case_id: classifierCase.id, error: expect.any(String) })
-    );
   });
 });

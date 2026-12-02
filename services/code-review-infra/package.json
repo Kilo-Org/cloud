@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev --var SECRETS_SOURCE:secrets-store --var SECRETS_COMPARE_ENABLED:false",
+    "dev": "wrangler dev",
     "tail": "wrangler tail",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/code-review-infra/src",

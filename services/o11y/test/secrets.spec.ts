@@ -19,7 +19,6 @@ const CONTAINERS_TOKEN = 'O11Y_CF_CONTAINERS_API_TOKEN';
 const SECRET_NAMES: readonly O11ySecretName[] = [
   'O11Y_KILO_GATEWAY_CLIENT_SECRET',
   'CF_ANALYTICS_ENGINE_TOKEN',
-  'O11Y_CF_AE_API_TOKEN',
   'O11Y_SLACK_WEBHOOK_PAGE',
   'O11Y_SLACK_WEBHOOK_TICKET',
   'O11Y_CF_CONTAINERS_API_TOKEN',
@@ -74,7 +73,6 @@ describe('readO11ySecret', () => {
   it('reads the bundle value and never the bound Secrets Store value', async () => {
     const { env, reads } = storeEnv({
       [CONTAINERS_TOKEN]: 'store-token',
-      O11Y_CF_AE_API_TOKEN: 'ae-token',
     });
     const { binding, requests } = stsBinding(bundle({ [CONTAINERS_TOKEN]: 'bundle-token' }));
 
@@ -206,17 +204,13 @@ describe('every o11y secret read site over the STS source', () => {
     await expect(readO11ySecret(env, name)).rejects.toThrow(`${name} secret is not configured`);
   });
 
-  it.each([
-    ['unset', {}, 'O11Y_CF_AE_API_TOKEN'],
-    ['legacy', { SECRETS_SOURCE: 'legacy' }, 'O11Y_CF_AE_API_TOKEN'],
-    ['sts', { SECRETS_SOURCE: 'sts' }, 'CF_ANALYTICS_ENGINE_TOKEN'],
-  ] as const)('queries Analytics Engine with selector %s', async (_source, overrides, name) => {
+  it('queries Analytics Engine with the canonical analytics token', async () => {
     const { env, reads } = stsOnlyEnv();
     const { requests, fetchFn } = capturingFetch();
     vi.spyOn(globalThis, 'fetch').mockImplementation(fetchFn);
 
-    await expect(queryErrorRates(5, 1, { ...env, ...overrides })).rejects.toBe(stop);
-    expect(requests[0]?.authorization).toBe(['Bearer', `bundle-${name}`].join(' '));
+    await expect(queryErrorRates(5, 1, env)).rejects.toBe(stop);
+    expect(requests[0]?.authorization).toBe(['Bearer', 'bundle-CF_ANALYTICS_ENGINE_TOKEN'].join(' '));
     expect(reads).toEqual([]);
   });
 

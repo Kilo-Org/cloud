@@ -1,6 +1,5 @@
 import { Buffer } from 'node:buffer';
 import * as z from 'zod';
-import { readCodeReviewInfraSecret, type CodeReviewInfraSecretsEnv } from './secrets';
 
 export const CALLBACK_COPY_CRON = '* * * * *';
 export const CALLBACK_COPY_SOURCE = 'CALLBACK_TOKEN_SECRET';
@@ -44,6 +43,15 @@ export type CallbackCopyBindings = {
 };
 
 type CopyIO = { now: () => number; fetch: typeof fetch };
+
+/** The one-shot copy wrapper holds the source as a plain secret binding, not an STS bundle. */
+type CallbackCopySourceEnv = { CALLBACK_TOKEN_SECRET?: string };
+
+async function readCopySource(env: CallbackCopySourceEnv): Promise<string> {
+  const value = env.CALLBACK_TOKEN_SECRET;
+  if (value === undefined) throw new Error('CALLBACK_TOKEN_SECRET is not configured');
+  return value;
+}
 
 const WriterClaims = z.object({
   identityId: copyUuid,
@@ -231,7 +239,7 @@ type Outcome =
 
 export async function runCallbackSecretCopy(
   controller: Pick<ScheduledController, 'cron' | 'scheduledTime'>,
-  env: CallbackCopyBindings & CodeReviewInfraSecretsEnv,
+  env: CallbackCopyBindings & CallbackCopySourceEnv,
   io: CopyIO = { now: Date.now, fetch: (url, init) => fetch(url, init) }
 ) {
   const {
@@ -310,7 +318,7 @@ export async function runCallbackSecretCopy(
     if (io.now() + CALL_TIMEOUT_MS >= arm.expiresAt) {
       result = 'window_closed';
     } else {
-      const value = await readCodeReviewInfraSecret(env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET');
+      const value = await readCopySource(env);
       if (!valueCanBeCopied(value)) {
         result = 'source_not_copyable';
       } else if (io.now() + CALL_TIMEOUT_MS >= arm.expiresAt) {

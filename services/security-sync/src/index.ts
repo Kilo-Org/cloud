@@ -42,7 +42,6 @@ import { processSecurityFindingDismissal } from './dismiss';
 import { runSecurityNotificationSweep } from './notifications/sweep';
 import {
   readStsInternalApiSecret,
-  secretsSource,
   type StsReadFailure,
   type StsReadResult,
 } from './secrets';
@@ -246,22 +245,17 @@ async function readIngressStsInternalApiSecret(
 }
 
 /**
- * The value an inbound `x-internal-api-key` must equal. The `secrets-store` source reads the
- * binding for every request, as before, and returns or throws exactly what `get()` does. The `sts`
- * source reads the bundle only for a request that presents a key, so a keyless request costs no
- * bundle load, and it never falls back. That ingress read is bounded by
+ * The value an inbound `x-internal-api-key` must equal. The bundle is read only for a request that
+ * presents a key, so a keyless request costs no bundle load. That ingress read is bounded by
  * `STS_INGRESS_KEY_BUDGET_MS`, so a load that cannot answer inside the caller's budget refuses
- * here instead of holding the route open. A failed or expired bundle read, and an unrecognised
- * `SECRETS_SOURCE`, return a fixed refusal instead of throwing.
+ * here instead of holding the route open. A failed or expired bundle read returns a fixed refusal
+ * instead of throwing.
  */
 async function expectedInternalApiKey(
   env: CloudflareEnv,
   presented: string | null,
   ctx: ExecutionContext | undefined
 ): Promise<ExpectedInternalApiKey> {
-  const source = secretsSource(env);
-  if (source === 'secrets-store') return { key: await env.INTERNAL_API_SECRET.get() };
-  if (source === undefined) return { refused: 'invalid_source' };
   if (!presented) return { key: undefined };
   const read = await readIngressStsInternalApiSecret(env, ctx);
   return read.ok ? { key: read.value } : { refused: read.reason };
@@ -915,8 +909,8 @@ const receiver = createInternalServiceReceiver({
   routes: Object.values(WEB_ROUTES),
 });
 
-/** The legacy check of both routes: the shared secret in `x-internal-api-key`, read per
- * `SECRETS_SOURCE` (src/secrets.ts), exactly as main's routes read it. */
+/** The legacy check of both routes: the shared secret in `x-internal-api-key`, read from the
+ * STS bundle (src/secrets.ts). */
 async function legacyRefusal(
   request: Request,
   env: CloudflareEnv,

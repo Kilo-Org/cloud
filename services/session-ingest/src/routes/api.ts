@@ -365,9 +365,15 @@ accountErasureApi.post(
   },
   bodyLimit({ maxSize: 512 }),
   zodJsonValidator(erasureTarget),
-  c => {
+  async c => {
     const { requestId, claimToken, sessionId } = c.req.valid('json');
-    return deleteOwnedLeafSession(c, sessionId, { requestId, claimToken });
+    try {
+      return await deleteOwnedLeafSession(c, sessionId, { requestId, claimToken });
+    } catch {
+      const code = 'session_erasure_unavailable';
+      console.error(code);
+      return c.json({ error: code }, 503);
+    }
   }
 );
 

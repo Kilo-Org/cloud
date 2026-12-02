@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import type * as DbClient from '@kilocode/db/client';
 import {
   STS_ISSUERS,
@@ -443,6 +444,30 @@ it('authorizes only the claimed erasure subject and cleans up an absent owned le
 
     expect(clearSessionLocalState).not.toHaveBeenCalled();
     expect(await sessionIds()).toEqual(expect.arrayContaining([rootLeafSessionId, foreignLeaf]));
+
+    await client.db.execute(
+      sql`ALTER TABLE user_deletion_steps RENAME COLUMN claim_token TO unavailable_claim_token`
+    );
+    const logs = (['error', 'warn', 'log', 'info', 'debug'] as const).map(level =>
+      vi.spyOn(console, level).mockImplementation(() => undefined)
+    );
+    try {
+      const unavailable = await call();
+      expect(unavailable.status).toBe(503);
+      const response = await unavailable.text();
+      expect(response).not.toContain(claimToken);
+      expect(JSON.parse(response)).toEqual({ error: 'session_erasure_unavailable' });
+      const calls = logs.flatMap(log => log.mock.calls);
+      expect(calls).toContainEqual(['session_erasure_unavailable']);
+      expect(inspect(calls, { depth: null })).not.toContain(claimToken);
+    } finally {
+      logs.forEach(log => log.mockRestore());
+      await client.db.execute(
+        sql`ALTER TABLE user_deletion_steps RENAME COLUMN unavailable_claim_token TO claim_token`
+      );
+    }
+    expect(clearSessionLocalState).not.toHaveBeenCalled();
+    expect(await sessionIds()).toContain(rootLeafSessionId);
 
     expect((await call()).status).toBe(200);
     const replay = await call();

@@ -239,16 +239,13 @@ async function spawnCloudAgentSession(
       if (!user) {
         return { response: 'Error: The Discord integration account is unavailable.' };
       }
-      authToken = await generateCloudAgentWorkflowToken(
-        await prepareCloudAgentWorkflowUser(user),
-        {
-          organizationId: kilocodeOrganizationId,
-          tokenSource: 'discord-bot',
-          botId: owner.type === 'org' ? 'discord-bot' : undefined,
-          createdOnPlatform: 'discord',
-          expiresIn: TOKEN_EXPIRY.oneHour,
-        }
-      );
+      authToken = await generateCloudAgentWorkflowToken(await prepareCloudAgentWorkflowUser(user), {
+        organizationId: kilocodeOrganizationId,
+        tokenSource: 'discord-bot',
+        botId: owner.type === 'org' ? 'discord-bot' : undefined,
+        createdOnPlatform: 'discord',
+        expiresIn: TOKEN_EXPIRY.oneHour,
+      });
     }
   } catch (error) {
     if (error instanceof BotCloudAgentReconnectRequired) {

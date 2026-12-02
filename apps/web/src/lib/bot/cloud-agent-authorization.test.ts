@@ -6,10 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { lookupBotGrant } from '@/lib/bot-grants';
-import {
-  botCloudAgentToken,
-  BotCloudAgentReconnectRequired,
-} from './cloud-agent-authorization';
+import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(),

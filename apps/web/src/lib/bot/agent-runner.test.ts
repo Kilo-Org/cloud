@@ -34,10 +34,7 @@ import {
 import { recordBotRequestCloudAgentSession } from '@/lib/bot/request-logging';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
 import { botInferenceAuthorization } from './inference-authorization';
-import {
-  botCloudAgentToken,
-  BotCloudAgentReconnectRequired,
-} from './cloud-agent-authorization';
+import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
 import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 

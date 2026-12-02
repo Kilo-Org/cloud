@@ -67,8 +67,7 @@ export async function botCloudAgentToken(input: {
   organizationId: string | null;
   operation: 'launch' | 'continue';
 }): Promise<string | null> {
-  const { platform, integrationId, providerAccountId, subject, organizationId, operation } =
-    input;
+  const { platform, integrationId, providerAccountId, subject, organizationId, operation } = input;
   if (platform !== 'slack' && platform !== 'github' && platform !== 'discord') return null;
   const config = sessions[platform];
   const mode = getEnvVariable(config.selector);

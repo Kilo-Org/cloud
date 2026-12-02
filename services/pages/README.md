@@ -242,15 +242,16 @@ No secret is in this repository.
 
 `wrangler deploy` keeps the secrets already on the Worker: secrets persist across deployments,
 unlike plain vars. A standalone `sync-pages-secrets` workflow (`workflow_dispatch`, GitHub
-environment `deploy-pages-dev`) reads the four secrets from the `ci-deploy-pages-dev` STS bundle
-and writes them to the existing `pages-dev` Worker in one bulk PATCH (one new version); it
-never uploads code. A successful write activates a new Worker version from the existing script.
+environment `deploy-pages-dev`) reads the selected secrets from the `ci-deploy-pages-dev` STS
+bundle and writes them to the existing `pages-dev` Worker in one bulk PATCH (one new version);
+it never uploads code. Choose `all` to sync all four values or `session-keyring` to rotate only
+the session keyring. Secrets outside the selection remain bound to the Worker unchanged.
 The GitHub repository variable `PAGES_SECRETS_SOURCE` must be exactly `sts` or the dispatch does
 nothing. The protected job uses GitHub OIDC to read its STS bundle, including
 `PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` from the CI-only secret folder. This account-owned
 token grants access to the existing `pages-dev` Worker only and is never written to the Worker.
-Enable the workflow only after its policy grant, the four shared Infisical rows and the token
-are in place.
+Enable the workflow only after its policy grant, the selected shared Infisical rows and the
+token are in place.
 
 To rotate the exchange secret, set a new value in both places. Until both
 match, sign-in fails and nothing else changes.

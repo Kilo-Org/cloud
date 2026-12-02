@@ -106,6 +106,36 @@ describe('Kilo-Org/cloud deploy policies', () => {
     }
   });
 
+  it('admits only the protected Pages dispatch for the exact bundle and no deploy-token grant', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-pages-dev');
+    expect(policy?.identity).toEqual({
+      kind: 'github-oidc',
+      repository: 'Kilo-Org/cloud',
+      repositoryId: '1145038391',
+      repositoryOwnerId: '201822503',
+      environment: 'deploy-pages-dev',
+      refs: ['refs/heads/main'],
+      jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/sync-pages-secrets.yml@refs/heads/main'],
+      events: ['workflow_dispatch'],
+    });
+    expect(policy?.secrets.toSorted()).toEqual([
+      'NOTEBOOK_CLOUD_APP_SESSION_KEYS',
+      'PAGES_KILO_EXCHANGE_SECRET',
+      'PAGES_SLACK_BOT_TOKEN',
+      'PAGES_SLACK_SIGNING_SECRET',
+      'PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN',
+    ]);
+    expect(policy?.dynamic).toEqual([]);
+    expect(policyIndex.get('staging', 'ci-deploy-pages-dev')).toBeNull();
+    for (const environment of ['production', 'staging'] as const) {
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(entry => entry.secrets.includes('PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN'))
+        .map(entry => entry.workload);
+      expect(holders).toEqual(environment === 'production' ? ['ci-deploy-pages-dev'] : []);
+    }
+  });
+
   it('keeps the exact production deploy and catalog grants', () => {
     for (const [workload, groups] of [
       [

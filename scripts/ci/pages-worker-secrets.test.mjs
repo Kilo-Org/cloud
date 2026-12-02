@@ -221,3 +221,30 @@ test('a missing CI token or missing Worker secret prevents a provider request', 
     );
   }
 });
+
+test('a keyring-only sync works with no unrelated values and leaves their bindings untouched', async () => {
+  const name = 'NOTEBOOK_CLOUD_APP_SESSION_KEYS';
+  const fake = apiFetch({ secrets: { [name]: values[name], [WORKER_TOKEN_NAME]: token } });
+  const written = await main({
+    env: {
+      CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
+      ACTIONS_ID_TOKEN_REQUEST_URL: 'https://example.test/oidc',
+      PAGES_SECRET_SET: 'session-keyring',
+    },
+    fetchImpl: fake.fetchImpl,
+  });
+  assert.deepEqual(written, [name]);
+  assert.deepEqual(JSON.parse(fake.calls[2].init.body), {
+    secrets: { [name]: { name, text: values[name], type: 'secret_text' } },
+  });
+});
+
+test('an unknown secret set fails before any credential is requested', async () => {
+  const fake = apiFetch();
+  await assert.rejects(
+    main({ env: { PAGES_SECRET_SET: '__proto__' }, fetchImpl: fake.fetchImpl }),
+    /PAGES_SECRET_SET must be all or session-keyring/
+  );
+  assert.deepEqual(fake.calls, []);
+});

@@ -11,6 +11,10 @@ import { logger } from '../logger.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
+import {
+  PERSONAL_ENVIRONMENT_BUILD_READ_PATHS,
+  PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
+} from '../environment-build/personal-read.js';
 
 const SESSION_READER_PATH = '/trpc/getSession';
 const sessionReaderGate = createUtsUserGate({
@@ -18,6 +22,22 @@ const sessionReaderGate = createUtsUserGate({
   routes: {
     getSession: {
       scope: 'cloud-agent-next:sessions.read',
+      requiresSession: true,
+      org: 'forbidden',
+    },
+  },
+});
+
+const environmentBuildReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: {
+    getEnvironmentBuildStatus: {
+      scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
+    getEnvironmentBuildLogs: {
+      scope: PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE,
       requiresSession: true,
       org: 'forbidden',
     },
@@ -33,7 +53,7 @@ export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
   return response.status === 404 ? c.notFound() : response;
 }
 
-function sessionReaderRefusal(refusal: Response): Response {
+function sessionReaderRefusal(refusal: Response, procedure: string): Response {
   const { status } = refusal;
   const message =
     status === 503
@@ -43,7 +63,7 @@ function sessionReaderRefusal(refusal: Response): Response {
         : status === 403
           ? 'Session access denied'
           : 'Invalid or expired token';
-  const response = buildTrpcErrorResponse(status, message, 'getSession');
+  const response = buildTrpcErrorResponse(status, message, procedure);
   for (const header of ['cache-control', 'www-authenticate', 'retry-after']) {
     const value = refusal.headers.get(header);
     if (value !== null) response.headers.set(header, value);
@@ -80,7 +100,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           logger
             .withFields({ reason: decision.reason })
             .warn('Session reader authentication refused');
-          return sessionReaderRefusal(decision.response);
+          return sessionReaderRefusal(decision.response, 'getSession');
         }
         if (decision.kind === 'uts') {
           // Keep the current app account check even while a block propagates to the UTS feed.
@@ -90,6 +110,36 @@ export const authMiddleware = createMiddleware<HonoContext>(
             return buildTrpcErrorResponse(401, 'Invalid or expired token', 'getSession');
           }
           c.set('utsSessionReaderUserId', userId);
+          return next();
+        }
+      }
+
+      // The two personal environment-build reads, each on its own exact GET path.
+      const environmentBuildRead =
+        c.env.UTS_ENVIRONMENT_BUILD_READ_ACCEPT === 'true' && c.req.method === 'GET'
+          ? PERSONAL_ENVIRONMENT_BUILD_READ_PATHS[pathname]
+          : undefined;
+      if (mode && mode !== 'legacy-only' && environmentBuildRead !== undefined) {
+        const decision = await environmentBuildReaderGate.decide(
+          extractBearerToken(authHeader ?? null),
+          sessionReaderEnv(c.env),
+          environmentBuildRead,
+          promise => executionCtx?.waitUntil(promise)
+        );
+        if (decision.kind === 'refused') {
+          logger
+            .withFields({ reason: decision.reason })
+            .warn('Environment build reader authentication refused');
+          return sessionReaderRefusal(decision.response, environmentBuildRead);
+        }
+        if (decision.kind === 'uts') {
+          // The same app account check the session reader keeps.
+          const { userId } = decision.caller;
+          const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+          if (!account || account.blocked) {
+            return buildTrpcErrorResponse(401, 'Invalid or expired token', environmentBuildRead);
+          }
+          c.set('utsEnvironmentBuildReadUserId', userId);
           return next();
         }
       }

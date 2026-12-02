@@ -9,6 +9,7 @@ import { observeCodeReviewBinding } from '../internal-caller-auth.js';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
+import { PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES } from '../environment-build/personal-read.js';
 import { assertCloudAgentManagementRequest } from '../cloud-agent-child-management.js';
 import {
   INTERNAL_API_KEY_HEADER,
@@ -92,6 +93,33 @@ function managedProcedure(utsPath?: 'getSession') {
 
 export const cloudAgentManagedProcedure = managedProcedure();
 export const cloudAgentSessionReadProcedure = managedProcedure('getSession');
+
+/**
+ * The personal environment-build reads. A scoped browser-session identity the auth middleware
+ * admitted on exactly these procedures needs no customer token; every other caller keeps the
+ * customer path unchanged.
+ */
+export const personalEnvironmentBuildReadProcedure = t.procedure.use(({ ctx, next, path }) => {
+  if (ctx.cloudAgentAuthority) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Cloud Agent authority only permits preparation',
+    });
+  }
+  if (ctx.utsEnvironmentBuildReadUserId === undefined) {
+    if (!ctx.userId || !ctx.authToken) {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required',
+      });
+    }
+    return next({ ctx });
+  }
+  if (PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] !== true) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent read scope mismatch' });
+  }
+  return next({ ctx });
+});
 
 export const cloudAgentAuthorityProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {

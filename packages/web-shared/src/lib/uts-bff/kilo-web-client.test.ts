@@ -80,33 +80,40 @@ it.each([
   ['production', 'https://cloud-agent-next.kilosessions.ai'],
   ['development', 'http://localhost:8794'],
 ] as const)(
-  'names only the personal Cloud Agent read scope and canonical %s resource',
+  'names only a personal Cloud Agent read scope on the canonical %s resource',
   async (environment, resource) => {
-    const scope = 'cloud-agent-next:sessions.read';
-    const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
-      expect(body).toBeInstanceOf(URLSearchParams);
-      if (body instanceof URLSearchParams) {
-        expect(body.get('scope')).toBe(scope);
-        expect(body.get('resource')).toBe(resource);
-        expect(body.has('org')).toBe(false);
-      }
-      return answer(scope);
-    });
-    await expect(
-      clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
-    ).resolves.toEqual({
-      kind: 'ok',
-      value: 'minted-token',
-    });
+    for (const scope of [
+      'cloud-agent-next:sessions.read',
+      'cloud-agent-next:environment-build.read',
+    ] as const) {
+      const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
+        expect(body).toBeInstanceOf(URLSearchParams);
+        if (body instanceof URLSearchParams) {
+          expect(body.get('scope')).toBe(scope);
+          expect(body.get('resource')).toBe(resource);
+          expect(body.has('org')).toBe(false);
+        }
+        return answer(scope);
+      });
+      await expect(
+        clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
+      ).resolves.toEqual({
+        kind: 'ok',
+        value: 'minted-token',
+      });
+    }
   }
 );
 
 it('does not mint a Cloud Agent read token without a canonical resource', async () => {
-  const fetchImpl = jest.fn();
-  await expect(
-    clientWith('staging', fetchImpl).mintAccountToken(HANDLE, {
-      scope: 'cloud-agent-next:sessions.read',
-    })
-  ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
-  expect(fetchImpl).not.toHaveBeenCalled();
+  for (const scope of [
+    'cloud-agent-next:sessions.read',
+    'cloud-agent-next:environment-build.read',
+  ] as const) {
+    const fetchImpl = jest.fn();
+    await expect(
+      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  }
 });

@@ -27,7 +27,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	c2220eaad01081012e3cdcf29766ff1b0c42689bf666cc5b4bdc641d102da632	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	2cb2c7c4661d401e09bafde846c35f4229929e4777f31049486b6cf4a41df4c1	none
+ENVIRONMENT.md	6c4cf919e2e809d0fc3481e97a74f6471cf337ca617e2dbcc640d72c22f4b2fb	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -796,7 +796,7 @@ packages/uts-contracts/src/home-widget.ts	720bb4948e35aaee2491b2916cb7c33649c6e7
 packages/uts-contracts/src/metadata.ts	0f03ddcb904b53206040ace5066b2963821c4645ce673cd9f4dd903cc2e18530	none
 packages/uts-contracts/src/oauth.ts	1488a12d729bab022c91730454b8c44231737aac6f8b908d5935e7b46cf80263	none
 packages/uts-contracts/src/revocation.ts	70740f4bbd4671ef675517fac3d5de16a2d29f5c62f160135877799553f16f7f	none
-packages/uts-contracts/src/scopes.ts	e3bc82d62297262cd65ccf53bcae233884f059f11d54473bbc042169b6c2a152	none
+packages/uts-contracts/src/scopes.ts	21efc933c9b78750f01fc67cca21736fc184abe0e6f9bdba76b0564b4e69d121	none
 packages/uts-contracts/src/security.ts	509b2731f84439abf6ce1fcc989a2e5010c9fe51c5d62a4949d54e59b01f2dcc	none
 packages/uts-contracts/src/signin.ts	cd2a51d7d305c78b35399a654bec52c77ae788989353abe4cc911ac313b4304e	none
 packages/uts-contracts/src/token.ts	a54c4dde09f497798fa03abf3068647fe36abb55362b64ca00c70202a1228a4e	none
@@ -904,7 +904,7 @@ packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	20fecce9255a0b5f
 packages/web-shared/src/lib/user/server.ts	0d902bc7cec9f7a2d79f1d80ea7ec651d4d02953f0bb4498226cc11910ba803e	none
 packages/web-shared/src/lib/uts-bff/browser-session.test.ts	e1bb7dbbf21c517e404cb2030c3898e15362b3742639bedfb6ff0992b496cdd8	none
 packages/web-shared/src/lib/uts-bff/browser-session.ts	f400986a81067e92d7595df9ce94deb4d11801772669ebf3c69b3e1238d50962	none
-packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	3a44cb6805483f0242cf94b1bb7f4be04292eca0950156756e11e36f51ff3056	none
+packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	1208311ef9d104a00d7e68070324e85f577215bc7f64ae1b6ac6a51e626e4585	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.test.ts	f6bb17ae75e9f2ac91a4a39998667106eb34d210d49dbd15a5964068e90550c2	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.ts	ab5b9fe8f82d8cfb57e1db34f3768e9e64d70ebaf944e74ed96e552059eeb46e	none
 packages/web-shared/src/routers/organizations/utils.test.ts	2785d575d421db24b8338e96f557cb8e6d1fb1b35b6dafc0990db302ea613d5b	none
@@ -1040,7 +1040,7 @@ services/cloud-agent-next/src/network-secrets/admission.ts	119d063b275c7be3c72c9
 services/cloud-agent-next/src/network-secrets/%67rants.ts	7d3a6b104d1b0732cd7c76ec86999768c1b2d216acadf779aa4c2643fe6b9561	none
 services/cloud-agent-next/src/preview-tunnel/http-stream.ts	5a1c0c3ac5d7f1c8181938144dce08bec7efc015351858e57cd6ff528f386839	none
 services/cloud-agent-next/src/preview-tunnel/stream-slots.ts	a9a3da9302e24ac15eec1d0f3cd8f11252b3fadc1ea8a8816f3f325b898272bf	none
-services/cloud-agent-next/src/router/handlers/environment-build.ts	d159abf10e81afad83b6c1de47f06b2a4268bce2c081585ccdd21cce47e66a74	none
+services/cloud-agent-next/src/router/handlers/environment-build.ts	d646b341318d6bb4d0508d7b8e6d826ed690f04f9ab307609bb0bf9c99bfef1c	none
 services/cloud-agent-next/src/router/handlers/session-worktree.test.ts	2b858d39c07f660538c128c8af4aacf1905fac494338cab44c7baecaffa3e3d2	none
 services/cloud-agent-next/src/runtime-credential-proxy-diagnostics.ts	f7b34726b78cf74cc1891a3a9121742f4977fee6fa7f81c3595baf53dcd27960	none
 services/cloud-agent-next/src/runtime-credential-proxy-rpc.test.ts	ee71c7ebe18c8e9bd80800ad839a918f6d15c54743015866871911f87b2c38ea	none
@@ -1089,7 +1089,7 @@ services/cloud-agent-next/src/scm-broker/vercel-route.ts	fa158acc3be24650ac21389
 services/cloud-agent-next/src/secrets.ts	d18cfea20f2fe671b8a1a77b7282a2baa20c80855843552211f0dc83cdf88902	none
 services/cloud-agent-next/src/server-vercel-egress.test.ts	cafc07d347da1e7cc7aa1fac188cc82199c680b84fdf0b0f7e83fcffaa55a742	none
 services/cloud-agent-next/src/server.test.ts	a8536364065e222b8d897aa9a7d0d67dbf41a55c09902c8589f0d6e53653a92b	none
-services/cloud-agent-next/src/server.ts	d28dda34e4eaf1ae55e83d87099062b67317874ef7f7d282f0d1a87bb7d29f3a	none
+services/cloud-agent-next/src/server.ts	2d55aa5c8ad5173c04c57bda945c5f5cd0a86833f97f7f36108cb0ebbe91dbfd	none
 services/cloud-agent-next/src/session-prepare.test.ts	9701765cc56813c133a66544ce67eb0088a9275a7966ff6de6df2006b57d5d93	none
 services/cloud-agent-next/src/session-sync-authorization.ts	3e7e2722e42c01feac93bc118f63ffd7978761681e34cc454fc886cdda36c6a0	none
 services/cloud-agent-next/src/session/runtime-authorization-diagnostics.ts	4365b792885059ebacfa40ec436bb5f74e3d1774110eb360839d917f50fc6ed7	none
@@ -1595,7 +1595,7 @@ services/uts/test/db/signin.test.ts	295afd6842fabc9f86f4486ee6348a726f7c919c1d0a
 services/uts/test/db/subjects.test.ts	8a0581ec57d6bf38109ea22c5b98609469bdecd7355a11541fc30e487b402b22	none
 services/uts/test/db/third-party.test.ts	079fe2e08d0c2005bec21d8ea5e56883a0766e0828cfc2b94fe2977ce36e181d	none
 services/uts/test/db/web-sessions.test.ts	07e7ce74e35f79e876c9d7ab7849473e24206bfd0d7f34b70a8e18556998e7b6	none
-services/uts/test/repo/scope-registry.test.ts	c8f89c13ffc0a6d679bca1447316f51116330862ccf6bb2dd9202fbb324eef55	none
+services/uts/test/repo/scope-registry.test.ts	4deae6e0afa88f0477b176a70a629b2a3eef85b71404ef73e5f5f64e3334a03c	none
 services/uts/test/repo/scope-registry.ts	b88dd9924914b9bedfee7e52304aad578e375eb948b1ef268e1232446121cf34	none
 services/uts/test/repo/worker-configs.test.ts	69387b183e292be19d881ee017989af33aeb1594fc492b821b9357c2e9a0855a	none
 services/uts/test/repo/worker-configs.ts	9a76181367976fa59dea785e95690a7b48208de877ad61dd63cb7f0a8be4c899	none

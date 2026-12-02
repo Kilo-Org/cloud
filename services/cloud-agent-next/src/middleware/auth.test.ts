@@ -341,3 +341,156 @@ describe('UTS session-reader admission', () => {
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 });
+
+describe('UTS environment build-read admission', () => {
+  const fixture = createUtsFixture();
+  const claims = {
+    aud: 'cloud-agent-next',
+    scope: 'cloud-agent-next:environment-build.read',
+    sub: 'current-app-user',
+    client_id: 'kilo-web',
+  };
+  const mint = async (overrides: Partial<FixtureClaims> = {}) =>
+    (await fixture).mint({ ...claims, ...overrides });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  async function request(
+    token: string,
+    {
+      path = '/trpc/getEnvironmentBuildStatus',
+      method = 'GET',
+      overrides = {},
+    }: {
+      path?: string;
+      method?: string;
+      overrides?: Partial<Env>;
+    } = {}
+  ) {
+    const secret = { get: vi.fn(async () => 'synthetic-legacy-secret') };
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c =>
+      c.json({
+        scoped: c.get('utsEnvironmentBuildReadUserId'),
+        userId: c.get('userId'),
+        hasToken: c.get('authToken') !== undefined,
+      })
+    );
+    const pending: Promise<unknown>[] = [];
+    const env = {
+      NEXTAUTH_SECRET: secret,
+      HYPERDRIVE: { connectionString: 'postgres://fixture' },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true',
+      ...overrides,
+    } as Env;
+    const response = await app.request(
+      path,
+      { method, headers: { authorization: `Bearer ${token}` } },
+      env,
+      {
+        waitUntil: promise => void pending.push(promise),
+        props: {},
+        passThroughOnException() {},
+      }
+    );
+    await Promise.allSettled(pending);
+    return { response, secret };
+  }
+
+  it('keeps legacy admission while the switch is off', async () => {
+    vi.mocked(validateKiloToken).mockResolvedValue({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+    const { calls } = await fixture;
+    const before = { ...calls };
+    for (const mode of [undefined, 'legacy-only', 'legacy-and-uts']) {
+      const { response } = await request('legacy', {
+        overrides: { USER_BEARER_ACCEPT: mode, UTS_ENVIRONMENT_BUILD_READ_ACCEPT: undefined },
+      });
+      expect(await response.json()).toEqual({ userId: 'legacy', hasToken: true });
+    }
+    expect(calls).toEqual(before);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('admits a scoped identity on each exact read path without reading NEXTAUTH_SECRET', async () => {
+    const token = await mint();
+    const { calls } = await fixture;
+    for (const path of ['/trpc/getEnvironmentBuildStatus', '/trpc/getEnvironmentBuildLogs']) {
+      const { response, secret } = await request(token, { path });
+      expect(response.status, path).toBe(200);
+      expect(await response.json()).toEqual({ scoped: claims.sub, hasToken: false });
+      expect(secret.get).not.toHaveBeenCalled();
+    }
+    const before = { ...calls };
+    expect((await request(token)).response.status).toBe(200);
+    expect(calls).toEqual(before);
+    expect(findKiloUserPepper).toHaveBeenCalledWith('postgres://fixture', claims.sub);
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Partial<FixtureClaims>, number]>([
+    ['audience', { aud: 'kilo-api' }, 403],
+    ['scope', { scope: 'cloud-agent-next:environment-build.write' }, 403],
+    ['session scope', { scope: 'cloud-agent-next:sessions.read' }, 403],
+    ['issuer', { iss: 'https://sts.fixture.test' }, 401],
+    ['environment', { env: 'production' }, 401],
+    ['session', { sid: undefined }, 401],
+    ['revoked session', { sid: FIXTURE_REVOKED_SESSION }, 401],
+    ['client', { client_id: 'kilo-cli' }, 403],
+    ['actor', { act: { sub: 'workload' } }, 403],
+    ['organization', { org: '11111111-1111-4111-8111-111111111111' }, 403],
+  ])(
+    'refuses wrong %s before account lookup without a legacy fallback',
+    async (_name, overrides, status) => {
+      const { response, secret } = await request(await mint(overrides));
+      expect(response.status).toBe(status);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(findKiloUserPepper).not.toHaveBeenCalled();
+      expect(validateKiloToken).not.toHaveBeenCalled();
+      expect(secret.get).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps the app account block and outage checks', async () => {
+    const token = await mint();
+    const missingFeed = await request(token, { overrides: { UTS_FEED: undefined } });
+    expect(missingFeed.response.status).toBe(500);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    vi.mocked(findKiloUserPepper).mockResolvedValueOnce(undefined);
+    expect((await request(token)).response.status).toBe(401);
+    vi.mocked(findKiloUserPepper).mockResolvedValueOnce({ pepper: null, blocked: true });
+    expect((await request(token)).response.status).toBe(401);
+    vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('app account query failed'));
+    expect((await request(token)).response.status).toBe(503);
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('offers the read to no other procedure, method or legacy-only deployment', async () => {
+    const token = await mint();
+    const { calls } = await fixture;
+    const before = { ...calls };
+    for (const options of [
+      { path: '/trpc/buildEnvironment' },
+      { path: '/trpc/cancelEnvironmentBuild' },
+      { path: '/trpc/getSession' },
+      { path: '/trpc/getEnvironmentBuildStatus,getEnvironmentBuildLogs?batch=1' },
+      { method: 'POST' },
+      { overrides: { USER_BEARER_ACCEPT: 'legacy-only' } },
+    ]) {
+      expect((await request(token, options)).response.status).toBe(401);
+    }
+    expect(calls).toEqual(before);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+});

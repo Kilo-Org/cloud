@@ -505,6 +505,8 @@ export type Env = {
   ENVIRONMENT?: string;
   /** Only for GET /trpc/getSession. Unset is legacy-only; UTS needs the matching environment's feed. */
   USER_BEARER_ACCEPT?: string;
+  /** Opts the two personal environment-build reads into the user bearer policy; unset is off. */
+  UTS_ENVIRONMENT_BUILD_READ_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
    * Where every runtime secret read goes: `secrets-store` (the bindings below) or `sts` (the
@@ -710,6 +712,8 @@ export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
 export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
   utsSessionReaderUserId?: string;
+  /** The scoped browser-session actor of a personal environment-build read. */
+  utsEnvironmentBuildReadUserId?: string;
   env: Env;
   /**
    * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`

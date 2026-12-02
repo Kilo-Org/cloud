@@ -13,7 +13,7 @@ import {
 } from '../../shared/environment-build-status.js';
 import { withDORetry } from '../../utils/do-retry.js';
 import type { TRPCContext } from '../../types.js';
-import { protectedProcedure } from '../auth.js';
+import { personalEnvironmentBuildReadProcedure, protectedProcedure } from '../auth.js';
 
 /**
  * Environment build operations (plan "Build admission and execution"). Every
@@ -33,15 +33,24 @@ const environmentScopeSchema = z
 type Scope = z.infer<typeof environmentScopeSchema>;
 type Access = 'manage' | 'read';
 
+/** The actor a request acts for: a scoped personal read's identity, or the customer token's. */
 async function authorize(
   ctx: TRPCContext,
   scope: Scope,
   required: Access
 ): Promise<EnvironmentReference> {
   const db = getPgDb(ctx.env);
+  const actor = ctx.utsEnvironmentBuildReadUserId ?? ctx.userId;
+  // A scoped personal read names no tenant, and an organization scope is never its environment.
+  if (
+    ctx.utsEnvironmentBuildReadUserId !== undefined &&
+    scope.kilocodeOrganizationId !== undefined
+  ) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Personal environment access required' });
+  }
   const owner: EnvironmentReference['owner'] = scope.kilocodeOrganizationId
     ? { type: 'organization', id: scope.kilocodeOrganizationId }
-    : { type: 'user', id: ctx.userId };
+    : { type: 'user', id: actor };
   const reference = await readEnvironmentReference(db, scope.environmentId);
   if (
     reference === null ||
@@ -50,7 +59,7 @@ async function authorize(
   ) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
   }
-  const access = await environmentActorAccess(db, owner, ctx.userId);
+  const access = await environmentActorAccess(db, owner, actor);
   if (access === 'none') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Environment not found' });
   }
@@ -103,7 +112,7 @@ export const buildEnvironment = protectedProcedure
     );
   });
 
-export const getEnvironmentBuildStatus = protectedProcedure
+export const getEnvironmentBuildStatus = personalEnvironmentBuildReadProcedure
   .input(environmentScopeSchema)
   .output(environmentBuildStatusSchema)
   .query(async ({ input, ctx }) => {
@@ -120,7 +129,7 @@ export const getEnvironmentBuildStatus = protectedProcedure
     );
   });
 
-export const getEnvironmentBuildLogs = protectedProcedure
+export const getEnvironmentBuildLogs = personalEnvironmentBuildReadProcedure
   .input(
     environmentScopeSchema.extend({
       buildId: z.string().uuid(),

@@ -71,6 +71,13 @@ vi.mock('./use-model-preferences', () => ({
   }),
 }));
 
+vi.mock('./account-credential-context', () => ({
+  useAccountCredential: () => ({
+    identity: 'test-account',
+    tokenFor: () => Promise.resolve('test-token'),
+  }),
+}));
+
 vi.mock('./agents-provider', () => ({
   useExtensionAgents: () => ({
     manager: {},

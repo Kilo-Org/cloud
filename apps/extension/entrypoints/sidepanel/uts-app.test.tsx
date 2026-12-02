@@ -78,9 +78,9 @@ describe('UTS panel retirement', () => {
     state.session = { kind: 'signedOut' };
     render(<UtsApp legacyDetected target={UTS_TARGETS.production} />);
 
-    expect(await screen.findByText('Reconnect to Kilo')).toBeTruthy();
-    expect(screen.queryByText('Sign in')).toBeNull();
-    fireEvent.click(screen.getByText('Reconnect to Kilo'));
+    expect(await screen.findByRole('heading', { name: 'Reconnect to Kilo' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect to Kilo' }));
     expect(state.clearStoredAuth).not.toHaveBeenCalled();
   });
 });

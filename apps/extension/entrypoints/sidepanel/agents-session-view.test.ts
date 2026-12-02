@@ -629,6 +629,13 @@ vi.mock('./use-model-preferences', () => ({
 }));
 
 // eslint-disable-next-line jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- mock type inference is sufficient; dynamic import changes factory signature
+vi.mock('./account-credential-context', () => ({
+  useAccountCredential: () => ({
+    identity: 'test-account',
+    tokenFor: () => Promise.resolve('test-token'),
+  }),
+}));
+
 vi.mock('./agents-provider', () => ({
   useExtensionAgents: () => ({
     manager: mockManager,

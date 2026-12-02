@@ -29,6 +29,11 @@ vi.mock('@/src/shared/uts-session-store', () => ({
   },
 }));
 
+vi.mock('./auth-shell', () => ({
+  Shell: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  ShellHeader: () => null,
+}));
+
 vi.mock('./uts-app', () => ({
   UtsApp: ({ legacyDetected }: { legacyDetected?: boolean }) => (
     <div>{legacyDetected === true ? 'reconnect panel' : 'UTS panel'}</div>

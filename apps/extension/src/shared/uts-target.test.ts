@@ -40,12 +40,14 @@ describe('build-time selector', () => {
   it('picks exactly the pinned issuer and resource for each selector', () => {
     expect(UTS_TARGETS.dev).toStrictEqual({
       environment: 'development',
+      gatewayResource: 'http://localhost:3010',
       issuer: 'http://localhost:8800',
       resource: 'http://localhost:3000',
       selector: 'dev',
     });
     expect(UTS_TARGETS.production).toStrictEqual({
       environment: 'production',
+      gatewayResource: 'https://ai-gateway.kilo.ai',
       issuer: 'https://uts.kiloapps.io',
       resource: 'https://app.kilo.ai',
       selector: 'production',

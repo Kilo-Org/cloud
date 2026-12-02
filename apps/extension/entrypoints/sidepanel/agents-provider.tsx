@@ -5,7 +5,6 @@ import { createBrowserLifecycleHooks, createUserWebConnection } from '@kilocode/
 import type { SessionManager, UserWebConnection } from '@kilocode/cloud-agent-sdk';
 import type { ExtensionUtsScope } from '@/src/shared/uts-scopes';
 import type { AccountCredential } from '@/src/shared/account-credential';
-import type { StoredAuth } from '@/src/shared/auth';
 import { getKiloApiBaseUrl } from '@/src/shared/auth';
 import { getSessionIngestWsUrl } from '@/src/shared/cloud-agent-config';
 import { createExtensionTrpcClient } from '@/src/shared/extension-trpc-client';
@@ -32,13 +31,11 @@ export const useExtensionAgents = (): ExtensionAgentsContextValue => {
 };
 
 export const ExtensionAgentsProvider = ({
-  auth,
   children,
   credential,
   isActive = true,
   organizationId,
 }: {
-  auth: StoredAuth;
   children: ReactNode;
   credential: AccountCredential;
   /** Retains the live user-web socket only while the Agents view is on screen. */

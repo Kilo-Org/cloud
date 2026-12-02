@@ -3,6 +3,9 @@ import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
   STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
+  STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS,
+  STS_WEB_KILOCLAW_INSTANCE_READY,
+  STS_WEB_KILOCLAW_SCHEDULED_ACTION_SIDE_EFFECTS,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
   type StsEnvironment,
@@ -289,6 +292,7 @@ const LEGACY_CREDENTIAL_HEADERS = [
 
 const BENCHMARK = { workload: 'auto-routing-benchmark', caller: 'auto-routing-benchmark' } as const;
 const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-next' } as const;
+const KILOCLAW = { workload: 'kiloclaw', caller: 'kiloclaw' } as const;
 
 const RECEIVER_EDGES = {
   bouncer_watch_bot_mint: {
@@ -392,6 +396,27 @@ const RECEIVER_EDGES = {
         scope: WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
         workload: 'security-auto-analysis',
         caller: 'security-auto-analysis',
+      },
+    ],
+  },
+  kiloclaw_instance_ready: {
+    switch: 'KILOCLAW_INSTANCE_READY_RECEIVER_AUTH',
+    legacyHeaders: SECRET_HEADERS,
+    grants: [{ scope: STS_WEB_KILOCLAW_INSTANCE_READY.scope, ...KILOCLAW }],
+  },
+  kiloclaw_scheduled_action_side_effects: {
+    switch: 'KILOCLAW_SCHEDULED_ACTION_SIDE_EFFECTS_RECEIVER_AUTH',
+    legacyHeaders: SECRET_HEADERS,
+    grants: [{ scope: STS_WEB_KILOCLAW_SCHEDULED_ACTION_SIDE_EFFECTS.scope, ...KILOCLAW }],
+  },
+  kiloclaw_billing_side_effects: {
+    switch: 'KILOCLAW_BILLING_SIDE_EFFECTS_RECEIVER_AUTH',
+    legacyHeaders: ['x-internal-api-key'],
+    grants: [
+      {
+        scope: STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS.scope,
+        workload: 'kiloclaw-billing',
+        caller: 'kiloclaw-billing',
       },
     ],
   },

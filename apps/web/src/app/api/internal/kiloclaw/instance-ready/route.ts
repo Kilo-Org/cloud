@@ -9,7 +9,7 @@
  * Protected by X-Internal-Secret header
  */
 
-import { authorizeInternalApiRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -85,8 +85,12 @@ async function hasSentCompatibleInstanceReadyEmail(
 }
 
 export async function POST(req: NextRequest) {
-  const unauthorized = await authorizeInternalApiRequest(req, 'kiloclaw_instance_ready');
-  if (unauthorized) return unauthorized;
+  const auth = await authorizeInternalRouteRequest(
+    req,
+    'kiloclaw_instance_ready',
+    'kiloclaw_instance_ready'
+  );
+  if (auth instanceof Response) return auth;
 
   const rawBody: unknown = await req.json().catch(() => null);
   const parsed = BodySchema.safeParse(rawBody);

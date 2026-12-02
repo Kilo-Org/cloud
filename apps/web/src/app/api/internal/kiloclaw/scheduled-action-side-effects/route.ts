@@ -12,7 +12,7 @@
  * Auth: X-Internal-Secret header.
  */
 
-import { authorizeInternalApiRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -122,11 +122,12 @@ function versionChangeSection(body: Body): string {
 }
 
 export async function POST(req: NextRequest) {
-  const unauthorized = await authorizeInternalApiRequest(
+  const auth = await authorizeInternalRouteRequest(
     req,
+    'kiloclaw_scheduled_action_side_effects',
     'kiloclaw_scheduled_action_side_effects'
   );
-  if (unauthorized) return unauthorized;
+  if (auth instanceof Response) return auth;
 
   const rawBody: unknown = await req.json().catch(() => null);
   const parsed = BodySchema.safeParse(rawBody);

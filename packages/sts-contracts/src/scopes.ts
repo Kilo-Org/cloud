@@ -726,6 +726,21 @@ export const STS_WEB_BENCHMARK_BOT_TOKEN_MINT = {
   scope: 'web:bot-token.benchmark.mint',
 } as const;
 
+export const STS_WEB_KILOCLAW_INSTANCE_READY = {
+  audience: 'web',
+  scope: 'web:kiloclaw.instance-ready',
+} as const;
+
+export const STS_WEB_KILOCLAW_SCHEDULED_ACTION_SIDE_EFFECTS = {
+  audience: 'web',
+  scope: 'web:kiloclaw.scheduled-action-side-effects',
+} as const;
+
+export const STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS = {
+  audience: 'web',
+  scope: 'web:kiloclaw.billing-side-effects',
+} as const;
+
 /**
  * The OpenCode release watcher is retired. `opencode.sync` remains registered but ungranted.
  */
@@ -824,6 +839,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
       STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
+      STS_WEB_KILOCLAW_INSTANCE_READY.scope,
+      STS_WEB_KILOCLAW_SCHEDULED_ACTION_SIDE_EFFECTS.scope,
+      STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS.scope,
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },

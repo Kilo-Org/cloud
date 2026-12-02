@@ -100,6 +100,9 @@ const SWITCHES = [
   'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
   'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
   'KILO_API_BEARER_ACCEPT',
+  'KILOCLAW_BILLING_SIDE_EFFECTS_RECEIVER_AUTH',
+  'KILOCLAW_INSTANCE_READY_RECEIVER_AUTH',
+  'KILOCLAW_SCHEDULED_ACTION_SIDE_EFFECTS_RECEIVER_AUTH',
   'SCIM_SYNC_RECEIVER_AUTH',
   'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
   'USAGE_RECEIPTS_RECEIVER_AUTH',
@@ -501,6 +504,46 @@ describe('the legacy secret as a bearer (production profile)', () => {
 });
 
 describe('per-edge scopes and workloads', () => {
+  it.each([
+    {
+      edge: 'kiloclaw_instance_ready',
+      selector: 'KILOCLAW_INSTANCE_READY_RECEIVER_AUTH',
+      workload: 'kiloclaw',
+      scope: 'web:kiloclaw.instance-ready',
+      neighboringScope: 'web:kiloclaw.scheduled-action-side-effects',
+    },
+    {
+      edge: 'kiloclaw_scheduled_action_side_effects',
+      selector: 'KILOCLAW_SCHEDULED_ACTION_SIDE_EFFECTS_RECEIVER_AUTH',
+      workload: 'kiloclaw',
+      scope: 'web:kiloclaw.scheduled-action-side-effects',
+      neighboringScope: 'web:kiloclaw.instance-ready',
+    },
+    {
+      edge: 'kiloclaw_billing_side_effects',
+      selector: 'KILOCLAW_BILLING_SIDE_EFFECTS_RECEIVER_AUTH',
+      workload: 'kiloclaw-billing',
+      scope: 'web:kiloclaw.billing-side-effects',
+      neighboringScope: 'web:kiloclaw.instance-ready',
+    },
+  ] as const)('admits only the matching token at $edge in strict mode', async entry => {
+    const { edge, selector, workload, scope, neighboringScope } = entry;
+    process.env[selector] = 'sts';
+    expect(await authorize(edge, await bearer({ workload, scope }))).toEqual({
+      result: { credential: 'sts', scope },
+      legacyCalls: 0,
+    });
+    await expectRefused(
+      await authorize(edge, await bearer({ workload, scope: neighboringScope })),
+      403
+    );
+    const other = workload === 'kiloclaw' ? 'kiloclaw-billing' : 'kiloclaw';
+    await expectRefused(await authorize(edge, await bearer({ workload: other, scope })), 403);
+    const legacy = await authorize(edge, secret);
+    await expectRefused(legacy, 401);
+    expect(legacy.legacyCalls).toBe(0);
+  });
+
   it('keeps BYOC reads and writes apart', async () => {
     process.env.BYOC_CREDENTIALS_RECEIVER_AUTH = 'dual';
     const read = { workload: 'cloud-agent-next', scope: 'web:byoc-credentials.read' };

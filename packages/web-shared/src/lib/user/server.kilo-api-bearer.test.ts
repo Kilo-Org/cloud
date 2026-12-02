@@ -189,15 +189,26 @@ describe('kilo-api bearer acceptance: legacy-and-uts-additive', () => {
     { name: 'non-opted-in route', route: { adminOnly: false } },
   ])('preserves legacy authentication on $name', async ({ route }) => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    bearer(legacyTokenWithClaims(user, { aud: ['kilo-api', 'kilo-gateway'] }));
-    setMode('legacy-only');
-    const legacy = await getUserFromAuth(route);
-    expect(legacy.user?.id).toBe(user.id);
+    for (const claims of [
+      { label: 'no audience', value: {} },
+      { label: 'the kilo-api audience', value: { aud: 'kilo-api' } },
+      { label: 'a one-element array', value: { aud: ['kilo-api'] } },
+      { label: 'two audiences', value: { aud: ['kilo-api', 'kilo-gateway'] } },
+    ]) {
+      bearer(legacyTokenWithClaims(user, claims.value));
+      setMode('legacy-only');
+      const legacy = await getUserFromAuth(route);
+      expect({ label: claims.label, user: legacy.user?.id }).toEqual({
+        label: claims.label,
+        user: user.id,
+      });
 
-    setMode('legacy-and-uts-additive');
-    expect(await getUserFromAuth(route)).toEqual(legacy);
+      setMode('legacy-and-uts-additive');
+      expect(await getUserFromAuth(route)).toEqual(legacy);
+    }
     expect(mockVerifierState).not.toHaveBeenCalled();
 
+    bearer(legacyTokenWithClaims(user, { aud: ['kilo-api', 'kilo-gateway'] }));
     setMode('legacy-and-uts');
     const strict = await getUserFromAuth(route);
     expect(strict.utsRefusal).toEqual(route.uts ? { error: 'invalid_token' } : undefined);

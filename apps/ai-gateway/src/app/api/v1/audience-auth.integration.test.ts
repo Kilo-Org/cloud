@@ -326,10 +326,6 @@ describe('gateway models audience authentication', () => {
 
   test('additive mode preserves legacy catalog identity and cache policy', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    const multi = signToken(user.id, user.api_token_pepper, [
-      KILO_GATEWAY_AUDIENCE,
-      KILO_API_AUDIENCE,
-    ]);
     const rejected = signToken(user.id, crypto.randomUUID(), KILO_GATEWAY_AUDIENCE);
     const catalog = async (mode: string, token: string) => {
       process.env.KILO_GATEWAY_BEARER_ACCEPT = mode;
@@ -340,17 +336,31 @@ describe('gateway models audience authentication', () => {
         status: response.status,
       };
     };
-
-    const privateCatalog = await catalog('legacy-only', multi);
-    expect(privateCatalog).toEqual({
+    const privateCatalog = {
       body: { data: [{ id: 'public/model' }, { id: 'private/byok' }] },
       cache: 'private, no-store',
       status: 200,
-    });
-    expect(await catalog('legacy-and-uts-additive', multi)).toEqual(privateCatalog);
+    };
+
+    for (const audience of [
+      undefined,
+      KILO_GATEWAY_AUDIENCE,
+      [KILO_GATEWAY_AUDIENCE],
+      [KILO_GATEWAY_AUDIENCE, KILO_API_AUDIENCE],
+    ]) {
+      const token = signToken(user.id, user.api_token_pepper, audience);
+      const legacy = await catalog('legacy-only', token);
+      expect({ audience, result: legacy }).toEqual({ audience, result: privateCatalog });
+      expect(await catalog('legacy-and-uts-additive', token)).toEqual(legacy);
+    }
+
     const publicLegacy = await catalog('legacy-only', rejected);
     expect(publicLegacy).toMatchObject({ body: publicCatalog, status: 200 });
     expect(await catalog('legacy-and-uts-additive', rejected)).toEqual(publicLegacy);
+    const multi = signToken(user.id, user.api_token_pepper, [
+      KILO_GATEWAY_AUDIENCE,
+      KILO_API_AUDIENCE,
+    ]);
     expect(await catalog('legacy-and-uts', multi)).toMatchObject({
       cache: 'no-store',
       status: 401,

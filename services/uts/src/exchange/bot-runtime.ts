@@ -190,9 +190,9 @@ async function botRuntimeToken(
     ...('scope' in link && link.scope === 'cloud-agent-next:webhook.org-bot.execute'
       ? { bot_user: true }
       : {}),
-    ...('rootGrantId' in link
-      ? {}
-      : { bot_purpose: link.purpose, bot_provider: BOT_RUNTIME_PROVIDER_BY_PURPOSE[link.purpose] }),
+    ...('purpose' in link
+      ? { bot_purpose: link.purpose, bot_provider: BOT_RUNTIME_PROVIDER_BY_PURPOSE[link.purpose] }
+      : {}),
     target: `workspace_${id}`,
     ...(row.organization_id === null ? {} : { org: row.organization_id }),
     env: runtime.config.environment,

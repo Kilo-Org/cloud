@@ -61,8 +61,7 @@ async function loadPage(
     .select({
       organizationId: organizations.id,
       stripeCustomerId: organizations.stripe_customer_id,
-      rootOrganizationId:
-        sql<string>`coalesce(${organizations.parent_organization_id}, ${organizations.id})`,
+      rootOrganizationId: sql<string>`coalesce(${organizations.parent_organization_id}, ${organizations.id})`,
     })
     .from(organizations)
     .where(
@@ -107,10 +106,7 @@ function desiredMetadata(
   };
 }
 
-function currentMatches(
-  customer: Stripe.Customer,
-  desired: TrustMetadata
-): boolean {
+function currentMatches(customer: Stripe.Customer, desired: TrustMetadata): boolean {
   return (
     customer.metadata?.rootOrganizationId === desired.rootOrganizationId &&
     (customer.metadata?.ssoDomain ?? null) === desired.ssoDomain

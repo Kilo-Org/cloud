@@ -39,21 +39,20 @@ function lastRequestBody(): Record<string, unknown> {
   return JSON.parse(String(init?.body)) as Record<string, unknown>;
 }
 
-async function childOfParent(facts: {
-  ssoDomain?: string;
-  freeTrialEndAt?: string;
-}) {
+async function childOfParent(facts: { ssoDomain?: string; freeTrialEndAt?: string }) {
   const owner = await insertTestUser();
   const member = await insertTestUser();
   const parent = await createTestOrganization('Parent Org', owner.id, 100_000);
   const child = await createTestOrganization('Child Org', owner.id, 5_000, undefined, false);
-  await db
-    .update(organizations)
-    .set({
-      ...(facts.ssoDomain ? { sso_domain: facts.ssoDomain } : {}),
-      ...(facts.freeTrialEndAt ? { free_trial_end_at: facts.freeTrialEndAt } : {}),
-    })
-    .where(eq(organizations.id, parent.id));
+  if (facts.ssoDomain || facts.freeTrialEndAt) {
+    await db
+      .update(organizations)
+      .set({
+        ...(facts.ssoDomain ? { sso_domain: facts.ssoDomain } : {}),
+        ...(facts.freeTrialEndAt ? { free_trial_end_at: facts.freeTrialEndAt } : {}),
+      })
+      .where(eq(organizations.id, parent.id));
+  }
   await db
     .update(organizations)
     .set({ parent_organization_id: parent.id })

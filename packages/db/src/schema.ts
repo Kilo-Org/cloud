@@ -8613,7 +8613,7 @@ export const security_findings = pgTable(
     analysis: jsonb().$type<SecurityFindingAnalysis>(),
 
     // Raw data for debugging/future use
-    raw_data: jsonb().$type<DependabotAlertRaw>(),
+    raw_data: jsonb().$type<DependabotAlertRaw & { github_repository_id?: number }>(),
 
     // Timestamps
     first_detected_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),

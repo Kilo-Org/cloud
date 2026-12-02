@@ -227,6 +227,7 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts:work-grant.revoke',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -1831,7 +1832,7 @@ describe('the shipped kilo-mcp policy', () => {
         .filter(policy => policy.scopes.includes('uts:work-grant.revoke'))
         .map(policy => policy.workload)
         .sort()
-    ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS].sort() : []);
+    ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS, 'web'].sort() : []);
   });
 
   it.each(STS_ENVIRONMENTS)(

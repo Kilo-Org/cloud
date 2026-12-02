@@ -2,6 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { TestDatabase, insertAccount, insertBrowserSession, sqlStateOf } from './harness';
+import { UTS_ENDPOINTS, UTS_WORK_GRANT_REVOKE_PATH, UTS_WORK_GRANT_REVOKE_SCOPE } from '@kilocode/uts-contracts';
+import { handleWorkSourceRevoke } from '../../src/workflow-grants/work-source';
+import { workSources } from '../../src/workflow-grants/work-source-store';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -292,7 +295,7 @@ it('derives an exact idempotent child from an active root, never from another ch
   const installation = {
     ...review,
     kind: 'root',
-    target: `review-installation:${randomUUID()}:123`,
+    target: `review-installation:${randomUUID()}`,
   };
   const run = { ...review, target: `review-attempt:${randomUUID()}` };
   const root = await enrolled(hash, installation);
@@ -339,15 +342,33 @@ it('derives an exact idempotent child from an active root, never from another ch
   const newerRun = { ...run, target: `review-attempt:${randomUUID()}` };
   const otherChild = await derive(root, newerRun);
   if (!otherChild) throw new Error('Expected an independent derived grant');
-  const revokedRoot = await app.query('SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [
-    environment,
-    review.actor,
-    root,
-    installation.target,
-  ]);
-  expect(revokedRoot.rows[0]).toMatchObject({
-    feed_entries: [{ kind: 'workflow_grant', id: root }],
-  });
+  const entries: string[] = [];
+  const revoke = (payload: { grant_id: string; target: string }, credential = UTS_WORK_GRANT_REVOKE_SCOPE, mode: 'valid' | 'not_found' | 'unavailable' = 'valid') =>
+    handleWorkSourceRevoke(new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
+      method: 'POST', headers: { authorization: credential }, body: JSON.stringify(payload),
+    }), {
+      config: { environment, endpoints: UTS_ENDPOINTS.development, jurisdiction: 'none', relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] }, extensionReleaseClient: false, managerBaseUrl: null, loginRotation: { status: 'off' } },
+      callers: async (header, scope) => header === scope && scope === UTS_WORK_GRANT_REVOKE_SCOPE
+        ? { status: 'verified', workload: 'web' }
+        : { status: 'insufficient_scope' },
+      store: workSources(db.url('uts_app_a'), { waitUntil: () => undefined }),
+      validateRootRevocation: async input => input.grant_id === root && input.target === installation.target ? mode : 'not_found',
+      publish: async results => {
+        entries.push(...results.map(entry => entry.id));
+        return 'published';
+      },
+    });
+  const payload = { grant_id: root, target: installation.target };
+  expect((await revoke({ grant_id: otherChild, target: newerRun.target })).status).toBe(404);
+  expect((await revoke({ ...payload, target: `review-installation:${randomUUID()}` })).status).toBe(404);
+  expect((await revoke(payload, 'uts:work-grant.derive')).status).toBe(403);
+  expect((await revoke(payload, UTS_WORK_GRANT_REVOKE_SCOPE, 'not_found')).status).toBe(404);
+  expect((await revoke(payload, UTS_WORK_GRANT_REVOKE_SCOPE, 'unavailable')).status).toBe(503);
+  expect(entries).toEqual([]);
+  expect(await derive(root, newerRun)).toBe(otherChild);
+  expect((await revoke(payload)).status).toBe(204);
+  expect((await revoke(payload)).status).toBe(204);
+  expect(entries).toEqual([root, root]);
   expect(await derive(root, newerRun)).toBeNull();
   expect(await exchange(otherChild, newerRun, null, true)).toMatchObject({
     outcome: 'invalid_grant',

@@ -46,16 +46,7 @@ export const BotRuntimeLinkSchema = z.strictObject({
 export type BotRuntimeLink = z.infer<typeof BotRuntimeLinkSchema>;
 export const BotRuntimeLinkResultSchema = z.strictObject({ valid: z.boolean() });
 export const UtsSecurityConfigTargetSchema = z.templateLiteral(['security-config:', z.uuid()]);
-export const UtsReviewInstallationTargetSchema = z.templateLiteral([
-  'review-installation:',
-  z.uuid(),
-  ':',
-  z.union([
-    z.string().regex(/^[1-9][0-9]{0,19}$/),
-    z.uuid(),
-    z.string().regex(/^https:\/\/\S+\/-\/projects\/[1-9][0-9]*$/),
-  ]),
-]);
+export const UtsReviewInstallationTargetSchema = z.templateLiteral(['review-installation:', z.uuid()]);
 export const UtsReviewAttemptTargetSchema = z.templateLiteral(['review-attempt:', z.uuid()]);
 
 export const UtsWorkGrantRootTargetSchema = z.union([
@@ -88,6 +79,9 @@ export const WorkGrantLinkSchema = z.union([
 export const WorkGrantRevokeSchema = z.strictObject({
   grant_id: z.uuid(),
   target: UtsWorkGrantTargetSchema,
+});
+export const WorkGrantRootRevokeSchema = WorkGrantRevokeSchema.extend({
+  target: UtsWorkGrantRootTargetSchema,
 });
 
 export const SecurityPrincipalRequestSchema = z.strictObject({

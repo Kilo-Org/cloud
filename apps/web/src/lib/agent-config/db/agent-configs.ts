@@ -1,6 +1,6 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { agent_configs } from '@kilocode/db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { eq, and, sql, type SQLWrapper } from 'drizzle-orm';
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -181,7 +181,7 @@ export async function getAgentConfigForOwner(
   return config || null;
 }
 
-export function gitLabReviewProjectSelected(projectId: number) {
+export function gitLabReviewProjectSelected(projectId: number | SQLWrapper) {
   return sql<boolean>`COALESCE(
     (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::numeric)
     OR (${agent_configs.config} -> 'manually_added_repositories') @>

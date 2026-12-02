@@ -405,7 +405,14 @@ DECLARE
 BEGIN
   SELECT g.account_id, g.status INTO source FROM uts.work_sources AS s
   JOIN uts.workflow_grants AS g ON g.id = s.grant_id
-  WHERE g.id = p_grant AND g.requesting_workload = p_actor AND s.target = p_target
+  WHERE g.id = p_grant AND s.target = p_target
+    AND (
+      (p_actor <> 'web' AND g.requesting_workload = p_actor)
+      OR (p_actor = 'web' AND s.kind = 'root' AND (
+        (g.requesting_workload = 'security-auto-analysis' AND g.purpose = 'security-auto-analysis')
+        OR (g.requesting_workload = 'kilo-code-review-worker' AND g.purpose = 'code-review')
+      ))
+    )
     AND s.environment = p_environment
   FOR UPDATE OF g;
   IF NOT FOUND THEN

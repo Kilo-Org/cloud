@@ -132,7 +132,23 @@ async function authenticateCaseInference(
     ),
   });
   const mode = internalCredentialAcceptance(process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT);
-  if (mode === null) return unavailable();
+  if (mode === null) {
+    console.error(
+      JSON.stringify({
+        event: 'internal_receiver_misconfigured',
+        receiver: 'ai-gateway',
+        route: 'benchmark_case_inference',
+        reason: 'accept_mode',
+      })
+    );
+    return {
+      ok: false,
+      response: Response.json(
+        { error: 'server_misconfigured' },
+        { status: 500, headers: { 'cache-control': 'no-store' } }
+      ),
+    };
+  }
   if (!mode.legacy && !mode.sts) return refused();
   const authorization = request.headers.get('authorization');
   const metadata = `resource_metadata="${metadataUrl}"`;

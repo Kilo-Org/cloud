@@ -331,6 +331,19 @@ describe('denied-models service-token admission', () => {
     expect(invalid.headers.get('www-authenticate')).toBeNull();
   });
 
+  it('refuses an invalid benchmark receiver mode without reading credentials or the request body', async () => {
+    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'both';
+    const request = await caseInferenceRequest(DELIVERED);
+    const response = await handleBenchmarkCaseInference(request);
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'server_misconfigured' });
+    expect(request.bodyUsed).toBe(false);
+    expect(installedRead).not.toHaveBeenCalled();
+    expect(handleLlmProxyRequest).not.toHaveBeenCalled();
+  });
+
   it('publishes the canonical metadata only on the production STS arm', async () => {
     const metadata = handleAutoRoutingDeniedModelsMetadata();
     await expect(metadata.json()).resolves.toMatchObject({

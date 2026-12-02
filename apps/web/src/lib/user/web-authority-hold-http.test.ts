@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { sign, createPrivateKey, randomBytes, randomUUID, type KeyObject } from 'node:crypto';
 import { STS_ISSUERS, STS_UTS_ACCOUNTS_IMPORT } from '@kilocode/sts-contracts';
-import type { AuthorityHoldPrepare } from '@kilocode/uts-contracts';
+import { AUTHORITY_HOLD_MAX_EFFECTS, type AuthorityHoldPrepare } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { createUtsAuthorityHeartbeat } from '@kilocode/web-shared/lib/uts-bff/account-import-readiness';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -19,6 +19,7 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import * as sharedDrizzle from '@kilocode/web-shared/lib/drizzle';
+import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { insertTestUserAndGoogleAuth } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
@@ -28,8 +29,15 @@ import {
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
+import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type { blockUser as BlockUser } from './block';
-import type { unlinkAuthProviderFromUser as Unlink, softDeleteUser as SoftDelete } from './index';
+import type {
+  createOrUpdateUser as Signup,
+  CreateOrUpdateUserResult,
+  unlinkAuthProviderFromUser as Unlink,
+  softDeleteUser as SoftDelete,
+} from './index';
 import type { removeHeldPasskey as RemoveHeldPasskey } from '@/lib/auth/passkey';
 import type {
   revokeAllDirectoryMemberships as RevokeAllDirectoryMemberships,
@@ -40,6 +48,7 @@ import type { addUserToOrganization as AddUserToOrganization } from '@kilocode/w
 const { db } = sharedDrizzle;
 
 let blockUser: typeof BlockUser;
+let createOrUpdateUser: typeof Signup;
 let unlinkAuthProviderFromUser: typeof Unlink;
 let softDeleteUser: typeof SoftDelete;
 let removeHeldPasskey: typeof RemoveHeldPasskey;
@@ -248,6 +257,15 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     signingKey = createPrivateKey(readFileSync(keyPath));
     jest.isolateModules(() => {
       jest.doMock('@kilocode/web-shared/lib/drizzle', () => sharedDrizzle);
+      jest.doMock('@kilocode/web-shared/lib/bouncer/client', () => ({
+        ...jest.requireActual<typeof BouncerClient>('@kilocode/web-shared/lib/bouncer/client'),
+        signupDecide: async () => ({ enforced: false, flags: [] }),
+      }));
+      jest.doMock('@kilocode/web-shared/lib/stripe-client', () => ({
+        ...jest.requireActual<typeof StripeClient>('@kilocode/web-shared/lib/stripe-client'),
+        createStripeCustomer: async () => ({ id: 'cus_mailbox_race_fixture' }),
+        deleteStripeCustomer: async () => undefined,
+      }));
       jest.doMock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
         const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
           '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
@@ -265,6 +283,9 @@ proof('Web hold source adapters with a real UTS receiver', () => {
         return { ...actual, runHeldWebAuthorityMutation: run };
       });
       blockUser = jest.requireActual<{ blockUser: typeof BlockUser }>('./block').blockUser;
+      createOrUpdateUser = jest.requireActual<{ createOrUpdateUser: typeof Signup }>(
+        './index'
+      ).createOrUpdateUser;
       unlinkAuthProviderFromUser = jest.requireActual<{
         unlinkAuthProviderFromUser: typeof Unlink;
       }>('./index').unlinkAuthProviderFromUser;
@@ -573,6 +594,82 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     await expect(drainWebAuthorityHold(transport)).resolves.toBe('aborted');
   });
 
+  it('serializes signup and a held directory move for the same normalized mailbox', async () => {
+    const subject = await setup();
+    const domain = `${randomUUID()}.example.test`;
+    const email = `new@${domain}`;
+    const directoryId = `directory_${randomUUID()}`;
+    const externalId = `directory_user_${randomUUID()}`;
+    await db
+      .insert(organizations)
+      .values({ name: 'directory fixture', directory_id: directoryId, sso_domain: domain });
+    await db
+      .update(kilocode_users)
+      .set({ external_id: externalId })
+      .where(eq(kilocode_users.id, subject));
+
+    const prepared = Promise.withResolvers<void>();
+    const apply = Promise.withResolvers<void>();
+    afterPrepare = async () => {
+      prepared.resolve();
+      await apply.promise;
+    };
+    const move = upsertDirectoryUser(externalId, {
+      directoryId,
+      email,
+      firstName: '',
+      lastName: '',
+    });
+    void move.catch(prepared.reject);
+    let signup: Promise<CreateOrUpdateUserResult> | undefined;
+    try {
+      await prepared.promise;
+      await db.transaction(async tx => {
+        await lockAndFindConflictingPrimaryMailbox(tx, email, email);
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        const waitForClaimants = async (count: number) => {
+          for (let attempt = 0; attempt < 500; attempt++) {
+            const { rows: blocked } = await db.execute(sql`
+              SELECT 1 FROM pg_stat_activity WHERE ${rows[0].pid} = ANY(pg_blocking_pids(pid))
+            `);
+            if (blocked.length === count) return;
+            await sleep(2);
+          }
+          throw new Error(`Expected ${count} waiting mailbox claimant(s)`);
+        };
+        apply.resolve();
+        await waitForClaimants(1);
+        signup = createOrUpdateUser(
+          {
+            google_user_email: `New@${domain}`,
+            google_user_name: 'Fixture',
+            google_user_image_url: '',
+            hosted_domain: null,
+            provider: 'google',
+            provider_account_id: randomUUID(),
+          },
+          undefined,
+          false,
+          new Headers({ 'x-forwarded-for': '203.0.113.68' })
+        );
+        void signup.catch(() => undefined);
+        await waitForClaimants(2);
+      });
+      await expect(move).resolves.toEqual({ id: subject, created: false });
+      await expect(signup).resolves.toMatchObject({ success: false, error: 'EMAIL-ALREADY-USED' });
+      await expect(
+        db
+          .select({ id: kilocode_users.id, email: kilocode_users.google_user_email })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.normalized_email, email))
+      ).resolves.toEqual([{ id: subject, email }]);
+      await converge(subject);
+    } finally {
+      apply.resolve();
+      await Promise.allSettled([move, signup]);
+    }
+  }, 15_000);
+
   it('fences an unacknowledged prepare before forgetting its reservation', async () => {
     const subject = await setup();
     await expect(heartbeat(AbortSignal.timeout(5000))).resolves.toBe(true);
@@ -685,6 +782,45 @@ proof('Web hold source adapters with a real UTS receiver', () => {
       applied_count: 65,
     });
   }, 30_000);
+
+  it('parks an oversized directory removal without reserving or changing memberships', async () => {
+    const subject = await setup();
+    const root = randomUUID();
+    const directoryId = `directory_${root}`;
+    const externalId = `directory_user_${root}`;
+    await db.insert(organizations).values({ id: root, directory_id: directoryId, name: 'Root' });
+    const children = Array.from({ length: AUTHORITY_HOLD_MAX_EFFECTS }, () => randomUUID());
+    await db.insert(organizations).values(
+      children.map(id => ({
+        id,
+        directory_id: directoryId,
+        directory_group_id: `group_${id}`,
+        parent_organization_id: root,
+        name: 'Group',
+      }))
+    );
+    await db.insert(organization_memberships).values(
+      [...children, root].map(organization_id => ({
+        organization_id,
+        kilo_user_id: subject,
+        role: 'member' as const,
+      }))
+    );
+    await db
+      .update(kilocode_users)
+      .set({ external_id: externalId })
+      .where(eq(kilocode_users.id, subject));
+
+    await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).rejects.toMatchObject({
+      code: 'held_membership_removal_limit_exceeded',
+    });
+    await expect(
+      db.$count(organization_memberships, eq(organization_memberships.kilo_user_id, subject))
+    ).resolves.toBe(AUTHORITY_HOLD_MAX_EFFECTS + 1);
+    await expect(
+      db.$count(uts_web_authority_intents, eq(uts_web_authority_intents.subject, subject))
+    ).resolves.toBe(0);
+  }, 15_000);
 
   it('refuses a DNS-only mailbox move without a captured source domain', async () => {
     const subject = await setup();

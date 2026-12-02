@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS } from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -497,4 +499,59 @@ describe('durable Web authority hold', () => {
         .where(eq(uts_web_authority_outbox.operation_id, operationId));
     }
   });
+
+  it('keeps a writer fenced through the cutoff when renewal times out', async () => {
+    const subject = await setup();
+    const abort = new AbortController();
+    const requestStarted = Promise.withResolvers<number>();
+    const renewal = renewWebAuthorityReadiness(
+      abort.signal,
+      async () => undefined,
+      async (signal, request) => {
+        requestStarted.resolve(request.accept_by);
+        const canceled = Promise.withResolvers<void>();
+        signal.addEventListener('abort', () => canceled.resolve(), { once: true });
+        await canceled.promise;
+        return undefined;
+      }
+    );
+    let writer: Promise<number> | undefined;
+    try {
+      const cutoff = await Promise.race([
+        requestStarted.promise,
+        renewal.then(() => {
+          throw new Error('Renewal settled without sending a heartbeat');
+        }),
+      ]);
+      const writerStarted = Promise.withResolvers<number>();
+      writer = db.transaction(async tx => {
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        writerStarted.resolve(rows[0].pid);
+        await acquireWebAuthoritySenderFence(tx);
+        const acquiredAt = Date.now();
+        await tx
+          .update(kilocode_users)
+          .set({ blocked_reason: 'fixture write' })
+          .where(eq(kilocode_users.id, subject));
+        return acquiredAt;
+      });
+      const pid = await writerStarted.promise;
+      let waiting = false;
+      for (let attempt = 0; attempt < 500 && !waiting; attempt++) {
+        const { rows } = await db.execute(
+          sql`SELECT 1 WHERE cardinality(pg_blocking_pids(${pid})) > 0`
+        );
+        waiting = rows.length === 1;
+        if (!waiting) await sleep(2);
+      }
+      expect(waiting).toBe(true);
+      abort.abort();
+      await expect(renewal).resolves.toBe(false);
+      expect(await writer).toBeGreaterThanOrEqual(cutoff + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS);
+      expect(await mutationState(subject)).toBe('fixture write');
+    } finally {
+      abort.abort();
+      await Promise.allSettled([renewal, writer]);
+    }
+  }, 25_000);
 });

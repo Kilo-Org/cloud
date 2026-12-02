@@ -477,6 +477,23 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
 describe('legacy-and-sts', () => {
   const vars = { BACKEND_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'production' };
 
+  it('publishes only static metadata and never the shared secret', async () => {
+    const fetches = stubFetch();
+    const { env: testEnv, reads } = makeEnv(vars);
+    const metadata = await app.request(METADATA_URL, {}, testEnv);
+    expect(metadata.status).toBe(200);
+    const text = await metadata.text();
+    expect(Object.keys(JSON.parse(text) as Record<string, unknown>).sort()).toEqual([
+      'authorization_servers',
+      'bearer_methods_supported',
+      'resource',
+      'scopes_supported',
+    ]);
+    expect(text).not.toContain(SECRET);
+    expect(reads()).toBe(0);
+    expect(fetches).toEqual([]);
+  });
+
   it.each(ROUTE_NAMES)('admits the shared secret on %s with no key-set fetch', async route => {
     const fetches = stubFetch();
     const log = vi.spyOn(console, 'log');

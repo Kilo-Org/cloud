@@ -107,6 +107,8 @@ describe('session-ingest wrangler.jsonc', () => {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'true',
       WORKER_ENV: 'production',
       USER_BEARER_ACCEPT: 'legacy-and-uts',
+      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
     });
     expect(boundKinds(production)).toEqual([
       'durable_objects',

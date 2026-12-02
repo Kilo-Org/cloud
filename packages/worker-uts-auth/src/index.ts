@@ -9,6 +9,7 @@ import {
   type UtsScopeEntry as UtsRegistryEntry,
 } from '@kilocode/uts-contracts';
 import {
+  MAX_AUTHORIZATION_LENGTH,
   PAT_PREFIX,
   createVerifier,
   failureResponse,
@@ -365,6 +366,11 @@ export function createUtsUserGate<Route extends string>(
       if (acceptance === null) return misconfigured('accept_mode');
       if (acceptance.legacy && !acceptance.uts) return { kind: 'legacy' };
       if (!acceptance.legacy && !acceptance.uts) return challenged('disabled', null);
+      // Bound the bearer before classification reads it: the family check decodes its header.
+      // The shared limit measures the whole `Authorization` value, so count the scheme prefix.
+      if (token !== null && token.length + 'Bearer '.length > MAX_AUTHORIZATION_LENGTH) {
+        return challenged('oversized', servedMetadataUrl(env, acceptance));
+      }
       // The legacy path answers a missing bearer as it always has.
       if (token === null && acceptance.legacy) return { kind: 'legacy' };
       const family = token === null ? null : userBearerFamily(token);

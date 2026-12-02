@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import {
+  AUTO_ROUTING_UTS_AUDIENCE,
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
   KILO_MCP_AUDIENCE,
@@ -67,6 +68,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
   production: {
     'https://app.kilo.ai': KILO_API_AUDIENCE,
     [UTS_ENDPOINTS.production.issuer]: UTS_ACCOUNT_AUDIENCE,
+    'https://auto-routing.kiloapps.io': AUTO_ROUTING_UTS_AUDIENCE,
     'https://ai-attribution.kiloapps.io': 'ai-attribution',
     'https://session-sync.kiloapps.io': 'session-sync',
     'https://notifications.kiloapps.io': 'notifications',
@@ -89,6 +91,7 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'http://localhost:3000': KILO_API_AUDIENCE,
     'http://localhost:3010': KILO_GATEWAY_AUDIENCE,
     [UTS_ENDPOINTS.development.issuer]: UTS_ACCOUNT_AUDIENCE,
+    'http://localhost:8810': AUTO_ROUTING_UTS_AUDIENCE,
     'http://localhost:8787': 'ai-attribution',
     'http://localhost:8817': 'session-sync',
     'http://localhost:8804': 'notifications',

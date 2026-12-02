@@ -262,6 +262,10 @@ describe('the UTS scope registry', () => {
   });
 
   it.each([
+    ['auto-routing:custom-router.decide', ['kilo-cli'], true, 600, false],
+    ['auto-routing:custom-router.eval-plan', ['kilo-cli'], true, 600, false],
+    ['auto-routing:custom-router.eval-case', ['kilo-cli'], true, 600, false],
+    ['auto-routing:custom-router.eval-result', ['kilo-cli'], true, 600, false],
     ['session-ingest:sessions.read', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:sessions.write', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:live.connect', ['kilo-cli', 'kilo-web'], true, 600, false],

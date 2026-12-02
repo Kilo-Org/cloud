@@ -14,7 +14,6 @@ import {
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
   issueSessionCredentials,
-  revokeDeviceSession,
   MAX_LIVE_APP_SESSIONS,
 } from './device-sessions';
 import { KeyCollisionError } from './native-admission';

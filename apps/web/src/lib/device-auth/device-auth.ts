@@ -6,11 +6,7 @@ import { randomInt, randomBytes } from 'node:crypto';
 import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { requestingClientColumns, type RequestingClient } from './requesting-client';
 import { hashPendingLinkSecret } from '@/lib/auth/pending-link';
-import {
-  DEVICE_AUTH_PENDING_LIMIT_MESSAGE,
-  DEVICE_AUTH_REFUSAL_CODES,
-  DeviceAuthRefusalError,
-} from './refusal-codes';
+import { DEVICE_AUTH_PENDING_LIMIT_MESSAGE } from './refusal-codes';
 import { normalizeDeviceAuthUserCode } from './user-code';
 
 export type { RequestingClient } from './requesting-client';

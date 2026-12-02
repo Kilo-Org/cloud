@@ -32,7 +32,7 @@ const FIRST_PAGE_READ_SCOPE = 'cloud-agent-next:sessions.read';
 
 type FirstPageContext = Pick<
   TRPCContext,
-  'user' | 'headersList' | 'browserSessionFamily' | 'webSessionId' | 'webSessionPepper'
+  'user' | 'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
 >;
 
 function staleSession(): TRPCError {
@@ -157,7 +157,7 @@ export async function readFirstPageStreamState(
   if (
     process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER === 'uts' &&
     organizationId === null &&
-    ctx.browserSessionFamily === 'uts'
+    ctx.scopedUtsBrowserSession === true
   ) {
     return readUtsFirstPageStreamState(ctx, cloudAgentSessionId);
   }

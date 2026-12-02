@@ -40,7 +40,7 @@ const handle = 'A'.repeat(43);
 const sessionId = 'workspace_84e4feae-4ad1-417d-8174-d733b7452a2f';
 const ctx = {
   user,
-  browserSessionFamily: 'uts' as const,
+  scopedUtsBrowserSession: true as const,
   webSessionId: sid,
   webSessionPepper: null,
   headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),
@@ -132,7 +132,20 @@ it('sends one scope mint and exactly two unbatched GETs without legacy or intern
 
 it.each([
   ['unset', undefined, null, ctx],
+  ['nonexact selector', 'UTS', null, ctx],
   ['organization', 'uts', 'synthetic-org', ctx],
+  [
+    'fixed UTS cookie',
+    'uts',
+    null,
+    {
+      user,
+      browserSessionFamily: 'uts',
+      webSessionId: sid,
+      webSessionPepper: null,
+      headersList: ctx.headersList,
+    },
+  ],
   ['legacy browser or bearer', 'uts', null, { user, headersList: new Headers() }],
 ] as const)('keeps the existing control mint for %s', async (_name, value, orgId, context) => {
   if (value === undefined) delete process.env[flag];

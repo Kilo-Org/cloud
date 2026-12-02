@@ -38,7 +38,11 @@ import {
   withDORetry,
 } from '@kilocode/worker-utils';
 import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
-import { getSessionIngestDO, SHARE_INFO_TOO_LARGE_ERROR } from '../dos/SessionIngestDO';
+import {
+  getSessionIngestDO,
+  SHARE_INFO_TOO_LARGE_ERROR,
+  type SessionEraseEntry,
+} from '../dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { createConnectionTicket } from '../dos/connection-ticket';
@@ -266,7 +270,7 @@ async function loadPersonalSessionTree(
 type PersonalDeleteOutcome =
   | { kind: 'not_found' }
   | { kind: 'workspace_conflict' }
-  | { kind: 'deleted'; ids: string[]; rows: SessionDeletedRow[] };
+  | { kind: 'deleted'; entries: SessionEraseEntry[]; rows: SessionDeletedRow[] };
 
 /**
  * Erases the data of a committed personal delete: for each session one bounded
@@ -274,24 +278,68 @@ type PersonalDeleteOutcome =
  * connection state. A failure stops the pass; the caller returns a retryable
  * answer and the next request resumes from the tombstone manifest.
  */
-async function erasePersonalSessionRows(
+async function erasePersonalSessionEntries(
   env: Env,
   kiloUserId: string,
-  orderedSessionIds: string[]
+  entries: readonly SessionEraseEntry[]
 ): Promise<boolean> {
-  for (const sessionId of orderedSessionIds) {
+  for (const entry of entries) {
     try {
-      await clearSessionLocalState(env, kiloUserId, sessionId);
+      const owned = await withDORetry(
+        () => getSessionIngestDO(env, { kiloUserId, sessionId: entry.sessionId }),
+        stub => stub.ownsGeneration(entry.generation),
+        'SessionIngestDO.ownsGeneration'
+      );
+      // A stale manifest entry (already erased or a newer generation) must not
+      // touch a live session's cache, connection, or data.
+      if (!owned) continue;
+      await withDORetry(
+        () => getSessionAccessCacheDO(env, { kiloUserId }),
+        stub => stub.remove(entry.sessionId),
+        'SessionAccessCacheDO.remove'
+      );
+      await withDORetry(
+        () => getUserConnectionDO(env, { kiloUserId }),
+        stub => stub.clearSession(entry.sessionId),
+        'UserConnectionDO.clearSession'
+      );
+      await withDORetry(
+        () => getSessionIngestDO(env, { kiloUserId, sessionId: entry.sessionId }),
+        stub => stub.retire(entry.generation),
+        'SessionIngestDO.retire'
+      );
     } catch (error) {
       console.error('Failed to erase a deleted personal session', {
         kiloUserId,
-        sessionId,
+        sessionId: entry.sessionId,
         error: error instanceof Error ? error.message : String(error),
       });
       return false;
     }
   }
   return true;
+}
+
+/** Retires the root's erase manifest only after the whole tree is erased. */
+async function clearPersonalEraseManifest(
+  env: Env,
+  kiloUserId: string,
+  sessionId: string
+): Promise<void> {
+  try {
+    await withDORetry(
+      () => getSessionIngestDO(env, { kiloUserId, sessionId }),
+      stub => stub.clearPendingErase(),
+      'SessionIngestDO.clearPendingErase'
+    );
+  } catch (error) {
+    // The manifest is idempotent resume state; a later retry clears it.
+    console.error('Failed to retire a personal erase manifest', {
+      kiloUserId,
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /**
@@ -325,10 +373,13 @@ async function resumePersonalSessionErase(
     if (!tombstone.deleted) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
-    const ids = tombstone.pending ?? [sessionId];
-    if (!(await erasePersonalSessionRows(c.env, kiloUserId, ids))) {
+    if (
+      tombstone.pending !== null &&
+      !(await erasePersonalSessionEntries(c.env, kiloUserId, tombstone.pending))
+    ) {
       return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
     }
+    await clearPersonalEraseManifest(c.env, kiloUserId, sessionId);
   } catch (error) {
     console.error('Failed to resume a deleted personal session erase', {
       kiloUserId,
@@ -379,14 +430,21 @@ async function deletePersonalSessionTree(
           git_branch: cli_sessions_v2.git_branch,
           created_on_platform: cli_sessions_v2.created_on_platform,
         });
-      for (const id of tree.ids) {
+      const entries: SessionEraseEntry[] = tree.ids.map(sessionId => ({
+        sessionId,
+        generation: crypto.randomUUID(),
+      }));
+      for (const entry of entries) {
         await withDORetry(
-          () => getSessionIngestDO(c.env, { kiloUserId, sessionId: id }),
-          stub => (id === sessionId ? stub.seal(tree.ids) : stub.seal()),
+          () => getSessionIngestDO(c.env, { kiloUserId, sessionId: entry.sessionId }),
+          stub =>
+            entry.sessionId === sessionId
+              ? stub.seal(entry.generation, entries)
+              : stub.seal(entry.generation),
           'SessionIngestDO.seal'
         );
       }
-      return { kind: 'deleted', ids: tree.ids, rows } as const;
+      return { kind: 'deleted', entries, rows } as const;
     });
   } catch (error) {
     if (error instanceof SessionDeleteRaceError) {
@@ -401,10 +459,16 @@ async function deletePersonalSessionTree(
   if (deleted.kind === 'not_found') {
     return resumePersonalSessionErase(c, kiloUserId, sessionId);
   }
-  notifyDeletedSessionRows(c, kiloUserId, deleted.ids, deleted.rows);
-  if (!(await erasePersonalSessionRows(c.env, kiloUserId, deleted.ids))) {
+  notifyDeletedSessionRows(
+    c,
+    kiloUserId,
+    deleted.entries.map(entry => entry.sessionId),
+    deleted.rows
+  );
+  if (!(await erasePersonalSessionEntries(c.env, kiloUserId, deleted.entries))) {
     return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
   }
+  await clearPersonalEraseManifest(c.env, kiloUserId, sessionId);
   return c.json({ success: true }, 200);
 }
 
@@ -556,8 +620,8 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
           kiloUserId: c.get('user_id'),
           sessionId: body.sessionId,
         }),
-      stub => stub.isDeleted(),
-      'SessionIngestDO.isDeleted'
+      stub => stub.isRetired(c.get('user_id'), body.sessionId),
+      'SessionIngestDO.isRetired'
     );
     if (retired) {
       return c.json({ success: false, error: 'session_retired' }, 409);
@@ -625,8 +689,8 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   try {
     ingestDeleted = await withDORetry(
       () => getSessionIngestDO(c.env, { kiloUserId, sessionId: body.sessionId }),
-      async sessionStub => sessionStub.isDeleted(),
-      'SessionIngestDO.isDeleted'
+      sessionStub => sessionStub.isRetired(kiloUserId, body.sessionId),
+      'SessionIngestDO.isRetired'
     );
   } catch (error) {
     if (createdRow) {

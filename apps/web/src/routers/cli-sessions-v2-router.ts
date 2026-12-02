@@ -3058,7 +3058,15 @@ export const cliSessionsV2Router = createTRPCRouter({
     // session-ingest call: a budget expiry is a retryable upstream answer, not
     // an internal defect.
     try {
-      await deleteSessionIngest(session_id, ctx.user.id);
+      // Cloud Agent keeps responsibility for its managed sessions, so only a plain
+      // personal row is eligible for the scoped browser bearer.
+      const credential =
+        session.cloud_agent_session_id !== null ||
+        session.cloud_agent_session_scope_id !== null ||
+        session.cloud_agent_worktree_id !== null
+          ? ctx.user.id
+          : await sessionIngestUserCredential(ctx, session.organization_id, 'delete');
+      await deleteSessionIngest(session_id, credential);
     } catch (err) {
       // `deleteSession` raises its own `TRPCError` for the worker's workspace
       // conflicts (409). The client reads that code and message to cascade into

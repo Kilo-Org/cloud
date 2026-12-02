@@ -19,6 +19,7 @@ import {
 import { hasOrganizationAccess, zodJsonValidator, withDORetry } from '@kilocode/worker-utils';
 
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
+import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
 import {
@@ -109,6 +110,13 @@ async function handleV1Create(
   }
 
   const kiloUserId = c.get('user_id');
+  const retired = await withDORetry(
+    () => getSessionIngestDO(c.env, { kiloUserId, sessionId: body.sessionId }),
+    stub => stub.isRetired(kiloUserId, body.sessionId),
+    'SessionIngestDO.isRetired'
+  );
+  if (retired) return c.json({ success: false, error: 'session_deleted' }, 409);
+
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await db.transaction(async tx => {
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
@@ -310,6 +318,13 @@ async function handleV2Create(
   }
 
   const kiloUserId = c.get('user_id');
+  const retired = await withDORetry(
+    () => getSessionIngestDO(c.env, { kiloUserId, sessionId: body.sessionId }),
+    stub => stub.isRetired(kiloUserId, body.sessionId),
+    'SessionIngestDO.isRetired'
+  );
+  if (retired) return c.json({ success: false, error: 'session_deleted' }, 409);
+
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await db.transaction(async tx => {
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {

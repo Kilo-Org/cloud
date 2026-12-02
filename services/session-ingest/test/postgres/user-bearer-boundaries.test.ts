@@ -15,6 +15,8 @@ vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class WorkerEntrypoint {},
 }));
 
+type EraseEntry = { sessionId: string; generation: string };
+
 const {
   cache,
   getAccess,
@@ -25,8 +27,11 @@ const {
   clearSession,
   notifySessionEvent,
   seal,
-  isDeleted,
+  ownsGeneration,
+  retire,
   pendingErase,
+  clearPendingErase,
+  isRetired,
   ingestState,
 } = vi.hoisted(() => {
   type CacheEntry = {
@@ -36,12 +41,13 @@ const {
   };
   const cache = new Map<string, CacheEntry>();
   const deleted = new Set<string>();
-  const pending = new Map<string, string[]>();
+  const generations = new Map<string, string>();
+  const manifests = new Map<string, { sessionId: string; generation: string }[]>();
   const ingestState = {
-    failClearFor: new Set<string>(),
+    failRetireFor: new Set<string>(),
     failSealFor: new Set<string>(),
-    stalledClearFor: new Map<string, Promise<void>>(),
-    onClearStart: new Map<string, () => void>(),
+    stalledRetireFor: new Map<string, Promise<void>>(),
+    onRetireStart: new Map<string, () => void>(),
   };
   return {
     cache,
@@ -51,22 +57,39 @@ const {
     }),
     consumeTicket: vi.fn(),
     remove: vi.fn(async () => undefined),
-    clear: vi.fn(async (sessionId: string) => {
-      ingestState.onClearStart.get(sessionId)?.();
-      if (ingestState.failClearFor.delete(sessionId)) throw new Error('erase failed');
-      await ingestState.stalledClearFor.get(sessionId);
-      // The DO's erase wipes its own meta, including a pending manifest.
-      pending.delete(sessionId);
-    }),
+    // The legacy root-only clear preserves a pending manifest.
+    clear: vi.fn(async () => undefined),
     clearSession: vi.fn(async () => undefined),
     notifySessionEvent: vi.fn(async () => ({ delivered: 0 })),
-    seal: vi.fn(async (sessionId: string, ids?: readonly string[]) => {
-      if (ingestState.failSealFor.delete(sessionId)) throw new Error('seal failed');
+    seal: vi.fn(
+      async (
+        sessionId: string,
+        generation: string,
+        entries?: readonly { sessionId: string; generation: string }[]
+      ) => {
+        if (ingestState.failSealFor.delete(sessionId)) throw new Error('seal failed');
+        generations.set(sessionId, generation);
+        if (entries !== undefined) manifests.set(sessionId, [...entries]);
+      }
+    ),
+    ownsGeneration: vi.fn(
+      async (sessionId: string, generation: string) => generations.get(sessionId) === generation
+    ),
+    retire: vi.fn(async (sessionId: string, generation: string) => {
+      ingestState.onRetireStart.get(sessionId)?.();
+      if (generations.get(sessionId) !== generation) return false;
+      // The permanent tombstone lands before the data erase.
       deleted.add(sessionId);
-      if (ids !== undefined) pending.set(sessionId, [...ids]);
+      if (ingestState.failRetireFor.delete(sessionId)) throw new Error('retire failed');
+      await ingestState.stalledRetireFor.get(sessionId);
+      generations.delete(sessionId);
+      return true;
     }),
-    isDeleted: vi.fn(async (sessionId: string) => deleted.has(sessionId)),
-    pendingErase: vi.fn(async (sessionId: string) => pending.get(sessionId) ?? null),
+    pendingErase: vi.fn(async (sessionId: string) => manifests.get(sessionId) ?? null),
+    clearPendingErase: vi.fn(async (sessionId: string) => {
+      manifests.delete(sessionId);
+    }),
+    isRetired: vi.fn(async (sessionId: string) => deleted.has(sessionId)),
     ingestState,
   };
 });
@@ -85,9 +108,14 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
       captureShareInfo: () => Date.now(),
       deleteShareInfo: () => undefined,
       clear: () => clear(params.sessionId),
-      seal: (ids?: readonly string[]) => seal(params.sessionId, ids),
-      isDeleted: () => isDeleted(params.sessionId),
+      seal: (generation: string, entries?: readonly EraseEntry[]) =>
+        seal(params.sessionId, generation, entries),
+      ownsGeneration: (generation: string) => ownsGeneration(params.sessionId, generation),
+      retire: (generation: string) => retire(params.sessionId, generation),
+      isDeleted: () => isRetired(params.sessionId),
+      isRetired: () => isRetired(params.sessionId),
       pendingErase: () => pendingErase(params.sessionId),
+      clearPendingErase: () => clearPendingErase(params.sessionId),
     };
   },
 }));
@@ -182,10 +210,10 @@ beforeEach(() => {
   clearSecretCacheForTest();
   vi.clearAllMocks();
   cache.clear();
-  ingestState.failClearFor.clear();
+  ingestState.failRetireFor.clear();
   ingestState.failSealFor.clear();
-  ingestState.stalledClearFor.clear();
-  ingestState.onClearStart.clear();
+  ingestState.stalledRetireFor.clear();
+  ingestState.onRetireStart.clear();
 });
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
@@ -319,10 +347,17 @@ describe('Session Ingest personal browser deletion', () => {
     expect(await deleted.json()).toEqual({ success: true });
     expect(await publicIdOf(root)).toBeUndefined();
     expect(await publicIdOf(child)).toBeUndefined();
-    expect(clear).toHaveBeenCalledTimes(2);
+    expect(retire).toHaveBeenCalledTimes(2);
     expect(clearSession.mock.calls).toEqual([[child], [root]]);
-    expect(seal).toHaveBeenCalledWith(child, undefined);
-    expect(seal).toHaveBeenCalledWith(root, [child, root]);
+    expect(seal).toHaveBeenCalledWith(child, expect.any(String));
+    expect(seal).toHaveBeenCalledWith(
+      root,
+      expect.any(String),
+      expect.arrayContaining([
+        { sessionId: child, generation: expect.any(String) },
+        { sessionId: root, generation: expect.any(String) },
+      ])
+    );
     expect(notifySessionEvent.mock.calls).toEqual(
       [child, root].map(sessionId => [
         expect.objectContaining({
@@ -331,10 +366,10 @@ describe('Session Ingest personal browser deletion', () => {
         }),
       ])
     );
-    // The rows are gone and the tombstone remains, so a retry resumes the
-    // (already complete) erase instead of answering 404.
+    // The rows are gone and the tombstone remains, so a retry answers success
+    // instead of 404 (the erase is already complete).
     expect((await remove(root)).status).toBe(200);
-    expect(clear).toHaveBeenCalledTimes(3);
+    expect(retire).toHaveBeenCalledTimes(2);
     expect(
       (
         await request(
@@ -476,7 +511,7 @@ describe('Session Ingest personal browser deletion', () => {
     const root = await seedSession();
     const child = await seedSession(null, { parent_session_id: root });
     const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
-    ingestState.failClearFor.add(root);
+    ingestState.failRetireFor.add(root);
 
     const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
     expect(first.status).toBe(409);
@@ -488,6 +523,49 @@ describe('Session Ingest personal browser deletion', () => {
     expect(retry.status).toBe(200);
     expect(await retry.json()).toEqual({ success: true });
     expect(pendingErase).toHaveBeenCalledWith(root);
+  });
+
+  it('keeps the erase manifest through a legacy root clear so a scoped retry erases the child', async () => {
+    const root = await seedSession();
+    const child = await seedSession(null, { parent_session_id: root });
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    ingestState.failRetireFor.add(child);
+
+    const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
+    expect(first.status).toBe(409);
+    expect(await publicIdOf(root)).toBeUndefined();
+    expect(await publicIdOf(child)).toBeUndefined();
+
+    // A legacy delete of the now-missing root clears only the root's local state.
+    expect((await request(`/api/session/${root}`, legacyBearer, deletion, env)).status).toBe(404);
+    expect(await pendingErase(root)).not.toBeNull();
+
+    const retry = await request(`/api/session/${root}`, deleteBearer, deletion, env);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({ success: true });
+    expect(await isRetired(child)).toBe(true);
+    expect(await pendingErase(root)).toBeNull();
+  });
+
+  it('keeps a recreated descendant when the resume holds a stale generation', async () => {
+    const root = await seedSession();
+    const child = await seedSession(null, { parent_session_id: root });
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    ingestState.failRetireFor.add(child);
+
+    const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
+    expect(first.status).toBe(409);
+
+    // A newer generation owns the child's ID; the stale manifest must not erase it.
+    await seal(child, 'recreated-generation');
+    const retireCallsBefore = retire.mock.calls.length;
+
+    const retry = await request(`/api/session/${root}`, deleteBearer, deletion, env);
+    expect(retry.status).toBe(200);
+    const callsAfter = retire.mock.calls.slice(retireCallsBefore);
+    expect(callsAfter.map(([sessionId]) => sessionId)).toEqual([root]);
+    expect(await ownsGeneration(child, 'recreated-generation')).toBe(true);
+    expect(await pendingErase(root)).toBeNull();
   });
 
   it('leaves a rolled-back tombstone harmless so the whole delete can be retried', async () => {
@@ -510,8 +588,8 @@ describe('Session Ingest personal browser deletion', () => {
     const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
     const started = Promise.withResolvers<void>();
     const stalled = Promise.withResolvers<void>();
-    ingestState.onClearStart.set(id, () => started.resolve());
-    ingestState.stalledClearFor.set(id, stalled.promise);
+    ingestState.onRetireStart.set(id, () => started.resolve());
+    ingestState.stalledRetireFor.set(id, stalled.promise);
 
     const pendingDelete = request(`/api/session/${id}`, deleteBearer, deletion, env);
     await started.promise;

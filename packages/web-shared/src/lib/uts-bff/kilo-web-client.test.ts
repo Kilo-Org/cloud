@@ -76,7 +76,11 @@ it('refuses the chat target where the environment table names no Kilo Chat origi
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
-describe.each(['session-ingest:sessions.read', 'session-ingest:sessions.share'] as const)(
+describe.each([
+  'session-ingest:sessions.read',
+  'session-ingest:sessions.share',
+  'session-ingest:sessions.delete-personal',
+] as const)(
   'Session Ingest target %s',
   scope => {
     it.each([

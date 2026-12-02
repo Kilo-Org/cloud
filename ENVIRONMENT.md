@@ -30,8 +30,9 @@ Before enabling issuance, qualify the UTS browser sign-in and the matching infer
 
 - `SESSION_INGEST_READ_TOKEN_ISSUER` - Set to `uts` to use `session-ingest:sessions.read` for snapshot and message-page reads of personal sessions through the Web tRPC endpoint with a UTS browser session. Unset or any other value keeps the existing credential. [SERVER]
 - `SESSION_INGEST_SHARE_TOKEN_ISSUER` - Independently set to `uts` to use `session-ingest:sessions.share` for sharing and unsharing personal sessions through the same Web boundary. Unset or any other value keeps the existing credential. [SERVER]
+- `SESSION_INGEST_DELETE_TOKEN_ISSUER` - Independently set to `uts` to use `session-ingest:sessions.delete-personal` for deleting personal sessions through the same Web boundary. Workspace-managed Cloud Agent sessions keep the existing internal credential. Unset or any other value keeps the existing credential. [SERVER]
 
-Before enabling either switch, verify the current scoped UTS browser session, the issuer's Session Ingest resource in that environment, and the receiver's UTS feed and acceptance. `SESSION_INGEST_WORKER_URL` must equal the registered Session Ingest origin (local UTS proof: `http://localhost:8821`; no staging resource is registered). An eligible request fails rather than falling back if the selected session, issuer, or receiver cannot serve it. Organization sessions, bearer clients, and in-process callers keep their existing credentials.
+Before enabling a web issuer switch, verify the current scoped UTS browser session, the issuer's Session Ingest resource in that environment, and the receiver's UTS feed and acceptance. `SESSION_INGEST_WORKER_URL` must equal the registered Session Ingest origin (local UTS proof: `http://localhost:8821`; no staging resource is registered). An eligible request fails rather than falling back if the selected session, issuer, or receiver cannot serve it. Organization sessions, bearer clients, and in-process callers keep their existing credentials.
 
 ### UTS account import
 

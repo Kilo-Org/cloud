@@ -3,6 +3,7 @@ import 'server-only';
 import { TRPCError } from '@trpc/server';
 import {
   KILO_WEB_CLIENT_ID,
+  SESSION_INGEST_DELETE_SCOPE,
   UtsAccessTokenClaimsSchema,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
@@ -17,7 +18,7 @@ import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { decodeJwt } from 'jose';
 
-type Operation = 'read' | 'share';
+type Operation = 'read' | 'share' | 'delete';
 
 export type SessionIngestUserCredential = string | { token: string };
 
@@ -54,7 +55,9 @@ export async function sessionIngestUserCredential(
   const issuer =
     operation === 'read'
       ? process.env.SESSION_INGEST_READ_TOKEN_ISSUER
-      : process.env.SESSION_INGEST_SHARE_TOKEN_ISSUER;
+      : operation === 'share'
+        ? process.env.SESSION_INGEST_SHARE_TOKEN_ISSUER
+        : process.env.SESSION_INGEST_DELETE_TOKEN_ISSUER;
   if (issuer !== 'uts' || organizationId !== null || ctx.interactiveUtsBrowser !== true) {
     return ctx.user.id;
   }
@@ -91,7 +94,11 @@ export async function sessionIngestUserCredential(
   }
 
   const scope =
-    operation === 'read' ? 'session-ingest:sessions.read' : 'session-ingest:sessions.share';
+    operation === 'read'
+      ? 'session-ingest:sessions.read'
+      : operation === 'share'
+        ? 'session-ingest:sessions.share'
+        : SESSION_INGEST_DELETE_SCOPE;
   const mint = await setup.client.mintAccountToken(credential.handle, { scope });
   if (mint.kind === 'invalid_session') throw staleSession();
   if (mint.kind !== 'ok') {

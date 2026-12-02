@@ -4854,7 +4854,7 @@ describe('SessionIngestDO clone stage', () => {
   });
 
   describe('personal delete seal', () => {
-    it('fences without erasing, keeps its manifest idempotent, then clears both', async () => {
+    it('keeps the pending mark and manifest until the post-commit retirement', async () => {
       const suffix = crypto.randomUUID().replaceAll('-', '');
       const userId = `usr_delete_seal_${suffix}`;
       const sessionId = `ses_${suffix.slice(0, 26)}`;
@@ -4864,14 +4864,14 @@ describe('SessionIngestDO clone stage', () => {
         accepted: true,
       });
 
-      const pending = [sessionId, `${sessionId}_child`];
-      await stub.seal(pending);
-      expect(await stub.isDeleted()).toBe(true);
-      expect(await stub.pendingErase()).toEqual(pending);
-      await expect(stub.ingest([item], userId, sessionId, 2, 2)).resolves.toMatchObject({
-        accepted: false,
-        reason: 'deleted',
-      });
+      const entries = [
+        { sessionId, generation: 'gen-root' },
+        { sessionId: `${sessionId}_child`, generation: 'gen-child' },
+      ];
+      await stub.seal('gen-root', entries);
+      expect(await stub.isDeleted()).toBe(false);
+      expect(await stub.ownsGeneration('gen-root')).toBe(true);
+      expect(await stub.pendingErase()).toEqual(entries);
       // Seal fences but erases nothing.
       await runInDurableObject(stub, async (_instance, state) => {
         const row = state.storage.sql
@@ -4881,18 +4881,23 @@ describe('SessionIngestDO clone stage', () => {
       });
 
       // A repeated seal of a rolled-back attempt is idempotent.
-      await stub.seal(pending);
-      expect(await stub.pendingErase()).toEqual(pending);
+      await stub.seal('gen-root', entries);
+      expect(await stub.pendingErase()).toEqual(entries);
 
-      await stub.clear();
+      expect(await stub.retire('gen-root')).toBe(true);
       expect(await stub.isDeleted()).toBe(true);
-      expect(await stub.pendingErase()).toBeNull();
+      expect(await stub.ownsGeneration('gen-root')).toBe(false);
+      // The manifest survives the individual clear for a later resume.
+      expect(await stub.pendingErase()).toEqual(entries);
       await runInDurableObject(stub, async (_instance, state) => {
         const row = state.storage.sql
           .exec<{ count: number }>('SELECT COUNT(*) AS count FROM ingest_items')
           .one();
         expect(row.count).toBe(0);
       });
+
+      await stub.clearPendingErase();
+      expect(await stub.pendingErase()).toBeNull();
     });
   });
 });

@@ -10,6 +10,9 @@ vi.mock('cloudflare:workers', () => ({
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 vi.mock('../dos/SessionAccessCacheDO', () => ({ getSessionAccessCacheDO: vi.fn() }));
+vi.mock('../dos/SessionIngestDO', () => ({
+  getSessionIngestDO: vi.fn(() => ({ isRetired: vi.fn(async () => false) })),
+}));
 vi.mock('../ingest/direct-ingest', () => ({ handleDirectIngestRequest: vi.fn() }));
 vi.mock('../services/session-access', () => ({ resolveAccessibleKiloSession: vi.fn() }));
 vi.mock('../services/cloud-agent-worktree-scope', async importOriginal => ({

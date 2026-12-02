@@ -214,7 +214,12 @@ function retryAfterSecondsOf(response: Response): number | null {
   return Number.isInteger(seconds) && seconds >= 0 ? seconds : null;
 }
 
-type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare';
+type SessionIngestFailureEndpoint =
+  | 'export'
+  | 'messagesPage'
+  | 'share'
+  | 'unshare'
+  | 'delete';
 
 /**
  * The error one refused Session Ingest answer becomes.
@@ -880,20 +885,21 @@ export async function invalidateOrganizationSessionAccess(
  * The ingest worker owns all DB deletion (recursive child sessions) and
  * ingest DO / cache cleanup. Returns void on success.
  */
-export async function deleteSession(sessionId: string, userId: string): Promise<void> {
+export async function deleteSession(
+  sessionId: string,
+  credential: SessionIngestUserCredential
+): Promise<void> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
+  const { token, ...transport } = await sessionIngestUserBearer(credential);
   const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}`;
 
   const response = await fetchSessionIngest(url, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}` },
+    ...transport,
   });
 
   if (response.status === 404) {
@@ -932,14 +938,12 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
   }
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const error = new Error(
-      `Session ingest delete failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+    throw await sessionIngestFailure(
+      response,
+      'delete',
+      'Session ingest delete',
+      sessionId,
+      typeof credential !== 'string'
     );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'delete' },
-      extra: { sessionId, status: response.status },
-    });
-    throw error;
   }
 }

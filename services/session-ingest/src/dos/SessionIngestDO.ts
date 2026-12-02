@@ -11,6 +11,7 @@ import {
   desc,
   eq,
   ne,
+  notInArray,
   gt,
   gte,
   lt,
@@ -29,6 +30,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { sessionRowExists } from '../services/session-row';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
@@ -138,6 +140,9 @@ type IngestMetaKey =
   | 'closeReason'
   | 'metricsEmitted'
   | 'deleted'
+  | 'pendingDelete'
+  | 'pendingDeleteGeneration'
+  | 'pendingErase'
   | 'sessionReadyNotified'
   | 'liveSummaryState'
   | 'lastLiveSummaryPersisted'
@@ -645,6 +650,9 @@ function isSameCloneStage(
   );
 }
 
+/** One session a committed personal delete still owes an erase, with its generation. */
+export type SessionEraseEntry = { sessionId: string; generation: string };
+
 export class SessionIngestDO extends DurableObject<Env> {
   private db: DrizzleSqliteDODatabase;
   private readonly activeR2Writes = new Set<Promise<unknown>>();
@@ -669,12 +677,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     ingestedAt?: number,
     r2References?: Record<string, string>
   ): Promise<IngestResult> {
-    const deletedRow = this.db
-      .select({ value: ingestMeta.value })
-      .from(ingestMeta)
-      .where(eq(ingestMeta.key, 'deleted'))
-      .get();
-    if (deletedRow?.value === 'true') {
+    if (await this.isRetired(kiloUserId, sessionId)) {
       // Clean up any R2 blobs the caller uploaded for this now-deleted session
       if (r2References) {
         const keys = Object.values(r2References);
@@ -2290,29 +2293,22 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   /**
-   * The fast, idempotent fence of a personal delete: record the tombstone
-   * without erasing anything, so a transaction that rolls back leaves only a
-   * harmless fence. On the tree root, `pendingErase` names every session whose
-   * data erase is still owed once the delete commits.
+   * The fast, idempotent pre-commit fence of a personal delete. It records a
+   * pending mark and the generation it retires, but not the permanent tombstone:
+   * a rolled-back transaction leaves only that mark, which the next ingest
+   * resolves against the Postgres row. On the tree root, `pendingErase` names
+   * every session whose data erase is still owed once the delete commits.
    */
-  async seal(pendingErase?: readonly string[]): Promise<void> {
-    this.db
-      .insert(ingestMeta)
-      .values({ key: 'deleted', value: 'true' })
-      .onConflictDoUpdate({ target: ingestMeta.key, set: { value: 'true' } })
-      .run();
+  async seal(generation: string, pendingErase?: readonly SessionEraseEntry[]): Promise<void> {
+    writeIngestMetaValue(this.db, 'pendingDelete', 'true');
+    writeIngestMetaValue(this.db, 'pendingDeleteGeneration', generation);
     if (pendingErase !== undefined) {
-      const value = JSON.stringify(pendingErase);
-      this.db
-        .insert(ingestMeta)
-        .values({ key: 'pendingErase', value })
-        .onConflictDoUpdate({ target: ingestMeta.key, set: { value } })
-        .run();
+      writeIngestMetaValue(this.db, 'pendingErase', JSON.stringify(pendingErase));
     }
   }
 
-  /** The session ids whose erase a committed delete still owes, or null. */
-  async pendingErase(): Promise<string[] | null> {
+  /** The sessions whose erase a committed delete still owes, or null. */
+  async pendingErase(): Promise<SessionEraseEntry[] | null> {
     const value = this.db
       .select({ value: ingestMeta.value })
       .from(ingestMeta)
@@ -2321,10 +2317,101 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (!value) return null;
     try {
       const parsed: unknown = JSON.parse(value);
-      return Array.isArray(parsed) && parsed.every(id => typeof id === 'string') ? parsed : null;
+      return Array.isArray(parsed) &&
+        parsed.every(
+          entry =>
+            typeof entry === 'object' &&
+            entry !== null &&
+            'sessionId' in entry &&
+            typeof entry.sessionId === 'string' &&
+            'generation' in entry &&
+            typeof entry.generation === 'string'
+        )
+        ? (parsed as SessionEraseEntry[])
+        : null;
     } catch {
       return null;
     }
+  }
+
+  /** The generation this DO retires, or null when no delete is pending. */
+  private pendingDeleteGeneration(): string | null {
+    if (!this.isDeletePending()) return null;
+    return (
+      this.db
+        .select({ value: ingestMeta.value })
+        .from(ingestMeta)
+        .where(eq(ingestMeta.key, 'pendingDeleteGeneration'))
+        .get()?.value ?? null
+    );
+  }
+
+  private isDeletePending(): boolean {
+    return (
+      this.db
+        .select({ value: ingestMeta.value })
+        .from(ingestMeta)
+        .where(eq(ingestMeta.key, 'pendingDelete'))
+        .get()?.value === 'true'
+    );
+  }
+
+  private clearPendingDelete(): void {
+    this.db
+      .delete(ingestMeta)
+      .where(
+        inArray(ingestMeta.key, ['pendingDelete', 'pendingDeleteGeneration', 'pendingErase'])
+      )
+      .run();
+  }
+
+  markDeleted(): void {
+    writeIngestMetaValue(this.db, 'deleted', 'true');
+  }
+
+  /**
+   * Whether a writer must treat this session as deleted. A permanent tombstone
+   * always retires it. A pending mark retires it only when Postgres no longer
+   * holds the row: otherwise the delete rolled back, the mark is cleared, and
+   * the writer accepts.
+   */
+  async isRetired(kiloUserId: string, sessionId: string): Promise<boolean> {
+    if (this.isDeleted()) return true;
+    if (!this.isDeletePending()) return false;
+    if (await sessionRowExists(this.env.HYPERDRIVE.connectionString, kiloUserId, sessionId)) {
+      this.clearPendingDelete();
+      return false;
+    }
+    this.markDeleted();
+    return true;
+  }
+
+  /** Whether this DO still retires exactly `generation`. */
+  async ownsGeneration(generation: string): Promise<boolean> {
+    return this.pendingDeleteGeneration() === generation;
+  }
+
+  /**
+   * Post-commit retirement of one generation: the permanent tombstone, then the
+   * data erase. Returns false when this DO no longer holds that generation
+   * (already erased or recreated), so a stale manifest never erases a new one.
+   */
+  async retire(generation: string): Promise<boolean> {
+    if (this.pendingDeleteGeneration() !== generation) return false;
+    const meta = this.db
+      .select()
+      .from(ingestMeta)
+      .where(inArray(ingestMeta.key, ['kiloUserId', 'sessionId']))
+      .all();
+    const kiloUserId = meta.find(row => row.key === 'kiloUserId')?.value;
+    const sessionId = meta.find(row => row.key === 'sessionId')?.value;
+    await this.clearSessionData(kiloUserId && sessionId ? { kiloUserId, sessionId } : undefined);
+    return true;
+  }
+
+  /** Retires the manifest only after the whole tree is erased. */
+  async clearPendingErase(): Promise<void> {
+    this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'pendingErase')).run();
   }
 
   async clear(): Promise<void> {
@@ -2391,7 +2478,12 @@ export class SessionIngestDO extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       this.db.delete(ingestItems).run();
       this.db.delete(agentNotificationDispatch).run();
-      this.db.delete(ingestMeta).where(ne(ingestMeta.key, 'deleted')).run();
+      // The permanent tombstone and the erase manifest outlive an erase so a
+      // retry can still resume the tree; the manifest is retired explicitly.
+      this.db
+        .delete(ingestMeta)
+        .where(notInArray(ingestMeta.key, ['deleted', 'pendingErase']))
+        .run();
     });
     await this.ctx.storage.deleteAlarm();
   }

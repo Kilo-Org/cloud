@@ -108,7 +108,8 @@ type AccountTokenTarget =
         | 'cloud-agent-next:sessions.read'
         | 'cloud-agent-next:pending-interactions.read'
         | 'session-ingest:sessions.read'
-        | 'session-ingest:sessions.share';
+        | 'session-ingest:sessions.share'
+        | 'session-ingest:sessions.delete-personal';
       org?: never;
     }
   | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never };
@@ -412,6 +413,7 @@ export function createKiloWebClient(config: {
             break;
           case 'session-ingest:sessions.read':
           case 'session-ingest:sessions.share':
+          case 'session-ingest:sessions.delete-personal':
             resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
             break;
           case USER_DATA_EXPORT_DOWNLOAD_SCOPE:

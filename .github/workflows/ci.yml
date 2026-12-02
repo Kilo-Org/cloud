@@ -1963,10 +1963,9 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      # A full install: several workspace suites import other workspaces
-      # without declaring them (kiloclaw reaches kiloclaw-billing and
-      # event-service), and packages/harness-sdk documents that a filtered
-      # install breaks its ttsx transform.
+      # The STS suites only need their workspace closure and root tooling.
+      # Keep the full install for the other rows: kiloclaw imports undeclared
+      # workspaces, and a filtered install breaks the harness SDK ttsx transform.
       #
       # The extension row installs and tests only in the merge queue, which
       # extension-ci.yml does not enter: on a pull request and a main push that
@@ -1975,7 +1974,9 @@ jobs:
       # reporting on every run, and a skipped step passes the required `test`.
       - name: Install dependencies
         if: matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'
-        run: pnpm install --frozen-lockfile
+        run: >-
+          pnpm install --frozen-lockfile
+          ${{ matrix.workspace.name == 'cloudflare-sts' && '--filter cloudflare-sts... --filter kilocode-monorepo' || '' }}
 
       # The harness SDK's own vitest run compiles the typia plugin through
       # @ttsc/unplugin, and this row is selected whenever the plugin key moves,

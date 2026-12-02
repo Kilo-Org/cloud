@@ -231,8 +231,13 @@ describe('authMiddleware', () => {
     });
   });
 
-  it('sets the existing user and organization contexts for a valid token', async () => {
-    const { app, downstreamCalls } = buildApp(async () => null);
+  it('sets the legacy user and organization contexts, keeping the token role', async () => {
+    // The legacy route reports the role the signed token names; the live membership role is only
+    // what a UTS token, which names none, reports.
+    const { app, downstreamCalls } = buildApp(async () => ({
+      admitted: true,
+      organizationRole: 'member',
+    }));
     const token = await organizationToken({
       audience: AI_ATTRIBUTION_AUDIENCE,
       organizationRole: 'owner',
@@ -263,7 +268,7 @@ describe('authMiddleware', () => {
     ['an identity with no account', 'identity_missing'],
     ['an identity that is no longer a member', 'membership_missing'],
   ] as const)('refuses %s with 403 and never reaches the handler', async (_label, refusal) => {
-    const checkIdentity = jest.fn(async () => refusal);
+    const checkIdentity = jest.fn(async () => ({ admitted: false as const, refusal }));
     const { app, downstreamCalls } = buildApp(checkIdentity);
     const token = await organizationToken({ audience: AI_ATTRIBUTION_AUDIENCE });
     const env = { NEXTAUTH_SECRET: { get: async () => TEST_SECRET } } as Env;
@@ -277,6 +282,7 @@ describe('authMiddleware', () => {
     );
 
     expect(checkIdentity).toHaveBeenCalledWith(env, {
+      credential: 'legacy',
       kiloUserId: USER_ID,
       organizationId: ORGANIZATION_ID,
       apiTokenPepper: null,
@@ -290,7 +296,10 @@ describe('authMiddleware', () => {
   });
 
   it('refuses a stale credential with 401 and never reaches the handler', async () => {
-    const checkIdentity = jest.fn(async () => 'credential_stale' as const);
+    const checkIdentity = jest.fn(async () => ({
+      admitted: false as const,
+      refusal: 'credential_stale' as const,
+    }));
     const { app, downstreamCalls } = buildApp(checkIdentity);
     const token = await organizationToken({
       audience: AI_ATTRIBUTION_AUDIENCE,

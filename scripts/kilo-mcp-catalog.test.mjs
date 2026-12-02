@@ -649,10 +649,27 @@ function validate(workflow) {
   });
   assert.equal(
     mergeMint.env?.MCP_CATALOG_TOKEN_SECRET,
-    "${{ steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}",
-    'the legacy mint key is not used when STS is selected'
+    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' && (steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}",
+    'the selected service bearer never receives the legacy mint key'
   );
-  assert.equal(mergeMint['continue-on-error'], "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' }}");
+  assert.equal(
+    mergeMint.env.MCP_CATALOG_MINT_AUTH,
+    "${{ vars.CATALOG_MINT_SECRET_SOURCE == 'service-token' && vars.CATALOG_MINT_SECRET_SOURCE || 'legacy' }}"
+  );
+  assert.equal(mergeMint.run, 'bash scripts/ci/mcp-catalog-token.sh');
+  assert.equal(
+    mergeMint['continue-on-error'],
+    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' }}"
+  );
+  assert.deepEqual(mergeDump.env, {
+    KILO_API_KEY: '${{ steps.mint.outputs.token }}',
+    KILO_ORG_ID: '${{ steps.mint.outputs.organization_id }}',
+  });
+  assert.deepEqual(
+    merge.steps.filter(step => JSON.stringify(step).includes('steps.mint.outputs.')),
+    [mergeDump],
+    'only the dump receives the minted credential, not the artifact or skill steps'
+  );
   const unpack = findStep(
     merge,
     step => step.name === 'Verify and unpack catalog workspace',

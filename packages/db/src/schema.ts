@@ -161,6 +161,9 @@ import type {
   KiloClawScheduledActionNotificationStatus,
   KiloClawScheduledActionNotificationChannel,
   KiloClawScheduledActionNotificationKind,
+  MaintenanceWindowAudience,
+  MaintenanceWindowNotificationKind,
+  MaintenanceWindowStatus,
   DirectByokModel,
   ByokApiKeySettings,
 } from './schema-types';
@@ -11050,6 +11053,92 @@ export const kiloclaw_version_pins = pgTable('kiloclaw_version_pins', {
 });
 
 export type KiloClawVersionPin = typeof kiloclaw_version_pins.$inferSelect;
+
+// ─── Maintenance Windows ───────────────────────────────────────────────
+//
+// Platform-wide planned maintenance. Admins create a window; a cron sends one
+// transactional notice per active owner/admin of each organization in the
+// audience when the lead time opens, and one cancellation per recipient that
+// already received a notice. `maintenance_window_notifications` is both the
+// send log and the dedupe key, so a retried or overlapping cron tick cannot
+// email the same recipient twice for the same window and kind.
+
+export const maintenance_windows = pgTable(
+  'maintenance_windows',
+  {
+    id: uuid()
+      .default(sql`gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+
+    starts_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    ends_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+
+    affected_services: text().array().notNull(),
+    title: text().notNull(),
+    body: text().notNull(),
+
+    notice_lead_hours: integer().notNull().default(72),
+    audience: text().$type<MaintenanceWindowAudience>().notNull().default('all'),
+
+    status: text().$type<MaintenanceWindowStatus>().notNull().default('scheduled'),
+
+    created_by: text()
+      .notNull()
+      .references(() => kilocode_users.id),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    updated_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull()
+      .$onUpdateFn(() => sql`now()`),
+    cancelled_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    check('maintenance_windows_window_order_check', sql`${table.ends_at} > ${table.starts_at}`),
+    check('maintenance_windows_notice_lead_hours_check', sql`${table.notice_lead_hours} >= 0`),
+    check('maintenance_windows_audience_check', sql`${table.audience} IN ('all', 'enterprise')`),
+    check(
+      'maintenance_windows_status_check',
+      sql`${table.status} IN ('scheduled', 'cancelled', 'completed')`
+    ),
+    index('IDX_maintenance_windows_status_starts_at').on(table.status, table.starts_at),
+  ]
+);
+
+export type MaintenanceWindow = typeof maintenance_windows.$inferSelect;
+export type NewMaintenanceWindow = typeof maintenance_windows.$inferInsert;
+
+export const maintenance_window_notifications = pgTable(
+  'maintenance_window_notifications',
+  {
+    id: uuid()
+      .default(sql`gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    window_id: uuid()
+      .notNull()
+      .references(() => maintenance_windows.id, { onDelete: 'cascade' }),
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    kind: text().$type<MaintenanceWindowNotificationKind>().notNull(),
+    recipient: text().notNull(),
+    // Null while the send is in flight; the row stays as the claim. A failed
+    // send deletes it so the next tick can retry.
+    sent_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    uniqueIndex('UQ_maintenance_window_notifications_window_org_kind_recipient').on(
+      table.window_id,
+      table.organization_id,
+      table.kind,
+      table.recipient
+    ),
+  ]
+);
+
+export type MaintenanceWindowNotification = typeof maintenance_window_notifications.$inferSelect;
+export type NewMaintenanceWindowNotification = typeof maintenance_window_notifications.$inferInsert;
 
 // ─── Scheduled Admin Actions ───────────────────────────────────────────
 //

@@ -1,4 +1,6 @@
-import { type User } from '@kilocode/db/schema';
+import { maintenance_windows, type User } from '@kilocode/db/schema';
+import { and, asc, eq, gt, lte } from 'drizzle-orm';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { type BalanceForUser, getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { FIRST_TOPUP_BONUS_AMOUNT, APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -117,6 +119,7 @@ export async function generateUserNotifications(
     generateAutoTopUpOrgsNotification,
     generateKiloPassNotification,
     generateAutocompleteRemovedNotification,
+    generateMaintenanceWindowNotifications,
   ];
 
   const resolvedConditionalNotifications = (
@@ -279,4 +282,41 @@ async function generateAutocompleteRemovedNotification(
   return (await hadAutocompleteUsageInNovember2026(user.id))
     ? [AUTOCOMPLETE_REMOVED_NOTIFICATION]
     : [];
+}
+
+async function generateMaintenanceWindowNotifications(
+  _user: User,
+  ctx: NotificationContext
+): Promise<KiloNotification[]> {
+  const nowIso = new Date().toISOString();
+  const windows = await db
+    .select({
+      id: maintenance_windows.id,
+      title: maintenance_windows.title,
+      body: maintenance_windows.body,
+      affected_services: maintenance_windows.affected_services,
+      audience: maintenance_windows.audience,
+      ends_at: maintenance_windows.ends_at,
+    })
+    .from(maintenance_windows)
+    .where(
+      and(
+        eq(maintenance_windows.status, 'scheduled'),
+        lte(maintenance_windows.starts_at, nowIso),
+        gt(maintenance_windows.ends_at, nowIso)
+      )
+    )
+    .orderBy(asc(maintenance_windows.starts_at));
+
+  const inEnterpriseOrg = ctx.userOrganizations.some(org => org.plan === 'enterprise');
+
+  return windows
+    .filter(window => window.audience === 'all' || inEnterpriseOrg)
+    .map(window => ({
+      id: `maintenance-${window.id}`,
+      title: `Maintenance in progress: ${window.title}`,
+      message: `Scheduled maintenance affecting ${window.affected_services.join(', ')} is in progress until ${new Date(window.ends_at).toUTCString()}.${window.body ? ` ${window.body}` : ''}`,
+      showIn: ['extension', 'cli'] as ('extension' | 'cli')[],
+      expiresAt: new Date(window.ends_at).toISOString(),
+    }));
 }

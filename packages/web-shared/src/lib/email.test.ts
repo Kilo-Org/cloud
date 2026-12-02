@@ -19,6 +19,7 @@ import {
   sendDeviceSignInApprovedEmail,
   sendNewSignInMethodEmail,
   sendKiloPassDuplicateCardCanceledEmail,
+  sendMaintenanceNoticeEmail,
   sendPasskeyAddedEmail,
   sendSignInResetBySupportEmail,
   sendSpendAlertEmail,
@@ -688,5 +689,33 @@ describe('security notice emails', () => {
     const text = sentText();
     expect(text).toContain(sentence);
     expect(text).not.toContain('unnamed');
+  });
+});
+
+describe('maintenance notice email', () => {
+  it('renders the window, services, and admin message with admin text escaped', async () => {
+    jest.clearAllMocks();
+
+    await sendMaintenanceNoticeEmail('owner@example.com', {
+      firstName: 'Olivia',
+      title: 'Database upgrade <script>alert(1)</script>',
+      startsAt: '2026-12-03T12:00:00.000Z',
+      endsAt: '2026-12-03T14:00:00.000Z',
+      affectedServices: ['Web app', 'Cloud <b>Agents</b>'],
+      adminMessage: 'Line one\nLine two <script>alert(2)</script>',
+    });
+
+    const call = jest
+      .mocked(sendViaMailgun)
+      .mock.calls.find(([params]) => params.category === 'maintenanceNotice');
+    expect(call).toBeDefined();
+    const html = call![0].html;
+
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).toContain('Cloud &lt;b&gt;Agents&lt;/b&gt;');
+    expect(html).toContain('Line one<br />Line two');
+    expect(html).toContain('UTC');
+    expect(html).toContain('Database upgrade');
   });
 });

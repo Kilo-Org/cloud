@@ -103,6 +103,7 @@ import {
   cloud_agent_environment_setup_runs,
   security_findings,
   security_finding_notifications,
+  maintenance_window_notifications,
   security_remediation_attempts,
   security_remediations,
   security_audit_log,
@@ -1634,6 +1635,12 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(security_finding_notifications)
     .where(eq(security_finding_notifications.recipient_user_id, userId));
+
+  // Maintenance notice log rows are addressed by email; drop them before the
+  // address is anonymized below.
+  await tx
+    .delete(maintenance_window_notifications)
+    .where(eq(maintenance_window_notifications.recipient, originalEmail));
 
   // ── 0b. Operation ledger and analytics outbox ────────────────────────
   // Outbox rows are keyed by distinct_id: the user's email, or the user id

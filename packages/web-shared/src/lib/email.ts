@@ -72,6 +72,8 @@ export const subjects = {
   clawScheduledRestartCancelled: 'KiloClaw: Scheduled Restart Cancelled',
   clawScheduledVersionChangeNotice: 'KiloClaw: Upgrade Scheduled',
   clawScheduledVersionChangeCancelled: 'KiloClaw: Scheduled Upgrade Cancelled',
+  maintenanceNotice: 'Kilo: Scheduled maintenance',
+  maintenanceCancelled: 'Kilo: Scheduled maintenance cancelled',
   clawCreditRenewalFailed: 'Action Required: KiloClaw Hosting Renewal Failed',
   clawComplementaryInferenceEnded: 'Your Free AI Inference Period Has Ended',
   accountDeletionRequest: 'Kilo: Account Deletion Request Received',
@@ -197,6 +199,82 @@ export async function send(params: SendParams): Promise<SendResult> {
   });
   if (!result) return { sent: false, reason: 'provider_not_configured' };
   return { sent: true };
+}
+
+const maintenanceWindowInstantFormat: Intl.DateTimeFormatOptions = {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'UTC',
+};
+
+export function formatMaintenanceWindowInstant(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toLocaleString(undefined, maintenanceWindowInstantFormat)} UTC`;
+}
+
+export function buildMaintenanceAffectedServicesSection(services: readonly string[]): RawHtml {
+  const items = services.map(service => `<li>${escapeHtml(service)}</li>`).join('');
+  return new RawHtml(
+    `<ul class="kc-box kc-text" style="margin: 0 0 16px; padding: 12px 16px 12px 32px; background-color: #f6f6f4; border: 1px solid #ebebea; border-radius: 10px; font-size: 14px; line-height: 22px; color: #333">${items}</ul>`
+  );
+}
+
+export function buildMaintenanceAdminMessageSection(body: string): RawHtml {
+  const trimmed = body.trim();
+  if (!trimmed) return new RawHtml('');
+  return new RawHtml(
+    `<p class="kc-box kc-text" style="margin: 0 0 16px; padding: 12px 16px; background-color: #f6f6f4; border: 1px solid #ebebea; border-radius: 10px; font-size: 14px; line-height: 22px; color: #333">${escapeHtml(trimmed).replace(/\n/g, '<br />')}</p>`
+  );
+}
+
+export type MaintenanceWindowEmailProps = {
+  firstName: string;
+  title: string;
+  startsAt: string;
+  endsAt: string;
+  affectedServices: readonly string[];
+  adminMessage: string;
+};
+
+function maintenanceWindowDisplayVars(
+  props: Pick<MaintenanceWindowEmailProps, 'title' | 'startsAt' | 'endsAt'>
+): TemplateVars {
+  return {
+    maintenance_title: props.title,
+    window_starts_at_display: formatMaintenanceWindowInstant(props.startsAt),
+    window_ends_at_display: formatMaintenanceWindowInstant(props.endsAt),
+  };
+}
+
+export async function sendMaintenanceNoticeEmail(
+  to: string,
+  props: MaintenanceWindowEmailProps
+): Promise<SendResult> {
+  return send({
+    to,
+    templateName: 'maintenanceNotice',
+    templateVars: {
+      user_first_name: props.firstName,
+      ...maintenanceWindowDisplayVars(props),
+      affected_services_section: buildMaintenanceAffectedServicesSection(props.affectedServices),
+      admin_message_section: buildMaintenanceAdminMessageSection(props.adminMessage),
+    },
+  });
+}
+
+export async function sendMaintenanceCancelledEmail(
+  to: string,
+  props: MaintenanceWindowEmailProps
+): Promise<SendResult> {
+  return send({
+    to,
+    templateName: 'maintenanceCancelled',
+    templateVars: {
+      user_first_name: props.firstName,
+      ...maintenanceWindowDisplayVars(props),
+    },
+  });
 }
 
 type OrganizationInviteEmailData = {

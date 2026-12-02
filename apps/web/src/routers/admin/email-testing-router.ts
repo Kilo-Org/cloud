@@ -10,6 +10,8 @@ import {
   buildCreditsTopUpExpirySection,
   buildCreditsTopUpReceiptSection,
   buildCreditsTopUpServiceFeeSection,
+  buildMaintenanceAffectedServicesSection,
+  buildMaintenanceAdminMessageSection,
   RawHtml,
   renderNonAutolinkedText,
   renderTemplate,
@@ -235,6 +237,27 @@ export function fixtureTemplateVars(template: TemplateName): Record<string, stri
         ),
         version_change_section:
           'Upgrading from v1.2.3 (OpenClaw 0.9.0) to v1.2.4 (OpenClaw 0.9.1).',
+      };
+    case 'maintenanceNotice':
+      return {
+        user_first_name: 'Alice',
+        maintenance_title: 'Database upgrade',
+        window_starts_at_display: 'Dec 2, 2026, 4:30 PM UTC',
+        window_ends_at_display: 'Dec 2, 2026, 6:30 PM UTC',
+        affected_services_section: buildMaintenanceAffectedServicesSection([
+          'Web app',
+          'Cloud Agents',
+        ]),
+        admin_message_section: buildMaintenanceAdminMessageSection(
+          'Expect brief interruptions while we upgrade the database.\nThanks for your patience.'
+        ),
+      };
+    case 'maintenanceCancelled':
+      return {
+        user_first_name: 'Alice',
+        maintenance_title: 'Database upgrade',
+        window_starts_at_display: 'Dec 2, 2026, 4:30 PM UTC',
+        window_ends_at_display: 'Dec 2, 2026, 6:30 PM UTC',
       };
     case 'clawSuspendedTrial':
     case 'clawSuspendedSubscription':

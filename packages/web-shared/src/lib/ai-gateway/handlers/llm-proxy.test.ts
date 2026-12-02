@@ -976,6 +976,35 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
             'x-kilocode-organizationid': randomUUID(),
           });
           expect((await handleLlmProxyRequest(other)).status).toBe(403);
+
+          // Chat without the header still bills the configured organization.
+          mockedAccountForMicrodollarUsage.mockClear();
+          const headerless = await handleLlmProxyRequest(
+            makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+          );
+          expect(headerless.status).toBe(200);
+          expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+            kiloUserId: user.id,
+            organizationId,
+          });
+
+          // The other inference routes refuse the same grant before any upstream work.
+          const upstreamCalls = mockedUpstreamRequest.mock.calls.length;
+          const providerCalls = mockedGetProvider.mock.calls.length;
+          for (const [path, body] of [
+            ['/responses', { model: 'openai/gpt-4o', input: 'hello' }],
+            [
+              '/messages',
+              { model: 'openai/gpt-4o', messages: [{ role: 'user', content: 'hello' }] },
+            ],
+          ] as const) {
+            const refused = await handleLlmProxyRequest(
+              makeRequest(body, { authorization: `Bearer ${token}` }, path)
+            );
+            expect(refused.status).toBe(403);
+          }
+          expect(mockedUpstreamRequest).toHaveBeenCalledTimes(upstreamCalls);
+          expect(mockedGetProvider).toHaveBeenCalledTimes(providerCalls);
         },
         { KILO_GATEWAY_CI_INFERENCE: payer }
       );

@@ -93,7 +93,9 @@ const GithubClaimsSchema = z.object({
   sha: z.string().regex(/^[0-9a-f]{40}$/),
   event_name: z.string().regex(/^[a-z_]{1,64}$/),
   job_workflow_ref: z.string().min(1).max(512).optional(),
-  workflow_ref: z.string().min(1).max(512).optional(),
+  // GitHub's caller workflow ref is not bounded by the policy's job-ref limit; a reusable job can
+  // carry a longer one. Only the reserved Gateway policies cap the ref they accept.
+  workflow_ref: z.string().min(1).optional(),
   run_id: Digits,
   run_attempt: Digits,
   jti: z.string().regex(/^[A-Za-z0-9._-]{1,128}$/),
@@ -159,13 +161,17 @@ async function verifyGithubToken(
   return { status: 'ok', claims: claims.data };
 }
 
+/** The job ref stays under the policy limit; a caller ref may be longer, so only the reserved
+ * Gateway policies cap the ref they accept. */
+const RESERVED_WORKFLOW_REF_MAX = 512;
+
 /** Step 4: the bindings of the one policy the token's environment and workflow entry selected. */
 function meetsBindings(claims: GithubClaims, policy: CiPolicy, workflowRef: string): boolean {
   return (
     policy.refs.includes(claims.ref) &&
     workflowRef.endsWith(`@${claims.ref}`) &&
     (isGatewayCiClientId(policy.name)
-      ? claims.workflow_ref === workflowRef
+      ? claims.workflow_ref === workflowRef && workflowRef.length <= RESERVED_WORKFLOW_REF_MAX
       : claims.job_workflow_ref !== undefined) &&
     policy.events.some(event => event === claims.event_name) &&
     (claims.sub === ciSubject(policy) ||

@@ -766,6 +766,7 @@ describe('CI policies outside the Gateway allowlist', () => {
   );
   const caller =
     'Example-Org/example/.github/workflows/a-long-caller-workflow-name-for-fixtures.yml@refs/heads/main';
+  const overLimitCaller = `Example-Org/example/.github/workflows/${'a'.repeat(500)}.yml@refs/heads/main`;
 
   function oidc(overrides: GithubClaims = {}) {
     return githubToken(keyA, {
@@ -797,12 +798,36 @@ describe('CI policies outside the Gateway allowlist', () => {
     expect(store.calls[0]?.run.jobWorkflowRef).toBe(reusable.jobWorkflowRefs[0]);
   });
 
+  it('issues for a caller ref over the job-ref limit when the job claim is valid', async () => {
+    if (loaded.status !== 'on') throw new Error('invalid CI policies');
+    expect(overLimitCaller.length).toBeGreaterThan(512);
+    const store = recordingStore();
+    const ci = ciService({ policies: loaded.policies, store: store.access });
+    const issued = await call(
+      ciRequest(
+        await oidc({
+          job_workflow_ref: reusable.jobWorkflowRefs[0],
+          workflow_ref: overLimitCaller,
+        })
+      ),
+      ci
+    );
+    expect(issued.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]?.run.jobWorkflowRef).toBe(reusable.jobWorkflowRefs[0]);
+  });
+
   it('does not let a reusable-workflow policy use the direct caller ref', async () => {
     if (loaded.status !== 'on') throw new Error('invalid CI policies');
     const store = recordingStore();
     const ci = ciService({ policies: loaded.policies, store: store.access });
     const direct = await call(
-      ciRequest(await oidc({ job_workflow_ref: undefined, workflow_ref: caller })),
+      ciRequest(
+        await oidc({
+          job_workflow_ref: undefined,
+          workflow_ref: reusable.jobWorkflowRefs[0],
+        })
+      ),
       ci
     );
     expect(await errorOf(direct)).toBe('invalid_grant');

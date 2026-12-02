@@ -222,9 +222,13 @@ export const authMiddleware = createMiddleware<HonoContext>(
         }
       }
 
-      // A UTS credential is accepted only by a route in the gate: never read the legacy secret or
-      // run the legacy verifier for one, and never let `uts-only` fall back to a legacy bearer.
-      if (acceptance !== null && (family === 'uts' || !acceptance.legacy)) {
+      // Once this deployment accepts UTS, a UTS credential is accepted only by a route in the gate:
+      // never read the legacy secret or run the legacy verifier for one. `uts-only` refuses every
+      // other bearer the same way. `legacy-only` keeps its byte-identical legacy path.
+      if (
+        acceptance !== null &&
+        ((acceptance.uts && family === 'uts') || !acceptance.legacy)
+      ) {
         logger.withFields({ reason: 'not_admitted' }).warn('Scoped token refused');
         return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
       }

@@ -214,7 +214,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
    * constant-time comparison; its own 401 answer is discarded because the same bearer may still
    * be an STS token.
    */
-  async function admitsSharedSecret(c: Context<HonoEnv, string, {}>): Promise<boolean> {
+  async function admitsSharedSecret(c: Context<HonoEnv, string>): Promise<boolean> {
     let admittedBySecret = false;
     await legacy(c, async () => {
       admittedBySecret = true;

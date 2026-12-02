@@ -656,6 +656,15 @@ when the resource belongs to an organization. Save the returned grant ID on the 
 resource and revoke it when that authorization ends. A replacement or resumed resource gets a
 new grant ID.
 
+Unattended Security Analysis and Code Review enroll a root on configuration or installation
+enablement. Security targets are `security-config:<config UUID>` → `finding:<finding UUID>`.
+Review targets are `review-installation:<integration UUID>:<provider repository ID>` →
+`review-attempt:<attempt UUID>`. The enrolled root cannot mint. The exact workload sends
+`{grant_id,target,scope}` to `POST /internal/work-grants/derive` with `uts:work-grant.derive`;
+UTS checks the current Web job link and returns one revocable child ID for that job and scope.
+The child cannot derive another grant, and a receiver checks revocation of both its `sid` and
+`workflow_root`.
+
 The declared actor sends an STS bearer for audience `uts` and scope `uts:token-exchange` to
 `POST /token` with the RFC 8693 exchange grant type, the grant ID as `subject_token`,
 `subject_token_type=urn:kilocode:params:oauth:token-type:work-grant`, the exact `target`, one
@@ -670,6 +679,14 @@ A retry after a lost answer republishes the same grant revocation. A browser gra
 use the existing device-revoke route. Enrollment and mint are off until `UTS_WORK_SOURCES=on` in
 the deployed configuration; enable only after the migration, exact STS policies, and paired
 resource checks ship.
+
+Bot launch grants are ingress credentials, not runtime tokens. Once Cloud Agent has durably
+reserved the workspace, it can issue a lease through `POST /internal/work-grants/runtime` with
+`uts:work-grant.runtime` and `{launch_token,session_id,session_deadline}`. The response follows
+the runtime delegation exchange contract and includes `delegation_id`. The regular delegation
+renew/revoke routes apply. Renewal must still pass the current Web installation link, and the
+lease cannot change the workspace or outlive its original deadline. Enable separately through
+`UTS_BOT_RUNTIME_DELEGATIONS=on` only after the paired Web and Cloud Agent/Gateway paths ship.
 
 ## CI token exchange
 

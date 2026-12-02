@@ -28,7 +28,7 @@ BEGIN
   WHERE g.id = p_grant AND g.requesting_workload = 'web' AND g.status = 'active';
   IF NOT FOUND OR NOT uts.organization_authority_unheld(source_org) THEN RETURN; END IF;
   RETURN QUERY
-  SELECT g.account_id, g.org_id, g.purpose, s.target
+  SELECT g.account_id::text, g.org_id, g.purpose, s.target
   FROM uts.workflow_grants AS g
   JOIN uts.work_sources AS s ON s.grant_id = g.id
   JOIN uts.accounts AS account ON account.id = g.account_id

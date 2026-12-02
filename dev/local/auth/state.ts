@@ -48,7 +48,11 @@ export function localWebJwk() {
     const hash = createHash('sha256').update(JSON.stringify({ crv, kty, x })).digest('base64url');
     return JSON.stringify(webJwkSchema.parse({ crv, kty, x, d, kid: `kilo-web-${hash}` }));
   });
-  return webJwkSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
+  return {
+    ...webJwkSchema.parse(JSON.parse(readFileSync(file, 'utf8'))),
+    alg: 'EdDSA',
+    use: 'sig',
+  };
 }
 
 export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, string> {

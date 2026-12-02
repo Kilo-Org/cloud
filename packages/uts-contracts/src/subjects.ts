@@ -318,6 +318,7 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
       'provider_continuity_mismatch',
       'unsupported_provider',
       'unverified_primary_email',
+      'enrollment_not_admitted',
     ]),
   }),
 ]);
@@ -446,6 +447,7 @@ export const AuthorityAnswerSchema = z.discriminatedUnion('outcome', [
     operation_id: z.uuid(),
     mailbox_action: z.literal('confirm_with_existing_method').optional(),
     mailbox_move: z.literal('unconfirmed').optional(),
+    exact: z.literal(true).optional(),
   }),
   z.strictObject({
     outcome: z.literal('retry_later'),

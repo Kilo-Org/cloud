@@ -692,6 +692,14 @@ export const uts_web_authority_outbox = web_uts_authority_schema.table(
   ]
 );
 
+export const uts_web_authority_sender_fences = web_uts_authority_schema.table(
+  'uts_web_authority_sender_fences',
+  {
+    renewal_id: uuid().primaryKey(),
+    held_until: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  }
+);
+
 export const uts_web_authority_intents = web_uts_authority_schema.table(
   'uts_web_authority_intents',
   {
@@ -7288,6 +7296,9 @@ export const cloud_agent_worktrees = pgTable(
       .notNull()
       .default(sql`'[]'::jsonb`),
     deletion_manifest: jsonb().$type<unknown>(),
+    // The begin-only sole root that authorized this deletion, kept through the
+    // tombstone so a scoped replay can prove the same sole session.
+    deletion_sole_root_session_id: text(),
     deleted_session_ids: text()
       .array()
       .notNull()

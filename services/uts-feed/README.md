@@ -118,11 +118,11 @@ public.
 - **Caller check.** `@kilocode/verify` checks `Authorization: Bearer <STS token>` against the STS
   key set (`httpJwksSource(STS_URL)`, one verifier per isolate): audience `uts-feed`, scope
   `uts-feed:revocation.read`, environment, expiry, signature. Then the token's workload must be in
-  `UTS_FEED_HTTPS_WORKLOADS` for this environment: `web` and `ai-gateway` in development and
-  staging, and only `ai-gateway` in production. In addition to the allowlist, the caller's STS
-  policy must grant the feed scope in that environment. No token: 401 with a Bearer challenge; another
-  audience or scope, or a workload not listed: 403; another issuer or environment, an expired or
-  badly signed token: 401; an unreachable STS key set: 503 with `Retry-After`. A refusal logs
+  `UTS_FEED_HTTPS_WORKLOADS` for this environment: only `web` and `ai-gateway`. In addition to
+  the allowlist, the caller's STS policy must grant the feed scope in that environment. No token:
+  401 with a Bearer challenge; another audience or scope, or a workload not listed: 403; another
+  issuer or environment, an expired or badly signed token: 401; an unreachable STS key set: 503
+  with `Retry-After`. A refusal logs
   `uts_feed.https.refused` with the reason and workload, never the token. Nothing is read from a
   feed object before the check passes.
 - **Production HTTPS limit.** One approximate Cloudflare rate limit per location and verified

@@ -4,6 +4,7 @@ import {
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_APP_EVENTS_SCOPE,
+  UTS_AUTHORITY_BOOTSTRAP_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_GUIDED_CLAIM_SCOPE,
@@ -69,6 +70,14 @@ function internalAdmission(
   tokenScope: string,
   webAuthorityEnabled: boolean
 ): boolean {
+  if (routeScope === UTS_AUTHORITY_BOOTSTRAP_SCOPE) {
+    return (
+      environment !== 'development' &&
+      webAuthorityEnabled &&
+      workload === PRODUCTION_WEB_WORKLOAD &&
+      tokenScope === routeScope
+    );
+  }
   if (
     routeScope === UTS_GUIDED_START_SCOPE ||
     routeScope === UTS_GUIDED_CLAIM_SCOPE ||
@@ -102,6 +111,7 @@ const UTS_STS_SCOPES = [
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
     UTS_AUTHORITY_SCOPE,
+    UTS_AUTHORITY_BOOTSTRAP_SCOPE,
     UTS_GUIDED_START_SCOPE,
     UTS_GUIDED_CLAIM_SCOPE,
     UTS_GUIDED_RESUME_SCOPE,

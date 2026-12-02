@@ -16,7 +16,7 @@ import {
   UTS_SUBJECT_OPERATIONS,
   type SubjectOperation,
 } from '@kilocode/uts-contracts';
-import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { z } from 'zod';
 
@@ -89,6 +89,47 @@ export async function acquireWebAuthoritySenderFence(tx: DrizzleTransaction): Pr
   await tx.execute(
     sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${senderFenceKey}, 0))`
   );
+  // A renewal publishes a durable window before it can leave this process, so a
+  // writer still honors the acceptance window when the renewing process died
+  // mid-request. Every outstanding attempt keeps its own row; the latest
+  // unexpired cutoff bounds the wait.
+  await tx.execute(sql`
+    SELECT pg_sleep(coalesce(least(16,
+      greatest(0, extract(epoch FROM max(held_until) - clock_timestamp()))), 0))
+    FROM web_uts_authority.uts_web_authority_sender_fences
+    WHERE held_until > clock_timestamp()
+  `);
+}
+
+/**
+ * Publishes the acceptance window before the heartbeat request can leave, and
+ * returns the renewal that owns its own durable row. Clearing one attempt never
+ * removes another's window.
+ */
+export async function armWebAuthoritySenderFence(untilMs: number): Promise<string> {
+  await db.execute(sql`
+    DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+    WHERE held_until <= clock_timestamp()
+  `);
+  const { rows } = await db.execute<{ renewal_id: string }>(sql`
+    INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
+    VALUES (gen_random_uuid(), to_timestamp(${untilMs} / 1000.0))
+    RETURNING renewal_id
+  `);
+  const renewalId = rows[0]?.renewal_id;
+  if (renewalId === undefined) throw new Error('the sender fence arm returned no renewal');
+  return renewalId;
+}
+
+/** Closes the window inside the renewal transaction, only for the renewal that published it. */
+export async function clearWebAuthoritySenderFence(
+  tx: DrizzleTransaction,
+  renewalId: string
+): Promise<void> {
+  await tx.execute(sql`
+    DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+    WHERE renewal_id = ${renewalId}
+  `);
 }
 
 export async function lockWebAuthoritySenderFence(tx: DrizzleTransaction): Promise<void> {

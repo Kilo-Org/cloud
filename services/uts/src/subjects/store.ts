@@ -1,8 +1,15 @@
 import {
+  type AccountImportEnrollment,
   type AccountImportRequest,
   type AppUserCreatedEvent,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
+  type AuthorityHoldCancelAnswer,
+  AuthorityHoldCancelAnswerSchema,
+  type AuthorityHoldCancelRequest,
+  type AuthorityHoldChunkAnswer,
+  AuthorityHoldChunkAnswerSchema,
+  type AuthorityHoldChunkRequest,
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   AuthorityHoldRefusalSchema,
@@ -56,6 +63,7 @@ export type ImportInput = Caller & {
   rpId: string;
   enforceSsoPolicy?: boolean;
   replayMode?: ImportReplayMode;
+  enrollment?: AccountImportEnrollment;
 };
 
 export type ImportRow =
@@ -82,7 +90,8 @@ export type ImportRow =
         | 'sso_authority_mismatch'
         | 'provider_continuity_mismatch'
         | 'unsupported_provider'
-        | 'unverified_primary_email';
+        | 'unverified_primary_email'
+        | 'enrollment_not_admitted';
     };
 
 type SyncCommon = Caller & { operationId: string; actor: string; sourceVersion: number };
@@ -114,6 +123,7 @@ export type SyncRow =
       feedEntries: FeedEntry[];
       mailboxAction?: 'confirm_with_existing_method';
       mailboxMove?: 'unconfirmed';
+      exact?: true;
     }
   | {
       outcome: 'refused';
@@ -131,6 +141,8 @@ export type AuthorityHoldInput = Caller &
   (
     | { action: 'prepare'; request: AuthorityHoldPrepare }
     | { action: Exclude<AuthorityHoldAction, 'prepare'>; request: AuthorityHoldReference }
+    | { action: 'cancel'; request: AuthorityHoldCancelRequest }
+    | { action: 'prepare-chunk'; request: AuthorityHoldChunkRequest }
   );
 
 export type SubjectStore = {
@@ -140,7 +152,9 @@ export type SubjectStore = {
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
   syncMembership(input: MembershipSyncInput): Promise<SyncRow>;
   syncSsoOrganization(input: SsoOrganizationSyncInput): Promise<SyncRow>;
-  authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
+  authorityHold(
+    input: AuthorityHoldInput
+  ): Promise<AuthorityHoldAnswer | AuthorityHoldCancelAnswer | AuthorityHoldChunkAnswer>;
   readAppEvents(limit: number): Promise<AppUserCreatedEvent[]>;
   ackAppEvents(eventIds: readonly string[]): Promise<number>;
 };
@@ -189,6 +203,7 @@ const ImportRowSchema = z.discriminatedUnion('outcome', [
       'sso_authority_mismatch',
       'unsupported_provider',
       'unverified_primary_email',
+      'enrollment_not_admitted',
     ]),
   }),
 ]);
@@ -228,7 +243,7 @@ const EmailRowSchema = z.union([
 ]);
 
 const SsoRowSchema = z.discriminatedUnion('outcome', [
-  z.object({ outcome: z.enum(['applied', 'already_applied']) }),
+  z.object({ outcome: z.enum(['applied', 'already_applied']), exact: z.boolean() }),
   z.object({
     outcome: z.literal('retry_later'),
     error: z.enum(['connection_conflict', 'domain_conflict']),
@@ -254,6 +269,7 @@ const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
 };
 
 const ReadinessRowSchema = z.object({ ready: z.boolean() });
+const PermitRowSchema = z.object({ admitted: z.boolean() });
 
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
@@ -299,7 +315,15 @@ export function identityStoreSubjects(
       }
     },
 
-    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy, replayMode }) {
+    async importAccount({
+      environment,
+      workload,
+      request,
+      rpId,
+      enforceSsoPolicy,
+      replayMode,
+      enrollment,
+    }) {
       // The bulk import statement admits only its baseline providers plus the configured
       // additions (`0032_bulk_import_readiness.sql`). Decide that before continuity probing, so a
       // tagged provider outside the allowlist never reads sign-in secrets; the mutating importer
@@ -320,6 +344,27 @@ export function identityStoreSubjects(
         return readiness.ready
           ? { outcome: 'refused', error: 'unsupported_provider' }
           : { outcome: 'not_ready' };
+      }
+      // The enrollment reservation permits the import. Check it before provider
+      // continuity I/O, so an unreserved or expired batch item is refused without
+      // reading sign-in secrets; the import transaction rechecks it.
+      if (enrollment !== undefined) {
+        const permit =
+          additionalBulkProviders === undefined
+            ? undefined
+            : await one(
+                'SELECT uts.web_authority_import_permit($1, $2, $3, $4, $5) AS admitted',
+                [
+                  environment,
+                  request.app_user_id,
+                  enrollment.epoch,
+                  request.source_version,
+                  enrollment.snapshotDigest,
+                ],
+                PermitRowSchema
+              );
+        if (permit?.admitted !== true)
+          return { outcome: 'refused', error: 'enrollment_not_admitted' };
       }
       // Only the route-validated exact mailbox replay may omit a provider mailbox here; SQL 0035
       // still attests the inbox and strongest evidence. Any other replay keeps the ordinary proof.
@@ -344,6 +389,16 @@ export function identityStoreSubjects(
         rpId,
         request.source_version,
       ];
+      if (enrollment !== undefined) {
+        if (additionalBulkProviders === undefined)
+          return { outcome: 'refused', error: 'enrollment_not_admitted' };
+        values.push(additionalBulkProviders, enrollment.epoch, enrollment.snapshotDigest);
+        return await one(
+          'SELECT result.outcome, result.error FROM uts.import_enrolled_bulk_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) AS result',
+          values,
+          ImportRowSchema
+        );
+      }
       if (replayMode !== undefined) {
         values.push(enforceSsoPolicy ?? false, additionalBulkProviders ?? null, replayMode);
         return await one(
@@ -446,7 +501,7 @@ export function identityStoreSubjects(
 
     async syncSsoOrganization(input) {
       const row = await one(
-        'SELECT result.outcome, result.error FROM uts.sync_sso_organization($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) AS result',
+        'SELECT * FROM uts.sync_sso_organization_exact($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
         [
           input.environment,
           input.operationId,
@@ -461,7 +516,9 @@ export function identityStoreSubjects(
         ],
         SsoRowSchema
       );
-      return row.outcome === 'retry_later' ? row : { outcome: row.outcome, feedEntries: [] };
+      return row.outcome === 'retry_later'
+        ? row
+        : { outcome: row.outcome, feedEntries: [], ...(row.exact ? { exact: true } : {}) };
     },
 
     async authorityHold(input) {
@@ -483,6 +540,28 @@ export function identityStoreSubjects(
           ],
           HoldRowSchema
         );
+      }
+      if (action === 'cancel') {
+        return await one(
+          `SELECT CASE result.outcome WHEN 'refused' THEN jsonb_build_object('outcome', result.outcome, 'error', result.error)
+           ELSE jsonb_strip_nulls(jsonb_build_object('outcome', result.outcome, 'intent_id', $3::uuid,
+             'subject', $4::text, 'batch_digest', result.batch_digest, 'applied_count', result.applied_count)) END AS receipt
+           FROM uts.cancel_web_authority_hold($1, $2, 'user', $4, $3) AS result`,
+          [environment, workload, request.intent_id, request.subject],
+          z.object({ receipt: AuthorityHoldCancelAnswerSchema })
+        ).then(row => row.receipt);
+      }
+      if (action === 'prepare-chunk') {
+        return await one(
+          `SELECT CASE result.outcome WHEN 'refused' THEN jsonb_build_object('outcome', result.outcome, 'error', result.error)
+           WHEN 'staged' THEN jsonb_build_object('outcome', result.outcome, 'intent_id', $3::jsonb->>'intent_id',
+             'subject', $3::jsonb->>'subject', 'plan_digest', $3::jsonb->>'plan_digest', 'next_offset', result.next_offset)
+           ELSE jsonb_build_object('outcome', result.outcome, 'intent_id', $3::jsonb->>'intent_id',
+             'batch_digest', result.batch_digest, 'applied_count', result.applied_count) END AS receipt
+           FROM uts.stage_authority_hold_chunk($1, $2, $3) AS result`,
+          [environment, workload, JSON.stringify(request)],
+          z.object({ receipt: AuthorityHoldChunkAnswerSchema })
+        ).then(row => row.receipt);
       }
       return await one(
         `SELECT result.*, $4::uuid AS intent_id FROM uts.resolve_authority_hold($1, $2, $3, $4, $5, $6) AS result`,

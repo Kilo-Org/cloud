@@ -547,6 +547,7 @@ export const SubjectOperationRowSchema = z.strictObject({
   expires_at: timestamp,
   credential_target_ref: sha256.nullable(),
   credential_recovery_required: z.boolean(),
+  policy_digest: sha256.nullable(),
 });
 
 export const SubjectTombstoneRowSchema = z.strictObject({
@@ -747,6 +748,26 @@ export const IDENTITY_STORE_TABLES = {
   credential_removal_fences: CredentialRemovalFenceRowSchema,
   authority_holds: AuthorityHoldRowSchema,
   authority_hold_effects: AuthorityHoldEffectRowSchema,
+  authority_hold_plans: z.strictObject({
+    intent_id: uuid,
+    subject: z.string(),
+    predecessor_version: z.bigint(),
+    total_effects: z.number().int(),
+    mutation_digest: sha256,
+    plan_digest: sha256,
+    next_offset: z.number().int(),
+  }),
+  authority_hold_chunks: z.strictObject({
+    intent_id: uuid,
+    effect_offset: z.number().int(),
+    chunk_digest: sha256,
+    effects_json: z.string().nullable(),
+  }),
+  web_authority_cancellations: z.strictObject({
+    intent_id: uuid,
+    scope_kind: z.enum(['user', 'organization']),
+    subject: z.string(),
+  }),
   pending_mailbox_moves: z.strictObject({
     subject: z.string(),
     primary_email: z.string(),
@@ -773,6 +794,30 @@ export const IDENTITY_STORE_TABLES = {
   web_authority_readiness: z.strictObject({
     environment: z.enum(['development', 'staging', 'production']),
     fresh_until: timestamp,
+    generation: z.bigint(),
+  }),
+  web_authority_bootstrap_receipts: z.strictObject({
+    environment: z.enum(['production', 'staging']),
+    subject: z.string(),
+    epoch: uuid,
+    source_version: z.bigint(),
+    request_id: uuid,
+    issued_at: timestamp,
+    expires_at: timestamp,
+    membership_digest: sha256,
+    policy_digest: sha256,
+    receipt_digest: sha256,
+  }),
+  web_authority_import_admissions: z.strictObject({
+    environment: z.enum(['production', 'staging']),
+    subject: z.string(),
+    epoch: uuid,
+    source_version: z.bigint(),
+    request_id: uuid,
+    receipt_digest: sha256,
+    snapshot_digest: sha256.nullable(),
+    expires_at: timestamp.nullable(),
+    applied: z.boolean(),
   }),
   web_organization_authority_holds: z.strictObject({
     intent_id: uuid,

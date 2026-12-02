@@ -4852,4 +4852,47 @@ describe('SessionIngestDO clone stage', () => {
     ).resolves.toEqual({ status: 'rejected', code: 'clone_setup_failed' });
     expect(await destinationRowCount(destination)).toBe(0);
   });
+
+  describe('personal delete seal', () => {
+    it('fences without erasing, keeps its manifest idempotent, then clears both', async () => {
+      const suffix = crypto.randomUUID().replaceAll('-', '');
+      const userId = `usr_delete_seal_${suffix}`;
+      const sessionId = `ses_${suffix.slice(0, 26)}`;
+      const stub = getStub(userId, sessionId);
+      const item = { type: 'message' as const, data: { id: 'msg_seal_1', content: 'x' } };
+      await expect(stub.ingest([item], userId, sessionId, 1, 1)).resolves.toMatchObject({
+        accepted: true,
+      });
+
+      const pending = [sessionId, `${sessionId}_child`];
+      await stub.seal(pending);
+      expect(await stub.isDeleted()).toBe(true);
+      expect(await stub.pendingErase()).toEqual(pending);
+      await expect(stub.ingest([item], userId, sessionId, 2, 2)).resolves.toMatchObject({
+        accepted: false,
+        reason: 'deleted',
+      });
+      // Seal fences but erases nothing.
+      await runInDurableObject(stub, async (_instance, state) => {
+        const row = state.storage.sql
+          .exec<{ count: number }>('SELECT COUNT(*) AS count FROM ingest_items')
+          .one();
+        expect(row.count).toBeGreaterThan(0);
+      });
+
+      // A repeated seal of a rolled-back attempt is idempotent.
+      await stub.seal(pending);
+      expect(await stub.pendingErase()).toEqual(pending);
+
+      await stub.clear();
+      expect(await stub.isDeleted()).toBe(true);
+      expect(await stub.pendingErase()).toBeNull();
+      await runInDurableObject(stub, async (_instance, state) => {
+        const row = state.storage.sql
+          .exec<{ count: number }>('SELECT COUNT(*) AS count FROM ingest_items')
+          .one();
+        expect(row.count).toBe(0);
+      });
+    });
+  });
 });

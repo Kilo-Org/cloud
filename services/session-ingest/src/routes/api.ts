@@ -58,7 +58,6 @@ import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
 import { clearSessionLocalState } from '../services/session-local-state';
 import {
   runSessionDeleteTransaction,
-  SessionDeleteCleanupTimeoutError,
   SessionDeleteRaceError,
   type SessionDeleteTransaction,
 } from '../services/session-delete-serialization';
@@ -264,42 +263,93 @@ async function loadPersonalSessionTree(
   return { kind: 'ok', ids };
 }
 
-/** Stays well inside the 30 s idle-transaction bound of the Worker database client. */
-const PERSONAL_DELETE_CLEANUP_BUDGET_MS = 20_000;
-
-/**
- * Clears every cache and ingest object for the locked tree. The budget bounds
- * how long the row locks are held: the deadline is checked before each step,
- * and no new step starts once it has passed. A dispatched call is always
- * awaited, so an abandoned write can never outlive the lock. On expiry the
- * transaction rolls back with every row intact and the caller retries.
- */
-async function clearPersonalTreeLocalState(
-  env: Env,
-  kiloUserId: string,
-  orderedSessionIds: string[]
-): Promise<void> {
-  const deadline = Date.now() + PERSONAL_DELETE_CLEANUP_BUDGET_MS;
-  for (const sessionId of orderedSessionIds) {
-    if (Date.now() >= deadline) throw new SessionDeleteCleanupTimeoutError();
-    await clearSessionLocalState(env, kiloUserId, sessionId);
-  }
-}
-
 type PersonalDeleteOutcome =
   | { kind: 'not_found' }
   | { kind: 'workspace_conflict' }
   | { kind: 'deleted'; ids: string[]; rows: SessionDeletedRow[] };
 
 /**
+ * Erases the data of a committed personal delete: for each session one bounded
+ * pass over the access cache, the ingest DO's idempotent clear and the
+ * connection state. A failure stops the pass; the caller returns a retryable
+ * answer and the next request resumes from the tombstone manifest.
+ */
+async function erasePersonalSessionRows(
+  env: Env,
+  kiloUserId: string,
+  orderedSessionIds: string[]
+): Promise<boolean> {
+  for (const sessionId of orderedSessionIds) {
+    try {
+      await clearSessionLocalState(env, kiloUserId, sessionId);
+    } catch (error) {
+      console.error('Failed to erase a deleted personal session', {
+        kiloUserId,
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Resume of a personal delete whose SQL rows are already gone. The root's
+ * permanent tombstone names every session still owed an erase, so a retry
+ * completes the erase instead of answering 404. A session that still exists is
+ * not a resume: it is refused as not found (a cycle, another owner, or an
+ * organization row).
+ */
+async function resumePersonalSessionErase(
+  c: Context<ApiContext>,
+  kiloUserId: string,
+  sessionId: string
+) {
+  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  const [existing] = await db
+    .select({ sessionId: cli_sessions_v2.session_id })
+    .from(cli_sessions_v2)
+    .where(
+      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
+    )
+    .limit(1);
+  if (existing) return c.json({ success: false, error: 'session_not_found' }, 404);
+
+  try {
+    const tombstone = await withDORetry(
+      () => getSessionIngestDO(c.env, { kiloUserId, sessionId }),
+      async stub => ({ deleted: await stub.isDeleted(), pending: await stub.pendingErase() }),
+      'SessionIngestDO.tombstone'
+    );
+    if (!tombstone.deleted) {
+      return c.json({ success: false, error: 'session_not_found' }, 404);
+    }
+    const ids = tombstone.pending ?? [sessionId];
+    if (!(await erasePersonalSessionRows(c.env, kiloUserId, ids))) {
+      return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+    }
+  } catch (error) {
+    console.error('Failed to resume a deleted personal session erase', {
+      kiloUserId,
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+  }
+  return c.json({ success: true }, 200);
+}
+
+/**
  * Deletes one owned personal session subtree for a scoped browser bearer.
  *
- * One repeatable-read transaction locks and validates the owned rows first.
- * The organization-assignment writer blocks on that lock, which is the fence:
- * local state then clears while the rows still exist, and the delete commits
- * only after the cleanup succeeded. A cleanup failure rolls back with every row
- * intact, and a retry repeats the idempotent cleanup. A concurrent insert or
- * write-write race is retried once, then refused.
+ * One repeatable-read transaction locks and validates the owned rows, deletes
+ * them, and writes only the DO tombstones for the tree (fast, no data erase)
+ * before committing. The organization-assignment writer blocks on the row
+ * locks, so validation cannot be invalidated under them. A failure before the
+ * commit rolls everything back and leaves only a harmless tombstone; the data
+ * erase runs afterwards, idempotently, and a retry resumes it from the
+ * tombstone manifest.
  */
 async function deletePersonalSessionTree(
   c: Context<ApiContext>,
@@ -312,8 +362,7 @@ async function deletePersonalSessionTree(
     deleted = await runSessionDeleteTransaction(db, async tx => {
       const tree = await loadPersonalSessionTree(tx, kiloUserId, sessionId);
       if (tree.kind !== 'ok') return tree;
-      // The set delete fires every foreign-key and constraint check before
-      // storage cleanup starts; a failure at either step rolls both back.
+      // The set delete fires the foreign-key and constraint checks first.
       const rows = await tx
         .delete(cli_sessions_v2)
         .where(
@@ -330,26 +379,32 @@ async function deletePersonalSessionTree(
           git_branch: cli_sessions_v2.git_branch,
           created_on_platform: cli_sessions_v2.created_on_platform,
         });
-      await clearPersonalTreeLocalState(c.env, kiloUserId, tree.ids);
+      for (const id of tree.ids) {
+        await withDORetry(
+          () => getSessionIngestDO(c.env, { kiloUserId, sessionId: id }),
+          stub => (id === sessionId ? stub.seal(tree.ids) : stub.seal()),
+          'SessionIngestDO.seal'
+        );
+      }
       return { kind: 'deleted', ids: tree.ids, rows } as const;
     });
   } catch (error) {
-    if (
-      error instanceof SessionDeleteRaceError ||
-      error instanceof SessionDeleteCleanupTimeoutError
-    ) {
+    if (error instanceof SessionDeleteRaceError) {
       return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
     }
     throw error;
   }
 
-  if (deleted.kind === 'not_found') {
-    return c.json({ success: false, error: 'session_not_found' }, 404);
-  }
   if (deleted.kind === 'workspace_conflict') {
     return c.json({ success: false, error: WORKSPACE_IDENTITY_CONFLICT }, 409);
   }
+  if (deleted.kind === 'not_found') {
+    return resumePersonalSessionErase(c, kiloUserId, sessionId);
+  }
   notifyDeletedSessionRows(c, kiloUserId, deleted.ids, deleted.rows);
+  if (!(await erasePersonalSessionRows(c.env, kiloUserId, deleted.ids))) {
+    return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+  }
   return c.json({ success: true }, 200);
 }
 

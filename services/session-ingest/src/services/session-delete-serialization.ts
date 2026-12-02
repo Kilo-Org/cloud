@@ -20,17 +20,6 @@ export class SessionDeleteRaceError extends Error {
   }
 }
 
-/**
- * The bounded in-transaction cleanup did not finish. The transaction rolled
- * back with every row intact, so the caller can retry the same request.
- */
-export class SessionDeleteCleanupTimeoutError extends Error {
-  constructor() {
-    super('Session delete cleanup exceeded its transaction budget');
-    this.name = 'SessionDeleteCleanupTimeoutError';
-  }
-}
-
 function causeOf(error: unknown): unknown {
   if (typeof error !== 'object' || error === null) return undefined;
   if ('cause' in error) return error.cause;

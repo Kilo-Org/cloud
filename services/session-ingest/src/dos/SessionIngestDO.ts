@@ -2289,6 +2289,44 @@ export class SessionIngestDO extends DurableObject<Env> {
     await this.clearSessionData({ kiloUserId, sessionId });
   }
 
+  /**
+   * The fast, idempotent fence of a personal delete: record the tombstone
+   * without erasing anything, so a transaction that rolls back leaves only a
+   * harmless fence. On the tree root, `pendingErase` names every session whose
+   * data erase is still owed once the delete commits.
+   */
+  async seal(pendingErase?: readonly string[]): Promise<void> {
+    this.db
+      .insert(ingestMeta)
+      .values({ key: 'deleted', value: 'true' })
+      .onConflictDoUpdate({ target: ingestMeta.key, set: { value: 'true' } })
+      .run();
+    if (pendingErase !== undefined) {
+      const value = JSON.stringify(pendingErase);
+      this.db
+        .insert(ingestMeta)
+        .values({ key: 'pendingErase', value })
+        .onConflictDoUpdate({ target: ingestMeta.key, set: { value } })
+        .run();
+    }
+  }
+
+  /** The session ids whose erase a committed delete still owes, or null. */
+  async pendingErase(): Promise<string[] | null> {
+    const value = this.db
+      .select({ value: ingestMeta.value })
+      .from(ingestMeta)
+      .where(eq(ingestMeta.key, 'pendingErase'))
+      .get()?.value;
+    if (!value) return null;
+    try {
+      const parsed: unknown = JSON.parse(value);
+      return Array.isArray(parsed) && parsed.every(id => typeof id === 'string') ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
   async clear(): Promise<void> {
     const meta = this.db
       .select()

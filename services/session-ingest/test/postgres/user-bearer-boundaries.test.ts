@@ -24,6 +24,10 @@ const {
   clear,
   clearSession,
   notifySessionEvent,
+  seal,
+  isDeleted,
+  pendingErase,
+  ingestState,
 } = vi.hoisted(() => {
   type CacheEntry = {
     sessionId: string;
@@ -31,6 +35,13 @@ const {
     cloudAgentSessionScopeId: string | null;
   };
   const cache = new Map<string, CacheEntry>();
+  const deleted = new Set<string>();
+  const pending = new Map<string, string[]>();
+  const ingestState = {
+    failClearFor: new Set<string>(),
+    stalledClearFor: new Map<string, Promise<void>>(),
+    onClearStart: new Map<string, () => void>(),
+  };
   return {
     cache,
     getAccess: vi.fn(async (id: string) => cache.get(id) ?? null),
@@ -39,9 +50,22 @@ const {
     }),
     consumeTicket: vi.fn(),
     remove: vi.fn(async () => undefined),
-    clear: vi.fn(async () => undefined),
+    clear: vi.fn(async (sessionId: string) => {
+      ingestState.onClearStart.get(sessionId)?.();
+      if (ingestState.failClearFor.delete(sessionId)) throw new Error('erase failed');
+      await ingestState.stalledClearFor.get(sessionId);
+      // The DO's erase wipes its own meta, including a pending manifest.
+      pending.delete(sessionId);
+    }),
     clearSession: vi.fn(async () => undefined),
     notifySessionEvent: vi.fn(async () => ({ delivered: 0 })),
+    seal: vi.fn(async (sessionId: string, ids?: readonly string[]) => {
+      deleted.add(sessionId);
+      if (ids !== undefined) pending.set(sessionId, [...ids]);
+    }),
+    isDeleted: vi.fn(async (sessionId: string) => deleted.has(sessionId)),
+    pendingErase: vi.fn(async (sessionId: string) => pending.get(sessionId) ?? null),
+    ingestState,
   };
 });
 
@@ -50,7 +74,10 @@ vi.mock('../../src/dos/SessionAccessCacheDO', () => ({
 }));
 
 vi.mock('../../src/dos/SessionIngestDO', () => ({
-  getSessionIngestDO: () => {
+  getSessionIngestDO: (
+    _env: unknown,
+    params: { kiloUserId: string; sessionId: string }
+  ) => {
     const stream = () => new Response('{}').body;
     return {
       getAllStream: stream,
@@ -58,7 +85,10 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
       getSharedSessionStream: stream,
       captureShareInfo: () => Date.now(),
       deleteShareInfo: () => undefined,
-      clear,
+      clear: () => clear(params.sessionId),
+      seal: (ids?: readonly string[]) => seal(params.sessionId, ids),
+      isDeleted: () => isDeleted(params.sessionId),
+      pendingErase: () => pendingErase(params.sessionId),
     };
   },
 }));
@@ -153,6 +183,9 @@ beforeEach(() => {
   clearSecretCacheForTest();
   vi.clearAllMocks();
   cache.clear();
+  ingestState.failClearFor.clear();
+  ingestState.stalledClearFor.clear();
+  ingestState.onClearStart.clear();
 });
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
@@ -288,6 +321,8 @@ describe('Session Ingest personal browser deletion', () => {
     expect(await publicIdOf(child)).toBeUndefined();
     expect(clear).toHaveBeenCalledTimes(2);
     expect(clearSession.mock.calls).toEqual([[child], [root]]);
+    expect(seal).toHaveBeenCalledWith(child, undefined);
+    expect(seal).toHaveBeenCalledWith(root, [child, root]);
     expect(notifySessionEvent.mock.calls).toEqual(
       [child, root].map(sessionId => [
         expect.objectContaining({
@@ -296,8 +331,10 @@ describe('Session Ingest personal browser deletion', () => {
         }),
       ])
     );
-    expect((await remove(root)).status).toBe(404);
-    expect(clear).toHaveBeenCalledTimes(2);
+    // The rows are gone and the tombstone remains, so a retry resumes the
+    // (already complete) erase instead of answering 404.
+    expect((await remove(root)).status).toBe(200);
+    expect(clear).toHaveBeenCalledTimes(3);
     expect(
       (
         await request(
@@ -414,6 +451,68 @@ describe('Session Ingest personal browser deletion', () => {
       .where(eq(cli_sessions_v2.session_id, id));
     expect(remaining).toEqual([{ owner: otherUserId }]);
     expect(clearSession.mock.calls).toEqual([[id]]);
+  });
+
+  it('refuses recreation of a tombstoned personal session', async () => {
+    const id = await seedSession();
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    expect((await request(`/api/session/${id}`, deleteBearer, deletion, env)).status).toBe(200);
+    const writeBearer = await mutationBearer('session-ingest:sessions.write');
+    const response = await request(
+      '/api/session',
+      writeBearer,
+      { method: 'POST', body: JSON.stringify({ sessionId: id }) },
+      env
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ success: false, error: 'session_retired' });
+  });
+
+  it('resumes a partially erased delete instead of answering 404', async () => {
+    const root = await seedSession();
+    const child = await seedSession(null, { parent_session_id: root });
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    ingestState.failClearFor.add(root);
+
+    const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
+    expect(first.status).toBe(409);
+    expect(await first.json()).toEqual({ success: false, error: 'session_delete_retry' });
+    expect(await publicIdOf(root)).toBeUndefined();
+    expect(await publicIdOf(child)).toBeUndefined();
+
+    const retry = await request(`/api/session/${root}`, deleteBearer, deletion, env);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({ success: true });
+    expect(pendingErase).toHaveBeenCalledWith(root);
+  });
+
+  it('fences recreation and reads while the post-commit erase is stalled', async () => {
+    const id = await seedSession();
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const started = Promise.withResolvers<void>();
+    const stalled = Promise.withResolvers<void>();
+    ingestState.onClearStart.set(id, () => started.resolve());
+    ingestState.stalledClearFor.set(id, stalled.promise);
+
+    const pendingDelete = request(`/api/session/${id}`, deleteBearer, deletion, env);
+    await started.promise;
+    expect(await publicIdOf(id)).toBeUndefined();
+
+    const writeBearer = await mutationBearer('session-ingest:sessions.write');
+    const recreation = await request(
+      '/api/session',
+      writeBearer,
+      { method: 'POST', body: JSON.stringify({ sessionId: id }) },
+      env
+    );
+    expect(recreation.status).toBe(409);
+    expect((await request(`/api/session/${id}/export`, readBearer, {}, env)).status).toBe(404);
+    expect(await publicIdOf(id)).toBeUndefined();
+
+    stalled.resolve();
+    const response = await pendingDelete;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true });
   });
 });
 

@@ -150,9 +150,8 @@ describe('UTS panel account lifecycle', () => {
     expect(await screen.findByRole('heading', { name: 'Signing out of Kilo' })).toBeTruthy();
     expect(state.signOutUts).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => {
-      expect(state.signOutUts).toHaveBeenCalled();
-    });
+    await screen.findByRole('button', { name: 'Sign in' });
+    expect(state.signOutUts).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a same-account reconnect’s data and establishes ownership without the legacy bearer', async () => {

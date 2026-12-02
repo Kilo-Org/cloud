@@ -453,15 +453,8 @@ export function UtsApp({
       void (async () => {
         try {
           if (kind === 'signingOut') {
-            // The barrier comes first: revocation only after the previous account's stores are gone.
+            // The barrier comes first and revokes once: no store may outlive the grant it belongs to.
             await runCleanup('signout', signedInGrantId(stateRef.current), null);
-            if (stateRef.current.kind === 'cleaning') {
-              return;
-            }
-            const revoked = await signOutUts(target).catch(
-              () => ({ kind: 'revocationPending' }) as const
-            );
-            update(revoked.kind === 'signedOut' ? revoked : { kind: 'revocationPending' });
             return;
           }
           const status = await operate(kind, target, capture.signal);

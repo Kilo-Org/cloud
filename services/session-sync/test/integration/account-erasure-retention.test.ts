@@ -1,8 +1,10 @@
 import { SELF, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { STS_ISSUERS, STS_SESSION_SYNC_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { app } from '../../src/app';
 import { session } from '../../src/db/sqlite-schema';
 import { createdSessions, usage } from '../../src/db/tenant-sqlite-schema';
 import { getSessionSyncDOStub, RETENTION_MS } from '../../src/dos/SessionSyncDO';
@@ -11,6 +13,7 @@ import { ERASURE_PAGE_ITEMS } from '../../src/dos/session-sync/user-erasure';
 import { batch, client, member, newSessionID, personal, sha256, testEnv } from '../helpers';
 import type { Principal } from '../../src/protocol';
 import type { Env } from '../../src/env';
+import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -318,4 +321,113 @@ it('retries account erasure after a committed session deletion loses its respons
       value: { deleted: true },
     });
   }
+});
+
+describe('internal erasure under legacy-and-sts', () => {
+  const ISSUER = STS_ISSUERS.production;
+  const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
+  const ORIGIN = 'https://session-sync.test';
+  const DUAL = {
+    INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    STS_ENVIRONMENT: 'production',
+    STS_RESOURCE_ORIGIN: ORIGIN,
+  };
+  let signer: TestSigner;
+
+  beforeAll(async () => {
+    signer = await testSigner();
+  });
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url === JWKS_URL) return Response.json(signer.jwks);
+        return new Response('unexpected', { status: 599 });
+      })
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  async function eraseWith(userID: string, headers: Record<string, string>) {
+    const pending: Promise<unknown>[] = [];
+    const response = await app.request(
+      `${ORIGIN}/internal/users/${encodeURIComponent(userID)}/erase`,
+      { method: 'POST', headers },
+      { ...testEnv, ...DUAL },
+      {
+        waitUntil(promise: Promise<unknown>) {
+          pending.push(promise);
+        },
+        passThroughOnException() {},
+        props: {},
+      } as unknown as ExecutionContext
+    );
+    await Promise.allSettled(pending);
+    return response;
+  }
+
+  async function token(scope: string = STS_SESSION_SYNC_INTERNAL_CALL.scope) {
+    return await signToken(signer, {
+      ...serviceClaims({
+        issuer: ISSUER,
+        workload: 'web',
+        audience: STS_SESSION_SYNC_INTERNAL_CALL.audience,
+        scope,
+      }),
+    });
+  }
+
+  it('admits the shared secret as before', async () => {
+    const principal = personal(`dual-legacy-${crypto.randomUUID()}`);
+    const response = await eraseWith(principal.userID, {
+      'X-Internal-Secret': 'internal-test-secret-0123456789abcdef',
+    });
+    expect(response.status).toBe(202);
+  });
+
+  it('admits a correctly scoped STS token', async () => {
+    const principal = personal(`dual-sts-${crypto.randomUUID()}`);
+    const response = await eraseWith(principal.userID, {
+      authorization: `Bearer ${await token()}`,
+    });
+    expect(response.status).toBe(202);
+    const attemptedID = newSessionID();
+    expect(
+      await getSessionSyncDOStub(testEnv, {
+        tenant: principal.tenant,
+        sessionID: attemptedID,
+      }).register({
+        principal,
+        sessionID: attemptedID,
+        request: { version: 1, sourceID: crypto.randomUUID() },
+      })
+    ).toMatchObject({ ok: false, error: { code: 'session_deleted' } });
+  });
+
+  it('refuses a wrong-scope STS token without erasing', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const principal = personal(`dual-wrong-scope-${crypto.randomUUID()}`);
+    const fixture = await register(principal);
+    const response = await eraseWith(principal.userID, {
+      authorization: `Bearer ${await token('session-sync:internal.write')}`,
+    });
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ error: 'insufficient_scope' });
+    expect(await fixture.stub.getState({ principal, sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { deleted: false },
+    });
+    // A fresh session for the same user still registers: the refusal committed no erasure fence.
+    const fresh = await register(principal);
+    expect(await fresh.stub.getState({ principal, sessionID: fresh.sessionID })).toMatchObject({
+      ok: true,
+      value: { deleted: false },
+    });
+  });
 });

@@ -85,6 +85,10 @@ export async function fetchBitbucketRepositoriesFromTokenService(
     return { status: 'temporarily_unavailable' };
   }
   if (!response.ok || response.redirected) {
+    if (utsArm && !response.redirected && response.status === 400) {
+      // The receiver rejected the request itself; retrying the same call cannot succeed.
+      return { status: 'invalid_request' };
+    }
     // In the UTS arm only transport and service unavailability stay retryable; the service's
     // authentication refusal ends the session-backed call instead of looking like an outage.
     const refused =

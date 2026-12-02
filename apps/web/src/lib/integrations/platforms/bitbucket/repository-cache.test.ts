@@ -302,6 +302,38 @@ describe('Bitbucket repository cache', () => {
     expect(updated?.repositories).toEqual([CACHED_REPOSITORY]);
   });
 
+  it('re-reads a newer winner without refreshing again when the cache update loses', async () => {
+    const winnerAt = '2026-06-23T09:00:00.000Z';
+    const integration = await insertActiveIntegration(user.id, {
+      repositories: null,
+      syncedAt: null,
+    });
+    mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
+      // A concurrent refresh stores the winner between this call's read and its update.
+      await db
+        .update(platform_integrations)
+        .set({
+          repositories: [CACHED_REPOSITORY],
+          repositories_synced_at: winnerAt,
+        })
+        .where(eq(platform_integrations.id, integration.id));
+      return { status: 'available', repositories: [LIVE_REPOSITORY] };
+    });
+
+    await expect(
+      listBitbucketRepositories({
+        owner: { type: 'user', id: user.id },
+        kiloUserId: user.id,
+        forceRefresh: true,
+      })
+    ).resolves.toEqual({
+      status: 'available',
+      repositories: [LIVE_REPOSITORY],
+      syncedAt: winnerAt,
+    });
+    expect(mockFetchBitbucketRepositoriesFromTokenService).toHaveBeenCalledTimes(1);
+  });
+
   it('primes an uninitialized repository cache through the real cache boundary', async () => {
     const integration = await insertActiveIntegration(user.id, {
       repositories: null,

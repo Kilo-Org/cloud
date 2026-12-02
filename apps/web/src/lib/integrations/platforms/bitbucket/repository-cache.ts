@@ -159,11 +159,12 @@ export async function listBitbucketRepositories({
   );
   if (!forceRefresh && cachedResult) return cachedResult;
 
-  const result = await fetchBitbucketRepositoriesFromTokenService(
-    kiloUserId,
-    owner.type === 'org' ? owner.id : undefined,
-    mint
-  );
+  const organizationForMint = owner.type === 'org' ? owner.id : undefined;
+  // A caller with no browser context keeps today's two-argument call shape.
+  const result =
+    mint === undefined
+      ? await fetchBitbucketRepositoriesFromTokenService(kiloUserId, organizationForMint)
+      : await fetchBitbucketRepositoriesFromTokenService(kiloUserId, organizationForMint, mint);
   if (result.status !== 'available') return result;
 
   const repositories = result.repositories.map(repository => ({
@@ -204,8 +205,10 @@ export async function listBitbucketRepositories({
       )
     )
     .returning({ id: platform_integrations.id });
+  // A lost cache update re-reads the winner: the row already has the fresh list, so asking the
+  // provider again would spend a second refresh.
   if (!updated) {
-    return listBitbucketRepositories({ owner, kiloUserId, forceRefresh, mint });
+    return listBitbucketRepositories({ owner, kiloUserId });
   }
 
   return {

@@ -4,6 +4,7 @@ import {
   KILO_WEB_CLIENT_ID,
   UtsAccessTokenClaimsSchema,
   resourceOriginOf,
+  type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
@@ -48,6 +49,9 @@ export async function mintForgeAccountToken(
   session: ForgeBrowserSession,
   organizationId: string
 ): Promise<ForgeAccountToken> {
+  // One canonical organization for the mint request and the claim check: the UUID is lowercase
+  // everywhere the token, the receiver and the integration read name it.
+  const organization = organizationId.toLowerCase();
   if (
     session.scopedUtsBrowserSession !== true ||
     session.webSessionId === undefined ||
@@ -84,14 +88,22 @@ export async function mintForgeAccountToken(
     return { kind: 'refused' };
   }
 
-  const mint = await setup.client.mintAccountToken(credential.handle, {
+  // The session deadline comes with the mint; without it the caller cannot prove the token does
+  // not outlive the session, so the mint is refused rather than trusted.
+  const mint = await setup.client.mintAccountTokenWithDeadline(credential.handle, {
     scope: BITBUCKET_REPOSITORIES_READ_SCOPE,
-    org: organizationId,
+    org: organization,
   });
   if (mint.kind === 'retryable') return { kind: 'retryable' };
   if (mint.kind !== 'ok') return { kind: 'refused' };
 
-  const claims = UtsAccessTokenClaimsSchema.safeParse(decodeJwt(mint.value)).data;
+  let claims: UtsAccessTokenClaims | undefined;
+  try {
+    // UTS answered over its pinned transport; UTS verifies the signature on the account call.
+    claims = UtsAccessTokenClaimsSchema.safeParse(decodeJwt(mint.value.token)).data;
+  } catch {
+    return { kind: 'refused' };
+  }
   const now = Math.floor(Date.now() / 1000);
   if (
     claims?.iss !== setup.issuer ||
@@ -101,15 +113,16 @@ export async function mintForgeAccountToken(
     claims.scope !== BITBUCKET_REPOSITORIES_READ_SCOPE ||
     claims.sub !== session.userId ||
     claims.sid !== session.webSessionId ||
-    claims.org !== organizationId ||
+    claims.org !== organization ||
     claims.act !== undefined ||
     claims.req !== undefined ||
     claims.bot_user !== undefined ||
     claims.iat > now + CLOCK_SKEW_SECONDS ||
-    claims.exp <= now
+    claims.exp <= now ||
+    claims.exp > mint.value.sessionDeadline
   ) {
     return { kind: 'refused' };
   }
 
-  return { kind: 'issued', token: mint.value };
+  return { kind: 'issued', token: mint.value.token };
 }

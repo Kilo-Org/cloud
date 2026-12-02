@@ -39,23 +39,25 @@ export async function fetchBitbucketRepositoriesForOrganization(
 ): Promise<BitbucketOrganizationRepositoryListResult> {
   const canonicalOrganizationId = z.uuid().safeParse(organizationId);
   if (!canonicalOrganizationId.success) return { status: 'invalid_request' };
+  // One canonical organization for every read and the minted token's claim.
+  const canonicalOrganization = canonicalOrganizationId.data.toLowerCase();
 
-  const integrationType = await findBitbucketIntegrationType(canonicalOrganizationId.data);
+  const integrationType = await findBitbucketIntegrationType(canonicalOrganization);
   if (integrationType === 'workspace_access_token') {
     if (forceRefresh) {
       return refreshBitbucketWorkspaceAccessTokenRepositoriesForMember({
-        organizationId: canonicalOrganizationId.data,
+        organizationId: canonicalOrganization,
         kiloUserId,
         mint,
       });
     }
     return readCachedBitbucketWorkspaceAccessTokenRepositories({
-      organizationId: canonicalOrganizationId.data,
+      organizationId: canonicalOrganization,
     });
   }
   if (integrationType === 'oauth') {
     return listBitbucketRepositories({
-      owner: { type: 'org', id: canonicalOrganizationId.data },
+      owner: { type: 'org', id: canonicalOrganization },
       kiloUserId,
       forceRefresh,
       mint,

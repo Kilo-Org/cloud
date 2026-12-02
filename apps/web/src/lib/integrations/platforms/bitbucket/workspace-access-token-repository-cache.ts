@@ -514,11 +514,21 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
 }): Promise<BitbucketWorkspaceAccessTokenRepositoryListResult> {
   const workspaceIdentity = integration.workspaceIdentity;
   const credential = integration.credential;
-  const providerResult = await fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService(
-    kiloUserId,
-    organizationId,
-    mint
-  );
+  // A caller with no browser context keeps today's two-argument call shape.
+  const providerResult =
+    mint === undefined
+      ? await fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService(
+          kiloUserId,
+          organizationId
+        )
+      : await fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenService(
+          kiloUserId,
+          organizationId,
+          mint
+        );
+  // An authorization refusal is the request's answer: reconciling against a newer credential
+  // generation must not turn it into a cached success.
+  if (providerResult.status === 'not_connected') return providerResult;
   const stillCurrent = await db.transaction(async tx => {
     await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
     return isObservedCredentialGenerationCurrent(tx, organizationId, {

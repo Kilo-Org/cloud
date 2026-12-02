@@ -712,6 +712,35 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
     }
   );
 
+  it('returns an authorization refusal instead of a newer cached winner', async () => {
+    const integration = await insertStaticIntegration(organization.id, user.id);
+    mockFetchBitbucketRepositoriesFromTokenService.mockImplementation(async () => {
+      await db.transaction(async tx => {
+        await tx
+          .update(platform_access_token_credentials)
+          .set({ credential_version: 2, token_encrypted: 'winner-ciphertext' })
+          .where(eq(platform_access_token_credentials.platform_integration_id, integration.id));
+        await tx
+          .update(platform_integrations)
+          .set({
+            repositories: [CACHED_REPOSITORY],
+            repositories_synced_at: WINNER_CACHED_AT,
+          })
+          .where(eq(platform_integrations.id, integration.id));
+      });
+      return { status: 'not_connected' as const };
+    });
+
+    await expect(
+      refreshBitbucketWorkspaceAccessTokenRepositories({
+        organizationId: organization.id,
+        kiloUserId: user.id,
+        expectedIntegrationId: integration.id,
+        authority: 'member',
+      })
+    ).resolves.toEqual({ status: 'not_connected' });
+  });
+
   it.each([
     ['provider failure', { status: 'reconnect_required' } as const],
     [

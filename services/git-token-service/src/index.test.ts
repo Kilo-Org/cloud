@@ -3906,6 +3906,36 @@ describe('Bitbucket repository-list UTS receiver', () => {
     await expect(response.json()).resolves.toEqual({ error: 'unauthorized' });
   });
 
+  it('refuses every bearer while the listing route is disabled', async () => {
+    const { token } = await signKiloToken({
+      userId: 'member-1',
+      pepper: null,
+      secret: signingBytes,
+      expiresInSeconds: 5 * 60,
+      audience: 'git-token-service:bitbucket-repositories',
+      extra: { organizationId },
+    });
+    const response = await listRepositories(token, utsEnv('disabled'));
+
+    expect(response.status).toBe(401);
+    expect(serviceMocks.listBitbucketRepositories).not.toHaveBeenCalled();
+  });
+
+  it('refuses the listing route on an unknown accept mode', async () => {
+    const { token } = await signKiloToken({
+      userId: 'member-1',
+      pepper: null,
+      secret: signingBytes,
+      expiresInSeconds: 5 * 60,
+      audience: 'git-token-service:bitbucket-repositories',
+      extra: { organizationId },
+    });
+    const response = await listRepositories(token, utsEnv('sometimes'));
+
+    expect(response.status).toBe(500);
+    expect(serviceMocks.listBitbucketRepositories).not.toHaveBeenCalled();
+  });
+
   it('serves RFC 9728 metadata only while UTS tokens are accepted', async () => {
     const enabled = await gitTokenServiceWorker.fetch(
       new Request('https://git-token-service.test/.well-known/oauth-protected-resource'),

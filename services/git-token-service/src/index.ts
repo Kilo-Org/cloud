@@ -1628,45 +1628,47 @@ export default {
       );
     }
 
-    // While this Worker accepts UTS tokens, a UTS bearer reaches exactly its gated route; every
-    // other route refuses it rather than letting it fall through to the HS256 verifier.
-    if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true) {
-      if (url.pathname !== BITBUCKET_REPOSITORIES_PATH && namesUtsCredential(token)) {
-        return Response.json(
-          { error: 'unauthorized' },
-          { status: 401, headers: { 'Cache-Control': 'no-store' } }
-        );
-      }
-      if (url.pathname === BITBUCKET_REPOSITORIES_PATH) {
-        const decision = await bitbucketRepositoriesGate.decide(
-          token,
-          utsUserBearerEnv(env),
-          'bitbucketRepositories',
-          promise => ctx?.waitUntil(promise)
-        );
-        if (decision.kind === 'refused') return decision.response;
-        if (decision.kind === 'uts') {
-          // The organization comes from the verified token, never from the request. The lookup
-          // still re-reads that organization's own integration and workspace.
-          if (!decision.caller.org) {
-            return Response.json(
-              { error: 'organization_required' },
-              { status: 403, headers: { 'Cache-Control': 'no-store' } }
-            );
-          }
-          try {
-            const result: BitbucketRepositoryListResult = await listBitbucketRepositories(
-              env,
-              { userId: decision.caller.userId, orgId: decision.caller.org },
-              undefined,
-              ctx
-            );
-            return Response.json(result);
-          } catch {
-            return Response.json({ status: 'temporarily_unavailable' });
-          }
+    // The shared gate decides the listing route for every configured mode: unset and
+    // `legacy-only` answer the unchanged legacy arm, `disabled` and an unknown value refuse,
+    // `legacy-and-uts`/`uts-only` admit the UTS token. Another route refuses a UTS bearer rather
+    // than letting it fall through to the HS256 verifier.
+    if (url.pathname === BITBUCKET_REPOSITORIES_PATH) {
+      const decision = await bitbucketRepositoriesGate.decide(
+        token,
+        utsUserBearerEnv(env),
+        'bitbucketRepositories',
+        promise => ctx?.waitUntil(promise)
+      );
+      if (decision.kind === 'refused') return decision.response;
+      if (decision.kind === 'uts') {
+        // The organization comes from the verified token, never from the request. The lookup
+        // still re-reads that organization's own integration and workspace.
+        if (!decision.caller.org) {
+          return Response.json(
+            { error: 'organization_required' },
+            { status: 403, headers: { 'Cache-Control': 'no-store' } }
+          );
+        }
+        try {
+          const result: BitbucketRepositoryListResult = await listBitbucketRepositories(
+            env,
+            { userId: decision.caller.userId, orgId: decision.caller.org },
+            undefined,
+            ctx
+          );
+          return Response.json(result);
+        } catch {
+          return Response.json({ status: 'temporarily_unavailable' });
         }
       }
+    } else if (
+      userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true &&
+      namesUtsCredential(token)
+    ) {
+      return Response.json(
+        { error: 'unauthorized' },
+        { status: 401, headers: { 'Cache-Control': 'no-store' } }
+      );
     }
 
     let secret: string;

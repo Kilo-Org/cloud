@@ -197,3 +197,49 @@ it('does not mint a Cloud Agent read token without a canonical resource', async 
   ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
   expect(fetchImpl).not.toHaveBeenCalled();
 });
+
+it('answers the browser session deadline with the minted token when asked for it', async () => {
+  const scope = 'git-token-service:bitbucket.repositories.read';
+  const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
+    expect(body).toBeInstanceOf(URLSearchParams);
+    if (body instanceof URLSearchParams) {
+      expect(body.get('include_session_deadline')).toBe('true');
+    }
+    return answer(scope);
+  });
+
+  await expect(
+    clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
+      scope,
+      org: '123e4567-e89b-12d3-a456-426614174030',
+    })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 2_000_000_000 },
+  });
+});
+
+it('refuses a deadline mint whose answer omits the session deadline', async () => {
+  const scope = 'git-token-service:bitbucket.repositories.read';
+  const fetchImpl = jest.fn(async () =>
+    Response.json(
+      { access_token: 'minted-token', token_type: 'Bearer', expires_in: 600, scope },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
+  );
+
+  await expect(
+    clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
+      scope,
+      org: '123e4567-e89b-12d3-a456-426614174030',
+    })
+  ).resolves.toMatchObject({ kind: 'failed', reason: 'malformed_response' });
+});
+
+it('still answers only the token for the ordinary mint method', async () => {
+  const fetchImpl = jest.fn(async () => answer(UTS_PATS_MANAGE_SCOPE));
+
+  await expect(
+    clientWith('production', fetchImpl).mintAccountToken(HANDLE, { scope: UTS_PATS_MANAGE_SCOPE })
+  ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+});

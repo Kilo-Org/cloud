@@ -140,6 +140,14 @@ export type KiloWebClient = {
   touchSession(handle: string): Promise<KiloWebOutcome<null>>;
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
+  /**
+   * The same mint, with the browser session's own deadline: absent from the answer is a refusal.
+   * A caller that must not outlive the session compares the token's `exp` with it.
+   */
+  mintAccountTokenWithDeadline(
+    handle: string,
+    target: AccountTokenTarget
+  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number }>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
@@ -338,6 +346,59 @@ export function createKiloWebClient(config: {
     return SessionHandleSchema.safeParse(handle).success ? run() : { kind: 'invalid_session' };
   }
 
+  async function mintBrowserToken(
+    handle: string,
+    target: AccountTokenTarget
+  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | undefined }>> {
+    return onHandle(handle, async () => {
+      let resource: string | null = config.issuer;
+      switch (target.scope) {
+        case KILO_CHAT_USE_SCOPE:
+          resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
+          break;
+        case 'cloud-agent-next:sessions.read':
+        case 'cloud-agent-next:pending-interactions.read':
+        case 'cloud-agent-next:allocation-offers.read':
+          resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
+          break;
+        case 'session-ingest:sessions.read':
+        case 'session-ingest:sessions.share':
+          resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
+          break;
+        case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
+          resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
+          break;
+        case BITBUCKET_REPOSITORIES_READ_SCOPE:
+          resource = resourceOriginOf(config.environment, 'git-token-service');
+          break;
+      }
+      if (resource === null) {
+        return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
+      }
+      const answer = await call(
+        UTS_BROWSER_SESSION_TOKEN_PATH,
+        {
+          session_handle: handle,
+          [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
+          scope: target.scope,
+          resource,
+          ...(target.org === undefined ? {} : { org: target.org }),
+        },
+        BrowserMintResponseSchema
+      );
+      if (answer.kind !== 'ok') return answer;
+      return answer.value.scope === target.scope
+        ? {
+            kind: 'ok',
+            value: {
+              token: answer.value.access_token,
+              sessionDeadline: answer.value.session_deadline,
+            },
+          }
+        : malformed();
+    });
+  }
+
   return {
     async signRecoveryRequest(input) {
       const key = await readSigningKey(AbortSignal.timeout(CALL_BUDGET_MS));
@@ -411,48 +472,21 @@ export function createKiloWebClient(config: {
           : malformed();
       }),
 
-    mintAccountToken: (handle, target) =>
-      onHandle(handle, async () => {
-        let resource: string | null = config.issuer;
-        switch (target.scope) {
-          case KILO_CHAT_USE_SCOPE:
-            resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
-            break;
-          case 'cloud-agent-next:sessions.read':
-          case 'cloud-agent-next:pending-interactions.read':
-          case 'cloud-agent-next:allocation-offers.read':
-            resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
-            break;
-          case 'session-ingest:sessions.read':
-          case 'session-ingest:sessions.share':
-            resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
-            break;
-          case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
-            resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);
-            break;
-          case BITBUCKET_REPOSITORIES_READ_SCOPE:
-            resource = resourceOriginOf(config.environment, 'git-token-service');
-            break;
-        }
-        if (resource === null) {
-          return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
-        }
-        const answer = await call(
-          UTS_BROWSER_SESSION_TOKEN_PATH,
-          {
-            session_handle: handle,
-            [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
-            scope: target.scope,
-            resource,
-            ...(target.org === undefined ? {} : { org: target.org }),
-          },
-          BrowserMintResponseSchema
-        );
-        if (answer.kind !== 'ok') return answer;
-        return answer.value.scope === target.scope
-          ? { kind: 'ok', value: answer.value.access_token }
-          : malformed();
-      }),
+    mintAccountToken: async (handle, target) => {
+      const mint = await mintBrowserToken(handle, target);
+      return mint.kind === 'ok' ? { kind: 'ok', value: mint.value.token } : mint;
+    },
+
+    mintAccountTokenWithDeadline: async (handle, target) => {
+      const mint = await mintBrowserToken(handle, target);
+      if (mint.kind !== 'ok') return mint;
+      return mint.value.sessionDeadline === undefined
+        ? malformed()
+        : {
+            kind: 'ok',
+            value: { token: mint.value.token, sessionDeadline: mint.value.sessionDeadline },
+          };
+    },
 
     endSession: handle =>
       onHandle(handle, async () => {

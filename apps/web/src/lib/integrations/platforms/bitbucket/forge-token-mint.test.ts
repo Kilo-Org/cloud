@@ -29,7 +29,9 @@ const ISSUER = 'http://localhost:8800';
 const ORG = '123e4567-e89b-12d3-a456-426614174030';
 const SID = '123e4567-e89b-12d3-a456-426614174031';
 const HANDLE = 'A'.repeat(43);
-const mintAccountToken = jest.fn();
+const NOW = 1_800_000_000;
+const DEADLINE = NOW + 600;
+const mintAccountTokenWithDeadline = jest.fn();
 
 const session: ForgeBrowserSession = {
   userId: 'user-1',
@@ -40,14 +42,13 @@ const session: ForgeBrowserSession = {
 };
 
 function tokenWith(overrides: Record<string, unknown> = {}): string {
-  const now = Math.floor(Date.now() / 1000);
   const claims = {
     iss: ISSUER,
-    exp: now + 600,
+    exp: DEADLINE,
     aud: 'git-token-service',
     sub: 'user-1',
     client_id: 'kilo-web',
-    iat: now,
+    iat: NOW,
     jti: '123e4567-e89b-12d3-a456-426614174099',
     scope: BITBUCKET_REPOSITORIES_READ_SCOPE,
     org: ORG,
@@ -66,14 +67,19 @@ function currentAuthority(userId = 'user-1'): BrowserAuthorityRead {
   } as BrowserAuthorityRead;
 }
 
+let minted: { token: string; sessionDeadline: number };
+
 beforeEach(() => {
   jest.resetAllMocks();
+  jest.spyOn(Date, 'now').mockReturnValue(NOW * 1000);
+  minted = { token: tokenWith(), sessionDeadline: DEADLINE };
   const client: KiloWebClient = {
     signRecoveryRequest: jest.fn(),
     exchangeCode: jest.fn(),
     readSession: jest.fn(),
     touchSession: jest.fn(),
-    mintAccountToken,
+    mintAccountToken: jest.fn(),
+    mintAccountTokenWithDeadline,
     endSession: jest.fn(),
   };
   const setup: BrowserSessionSetup = {
@@ -88,19 +94,34 @@ beforeEach(() => {
   jest.mocked(decodeBrowserSessionCookie).mockReturnValue({ handle: HANDLE, binding: 'binding' });
   jest.mocked(isBrowserSessionBindingCurrent).mockReturnValue(true);
   jest.mocked(readBrowserAuthority).mockResolvedValue(currentAuthority());
-  mintAccountToken.mockResolvedValue({ kind: 'ok', value: tokenWith() });
+  mintAccountTokenWithDeadline.mockResolvedValue({ kind: 'ok', value: minted });
 });
 
-it('mints the organization-bound repository-list scope from the browser session', async () => {
-  await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+it('mints the canonical organization-bound scope from the browser session', async () => {
+  await expect(mintForgeAccountToken({ ...session }, ORG)).resolves.toEqual({
     kind: 'issued',
-    token: tokenWith(),
+    token: minted.token,
   });
-  expect(mintAccountToken).toHaveBeenCalledWith(HANDLE, {
+  expect(mintAccountTokenWithDeadline).toHaveBeenCalledWith(HANDLE, {
     scope: BITBUCKET_REPOSITORIES_READ_SCOPE,
     org: ORG,
   });
   expect(readBrowserAuthority).toHaveBeenCalledWith('kilo-web-authority-abc=secret', true);
+});
+
+it('canonicalizes an uppercase organization for the request and the claim check', async () => {
+  await expect(mintForgeAccountToken(session, ORG.toUpperCase())).resolves.toEqual({
+    kind: 'issued',
+    token: minted.token,
+  });
+  expect(mintAccountTokenWithDeadline).toHaveBeenCalledWith(HANDLE, {
+    scope: BITBUCKET_REPOSITORIES_READ_SCOPE,
+    org: ORG,
+  });
 });
 
 it('refuses when the request did not arrive through a UTS browser session', async () => {
@@ -129,7 +150,7 @@ it('refuses another user authority and a stale pepper binding', async () => {
   jest.mocked(readBrowserAuthority).mockResolvedValue(currentAuthority());
   jest.mocked(isBrowserSessionBindingCurrent).mockReturnValue(false);
   await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
-  expect(mintAccountToken).not.toHaveBeenCalled();
+  expect(mintAccountTokenWithDeadline).not.toHaveBeenCalled();
 });
 
 it('answers retryable when the authority read cannot answer', async () => {
@@ -138,33 +159,55 @@ it('answers retryable when the authority read cannot answer', async () => {
 });
 
 it('refuses an ended session and a retryable mint', async () => {
-  mintAccountToken.mockResolvedValueOnce({ kind: 'invalid_session' });
+  mintAccountTokenWithDeadline.mockResolvedValueOnce({ kind: 'invalid_session' });
   await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
 
-  mintAccountToken.mockResolvedValueOnce({ kind: 'retryable', reason: 'unavailable' });
+  mintAccountTokenWithDeadline.mockResolvedValueOnce({ kind: 'retryable', reason: 'unavailable' });
   await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'retryable' });
 });
 
-it('refuses a mint whose claims name another subject, session or organization', async () => {
+it('refuses a mint that carries no session deadline', async () => {
+  mintAccountTokenWithDeadline.mockResolvedValueOnce({
+    kind: 'failed',
+    reason: 'malformed_response',
+    error: null,
+    httpStatus: 200,
+  });
+  await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
+});
+
+it('refuses a token that outlives the browser session', async () => {
+  mintAccountTokenWithDeadline.mockResolvedValueOnce({
+    kind: 'ok',
+    value: { ...minted, sessionDeadline: NOW + 60 },
+  });
+  await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
+});
+
+it('refuses a token whose payload cannot be decoded', async () => {
+  mintAccountTokenWithDeadline.mockResolvedValueOnce({
+    kind: 'ok',
+    value: { token: 'not-a-jwt', sessionDeadline: DEADLINE },
+  });
+  await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
+});
+
+it('refuses a mint whose claims name another subject, session, organization or scope', async () => {
   for (const overrides of [
     { sub: 'user-2' },
     { sid: '123e4567-e89b-12d3-a456-426614174032' },
     { org: '123e4567-e89b-12d3-a456-426614174033' },
     { aud: 'uts', scope: 'uts:pats.manage' },
+    { scope: 'git-token-service:bitbucket.pull-requests.read' },
     { client_id: 'kilo-cli' },
     { act: { sub: 'workload' } },
   ]) {
-    mintAccountToken.mockResolvedValueOnce({ kind: 'ok', value: tokenWith(overrides) });
+    mintAccountTokenWithDeadline.mockResolvedValueOnce({
+      kind: 'ok',
+      value: { token: tokenWith(overrides), sessionDeadline: DEADLINE },
+    });
     await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
   }
-});
-
-it('refuses when the minted scope is not the repository-list scope', async () => {
-  mintAccountToken.mockResolvedValueOnce({
-    kind: 'ok',
-    value: tokenWith({ scope: 'git-token-service:bitbucket.repositories.read', aud: 'uts' }),
-  });
-  await expect(mintForgeAccountToken(session, ORG)).resolves.toEqual({ kind: 'refused' });
 });
 
 it('never reads the session module when UTS browser sessions are off', async () => {

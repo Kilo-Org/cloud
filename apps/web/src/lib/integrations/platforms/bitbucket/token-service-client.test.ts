@@ -281,6 +281,15 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
     ).resolves.toEqual({ status: 'temporarily_unavailable' });
   });
 
+  it('maps a receiver 400 to the permanent invalid_request result', async () => {
+    mint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
+    mockFetchResponse(new Response(null, { status: 400 }));
+
+    await expect(
+      fetchBitbucketRepositoriesFromTokenService('repository-list-user', ORG, session)
+    ).resolves.toEqual({ status: 'invalid_request' });
+  });
+
   it('stays on the legacy arm without a browser context or with the flag off', async () => {
     mint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
     mockFetchResponse(jsonResponse({ status: 'available', repositories: [] }));

@@ -1,22 +1,36 @@
-/* eslint-disable import/max-dependencies, max-lines -- the release panel composes its auth states, the account stores and the signed-in surface */
+/* eslint-disable import/max-dependencies, max-lines -- one release panel composes its lifecycle, stores and signed-in surface */
 import { browser, storage } from '#imports';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import { clearAccountScopedState } from './account-state';
 import { utsCredential } from '@/src/shared/account-credential';
-import { clearStoredAuth } from '@/src/shared/auth';
+import {
+  ACCOUNT_OWNER_KEY,
+  claimGrant,
+  clearCleanupMarker,
+  clearLegacyRetirementMarker,
+  legacyOwnership,
+  markCleanup,
+  markLegacyRetirementPending,
+  readLegacyRetirementPending,
+  readOwner,
+  readPendingCleanup,
+} from '@/src/shared/account-lifecycle';
+import type { AccountGrant, AccountState, CleanupReason } from '@/src/shared/account-lifecycle';
+import { isolateAccountStorage } from '@/src/shared/account-storage';
+import { clearStoredAuth, loadStoredAuth } from '@/src/shared/auth';
 import type { StoredAuth } from '@/src/shared/auth';
 import type { UtsAuthFailure } from '@/src/shared/uts-auth-wire';
 import { sessionChanges } from '@/src/shared/uts-session-store';
 import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session';
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
 import type { UtsTarget } from '@/src/shared/uts-target';
+import { clearAccountScopedState } from './account-state';
 import { Shell, ShellHeader } from './auth-shell';
 import { SignedInView } from './auth-views';
 
 type Operation = 'checking' | 'authorizing' | 'signingOut';
-type Phase = UtsSessionStatus | { kind: Operation };
+type ViewState = AccountState | { kind: Operation };
 
 const failureText = {
   browser: 'Browser sign-in did not complete. Close the sign-in window and try again.',
@@ -26,27 +40,9 @@ const failureText = {
   issuer: 'Kilo sign-in is unavailable. Try again.',
   profile: 'Kilo could not confirm the account for this session.',
 } satisfies Record<UtsAuthFailure, string>;
-/*
- * A confirmed UTS session retires the install's legacy device-code credential: it is never used
- * again, so leaving it behind only keeps a dead secret on disk. A storage failure is retried and
- * never blocks the session.
- */
-async function retireLegacyCredential(attempt = 0): Promise<void> {
-  try {
-    await clearStoredAuth(storage);
-  } catch {
-    if (attempt >= 2) {
-      return;
-    }
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, 500);
-    await promise;
-    await retireLegacyCredential(attempt + 1);
-  }
-}
-
 const buttonClassName =
   'h-9 rounded-md border border-border bg-surface-overlay px-3 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
+const TRANSIENT_RECHECK_MS = 30_000;
 
 async function operate(
   kind: Operation,
@@ -54,50 +50,26 @@ async function operate(
   signal: AbortSignal
 ): Promise<UtsSessionStatus> {
   try {
-    switch (kind) {
-      case 'checking': {
-        return await checkUtsSession(target, signal);
-      }
-      case 'authorizing': {
-        return await signInUts(target, browser.identity, signal);
-      }
-      case 'signingOut': {
-        return await signOutUts(target);
-      }
-    }
+    return kind === 'checking'
+      ? await checkUtsSession(target, signal)
+      : kind === 'authorizing'
+        ? await signInUts(target, browser.identity, signal)
+        : await signOutUts(target);
   } catch {
     return { canSignOut: false, kind: 'unavailable' };
   }
 }
 
-/**
- * What the panel's identity means for the account-scoped stores: `change` clears them, because
- * another account's conversations and drafts must never be shown, and `same` leaves them alone.
- */
-function identityChange(
-  status: UtsSessionStatus,
-  previous: string | null,
-  legacyDetected: boolean
-): 'change' | 'same' {
-  if (status.kind === 'signedIn') {
-    const identity = `uts:${status.grantId}`;
-    if (previous === null) {
-      return legacyDetected ? 'change' : 'same';
-    }
-    return previous === identity ? 'same' : 'change';
-  }
-  if (status.kind === 'signedOut' && status.reason === 'expired') {
-    return 'change';
-  }
-  return 'same';
-}
+const grantOf = (status: UtsSessionStatus): AccountGrant | null =>
+  status.kind === 'signedIn'
+    ? { grantId: status.grantId, subject: status.subject }
+    : null;
 
-const signedInIdentity = (phase: Phase): string | null =>
-  phase.kind === 'signedIn' ? `uts:${phase.grantId}` : null;
-
-const signedInAuth = (phase: Extract<Phase, { kind: 'signedIn' }>): StoredAuth => ({
-  token: `uts:${phase.grantId}`,
-  userEmail: phase.email,
+const signedInState = (status: Extract<UtsSessionStatus, { kind: 'signedIn' }>): AccountState => ({
+  email: status.email,
+  grant: { grantId: status.grantId, subject: status.subject },
+  kind: 'signedIn',
+  recheckAt: status.recheckAt,
 });
 
 interface ActionButtonProps {
@@ -114,15 +86,26 @@ function ActionButton({ children, onClick }: ActionButtonProps): JSX.Element {
 }
 
 function signedOutDetail(
-  reason: UtsAuthFailure | undefined,
+  reason: string | undefined,
   legacyDetected: boolean
 ): string | undefined {
   if (reason !== undefined) {
-    return failureText[reason];
+    return failureText[reason as UtsAuthFailure] ?? reason;
   }
   return legacyDetected
     ? 'Your old sign-in no longer works. Reconnect with your Kilo account.'
     : undefined;
+}
+
+function cleaningHeading(reason: CleanupReason): string {
+  switch (reason) {
+    case 'signout':
+    case 'expired':
+    case 'absent':
+      return 'Signing out of Kilo';
+    default:
+      return 'Switching Kilo accounts';
+  }
 }
 
 interface Content {
@@ -132,14 +115,15 @@ interface Content {
 }
 
 function phaseContent(
-  phase: Phase,
+  state: ViewState,
   legacyDetected: boolean,
-  run: (kind: Operation) => void
+  run: (kind: Operation) => void,
+  retryCleanup: () => void
 ): Content {
-  const signOut = () => {
+  const signOut = (): void => {
     run('signingOut');
   };
-  switch (phase.kind) {
+  switch (state.kind) {
     case 'checking': {
       return { heading: 'Checking session...' };
     }
@@ -148,6 +132,14 @@ function phaseContent(
     }
     case 'signingOut': {
       return { heading: 'Signing out...' };
+    }
+    case 'cleaning': {
+      return {
+        action: <ActionButton onClick={retryCleanup}>Retry</ActionButton>,
+        detail:
+          "Kilo could not remove the previous account's data yet. Nothing is shown until it is removed.",
+        heading: cleaningHeading(state.reason),
+      };
     }
     case 'signedOut': {
       return {
@@ -160,15 +152,8 @@ function phaseContent(
             {legacyDetected ? 'Reconnect to Kilo' : 'Sign in'}
           </ActionButton>
         ),
-        detail: signedOutDetail(phase.reason, legacyDetected),
+        detail: signedOutDetail(state.reason, legacyDetected),
         heading: legacyDetected ? 'Reconnect to Kilo' : 'Sign in to Kilo',
-      };
-    }
-    case 'signedIn': {
-      return {
-        action: <ActionButton onClick={signOut}>Sign out</ActionButton>,
-        detail: phase.email,
-        heading: 'Signed in to Kilo',
       };
     }
     case 'revocationPending': {
@@ -190,12 +175,15 @@ function phaseContent(
             >
               Retry
             </ActionButton>
-            {phase.canSignOut && <ActionButton onClick={signOut}>Sign out</ActionButton>}
+            {state.canSignOut && <ActionButton onClick={signOut}>Sign out</ActionButton>}
           </div>
         ),
         detail: 'Kilo could not confirm your session.',
         heading: 'Session check failed',
       };
+    }
+    case 'signedIn': {
+      return { heading: 'Signed in to Kilo' };
     }
   }
 }
@@ -207,37 +195,148 @@ export function UtsApp({
   readonly target: UtsTarget;
   readonly legacyDetected?: boolean;
 }): JSX.Element {
-  const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
-  const signedIn = phase.kind === 'signedIn' ? phase : null;
-  const auth = useMemo((): StoredAuth | undefined => {
-    if (signedIn === null) {
-      return undefined;
-    }
-    return signedInAuth(signedIn);
-  }, [signedIn]);
+  const [state, setState] = useState<ViewState>({ kind: 'checking' });
   const queryClient = useQueryClient();
   const mounted = useRef(false);
   const operation = useRef<AbortController | null>(null);
-  const identity = useRef<string | null>(null);
-  const phaseRef = useRef<Phase>(phase);
-  phaseRef.current = phase;
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const legacyRef = useRef(legacyDetected);
   legacyRef.current = legacyDetected;
 
-  /* The next status replaces the panel's phase, clearing account data first when it is another account. */
-  const commit = useCallback(
-    async (status: UtsSessionStatus): Promise<void> => {
-      if (identityChange(status, identity.current, legacyRef.current) === 'change') {
+  const panelGrant = state.kind === 'signedIn' ? state.grant : null;
+  const auth = useMemo((): StoredAuth | undefined => {
+    if (state.kind !== 'signedIn') {
+      return undefined;
+    }
+    return { token: `uts:${state.grant.grantId}`, userEmail: state.email };
+  }, [state]);
+
+  /* Removal is idempotent and survives a storage outage through its own marker. */
+  const retireLegacy = useCallback(async (): Promise<void> => {
+    try {
+      await clearStoredAuth(storage);
+      await clearLegacyRetirementMarker(storage);
+    } catch {
+      await Promise.resolve(markLegacyRetirementPending(storage)).catch(() => {});
+    }
+  }, []);
+
+  /**
+   * The cleanup barrier: nothing is mounted for the next state until the previous account's
+   * stores are gone, and the marker written first makes a failed attempt or a restart resume here.
+   */
+  const runCleanup = useCallback(
+    async (reason: CleanupReason, forGrant: string, next: AccountState | null): Promise<void> => {
+      setState({ kind: 'cleaning', reason, retry: next });
+      await Promise.resolve(markCleanup(storage, forGrant));
+      try {
         await clearAccountScopedState(queryClient);
+        await clearCleanupMarker(storage);
+        await Promise.resolve(storage.removeItem(ACCOUNT_OWNER_KEY));
+      } catch {
+        return; // The cleaning state stays; Retry resumes it.
       }
-      // Removal is idempotent, so a confirmed session always retires a legacy token it finds.
-      if (status.kind === 'signedIn') {
-        await retireLegacyCredential();
-      }
-      identity.current = signedInIdentity(status);
-      setPhase(status);
+      setState(next ?? { kind: 'signedOut' });
     },
     [queryClient]
+  );
+
+  const retryCleanup = useCallback((): void => {
+    const current = stateRef.current;
+    if (current.kind !== 'cleaning') {
+      return;
+    }
+    const next = current.retry;
+    void (async () => {
+      const forGrant = (await readOwner(storage))?.grantId ?? '';
+      await runCleanup(current.reason, forGrant, next);
+    })();
+  }, [runCleanup]);
+
+  /* One transition from a confirmed status; every branch either keeps a grant or runs the barrier. */
+  const commit = useCallback(
+    async (status: UtsSessionStatus): Promise<void> => {
+      const previous = stateRef.current;
+      const pending = await readPendingCleanup(storage).catch(() => null);
+
+      if (status.kind === 'signedIn') {
+        const grant = grantOf(status);
+        const sameAsPanel =
+          previous.kind === 'signedIn' &&
+          grant !== null &&
+          previous.grant.grantId === grant.grantId;
+        if (pending !== null && !sameAsPanel) {
+          await runCleanup('switch', pending, signedInState(status));
+          await claimGrant(storage, grant as AccountGrant);
+          if (await readLegacyRetirementPending(storage)) {
+            await retireLegacy();
+          }
+          return;
+        }
+        if (sameAsPanel) {
+          if (await readLegacyRetirementPending(storage)) {
+            await retireLegacy();
+          }
+          setState(signedInState(status));
+          return;
+        }
+        const owner = await readOwner(storage).catch(() => null);
+        const legacyAuth = await loadStoredAuth(storage).catch(() => null);
+        const legacyToken = legacyAuth?.token;
+        const ownership =
+          owner !== null
+            ? owner.grantId === (grant as AccountGrant).grantId
+              ? 'same'
+              : 'different'
+            : legacyToken === undefined
+              ? 'fresh'
+              : legacyRef.current
+                ? legacyOwnership(legacyToken, status.subject)
+                : 'unknown';
+        if (ownership === 'different' || ownership === 'same') {
+          if (ownership === 'different') {
+            await runCleanup('switch', owner?.grantId ?? '', null);
+            await claimGrant(storage, grant as AccountGrant);
+            setState(signedInState(status));
+            return;
+          }
+          await claimGrant(storage, grant as AccountGrant);
+        } else if (ownership === 'unknown' && legacyRef.current) {
+          // The returning account cannot be identified without sending its credential: keep the
+          // data, under a key no signed-in surface reads.
+          await runCleanup('switch', '', null);
+          await isolateAccountStorage(storage, status.subject);
+          await claimGrant(storage, grant as AccountGrant);
+          setState(signedInState(status));
+          return;
+        } else {
+          await claimGrant(storage, grant as AccountGrant);
+        }
+        await retireLegacy();
+        setState(signedInState(status));
+        return;
+      }
+
+      if (status.kind === 'unavailable') {
+        if (previous.kind === 'signedIn') {
+          return; // A transient failure keeps the working panel.
+        }
+        setState({ canSignOut: status.canSignOut, kind: 'unavailable' });
+        return;
+      }
+
+      const hadGrant =
+        previous.kind === 'signedIn' || (await readOwner(storage).catch(() => null)) !== null;
+      const reason: CleanupReason =
+        status.kind === 'signedOut' && status.reason === 'expired' ? 'expired' : 'absent';
+      if (hadGrant) {
+        await runCleanup(reason, '', { ...status } as AccountState);
+        return;
+      }
+      setState(status as AccountState);
+    },
+    [retireLegacy, runCleanup]
   );
 
   const run = useCallback(
@@ -247,30 +346,46 @@ export function UtsApp({
       }
       const capture = new AbortController();
       operation.current = capture;
-      if (kind === 'checking') {
-        setPhase({ kind });
-      } else {
-        setPhase({ kind });
-        if (kind === 'signingOut') {
-          identity.current = null;
-          void clearAccountScopedState(queryClient);
-        }
-      }
+      setState({ kind });
       void (async () => {
-        const status = await operate(kind, target, capture.signal);
-        if (operation.current === capture && !capture.signal.aborted) {
+        try {
+          const status = await operate(kind, target, capture.signal);
+          if (operation.current !== capture || capture.signal.aborted) {
+            return;
+          }
           operation.current = null;
+          if (kind === 'signingOut') {
+            // Stop local use of the grant first: cleanup is the barrier, revocation follows it.
+            await runCleanup(
+              'signout',
+              stateRef.current.kind === 'signedIn' ? stateRef.current.grant.grantId : '',
+              null
+            );
+            if (stateRef.current.kind === 'cleaning') {
+              return; // The barrier failed; revocation waits so Retry keeps the grant.
+            }
+            const revoked = await signOutUts(target).catch(
+              () => ({ kind: 'revocationPending' }) as const
+            );
+            setState(revoked);
+            return;
+          }
           await commit(status);
+        } catch {
+          if (kind === 'signingOut') {
+            setState({ kind: 'revocationPending' });
+          }
+        } finally {
+          if (operation.current === capture) {
+            operation.current = null;
+          }
         }
       })();
     },
-    [commit, queryClient, target]
+    [commit, runCleanup, target]
   );
 
-  /*
-   * A background recheck never unmounts a working panel: a transient failure keeps the signed-in
-   * view, and only a session that is gone or names another account replaces it.
-   */
+  /* A background recheck never unmounts a working panel; a rejection still releases the latch. */
   const revalidate = useCallback(() => {
     if (!mounted.current || operation.current !== null) {
       return;
@@ -278,25 +393,25 @@ export function UtsApp({
     const capture = new AbortController();
     operation.current = capture;
     void (async () => {
-      const status = await checkUtsSession(target, capture.signal);
-      if (operation.current !== capture || capture.signal.aborted) {
-        return;
+      let status: UtsSessionStatus;
+      try {
+        status = await checkUtsSession(target, capture.signal);
+      } catch {
+        status = { canSignOut: true, kind: 'unavailable' };
+      } finally {
+        if (operation.current === capture) {
+          operation.current = null;
+        }
       }
-      operation.current = null;
-      const { current } = phaseRef;
-      if (
-        status.kind === 'signedIn' &&
-        current.kind === 'signedIn' &&
-        status.grantId === current.grantId &&
-        status.subject === current.subject
-      ) {
-        setPhase(status);
-        return;
-      }
-      if (current.kind === 'signedIn' && status.kind === 'unavailable') {
+      if (!mounted.current || capture.signal.aborted) {
         return;
       }
       await commit(status);
+      if (stateRef.current.kind === 'unavailable') {
+        setTimeout(() => {
+          revalidate();
+        }, TRANSIENT_RECHECK_MS);
+      }
     })();
   }, [commit, target]);
 
@@ -304,7 +419,7 @@ export function UtsApp({
     mounted.current = true;
     const changes = sessionChanges(target.environment);
     const onChange = (): void => {
-      if (phaseRef.current.kind === 'signedIn') {
+      if (stateRef.current.kind === 'signedIn' || stateRef.current.kind === 'cleaning') {
         revalidate();
       } else {
         run('checking');
@@ -321,28 +436,26 @@ export function UtsApp({
   }, [revalidate, run, target.environment]);
 
   useEffect(() => {
-    if (phase.kind !== 'signedIn') {
+    if (state.kind !== 'signedIn') {
       return;
     }
     const timer = setTimeout(
       () => {
         revalidate();
       },
-      Math.max(0, phase.recheckAt - Date.now())
+      Math.max(0, state.recheckAt - Date.now())
     );
     return () => {
       clearTimeout(timer);
     };
-  }, [phase, revalidate]);
+  }, [state, revalidate]);
 
-  if (phase.kind === 'signedIn' && auth !== undefined) {
+  if (state.kind === 'signedIn' && auth !== undefined) {
     return (
       <SignedInView
         auth={auth}
-        credential={utsCredential(target, {
-          grantId: phase.grantId,
-          subject: phase.subject,
-        })}
+        credential={utsCredential(target, state.grant)}
+        key={state.grant.grantId}
         onSignOut={() => {
           run('signingOut');
         }}
@@ -350,7 +463,7 @@ export function UtsApp({
     );
   }
 
-  const { action, detail, heading } = phaseContent(phase, legacyDetected, run);
+  const { action, detail, heading } = phaseContent(state, legacyDetected, run, retryCleanup);
   return (
     <Shell>
       <ShellHeader />

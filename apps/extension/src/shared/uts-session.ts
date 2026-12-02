@@ -208,15 +208,7 @@ export function utsAccessToken(
       ? cached.token
       : undefined;
   };
-  const cached = live();
-  if (cached !== undefined) {
-    return Promise.resolve(cached);
-  }
   return navigator.locks.request(utsSessionStore(target.environment), { signal }, async () => {
-    const again = live();
-    if (again !== undefined) {
-      return again;
-    }
     const current = await readSession(target.environment);
     const keys = current === undefined || current.kind !== 'active' ? undefined : current.keys;
     if (
@@ -226,7 +218,16 @@ export function utsAccessToken(
       current.account.grantId !== expected.grantId ||
       current.account.subject !== expected.subject
     ) {
+      clearAccessTokens(target.environment);
       throw new UtsAuthError('expired');
+    }
+    /*
+     * The stored record is read before the cache answers: another document can end the grant, so
+     * a cached bearer is only returned while the grant it belongs to is still the active one.
+     */
+    const cached = live();
+    if (cached !== undefined) {
+      return cached;
     }
     const minted = await mintTokens(target, keys, {
       fields: { grant_type: 'refresh_token', refresh_token: current.refreshToken },

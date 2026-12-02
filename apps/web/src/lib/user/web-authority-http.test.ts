@@ -574,7 +574,7 @@ proof('Web primary to local UTS receiver', () => {
     const domain = `company-${randomUUID()}.invalid`;
     const user = await insertTestUserAndGoogleAuth({
       google_user_email: `fixture@${domain}`,
-      hosted_domain,
+      hosted_domain: domain,
     });
     const organization = await createTestOrganization('Synthetic company', user.id, 0);
     fixtureIds.push(user.id, organization.id);
@@ -626,7 +626,7 @@ proof('Web primary to local UTS receiver', () => {
       const conflict = `company-${randomUUID()}.invalid`;
       const user = await insertTestUserAndGoogleAuth({
         google_user_email: `fixture@${domain}`,
-        hosted_domain,
+        hosted_domain: domain,
       });
       const owner = await createTestOrganization('Synthetic owner', user.id, 0);
       const other = await createTestOrganization('Synthetic competitor', user.id, 0);

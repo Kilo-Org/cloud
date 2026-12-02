@@ -24,7 +24,7 @@ jest.mock('@workos-inc/node', () => {
 });
 
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 
 import {
   admin_action_audit_logs,
@@ -133,6 +133,10 @@ describe('organization SSO router', () => {
   }
 
   afterAll(async () => {
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(inArray(organizations.id, createdOrganizationIds));
     for (const organizationId of createdOrganizationIds) {
       await db
         .delete(organization_audit_logs)

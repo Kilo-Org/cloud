@@ -142,7 +142,7 @@ describe('SSO domain authority writer contract', () => {
 
   beforeAll(async () => {
     admin = await insertTestUser({
-      google_user_email: `sso-domain-writer-${suffix}@admin.example.com`,
+      google_user_email: `sso-domain-writer-${suffix}@kilocode.ai`,
       is_admin: true,
     });
   });

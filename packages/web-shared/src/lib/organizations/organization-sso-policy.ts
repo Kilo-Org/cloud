@@ -1,5 +1,5 @@
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import {
@@ -223,7 +223,7 @@ type OrganizationSsoInput = {
   authoritiesByDomain: Map<string, SsoAuthorityRow[]>;
 };
 
-function organizationDomains(organizationId: string) {
+function organizationDomains(organizationId: SQLWrapper) {
   return sql<
     string[]
   >`COALESCE((SELECT array_agg(${organization_sso_domains.domain} ORDER BY ${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizationId}), '{}'::text[])`;

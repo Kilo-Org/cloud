@@ -137,7 +137,7 @@ describe('organization SSO policy', () => {
         organization_id: second.id,
         domain: 'example.com',
       })
-    ).rejects.toMatchObject({ code: '23505' });
+    ).rejects.toMatchObject({ cause: { code: '23505' } });
 
     const authorities = await db
       .select({ id: organization_sso_domains.id })

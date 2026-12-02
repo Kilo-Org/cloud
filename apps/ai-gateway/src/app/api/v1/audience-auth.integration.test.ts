@@ -605,7 +605,7 @@ describe('gateway models audience authentication', () => {
       expect(bearer).toEqual({ kind: 'uts-ci', subject: user.id, organizationId });
       const auth = await getGatewayUserFromAuth(headers, bearer);
       expect(auth.user?.id).toBe(user.id);
-      expect(auth.organizationId).toBe(organizationId);
+      expect('organizationId' in auth ? auth.organizationId : null).toBe(organizationId);
 
       const other = new Headers({
         authorization: `Bearer ${token}`,

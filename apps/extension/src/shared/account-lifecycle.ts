@@ -31,8 +31,8 @@ export type AccountState =
   | { kind: 'signedIn'; grant: AccountGrant; email: string; recheckAt: number }
   | { kind: 'cleaning'; intent: CleanupIntent; retry: AccountState | null }
   | { kind: 'signedOut'; reason?: string }
-  | { kind: 'revocationPending' }
-  | { kind: 'unavailable'; canSignOut: boolean };
+  | { kind: 'revocationPending'; grant: string | null }
+  | { kind: 'unavailable'; action: 'check' | 'resume'; canSignOut: boolean };
 
 /** Extension-storage markers survive failures and restarts, so unkeyed stores stay hidden. */
 export const ACCOUNT_OWNER_KEY = 'local:kiloAccountOwner';

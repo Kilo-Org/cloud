@@ -213,7 +213,7 @@ describe('extension account session commitment', () => {
     >[1];
     expect(store.writeSession.mock.calls).toStrictEqual([['development', pending]]);
     const online = installNetwork();
-    await expect(signOutUts(dev)).resolves.toStrictEqual({ kind: 'signedOut' });
+    await expect(signOutUts(dev, null)).resolves.toStrictEqual({ kind: 'signedOut' });
     expect(online.revocations).toStrictEqual([canonical]);
     expect(store.writeSession.mock.calls).toStrictEqual([
       ['development', pending],
@@ -421,7 +421,7 @@ describe('extension account session commitment', () => {
     sessions.set('development', { kind: 'revoking', refreshToken: canonical });
     sessions.set('production', { kind: 'revoking', refreshToken: canonical });
     const network = installNetwork();
-    await expect(signOutUts(production)).resolves.toStrictEqual({ kind: 'signedOut' });
+    await expect(signOutUts(production, null)).resolves.toStrictEqual({ kind: 'signedOut' });
     expect(network.urls).toStrictEqual([`${production.issuer}/revoke`]);
     expect(sessions.has('production')).toBe(false);
     expect(sessions.has('development')).toBe(true);

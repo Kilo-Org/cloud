@@ -32,12 +32,14 @@ const opaqueToken = (): string => {
 const state = vi.hoisted(() => ({
   channel: undefined as EventTarget | undefined,
   clearAccountScopedState: vi.fn<() => Promise<void>>(),
+  failingRemovals: new Set<string>(),
+  lockNames: [] as string[],
   clearStoredAuth: vi.fn<() => Promise<void>>(),
   isolate: vi.fn<() => Promise<void>>(),
   loadStoredAuth: vi.fn<() => Promise<unknown>>(),
   nextChecks: [] as unknown[],
   session: undefined as unknown,
-  signOutUts: vi.fn<() => Promise<unknown>>(),
+  signOutUts: vi.fn<(grant: string | null) => Promise<unknown>>(),
   storageValues: new Map<string, unknown>(),
 }));
 
@@ -46,6 +48,10 @@ vi.mock('#imports', () => ({
   storage: {
     getItem: (key: string) => Promise.resolve(state.storageValues.get(key)),
     removeItem: (key: string) => {
+      if (state.failingRemovals.has(key)) {
+        state.failingRemovals.delete(key);
+        return Promise.reject(new Error('storage unavailable'));
+      }
       state.storageValues.delete(key);
       return Promise.resolve();
     },
@@ -79,7 +85,7 @@ vi.mock('@/src/shared/uts-session-store', () => ({
 vi.mock('@/src/shared/uts-session', () => ({
   checkUtsSession: async () => state.nextChecks.shift() ?? state.session,
   signInUts: async () => state.session,
-  signOutUts: () => state.signOutUts(),
+  signOutUts: (_target: unknown, grant: string | null) => state.signOutUts(grant),
 }));
 
 vi.mock('./auth-views', () => ({
@@ -98,6 +104,18 @@ vi.mock('./auth-shell', () => ({
   ShellHeader: () => null,
 }));
 
+if (navigator.locks === undefined) {
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: (name: string, callback: () => Promise<unknown>) => {
+        state.lockNames.push(name);
+        return callback();
+      },
+    },
+  });
+}
+
 const renderApp = (legacyDetected = false) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -109,6 +127,8 @@ const renderApp = (legacyDetected = false) => {
 
 beforeEach(() => {
   state.channel = undefined;
+  state.failingRemovals = new Set();
+  state.lockNames = [];
   state.clearAccountScopedState.mockReset();
   state.clearAccountScopedState.mockResolvedValue();
   state.clearStoredAuth.mockReset();
@@ -335,5 +355,68 @@ describe('UTS panel account lifecycle', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('blocks on a cleanup marker it cannot read and never deletes it', async () => {
+    state.storageValues.set('local:kiloAccountCleanup', 'not-json');
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    expect(state.storageValues.has('local:kiloAccountCleanup')).toBe(true);
+    expect(state.nextChecks).toHaveLength(0);
+  });
+
+  it('keeps a rejected sign-out intent and retries it against the same grant', async () => {
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    state.signOutUts.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    expect(await screen.findByRole('heading', { name: 'Sign-out not confirmed' })).toBeTruthy();
+    expect(state.storageValues.has('local:kiloAccountCleanup')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
+    await screen.findByRole('button', { name: 'Sign in' });
+    expect(state.signOutUts.mock.calls).toStrictEqual([[GRANT_1], [GRANT_1]]);
+    expect(state.storageValues.has('local:kiloAccountCleanup')).toBe(false);
+  });
+
+  it('fences a replayed isolation to the owner that started it', async () => {
+    state.session = { kind: 'signedOut' };
+    state.storageValues.set('local:kiloAccountOwner', JSON.stringify({ grantId: GRANT_2, subject: SUBJECT }));
+    state.storageValues.set(
+      'local:kiloAccountCleanup',
+      JSON.stringify({ grant: GRANT_1, label: 'old-owner', mode: 'isolate', reason: 'switch' })
+    );
+    renderApp();
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.isolate.mock.calls).toHaveLength(0);
+    expect(state.storageValues.has('local:kiloAccountCleanup')).toBe(false);
+  });
+
+  it('does not mount when the isolation marker cannot be cleared', async () => {
+    state.loadStoredAuth.mockResolvedValue({
+      token: opaqueToken(),
+      userEmail: 'legacy@example.test',
+    });
+    state.failingRemovals.add('local:kiloAccountCleanup');
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Switching Kilo accounts' })).toBeTruthy();
+    expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
+  });
+
+  it('serializes admission and cleanup on the shared stores lock', async () => {
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await screen.findByRole('button', { name: 'Sign in' });
+
+    expect(state.lockNames).toContain('kilo-account-stores');
+    expect(state.lockNames.length).toBeGreaterThanOrEqual(2);
   });
 });

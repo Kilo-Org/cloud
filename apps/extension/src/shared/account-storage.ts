@@ -2,6 +2,7 @@ import { ACCOUNT_CLEANUP_KEY, ACCOUNT_OWNER_KEY, LEGACY_RETIREMENT_KEY } from '.
 import { AUTH_STORAGE_KEY } from './auth';
 import { LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './local-agents/endpoints';
 import { LOCAL_AGENT_SETTINGS_STORAGE_KEY } from './local-agents/settings';
+import { REMOTE_MCP_STORAGE_KEY } from './remote-mcp-storage';
 
 type MaybePromise<Value> = Promise<Value> | Value;
 type LocalStorageKey = `local:${string}`;
@@ -40,8 +41,15 @@ const LIFECYCLE_LOCAL_STORAGE_KEYS: ReadonlySet<string> = new Set([
  */
 const ISOLATION_ARCHIVE_KEY_PREFIX = 'local:kiloUnclaimed:';
 
-/* A credential is never account data worth keeping: isolation must not copy it. */
-const CREDENTIAL_LOCAL_STORAGE_KEYS: ReadonlySet<string> = new Set([AUTH_STORAGE_KEY]);
+/*
+ * Third-party credentials. They are account data for cleanup, but never recoverable data: an
+ * isolation deletes them (the new account must reconnect) instead of archiving them, so no secret
+ * survives without a signed-in owner.
+ */
+const SECRET_LOCAL_STORAGE_KEYS: ReadonlySet<string> = new Set([
+  AUTH_STORAGE_KEY,
+  REMOTE_MCP_STORAGE_KEY,
+]);
 
 const isArchiveKey = (key: string): boolean => key.startsWith(ISOLATION_ARCHIVE_KEY_PREFIX);
 
@@ -51,7 +59,7 @@ const isReclaimable = (name: string): boolean => {
     !DEVICE_OWNED_LOCAL_STORAGE_KEYS.has(key) &&
     !LIFECYCLE_LOCAL_STORAGE_KEYS.has(key) &&
     !isArchiveKey(key) &&
-    !CREDENTIAL_LOCAL_STORAGE_KEYS.has(key)
+    !SECRET_LOCAL_STORAGE_KEYS.has(key)
   );
 };
 
@@ -79,13 +87,18 @@ export const isolateAccountStorage = async (
   storageArea: AccountStorageArea,
   label: string
 ): Promise<void> => {
-  const entries = Object.entries(await storageArea.snapshot('local')).filter(([name]) =>
-    isReclaimable(name)
-  );
+  const snapshot = Object.entries(await storageArea.snapshot('local'));
+  const entries = snapshot.filter(([name]) => isReclaimable(name));
+  const secrets = snapshot
+    .map(([name]): LocalStorageKey => `local:${name}`)
+    .filter(key => SECRET_LOCAL_STORAGE_KEYS.has(key));
   await Promise.all(
     entries.map(async ([name, value]) => {
       await storageArea.setItem(`local:kiloUnclaimed:${label}:${name}`, value);
     })
   );
-  await storageArea.removeItems(entries.map(([name]): LocalStorageKey => `local:${name}`));
+  await storageArea.removeItems([
+    ...entries.map(([name]): LocalStorageKey => `local:${name}`),
+    ...secrets,
+  ]);
 };

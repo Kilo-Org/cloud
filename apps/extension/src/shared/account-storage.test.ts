@@ -67,14 +67,17 @@ describe('account storage on sign-out', () => {
     });
   });
 
-  it('isolates recoverable data but never a credential, a marker, or the archive itself', async () => {
+  it('isolates recoverable data and deletes credentials, markers and the archive copy', async () => {
+    const secrets = {
+      servers: [{ auth: { token: 'secret-bearer', type: 'bearer' }, url: 'https://mcp.test' }],
+    };
     const { local, storage } = createLocalStorage({
       kiloAccountCleanup: { grant: 'grant-1', mode: 'clear', reason: 'signout' },
       kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
       kiloAgentConversations: { conversations: [] },
       kiloAuth: { token: 'token-1', userEmail: 'user@kilo.ai' },
       kiloLegacyRetirement: true,
-      kiloRemoteMcpServers: { servers: [] },
+      kiloRemoteMcpServers: secrets,
       'kiloUnclaimed:user-0:old': { kept: true },
     });
 
@@ -83,11 +86,9 @@ describe('account storage on sign-out', () => {
     expect(Object.fromEntries(local)).toStrictEqual({
       kiloAccountCleanup: { grant: 'grant-1', mode: 'clear', reason: 'signout' },
       kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
-      kiloAuth: { token: 'token-1', userEmail: 'user@kilo.ai' },
       kiloLegacyRetirement: true,
       'kiloUnclaimed:user-0:old': { kept: true },
       'kiloUnclaimed:user-1:kiloAgentConversations': { conversations: [] },
-      'kiloUnclaimed:user-1:kiloRemoteMcpServers': { servers: [] },
     });
   });
 });

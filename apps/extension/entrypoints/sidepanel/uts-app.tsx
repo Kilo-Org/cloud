@@ -65,6 +65,7 @@ function failureText(reason: string): string {
 const buttonClassName =
   'h-9 rounded-md border border-border bg-surface-overlay px-3 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
 const TRANSIENT_RECHECK_MS = 30_000;
+const ACCOUNT_STORES_LOCK = 'kilo-account-stores';
 
 async function operate(
   kind: Operation,
@@ -118,13 +119,13 @@ const endedState = (status: UtsSessionStatus): AccountState => {
       };
     }
     case 'revocationPending': {
-      return { kind: 'revocationPending' };
+      return { grant: null, kind: 'revocationPending' };
     }
     case 'signedIn': {
       return signedInState(status);
     }
     case 'unavailable': {
-      return { canSignOut: status.canSignOut, kind: 'unavailable' };
+      return { action: 'check', canSignOut: status.canSignOut, kind: 'unavailable' };
     }
   }
 };
@@ -188,13 +189,17 @@ interface Content {
 function phaseContent({
   state,
   legacyDetected,
-  run,
+  resume,
   retryCleanup,
+  retrySignOut,
+  run,
 }: {
   state: ViewState;
   legacyDetected: boolean;
-  run: (kind: Operation) => void;
+  resume: () => void;
   retryCleanup: () => void;
+  retrySignOut: (grant: string | null) => void;
+  run: (kind: Operation) => void;
 }): Content {
   const signOut = (): void => {
     run('signingOut');
@@ -234,7 +239,15 @@ function phaseContent({
     }
     case 'revocationPending': {
       return {
-        action: <ActionButton onClick={signOut}>Retry sign-out</ActionButton>,
+        action: (
+          <ActionButton
+            onClick={() => {
+              retrySignOut(state.grant);
+            }}
+          >
+            Retry sign-out
+          </ActionButton>
+        ),
         detail:
           'This extension is signed out locally. Retry to confirm that Kilo revoked the session.',
         heading: 'Sign-out not confirmed',
@@ -246,7 +259,11 @@ function phaseContent({
           <div className="flex gap-2">
             <ActionButton
               onClick={() => {
-                run('checking');
+                if (state.action === 'resume') {
+                  resume();
+                } else {
+                  run('checking');
+                }
               }}
             >
               Retry
@@ -290,6 +307,16 @@ export function UtsApp({
     return { token: `uts:${state.grant.grantId}`, userEmail: state.email };
   }, [state]);
 
+  /*
+   * One cross-document lock covers cleanup, the owner marker and admission: two panels can never
+   * sweep each other's stores or claim the same unkeyed data twice.
+   */
+  const withStoresLock = useCallback(
+    <Value,>(work: () => Promise<Value>): Promise<Value> =>
+      navigator.locks.request(ACCOUNT_STORES_LOCK, work),
+    []
+  );
+
   /* Removal is idempotent and survives a storage outage through its own marker. */
   const retireLegacy = useCallback(async (): Promise<void> => {
     try {
@@ -301,29 +328,33 @@ export function UtsApp({
   }, []);
 
   /**
-   * The barrier. It persists its intent first, resumes that intent after a restart, touches only
-   * the stores of the grant that started it, and clears the marker only once it has finished.
+   * The barrier. Its caller holds the stores lock. It re-reads the durable intent and the owner
+   * inside that boundary, touches only the stores of the grant that started it, and leaves the
+   * marker in place until the transition is finished — including a revocation that has not yet
+   * made the stored grant non-active.
    */
-  const runCleanup = useCallback(
+  const runBarrier = useCallback(
     async (intent: CleanupIntent, next: AccountState | null): Promise<boolean> => {
-      update({ intent, kind: 'cleaning', retry: next });
+      let active: CleanupIntent;
       try {
-        await markCleanup(storage, intent);
+        active = (await readPendingCleanup(storage)) ?? intent;
+      } catch {
+        update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
+        return false;
+      }
+      update({ intent: active, kind: 'cleaning', retry: next });
+      try {
+        await markCleanup(storage, active);
         const owner = await readOwner(storage);
-        if (
-          intent.mode === 'clear' &&
-          intent.grant !== null &&
-          owner !== null &&
-          owner.grantId !== intent.grant
-        ) {
-          /* Another window already replaced this account; its transition owns the stores now. */
+        if (active.grant !== null && owner !== null && owner.grantId !== active.grant) {
+          /* Another transition replaced this account; its stores are not ours to touch. */
           await clearCleanupMarker(storage);
           update({ kind: 'signedOut' });
           return true;
         }
-        if (intent.mode === 'isolate') {
-          await isolateAccountStorage(storage, intent.label ?? intent.grant ?? 'unknown');
-          /* The credential is never isolated; once the data is safe it is retired. */
+        if (active.mode === 'isolate') {
+          await isolateAccountStorage(storage, active.label ?? active.grant ?? 'unknown');
+          /* Third-party secrets were deleted, the legacy credential included; retire the rest. */
           await retireLegacy();
         } else {
           await clearAccountScopedState(queryClient);
@@ -333,21 +364,32 @@ export function UtsApp({
         /* The cleaning state stays; Retry resumes the same intent and nothing may mount. */
         return false;
       }
-      if (intent.reason === 'signout') {
-        const revoked = await signOutUts(target, intent.grant ?? undefined).catch(
-          () => ({ kind: 'revocationPending' }) as const
-        );
-        await clearCleanupMarker(storage).catch(() => {});
-        update(revoked.kind === 'signedOut' ? revoked : { kind: 'revocationPending' });
-        return true;
-      }
-      await clearCleanupMarker(storage).catch(() => {});
-      if (next?.kind === 'signedIn') {
+      if (active.reason === 'signout') {
+        const revoked = await signOutUts(target, active.grant).catch(() => null);
+        if (revoked === null) {
+          /* The local grant was not retired: keep the marker so a restart resumes this sign-out. */
+          update({ grant: active.grant, kind: 'revocationPending' });
+          return true;
+        }
         try {
-          await claimGrant(storage, next.grant);
+          await clearCleanupMarker(storage);
         } catch {
           return false;
         }
+        update(
+          revoked.kind === 'signedOut'
+            ? revoked
+            : { grant: active.grant, kind: 'revocationPending' }
+        );
+        return true;
+      }
+      try {
+        await clearCleanupMarker(storage);
+        if (next?.kind === 'signedIn') {
+          await claimGrant(storage, next.grant);
+        }
+      } catch {
+        return false;
       }
       update(next ?? { kind: 'signedOut' });
       return true;
@@ -365,88 +407,105 @@ export function UtsApp({
     operation.current = capture;
     void (async () => {
       try {
-        await runCleanup(current.intent, current.retry);
+        await withStoresLock(() => runBarrier(current.intent, current.retry));
       } finally {
         if (operation.current === capture) {
           operation.current = null;
         }
       }
     })();
-  }, [runCleanup]);
+  }, [runBarrier, withStoresLock]);
+
+  /* A previous sign-out is retried only against its own grant, never whichever grant is current. */
+  const retrySignOut = useCallback(
+    (grant: string | null): void => {
+      if (!mounted.current || operation.current !== null) {
+        return;
+      }
+      const capture = new AbortController();
+      operation.current = capture;
+      void (async () => {
+        try {
+          await withStoresLock(() =>
+            runBarrier({ grant, mode: 'clear', reason: 'signout' }, null)
+          );
+        } finally {
+          if (operation.current === capture) {
+            operation.current = null;
+          }
+        }
+      })();
+    },
+    [runBarrier, withStoresLock]
+  );
 
   /* One transition from a confirmed status; every branch either keeps a grant or runs the barrier. */
   const commit = useCallback(
     async (status: UtsSessionStatus): Promise<void> => {
       const previous = stateRef.current;
-      const pending = await readPendingCleanup(storage).catch(() => null);
 
       if (status.kind === 'signedIn') {
         const grant = grantOf(status);
         if (grant === null) {
           return;
         }
-        const sameAsPanel =
-          previous.kind === 'signedIn' && previous.grant.grantId === grant.grantId;
-        const mustResumeCleanup = pending !== null && !sameAsPanel;
-        if (mustResumeCleanup) {
-          const cleaned = await runCleanup(
-            { ...pending, grant: pending.grant ?? grant.grantId },
-            signedInState(status)
-          );
-          if (!cleaned) {
+        await withStoresLock(async () => {
+          let pending: CleanupIntent | null;
+          try {
+            pending = await readPendingCleanup(storage);
+          } catch {
+            update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
             return;
           }
-          if (await readLegacyRetirementPending(storage)) {
-            await retireLegacy();
+          const sameAsPanel =
+            previous.kind === 'signedIn' && previous.grant.grantId === grant.grantId;
+          if (sameAsPanel) {
+            if (pending !== null) {
+              await runBarrier(pending, signedInState(status));
+              return;
+            }
+            if (await readLegacyRetirementPending(storage)) {
+              await retireLegacy();
+            }
+            update(signedInState(status));
+            return;
           }
-          return;
-        }
-        if (sameAsPanel) {
-          if (await readLegacyRetirementPending(storage)) {
-            await retireLegacy();
+          if (pending !== null) {
+            await runBarrier({ ...pending, grant: pending.grant ?? grant.grantId }, signedInState(status));
+            return;
           }
-          update(signedInState(status));
-          return;
-        }
-        const reads = await Promise.all([readOwner(storage), loadStoredAuth(storage)]).catch(
-          () => null
-        );
-        if (reads === null) {
-          /* Neither an unreadable owner nor an unreadable credential may mount a panel. */
-          update({ canSignOut: true, kind: 'unavailable' });
-          return;
-        }
-        const [owner, legacyAuth] = reads;
-        const ownership = classifyOwnership({ grant, legacyToken: legacyAuth?.token, owner });
-        if (ownership === 'different') {
-          const cleaned = await runCleanup(
-            { grant: owner?.grantId ?? null, mode: 'clear', reason: 'switch' },
-            signedInState(status)
+          const reads = await Promise.all([readOwner(storage), loadStoredAuth(storage)]).catch(
+            () => null
           );
-          if (!cleaned) {
+          if (reads === null) {
+            /* Neither an unreadable owner nor an unreadable credential may mount a panel. */
+            update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
+            return;
+          }
+          const [owner, legacyAuth] = reads;
+          const ownership = classifyOwnership({ grant, legacyToken: legacyAuth?.token, owner });
+          if (ownership === 'different' || ownership === 'unknown') {
+            const intent: CleanupIntent =
+              ownership === 'different'
+                ? { grant: owner?.grantId ?? null, mode: 'clear', reason: 'switch' }
+                : {
+                    grant: owner?.grantId ?? null,
+                    label: grant.subject,
+                    mode: 'isolate',
+                    reason: 'switch',
+                  };
+            await runBarrier(intent, signedInState(status));
+            return;
+          }
+          try {
+            await claimGrant(storage, grant);
+          } catch {
+            update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
             return;
           }
           await retireLegacy();
-          return;
-        }
-        if (ownership === 'unknown') {
-          const isolated = await runCleanup(
-            {
-              grant: owner?.grantId ?? null,
-              label: grant.subject,
-              mode: 'isolate',
-              reason: 'switch',
-            },
-            signedInState(status)
-          );
-          if (!isolated) {
-            return;
-          }
-          return;
-        }
-        await claimGrant(storage, grant);
-        await retireLegacy();
-        update(signedInState(status));
+          update(signedInState(status));
+        });
         return;
       }
 
@@ -455,32 +514,39 @@ export function UtsApp({
           /* A transient failure keeps the working panel. */
           return;
         }
-        update({ canSignOut: status.canSignOut, kind: 'unavailable' });
+        update({ action: 'check', canSignOut: status.canSignOut, kind: 'unavailable' });
         return;
       }
 
-      const ownerRead = await readOwner(storage).then(
-        (owner): OwnerRead => ({ kind: 'grant', owner }),
-        (): OwnerRead => ({ kind: 'unreadable' })
-      );
-      if (ownerRead.kind === 'unreadable') {
-        update({ canSignOut: true, kind: 'unavailable' });
+      if (status.kind === 'revocationPending') {
+        update({ grant: null, kind: 'revocationPending' });
         return;
       }
-      const storedOwner = ownerRead.owner;
-      const hadGrant = previous.kind === 'signedIn' || storedOwner !== null;
-      const reason: CleanupReason =
-        status.kind === 'signedOut' && status.reason === 'expired' ? 'expired' : 'absent';
-      if (hadGrant) {
-        await runCleanup(
-          { grant: storedOwner?.grantId ?? null, mode: 'clear', reason },
-          endedState(status)
+
+      await withStoresLock(async () => {
+        const ownerRead = await readOwner(storage).then(
+          (owner): OwnerRead => ({ kind: 'grant', owner }),
+          (): OwnerRead => ({ kind: 'unreadable' })
         );
-        return;
-      }
-      update(status as AccountState);
+        if (ownerRead.kind === 'unreadable') {
+          update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
+          return;
+        }
+        const storedOwner = ownerRead.owner;
+        const hadGrant = previous.kind === 'signedIn' || storedOwner !== null;
+        const reason: CleanupReason =
+          status.kind === 'signedOut' && status.reason === 'expired' ? 'expired' : 'absent';
+        if (hadGrant) {
+          await runBarrier(
+            { grant: storedOwner?.grantId ?? null, mode: 'clear', reason },
+            endedState(status)
+          );
+          return;
+        }
+        update(status as AccountState);
+      });
     },
-    [retireLegacy, runCleanup, update]
+    [retireLegacy, runBarrier, update, withStoresLock]
   );
 
   const run = useCallback(
@@ -497,9 +563,11 @@ export function UtsApp({
         try {
           if (kind === 'signingOut') {
             /* The barrier comes first and revokes once: no store may outlive the grant it belongs to. */
-            await runCleanup(
-              { grant: grant === '' ? null : grant, mode: 'clear', reason: 'signout' },
-              null
+            await withStoresLock(() =>
+              runBarrier(
+                { grant: grant === '' ? null : grant, mode: 'clear', reason: 'signout' },
+                null
+              )
             );
             return;
           }
@@ -518,8 +586,52 @@ export function UtsApp({
         }
       })();
     },
-    [commit, runCleanup, target, update]
+    [commit, runBarrier, target, update, withStoresLock]
   );
+
+  /* Resume a durable transition before any panel may mount; only a successful read ends it. */
+  const resume = useCallback((): void => {
+    if (!mounted.current || operation.current !== null) {
+      return;
+    }
+    const capture = new AbortController();
+    operation.current = capture;
+    void (async () => {
+      let proceed = false;
+      try {
+        await withStoresLock(async () => {
+          let pending: CleanupIntent | null;
+          try {
+            pending = await readPendingCleanup(storage);
+          } catch {
+            update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
+            return;
+          }
+          if (pending !== null && !(await runBarrier(pending, null))) {
+            return;
+          }
+          let remaining: CleanupIntent | null;
+          try {
+            remaining = await readPendingCleanup(storage);
+          } catch {
+            update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
+            return;
+          }
+          if (remaining !== null) {
+            return;
+          }
+          proceed = true;
+        });
+      } finally {
+        if (operation.current === capture) {
+          operation.current = null;
+        }
+      }
+      if (proceed) {
+        run('checking');
+      }
+    })();
+  }, [run, runBarrier, update, withStoresLock]);
 
   /* A background recheck never unmounts a working panel; its result decides the next attempt. */
   const revalidateRef = useRef<() => void>(() => {});
@@ -562,20 +674,11 @@ export function UtsApp({
       if (stateRef.current.kind === 'signedIn' || stateRef.current.kind === 'cleaning') {
         revalidate();
       } else {
-        run('checking');
+        resume();
       }
     };
     changes.addEventListener('message', onChange);
-    void (async () => {
-      /* A barrier a restart interrupted finishes before any panel mounts. */
-      const pending = await readPendingCleanup(storage).catch(() => 'unreadable' as const);
-      if (pending === 'unreadable') {
-        await clearCleanupMarker(storage).catch(() => {});
-      } else if (pending !== null && !(await runCleanup(pending, null))) {
-        return;
-      }
-      run('checking');
-    })();
+    resume();
     return () => {
       mounted.current = false;
       operation.current?.abort();
@@ -586,7 +689,7 @@ export function UtsApp({
       }
       changes.removeEventListener('message', onChange);
     };
-  }, [revalidate, run, runCleanup, target.environment]);
+  }, [resume, revalidate, target.environment]);
 
   useEffect(() => {
     if (state.kind !== 'signedIn') {
@@ -616,7 +719,14 @@ export function UtsApp({
     );
   }
 
-  const { action, detail, heading } = phaseContent({ legacyDetected, retryCleanup, run, state });
+  const { action, detail, heading } = phaseContent({
+    legacyDetected,
+    resume,
+    retryCleanup,
+    retrySignOut,
+    run,
+    state,
+  });
   return (
     <Shell>
       <ShellHeader />

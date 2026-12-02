@@ -5,6 +5,7 @@ import type * as SessionAccessModule from '@kilocode/worker-utils/cloud-agent-se
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { authMiddleware } from './auth.js';
 import { balanceMiddleware } from './balance.js';
 import type { HonoContext } from '../hono-context.js';
@@ -207,8 +208,14 @@ describe('UTS writes through auth, billing and tRPC', () => {
       enqueue.mockResolvedValue(ack());
       const bearer = await writeBearer();
       let funded = false;
+      const admissionRequest = z.object({
+        requiresBalance: z.boolean(),
+        modelId: z.string().optional(),
+      });
       const http = vi.fn(async (url: URL, init: RequestInit) => {
-        const { requiresBalance, modelId } = await new Request(url, init).json();
+        const { requiresBalance, modelId } = admissionRequest.parse(
+          await new Request(url, init).json()
+        );
         const admitted = requiresBalance === true && (funded || modelId === 'kilo-auto/free');
         return new Response(null, { status: admitted ? 204 : 402 });
       });

@@ -3,7 +3,7 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	5c6f5281421ef5af6af48e685eb10f9e98d36aec7b93d7f50e2c44b12aedfa88	none
+.github/actions/sts-bundle/README.md	13268e95872c9847181d12ded07f8d8881e887bd8e61388f48c72e9962f62751	none
 .github/actions/sts-bundle/action.yml	c115e294cf060c64fdfffaaa82949126446120117c30dd406578ba9e6c7cff8e	none
 .github/workflows/deploy-production.yml	44b706ab0e9eb9407fd1ba62bdcc6a4d69c96e504caab2189be88582d1ace500	none
 .github/workflows/deploy-staging.yml	54e69cb28dd56c3ea551f89714e53502cc94039eeaf0089a92eafea612dadc7f	none
@@ -550,7 +550,7 @@ apps/web/src/lib/integrations/platforms/slack/credential-keyset.test.ts	b5815cde
 apps/web/src/lib/integrations/platforms/slack/credential-store.ts	34e2d6c7ec4a9f35f9fdef5bd30ccbdcd63eeee02a8d23572cc477caf27f1f5b	none
 apps/web/src/lib/integrations/slack-service.ts	a0f54cc50e186502fec9b02c8dfbb669da7f7248d432b3325f1434626cf91567	none
 apps/web/src/lib/internal-api-auth.sts.test.ts	ca280b436f8d2572582bcd6ccb94903e9707944efb06430e73f5cefec9a43d93	none
-apps/web/src/lib/internal-api-auth.ts	57d0854127850f7bb4ef67c389b0ffebbc455e10947b04890f38241bdf62caa2	none
+apps/web/src/lib/internal-api-auth.ts	7f193d352d543b49ba3de89909085eca0abdcc4b61fb0af06dc1fe72f9f8089f	none
 apps/web/src/lib/kilo-pass-org/service.test.ts	fd9079da3ee3e92627c14fdaa0228f7023380de1ddc38b8157d7b46ed4a4b125	none
 apps/web/src/lib/kilo-pass-org/service.ts	9e3fe66d6b7d609d8d0015e6e24e185661882e6a66c58a880c70889bcb58e8e4	none
 apps/web/src/lib/kilo-pass-org/stripe-adapter.test.ts	47df0ef3554e3eefb35382303ce7a6211cd0e39fbc0f3a2ec91ec3d3e67631df	none
@@ -1637,3 +1637,4 @@ tools/i18n/check-catalogs.mjs	f7ad0c354eb750f241c85dd8133a9eeedd0ab3940fba65992e
 tools/oxlint/anti-slop/LICENSE	10ed33bf340d6d63dc0633dfc917a346b369b6aa41fe20734aefc6a3fb75ba17	none
 packages/web-shared/src/lib/uts-bff/web-authority-drain.ts	96e95434b698c934bc596c04b7519b9536194f2810941debc7d8fef21ccc148f	none
 apps/web/src/lib/user/web-authority-mailbox-http.test.ts	3dfaf890412f9b2f587f2745c62bf2413771875be09fa7f4b161e60e9c78650a	none
+scripts/ci/mcp-catalog-token.test.mjs	1c6d324d9bea1623b5fcc48fa0a26f5c25f48ce6fd1de51ec27491d41db44c5a	none

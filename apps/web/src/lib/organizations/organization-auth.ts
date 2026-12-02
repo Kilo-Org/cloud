@@ -139,6 +139,7 @@ export async function getAuthorizedOrgContext(
      * no Kilo staff permission (`getUserFromAuth`), so only membership authorizes it.
      */
     uts?: KiloApiUtsScope;
+    allowPersonalUtsInOrganization?: boolean;
   } = {}
 ): Promise<DataOrNextError<AuthorizedOrgData>> {
   const { getUserFromAuthOverride, surface, requestMethod } = options;
@@ -153,7 +154,13 @@ export async function getAuthorizedOrgContext(
     adminOnly: false,
     requestMethod,
     requestHeaders: options.requestHeaders,
-    ...(options.uts !== undefined && { uts: { scope: options.uts, organizationId: id } }),
+    ...(options.uts !== undefined && {
+      uts: {
+        scope: options.uts,
+        organizationId: id,
+        ...(options.allowPersonalUtsInOrganization === true && { allowPersonalInOrganization: true }),
+      },
+    }),
   });
   if (auth.authFailedResponse) {
     return { success: false, nextResponse: auth.authFailedResponse };

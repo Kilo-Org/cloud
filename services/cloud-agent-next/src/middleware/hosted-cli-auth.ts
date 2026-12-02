@@ -1,0 +1,146 @@
+import type { Context } from 'hono';
+import { decodeJwt } from 'jose';
+import { z } from 'zod';
+import { KILO_CLI_CLIENT_ID } from '@kilocode/uts-contracts';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
+import { extractBearerToken } from '@kilocode/worker-utils';
+import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
+import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  createUtsUserGate,
+  userBearerAcceptance,
+  userBearerFamily,
+  type UtsUserRoute,
+} from '@kilocode/worker-uts-auth';
+import type { HonoContext } from '../hono-context.js';
+import { requestContext } from '../request-context.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+
+const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
+  'GET /trpc/listHostedWorkspaces': 'read',
+  'GET /trpc/getHostedWorkspace': 'read',
+  'GET /trpc/getHostedWorkspaceStatus': 'read',
+  'GET /trpc/listHostedWorkspaceRepositories': 'read',
+  'GET /trpc/getHostedWorkspaceChanges': 'read',
+  'GET /trpc/getHostedWorkspaceChangeFile': 'read',
+  'GET /trpc/getHostedWorkspacePullRequest': 'read',
+  'GET /trpc/getHostedWorkspacePullRequestFile': 'read',
+  'GET /trpc/listHostedWorkspaceProfiles': 'read',
+  'POST /trpc/start': 'write',
+  'POST /trpc/createHostedWorkspace': 'write',
+  'POST /trpc/createHostedWorkspaceSession': 'write',
+  'POST /trpc/continueHostedWorkspace': 'write',
+  'POST /trpc/refreshHostedWorkspacePullRequest': 'write',
+  'POST /trpc/refreshHostedWorkspaceChanges': 'write',
+  'POST /trpc/setHostedWorkspacePersonalDefaultProfile': 'write',
+  'POST /trpc/clearHostedWorkspacePersonalDefaultProfile': 'write',
+  'POST /trpc/deleteWorktree': 'delete',
+};
+
+const gate = createUtsUserGate({
+  audience: CLOUD_AGENT_NEXT_AUDIENCE,
+  routes: {
+    read: { scope: 'cloud-agent-next:sessions.read', requiresSession: true, org: 'forbidden' },
+    write: { scope: 'cloud-agent-next:sessions.write', requiresSession: true, org: 'forbidden' },
+    delete: { scope: 'cloud-agent-next:sessions.delete', requiresSession: true, org: 'forbidden' },
+  } satisfies Record<string, UtsUserRoute>,
+});
+
+function operation(method: string, url: URL) {
+  const { pathname } = url;
+  if (pathname.startsWith('/trpc/')) {
+    if (url.searchParams.has('batch') || (method === 'POST' && url.search !== '')) return;
+    return procedures[`${method} ${pathname}`];
+  }
+  if (
+    method === 'GET' &&
+    (/^\/kilo\/(?:session(?:\/[\w-]+(?:\/(?:message|todo|diff))?)?|question|permission|event|cloud-agent\/event)$/.test(
+      pathname
+    ))
+  ) return 'read';
+  if (
+    method === 'POST' &&
+    /^\/kilo\/(?:session\/[\w-]+\/(?:prompt_async|abort|command)|question\/[\w-]+\/(?:reply|reject)|permission\/[\w-]+\/reply)$/.test(
+      pathname
+    )
+  ) return 'write';
+}
+
+const headers = { 'Cache-Control': 'no-store' };
+const refusal = (status: number, message: string) => new Response(message, { status, headers });
+const organization = z.uuid();
+
+/** A routing hint only. The gate verifies all claims before the caller can reach a handler. */
+function isHostedCliToken(token: string): boolean {
+  if (userBearerFamily(token) !== 'uts') return false;
+  try {
+    const claims = decodeJwt(token);
+    return claims.aud === CLOUD_AGENT_NEXT_AUDIENCE && claims.client_id === KILO_CLI_CLIENT_ID;
+  } catch {
+    return false;
+  }
+}
+
+export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
+  const mode = c.env.USER_BEARER_ACCEPT;
+  if (!userBearerAcceptance(mode)?.uts) return;
+  const authorization = c.req.header('authorization');
+  if (!authorization || authorization.length > MAX_AUTHORIZATION_LENGTH) return;
+  const token = extractBearerToken(authorization);
+  if (!token || !isHostedCliToken(token)) return;
+
+  const route = operation(c.req.method, url);
+  if (!route) return refusal(403, 'Credential does not permit this hosted operation');
+  const ctx = requestContext(c);
+  try {
+    const decision = await gate.decide(
+      token,
+      { mode, environment: c.env.ENVIRONMENT, feed: c.env.UTS_FEED },
+      route,
+      promise => ctx?.waitUntil(promise)
+    );
+    if (decision.kind === 'refused') return decision.response;
+    if (decision.kind !== 'uts' || decision.caller.clientId !== KILO_CLI_CLIENT_ID) {
+      return refusal(403, 'Credential does not permit this hosted operation');
+    }
+    const { userId } = decision.caller;
+    const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+    if (!account || account.blocked) return refusal(401, 'Invalid or expired token');
+
+    const rawOrg = c.req.header('x-kilocode-organizationid');
+    const org = rawOrg === undefined ? undefined : organization.safeParse(rawOrg.toLowerCase()).data;
+    if (rawOrg !== undefined && org === undefined) return refusal(400, 'Invalid organization id');
+
+    // This compatibility credential stays behind the Worker boundary. Its audience is also the
+    // audience of the Web balance receiver used by the existing session/runtime handlers.
+    const now = new Date();
+    const expiresInSeconds = decision.claims.exp - Math.floor(now.getTime() / 1000);
+    if (expiresInSeconds <= 0) return refusal(401, 'Invalid or expired token');
+    const secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', ctx);
+    if (!secret) return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
+    const control = await signModernKiloToken({
+      userId,
+      pepper: account.pepper,
+      secret,
+      env: c.env.ENVIRONMENT,
+      audience: CLOUD_AGENT_NEXT_AUDIENCE,
+      tokenPurpose: 'human-api',
+      credentialExchange: false,
+      expiresInSeconds,
+      now,
+      extra: {
+        organizationId: org,
+        tokenSource: 'cloud-agent',
+        runtimeAdmission: {
+          source: 'user',
+          authorizationUserId: userId,
+          authorizationPepper: account.pepper,
+        },
+      },
+    });
+    return { userId, token: control.token };
+  } catch {
+    return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');
+  }
+}

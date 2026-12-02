@@ -85,6 +85,7 @@ export const KILO_API_UTS_SCOPES = {
   modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
   /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
   exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
+  hostedRepositoriesRead: `${KILO_API_AUDIENCE}:cloud-agent.repositories.read`,
 } as const;
 export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
 
@@ -106,6 +107,8 @@ export type KiloApiUtsRoute = {
    * signed `org` claim nor the organization header selects one.
    */
   organizationId?: string;
+  /** This route verifies an account grant and independently checks the exact requested membership. */
+  allowPersonalInOrganization?: boolean;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
   /**

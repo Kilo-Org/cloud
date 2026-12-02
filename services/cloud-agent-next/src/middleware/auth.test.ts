@@ -3,6 +3,7 @@ import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   createUtsFixture,
   FIXTURE_BLOCKED_SUBJECT,
@@ -233,16 +234,18 @@ describe('UTS session-reader admission', () => {
   ) {
     const secret = { get: vi.fn(async () => 'synthetic-legacy-secret') };
     const app = new Hono<HonoContext>();
+    let internalToken: string | undefined;
     app.use('/trpc/*', authMiddleware);
-    app.all('/trpc/*', c =>
-      c.json({
+    app.all('/trpc/*', c => {
+      internalToken = c.get('authToken');
+      return c.json({
         scoped: c.get('utsSessionReaderUserId'),
         organization: c.get('utsSessionReaderOrganizationId'),
         worktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
         userId: c.get('userId'),
-        hasToken: c.get('authToken') !== undefined,
-      })
-    );
+        hasToken: internalToken !== undefined,
+      });
+    });
     const pending: Promise<unknown>[] = [];
     const env = {
       NEXTAUTH_SECRET: secret,
@@ -263,8 +266,57 @@ describe('UTS session-reader admission', () => {
       }
     );
     await Promise.allSettled(pending);
-    return { response, secret };
+    return { response, secret, internalToken };
   }
+
+  it('admits a managed CLI scoped read and derives only an internal audience-bound credential', async () => {
+    const bearer = await mint({ client_id: 'kilo-cli' });
+    const { response, internalToken } = await request(bearer, { path: '/trpc/listHostedWorkspaces' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ userId: claims.sub, hasToken: true });
+    expect(internalToken).toBeDefined();
+    expect(internalToken).not.toBe(bearer);
+    const verified = await verifyKiloTokenForResource(internalToken!, 'synthetic-legacy-secret', {
+      audience: 'cloud-agent-next',
+      mode: 'required',
+    });
+    expect(verified).toMatchObject({ kiloUserId: claims.sub, credentialExchange: false });
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses incorrect hosted scope, method, batch, client, and a revoked session before lookup', async () => {
+    const read = await mint({ client_id: 'kilo-cli' });
+    const write = await mint({ client_id: 'kilo-cli', scope: 'cloud-agent-next:sessions.write' });
+    const revoked = await mint({ client_id: 'kilo-cli', sid: FIXTURE_REVOKED_SESSION });
+    for (const [token, path, method, status] of [
+      [read, '/trpc/createHostedWorkspace', 'POST', 403],
+      [write, '/trpc/deleteWorktree', 'POST', 403],
+      [read, '/trpc/listHostedWorkspaces', 'POST', 403],
+      [read, '/trpc/listHostedWorkspaces?batch=1', 'GET', 403],
+      [read, '/trpc/listHostedWorkspaces,getSession?batch=1', 'GET', 403],
+      [read, '/trpc/getSession', 'GET', 403],
+      [await mint(), '/trpc/listHostedWorkspaces', 'GET', 401],
+      [revoked, '/trpc/listHostedWorkspaces', 'GET', 401],
+    ] as const) {
+      const { response, internalToken } = await request(token, { path, method });
+      expect(response.status, `${method} ${path}`).toBe(status);
+      expect(internalToken).toBeUndefined();
+    }
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('keeps a lookup outage retryable and admits the next request without changing credentials', async () => {
+    const token = await mint({ client_id: 'kilo-cli', scope: 'cloud-agent-next:sessions.write' });
+    vi.mocked(findKiloUserPepper).mockRejectedValueOnce(new Error('synthetic database outage'));
+    const operation = { path: '/trpc/refreshHostedWorkspacePullRequest', method: 'POST' };
+    const refused = await request(token, operation);
+    expect(refused.response.status).toBe(503);
+    expect(refused.internalToken).toBeUndefined();
+    const retried = await request(token, operation);
+    expect(retried.response.status).toBe(200);
+    expect(await retried.response.json()).toEqual({ userId: claims.sub, hasToken: true });
+  });
 
   it('uses only legacy admission for flag-off and for legacy-shaped bearers in dual', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({

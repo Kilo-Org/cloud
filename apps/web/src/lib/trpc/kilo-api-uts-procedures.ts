@@ -1,5 +1,5 @@
 import type { TRPCError } from '@trpc/server';
-import { utsScopeEntry } from '@kilocode/uts-contracts';
+import { KILO_CLI_CLIENT_ID, utsScopeEntry } from '@kilocode/uts-contracts';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import {
   AuthContextError,
@@ -41,6 +41,28 @@ const KILO_API_UTS_CLIENT_ENFORCED_SCOPES: ReadonlySet<KiloApiUtsScope> = new Se
   KILO_API_UTS_SCOPES.modelPreferencesRead,
   KILO_API_UTS_SCOPES.modelPreferencesWrite,
 ]);
+
+export function hostedRepositoryUtsPolicy(
+  method: string,
+  info: ControlPlaneRequestInfo
+): KiloApiUtsPolicy | undefined {
+  const call = info.calls?.[0];
+  if (
+    method === 'GET' &&
+    info.type === 'query' &&
+    info.calls?.length === 1 &&
+    (call?.path === 'cloudAgentNext.listGitHubRepositories' ||
+      call?.path === 'organizations.cloudAgentNext.listGitHubRepositories') &&
+    info.url?.pathname === `/api/trpc/${call.path}` &&
+    !info.url.searchParams.has('batch')
+  ) {
+    return {
+      scope: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+      requiresSession: true,
+      allowedClients: [KILO_CLI_CLIENT_ID],
+    };
+  }
+}
 
 /**
  * The UTS policy of one `/api/trpc` request, from its parsed procedure paths. A request with no

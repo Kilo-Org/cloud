@@ -30,6 +30,7 @@ import {
 import { runCloudAgentOutcomeCollection } from './telemetry/outcome-aggregate.js';
 import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
 import { authMiddleware, sessionReaderResourceMetadata } from './middleware/auth.js';
+import { hostedCliAuth } from './middleware/hosted-cli-auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { requestMethodAllowsBody } from './shared/http-proxy.js';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from './session-access.js';
@@ -842,6 +843,9 @@ async function routeToUserKiloFacade(
 }
 
 async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Response> {
+  const hosted = await hostedCliAuth(c, new URL(c.req.url));
+  if (hosted instanceof Response) return hosted;
+  if (hosted) return routeToUserKiloFacade(c, hosted.userId, hosted.token);
   const nextAuthSecret = await readCloudAgentNextSecret(
     c.env,
     'NEXTAUTH_SECRET',

@@ -1496,13 +1496,17 @@ async function resolveKiloApiBearer(
   // case is not refused.
   const routeOrganizationId =
     uts.organizationId === undefined ? null : canonicalOrganizationId(uts.organizationId);
+  const allowPersonal = uts.allowPersonalInOrganization === true && routeOrganizationId !== null;
   // Read the feed's workload token alongside verification, so a cold feed or bootstrap call does
   // not spend its deadline minting it. Scheduling only: the verifier below decides.
   if (prewarmsFeedToken(token)) verifierState.prewarmFeedToken(waitUntil);
   const verified = await transport.verifyKiloApiUtsBearer(
     verifierState.verifier,
     authorization,
-    { ...uts, ...(routeOrganizationId !== null && { organizationId: routeOrganizationId }) },
+    {
+      ...uts,
+      organizationId: allowPersonal ? undefined : (routeOrganizationId ?? uts.organizationId),
+    },
     waitUntil
   );
   if (!verified.ok) {
@@ -1537,7 +1541,8 @@ async function resolveKiloApiBearer(
   // personal route. Refused before any database read.
   const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
   if (
-    (org === null ? null : canonicalOrganizationId(org)) !== routeOrganizationId ||
+    (!(allowPersonal && org === null) &&
+      (org === null ? null : canonicalOrganizationId(org)) !== routeOrganizationId) ||
     (headerOrganizationId !== null &&
       canonicalOrganizationId(headerOrganizationId) !== routeOrganizationId)
   ) {

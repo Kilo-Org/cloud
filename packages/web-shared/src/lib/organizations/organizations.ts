@@ -1397,11 +1397,15 @@ export async function markOrganizationAsDeleted(
         .where(
           or(
             eq(organization_memberships.organization_id, organizationId),
-            and(
-              eq(organizations.id, organization.parent),
-              isNull(organizations.deleted_at),
-              inArray(organization_memberships.role, parentAccess)
-            )
+            ...(organization.parent === null
+              ? []
+              : [
+                  and(
+                    eq(organizations.id, organization.parent),
+                    isNull(organizations.deleted_at),
+                    inArray(organization_memberships.role, parentAccess)
+                  ),
+                ])
           )
         );
       // Each live child's stranded roster: its direct members and the deleted organization's

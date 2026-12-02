@@ -1,5 +1,5 @@
 import 'server-only';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, STS_UTS_PAT_LOOKUP, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
@@ -21,7 +21,7 @@ import {
 } from '@kilocode/verify';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { PAT_LOOKUP_TOKEN, httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
+import { httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
 
 /**
  * The UTS ports of this deployment's environment, shared by every web verifier of UTS tokens.
@@ -170,8 +170,8 @@ export function utsEnvironmentTransportFor(
       : utsPatLookupEnabled()
         ? httpsPatLookup(endpoints.issuer, () =>
             local
-              ? stsServiceTokenFrom(stsUrl, PAT_LOOKUP_TOKEN)
-              : stsServiceToken(stsEnvironment, PAT_LOOKUP_TOKEN)
+              ? stsServiceTokenFrom(stsUrl, STS_UTS_PAT_LOOKUP)
+              : stsServiceToken(stsEnvironment, STS_UTS_PAT_LOOKUP)
           )
         : null;
   return {

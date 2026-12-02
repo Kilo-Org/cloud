@@ -2,7 +2,6 @@ import 'server-only';
 import {
   PatLookupRequestSchema,
   UTS_PAT_LOOKUP_PATH,
-  UTS_PAT_LOOKUP_SCOPE,
   type PatLookupBinding,
 } from '@kilocode/uts-contracts';
 
@@ -12,9 +11,6 @@ import {
  * lookup deadline is passed into every call this module makes — the credential wait, the fetch and
  * the body read — so a hung hop is the verifier's 503 and never the platform's request limit.
  */
-
-/** The STS scope the lookup takes; the mint Worker maps that workload to its one PAT target. */
-export const PAT_LOOKUP_TOKEN = { audience: 'uts', scope: UTS_PAT_LOOKUP_SCOPE } as const;
 
 /** Longest answer this transport reads: a found record is a few hundred bytes. */
 const MAX_BODY_BYTES = 4_096;

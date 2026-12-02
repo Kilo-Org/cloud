@@ -46,6 +46,9 @@ export function rememberActivityRecovery(
     }
     assertOwner();
     const initial = await readCurrentScope();
+    if (Platform.OS === 'android' && dispatched.size > 0) {
+      forgetRetiredAndroidActivityTokens(dispatched);
+    }
     if (initial.isCurrent() && initial.ctx === undefined) {
       return;
     }
@@ -61,7 +64,6 @@ export function rememberActivityRecovery(
           : { kind: 'account', ctx: scope.ctx, isCurrent: scope.isCurrent };
       });
     } else {
-      forgetRetiredAndroidActivityTokens(dispatched);
       // Only the Android recovery path loads the native followed-card store.
       const { restoreFollowedSessionCardsFromStorage } =
         await import('@/glanceable-android/session-follow-storage');

@@ -8,7 +8,10 @@ import {
   type AdminStepUpState,
   type PrivilegedCredentialKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { isStaffStepUpEnabled, staffRefusalTrpcError } from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  isStaffStepUpEnabled,
+  staffRefusalTrpcError,
+} from '@kilocode/web-shared/lib/admin/admin-guard';
 import { runStepUpGuard, stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
 import {
   isOperationStepUpClass,

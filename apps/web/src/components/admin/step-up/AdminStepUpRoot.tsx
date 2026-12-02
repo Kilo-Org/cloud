@@ -20,7 +20,9 @@ export function AdminStepUpRoot({
   children: React.ReactNode;
 }) {
   const { status, isAdmin, hasStaffRole, family } = useBrowserViewer();
-  const active = stepUpEnabledForSession(family, enabled, staffFederationEnabled) &&
-    status === 'authenticated' && (family === 'uts' ? hasStaffRole : isAdmin);
+  const active =
+    stepUpEnabledForSession(family, enabled, staffFederationEnabled) &&
+    status === 'authenticated' &&
+    (family === 'uts' ? hasStaffRole : isAdmin);
   return <StepUpProvider active={active}>{children}</StepUpProvider>;
 }

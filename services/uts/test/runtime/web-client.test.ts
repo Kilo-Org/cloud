@@ -995,7 +995,13 @@ describe('browser-session API', () => {
     expect(limited.status).toBe(429);
     expect(await errorOf(limited)).toBe('slow_down');
     expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
-    const staff = await call(formRequest(path('staff-grant'), await fields('staff-grant', { client_ip: '192.0.2.4' }, handle)), web);
+    const staff = await call(
+      formRequest(
+        path('staff-grant'),
+        await fields('staff-grant', { client_ip: '192.0.2.4' }, handle)
+      ),
+      web
+    );
     expect(staff.status).toBe(403);
     expect((await call(formRequest(path('read'), await fields('read')), web)).status).toBe(200);
     tick += 61_000;

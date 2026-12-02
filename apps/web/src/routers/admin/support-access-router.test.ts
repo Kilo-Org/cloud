@@ -20,6 +20,9 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { createBearerCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
+import { rootRouter } from '@/routers/root-router';
 
 async function insertRequester(overrides: Parameters<typeof insertTestUser>[0] = {}) {
   return insertTestUser({
@@ -604,38 +607,62 @@ describe('support write step-up', () => {
     ).rejects.toThrow('Step-up must be enabled');
   });
 
-  test('ON with admin step-up on accepts write request, approval, and emergency issue with fresh proofs', async () => {
-    enableSupportAccessForStepUp(true);
-    setAdminStepUp(true);
-    const requester = await insertRequester();
-    const approver = await insertRequester();
-    const superadmin = await insertSuperadmin();
-    const { organization } = await orgWithOwner();
+  test.each(['nextauth', 'uts'] as const)(
+    'admits %s support request, approval, and emergency issue with fresh proofs',
+    async family => {
+      enableSupportAccessForStepUp(true);
+      setAdminStepUp(family === 'nextauth');
+      const requester = await insertRequester();
+      const approver = await insertRequester();
+      const superadmin = await insertSuperadmin();
+      const { organization } = await orgWithOwner();
+      const deployment =
+        family === 'uts'
+          ? jest.replaceProperty(process, 'env', {
+              ...process.env,
+              UTS_STAFF_FEDERATION_ENABLED: 'true',
+              VERCEL: '1',
+              ADMIN_ALLOWED_NETWORKS: '192.0.2.4',
+            })
+          : null;
+      resetAdminNetworkConfigForTest();
+      const createCaller = createCallerFactory(rootRouter);
+      const callerFor = async (user: typeof requester) => {
+        if (family === 'nextauth') return stepUpCaller(user.id, organization.id);
+        await grantFreshStepUp(user.id, organization.id);
+        return createCaller({
+          user,
+          credential: 'uts_session',
+          webSessionId: supportStepUpSessionId,
+          webSessionPepper: user.web_session_pepper,
+          headersList: new Headers({ 'x-vercel-forwarded-for': '192.0.2.4' }),
+          checkStaffGrant: async () => ({ kind: 'granted' }),
+        });
+      };
+      try {
+        const pending = await (await callerFor(requester)).admin.supportAccess.request({
+          organizationId: organization.id,
+          actionClass: 'support_write',
+          reason: 'fixing a broken organization setting',
+        });
+        expect(pending.status).toBe('pending');
 
-    const pending = await (
-      await stepUpCaller(requester.id, organization.id)
-    ).admin.supportAccess.request({
-      organizationId: organization.id,
-      actionClass: 'support_write',
-      reason: 'fixing a broken organization setting',
-    });
-    expect(pending.status).toBe('pending');
+        const approved = await (await callerFor(approver)).admin.supportAccess.approve({
+          grantId: pending.id,
+        });
+        expect(approved.status).toBe('active');
 
-    const approved = await (
-      await stepUpCaller(approver.id, organization.id)
-    ).admin.supportAccess.approve({
-      grantId: pending.id,
-    });
-    expect(approved.status).toBe('active');
-
-    const emergency = await (
-      await stepUpCaller(superadmin.id, organization.id)
-    ).admin.supportAccess.emergencyIssue({
-      organizationId: organization.id,
-      reason: 'production incident mitigation',
-    });
-    expect(emergency.status).toBe('active');
-  });
+        const emergency = await (await callerFor(superadmin)).admin.supportAccess.emergencyIssue({
+          organizationId: organization.id,
+          reason: 'production incident mitigation',
+        });
+        expect(emergency.status).toBe('active');
+      } finally {
+        deployment?.restore();
+        resetAdminNetworkConfigForTest();
+      }
+    }
+  );
 
   test('refuses a proof minted for another support write route', async () => {
     enableSupportAccessForStepUp(true);

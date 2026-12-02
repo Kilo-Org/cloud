@@ -142,7 +142,9 @@ function descriptorsJson(passkeys: readonly PasskeyDescriptor[]) {
 }
 
 /** A fresh challenge: 32 random bytes, and the SHA-256 the identity store keeps. */
-async function newChallenge(staff: boolean): Promise<{ value: Uint8Array<ArrayBuffer>; hash: Uint8Array }> {
+async function newChallenge(
+  staff: boolean
+): Promise<{ value: Uint8Array<ArrayBuffer>; hash: Uint8Array }> {
   const value = crypto.getRandomValues(new Uint8Array(32));
   return { value, hash: await sha256(`${staff ? 'staff:' : ''}${base64url(value)}`) };
 }
@@ -290,13 +292,7 @@ async function verifySignIn(
     sessionTokenHash,
   });
   if (read.outcome !== 'ok') return refused(read.outcome);
-  const result = await verifyAssertion(
-    body.response,
-    challenge.challenge,
-    read,
-    deps,
-    ceremony
-  );
+  const result = await verifyAssertion(body.response, challenge.challenge, read, deps, ceremony);
   if (result === null) {
     await store.recordPasskeyFailure(
       deps.config.environment,

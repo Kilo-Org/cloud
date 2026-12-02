@@ -808,8 +808,11 @@ describe('staff grants', () => {
     const { accountId, handle, sessionId } = await webSession();
     const organizationId = randomUUID();
     const companyConnection = randomUUID();
-    await owner.query(`INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-      VALUES ($1, $2, 'org_Company')`, [organizationId, companyConnection]);
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+      VALUES ($1, $2, 'org_Company')`,
+      [organizationId, companyConnection]
+    );
     const methods = options.methods ?? ['sso'];
     const sso = methods.includes('sso');
     await owner.query(
@@ -839,30 +842,48 @@ describe('staff grants', () => {
       const passkeyId = passkey.rows[0].id;
       if (options.passkeyAge === 0) {
         const { rows } = await owner.query<{ token_hash: Buffer }>(
-          'SELECT token_hash FROM uts.browser_sessions WHERE id = $1', [sessionId]
+          'SELECT token_hash FROM uts.browser_sessions WHERE id = $1',
+          [sessionId]
         );
         const sessionTokenHash = rows[0].token_hash;
         const challengeHash = randomBytes(32);
         const created = await signIn.createChallenge({
-          ceremony: 'step_up', challengeHash, rpId: 'localhost', sessionTokenHash, newUserHandle: null,
+          ceremony: 'step_up',
+          challengeHash,
+          rpId: 'localhost',
+          sessionTokenHash,
+          newUserHandle: null,
         });
         expect(created.outcome).toBe('created');
-        verify = () => signIn.completeStepUp({
-          environment, challengeHash, sessionTokenHash, passkeyId,
-          previousCount: BigInt(0), newCount: BigInt(1), backedUp: false,
-          staff: { organizationId, ip: '192.0.2.4' },
-        });
+        verify = () =>
+          signIn.completeStepUp({
+            environment,
+            challengeHash,
+            sessionTokenHash,
+            passkeyId,
+            previousCount: BigInt(0),
+            newCount: BigInt(1),
+            backedUp: false,
+            staff: { organizationId, ip: '192.0.2.4' },
+          });
       } else {
         const dedicated = !options.gateOnly && sso && (options.ssoAge ?? 0) <= 43_200;
         await owner.query(
           `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
              completed_at, expires_at, sso_auth_time, client_ip)
-           SELECT $1, $2, $3, $4, now() - ($5 * interval '1 second'),
+           SELECT $1, $2, $3::uts.step_up_purpose, $4, now() - ($5 * interval '1 second'),
              now() - ($5 * interval '1 second') + interval '5 minutes',
              CASE WHEN $3 = 'admin' THEN s.auth_time END,
              CASE WHEN $3 = 'admin' THEN '192.0.2.4'::inet END
            FROM uts.browser_sessions AS s WHERE s.id = $6`,
-          [accountId, proofSession, dedicated ? 'admin' : 'gate', passkeyId, options.passkeyAge, sessionId]
+          [
+            accountId,
+            proofSession,
+            dedicated ? 'admin' : 'gate',
+            passkeyId,
+            options.passkeyAge,
+            sessionId,
+          ]
         );
       }
     }
@@ -876,7 +897,9 @@ describe('staff grants', () => {
   }
 
   it('keeps the grant within the original passkey window and network, and honors session revocation', async () => {
-    const { issue, accountId, sessionId, handle, verify, organizationId } = await staffSession({ passkeyAge: 0 });
+    const { issue, accountId, sessionId, handle, verify, organizationId } = await staffSession({
+      passkeyAge: 0,
+    });
     await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
     if (!verify) throw new Error('missing staff ceremony');
     await expect(verify()).resolves.toMatchObject({ outcome: 'completed' });
@@ -887,10 +910,40 @@ describe('staff grants', () => {
     expect(issued.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 300_000);
     await expect(issue()).resolves.toEqual(issued);
     await expect(issue('192.0.2.5')).resolves.toEqual({ outcome: 'staff_proof_required' });
-    await owner.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [organizationId]);
+    await owner.query(`UPDATE uts.sso_connections SET status = 'inactive' WHERE org_id = $1`, [
+      organizationId,
+    ]);
     await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
     expect((await sessions.end(handleInput(handle))).outcome).toBe('ended');
     await expect(issue()).resolves.toEqual({ outcome: 'invalid_session' });
+  });
+
+  it('rechecks the handle after waiting for a concurrent rotation', async () => {
+    const { issue, sessionId } = await staffSession({ passkeyAge: 3 });
+    const observer = await db.connect();
+    await owner.query('BEGIN');
+    let pending: Promise<unknown> | undefined;
+    try {
+      await owner.query('UPDATE uts.browser_sessions SET handle_hash = $2 WHERE id = $1', [
+        sessionId,
+        sha256(token()),
+      ]);
+      const { rows } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      pending = issue();
+      let blocked = false;
+      for (let attempt = 0; attempt < 2_000 && !blocked; attempt += 1) {
+        const result = await observer.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+           AND $1 = ANY(pg_blocking_pids(pid))`,
+          [rows[0].pid]
+        );
+        blocked = result.rows.length > 0;
+      }
+      expect(blocked).toBe(true);
+    } finally {
+      await owner.query('COMMIT');
+    }
+    await expect(pending).resolves.toEqual({ outcome: 'invalid_session' });
   });
 
   it.each([

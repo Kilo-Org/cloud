@@ -68,8 +68,19 @@ import {
   startBrowserSignIn,
   type BrowserCallbackOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { adminProcedure, contextAuthRefusal, createCallerFactory, createTRPCContext, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { createBrowserBinding, publishBrowserAuthority, readBrowserAuthority, reserveBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  adminProcedure,
+  contextAuthRefusal,
+  createCallerFactory,
+  createTRPCContext,
+  createTRPCRouter,
+} from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createBrowserBinding,
+  publishBrowserAuthority,
+  readBrowserAuthority,
+  reserveBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
 import {
   getBrowserSessionState,
@@ -502,7 +513,9 @@ describe('staff authority', () => {
 
   test('scoped staff admission checks the operation target and claims the proof once', async () => {
     jest.replaceProperty(process, 'env', {
-      ...process.env, UTS_STAFF_FEDERATION_ENABLED: 'true', ADMIN_STEP_UP_ENABLED: 'false',
+      ...process.env,
+      UTS_STAFF_FEDERATION_ENABLED: 'true',
+      ADMIN_STEP_UP_ENABLED: 'false',
     });
     const admin = await insertTestUser({ is_admin: true });
     const issued = await callbackThroughUts(admin.id, { amr: ['sso'] });
@@ -513,10 +526,27 @@ describe('staff authority', () => {
     const initial = await readBrowserAuthority(binding, false);
     if (initial.kind !== 'initial') throw new Error('expected initial binding');
     const operation = randomUUID();
-    expect(await reserveBrowserAuthority(initial.authority.binding_hash, initial.authority.generation, operation, 'issue')).toBe(true);
-    const published = await publishBrowserAuthority(initial.authority, operation, {
-      generation: randomUUID(), family: 'uts', userId: admin.id, credential, expiresAt: issued.expiresAt,
-    }, false, binding);
+    expect(
+      await reserveBrowserAuthority(
+        initial.authority.binding_hash,
+        initial.authority.generation,
+        operation,
+        'issue'
+      )
+    ).toBe(true);
+    const published = await publishBrowserAuthority(
+      initial.authority,
+      operation,
+      {
+        generation: randomUUID(),
+        family: 'uts',
+        userId: admin.id,
+        credential,
+        expiresAt: issued.expiresAt,
+      },
+      false,
+      binding
+    );
     if (!published) throw new Error('expected scoped publication');
     const cookie = published.map(value => value.split(';')[0]).join('; ');
     requestWith(cookie);
@@ -527,44 +557,75 @@ describe('staff authority', () => {
     if (!ctx.user || !ctx.webSessionId) throw new Error('expected scoped UTS session');
     mockStaffNetworkClientAddress.mockReturnValue('192.0.2.4');
     uts.failNext(UTS_BROWSER_STAFF_GRANT_PATH, 200, {
-      grant_id: randomUUID(), subject: admin.id, session_id: ctx.webSessionId,
+      grant_id: randomUUID(),
+      subject: admin.id,
+      session_id: ctx.webSessionId,
       expires_at: Math.floor(Date.now() / 1000) + 60,
     });
-    const [passkey] = await db.insert(passkey_credentials).values({
-      kilo_user_id: admin.id, credential_id: randomUUID(), public_key: 'unused-public-key',
-    }).returning();
+    const [passkey] = await db
+      .insert(passkey_credentials)
+      .values({
+        kilo_user_id: admin.id,
+        credential_id: randomUUID(),
+        public_key: 'unused-public-key',
+      })
+      .returning();
     const userId = randomUUID();
     await db.insert(session_step_up_proofs).values({
-      kilo_user_id: admin.id, session_id_hash: hashWebSessionId(ctx.webSessionId), method: 'webauthn_uv',
-      passkey_credential_id: passkey.id, purpose: 'operation',
+      kilo_user_id: admin.id,
+      session_id_hash: hashWebSessionId(ctx.webSessionId),
+      method: 'webauthn_uv',
+      passkey_credential_id: passkey.id,
+      purpose: 'operation',
       action_binding_hash: hashStepUpBinding('sensitive_write', {
-        surface: 'trpc', route, method: 'mutation', target: { kind: 'user', id: userId },
+        surface: 'trpc',
+        route,
+        method: 'mutation',
+        target: { kind: 'user', id: userId },
       }),
-      verified_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60_000).toISOString(),
+      verified_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
     });
-    const createCaller = createCallerFactory(createTRPCRouter({
-      admin: createTRPCRouter({ users: createTRPCRouter({
-        resetAPIKey: adminProcedure.meta({ adminAudit: { kind: 'exempt', reason: 'fixture' } })
-          .input(z.object({ userId: z.uuid() })).mutation(() => ({ accepted: true })),
-      }) }),
-    }));
+    const createCaller = createCallerFactory(
+      createTRPCRouter({
+        admin: createTRPCRouter({
+          users: createTRPCRouter({
+            resetAPIKey: adminProcedure
+              .meta({ adminAudit: { kind: 'exempt', reason: 'fixture' } })
+              .input(z.object({ userId: z.uuid() }))
+              .mutation(() => ({ accepted: true })),
+          }),
+        }),
+      })
+    );
     const caller = createCaller(ctx);
-    await expect(caller.admin.users.resetAPIKey({ userId: randomUUID() })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller.admin.users.resetAPIKey({ userId: randomUUID() })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
     await expect(caller.admin.users.resetAPIKey({ userId })).resolves.toEqual({ accepted: true });
-    await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
     expect(uts.calls.filter(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toHaveLength(1);
     const originalEnv = process.env;
     process.env = { ...originalEnv, VERCEL: '1', ADMIN_ALLOWED_NETWORKS: '192.0.2.4' };
     resetAdminNetworkConfigForTest();
     try {
-      const outside = createCaller({ ...ctx, headersList: new Headers({ 'x-vercel-forwarded-for': '192.0.2.5' }) });
-      await expect(outside.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      const outside = createCaller({
+        ...ctx,
+        headersList: new Headers({ 'x-vercel-forwarded-for': '192.0.2.5' }),
+      });
+      await expect(outside.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
     } finally {
       process.env = originalEnv;
       resetAdminNetworkConfigForTest();
     }
     await db.update(kilocode_users).set({ is_admin: false }).where(eq(kilocode_users.id, admin.id));
-    await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({ message: 'Admin access required' });
+    await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
+      message: 'Admin access required',
+    });
   });
 });
 

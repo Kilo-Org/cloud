@@ -1,5 +1,10 @@
 jest.mock('@/components/auth/UtsSessionProvider', () => ({
-  useBrowserViewer: () => ({ status: mockSession.status, isAdmin: mockSession.data?.isAdmin }),
+  useBrowserViewer: () => ({
+    status: mockSession.status,
+    family: mockSession.family,
+    isAdmin: mockSession.family !== 'uts' && mockSession.data?.isAdmin,
+    hasStaffRole: mockSession.data?.isAdmin,
+  }),
 }));
 jest.mock('./StepUpProvider', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
@@ -23,7 +28,7 @@ type LinkedomModule = {
   parseHTML: (html: string) => { window: Record<string, any>; document: Document };
 };
 
-let mockSession: { status: string; data: { isAdmin: boolean } | null } = {
+let mockSession: { status: string; data: { isAdmin: boolean } | null; family?: 'uts' | 'nextauth' } = {
   status: 'loading',
   data: null,
 };
@@ -62,13 +67,14 @@ function StatefulChild() {
   );
 }
 
-function mount(enabled: boolean) {
+function mount(enabled: boolean, staffFederationEnabled = false) {
   const dom = installDom();
   const root = createRoot(dom.container);
   act(() => {
     root.render(
       React.createElement(AdminStepUpRoot, {
         enabled,
+        staffFederationEnabled,
         children: React.createElement(StatefulChild),
       })
     );
@@ -119,6 +125,17 @@ describe('AdminStepUpRoot', () => {
       'false'
     );
   });
+
+  it.each(['uts', 'nextauth'] as const)(
+    'enables the federation-only dialog for %s only when applicable',
+    family => {
+      mockSession = { status: 'authenticated', data: { isAdmin: true }, family };
+      mount(false, true);
+      expect(mounted?.container.querySelector('[data-active]')?.getAttribute('data-active')).toBe(
+        family === 'uts' ? 'true' : 'false'
+      );
+    }
+  );
 
   it('does not remount children when the session loads for an admin', async () => {
     mount(true);

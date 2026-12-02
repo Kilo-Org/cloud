@@ -786,7 +786,11 @@ type StaffGrantOutcome =
 
 export type StaffGrantCheck = (clientIp: string) => Promise<StaffGrantOutcome>;
 
-export function staffGrantCheck(setup: BrowserSessionSetup, handle: string, session: BrowserSession): StaffGrantCheck {
+export function staffGrantCheck(
+  setup: BrowserSessionSetup,
+  handle: string,
+  session: BrowserSession
+): StaffGrantCheck {
   let checked: { clientIp: string; result: Promise<StaffGrantOutcome> } | undefined;
   const check: StaffGrantCheck = async clientIp => {
     const answer = await setup.client.issueStaffGrant(handle, clientIp);

@@ -4,7 +4,11 @@ import * as z from 'zod';
 import { kilocode_users, support_access_grants } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
-import { adminProcedure, createTRPCRouter, requireStaffAuthority } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  adminProcedure,
+  createTRPCRouter,
+  requireStaffAuthority,
+} from '@kilocode/web-shared/lib/trpc/init';
 import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
@@ -65,7 +69,10 @@ async function dbUserIsSuperadmin(userId: string): Promise<boolean> {
 
 function requireSupportGrantStepUp(
   ctx: StaffAuthorityContext,
-  params: Pick<Parameters<typeof supportStepUpPort.requireFresh>[0], 'action' | 'actionClass' | 'organizationId'>
+  params: Pick<
+    Parameters<typeof supportStepUpPort.requireFresh>[0],
+    'action' | 'actionClass' | 'organizationId'
+  >
 ) {
   if (ctx.credential === 'uts_session') {
     return requireStaffAuthority(ctx, {

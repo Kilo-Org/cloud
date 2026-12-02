@@ -128,14 +128,12 @@ it('keeps Changes hidden through a rapid reselect of a previously readable sessi
       />
     </QueryClientProvider>
   );
-  let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
+  const mounted = Promise.withResolvers<TestRenderer.ReactTestRenderer>();
   await act(async () => {
-    renderer = TestRenderer.create(action('ses-a'));
+    mounted.resolve(TestRenderer.create(action('ses-a')));
     await flush();
   });
-  if (!renderer) {
-    throw new Error('Action did not mount');
-  }
+  const renderer = await mounted.promise;
   await waitFor(() => text(renderer.root).includes('agentChat.sessionChanges.viewChanges'));
   await act(async () => {
     renderer.update(action('ses-b'));
@@ -163,4 +161,3 @@ it('keeps Changes hidden through a rapid reselect of a previously readable sessi
     renderer.unmount();
   });
 });
-

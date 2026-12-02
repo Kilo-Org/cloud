@@ -37,9 +37,7 @@ export function PersonalSessionChangesAction({
     void (async () => {
       try {
         await queryClient.cancelQueries({ queryKey, exact: true });
-        if (lifetime.signal.aborted) {
-          return;
-        }
+        lifetime.signal.throwIfAborted();
         const result = await refetch();
         if (!lifetime.signal.aborted && result.isSuccess) {
           setGate(previous =>
@@ -50,7 +48,9 @@ export function PersonalSessionChangesAction({
         return;
       }
     })();
-    return () => lifetime.abort();
+    return () => {
+      lifetime.abort();
+    };
   }, [utsUserId, sessionId, queryClient, refetch, validationKey]);
 
   const validated = gate.key === validationKey && gate.validated;

@@ -68,7 +68,11 @@ export function enrollmentImportHandler(
         const receipt = await withIdentityStore(binding.connectionString, context, store =>
           store.maybeOne(
             {
-              text: 'SELECT * FROM uts.read_enrolled_bulk_import($1, $2)',
+              text: `SELECT subject, epoch,
+                source_version AS "sourceVersion",
+                snapshot_digest AS "snapshotDigest",
+                applied
+              FROM uts.read_enrolled_bulk_import($1, $2)`,
               values: [config.environment, parsed.data.subject],
             },
             AuthorityImportReceiptSchema

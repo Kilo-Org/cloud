@@ -236,6 +236,23 @@ describe('polling endpoint short-circuit guard', () => {
           expect.objectContaining({ error: 'Fly API 503' })
         );
       });
+
+      it('trusts cached DO state on STS failure without probing with the legacy credential', async () => {
+        const getStatus = vi.fn().mockResolvedValue(runningStatus);
+        const proxiedFn = vi.fn().mockResolvedValue(okPayload);
+        const getBundle = vi.fn().mockRejectedValue(new Error('STS unavailable'));
+        const env = Object.assign(envWith({ getStatus, [proxiedMethod]: proxiedFn }), {
+          PROVIDER_SECRETS_SOURCE: 'sts',
+          STS: { getBundle },
+        });
+
+        const response = await platform.request(path, {}, env);
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject(okPayload);
+        expect(getBundle).toHaveBeenCalled();
+        expect(fly.getMachine).not.toHaveBeenCalled();
+      });
     });
 
     describe('layer 2 is skipped when Fly state is not verifiable', () => {

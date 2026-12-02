@@ -927,10 +927,9 @@ async function checkInstanceRunningState(
     return { running: true };
   }
 
-  const apiToken = await readProviderSecret(env, 'FLY_API_TOKEN');
-  if (!apiToken) return { running: true };
-
   try {
+    const apiToken = await readProviderSecret(env, 'FLY_API_TOKEN');
+    if (!apiToken) return { running: true };
     const machine = await fly.getMachine({ apiToken, appName: flyAppName }, flyMachineId);
     if (machine.state !== 'started') {
       // Drift detected. DO will reconcile its cached state on the next

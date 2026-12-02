@@ -4,9 +4,12 @@ import type { InstanceMutableState } from '../../durable-objects/kiloclaw-instan
 import { DEFAULT_VOLUME_SIZE_GB } from '../../config';
 import { getNorthflankProviderState } from '../../durable-objects/kiloclaw-instance/state';
 import type { RuntimeSpec, InstanceProviderAdapter } from '../types';
-import { northflankClientConfig } from '../../northflank/config';
+import {
+  northflankClientConfig,
+  northflankIngressHeader,
+  resolveNorthflankPlan,
+} from '../../northflank/config';
 import { DEFAULT_INSTANCE_TIER, getTier } from '@kilocode/kiloclaw-instance-tiers';
-import { resolveNorthflankPlan } from '../../northflank/config';
 import {
   createDeploymentService,
   createProject,
@@ -526,17 +529,17 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async getRoutingTarget({ env, state }) {
-    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     const ingressHost = providerState.ingressHost;
     if (!ingressHost) {
       throw new Error('No Northflank ingress host for this instance');
     }
+    const { edgeHeaderName, edgeHeaderValue } = await northflankIngressHeader(env);
 
     return {
       origin: northflankOrigin(ingressHost),
       headers: {
-        [config.edgeHeaderName]: config.edgeHeaderValue,
+        [edgeHeaderName]: edgeHeaderValue,
       },
     };
   },

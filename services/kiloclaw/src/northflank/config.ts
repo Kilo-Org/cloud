@@ -54,13 +54,18 @@ function positiveIntegerEnv(
   return parsed;
 }
 
+export async function northflankIngressHeader(env: KiloClawEnv) {
+  const edgeHeaderValue = await readProviderSecret(env, 'NF_EDGE_HEADER_VALUE');
+  if (!edgeHeaderValue?.trim()) throw new Error('NF_EDGE_HEADER_VALUE is not configured');
+  return { edgeHeaderName: requiredEnv(env, 'NF_EDGE_HEADER_NAME'), edgeHeaderValue };
+}
+
 export async function getNorthflankConfig(env: KiloClawEnv): Promise<NorthflankConfig> {
-  const [apiToken, edgeHeaderValue] = await Promise.all([
+  const [apiToken, ingressHeader] = await Promise.all([
     readProviderSecret(env, 'NF_API_TOKEN'),
-    readProviderSecret(env, 'NF_EDGE_HEADER_VALUE'),
+    northflankIngressHeader(env),
   ]);
   if (!apiToken?.trim()) throw new Error('NF_API_TOKEN is not configured');
-  if (!edgeHeaderValue?.trim()) throw new Error('NF_EDGE_HEADER_VALUE is not configured');
   return {
     apiToken,
     apiBase: optionalEnv(env, 'NF_API_BASE') ?? NORTHFLANK_API_BASE,
@@ -82,8 +87,7 @@ export async function getNorthflankConfig(env: KiloClawEnv): Promise<NorthflankC
     storageAccessMode: optionalEnv(env, 'NF_STORAGE_ACCESS_MODE') ?? 'ReadWriteMany',
     volumeSizeMb: positiveIntegerEnv(env, 'NF_VOLUME_SIZE_MB', 10240),
     ephemeralStorageMb: positiveIntegerEnv(env, 'NF_EPHEMERAL_STORAGE_MB', 10240),
-    edgeHeaderName: requiredEnv(env, 'NF_EDGE_HEADER_NAME'),
-    edgeHeaderValue,
+    ...ingressHeader,
     imagePathTemplate: optionalEnv(env, 'NF_IMAGE_PATH_TEMPLATE'),
     imageCredentialsId: optionalEnv(env, 'NF_IMAGE_CREDENTIALS_ID'),
   };

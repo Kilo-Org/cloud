@@ -8,31 +8,25 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import type * as KiloTokenSigningModule from '@/lib/auth/kilo-token-signing';
-import type { ForgeAccountToken, ForgeBrowserSession } from './forge-token-mint';
+import type { ForgeBrowserSession } from './forge-token-mint';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
   const actual = jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server');
   return { ...actual, GIT_TOKEN_SERVICE_API_URL: 'https://git-token-service.example.test' };
 });
 
-const mockMint = jest.fn<
-  (session: ForgeBrowserSession, organizationId: string) => Promise<ForgeAccountToken>
->();
-const mockSignLegacy = jest.fn<(kiloUserId: string, options: unknown) => Promise<string>>(
-  async () => 'legacy-bounded-token'
-);
-jest.mock('@/lib/integrations/platforms/bitbucket/forge-token-mint', () => ({
-  mintForgeAccountToken: mockMint,
-}));
+jest.mock('./forge-token-mint', () => ({ mintForgeAccountToken: jest.fn() }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   ...jest.requireActual<typeof KiloTokenSigningModule>('@/lib/auth/kilo-token-signing'),
-  generateBoundedInternalServiceToken: mockSignLegacy,
+  generateBoundedInternalServiceToken: jest.fn(async () => 'legacy-bounded-token'),
 }));
 
-import { mintForgeAccountToken as probeMint } from './forge-token-mint';
+import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
+import { mintForgeAccountToken } from './forge-token-mint';
 import { primeBitbucketRepositoryCache } from './repository-cache';
 
-console.log('PROBE isMock=', jest.isMockFunction(probeMint), 'env=', process.env.GIT_FORGE_TOKEN_ISSUER);
+const mockMint = jest.mocked(mintForgeAccountToken);
+const mockSignLegacy = jest.mocked(generateBoundedInternalServiceToken);
 
 const WORKSPACE = {
   uuid: '123e4567-e89b-12d3-a456-426614174020',

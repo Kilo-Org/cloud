@@ -36,7 +36,10 @@ function main() {
   }
 
   const copies = [
-    [path.join(service, 'export', 'wrapper.mjs'), path.join(workerDirectory, 'export-wrapper.mjs')],
+    [
+      path.join(repository, 'scripts/secrets-migration/batch-copy/pages-export-wrapper.mjs'),
+      path.join(workerDirectory, 'export-wrapper.mjs'),
+    ],
     [
       path.join(repository, 'scripts/secrets-migration/batch-copy/secret-export.mjs'),
       path.join(workerDirectory, 'secret-export.mjs'),

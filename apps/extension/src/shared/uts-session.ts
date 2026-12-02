@@ -179,7 +179,7 @@ export function utsAccessToken(
   };
   const cached = live();
   if (cached !== undefined) {
-    return cached;
+    return Promise.resolve(cached);
   }
   return navigator.locks.request(utsSessionStore(target.environment), { signal }, async () => {
     const again = live();

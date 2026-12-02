@@ -1,5 +1,4 @@
 import { createTRPCClient, httpLink } from '@trpc/client';
-import type { createTRPCClient } from '@trpc/client';
 import type { MobileRouter } from '@kilocode/trpc/mobile';
 import { trpcScopeFor } from './account-credential';
 import type { AccountCredential } from './account-credential';

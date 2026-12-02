@@ -363,10 +363,10 @@ export const TicketRowSchema = z.strictObject({
   status: z.enum(enums.CODE_STATUSES),
   consumed_at: timestamp.nullable(),
   grant_id: uuid.nullable(),
-  web_session_id: uuid.nullable(),
   client_id: z.string(),
   org_id: uuid.nullable(),
   denied_audited_at: timestamp.nullable(),
+  web_session_id: uuid.nullable(),
 });
 
 export const WebauthnChallengeRowSchema = z.strictObject({

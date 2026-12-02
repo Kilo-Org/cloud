@@ -1,6 +1,7 @@
 import 'server-only';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, gt, lte, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import {
   uts_web_authority_intents,
   uts_web_authority_outbox,
@@ -22,13 +23,23 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
-import { webAuthorityEnabled, type UserAuthorityEvent } from './web-authority-outbox';
+import {
+  webAuthorityEnabled,
+  acquireWebAuthoritySenderFence,
+  type UserAuthorityEvent,
+} from './web-authority-outbox';
 import {
   runHeldWebOrganizationAuthorityMutation,
   type OrganizationAuthorityMutation,
 } from './web-organization-authority-hold';
 
 type Effect = AuthorityHoldPrepare['effects'][number];
+const HoldProgressSchema = z
+  .strictObject({
+    prepare: AuthorityHoldPrepareSchema,
+    acknowledged: z.number().int().nonnegative(),
+  })
+  .refine(progress => progress.acknowledged <= progress.prepare.effects.length);
 export type WebAuthorityHoldTransport = {
   ready: () => Promise<boolean>;
   command: (
@@ -176,6 +187,7 @@ export async function runHeldWebAuthorityMutation<Result>(
   if (!(await transport.ready())) throw new WebAuthorityHoldUnavailable();
   const lease = randomUUID();
   const request = await db.transaction(async tx => {
+    await acquireWebAuthoritySenderFence(tx);
     const plan = await mutation.plan(tx);
     if (!plan) return null;
     const [version] = await tx
@@ -250,7 +262,32 @@ export async function runHeldWebAuthorityMutation<Result>(
     .set({ phase: 'prepared', batch_digest: prepared.batch_digest })
     .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'reserved')));
   if (acknowledged.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
-  if (mutation.beforeApply) await mutation.beforeApply();
+  if (mutation.beforeApply) {
+    // The provider write is irreversible and happens outside the source
+    // transaction. Record custody first, so a failed or ambiguous call can
+    // never be claimed as "nothing happened" and aborted by recovery.
+    const fenced = await db
+      .update(uts_web_authority_intents)
+      .set({ recovery_required: true })
+      .where(
+        and(
+          owns,
+          leaseIsCurrent,
+          eq(uts_web_authority_intents.phase, 'prepared'),
+          eq(uts_web_authority_intents.recovery_required, false)
+        )
+      );
+    if (fenced.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
+    try {
+      await mutation.beforeApply();
+    } catch {
+      console.warn('[uts-web-authority] external reconciliation required', {
+        subject: mutation.subject,
+        intentId: request.intent_id,
+      });
+      throw new WebAuthorityHoldUnavailable();
+    }
+  }
   return db.transaction(async tx => {
     const actual = await mutation.plan(tx);
     if (!actual || mutationDigest(actual) !== request.mutation_digest)
@@ -299,7 +336,7 @@ export async function runHeldWebAuthorityMutation<Result>(
       .where(subjectVersion(mutation.subject));
     await tx
       .update(uts_web_authority_intents)
-      .set({ phase: 'committed', due_at: sql`clock_timestamp()` })
+      .set({ phase: 'committed', due_at: sql`clock_timestamp()`, recovery_required: false })
       .where(owns);
     return result.value;
   });
@@ -336,9 +373,22 @@ export async function drainWebAuthorityHold(transport = production) {
   if (!webAuthorityHoldEnabled() || (transport === production && !isProduction()))
     return 'disabled';
   const row = await claimIntent();
-  if (!row) return 'idle';
+  if (!row) {
+    const [custody] = await db
+      .select({ subject: uts_web_authority_intents.subject })
+      .from(uts_web_authority_intents)
+      .where(eq(uts_web_authority_intents.recovery_required, true))
+      .limit(1);
+    if (!custody) return 'idle';
+    console.warn('[uts-web-authority] external reconciliation required', {
+      subject: custody.subject,
+    });
+    return 'external_reconciliation_required';
+  }
   const owns = intentOwner(row.intent_id, row.lease_id);
-  const request = AuthorityHoldPrepareSchema.safeParse(row.request).data;
+  const progress = HoldProgressSchema.safeParse(row.request).data;
+  const request = progress?.prepare ?? AuthorityHoldPrepareSchema.safeParse(row.request).data;
+  let acknowledged = progress?.acknowledged ?? 0;
   if (!request || request.intent_id !== row.intent_id || request.subject !== row.subject)
     return 'failed';
   const terminal = row.phase === 'committed' ? 'committed' : 'aborted';
@@ -370,11 +420,19 @@ export async function drainWebAuthorityHold(transport = production) {
     ) {
       let sent = true;
       if (terminal === 'committed') {
-        for (const effect of request.effects.slice(status.applied_count)) {
-          if (!(await transport.effect(effect))) {
+        // The receiver advances its applied counter before publishing to the
+        // revocation feed. Only an endpoint acknowledgement advances our cursor.
+        while (acknowledged < request.effects.length) {
+          if (!(await transport.effect(request.effects[acknowledged]))) {
             sent = false;
             break;
           }
+          acknowledged++;
+          const saved = await db
+            .update(uts_web_authority_intents)
+            .set({ request: { prepare: request, acknowledged } })
+            .where(owns);
+          if (saved.rowCount !== 1) return 'lost_lease';
         }
       }
       if (sent) {

@@ -91,14 +91,10 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
         actor
       ),
     ] as const;
-    const apply = async (tx: DrizzleTransaction, subject?: string) => {
+    const apply = async (tx: DrizzleTransaction, subject: string, capture = false) => {
       const deletedProviders = await tx
         .delete(user_auth_provider)
-        .where(
-          subject === undefined
-            ? appleKey
-            : and(appleKey, eq(user_auth_provider.kilo_user_id, subject))
-        )
+        .where(and(appleKey, eq(user_auth_provider.kilo_user_id, subject)))
         .returning({ kilo_user_id: user_auth_provider.kilo_user_id });
       if (deletedProviders.length === 0) return [];
 
@@ -127,7 +123,7 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
               isNull(device_refresh_tokens.consumed_at)
             )
           );
-        if (subject === undefined) await enqueueUserAuthority(tx, kilo_user_id, ...effects);
+        if (capture) await enqueueUserAuthority(tx, kilo_user_id, ...effects);
       }
       return [...new Set(deletedProviders.map(provider => provider.kilo_user_id))];
     };
@@ -142,6 +138,16 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
         ? ((await runHeldWebAuthorityMutation({
             subject: candidate.id,
             async plan(tx) {
+              // Account recovery locks the user row before the provider rows.
+              // Take the same order here: the source transaction later updates
+              // the user, so provider-first could deadlock against it before
+              // either reservation rejects the other.
+              const [account] = await tx
+                .select({ id: kilocode_users.id })
+                .from(kilocode_users)
+                .where(eq(kilocode_users.id, candidate.id))
+                .for('update');
+              if (!account) return null;
               const [current] = await tx
                 .select({
                   id: user_auth_provider.kilo_user_id,
@@ -159,7 +165,15 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
               return { value, effects: value.length === 1 ? effects : [] };
             },
           })) ?? [])
-        : await db.transaction(apply);
+        : await db.transaction(async tx => {
+            const [account] = await tx
+              .select({ id: kilocode_users.id })
+              .from(user_auth_provider)
+              .innerJoin(kilocode_users, eq(kilocode_users.id, user_auth_provider.kilo_user_id))
+              .where(appleKey)
+              .for('update', { of: kilocode_users });
+            return account ? apply(tx, account.id, true) : [];
+          });
     logExceptInTest(`Removed apple auth provider for sub=${sub} (${type})`);
     return unlinkedAccountsWithEmail(unlinkedUserIds);
   }

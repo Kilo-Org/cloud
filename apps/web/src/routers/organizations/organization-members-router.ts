@@ -382,6 +382,23 @@ export const organizationsMembersRouter = createTRPCRouter({
         nextRole: role,
       });
 
+      // The decision above used an unlocked read. The held plan locks the
+      // membership and rechecks the same authority against the locked role, so
+      // a target promoted to owner before the plan cannot be demoted by an
+      // admin who was cleared only for the former role.
+      const authorizeLockedRole = async (lockedRole: OrganizationRole) => {
+        if (lockedRole !== targetMember.role) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Member role changed; retry the operation',
+          });
+        }
+        await requireOwnerAuthority(ctx, organizationId, {
+          currentRole: lockedRole,
+          nextRole: role,
+        });
+      };
+
       return runElevatedOrganizationWrite(
         ctx,
         {
@@ -399,6 +416,7 @@ export const organizationsMembersRouter = createTRPCRouter({
           const updatedUserEmail = updatedUser?.google_user_email || 'unknown';
 
           const updateResult = await updateUserRoleInOrganization(organizationId, memberId, role, {
+            authorization: { actorId: user.id, check: authorizeLockedRole },
             async afterUpdate(tx) {
               await createAuditLog({
                 action: 'organization.member.change_role',

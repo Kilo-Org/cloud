@@ -6,6 +6,7 @@ import { eq, sql } from 'drizzle-orm';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   organizations,
+  uts_web_authority_outbox,
   uts_web_authority_versions,
   uts_web_organization_authority_intents as intents,
 } from '@kilocode/db/schema';
@@ -15,7 +16,10 @@ import {
   createOrganizationAuthorityHoldTransport,
   drainWebOrganizationAuthorityHold,
   runHeldWebOrganizationAuthorityMutation,
+  requiresWebOrganizationAuthorityHold,
+  assertNoHeldOrganizationAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-organization-authority-hold';
+import { enqueueOrganizationAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 const proof = process.env.UTS_WEB_ORG_AUTHORITY_LOCAL_RECEIVER === 'on' ? describe : describe.skip;
 const issuer = 'http://127.0.0.1:8806/';
@@ -181,4 +185,70 @@ proof('Web organization authority state against signed UTS HTTP', () => {
         .where(eq(organizations.id, organizationId))
     ).toEqual([{ name: 'Synthetic held organization' }]);
   }, 15_000);
+});
+
+describe('organization authority keys', () => {
+  const held = randomUUID();
+  const unheld = randomUUID();
+  const previousEnv = {
+    scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
+    outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
+  };
+
+  beforeAll(async () => {
+    process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    await db.insert(uts_web_authority_versions).values([
+      { stream: 'organization', subject: held, source_version: 10, hold_required: true },
+      { stream: 'organization', subject: unheld, source_version: 5, hold_required: false },
+    ]);
+  });
+
+  afterAll(async () => {
+    for (const [key, value] of [
+      ['UTS_WEB_AUTHORITY_SCRUB', previousEnv.scrub],
+      ['UTS_WEB_AUTHORITY_OUTBOX', previousEnv.outbox],
+    ] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await db
+      .delete(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.stream, 'organization'));
+    await db.delete(uts_web_authority_versions).where(eq(uts_web_authority_versions.subject, held));
+    await db
+      .delete(uts_web_authority_versions)
+      .where(eq(uts_web_authority_versions.subject, unheld));
+  });
+
+  it('treats both UUID spellings as one held organization', async () => {
+    await expect(requiresWebOrganizationAuthorityHold(held.toUpperCase())).resolves.toBe(true);
+    await expect(
+      db.transaction(tx => assertNoHeldOrganizationAuthority(tx, [held.toUpperCase()]))
+    ).rejects.toThrow('paused');
+    await expect(
+      db.transaction(tx => assertNoHeldOrganizationAuthority(tx, [unheld]))
+    ).resolves.toBeUndefined();
+  });
+
+  it('enqueues an organization under the canonical key', async () => {
+    await db.transaction(tx =>
+      enqueueOrganizationAuthority(tx, unheld.toUpperCase(), {
+        kind: 'sso-organization',
+        body: { actor: 'system:fixture', domain: null, released: true },
+      })
+    );
+    await expect(
+      db
+        .select({ subject: uts_web_authority_outbox.subject })
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, unheld.toUpperCase()))
+    ).resolves.toEqual([]);
+    await expect(
+      db
+        .select({ subject: uts_web_authority_outbox.subject })
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, unheld))
+    ).resolves.toEqual([{ subject: unheld }]);
+  });
 });

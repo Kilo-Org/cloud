@@ -329,9 +329,9 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
         workos_organization_id: result.workosOrganizationId,
         settled_sso:
           effect.kind === 'bootstrap'
-            ? [mutation.organizationId, nextVersion, null, 'optional', [], []]
+            ? [organizationId, nextVersion, null, 'optional', [], []]
             : [
-                mutation.organizationId,
+                organizationId,
                 nextVersion,
                 effect.workos_connection_ids.length > 0 ? effect.workos_organization_id : null,
                 effect.enforcement,

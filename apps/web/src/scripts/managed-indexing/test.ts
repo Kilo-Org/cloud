@@ -6,7 +6,7 @@ import pLimit from 'p-limit';
 import { decodeJwt } from 'jose';
 import { KILO_API_INDEXING_SCOPES, UtsAccessTokenClaimsSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { streamChunks } from '../../lib/managed-index-chunking';
+import { streamIndexedChunks } from '../../lib/managed-index-chunking';
 
 type ManifestResponse = {
   organizationId: string | null;
@@ -32,27 +32,27 @@ type UploadResult =
   | { success: false; error: string };
 
 /**
- * A search probe built from an actual chunk's own words, chunked with the server's own
- * `streamChunks`, so the required search hit proves the fixture's code is findable rather
- * than depending on sample queries. Null when no chunk the server would index — lines over
- * its size limit are skipped there, so they are skipped here too — carries enough text.
+ * A search probe built from the exact text the server indexes for an actual chunk — the
+ * shared `streamIndexedChunks` path decodes, chunks and truncates the sent bytes exactly
+ * as the upload route does — so the required search hit proves the fixture's code is
+ * findable rather than depending on sample queries. Null when no indexed chunk carries
+ * enough searchable text.
  */
-export async function fixtureProbe(content: string): Promise<string | null> {
-  const stream = new ReadableStream<string>({
+export async function fixtureProbe(bytes: Uint8Array): Promise<string | null> {
+  const stream = new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(content);
+      controller.enqueue(bytes);
       controller.close();
     },
   });
-  for await (const chunk of streamChunks(stream, {
+  for await (const { text } of streamIndexedChunks(stream, {
     filePath: 'probe',
     organizationId: 'probe',
     projectId: 'probe',
     gitBranch: 'probe',
     isBaseBranch: true,
   })) {
-    if (chunk.codeChunk.length === 0) continue;
-    const words = chunk.codeChunk.match(/[A-Za-z][A-Za-z0-9_]{2,}/g) ?? [];
+    const words = text.match(/[A-Za-z][A-Za-z0-9_]{2,}/g) ?? [];
     if (words.length >= 4) return words.slice(0, 12).join(' ');
   }
   return null;
@@ -279,7 +279,7 @@ async function uploadFile(
       success: true,
       chunksProcessed: data.chunksProcessed,
       fileHash,
-      probe: await fixtureProbe(fileContent.toString('utf8')),
+      probe: await fixtureProbe(fileContent),
     };
   } catch (error) {
     return {

@@ -299,8 +299,9 @@ const EXCEPTIONS = {
     pins: ['KILO_API_BENCHMARK_CATALOG_SCOPE', 'KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE'],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-case-inference.ts': {
-    reason: sharedWeb,
-    signals: { primitive: 1 },
+    reason: `${sharedWeb}: checks the legacy bearer or verifies the scoped benchmark workload`,
+    signals: { primitive: 1, 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-usage-receipts.ts': {
     reason: sharedWeb,

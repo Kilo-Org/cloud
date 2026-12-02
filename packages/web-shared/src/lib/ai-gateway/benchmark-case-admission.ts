@@ -92,7 +92,11 @@ export function readBenchmarkAssignment(
     response: benchmarkRefusalResponse('assignment_invalid', false),
   });
   const encoded = headers.get(BENCHMARK_ASSIGNMENT_HEADER);
-  if (!encoded || encoded.length > MAX_ENCODED_ASSIGNMENT_LENGTH || !/^[A-Za-z0-9_-]+$/.test(encoded))
+  if (
+    !encoded ||
+    encoded.length > MAX_ENCODED_ASSIGNMENT_LENGTH ||
+    !/^[A-Za-z0-9_-]+$/.test(encoded)
+  )
     return invalid();
 
   let decoded: unknown;

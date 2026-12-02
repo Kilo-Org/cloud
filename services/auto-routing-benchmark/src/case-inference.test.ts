@@ -199,11 +199,14 @@ describe('case inference handler', () => {
 
   it('forwards the assignment with STS only to the canonical gateway and does not follow redirects', async () => {
     gatewayReplies = [sse()];
-    const response = await handleCaseInference(deps({ gatewayToken: async () => 'service-token' }), {
-      api: 'chat/completions',
-      request: await request(),
-      db,
-    });
+    const response = await handleCaseInference(
+      deps({ gatewayToken: async () => 'service-token' }),
+      {
+        api: 'chat/completions',
+        request: await request(),
+        db,
+      }
+    );
     expect(response.status).toBe(200);
     expect(upstream).toEqual([
       {
@@ -243,7 +246,11 @@ describe('case inference handler', () => {
             return 'service-token';
           },
         }),
-        { api: 'chat/completions', request: new Request(await request(), { signal: abort.signal }), db }
+        {
+          api: 'chat/completions',
+          request: new Request(await request(), { signal: abort.signal }),
+          db,
+        }
       );
       expect(response.ok).toBe(false);
       expect(upstream).toHaveLength(0);

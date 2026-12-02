@@ -108,7 +108,9 @@ export function rebuildBenchmarkProxyRequest(
   });
 }
 
-async function authenticateCaseInference(request: Request): Promise<BenchmarkAssignmentVerification> {
+async function authenticateCaseInference(
+  request: Request
+): Promise<BenchmarkAssignmentVerification> {
   const unavailable = (): BenchmarkAssignmentVerification => ({
     ok: false,
     response: benchmarkRefusalResponse('admission_unavailable', true),

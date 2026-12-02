@@ -341,7 +341,10 @@ describe('STS scope registry', () => {
         scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
       },
       'ai-gateway': {
-        scopes: ['ai-gateway:auto-routing.denied-models.read', 'ai-gateway:benchmark-case.inference'],
+        scopes: [
+          'ai-gateway:auto-routing.denied-models.read',
+          'ai-gateway:benchmark-case.inference',
+        ],
       },
       'auto-routing-benchmark': {
         scopes: [
@@ -546,11 +549,7 @@ describe('STS scope registry', () => {
       'ai-gateway',
       STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
     ],
-    [
-      'ai-gateway:benchmark-case.inference',
-      'ai-gateway',
-      STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
-    ],
+    ['ai-gateway:benchmark-case.inference', 'ai-gateway', STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE],
     [
       'auto-routing-benchmark:client-eval.execute',
       'auto-routing-benchmark',

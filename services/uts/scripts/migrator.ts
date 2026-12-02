@@ -44,18 +44,56 @@ export async function loadMigrations(dir: string = MIGRATIONS_DIR): Promise<Migr
 }
 
 async function recordedChecksums(client: pg.Client): Promise<Map<string, string>> {
+  const { rows } = await client.query<{ present: boolean }>(
+    `SELECT pg_catalog.to_regclass('uts_migrations.applied') IS NOT NULL AS present`
+  );
+  if (!rows[0]?.present) return new Map();
   const result = await client.query<{ name: string; checksum: string }>(
-    'SELECT name, checksum FROM uts_migrations.applied ORDER BY name'
+    'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"'
   );
   return new Map(result.rows.map(row => [row.name, row.checksum]));
 }
 
+function appliedPrefixLength(
+  migrations: readonly Migration[],
+  recorded: ReadonlyMap<string, string>
+): number {
+  const known = new Set(migrations.map(migration => migration.name));
+  for (const name of recorded.keys()) {
+    if (!known.has(name)) {
+      throw new MigrationStateError(`Applied migration ${name} has no file`);
+    }
+  }
+
+  for (const [index, migration] of migrations.entries()) {
+    if (index === recorded.size) break;
+    const checksum = recorded.get(migration.name);
+    if (checksum === undefined) {
+      throw new MigrationStateError(
+        `Migration ${migration.name} sorts before an applied migration; add new files at the end`
+      );
+    }
+    if (checksum !== migration.checksum) {
+      throw new MigrationStateError(`Migration ${migration.name} changed after it was applied`);
+    }
+  }
+  return recorded.size;
+}
+
 export async function applyMigrations(
   client: pg.Client,
-  migrations: readonly Migration[]
+  migrations: readonly Migration[],
+  approvePending: (names: readonly string[]) => boolean = () => true
 ): Promise<MigrationRun> {
-  await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
+  await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
   try {
+    const prefixLength = appliedPrefixLength(migrations, await recordedChecksums(client));
+    const alreadyApplied = migrations.slice(0, prefixLength).map(({ name }) => name);
+    const pending = migrations.slice(prefixLength);
+    if (!approvePending(pending.map(({ name }) => name)) || pending.length === 0) {
+      return { alreadyApplied, applied: [] };
+    }
+
     await client.query('CREATE SCHEMA IF NOT EXISTS uts_migrations');
     await client.query(
       `CREATE TABLE IF NOT EXISTS uts_migrations.applied (
@@ -65,29 +103,7 @@ export async function applyMigrations(
        )`
     );
 
-    const recorded = await recordedChecksums(client);
-    const known = new Set(migrations.map(migration => migration.name));
-    for (const name of recorded.keys()) {
-      if (!known.has(name)) {
-        throw new MigrationStateError(`Applied migration ${name} has no file`);
-      }
-    }
-
-    const run: MigrationRun = { applied: [], alreadyApplied: [] };
-    for (const migration of migrations) {
-      const checksum = recorded.get(migration.name);
-      if (checksum !== undefined) {
-        if (checksum !== migration.checksum) {
-          throw new MigrationStateError(`Migration ${migration.name} changed after it was applied`);
-        }
-        run.alreadyApplied.push(migration.name);
-        continue;
-      }
-      if (run.alreadyApplied.length < recorded.size) {
-        throw new MigrationStateError(
-          `Migration ${migration.name} sorts before an applied migration; add new files at the end`
-        );
-      }
+    for (const migration of pending) {
       await client.query('BEGIN');
       try {
         await client.query(migration.sql);
@@ -102,10 +118,13 @@ export async function applyMigrations(
         await client.query('ROLLBACK');
         throw error;
       }
-      run.applied.push(migration.name);
     }
-    return run;
+    const recorded = await recordedChecksums(client);
+    if (appliedPrefixLength(migrations, recorded) !== migrations.length) {
+      throw new MigrationStateError('The migration ledger does not contain every migration');
+    }
+    return { alreadyApplied, applied: [...recorded.keys()].slice(prefixLength) };
   } finally {
-    await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]);
+    await client.query('SELECT pg_catalog.pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]);
   }
 }

@@ -1,26 +1,101 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 import pg from 'pg';
 import { z } from 'zod';
-import { operatorClientConfig } from './connection';
+import { isLoopbackHost, operatorClientConfig } from './connection';
 import { applyMigrations, loadMigrations } from './migrator';
 
-/**
- * Applies pending identity-store migrations.
- * `UTS_MIGRATION_DATABASE_URL` connects as the database's admin login, directly or through the
- * Supabase session pooler (session mode, port 5432), never through Hyperdrive or the transaction
- * pooler. A host other than loopback needs `sslmode=verify-full` and `sslrootcert` set to the
- * Supabase CA, `Supabase Root 2021 CA` (see `connection.ts`).
- */
+const targetSchema = z.strictObject({
+  projectRef: z.string().regex(/^[a-z0-9]{20}$/),
+  caSha256: z.string().regex(/^[a-f0-9]{64}$/),
+});
 
-const environment = z
-  .object({ UTS_MIGRATION_DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }) })
-  .parse(process.env);
+function pinnedConnection(url: URL, targetFile: string): pg.ClientConfig {
+  const target = targetSchema.parse(JSON.parse(readFileSync(targetFile, 'utf8')));
+  if (
+    url.hostname !== `db.${target.projectRef}.supabase.co` ||
+    (url.port !== '' && url.port !== '5432') ||
+    url.username !== 'postgres' ||
+    url.pathname !== '/postgres' ||
+    !url.password ||
+    url.hash ||
+    url.searchParams.getAll('sslmode').length !== 1 ||
+    url.searchParams.get('sslmode') !== 'verify-full' ||
+    url.searchParams.getAll('sslrootcert').length !== 1
+  ) {
+    throw new Error('Database URL does not match the pinned target');
+  }
+  return operatorClientConfig(url.href, path => {
+    const ca = readFileSync(path);
+    if (createHash('sha256').update(ca).digest('hex') !== target.caSha256) {
+      throw new Error('Database CA does not match the pinned digest');
+    }
+    return ca.toString('utf8');
+  });
+}
 
-const client = new pg.Client(operatorClientConfig(environment.UTS_MIGRATION_DATABASE_URL));
-await client.connect();
+let failure = 'Invalid migration arguments or database connection policy.';
 try {
-  const run = await applyMigrations(client, await loadMigrations());
-  for (const name of run.alreadyApplied) console.log(`already applied ${name}`);
-  for (const name of run.applied) console.log(`applied ${name}`);
-} finally {
-  await client.end();
+  const { values } = parseArgs({
+    options: {
+      local: { type: 'boolean' },
+      expect: { type: 'string' },
+      apply: { type: 'boolean' },
+    },
+  });
+  const url = new URL(z.string().parse(process.env.UTS_MIGRATION_DATABASE_URL));
+  const expected = values.expect === '' ? [] : values.expect?.split(',');
+  if (values.local ? !isLoopbackHost(url) || expected !== undefined || values.apply : !expected) {
+    throw new Error('Invalid migration mode');
+  }
+  const config = values.local
+    ? operatorClientConfig(url.href)
+    : pinnedConnection(url, z.string().min(1).parse(process.env.UTS_MIGRATION_TARGET_FILE));
+
+  failure = 'Could not load migration files.';
+  const migrations = await loadMigrations();
+  failure = 'Could not establish the required database connection.';
+  const client = new pg.Client({
+    ...config,
+    options: '-c search_path=public',
+    connectionTimeoutMillis: 10_000,
+  });
+  client.on('error', () => {
+    console.error('The database connection was lost. Check the ledger before retrying.');
+    process.exitCode = 1;
+  });
+  try {
+    await client.connect();
+    failure = 'Migration did not complete. Check the ledger before retrying.';
+    if (!values.local) {
+      const { rows } = await client.query<{ writable: boolean }>(
+        `SELECT NOT pg_catalog.pg_is_in_recovery()
+            AND pg_catalog.current_setting('transaction_read_only') = 'off' AS writable`
+      );
+      if (!rows[0]?.writable) {
+        failure = 'The pinned database is not a writable primary.';
+        throw new Error(failure);
+      }
+    }
+    const run = await applyMigrations(client, migrations, pending => {
+      if (!expected) return true;
+      for (const name of pending) console.log(`pending ${name}`);
+      if (pending.length !== expected.length || pending.some((name, i) => name !== expected[i])) {
+        console.error('Pending migrations do not match the expected ordered list.');
+        process.exitCode = 1;
+        return false;
+      }
+      return values.apply === true;
+    });
+    if (values.local) {
+      for (const name of run.alreadyApplied) console.log(`already applied ${name}`);
+    }
+    for (const name of run.applied) console.log(`applied ${name}`);
+  } finally {
+    await client.end();
+  }
+} catch {
+  console.error(failure);
+  process.exitCode = 1;
 }

@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fixture=$(mktemp -d)
+name="uts-migration-gate-${fixture##*.}"
+image=postgres:17.12
+project=abcdefghijklmnopqrst
+other_project=tsrqponmlkjihgfedcba
+host="db.$project.supabase.co"
+other_host="db.$other_project.supabase.co"
+password=$(openssl rand -hex 24)
+
+cleanup() {
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  docker network rm "$name" >/dev/null 2>&1 || true
+  rm -rf "$fixture"
+}
+trap cleanup EXIT
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$host" \
+  -addext "subjectAltName=DNS:$host" -keyout "$fixture/server.key" \
+  -out "$fixture/server.crt" 2>/dev/null
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Unrelated test CA' \
+  -keyout "$fixture/unrelated.key" -out "$fixture/unrelated.crt" 2>/dev/null
+chmod 600 "$fixture/server.key"
+docker run --rm --pull never --network none -v "$fixture:/tls" "$image" \
+  chown 999:999 /tls/server.key
+docker network create --internal "$name" >/dev/null
+docker run --detach --pull never --network "$name" --name "$name" \
+  --env "POSTGRES_PASSWORD=$password" \
+  -v "$fixture/server.key:/tls/server.key:ro" -v "$fixture/server.crt:/tls/server.crt:ro" \
+  "$image" -c ssl=on -c ssl_cert_file=/tls/server.crt -c ssl_key_file=/tls/server.key >/dev/null
+
+fixture_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
+# Route the two synthetic project names to the loopback-only test environment without disabling
+# TLS hostname verification or letting this test resolve any real host.
+cat >"$fixture/dns.cjs" <<'JS'
+require('node:dns').lookup = (name, options, callback) => {
+  if (![process.env.FIXTURE_HOST, process.env.FIXTURE_OTHER_HOST].includes(name)) {
+    throw new Error('Unexpected fixture hostname');
+  }
+  const address = process.env.FIXTURE_IP;
+  if (options.all) callback(null, [{ address, family: 4 }]);
+  else callback(null, address, 4);
+};
+JS
+
+query() {
+  docker exec -e "PGPASSWORD=$password" -e "PGHOST=$host" -e PGHOSTADDR=127.0.0.1 \
+    -e PGSSLMODE=verify-full -e PGSSLROOTCERT=/tls/server.crt "$name" \
+    psql -XAt -v ON_ERROR_STOP=1 -U postgres -d postgres -c "$1"
+}
+for ((attempt = 0; attempt < 50; attempt++)); do
+  if docker exec "$name" pg_isready --quiet --host 127.0.0.1 --username postgres; then break; fi
+  sleep 0.2
+done
+[[ $(query 'SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()') == t ]]
+
+write_target() {
+  local digest
+  digest=$(sha256sum "$2")
+  printf '{"projectRef":"%s","caSha256":"%s"}\n' "$1" "${digest%% *}" >"$3"
+}
+write_target "$project" "$fixture/server.crt" "$fixture/target.json"
+write_target "$project" "$fixture/unrelated.crt" "$fixture/unrelated-ca.json"
+write_target "$other_project" "$fixture/server.crt" "$fixture/other-project.json"
+
+run_gate() {
+  local target=$1 endpoint=$2 ca=$3
+  shift 3
+  FIXTURE_IP="$fixture_ip" FIXTURE_HOST="$host" FIXTURE_OTHER_HOST="$other_host" \
+    UTS_MIGRATION_TARGET_FILE="$target" \
+    UTS_MIGRATION_DATABASE_URL="postgres://postgres:$password@$endpoint/postgres?sslmode=verify-full&sslrootcert=$ca" \
+    node --require "$fixture/dns.cjs" --import tsx scripts/migrate.ts "$@"
+}
+
+gate() {
+  run_gate "$fixture/target.json" "$host" "$fixture/server.crt" "$@"
+}
+
+refuses() {
+  local label=$1 message=$2 expected_stdout=$3
+  shift 3
+  if "$@" >"$fixture/stdout" 2>"$fixture/stderr"; then
+    echo "Expected refusal: $label" >&2
+    return 1
+  fi
+  diff -u "$expected_stdout" "$fixture/stdout"
+  diff -u <(printf '%s\n' "$message") "$fixture/stderr"
+  printf 'PASS %s\n' "$label"
+}
+
+LC_ALL=C printf '%s\n' migrations/*.sql | LC_ALL=C sort | cut -d/ -f2 >"$fixture/names"
+expected=$(paste -sd, "$fixture/names")
+sed 's/^/pending /' "$fixture/names" >"$fixture/pending"
+sed 's/^/applied /' "$fixture/names" >"$fixture/applied"
+policy_error='Invalid migration arguments or database connection policy.'
+tls_error='Could not establish the required database connection.'
+list_error='Pending migrations do not match the expected ordered list.'
+
+refuses 'missing pin file' "$policy_error" /dev/null \
+  run_gate "$fixture/missing.json" "$host" "$fixture/server.crt" "--expect=$expected" --apply
+refuses 'wrong host even on the same server' "$policy_error" /dev/null \
+  run_gate "$fixture/target.json" "$other_host" "$fixture/server.crt" "--expect=$expected" --apply
+refuses 'wrong CA file digest' "$policy_error" /dev/null \
+  run_gate "$fixture/target.json" "$host" "$fixture/unrelated.crt" "--expect=$expected" --apply
+refuses 'server certificate not signed by the pinned CA' "$tls_error" /dev/null \
+  run_gate "$fixture/unrelated-ca.json" "$host" "$fixture/unrelated.crt" "--expect=$expected" --apply
+refuses 'server certificate does not cover the pinned hostname' "$tls_error" /dev/null \
+  run_gate "$fixture/other-project.json" "$other_host" "$fixture/server.crt" "--expect=$expected" --apply
+refuses 'unexpected pending migrations' "$list_error" "$fixture/pending" gate --expect= --apply
+
+gate "--expect=$expected" >"$fixture/stdout"
+diff -u "$fixture/pending" "$fixture/stdout"
+[[ $(query "SELECT to_regnamespace('uts_migrations') IS NULL AND to_regnamespace('uts') IS NULL") == t ]]
+echo 'PASS dry run prints the ordered list without creating the ledger or applying SQL'
+
+gate "--expect=$expected" --apply >"$fixture/stdout"
+diff -u <(cat "$fixture/pending" "$fixture/applied") "$fixture/stdout"
+while IFS= read -r migration; do
+  digest=$(sha256sum "migrations/$migration")
+  printf '%s|%s\n' "$migration" "${digest%% *}"
+done <"$fixture/names" >"$fixture/expected-ledger"
+query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+diff -u "$fixture/expected-ledger" "$fixture/ledger"
+echo 'PASS exact apply and ledger readback'
+
+refuses 'stale list after apply' "$list_error" /dev/null gate "--expect=$expected" --apply
+gate --expect= --apply >"$fixture/stdout"
+diff -u /dev/null "$fixture/stdout"
+echo 'PASS explicit empty pending list is a no-op'

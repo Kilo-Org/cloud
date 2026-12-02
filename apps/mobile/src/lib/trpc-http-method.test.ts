@@ -112,33 +112,24 @@ describe('tRPC HTTP method', () => {
   });
 });
 
-it('uses the restored incumbent until cutover and never sends a legacy batch across it', async () => {
+it('never sends a held legacy credential and routes only hosted procedures', async () => {
   vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'uts');
   onTestFinished(() => {
     vi.unstubAllEnvs();
   });
   vi.resetModules();
   const { trpcClient: client } = await import('./trpc');
-  const { setActiveToken, clearActiveToken } = await import('./auth/token-owner');
-  const { bumpAuthEpoch } = await import('./auth/auth-epoch');
+  const { setActiveToken } = await import('./auth/token-owner');
   hostedWire.mockResolvedValue(Response.json([{ result: { data: { id: 'fixture-account' } } }]));
 
   setActiveToken('fixture-incumbent', Date.now() + 600_000);
-  await client.user.getMe.query();
-  expect(lastRequest().url).toBe('https://api.example.com/api/trpc/user.getMe');
-  expect(new Headers(lastRequest().init.headers).get('Authorization')).toBe(
-    'Bearer fixture-incumbent'
-  );
-
-  const queued = client.kiloPass.getState.query();
-  bumpAuthEpoch();
-  clearActiveToken();
-  await expect(queued).rejects.toMatchObject({ cause: { code: 'superseded' } });
   await expect(client.user.getMe.query()).resolves.toEqual({ id: 'fixture-account' });
+  // A route the hosted link does not serve is refused locally: no request is
+  // dispatched and the held legacy bearer reaches no transport.
   await expect(client.kiloPass.getState.query()).rejects.toMatchObject({
     cause: { code: 'route_not_available' },
   });
-  expect(capturedRequests).toHaveLength(1);
+  expect(capturedRequests).toHaveLength(0);
   expect(hostedWire).toHaveBeenCalledExactlyOnceWith(
     'http://localhost:3000/api/trpc/user.getMe?batch=1',
     expect.objectContaining({

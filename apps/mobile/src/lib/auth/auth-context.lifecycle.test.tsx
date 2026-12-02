@@ -16,6 +16,7 @@ import {
   CHAT_BACKENDS_KEY,
   ORGANIZATION_PERSONAL_STORAGE_KEY,
   REFRESH_TOKEN_KEY,
+  TOKEN_EXPIRES_AT_KEY,
 } from '@/lib/storage-keys';
 import { PROFILE_SCOPE } from './uts-config';
 import { type AuthSignOutCause } from './sign-out-telemetry';

@@ -105,11 +105,11 @@ describe('native remote credential', () => {
     expect(mocks.refresh).not.toHaveBeenCalled();
   });
 
-  it('serves the incumbent before reconnect and the managed grant after the owner changes', async () => {
+  it('never serves a detected legacy credential, only the managed grant', async () => {
     mocks.hosted = true;
     setActiveToken('fixture-incumbent', null);
-    await expect(nativeRemoteCredential(1)).resolves.toBe('native-device-token');
-    expect(mocks.sessionSync).not.toHaveBeenCalled();
+    await expect(nativeRemoteCredential(1)).resolves.toBe('session-sync-credential');
+    expect(mocks.token).not.toHaveBeenCalled();
     clearActiveToken();
     mocks.epoch = 2;
     await expect(nativeRemoteCredential(2)).resolves.toBe('session-sync-credential');

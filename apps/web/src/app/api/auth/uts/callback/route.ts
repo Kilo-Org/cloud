@@ -192,7 +192,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 303,
         location: outcome.location,
-        setCookies: [...setCookies, ...outcome.setCookies.slice(1, 2)],
+        setCookies: [...setCookies, ...outcome.setCookies.slice(1)],
       });
     }
     case 'retry':

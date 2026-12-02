@@ -98,7 +98,7 @@ async function startWithBinding() {
 }
 
 /** The start route, a fake UTS sign-in, and the callback; the browser's cookies afterwards. */
-async function signIn(userId: string) {
+async function signIn(userId: string, ...priorCookies: string[]) {
   const { started, binding } = await startWithBinding();
   const transaction = firstPair(started.headers.getSetCookie()[0]);
   const { verifier } = JSON.parse(
@@ -117,7 +117,10 @@ async function signIn(userId: string) {
   });
   const completed = await callback(
     new NextRequest(`${REDIRECT_URI}?${query}`, {
-      headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      headers: {
+        cookie: [binding, transaction, ...priorCookies].join('; '),
+        'sec-fetch-site': 'cross-site',
+      },
     })
   );
   const issued = completed.headers.getSetCookie().map(firstPair);
@@ -247,22 +250,30 @@ describe('UTS browser session routes', () => {
     expect(conflicting.headers.getSetCookie()).toEqual([]);
   });
 
-  test('the callback publishes the scoped authority and binding cookies; a forged state does not', async () => {
+  test('the callback publishes the scoped session and retires legacy cookies only on success', async () => {
     const user = await insertTestUser();
-    const { completed, transaction, authority, binding } = await signIn(user.id);
+    const legacy = ['next-auth.session-token', 'next-auth.session-token.0'];
+    const { completed, transaction, authority, binding } = await signIn(
+      user.id,
+      ...legacy.map(name => `${name}=fixture`),
+      'unrelated-cookie=keep'
+    );
     expect(completed.status).toBe(303);
     expect(completed.headers.get('Location')).toBe(`${APP}/profile`);
     const cookies = completed.headers.getSetCookie();
-    expect(cookies).toHaveLength(3);
+    expect(cookies).toHaveLength(5);
     expect(firstPair(cookies[0] ?? '')).toBe(authority);
     expect(firstPair(cookies[1] ?? '')).toBe(binding);
     expect(cookies[2]).toBe(`${pairName(transaction)}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
+    expect(cookies.slice(3)).toEqual(
+      legacy.map(name => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`)
+    );
     expect(cookies[0]).toContain('HttpOnly');
     expect(cookies[0]).toContain('SameSite=Lax');
 
     const forged = await callback(
       new NextRequest(`${REDIRECT_URI}?code=x&state=${'y'.repeat(43)}&iss=${uts.issuer}`, {
-        headers: { cookie: transaction },
+        headers: { cookie: `${transaction}; next-auth.session-token=fixture` },
       })
     );
     expect(forged.status).toBe(400);

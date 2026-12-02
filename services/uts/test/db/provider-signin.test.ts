@@ -15,6 +15,7 @@ import {
 import { newAccountId } from '../../src/signin/flows';
 import type { NetworkContext } from '../../src/signin/store';
 import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import { renewReadiness } from './readiness';
 
 /**
  * The provider, SSO and email sign-in functions (migrations 0009 and 0018) through the Worker's
@@ -534,7 +535,7 @@ describe('WorkOS SSO', () => {
     });
     expect(result).toEqual({ outcome: 'started', workosConnectionId: connection });
     const intentId = randomUUID();
-    await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+    await renewReadiness(owner, environment);
     const prepare = await app.query<{ outcome: string; batch_digest: string }>(
       'SELECT * FROM uts.organization_authority_hold($1, $2, $3)',
       [
@@ -614,7 +615,7 @@ describe('WorkOS SSO', () => {
       const newDomain = changed === 'domain' ? `new-${oldDomain}` : oldDomain;
       const newConnection = changed === 'connection' ? `conn_${randomUUID()}` : oldConnection;
       const holdSql = 'SELECT * FROM uts.organization_authority_hold($1, $2, $3)';
-      await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+      await renewReadiness(owner, environment);
       const prepared = await app.query<{ batch_digest: string; outcome: string }>(holdSql, [
         environment,
         'web',

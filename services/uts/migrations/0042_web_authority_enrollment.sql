@@ -68,7 +68,8 @@ BEGIN
     AND NOT account.credential_recovery_required
     AND account.credential_import_version = p_source_version
     AND account.status_version = p_source_version AND account.email_version = p_source_version;
-  IF NOT FOUND OR EXISTS (SELECT 1 FROM uts.subject_tombstones AS tombstone WHERE tombstone.subject = p_subject)
+  IF NOT FOUND OR EXISTS (SELECT 1 FROM uts.subject_tombstones AS tombstone WHERE tombstone.subject = p_subject
+      AND (tombstone.reason = 'account_deleted' OR tombstone.source_version >= p_source_version))
     OR EXISTS (SELECT 1 FROM uts.pending_mailbox_moves AS move WHERE move.subject = p_subject)
     OR uts.web_authority_subject_is_staged(p_subject)
     OR EXISTS (SELECT 1 FROM uts.authority_holds AS hold WHERE hold.subject = p_subject AND hold.state IN ('prepared', 'committed'))

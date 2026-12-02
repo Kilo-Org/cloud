@@ -815,6 +815,8 @@ describe('functions', () => {
       { routine: 'take_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'verify_email_code', grantee: 'uts_app' },
       { routine: 'web_authority_enrollment_checkpoint', grantee: 'uts_app' },
+      { routine: 'web_authority_import_permit', grantee: 'uts_app' },
+      { routine: 'web_authority_readiness_state', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
     ]);
   });

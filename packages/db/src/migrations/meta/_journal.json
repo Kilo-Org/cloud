@@ -2850,6 +2850,13 @@
       "when": 1796208144207,
       "tag": "0406_uts_web_authority_intents",
       "breakpoints": true
+    },
+    {
+      "idx": 407,
+      "version": "7",
+      "when": 1796222990364,
+      "tag": "0407_uts_web_authority_sender_fence",
+      "breakpoints": true
     }
   ]
 }

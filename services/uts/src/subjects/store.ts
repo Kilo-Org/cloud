@@ -269,6 +269,7 @@ const BULK_BASE_PROVIDERS: Readonly<Record<string, true>> = {
 };
 
 const ReadinessRowSchema = z.object({ ready: z.boolean() });
+const PermitRowSchema = z.object({ admitted: z.boolean() });
 
 /** Every subject statement over one identity-store connection. */
 export function identityStoreSubjects(
@@ -343,6 +344,21 @@ export function identityStoreSubjects(
         return readiness.ready
           ? { outcome: 'refused', error: 'unsupported_provider' }
           : { outcome: 'not_ready' };
+      }
+      // The enrollment reservation permits the import. Check it before provider
+      // continuity I/O, so an unreserved or expired batch item is refused without
+      // reading sign-in secrets; the import transaction rechecks it.
+      if (enrollment !== undefined) {
+        const permit =
+          additionalBulkProviders === undefined
+            ? undefined
+            : await one(
+                'SELECT uts.web_authority_import_permit($1, $2, $3, $4) AS admitted',
+                [environment, request.app_user_id, enrollment.epoch, request.source_version],
+                PermitRowSchema
+              );
+        if (permit?.admitted !== true)
+          return { outcome: 'refused', error: 'enrollment_not_admitted' };
       }
       // Only the route-validated exact mailbox replay may omit a provider mailbox here; SQL 0035
       // still attests the inbox and strongest evidence. Any other replay keeps the ordinary proof.

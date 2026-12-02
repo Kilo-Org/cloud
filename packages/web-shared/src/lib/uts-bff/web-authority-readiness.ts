@@ -15,7 +15,11 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { sendUtsAuthorityHeartbeat } from './account-operator';
-import { lockWebAuthoritySenderFence } from './web-authority-outbox';
+import {
+  armWebAuthoritySenderFence,
+  clearWebAuthoritySenderFence,
+  lockWebAuthoritySenderFence,
+} from './web-authority-outbox';
 
 const subjectScopes = new Set(
   Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope)
@@ -54,6 +58,16 @@ export async function withWebAuthorityReadiness<T>(
 ): Promise<T | undefined> {
   if (signal.aborted) return;
   await verifyScopes();
+  // The cutoff comes from the primary clock, and the window is durable before
+  // the request can leave this process: a writer still honors it if this
+  // process dies while UTS may accept the renewal.
+  const { rows: window } = await db.execute<{ accept_by: string }>(sql`
+    SELECT (floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
+      + ${UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - 2 * UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS})::text AS accept_by
+  `);
+  const acceptBy = Number(window[0]?.accept_by);
+  if (!Number.isSafeInteger(acceptBy) || acceptBy <= 0) return;
+  await armWebAuthoritySenderFence(acceptBy + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS);
   return db.transaction(async tx => {
     await lockWebAuthoritySenderFence(tx);
     const exclude = (
@@ -70,16 +84,28 @@ export async function withWebAuthorityReadiness<T>(
       ) AS settled, txid_current()::text AS generation
     `);
     const state = rows[0];
-    if (!state?.settled || signal.aborted) return;
-    const accept_by =
-      Date.now() + UTS_WEB_HEARTBEAT_MAX_WINDOW_MS - UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS;
-    const result = await heartbeat(signal, { accept_by, generation: Number(state.generation) });
+    if (!state?.settled || signal.aborted) {
+      await clearWebAuthoritySenderFence(tx);
+      return;
+    }
+    const result = await heartbeat(signal, {
+      accept_by: acceptBy,
+      generation: Number(state.generation),
+    });
     if (result === undefined) {
       // A lost response cannot prove the receiver did not renew. Never release
       // the writer fence while that in-flight renewal could still be fresh.
-      await sleep(Math.max(0, accept_by + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS - Date.now()));
+      await sleep(Math.max(0, acceptBy + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS - Date.now()));
     }
-    if (result !== 'accepted' || signal.aborted || Date.now() >= accept_by) return;
-    return guarded();
+    const { rows: timely } = await tx.execute<{ open: boolean }>(sql`
+      SELECT clock_timestamp() < to_timestamp(${acceptBy} / 1000.0) AS open
+    `);
+    if (result !== 'accepted' || signal.aborted || timely[0]?.open !== true) {
+      await clearWebAuthoritySenderFence(tx);
+      return;
+    }
+    const value = await guarded();
+    await clearWebAuthoritySenderFence(tx);
+    return value;
   });
 }

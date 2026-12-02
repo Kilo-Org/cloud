@@ -547,6 +547,7 @@ export const SubjectOperationRowSchema = z.strictObject({
   expires_at: timestamp,
   credential_target_ref: sha256.nullable(),
   credential_recovery_required: z.boolean(),
+  policy_digest: sha256.nullable(),
 });
 
 export const SubjectTombstoneRowSchema = z.strictObject({

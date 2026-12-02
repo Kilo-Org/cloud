@@ -27,8 +27,9 @@ CREATE TABLE uts.authority_hold_chunks (
   PRIMARY KEY (intent_id, effect_offset)
 );
 
-ALTER TABLE uts.authority_hold_effects DROP CONSTRAINT authority_hold_effects_position_check;
-ALTER TABLE uts.authority_hold_effects ADD CHECK (position BETWEEN 1 AND 4096);
+-- The widened effect bound is applied by 0044 in its own transaction. This
+-- migration must never hold the effects and readiness exclusive locks at once:
+-- a fresh prepare takes those relations in the opposite order. See 0044.
 
 CREATE FUNCTION uts.lock_web_authority_intent(p_intent uuid) RETURNS void
 LANGUAGE sql SET search_path = pg_catalog, pg_temp
@@ -450,7 +451,8 @@ BEGIN
   IF admission.epoch = p_epoch AND admission.source_version = p_source_version
     AND admission.request_id = p_request_id AND admission.receipt_digest = digest THEN RETURN true; END IF;
   IF admission.applied OR EXISTS (SELECT 1 FROM uts.accounts WHERE id = p_subject)
-    OR EXISTS (SELECT 1 FROM uts.subject_tombstones WHERE subject = p_subject)
+    OR EXISTS (SELECT 1 FROM uts.subject_tombstones WHERE subject = p_subject
+      AND (reason = 'account_deleted' OR source_version >= p_source_version))
     OR NOT EXISTS (SELECT 1 FROM uts.web_authority_bootstrap_receipts AS receipt
       WHERE receipt.environment = p_environment AND receipt.subject = p_subject AND receipt.epoch = p_epoch
         AND receipt.source_version = p_source_version AND receipt.request_id = p_request_id
@@ -483,7 +485,8 @@ BEGIN
     AND p_source_version BETWEEN 0 AND 9007199254740991 AND octet_length(digest) = 32);
   PERFORM uts.lock_subject(p_subject);
   IF NOT uts.bulk_import_ready(p_environment, false)
-    OR EXISTS (SELECT 1 FROM uts.subject_tombstones WHERE subject = p_subject)
+    OR EXISTS (SELECT 1 FROM uts.subject_tombstones WHERE subject = p_subject
+      AND (reason = 'account_deleted' OR source_version >= p_source_version))
     OR EXISTS (SELECT 1 FROM uts.pending_mailbox_moves WHERE subject = p_subject)
     OR EXISTS (SELECT 1 FROM uts.authority_holds WHERE subject = p_subject AND state = 'prepared')
     OR EXISTS (SELECT 1 FROM uts.authority_hold_plans WHERE subject = p_subject AND next_offset < total_effects)
@@ -558,6 +561,8 @@ CREATE TRIGGER subject_tombstones_clear_web_import_admission
 AFTER INSERT ON uts.subject_tombstones FOR EACH ROW WHEN (NEW.reason = 'account_deleted')
 EXECUTE FUNCTION uts.clear_deleted_web_import_admission();
 
+ALTER TABLE uts.subject_operations ADD COLUMN policy_digest uts.sha256;
+
 CREATE FUNCTION uts.sync_sso_organization_exact(
   p_environment text, p_operation_id uuid, p_org_id uuid, p_workos_organization_id text,
   p_workos_connection_ids text[], p_domains text[], p_enforcement uts.sso_enforcement,
@@ -565,7 +570,14 @@ CREATE FUNCTION uts.sync_sso_organization_exact(
 ) RETURNS TABLE (outcome text, error text, exact boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
-DECLARE stored_version bigint;
+DECLARE
+  stored_version bigint;
+  normalized_policy bytea := sha256(convert_to(jsonb_build_object(
+    'org', p_org_id,
+    'workos_organization_id', p_workos_organization_id,
+    'workos_connection_ids', to_jsonb(ARRAY(SELECT id FROM unnest(p_workos_connection_ids) AS id ORDER BY id COLLATE "C")),
+    'domains', to_jsonb(ARRAY(SELECT id FROM unnest(p_domains) AS id ORDER BY id COLLATE "C")),
+    'enforcement', p_enforcement::text)::text, 'UTF8'));
 BEGIN
   PERFORM uts.lock_organization_authority_domains(p_org_id, p_domains);
   IF EXISTS (SELECT 1 FROM uts.web_organization_authority_holds AS hold WHERE hold.org_id = p_org_id AND hold.state = 'prepared') THEN
@@ -580,10 +592,18 @@ BEGIN
     FROM uts.sync_sso_organization(p_environment, p_operation_id, p_org_id, p_workos_organization_id,
       p_workos_connection_ids, p_domains, p_enforcement, p_actor, p_workload, p_source_version) AS result;
   END IF;
+  -- A freshly applied operation binds the policy it carried, in the same
+  -- transaction. A replay must match the stored receipt: rewriting the digest
+  -- would let a changed policy or a cleared receipt read as exact.
+  IF outcome = 'applied' THEN
+    UPDATE uts.subject_operations AS receipt SET policy_digest = normalized_policy
+    WHERE receipt.operation_id = p_operation_id AND receipt.operation = 'sso_organization_sync'
+      AND receipt.target = p_org_id::text AND receipt.source_version = p_source_version;
+  END IF;
   exact := outcome IN ('applied', 'already_applied') AND EXISTS (
     SELECT 1 FROM uts.subject_operations AS receipt WHERE receipt.operation_id = p_operation_id
       AND receipt.operation = 'sso_organization_sync' AND receipt.target = p_org_id::text
-      AND receipt.source_version = p_source_version
+      AND receipt.source_version = p_source_version AND receipt.policy_digest = normalized_policy
   ) AND EXISTS (
     SELECT 1 FROM uts.org_sso_policies AS policy WHERE policy.org_id = p_org_id
       AND policy.event_version = p_source_version AND policy.enforcement = p_enforcement
@@ -613,7 +633,7 @@ ALTER TABLE uts.web_authority_readiness ADD COLUMN generation bigint NOT NULL DE
   CHECK (generation BETWEEN 0 AND 9007199254740991);
 
 CREATE FUNCTION uts.renew_web_authority_readiness(p_environment text, p_accept_by bigint, p_generation bigint)
-RETURNS boolean
+RETURNS TABLE (ready boolean, generation bigint, fresh_until_ms bigint)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
@@ -629,13 +649,103 @@ BEGIN
   ON CONFLICT (environment) DO NOTHING;
   SELECT * INTO STRICT prior FROM uts.web_authority_readiness WHERE environment = p_environment FOR UPDATE;
   IF cutoff <= clock_timestamp() OR cutoff > clock_timestamp() + interval '15250 milliseconds'
-    OR p_generation < prior.generation THEN RETURN false; END IF;
-  IF p_generation = prior.generation THEN RETURN cutoff = prior.fresh_until; END IF;
+    OR p_generation < prior.generation THEN
+    RETURN QUERY SELECT false, prior.generation,
+      floor(extract(epoch FROM prior.fresh_until) * 1000)::bigint;
+    RETURN;
+  END IF;
+  IF p_generation = prior.generation THEN
+    RETURN QUERY SELECT prior.fresh_until = cutoff, prior.generation,
+      floor(extract(epoch FROM prior.fresh_until) * 1000)::bigint;
+    RETURN;
+  END IF;
   -- A transaction stalled after this update can commit late, but cannot extend freshness past the cutoff.
   UPDATE uts.web_authority_readiness SET fresh_until = cutoff, generation = p_generation
   WHERE environment = p_environment;
-  RETURN true;
+  RETURN QUERY SELECT true, p_generation, p_accept_by;
 END
 $$;
 REVOKE ALL ON FUNCTION uts.renew_web_authority_readiness(text, bigint, bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION uts.renew_web_authority_readiness(text, bigint, bigint) TO uts_app;
+
+-- The committed state a heartbeat answer must be judged by, read after the
+-- renewal transaction committed. `fresh` is false once the stored cutoff has
+-- passed, whatever the answering process's clock said.
+CREATE FUNCTION uts.web_authority_readiness_state(p_environment text, p_generation bigint)
+RETURNS TABLE (fresh boolean, generation bigint, fresh_until_ms bigint)
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT ready.fresh_until > clock_timestamp(), ready.generation,
+    floor(extract(epoch FROM ready.fresh_until) * 1000)::bigint
+  FROM uts.web_authority_readiness AS ready
+  WHERE ready.environment = p_environment AND ready.generation = p_generation
+$$;
+REVOKE ALL ON FUNCTION uts.web_authority_readiness_state(text, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION uts.web_authority_readiness_state(text, bigint) TO uts_app;
+
+-- The legacy heartbeat writer published 150 seconds of freshness with no
+-- generation check. It is retired with this cutover, and any freshness an
+-- in-flight legacy call already published is invalidated.
+CREATE OR REPLACE FUNCTION uts.bulk_import_ready(p_environment text, p_heartbeat boolean) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF p_heartbeat THEN
+    RAISE EXCEPTION 'the legacy readiness writer is retired' USING ERRCODE = '42501';
+  END IF;
+  RETURN EXISTS (
+    SELECT 1 FROM uts.web_authority_readiness AS ready
+    WHERE ready.environment = p_environment AND ready.fresh_until > clock_timestamp()
+  );
+END
+$$;
+REVOKE ALL ON FUNCTION uts.bulk_import_ready(text, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION uts.bulk_import_ready(text, boolean) TO uts_app;
+
+UPDATE uts.web_authority_readiness SET fresh_until = '-infinity';
+
+-- The enrollment reservation is the permit for an enrolled import. Check it
+-- before provider continuity I/O, so a batch item without a live reservation is
+-- refused without reading sign-in secrets; the import transaction rechecks it.
+CREATE FUNCTION uts.web_authority_import_permit(
+  p_environment text, p_subject text, p_epoch uuid, p_source_version bigint
+) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM uts.web_authority_import_admissions AS slot
+    WHERE slot.environment = p_environment AND slot.subject = p_subject
+      AND slot.epoch = p_epoch AND slot.source_version = p_source_version
+      AND slot.expires_at > clock_timestamp()
+  )
+$$;
+REVOKE ALL ON FUNCTION uts.web_authority_import_permit(text, text, uuid, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION uts.web_authority_import_permit(text, text, uuid, bigint) TO uts_app;
+
+-- A staged multipart plan must fence the common importer too: chunk zero can be
+-- staged for an absent subject before the rest of the plan arrives.
+CREATE OR REPLACE FUNCTION uts.import_account(
+  p_environment text, p_workload text, p_app_user_id text, p_primary_email text,
+  p_status uts.account_status, p_identities jsonb, p_sso_authority jsonb, p_passkeys jsonb,
+  p_rp_id text, p_source_version bigint
+) RETURNS TABLE (outcome text, error text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  PERFORM uts.lock_subject(p_app_user_id);
+  IF NOT uts.organization_authority_unheld((p_sso_authority->>'app_organization_id')::uuid) THEN
+    RAISE EXCEPTION 'Web organization authority is being changed' USING ERRCODE = '40001';
+  END IF;
+  PERFORM uts.assert_unheld_authority_domain(p_primary_email);
+  IF EXISTS (SELECT 1 FROM uts.authority_holds AS hold WHERE hold.subject = p_app_user_id AND hold.state = 'prepared')
+    OR EXISTS (SELECT 1 FROM uts.authority_hold_plans AS plan
+      WHERE plan.subject = p_app_user_id AND plan.next_offset < plan.total_effects)
+  THEN
+    RAISE EXCEPTION 'Web authority batch is prepared' USING ERRCODE = '40001';
+  END IF;
+  RETURN QUERY SELECT * FROM uts.import_account_unheld(p_environment, p_workload, p_app_user_id,
+    p_primary_email, p_status, p_identities, p_sso_authority, p_passkeys, p_rp_id, p_source_version);
+END
+$$;
+REVOKE ALL ON FUNCTION uts.import_account(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION uts.import_account(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint) TO uts_app;

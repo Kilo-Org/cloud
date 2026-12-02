@@ -628,18 +628,18 @@ repository secrets. The wire contract is `ci.ts` in `@kilocode/uts-contracts`.
 
   ```json
   {
-    "name": "ci-kilocode-smoke-test",
+    "name": "ci-kilocode-docs-sync",
     "repository": "Kilo-Org/kilocode",
     "repositoryId": "946087422",
     "repositoryOwnerId": "201822503",
-    "environment": "smoke-test",
+    "environment": "agent",
     "refs": ["refs/heads/main"],
-    "jobWorkflowRefs": ["Kilo-Org/kilocode/.github/workflows/smoke-test.yml@refs/heads/main"],
-    "events": ["workflow_dispatch"],
+    "jobWorkflowRefs": ["Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main"],
+    "events": ["schedule", "workflow_dispatch"],
     "legacySubject": true,
     "subject": "<UTS account id of the dedicated CI account>",
     "scopes": ["kilo-gateway:inference"],
-    "lifetimeSeconds": 3600
+    "lifetimeSeconds": 600
   }
   ```
 
@@ -649,10 +649,9 @@ repository secrets. The wire contract is `ci.ts` in `@kilocode/uts-contracts`.
   production; production accepts only `refs/heads/main`; `legacySubject` only for
   Kilo-Org/kilocode (decision Q62a). Every scope must be registered, PAT-eligible and need no
   organization claim, so a CI token never holds more than a PAT of the same account could.
-- **Subject.** Each policy names one UTS account, a dedicated CI account for that job, not an org
-  bot key. The token then has the claim profile of any user token, so a verifier needs no new
-  subject kind. The token carries `sub`, `client_id` (the policy name), `scope`, `aud`, `env`,
-  `jti` and the policy's lifetime (at most 1 hour), and no `sid`, `org`, `act` or refresh token.
+- **Subject.** Each policy names a dedicated UTS account, not an org bot. The token carries `sub`,
+  `client_id` (the policy name), `scope`, `aud`, `env`, `jti` and expiry; no `sid`, `org`, `act` or
+  refresh token is issued. Gateway CI inference has a separate admission rule below.
 - **Stopping CI tokens.** Removing a policy stops new CI tokens only: tokens already issued live
   until their expiry, up to 1 hour. The emergency stop is an access block of the CI account
   (subject operation `revoke`, reason `access_block`): its statement refuses every later exchange
@@ -683,36 +682,44 @@ repository secrets. The wire contract is `ci.ts` in `@kilocode/uts-contracts`.
   picks. A token that names a policy's workflow but breaks a binding, or asks for a scope the
   policy lacks, writes a denied row at most once per policy and reason per minute in each isolate.
 
-A job uses it like this (production issuer shown; staging uses `https://uts-staging.kiloapps.io`
-for both the audience and the URL):
+### Gateway CI inference (off by default)
 
-```yaml
-jobs:
-  smoke-test:
-    runs-on: ubuntu-latest
-    environment: smoke-test # the policy's `environment`
-    permissions:
-      contents: read
-      id-token: write # lets the job request its OIDC token
-    steps:
-      - name: Get a Kilo CI token
-        run: |
-          set -euo pipefail
-          oidc=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https%3A%2F%2Futs.kiloapps.io" | jq -r .value)
-          echo "::add-mask::$oidc"
-          token=$(curl -sS --fail-with-body https://uts.kiloapps.io/token \
-            --data-urlencode grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
-            --data-urlencode subject_token_type=urn:ietf:params:oauth:token-type:id_token \
-            --data-urlencode "subject_token=$oidc" \
-            --data-urlencode scope=kilo-gateway:inference \
-            --data-urlencode resource=urn:kilo:service:kilo-gateway | jq -r .access_token)
-          echo "::add-mask::$token"
-          echo "KILO_API_KEY=$token" >> "$GITHUB_ENV"
-```
+The only CI inference policies are `ci-kilocode-docs-sync` (schedule and dispatch) and
+`ci-kilocode-v2-port-tracker` (push and dispatch). Each pins its same-named workflow file, the
+`agent` GitHub environment, `refs/heads/main`, and the Kilo-Org/kilocode repository and owner IDs
+in the example above. The caller workflow must be that exact file: if GitHub also supplies a job
+workflow ref, the two refs must match. The name-only GitHub subject remains available for this
+repository via `legacySubject`, with both immutable IDs required. Each policy needs a distinct
+dedicated subject and grants only `kilo-gateway:inference` for 600 seconds.
 
-The token lives for the policy's lifetime and cannot be refreshed; a longer job runs the step again
-for a fresh OIDC token and a new CI token.
+The Gateway only accepts these credentials on `POST /api/v1/chat/completions`. In addition to
+its normal UTS acceptance and feed, it requires the server-only `KILO_GATEWAY_CI_INFERENCE`
+JSON object with `organizationId` (UUID) and `subjects` (a map from the exact enabled policy
+names to their distinct dedicated Web user IDs, matching the UTS account IDs). Missing or invalid
+config admits no CI credentials. The server selects the organization; the request can omit the
+organization header or supply that same value only. The Gateway checks the active user and its
+effective organization membership, then applies the ordinary organization inference policy.
+
+The credential broker in the workflow must obtain GitHub OIDC with the exact UTS issuer as
+audience, exchange it at the same issuer's `/token` with resource `urn:kilo:service:kilo-gateway`
+and scope `kilo-gateway:inference`, and send `Authorization: Bearer <access_token>` only to the
+configured Gateway chat origin. The broker can keep a token in memory until a bounded renewal
+window shortly before expiry. It must fetch fresh GitHub OIDC for each renewal, with no refresh
+token or long-lived key fallback. Keep GitHub's OIDC-request capability and both tokens in the
+broker, not in the agent process, its filesystem, argv, outputs, or environment. A long-lived
+agent uses an isolated chat transport to the broker; rerunning an earlier step cannot renew a
+credential held by an already-running agent. The broker must stop when the job ends.
+
+Activation is separate: verify the current payer and provision the dedicated subjects in UTS and
+Web with access to that same organization; deploy the environment's authenticated feed and
+Gateway configuration first, then the matching mint policies, then the reviewed client transport.
+To stop acceptance, remove the Gateway CI mapping and deploy and promote a Gateway build without
+it, then retire every older deployment that still takes traffic; a running deployment keeps the
+mapping it started with. Remove the mint policies to stop further issuance. The emergency stop for
+already-issued tokens is the existing UTS subject block (subject operation `revoke`, reason
+`access_block`), which the revocation feed publishes to every Gateway. Remove the old mapping and
+drain or revoke outstanding tokens before changing the payer; use new dedicated subject IDs for
+the new binding.
 
 ## Bot-token mint
 

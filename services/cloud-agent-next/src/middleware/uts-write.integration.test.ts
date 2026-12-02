@@ -106,7 +106,7 @@ async function writeBearer(organizationId = ORG_A) {
   });
 }
 
-async function post(path: string, bearer: string, input: Record<string, string>, bindings = env) {
+async function post(path: string, bearer: string, input: Record<string, unknown>, bindings = env) {
   const pending: Promise<unknown>[] = [];
   const response = await app.request(
     `/trpc/${path}`,
@@ -164,7 +164,7 @@ describe('UTS writes through auth, billing and tRPC', () => {
     [
       'sendMessageV2',
       enqueue,
-      { cloudAgentSessionId: SESSION_A, prompt: 'hello', mode: 'code', model: 'kilo/fake' },
+      { cloudAgentSessionId: SESSION_A, prompt: 'hello', mode: 'code', model: 'kilo/vendor/model' },
     ],
     ['initiateFromKilocodeSessionV2', initiate, { cloudAgentSessionId: SESSION_A }],
   ] as const)(
@@ -194,9 +194,47 @@ describe('UTS writes through auth, billing and tRPC', () => {
             cloudAgentSessionId: SESSION_A,
             organizationId: ORG_A,
             requiresBalance: true,
-            ...('model' in input && { modelId: input.model }),
+            ...('model' in input && { modelId: 'vendor/model' }),
           },
         ])
+      );
+    }
+  );
+
+  it.each(['kilo-auto/free', 'kilo/kilo-auto/free'])(
+    'admits low-balance prompts on %s but still requires balance for slash commands',
+    async model => {
+      enqueue.mockResolvedValue(ack());
+      const bearer = await writeBearer();
+      let funded = false;
+      const http = vi.fn(async (url: URL, init: RequestInit) => {
+        const { requiresBalance, modelId } = await new Request(url, init).json();
+        const admitted = requiresBalance === true && (funded || modelId === 'kilo-auto/free');
+        return new Response(null, { status: admitted ? 204 : 402 });
+      });
+      vi.stubGlobal('fetch', http);
+      const prompt = { cloudAgentSessionId: SESSION_A, prompt: 'hello', mode: 'code', model };
+      const command = {
+        cloudAgentSessionId: SESSION_A,
+        payload: { type: 'command', command: 'review', model },
+      };
+
+      expect((await post('sendMessageV2', bearer, prompt)).status).toBe(200);
+      expect(enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: expect.objectContaining({ model }) }),
+        expect.anything(),
+        'sendMessageV2'
+      );
+      enqueue.mockClear();
+      expect((await post('sendMessageV2', bearer, command)).status).toBe(402);
+      expect(enqueue).not.toHaveBeenCalled();
+
+      funded = true;
+      expect((await post('sendMessageV2', bearer, command)).status).toBe(200);
+      expect(enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({ turn: expect.objectContaining({ type: 'command' }) }),
+        expect.anything(),
+        'sendMessageV2'
       );
     }
   );

@@ -32,7 +32,6 @@ import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../internal-serv
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 import { validateUtsWriteAdmission } from '../uts-write-admission.js';
 import { SendMessageV2Input } from '../router/schemas.js';
-import { fetchSessionMetadata } from '../session/metadata.js';
 
 const SESSION_SCOPED_MUTATIONS = new Set([
   'sendMessageV2',
@@ -127,11 +126,8 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         const send = SendMessageV2Input.safeParse(call.input);
         if (!send.success)
           return buildTrpcErrorResponse(400, 'Invalid request body', call.procedure);
-        modelId = 'payload' in send.data ? send.data.payload.model : send.data.model;
-        if (modelId === undefined) {
-          const metadata = await fetchSessionMetadata(c.env, userId, sessionId);
-          modelId = metadata?.agent?.model;
-        }
+        // A slash command can select a different model from the request's model.
+        if (!('payload' in send.data)) modelId = send.data.model;
       }
       const admission = await validateUtsWriteAdmission({
         env: c.env,

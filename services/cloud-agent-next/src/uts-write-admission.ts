@@ -1,4 +1,5 @@
 import { DEFAULT_BACKEND_URL } from './constants.js';
+import { dispatchedKilocodeModelId } from './shared/model-utils.js';
 import type { Env } from './types.js';
 
 type WriteAdmission =
@@ -28,7 +29,7 @@ export async function validateUtsWriteAdmission(params: {
       cloudAgentSessionId: params.cloudAgentSessionId,
       organizationId: params.organizationId,
       requiresBalance: params.requiresBalance,
-      modelId: params.modelId,
+      modelId: dispatchedKilocodeModelId(params.modelId) || undefined,
     }),
   }).catch(() => null);
 

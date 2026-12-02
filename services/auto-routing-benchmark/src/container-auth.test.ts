@@ -1507,6 +1507,56 @@ it('sends inference to the worker case route with the capability and never the C
   await running.done;
 });
 
+it('splits the debug CLI by destination, sending each credential only to its host route', async () => {
+  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const kiloApiToken = 'debug-api-token';
+  const running = request('/run', { ...runBody, kiloApiToken });
+  await flushServer();
+  const env = mocks.spawn.mock.calls[0][2].env;
+  expect(env.KILO_API_URL).toBe('http://127.0.0.1:41000');
+  expect(JSON.parse(env.KILO_AUTH_CONTENT).kilo.key).toBe(runBody.kiloToken);
+
+  const gateway = proxyRequest('GET', '/api/gateway/v1/models');
+  await flushServer();
+  const setup = proxyRequest('GET', '/api/auto-routing/custom-routers?scope=org');
+  await flushServer();
+
+  const [gatewayTarget, gatewayInit] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
+  expect(String(gatewayTarget)).toBe('https://example.test/api/gateway/v1/models');
+  expect(gatewayInit.headers).toMatchObject({ authorization: `Bearer ${runBody.kiloToken}` });
+  const [setupTarget, setupInit] = fetch.mock.calls[1] as unknown as [URL, RequestInit];
+  expect(String(setupTarget)).toBe(
+    'https://example.test/api/auto-routing/custom-routers?scope=org'
+  );
+  expect(setupInit.headers).toMatchObject({ authorization: `Bearer ${kiloApiToken}` });
+  expect(JSON.stringify(gatewayInit.headers)).not.toContain(kiloApiToken);
+  expect(JSON.stringify(setupInit.headers)).not.toContain(runBody.kiloToken);
+  expect(gatewayInit.redirect).toBe('manual');
+  expect(await gateway).toEqual({ status: 200, body: '{}' });
+  expect(await setup).toEqual({ status: 200, body: '{}' });
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('refuses a malformed or combined split credential without starting a CLI', async () => {
+  await loadServer();
+  const malformed = await request('/run', { ...runBody, kiloApiToken: '' }).done;
+  expect(malformed.status).toBe(400);
+  expect(malformed.body).toEqual({ error: 'kiloApiToken is malformed' });
+  const combined = await request('/run', {
+    ...runBody,
+    kiloApiToken: 'debug-api-token',
+    inferenceProxy: caseInferenceProxy,
+  }).done;
+  expect(combined.status).toBe(400);
+  expect(combined.body).toEqual({
+    error: 'kiloApiToken cannot be combined with inferenceProxy',
+  });
+  expect(mocks.spawn).not.toHaveBeenCalled();
+});
+
 it('strips a CLI-supplied model request id and mints one per outbound call', async () => {
   const ids: string[] = [];
   const fetch = vi.fn(async (_url: URL, init: RequestInit) => {

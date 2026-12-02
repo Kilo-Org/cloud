@@ -169,6 +169,8 @@ export const AUTO_ROUTING_UTS_SCOPES = {
 
 export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
+/** The web app's custom-router REST reads (`/api/auto-routing/custom-routers`). */
+export const KILO_API_AUTO_ROUTING_READ_SCOPE = 'kilo-api:auto-routing.read';
 
 /** Scopes that change credentials. No PAT or bot key may carry one, so a PAT never makes a PAT. */
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
@@ -283,7 +285,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE], {
     requiresSession: false,
   }),
-  'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  [KILO_API_AUTO_ROUTING_READ_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
   'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], {

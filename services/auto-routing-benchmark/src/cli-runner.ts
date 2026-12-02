@@ -537,6 +537,12 @@ export async function debugRunCli(
     model: string;
     prompt: string;
     kiloToken: string;
+    /**
+     * The `kilo-api` credential for the split debug CLI. Present only once the unsplit mint
+     * retires: the container then proxies `KILO_API_URL` so gateway routes get `kiloToken`
+     * and setup routes get this one.
+     */
+    kiloApiToken?: string;
     kiloApiUrl: string;
     orgId?: string | null;
   }
@@ -556,6 +562,7 @@ export async function debugRunCli(
         model: params.model,
         prompt: params.prompt,
         kiloToken: params.kiloToken,
+        ...(params.kiloApiToken === undefined ? {} : { kiloApiToken: params.kiloApiToken }),
         kiloApiUrl: params.kiloApiUrl,
         orgId: params.orgId ?? null,
         timeoutMs: DECIDER_CLI_TIMEOUT_MS,

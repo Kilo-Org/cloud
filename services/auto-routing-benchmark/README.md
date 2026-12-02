@@ -1939,9 +1939,12 @@ before switching the Worker. A mint or admission failure does not retry
 through Web; unset the Worker flag to roll back.
 
 The paid case capability still authorizes inference. `/admin/debug-cli` runs
-without the case proxy and still sends one legacy key to multiple audiences.
-It is not switched by this flag; keep the Web mint and its secret until the
-debug CLI and any other unsplit callers can use destination-specific credentials.
+without the case proxy. `BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` retires its
+one legacy key: the route then mints one UTS credential for the gateway
+(`kilo-gateway:inference`) and one for the kilo-api setup route the CLI reads
+(`kilo-api:auto-routing.read`), and the container proxies `KILO_API_URL` so
+each credential goes only to its destination. Both scopes must be in the
+`auto-routing-benchmark` UTS policy; unset keeps the Web mint and its secret.
 
 > Local KV/D1 writes from a *second* `wrangler` process are not seen by the
 > running dev process (miniflare holds its own view). After writing state out of

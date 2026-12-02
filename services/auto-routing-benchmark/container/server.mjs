@@ -72,6 +72,9 @@ const PROXY_DROPPED_HEADERS = new Set([
   'x-kilo-benchmark-admission',
 ]);
 const PROXY_BODY_CAP_BYTES = 8 * 1024 * 1024;
+// The split debug CLI's gateway traffic. Everything else it sends through KILO_API_URL is a
+// kilo-api setup route (the custom-router list), which gets the other credential.
+const DEBUG_GATEWAY_PATH_PREFIXES = ['/api/gateway/', '/api/openrouter/'];
 const PROXY_HEADER_NAME = /^[a-z0-9!#$%&'*+.^_`|~-]+$/;
 const PROXY_FORWARDED_RESPONSE_HEADERS = new Set([
   'content-type',
@@ -84,6 +87,8 @@ const PROXY_FORWARDED_RESPONSE_HEADERS = new Set([
 // The case currently owning the CLI lane. The container runs one case at a time, so the
 // proxy always forwards for that case and its capability.
 let caseProxy = null; // normalized CaseInferenceProxy
+// The split debug CLI's credential pair, installed only while its run owns the CLI lane.
+let debugProxy = null; // { origin, gatewayToken, apiToken }
 let proxyPort = null;
 let proxyStart = null;
 
@@ -241,6 +246,58 @@ function proxyOrigin() {
   return `http://127.0.0.1:${proxyPort}`;
 }
 
+// The split debug CLI holds one key, but its two destinations verify different audiences.
+// This proxy is the CLI's whole API origin for that run: gateway paths get the gateway
+// credential and every other path (kilo-api setup routes) gets the API credential. The
+// upstream is fixed by the Worker and the CLI-supplied authorization is always replaced.
+async function proxyDebugRequest(req, res, debug) {
+  const requestUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+  const gateway = DEBUG_GATEWAY_PATH_PREFIXES.some(prefix =>
+    requestUrl.pathname.startsWith(prefix)
+  );
+  const chunks = [];
+  let received = 0;
+  for await (const chunk of req) {
+    received += chunk.length;
+    if (received > PROXY_BODY_CAP_BYTES) {
+      sendJson(res, 413, { error: 'request body too large' });
+      return;
+    }
+    chunks.push(chunk);
+  }
+  const body = Buffer.concat(chunks);
+  const target = new URL(`${requestUrl.pathname}${requestUrl.search}`, debug.origin);
+  let response;
+  try {
+    response = await fetch(target, {
+      method: req.method,
+      headers: proxyHeaders(req, {
+        authorization: `Bearer ${gateway ? debug.gatewayToken : debug.apiToken}`,
+      }),
+      body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body,
+      // A redirect could carry the credential to another host.
+      redirect: 'manual',
+    });
+  } catch {
+    sendJson(res, 502, { error: 'benchmark debug upstream unreachable' });
+    return;
+  }
+  res.writeHead(response.status, forwardResponseHeaders(response));
+  if (response.body === null) {
+    res.end();
+    return;
+  }
+  try {
+    for await (const chunk of response.body) {
+      if (!res.write(chunk)) await new Promise(resolve => res.once('drain', resolve));
+    }
+  } catch {
+    res.destroy();
+    return;
+  }
+  res.end();
+}
+
 // The signed invocation carries the start of the paid generation; the capability window is
 // a fixed 15 minutes from it, never an unsigned field the caller supplies.
 function proxyGrantExpired(proxy) {
@@ -256,7 +313,15 @@ async function ensureProxy() {
     const proxyServer = createServer((req, res) => {
       const active = caseProxy;
       if (active === null) {
-        sendJson(res, 503, { error: 'no benchmark case is running' });
+        const debug = debugProxy;
+        if (debug === null) {
+          sendJson(res, 503, { error: 'no benchmark case is running' });
+          return;
+        }
+        proxyDebugRequest(req, res, debug).catch(() => {
+          if (!res.headersSent) sendJson(res, 502, { error: 'benchmark debug proxy failed' });
+          else res.destroy();
+        });
         return;
       }
       if (proxyGrantExpired(active)) {
@@ -411,17 +476,19 @@ function cancelCase(execution) {
 // A case accepted before SIGTERM or a cancel, but not yet spawned, never reaches a provider.
 // The case's proxy grant is installed only once this case owns the CLI lane, so a queued
 // case can never swap the capability out from under the running one.
-function runCaseSerialized(params, job, proxy) {
+function runCaseSerialized(params, job, proxy, debug = null) {
   return serializeCli(async () => {
     if (stopRequested) throw new NotStartedError('container is stopping', 'shutdown');
     if (job?.cancelled) throw new NotStartedError('case cancelled', 'cancelled');
-    if (proxy === null) return runCase(params, job);
+    if (proxy === null && debug === null) return runCase(params, job);
     await ensureProxy();
-    caseProxy = proxy;
+    if (proxy !== null) caseProxy = proxy;
+    if (debug !== null) debugProxy = debug;
     try {
-      return await runCase(params, job);
+      return await runCase({ ...params, debugSplit: debug !== null }, job);
     } finally {
-      if (caseProxy === proxy) caseProxy = null;
+      if (proxy !== null && caseProxy === proxy) caseProxy = null;
+      if (debug !== null && debugProxy === debug) debugProxy = null;
     }
   });
 }
@@ -564,6 +631,22 @@ function parseCaseProxy(value) {
   };
 }
 
+// `kiloApiToken` selects the split debug CLI. The upstream must be a plain http(s) origin the
+// Worker chose, never a URL with credentials or a path the CLI could steer.
+function parseDebugSplit(gatewayToken, upstream, apiToken) {
+  if (typeof apiToken !== 'string' || apiToken.length === 0) return null;
+  if (typeof gatewayToken !== 'string' || gatewayToken.length === 0) return null;
+  if (typeof upstream !== 'string') return null;
+  let url;
+  try {
+    url = new URL(upstream);
+  } catch {
+    return null;
+  }
+  if (url.username !== '' || url.password !== '') return null;
+  return { origin: url.origin, gatewayToken, apiToken };
+}
+
 function executionContext(callback, model, variant) {
   const execution = callback?.execution;
   return {
@@ -632,7 +715,18 @@ async function withWorkspace(run) {
 // tool results stay identical to the results already measured.
 //
 function runCase(
-  { model, prompt, isolated, kiloToken, kiloApiUrl, orgId, timeoutMs, variant, context },
+  {
+    model,
+    prompt,
+    isolated,
+    kiloToken,
+    kiloApiUrl,
+    orgId,
+    timeoutMs,
+    variant,
+    context,
+    debugSplit,
+  },
   job
 ) {
   const resolvedOrgId = typeof orgId === 'string' && orgId.length > 0 ? orgId : null;
@@ -652,7 +746,7 @@ function runCase(
         ...(resolvedOrgId ? { organizationId: resolvedOrgId } : {}),
       },
     }),
-    KILO_API_URL: proxy ? proxyOrigin() : kiloApiUrl,
+    KILO_API_URL: proxy || debugSplit ? proxyOrigin() : kiloApiUrl,
     KILO_DISABLE_SESSION_INGEST: '1',
     ...(resolvedOrgId ? { KILO_ORG_ID: resolvedOrgId } : {}),
     NO_COLOR: '1',
@@ -895,6 +989,7 @@ const server = createServer(
           resultCallback,
           isolated,
           inferenceProxy,
+          kiloApiToken,
         } = parsed ?? {};
         const timeoutMs =
           typeof parsed?.timeoutMs === 'number' && parsed.timeoutMs > 0
@@ -940,6 +1035,18 @@ const server = createServer(
             return;
           }
         }
+        let debug = null;
+        if (kiloApiToken !== undefined) {
+          debug = parseDebugSplit(kiloToken, kiloApiUrl, kiloApiToken);
+          if (debug === null) {
+            sendResponse(400, { error: 'kiloApiToken is malformed' });
+            return;
+          }
+          if (proxy !== null) {
+            sendResponse(400, { error: 'kiloApiToken cannot be combined with inferenceProxy' });
+            return;
+          }
+        }
         const job = createCaseRunJob(callback?.execution);
         logCaseEvent('benchmark_container_case_accepted', context, {
           outcome: 'pending',
@@ -967,7 +1074,8 @@ const server = createServer(
                 context,
               },
               job,
-              proxy
+              proxy,
+              debug
             );
             if (response.cancelled) {
               cancelled = true;

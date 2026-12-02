@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
-import { setImmediate as immediate } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -409,7 +408,7 @@ describe('durable Web authority hold', () => {
     const subject = await setup();
     const heartbeat = jest.fn(async () => true);
     const signal = AbortSignal.timeout(5000);
-    const locked = Promise.withResolvers<void>();
+    const locked = Promise.withResolvers<number>();
     const gate = Promise.withResolvers<void>();
     const operationId = randomUUID();
     const writer = db.transaction(async tx => {
@@ -422,24 +421,22 @@ describe('durable Web authority hold', () => {
         kind: 'revoke',
         body: { actor: 'system:fixture', reason: 'access_block' },
       });
-      locked.resolve();
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      locked.resolve(rows[0].pid);
       await gate.promise;
     });
     try {
-      await locked.promise;
+      const writerPid = await locked.promise;
       const renewal = renewWebAuthorityReadiness(signal, async () => undefined, heartbeat);
       // The renewal takes the exclusive sender fence and must wait for this
       // writer to commit; that wait is a non-granted advisory lock.
       let waiting = 0;
       for (let attempt = 0; attempt < 2000 && waiting === 0; attempt++) {
         const { rows } = await db.execute<{ waiting: number }>(sql`
-          SELECT count(*)::int AS waiting FROM pg_locks
-          WHERE locktype = 'advisory' AND NOT granted
-            AND (classid::bigint * 4294967296 + objid::bigint)
-              = hashtextextended('web-uts-authority-sender', 0)
+          SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE ${writerPid} = ANY(pg_blocking_pids(pid))
         `);
         waiting = rows[0]?.waiting ?? 0;
-        if (waiting === 0) await immediate();
       }
       expect(waiting).toBe(1);
       expect(heartbeat).not.toHaveBeenCalled();

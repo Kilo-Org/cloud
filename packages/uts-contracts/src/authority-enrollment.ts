@@ -67,7 +67,10 @@ export const AuthorityPoliciesSchema = z
       SourceVersionSchema,
       WorkosId.nullable(),
       z.enum(['off', 'optional', 'required']),
-      z.array(WorkosId).max(16).refine(ids => strictlyIncreasing(ids, id => id)),
+      z
+        .array(WorkosId)
+        .max(16)
+        .refine(ids => strictlyIncreasing(ids, id => id)),
       z
         .array(SsoDomainSchema)
         .max(100)

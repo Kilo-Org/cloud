@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { decodeJwt, SignJWT } from 'jose';
 import {
+  cli_session_retirements,
   cli_sessions_v2,
   organization_memberships,
   organizations,
@@ -217,11 +218,21 @@ beforeEach(async () => {
     });
     if (failDeleteCleanupOnce && init?.method === 'DELETE') {
       failDeleteCleanupOnce = false;
-      await db
-        .delete(cli_sessions_v2)
-        .where(
-          and(eq(cli_sessions_v2.kilo_user_id, owner.id), eq(cli_sessions_v2.session_id, personal))
-        );
+      await db.transaction(async tx => {
+        await tx.insert(cli_session_retirements).values({
+          kilo_user_id: owner.id,
+          session_id: personal,
+          erase_root_session_id: personal,
+        });
+        await tx
+          .delete(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.kilo_user_id, owner.id),
+              eq(cli_sessions_v2.session_id, personal)
+            )
+          );
+      });
       return Response.json({ success: false, error: 'session_delete_retry' }, { status: 409 });
     }
     if (workerStatus !== 200)
@@ -488,7 +499,7 @@ it('opts personal delete in independently without changing the cleanup response'
   expect((await send('delete', foreign)).status).toBe(404);
   workerStatus = 200;
   expect((await send('delete', organization)).status).toBe(200);
-  expect(issuerScopes).toHaveLength(2);
+  expect(issuerScopes).toEqual(['session-ingest:sessions.delete-personal']);
   expect(workerCalls.at(-1)?.scope).toBeUndefined();
 });
 
@@ -512,8 +523,12 @@ it('retries committed personal deletion with the scoped bearer when the row is g
   );
 
   delete process.env[deleteFlag];
-  expect((await send('delete')).status).toBe(404);
-  expect(workerCalls).toHaveLength(2);
+  expect((await send('delete')).status).toBe(200);
+  expect(workerCalls.map(call => call.scope)).toEqual([
+    'session-ingest:sessions.delete-personal',
+    'session-ingest:sessions.delete-personal',
+    undefined,
+  ]);
 });
 
 it('keeps a managed delete and a fixed-cookie session on the legacy sender', async () => {

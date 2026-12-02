@@ -115,7 +115,6 @@ const registeredPolicy: UtsFixtureScopePolicy = (audience, scope) => {
     ? {
         requiresSession: entry.requiresSession,
         patEligible: entry.patEligible,
-        allowedClients: entry.allowedClients,
       }
     : null;
 };
@@ -352,7 +351,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
     const response = await callModelPreferences(
       path,
       input,
-      await fixture.token({ sub: user.id, scope })
+      await fixture.token({ sub: user.id, scope, client_id: KILO_EXTENSION_CLIENT_ID })
     );
 
     expect(response.status).toBe(200);

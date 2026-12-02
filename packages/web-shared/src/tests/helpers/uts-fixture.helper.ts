@@ -47,15 +47,11 @@ export type UtsFixture = {
   foreignToken(claims?: Record<string, unknown>): Promise<string>;
 };
 
-/** The registry answer for one scope; a test supplies the entry fields it wants enforced. */
+/** The registry answer for one scope; a test supplies the entry fields the verifier enforces. */
 export type UtsFixtureScopePolicy = (
   audience: string,
   scope: string
-) => {
-  requiresSession: boolean;
-  patEligible: boolean;
-  allowedClients?: readonly string[];
-} | null;
+) => { requiresSession: boolean; patEligible: boolean } | null;
 
 export async function createUtsFixture(
   registeredScopes: readonly string[],

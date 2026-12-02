@@ -108,6 +108,12 @@ export type KiloApiUtsRoute = {
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
+  /**
+   * The client ids this receiver admits, enforced here after the UTS verification. The shared
+   * verifier must not enforce a registry client list itself: the Gateway applies its own CI
+   * policy after verification, so a scope's registry clients do not bound every receiver.
+   */
+  allowedClients?: readonly string[];
 };
 
 /**

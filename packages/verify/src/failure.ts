@@ -28,7 +28,6 @@ export type FailureReason =
   | 'audience'
   | 'scope_unknown'
   | 'scope_mismatch'
-  | 'client_not_allowed'
   | 'pat_not_eligible'
   | 'org_mismatch'
   | 'session_required'

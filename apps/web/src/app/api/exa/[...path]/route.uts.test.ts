@@ -21,7 +21,22 @@ jest.mock('next/headers', () => ({
 }));
 
 jest.mock('@/lib/exa-usage');
+jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  readServerSecret: jest.fn(async () => 'synthetic-exa-key'),
+}));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+
+const mockAfterCallbacks: (() => Promise<void>)[] = [];
+jest.mock('next/server', () => ({
+  ...(jest.requireActual('next/server') as Record<string, unknown>),
+  after: (fn: () => Promise<void>) => {
+    mockAfterCallbacks.push(fn);
+  },
+}));
+
+async function flushAfterCallbacks(): Promise<void> {
+  for (const fn of mockAfterCallbacks.splice(0)) await fn();
+}
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
@@ -40,13 +55,19 @@ import {
   type UtsFixtureFeed,
   type UtsFixtureScopePolicy,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
-import { getExaMonthlyUsage, recordExaUsage } from '@/lib/exa-usage';
+import {
+  getExaFreeAllowanceMicrodollars,
+  getExaMonthlyUsage,
+  recordExaUsage,
+} from '@/lib/exa-usage';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { POST } from './route';
 
 const SID = 'synthetic-live-sid';
 const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 const mockGetExaMonthlyUsage = jest.mocked(getExaMonthlyUsage);
+const mockGetExaFreeAllowanceMicrodollars = jest.mocked(getExaFreeAllowanceMicrodollars);
 const mockRecordExaUsage = jest.mocked(recordExaUsage);
 const originalFetch = globalThis.fetch;
 const fetchSpy = jest.fn();
@@ -61,7 +82,6 @@ const registeredPolicy: UtsFixtureScopePolicy = (audience, scope) => {
     ? {
         requiresSession: entry.requiresSession,
         patEligible: entry.patEligible,
-        allowedClients: entry.allowedClients,
       }
     : null;
 };
@@ -82,7 +102,11 @@ beforeEach(() => {
     prewarmFeedToken: () => {},
   });
   mockGetExaMonthlyUsage.mockReset();
+  mockGetExaMonthlyUsage.mockResolvedValue({ usage: 0, freeAllowance: null });
+  mockGetExaFreeAllowanceMicrodollars.mockReset();
+  mockGetExaFreeAllowanceMicrodollars.mockReturnValue(10_000_000);
   mockRecordExaUsage.mockReset();
+  mockAfterCallbacks.length = 0;
   fetchSpy.mockReset();
   globalThis.fetch = fetchSpy as typeof globalThis.fetch;
 });
@@ -121,6 +145,27 @@ async function expectRefusedBeforeExa(token: string, status: number): Promise<vo
 }
 
 describe('/api/exa/search with a UTS bearer under the registered scope policy', () => {
+  function upstreamOk(): Response {
+    return new Response(JSON.stringify({ results: [], costDollars: { total: 0 } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+
+  test('the same credential succeeds with a live session', async () => {
+    const user = await insertTestUser();
+    const token = await exaToken({ sub: user.id });
+    fetchSpy.mockResolvedValue(upstreamOk());
+
+    const response = await POST(searchRequest(token));
+    await flushAfterCallbacks();
+
+    expect(response.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(mockGetExaMonthlyUsage).toHaveBeenCalledWith(user.id, expect.anything());
+    expect(mockRecordExaUsage).not.toHaveBeenCalled();
+  });
+
   test('refuses a token for another scope', async () => {
     await expectRefusedBeforeExa(await exaToken({ scope: KILO_API_UTS_SCOPES.profileRead }), 403);
   });
@@ -133,11 +178,15 @@ describe('/api/exa/search with a UTS bearer under the registered scope policy', 
     await expectRefusedBeforeExa(await exaToken({ client_id: 'kilo-cli' }), 403);
   });
 
-  test('refuses a token with no session where the registry requires one', async () => {
-    await expectRefusedBeforeExa(await exaToken({ sid: undefined }), 401);
+  test('a missing session fails the seeded subject before Exa or metering', async () => {
+    const user = await insertTestUser();
+
+    await expectRefusedBeforeExa(await exaToken({ sub: user.id, sid: undefined }), 401);
   });
 
-  test('refuses a revoked session', async () => {
+  test('a revoked session fails the same signed credential before Exa or metering', async () => {
+    const user = await insertTestUser();
+    const token = await exaToken({ sub: user.id });
     feed = { list: { ...emptyRevocationList(), revoked_sids: [SID] }, available: true };
     mockVerifierState.mockReturnValue({
       status: 'ready',
@@ -147,6 +196,6 @@ describe('/api/exa/search with a UTS bearer under the registered scope policy', 
       prewarmFeedToken: () => {},
     });
 
-    await expectRefusedBeforeExa(await exaToken(), 401);
+    await expectRefusedBeforeExa(token, 401);
   });
 });

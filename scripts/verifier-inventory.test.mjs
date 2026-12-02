@@ -330,8 +330,8 @@ const EXCEPTIONS = {
   },
   'packages/web-shared/src/lib/user/kilo-api-bearer-family.ts': {
     reason: `${sharedWeb}: reads a bearer's family from its header and the PAT prefix only`,
-    signals: { 'verify-library': 1 },
-    pins: ["'@kilocode/verify'"],
+    signals: { 'verify-library': 2 },
+    pins: ["'@kilocode/verify/limits'", "'@kilocode/verify/pat-format'"],
   },
   'packages/web-shared/src/lib/user/kilo-api-uts-transport.ts': {
     reason: `${sharedWeb}: constructs the scoped kilo-api UTS bearer verifier`,

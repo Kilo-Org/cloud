@@ -124,7 +124,6 @@ describe('UTS deployment selection', () => {
     expect(transport.scopeRegistry('kilo-api', scope)).toEqual({
       requiresSession: entry?.requiresSession,
       patEligible: entry?.patEligible,
-      allowedClients: entry?.allowedClients,
     });
     expect(transport.scopeRegistry('kilo-web', scope)).toBeNull();
   });

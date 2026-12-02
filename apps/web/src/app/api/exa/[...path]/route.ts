@@ -6,6 +6,7 @@ import {
   kiloApiBearerAcceptance,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -116,6 +117,9 @@ async function recordExaUsageWithinDeadline(record: ExaUsageRecord, remainingMs:
 /** The one Exa path whose receiver opts in to UTS; every other path stays legacy-only. */
 const UTS_ADMITTED_PATH: ExaAllowedPath = '/search';
 
+/** This receiver admits only the clients the registry names for the Exa scope. */
+const EXA_UTS_ALLOWED_CLIENTS = utsScopeEntry(KILO_API_UTS_SCOPES.exaSearch)?.allowedClients;
+
 type UtsAdmission = { requestHeaders: Headers; organizationId: string | undefined };
 
 /**
@@ -158,7 +162,12 @@ export async function POST(request: NextRequest) {
       ? { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }
       : {
           adminOnly: false,
-          uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
+          uts: {
+            scope: KILO_API_UTS_SCOPES.exaSearch,
+            ...(EXA_UTS_ALLOWED_CLIENTS !== undefined && {
+              allowedClients: EXA_UTS_ALLOWED_CLIENTS,
+            }),
+          },
           requestHeaders: utsAdmission.requestHeaders,
         }
   );

@@ -1456,6 +1456,12 @@ async function resolveKiloApiBearer(
   if (actor !== null) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }
+  // The receiver's own client allow-list, after verification and before any account read. Only
+  // the receivers that name one enforce it; the shared verifier does not, because a scope's
+  // registry clients do not bound every receiver (the Gateway applies its own CI policy).
+  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
+    return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
+  }
   // A signed `org` must equal the route's organization, so an org-bound token never reaches a
   // personal route, and an organization header may only repeat it, so a header never upgrades a
   // personal route. Refused before any database read.

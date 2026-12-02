@@ -180,7 +180,7 @@ describe('POST /api/exa/[...path]', () => {
       expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
         expect.objectContaining({
           adminOnly: false,
-          uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
+          uts: expect.objectContaining({ scope: KILO_API_UTS_SCOPES.exaSearch }),
         })
       );
       expect(mockedFetch).toHaveBeenCalledWith('https://api.exa.ai/search', expect.any(Object));
@@ -243,7 +243,7 @@ describe('POST /api/exa/[...path]', () => {
       expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
         expect.objectContaining({
           adminOnly: false,
-          uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
+          uts: expect.objectContaining({ scope: KILO_API_UTS_SCOPES.exaSearch }),
         })
       );
     });
@@ -269,7 +269,7 @@ describe('POST /api/exa/[...path]', () => {
       expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
         expect.objectContaining({
           adminOnly: false,
-          uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
+          uts: expect.objectContaining({ scope: KILO_API_UTS_SCOPES.exaSearch }),
         })
       );
       expect(mockedGetUserFromAuth).not.toHaveBeenCalledWith(
@@ -330,7 +330,9 @@ describe('POST /api/exa/[...path]', () => {
 
         expect(response.status).toBe(200);
         const [[authOptions]] = mockedGetUserFromAuth.mock.calls;
-        expect(authOptions.uts).toEqual({ scope: KILO_API_UTS_SCOPES.exaSearch });
+        expect(authOptions.uts).toEqual(
+          expect.objectContaining({ scope: KILO_API_UTS_SCOPES.exaSearch })
+        );
         expect(authOptions.requestHeaders?.get(ORGANIZATION_ID_HEADER)).toBeNull();
         expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
           organization.id,

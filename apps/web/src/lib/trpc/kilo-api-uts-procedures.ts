@@ -1,4 +1,5 @@
 import type { TRPCError } from '@trpc/server';
+import { utsScopeEntry } from '@kilocode/uts-contracts';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import {
   AuthContextError,
@@ -32,6 +33,16 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
 };
 
 /**
+ * The scopes whose tRPC receiver also admits only the registry's clients. The Chat procedures are
+ * the extension's own; every other listed procedure keeps its historical client behavior, and the
+ * shared verifier never enforces a registry client list.
+ */
+const KILO_API_UTS_CLIENT_ENFORCED_SCOPES: ReadonlySet<KiloApiUtsScope> = new Set([
+  KILO_API_UTS_SCOPES.modelPreferencesRead,
+  KILO_API_UTS_SCOPES.modelPreferencesWrite,
+]);
+
+/**
  * The UTS policy of one `/api/trpc` request, from its parsed procedure paths. A request with no
  * listed procedure is not opted in and keeps the legacy bearer only, whatever the mode. A request
  * whose procedures all share one scope accepts a token for that scope. Any other request needs
@@ -53,7 +64,11 @@ export function kiloApiUtsProcedurePolicy(
     if (unlisted || (scope !== undefined && scope !== next)) return KILO_API_UTS_MIXED_SCOPES;
     scope = next;
   }
-  return scope === undefined ? undefined : { scope };
+  if (scope === undefined) return undefined;
+  const allowedClients = KILO_API_UTS_CLIENT_ENFORCED_SCOPES.has(scope)
+    ? utsScopeEntry(scope)?.allowedClients
+    : undefined;
+  return { scope, ...(allowedClients !== undefined && { allowedClients }) };
 }
 
 /**

@@ -85,6 +85,17 @@ describe('kiloApiBearerFamily', () => {
   ])('%s is legacy', (_label, token) => {
     expect(kiloApiBearerFamily(token)).toBe('legacy');
   });
+
+  test('classifying a bearer loads no verifier', async () => {
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('@kilocode/verify', () => {
+        throw new Error('verifier loaded');
+      });
+      const family = await import('./kilo-api-bearer-family');
+      expect(family.kiloApiBearerFamily(createPatString())).toBe('uts');
+      expect(family.kiloApiBearerFamily('opaque-token')).toBe('legacy');
+    });
+  });
 });
 
 describe('prewarmsFeedToken', () => {

@@ -63,7 +63,10 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['modelPreferences.setFavorites', 'mutation', 'kilo-api:model-preferences.write'],
   ] as const)('%s takes %s', (path, type, scope) => {
     expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
-    expect(kiloApiUtsProcedurePolicy(calls(type, path))).toEqual({ scope });
+    expect(kiloApiUtsProcedurePolicy(calls(type, path))).toEqual({
+      scope,
+      allowedClients: ['kilo-extension'],
+    });
   });
 
   test('the model preference writes share one scope in a batch', () => {
@@ -71,7 +74,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
       kiloApiUtsProcedurePolicy(
         calls('mutation', 'modelPreferences.setLastSelected', 'modelPreferences.addFavorite')
       )
-    ).toEqual({ scope: 'kilo-api:model-preferences.write' });
+    ).toEqual({ scope: 'kilo-api:model-preferences.write', allowedClients: ['kilo-extension'] });
   });
 
   test('a model preference read beside a write needs two scopes', () => {

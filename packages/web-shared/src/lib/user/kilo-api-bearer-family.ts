@@ -1,4 +1,5 @@
-import { MAX_AUTHORIZATION_LENGTH, PAT_PREFIX } from '@kilocode/verify';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify/limits';
+import { PAT_PREFIX } from '@kilocode/verify/pat-format';
 
 /**
  * The bearer-family classifier of the `kilo-api` gate. It reads only a token's shape, imports no

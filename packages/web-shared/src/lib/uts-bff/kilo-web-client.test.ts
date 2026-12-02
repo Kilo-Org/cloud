@@ -1,6 +1,5 @@
 import { KILO_CHAT_USE_SCOPE, UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
 import { jwtVerify } from 'jose';
-import type * as KeyModule from './kilo-web-key';
 import { createKiloWebClient, USER_DATA_EXPORT_DOWNLOAD_SCOPE } from './kilo-web-client';
 
 const HANDLE = 'A'.repeat(43);
@@ -28,10 +27,6 @@ function answer(scope: string) {
 }
 
 it('signs the exact local grant endpoint and preserves both fixed work scopes', async () => {
-  const { signClientAssertion } = jest.requireActual<typeof KeyModule>('./kilo-web-key');
-  mockSignClientAssertion.mockImplementationOnce((...args) =>
-    Reflect.apply(signClientAssertion, undefined, args)
-  );
   const issuer = 'http://127.0.0.1:9417';
   const target = 'security-config:7bf2d16d-3d8e-4e31-b0a2-7483db33d1e1';
   const org = '2b08af10-b705-4a89-8b05-2f423b497ab5';

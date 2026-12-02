@@ -70,16 +70,18 @@ const serviceReceiver = createInternalServiceReceiver({
 });
 
 /**
- * A download link's TTL and deadline from one precise sample. At least one full second must
- * remain before the export's retention deadline: the signature is dated to the second, so a
- * shorter remainder would sign a link that expires before it can be used.
+ * A download link's TTL and deadline from one precise sample. The signature is dated to the
+ * whole second and capped by the export's retention deadline, so at least one full second must
+ * remain before that signed deadline; otherwise the link expires before it can be used.
  */
 function downloadExpiration(objectExpiresAt: string, now: number = Date.now()) {
   const deadline = new Date(objectExpiresAt).getTime();
-  if (!Number.isFinite(deadline) || deadline - now < 1000) return null;
+  if (!Number.isFinite(deadline)) return null;
   const signedAt = Math.floor(now / 1000) * 1000;
   const expiresIn = Math.min(DOWNLOAD_EXPIRES_SECONDS, Math.floor((deadline - signedAt) / 1000));
-  return { signedAt, expiresIn, expiresAt: new Date(signedAt + expiresIn * 1000).toISOString() };
+  const signedDeadline = signedAt + expiresIn * 1000;
+  if (signedDeadline - now < 1000) return null;
+  return { signedAt, expiresIn, expiresAt: new Date(signedDeadline).toISOString() };
 }
 
 /**

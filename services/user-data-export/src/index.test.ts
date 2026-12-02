@@ -92,6 +92,12 @@ describe('download URL expiration', () => {
       expiresIn: 2,
       expiresAt: deadline,
     });
+    expect(
+      __test__.downloadExpiration(
+        '2026-08-09T03:04:50.999Z',
+        Date.parse('2026-08-09T03:04:49.999Z')
+      )
+    ).toBeNull();
   });
 });
 
@@ -543,6 +549,26 @@ describe('export download signing', () => {
     vi.useFakeTimers({ now: start });
     const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const { request, env, exportId } = await pipelineDownload(exportExpiresAt, () => {
+      vi.setSystemTime(Date.parse('2026-08-09T03:04:49.999Z'));
+    });
+    try {
+      const response = await worker.fetch(request, env, invocationContext());
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Export not found' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"export_download_expired"')
+      );
+      expect(String(log.mock.calls[0]?.[0])).toContain(exportId);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('refuses a fractional retention deadline that leaves under a second after rounding', async () => {
+    const start = Date.parse('2026-08-09T03:00:00.000Z');
+    vi.useFakeTimers({ now: start });
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { request, env, exportId } = await pipelineDownload('2026-08-09T03:04:50.999Z', () => {
       vi.setSystemTime(Date.parse('2026-08-09T03:04:49.999Z'));
     });
     try {

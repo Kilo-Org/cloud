@@ -40,7 +40,7 @@ const handle = 'A'.repeat(43);
 const sessionId = 'workspace_84e4feae-4ad1-417d-8174-d733b7452a2f';
 const ctx = {
   user,
-  browserSessionFamily: 'uts' as const,
+  scopedUtsBrowserSession: true as const,
   webSessionId: sid,
   webSessionPepper: null,
   headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),

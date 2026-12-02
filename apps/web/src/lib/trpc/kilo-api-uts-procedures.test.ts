@@ -169,14 +169,13 @@ describe('kiloApiUtsProcedurePolicy', () => {
 describe('utsSignedOrganizationId', () => {
   const secret = 'test-only-non-secret';
 
-  test('reads the signed organization and treats a personal or non-jwt bearer as personal', () => {
+  test('reads the canonical signed organization from a UTS bearer only', async () => {
     const organizationId = crypto.randomUUID();
-    expect(utsSignedOrganizationId(`Bearer ${jwt.sign({ org: organizationId }, secret)}`)).toBe(
-      organizationId
-    );
-    expect(utsSignedOrganizationId(`Bearer ${jwt.sign({}, secret)}`)).toBeUndefined();
-    expect(utsSignedOrganizationId('Bearer not-a-jwt')).toBeUndefined();
-    expect(utsSignedOrganizationId(null)).toBeUndefined();
+    const signed = jwt.sign({ org: organizationId.toUpperCase() }, secret);
+    expect(await utsSignedOrganizationId(`Bearer ${signed}`)).toBe(organizationId);
+    expect(await utsSignedOrganizationId(`Bearer ${jwt.sign({}, secret)}`)).toBeUndefined();
+    expect(await utsSignedOrganizationId('Bearer not-a-jwt')).toBeUndefined();
+    expect(await utsSignedOrganizationId(null)).toBeUndefined();
   });
 });
 

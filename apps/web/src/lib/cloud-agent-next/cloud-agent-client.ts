@@ -34,7 +34,7 @@ import type { EncryptedEnvelope } from '@kilocode/web-shared/lib/encryption';
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { cloudAgentTrpcFetch, cloudAgentTrpcHeaders } from './sender-auth';
 import { parseCustomerBillingFailure, type PreparationAttempt } from '@kilocode/cloud-agent-sdk';
 import {
   cloudSessionMessagesPageInputSchema,
@@ -823,6 +823,7 @@ export type CloudAgentNextClientOptions = {
    * Skip balance validation in cloud-agent for free/BYOK model sessions.
    */
   skipBalanceCheck?: boolean;
+  delegatedAuthority?: boolean;
 };
 
 /**
@@ -833,30 +834,24 @@ export type CloudAgentNextClientOptions = {
  */
 export class CloudAgentNextClient {
   private client: CloudAgentNextTRPCClient;
-  private authToken: string;
-  private options: CloudAgentNextClientOptions;
 
   constructor(authToken: string, options: CloudAgentNextClientOptions = {}) {
-    this.authToken = authToken;
-    this.options = options;
-
-    const baseHeaders: Record<string, string> = {
-      Authorization: `Bearer ${this.authToken}`,
-    };
-    if (this.options.skipBalanceCheck) {
-      baseHeaders['x-skip-balance-check'] = 'true';
-    }
-
     // Create TRPC client - only uses httpLink for mutations/queries
     // (streaming is handled via WebSocketManager)
     this.client = createTRPCClient({
       links: [
         httpLink({
           url: `${CLOUD_AGENT_NEXT_API_URL}/trpc`,
-          headers: async () => ({
-            ...baseHeaders,
-            'x-internal-api-key': await readInternalApiSecret(),
+          headers: async ({ op }) => ({
+            Authorization: `Bearer ${authToken}`,
+            ...(await cloudAgentTrpcHeaders(
+              CLOUD_AGENT_NEXT_API_URL,
+              op.path,
+              options.skipBalanceCheck === true,
+              options.delegatedAuthority === true
+            )),
           }),
+          fetch: (input, init) => cloudAgentTrpcFetch(CLOUD_AGENT_NEXT_API_URL, input, init),
         }),
       ],
     }) as unknown as CloudAgentNextTRPCClient;
@@ -1517,10 +1512,12 @@ export function createCloudAgentNextClient(
  * Create a client that skips the worker balance check, used for free/BYOK models.
  */
 export function createSkippedBalanceCheckCloudAgentNextClient(
-  authToken: string
+  authToken: string,
+  delegatedAuthority?: boolean
 ): CloudAgentNextClient {
   return new CloudAgentNextClient(authToken, {
     skipBalanceCheck: true,
+    delegatedAuthority,
   });
 }
 
@@ -1541,10 +1538,10 @@ export function createSkippedBalanceCheckCloudAgentNextClient(
  */
 export function createCloudAgentNextClientForModel(
   authToken: string,
-  model: { isFree: boolean; hasUserByokAvailable: boolean }
+  model: { isFree: boolean; hasUserByokAvailable: boolean; delegatedAuthority?: boolean }
 ): CloudAgentNextClient {
   if (model.isFree || model.hasUserByokAvailable) {
-    return createSkippedBalanceCheckCloudAgentNextClient(authToken);
+    return createSkippedBalanceCheckCloudAgentNextClient(authToken, model.delegatedAuthority);
   }
   return createCloudAgentNextClient(authToken);
 }

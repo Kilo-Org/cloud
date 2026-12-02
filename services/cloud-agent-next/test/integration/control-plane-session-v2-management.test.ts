@@ -9,7 +9,7 @@ import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallbackJob } from '../../src/callbacks/types.js';
-import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
+import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
 import { events } from '../../src/control-plane/session/sqlite-schema.js';
@@ -629,19 +629,20 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       );
     }
 
-    it('returns a terminal HTTP refusal before admitting a send whose renewal is revoked', async () => {
-      const { bindings, sessionId, kiloId, stub } = await fixture();
-      await setLiveMembership(false);
+    function sendPrompt(
+      { bindings, sessionId, kiloId }: Awaited<ReturnType<typeof fixture>>,
+      id?: string
+    ) {
       const request = new Request(`${WORKER_URL}/trpc/sendMessageV2`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           cloudAgentSessionId: sessionId,
-          messageId: messageId(),
+          messageId: id,
           payload: { type: 'prompt', prompt: 'hello', mode: 'code', model: 'test/model' },
         }),
       });
-      const response = await fetchRequestHandler({
+      return fetchRequestHandler({
         endpoint: '/trpc',
         req: request,
         router: appRouter,
@@ -658,6 +659,12 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           },
         }),
       });
+    }
+
+    it('returns a terminal HTTP refusal before admitting a send whose renewal is revoked', async () => {
+      const session = await fixture();
+      await setLiveMembership(false);
+      const response = await sendPrompt(session, messageId());
 
       expect(response.status).toBe(403);
       await expect(response.json()).resolves.toMatchObject({
@@ -666,11 +673,40 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
           data: { code: 'FORBIDDEN', clientError: { code: 'FORBIDDEN', retryable: false } },
         },
       });
-      await expect(stub.getRuntimeToken('kilo-api', 'return-revoked')).resolves.toEqual({
+      await expect(session.stub.getRuntimeToken('kilo-api', 'return-revoked')).resolves.toEqual({
         type: 'revoked',
       });
-      await expect(stub.getSession()).resolves.toMatchObject({ messages: [] });
+      await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
     });
+
+    it.each([
+      'internal error; reference = testref123',
+      'Durable Object reset because its code was updated.',
+    ])(
+      'returns HTTP 503 without admitting an unkeyed send after a token RPC failure: %s',
+      async message => {
+        const session = await fixture();
+        using tokenRpc = vi
+          .spyOn(SandboxSessionV2.prototype, 'getRuntimeToken')
+          .mockImplementation(async () => {
+            throw new Error(message);
+          });
+
+        const response = await sendPrompt(session);
+
+        expect(tokenRpc).toHaveBeenCalledExactlyOnceWith('kilo-api', 'return-revoked');
+        expect(response.status).toBe(503);
+        const body = await response.text();
+        expect(body).not.toContain(message);
+        expect(JSON.parse(body)).toMatchObject({
+          error: {
+            message: 'Could not check model availability for this session',
+            data: { code: 'SERVICE_UNAVAILABLE' },
+          },
+        });
+        await expect(session.stub.getSession()).resolves.toMatchObject({ messages: [] });
+      }
+    );
 
     it('still renews valid authorization and does not misclassify an operational failure', async () => {
       const { stub } = await fixture();

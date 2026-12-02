@@ -5,6 +5,7 @@ import {
   TokenExchangeSlowDownSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_GRANT_TYPES,
+  UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
   UtsPublicJwkSchema,
 } from '@kilocode/uts-contracts';
@@ -134,6 +135,109 @@ async function call(
   return response;
 }
 
+describe('work source exchange', () => {
+  const scope = 'cloud-agent-next:security-analysis.control';
+  const actor = 'security-auto-analysis';
+  const grant = crypto.randomUUID();
+  const target = `finding:${crypto.randomUUID()}`;
+  const parent = crypto.randomUUID();
+  const root = `security-config:${crypto.randomUUID()}`;
+  const org = crypto.randomUUID();
+  const resolved = 'exchange/resolved-owner';
+
+  function workExchange(): ExchangeService {
+    return exchangeService({
+      callers: async () => ({
+        status: 'verified',
+        caller: { workload: actor, scope: 'uts:token-exchange' },
+      }),
+      work: {
+        store: {
+          create: async () => ({ outcome: 'invalid_session' }),
+          findRoot: async () => null,
+          derive: async () => null,
+          exchange: async input => {
+            if (input.grantId !== grant || input.target !== target)
+              return { outcome: 'invalid_grant' };
+            if (!input.linkValidated) {
+              return { outcome: 'validate_link', parent_grant_id: parent, org_id: org, root };
+            }
+            return input.resolvedSubject === resolved
+              ? {
+                  outcome: 'issued',
+                  token_id: crypto.randomUUID(),
+                  org_id: org,
+                  subject_id: resolved,
+                  parent_grant_id: parent,
+                }
+              : { outcome: 'resolve_principal', org_id: org };
+          },
+          revoke: async () => ({ outcome: 'not_found', feed_entries: [] }),
+        },
+        validateLink: async input =>
+          input.org === org && input.target === target && input.root === root && input.grant_id === parent && input.scope === scope
+            ? 'valid'
+            : 'not_found',
+        resolvePrincipal: async input =>
+          input.org === org && input.target === target && input.grant_id === grant
+            ? { status: 'resolved', subject: resolved }
+            : { status: 'not_found' },
+      },
+    });
+  }
+
+  async function exchangeBound(subject: string, fields: Record<string, string> = {}) {
+    return call(
+      await exchangeRequest(subject, {
+        resource: 'http://localhost:8794',
+        subject_token_type: UTS_WORK_GRANT_TOKEN_TYPE,
+        scope,
+        target,
+        ...fields,
+      }),
+      issuedStore(),
+      workExchange()
+    );
+  }
+
+  it('binds the selected principal, actor and grant target, and refuses exchanging the issued JWT', async () => {
+    const response = await exchangeBound(grant);
+    expect(response.status).toBe(200);
+    const body = TokenExchangeResponseSchema.parse(await response.json());
+    const { payload } = await jwtVerify(body.access_token, createLocalJWKSet(await keySet()), {
+      issuer: config.endpoints.issuer,
+      audience: 'cloud-agent-next',
+      typ: 'at+jwt',
+    });
+    expect(UtsAccessTokenClaimsSchema.parse(payload)).toMatchObject({
+      workflow_grant: true,
+      sid: grant,
+      workflow_root: parent,
+      target,
+      sub: resolved,
+      org,
+      act: { sub: actor },
+      scope,
+    });
+    expect((await exchangeBound(body.access_token)).status).toBe(400);
+    expect(
+      (await exchangeBound(body.access_token, { subject_token_type: UTS_ACCESS_TOKEN_TYPE_URN }))
+        .status
+    ).toBe(400);
+  });
+
+  it('refuses a changed target and a destination for another actor', async () => {
+    const otherTarget = await exchangeBound(grant, { target: `finding:${crypto.randomUUID()}` });
+    expect(await errorOf(otherTarget)).toBe('invalid_grant');
+    const otherActor = await exchangeBound(grant, {
+      scope: 'cloud-agent-next:webhook.org-bot.execute',
+    });
+    expect(await errorOf(otherActor)).toBe('invalid_scope');
+    const override = await exchangeBound(grant, { user_id: 'exchange/some-other-user' });
+    expect(await errorOf(override)).toBe('invalid_request');
+  });
+});
+
 describe('the broker exchange', () => {
   it('issues kilo-api:mcp.read for the subject with act kilo-mcp, its client, sid and org, for 300 seconds', async () => {
     const org = '4b7f8c2e-2f7a-4c1d-9a6e-3c5b1d2e7f80';
@@ -233,7 +337,7 @@ describe('the broker exchange', () => {
     ['an invalid STS token', { status: 'invalid' }, 401, 'invalid_client'],
     [
       'another workload',
-      { status: 'verified', caller: { workload: 'web', scope: 'uts:token-exchange' } },
+      { status: 'verified', caller: { workload: 'unknown-workload', scope: 'uts:token-exchange' } },
       401,
       'invalid_client',
     ],

@@ -1,0 +1,238 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it, jest } from '@jest/globals';
+import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from 'jose';
+import { eq, inArray } from 'drizzle-orm';
+import {
+  agent_configs,
+  kilocode_users,
+  organization_memberships,
+  organizations,
+  security_analysis_queue,
+  security_findings,
+} from '@kilocode/db/schema';
+import { JWKS_PATH, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import type * as StsContracts from '@kilocode/sts-contracts';
+import { UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE } from '@kilocode/uts-contracts';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type { POST as PrincipalPost } from './route';
+import type { POST as LinkPost } from '../../work-grants/validate-link/route';
+
+jest.mock('@/lib/internal-api-auth', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/lib/internal-api-auth'),
+  webStsDeployment: async () => ({
+    environment: 'staging',
+    issuer: jest.requireActual<typeof StsContracts>('@kilocode/sts-contracts').LOCAL_STS_ISSUER,
+    origin: 'http://localhost:3000',
+  }),
+}));
+
+const scope = 'web:security-analysis.principal.resolve';
+const org = randomUUID();
+const otherOrg = randomUUID();
+const finding = randomUUID();
+const fixedFinding = randomUUID();
+const orgIds = [org, otherOrg];
+const input = { org, target: `finding:${finding}`, grant_id: randomUUID() };
+const configId = randomUUID();
+const root = `security-config:${configId}`;
+const rootGrantId = randomUUID();
+const blockedAt = '2024-01-01T00:00:00Z';
+let key: CryptoKey;
+let olderOwner: string;
+let newerOwner: string;
+let POST: typeof PrincipalPost;
+let validateLink: typeof LinkPost;
+let member: string;
+
+async function bearer(workload = 'uts', grantedScope = scope) {
+  const now = Math.floor(Date.now() / 1000);
+  return `Bearer ${await new SignJWT({
+    client_id: workload,
+    req: workload,
+    env: 'staging',
+    scope: grantedScope,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'principal-route-test' })
+    .setIssuer(LOCAL_STS_ISSUER)
+    .setSubject(`service:${workload}`)
+    .setAudience('web')
+    .setJti(randomUUID())
+    .setIssuedAt(now)
+    .setExpirationTime(now + 300)
+    .sign(key)}`;
+}
+
+function resolve(body: unknown, headers: Record<string, string>) {
+  return POST(
+    new Request('http://localhost:3000/api/internal/security-analysis/resolve-principal', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify(body),
+    })
+  );
+}
+
+async function addUser(
+  organization_id: string,
+  role: 'owner' | 'member',
+  created_at: string,
+  blocked: { blocked_at?: string; blocked_reason?: string } = {}
+) {
+  const user = await insertTestUser({ created_at, ...blocked });
+  await db
+    .insert(organization_memberships)
+    .values({ organization_id, kilo_user_id: user.id, role });
+  return user.id;
+}
+
+const enabledConfig = { auto_analysis_enabled: true };
+
+beforeAll(async () => {
+  const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+  key = pair.privateKey;
+  const jwks = {
+    keys: [{ ...(await exportJWK(pair.publicKey)), kid: 'principal-route-test', alg: 'EdDSA' }],
+  };
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
+    const url = resource instanceof Request ? resource.url : String(resource);
+    if (url === `${LOCAL_STS_ISSUER}${JWKS_PATH}`) return Response.json(jwks);
+    throw new Error('Unexpected network request in principal resolution test');
+  });
+  // Load the routes after Jest has installed the loopback deployment fixture.
+  POST = (await import('./route')).POST;
+  validateLink = (await import('../../work-grants/validate-link/route')).POST;
+
+  await db.insert(organizations).values(orgIds.map(id => ({ id, name: 'Principal fixture' })));
+  newerOwner = await addUser(org, 'owner', '2023-01-01T00:00:00Z');
+  olderOwner = await addUser(org, 'owner', '2022-01-01T00:00:00Z');
+  member = await addUser(org, 'member', '2021-01-01T00:00:00Z');
+  await addUser(org, 'owner', '2020-01-01T00:00:00Z', { blocked_at: blockedAt });
+  await addUser(org, 'owner', '2019-01-01T00:00:00Z', { blocked_reason: 'fixture' });
+  await addUser(otherOrg, 'owner', '2018-01-01T00:00:00Z');
+  await db.insert(agent_configs).values(
+    orgIds.map(owned_by_organization_id => ({
+      ...(owned_by_organization_id === org ? { id: configId, runtime_state: { uts_work_grants: { [root]: rootGrantId } } } : {}),
+      owned_by_organization_id,
+      agent_type: 'security_scan',
+      platform: 'github',
+      created_by: olderOwner,
+      config: enabledConfig,
+    }))
+  );
+  await db.insert(security_findings).values(
+    [finding, fixedFinding].map(id => ({
+      id,
+      owned_by_organization_id: org,
+      repo_full_name: 'fixture/repo',
+      source: 'dependabot',
+      source_id: id,
+      severity: 'low',
+      package_name: 'fixture-package',
+      package_ecosystem: 'npm',
+      title: 'Fixture finding',
+      status: id === finding ? 'open' : 'fixed',
+    }))
+  );
+  await db.insert(security_analysis_queue).values({
+    finding_id: finding,
+    owned_by_organization_id: org,
+    queue_status: 'running',
+    claim_token: randomUUID(),
+    severity_rank: 1,
+    queued_at: new Date().toISOString(),
+  });
+});
+
+afterAll(() => {
+  jest.restoreAllMocks();
+});
+
+it('validates only the enrolled root on an active job under the actual owner', async () => {
+  const requestBody = {
+    ...input,
+    grant_id: rootGrantId,
+    root,
+    scope: 'cloud-agent-next:security-analysis.control',
+  };
+  async function request(body: unknown, workload = 'uts', grantScope = UTS_WORK_GRANT_LINK_SCOPE) {
+    return validateLink(new Request(`http://localhost:3000${UTS_WORK_GRANT_LINK_PATH}`, {
+      method: 'POST',
+      headers: { authorization: await bearer(workload, grantScope), 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }));
+  }
+  expect((await request(requestBody)).status).toBe(204);
+  expect((await request(requestBody, 'cloud-agent-next')).status).toBe(403);
+  expect((await request(requestBody, 'uts', scope)).status).toBe(403);
+  expect((await request({ ...requestBody, user_id: olderOwner })).status).toBe(400);
+  expect((await request({ ...requestBody, grant_id: randomUUID() })).status).toBe(404);
+  expect((await request({ ...requestBody, root: `security-config:${randomUUID()}` })).status).toBe(404);
+  expect((await request({ ...requestBody, org: otherOrg })).status).toBe(404);
+  await db.update(security_analysis_queue).set({ queue_status: 'completed' }).where(eq(security_analysis_queue.finding_id, finding));
+  expect((await request(requestBody)).status).toBe(404);
+});
+
+describe('security analysis principal resolution', () => {
+  it('admits only the UTS workload with the principal resolution scope', async () => {
+    for (const header of ['x-internal-api-key', 'x-internal-secret']) {
+      expect((await resolve(input, { [header]: 'fixture-only-legacy-key' })).status).toBe(401);
+    }
+    const wrongWorkload = await bearer('cloud-agent-next');
+    expect((await resolve(input, { authorization: wrongWorkload })).status).toBe(403);
+    const wrongScope = await bearer('uts', 'web:security-analysis.callback');
+    expect((await resolve(input, { authorization: wrongScope })).status).toBe(403);
+    const response = await resolve(input, { authorization: await bearer() });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ subject: olderOwner });
+  });
+
+  it('refuses a different tenant, a missing target, and a fixed finding', async () => {
+    const headers = { authorization: await bearer() };
+    for (const body of [
+      { ...input, org: otherOrg },
+      { ...input, target: `finding:${randomUUID()}` },
+      { ...input, target: `finding:${fixedFinding}` },
+    ]) {
+      const response = await resolve(body, headers);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'not_found' });
+    }
+  });
+
+  it('requires both an enabled security scan config and auto analysis', async () => {
+    const ownConfig = eq(agent_configs.owned_by_organization_id, org);
+    const headers = { authorization: await bearer() };
+    try {
+      await db.update(agent_configs).set({ is_enabled: false }).where(ownConfig);
+      expect((await resolve(input, headers)).status).toBe(404);
+      await db
+        .update(agent_configs)
+        .set({ is_enabled: true, config: { auto_analysis_enabled: false } })
+        .where(ownConfig);
+      expect((await resolve(input, headers)).status).toBe(404);
+    } finally {
+      await db.update(agent_configs).set({ is_enabled: true, config: enabledConfig }).where(ownConfig);
+    }
+  });
+
+  it('falls back to an active member only when no eligible owner remains', async () => {
+    const headers = { authorization: await bearer() };
+    const owners = inArray(kilocode_users.id, [olderOwner, newerOwner]);
+    const memberRow = eq(kilocode_users.id, member);
+    try {
+      await db.update(kilocode_users).set({ blocked_at: blockedAt }).where(owners);
+      const response = await resolve(input, headers);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ subject: member });
+      await db.update(kilocode_users).set({ blocked_at: blockedAt }).where(memberRow);
+      expect((await resolve(input, headers)).status).toBe(404);
+    } finally {
+      await db
+        .update(kilocode_users)
+        .set({ blocked_at: null })
+        .where(inArray(kilocode_users.id, [olderOwner, newerOwner, member]));
+    }
+  });
+});

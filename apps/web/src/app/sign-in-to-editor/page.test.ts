@@ -1,4 +1,5 @@
 import React from 'react';
+import getSignInCallbackUrl, { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 
 const mockGetUserForCredentialIssuance = jest.fn();
 const mockGenerateApiToken = jest.fn();
@@ -193,6 +194,38 @@ describe('RedirectPage with EDITOR_DEEPLINK_TOKEN_ISSUER=uts', () => {
       'NEXT_REDIRECT'
     );
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
+  });
+
+  it('keeps the editor selection through sign-in and verification', async () => {
+    mockGetUserForCredentialIssuance.mockRejectedValue(new Error('NEXT_REDIRECT'));
+    mockGetExtensionUrl.mockReturnValue({
+      extensionUrl: 'vscode://kilocode.kilo-code/kilocode/profile',
+      ideName: 'VS Code',
+      urlScheme: 'vscode',
+      logoSrc: '/logos/vscode.svg',
+      editor: { source: 'vscode', scheme: 'vscode' },
+    });
+    const { default: RedirectPage } = await import('./page');
+
+    await expect(
+      RedirectPage({ searchParams: Promise.resolve({ source: 'vscode', path: 'profile' }) })
+    ).rejects.toThrow('NEXT_REDIRECT');
+
+    const signInPath = mockGetUserForCredentialIssuance.mock.calls[0][0] as string;
+    expect(signInPath).toBe(
+      `/users/sign_in?callbackPath=${encodeURIComponent(
+        '/sign-in-to-editor?source=vscode&path=profile'
+      )}`
+    );
+
+    // The sign-in -> after-sign-in -> account-verification chain preserves the
+    // same callback because both hops validate it with isValidCallbackPath.
+    const callbackPath = new URLSearchParams(signInPath.split('?')[1]).get('callbackPath');
+    expect(callbackPath).toBe('/sign-in-to-editor?source=vscode&path=profile');
+    expect(isValidCallbackPath(callbackPath!)).toBe(true);
+    expect(getSignInCallbackUrl({ callbackPath: callbackPath! })).toBe(
+      `/users/after-sign-in?callbackPath=${encodeURIComponent(callbackPath!)}`
+    );
   });
 
   it('returns to the keyless editor page with the selection after verification', async () => {

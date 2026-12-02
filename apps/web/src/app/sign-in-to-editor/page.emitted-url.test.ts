@@ -82,6 +82,19 @@ describe('RedirectPage emitted URLs', () => {
     });
   });
 
+  it('falls back to the root marker for a suffix the client does not route', async () => {
+    const { default: RedirectPage } = await import('./page');
+
+    const page = await RedirectPage({
+      searchParams: Promise.resolve({ source: 'vscode', path: 'settings' }),
+    });
+
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+    expect(findElementProps(page, mockOpenIdeAutomatically)).toMatchObject({
+      url: 'vscode://kilocode.kilo-code/kilocode?handoff=ide-enrollment',
+    });
+  });
+
   it('keeps the legacy token URL when the flag is unset', async () => {
     delete process.env.EDITOR_DEEPLINK_TOKEN_ISSUER;
     const { default: RedirectPage } = await import('./page');

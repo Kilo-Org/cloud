@@ -30,15 +30,20 @@ export default async function RedirectPage({
     params,
     await cookies()
   );
-  const user = await getUserFromSessionForCredentialIssuanceOrRedirect(
-    '/users/sign_in?callbackPath=/sign-in-to-editor'
-  );
 
   // The manual (web) page keeps the legacy key for the existing cohort. The
   // editor deep link instead hands the client a marker and starts its own
   // sign-in flow, so no credential is created for the custom-scheme URL.
   const usesManagedEditorEnrollment =
     process.env.EDITOR_DEEPLINK_TOKEN_ISSUER === 'uts' && urlScheme !== 'web';
+
+  const user = await getUserFromSessionForCredentialIssuanceOrRedirect(
+    usesManagedEditorEnrollment
+      ? `/users/sign_in?callbackPath=${encodeURIComponent(
+          editorReturnPath(editor.source, params.path)
+        )}`
+      : '/users/sign_in?callbackPath=/sign-in-to-editor'
+  );
 
   if (user.has_validation_stytch === null) {
     // account-status does stytch verification and redirects to welcome when that's done
@@ -54,9 +59,18 @@ export default async function RedirectPage({
   const kiloToken = usesManagedEditorEnrollment
     ? undefined
     : await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+  // The client only handles the root and the profile path; any other suffix
+  // falls back to the root so the server never emits an unroutable marker.
+  const requestedPath = Array.isArray(params.path) ? params.path[0] : params.path;
+  const appendedPath = requestedPath ? `/${encodeURIComponent(requestedPath)}` : '';
+  const rootUrl =
+    appendedPath && extensionUrl.endsWith(appendedPath)
+      ? extensionUrl.slice(0, -appendedPath.length)
+      : extensionUrl;
+  const handoffBaseUrl = requestedPath === 'profile' ? extensionUrl : rootUrl;
   const url = kiloToken
     ? `${extensionUrl}?token=${kiloToken}`
-    : `${extensionUrl}?handoff=${IDE_ENROLLMENT_HANDOFF}`;
+    : `${handoffBaseUrl}?handoff=${IDE_ENROLLMENT_HANDOFF}`;
 
   if (urlScheme === 'web') {
     return (

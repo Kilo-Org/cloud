@@ -411,17 +411,13 @@ describe('kiloJwtAuthMiddleware', () => {
       client_id: 'kilo-web',
       scope: 'session-ingest:sessions.read',
     });
-    expect(
-      (
-        await request(other, { env, path: '/api/user/web-ticket', method: 'POST' })
-      ).response.status
-    ).toBe(403);
+    const wrongScope = await request(other, { env, path: '/api/user/web-ticket', method: 'POST' })
+      .response;
+    expect(wrongScope.status).toBe(403);
     const legacy = await signUserToken('pepper-current');
-    expect(
-      (
-        await request(legacy, { env, path: '/api/user/web-ticket', method: 'POST' })
-      ).response.status
-    ).toBe(200);
+    const legacyTicket = await request(legacy, { env, path: '/api/user/web-ticket', method: 'POST' })
+      .response;
+    expect(legacyTicket.status).toBe(200);
   });
 
   it('keeps the legacy internal-service bearer on the instances route while both families are accepted', async () => {

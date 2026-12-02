@@ -147,9 +147,15 @@ it('rechecks the exact database session pair and organization access on each rea
   if (!client) throw new Error('Fixture database not ready');
   expect((await request(organization)).status).toBe(200);
   readResult.mockClear();
-  await client.db.update(cli_sessions_v2).set({ cloud_agent_session_id: personal.cloudAgentSessionId }).where(eq(cli_sessions_v2.session_id, organization.kiloSessionId));
+  await client.db
+    .update(cli_sessions_v2)
+    .set({ cloud_agent_session_id: `agent_${crypto.randomUUID()}` })
+    .where(eq(cli_sessions_v2.session_id, organization.kiloSessionId));
   expect((await request(organization)).status).toBe(404);
-  await client.db.update(cli_sessions_v2).set({ cloud_agent_session_id: organization.cloudAgentSessionId }).where(eq(cli_sessions_v2.session_id, organization.kiloSessionId));
+  await client.db
+    .update(cli_sessions_v2)
+    .set({ cloud_agent_session_id: organization.cloudAgentSessionId })
+    .where(eq(cli_sessions_v2.session_id, organization.kiloSessionId));
   expect((await request(organization)).status).toBe(200);
   readResult.mockClear();
   await client.db.delete(organization_memberships).where(eq(organization_memberships.organization_id, organizationId));

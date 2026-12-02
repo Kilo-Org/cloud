@@ -278,6 +278,7 @@ export async function readLatestAssistantResult(
           .select({
             id: ingestItems.id,
             ingested_at: ingestItems.ingested_at,
+            item_id: ingestItems.item_id,
             item_data: sql<string | null>`CASE WHEN length(CAST(${ingestItems.item_data} AS BLOB)) <= ${remainingBytes} THEN ${ingestItems.item_data} END`,
             item_data_r2_key: ingestItems.item_data_r2_key,
           })

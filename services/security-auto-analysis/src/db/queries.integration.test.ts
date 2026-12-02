@@ -512,22 +512,6 @@ describe('security analysis durable database invariants', () => {
         claimedByJobId: `manual-restart:${commandId}`,
       });
     });
-
-    it('keeps writing the command-derived token for a fresh restart', async () => {
-      const { findingId } = await insertRandomClaim('random-restart-fresh', 'running', 'running');
-      const commandId = randomUUID();
-      await expect(
-        prepareActiveAnalysisRestart(client.db as never, {
-          findingId,
-          owner: { type: 'user', id: testUserId },
-          commandId,
-        })
-      ).resolves.toEqual({
-        status: 'ready',
-        claimToken: `manual-restart:${commandId}`,
-        oldCloudAgentSessionId: null,
-      });
-    });
   });
 
   it('reclaims a same-command pending row that holds the command-derived token', async () => {

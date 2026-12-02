@@ -2,7 +2,10 @@ import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
 } from '@kilocode/sts-contracts';
-import { resolveWebInternalCredential } from '@kilocode/worker-utils/web-internal-credential';
+import {
+  resolveWebInternalCredential,
+  type WebInternalAuthEnv,
+} from '@kilocode/worker-utils/web-internal-credential';
 import { z } from 'zod';
 import { isLegacyRestartProof } from './callback-credential.js';
 import { generateInternalServiceToken } from './token.js';
@@ -69,8 +72,8 @@ type AnalysisResultTarget = {
 
 type AnalysisResultEnv = Pick<
   CloudflareEnv,
-  'SECURITY_ANALYSIS_RESULT_READ_AUTH' | 'SESSION_INGEST_WORKER_URL' | 'STS'
->;
+  'SECURITY_ANALYSIS_RESULT_READ_AUTH' | 'SESSION_INGEST_WORKER_URL'
+> & Pick<WebInternalAuthEnv, 'STS'>;
 
 const scopedResultSchema = z.strictObject({ text: z.string().max(256 * 1024).nullable() });
 

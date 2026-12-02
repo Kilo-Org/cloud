@@ -117,7 +117,7 @@ securityAnalysisResultApi.post('/internal/security-analysis/result', async c => 
   const identity = { kiloUserId: attempt.userId, sessionId: kiloSessionId };
   const result = await withDORetry(
     () => getSessionIngestDO(c.env, identity),
-    stub => stub.readLatestAssistantResult(),
+    async stub => stub.readLatestAssistantResult(),
     'SessionIngestDO.readLatestAssistantResult'
   );
   if (result.kind === 'too_large') return c.json({ error: 'Analysis result exceeds read limit' }, 413);

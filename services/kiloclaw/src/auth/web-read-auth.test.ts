@@ -27,7 +27,8 @@ beforeAll(async () => {
     vi.fn(async (input: string | URL | Request) => {
       await Promise.resolve();
       const url = input instanceof Request ? input.url : String(input);
-      if (url !== `${STS_ISSUERS.production}${JWKS_PATH}`) throw new Error('Unexpected fixture URL');
+      if (url !== `${STS_ISSUERS.production}${JWKS_PATH}`)
+        throw new Error('Unexpected fixture URL');
       return Response.json({ keys: [key] });
     })
   );
@@ -49,15 +50,11 @@ async function bearer(scope: string, actor = 'web') {
 }
 
 function call(method: string, route: string, headers: HeadersInit, mode?: string) {
-  return app.request(
-    `${origin}${route}`,
-    { method, headers },
-    {
-      WORKER_ENV: 'production',
-      INTERNAL_API_SECRET: legacyKey,
-      KILOCLAW_WEB_READ_RECEIVER_AUTH: mode,
-    } as AppEnv['Bindings']
-  );
+  return app.request(`${origin}${route}`, { method, headers }, {
+    WORKER_ENV: 'production',
+    INTERNAL_API_SECRET: legacyKey,
+    KILOCLAW_WEB_READ_RECEIVER_AUTH: mode,
+  } as AppEnv['Bindings']);
 }
 
 describe('scoped Web reads', () => {

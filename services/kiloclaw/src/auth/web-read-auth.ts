@@ -49,8 +49,8 @@ function selection(c: Context<AppEnv>) {
       return { kind: 'unavailable' } as const;
   }
   return c.env.WORKER_ENV === 'production'
-    ? { kind: 'sts', grant } as const
-    : { kind: 'unavailable' } as const;
+    ? ({ kind: 'sts', grant } as const)
+    : ({ kind: 'unavailable' } as const);
 }
 
 export function requiresLegacyPlatformCredential(c: Context<AppEnv>): boolean {
@@ -84,7 +84,10 @@ export function webReadResourceMetadata(c: Context<AppEnv>): Response | Promise<
   return c.json({
     resource: `${RESOURCE_ORIGIN}${RESOURCE_PATH}`,
     authorization_servers: [issuer],
-    scopes_supported: [STS_KILOCLAW_INSTANCE_STATUS_READ.scope, STS_KILOCLAW_OPENCLAW_EXPORT_READ.scope],
+    scopes_supported: [
+      STS_KILOCLAW_INSTANCE_STATUS_READ.scope,
+      STS_KILOCLAW_OPENCLAW_EXPORT_READ.scope,
+    ],
     bearer_methods_supported: ['header'],
   });
 }

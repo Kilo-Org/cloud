@@ -40,6 +40,7 @@ const FUNCTION_WRITTEN_TABLES = [
   'device_codes',
   'tickets',
   'webauthn_challenges',
+  'workflow_grants',
   'sign_in_methods',
   'email_codes',
   'email_code_limits',

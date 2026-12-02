@@ -126,6 +126,13 @@ export type UtsUserRoute = {
   scope: string;
   requiresSession: true;
   org: 'forbidden' | 'required';
+  /**
+   * The STS workloads whose durable workflow grants (`POST /internal/workflow-tokens`) may mint a
+   * token for this route, from a fixed per-service list. A delegated token is accepted only when
+   * its one `act.sub` is on this list; every other route refuses a token that acts for a user on
+   * another party's behalf.
+   */
+  actorWorkloads?: readonly string[];
 };
 
 export type UtsUserCaller = {
@@ -305,8 +312,18 @@ export function createUtsUserGate<Route extends string>(
     }
     const caller = result.caller;
     if (caller.sessionId === null) return challenged('session_required', metadataUrl);
-    // No route of these Workers accepts a token that acts for a user on another party's behalf.
-    if (caller.actor !== null) return challenged('delegation', metadataUrl, route.scope);
+    // A delegated token acts for a user at another party's request. Only a route that names the
+    // workloads of its durable workflow grants admits one, and only a single hop.
+    if (caller.actor !== null) {
+      const actor = caller.actor;
+      if (
+        route.actorWorkloads === undefined ||
+        actor.act !== undefined ||
+        !route.actorWorkloads.includes(actor.sub)
+      ) {
+        return challenged('delegation', metadataUrl, route.scope);
+      }
+    }
     if (route.org === 'forbidden' && caller.org !== null) {
       return refused(403, 'org_mismatch', 'org_forbidden');
     }

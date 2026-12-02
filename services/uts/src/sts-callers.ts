@@ -13,6 +13,7 @@ import {
   UTS_SUBJECT_OPERATIONS,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
+  UTS_WORKFLOW_TOKEN_MINT_SCOPE,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import {
@@ -107,6 +108,7 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
+    UTS_WORKFLOW_TOKEN_MINT_SCOPE,
   ]),
 ];
 

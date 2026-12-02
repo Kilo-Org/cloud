@@ -1,5 +1,9 @@
 import 'server-only';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import {
+  UTS_WEB_HEARTBEAT_MAX_WINDOW_MS,
+  UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS,
+} from '@kilocode/uts-contracts';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { UtsImportConfig } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { runUtsBulkImport } from '@kilocode/web-shared/lib/uts-bff/account-import-bulk';
@@ -48,14 +52,26 @@ export function createUtsAccountImportCron({
       drain_enabled: drain !== null || bulk?.mode === 'all',
     };
     const deadline = AbortSignal.timeout(45_000);
+
+    async function readyDeadline() {
+      const started = performance.now();
+      if (!(await authorityReady(deadline))) return null;
+      const remaining = Math.floor(
+        started +
+          UTS_WEB_HEARTBEAT_MAX_WINDOW_MS -
+          UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS -
+          performance.now()
+      );
+      return remaining > 0 ? AbortSignal.any([deadline, AbortSignal.timeout(remaining)]) : null;
+    }
     try {
       if (bulk !== undefined) {
         const active = !deadline.aborted && (await readUtsBulkRun(bulk)) !== null;
         metadata.batch_active = active;
-        const allowed = active && (bulk.mode === 'dry-run' || (await authorityReady(deadline)));
-        if (bulk.mode === 'all' && active) metadata.drain_authority_ready = allowed;
-        if (allowed) {
-          const result = await runUtsBulkImport(bulk, sendBulk, deadline);
+        const ready = !active ? null : bulk.mode === 'dry-run' ? deadline : await readyDeadline();
+        if (bulk.mode === 'all' && active) metadata.drain_authority_ready = ready !== null;
+        if (ready) {
+          const result = await runUtsBulkImport(bulk, sendBulk, ready);
           metadata.batch_active = result.active;
           if (result.active) {
             const { refusals, drainRefusals, deliveryCounts, active: _, ...counts } = result;
@@ -82,10 +98,10 @@ export function createUtsAccountImportCron({
           metadata[`scan_refusal_${reason}`] = count;
       }
       if (drain !== null) {
-        const allowed = drain.mode === 'canary' || (await authorityReady(deadline));
-        if (drain.mode === 'all') metadata.drain_authority_ready = allowed;
-        if (allowed) {
-          const { refusals, ...counts } = await drainUtsAccounts(drain, send, deadline);
+        const ready = drain.mode === 'canary' ? deadline : await readyDeadline();
+        if (drain.mode === 'all') metadata.drain_authority_ready = ready !== null;
+        if (ready) {
+          const { refusals, ...counts } = await drainUtsAccounts(drain, send, ready);
           Object.assign(metadata, counts);
           for (const [reason, count] of Object.entries(refusals))
             metadata[`drain_refusal_${reason}`] = count;

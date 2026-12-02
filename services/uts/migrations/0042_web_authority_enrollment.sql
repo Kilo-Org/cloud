@@ -112,6 +112,49 @@ CREATE TABLE uts.web_authority_bootstrap_receipts (
   PRIMARY KEY (environment, subject)
 );
 REVOKE ALL ON TABLE uts.web_authority_bootstrap_receipts FROM PUBLIC, uts_app;
+CREATE INDEX web_authority_bootstrap_receipts_expiry_idx
+  ON uts.web_authority_bootstrap_receipts (expires_at, environment, subject);
+CREATE INDEX web_authority_bootstrap_receipts_subject_idx
+  ON uts.web_authority_bootstrap_receipts (subject);
+
+CREATE FUNCTION uts.lock_web_authority_workos_mappings(p_workos_ids text[]) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE workos_id text;
+BEGIN
+  FOR workos_id IN
+    SELECT DISTINCT id COLLATE "C" FROM unnest(p_workos_ids) AS id WHERE id IS NOT NULL ORDER BY 1
+  LOOP
+    PERFORM pg_advisory_xact_lock(hashtextextended('uts.workos_authority:' || workos_id, 0));
+  END LOOP;
+END
+$$;
+
+ALTER FUNCTION uts.sync_sso_organization_rows(text, uuid, uuid, text, text[], text[], uts.sso_enforcement, text, text, bigint)
+  RENAME TO sync_sso_organization_rows_before_workos_fence;
+CREATE FUNCTION uts.sync_sso_organization_rows(
+  p_environment text, p_operation_id uuid, p_org_id uuid, p_workos_organization_id text,
+  p_workos_connection_ids text[], p_domains text[], p_enforcement uts.sso_enforcement,
+  p_actor text, p_workload text, p_source_version bigint
+) RETURNS TABLE (outcome text, error text)
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('uts.organization:' || p_org_id::text, 0));
+  PERFORM uts.lock_web_authority_workos_mappings(ARRAY(
+    SELECT p_workos_organization_id
+    UNION
+    SELECT connection.workos_organization_id FROM uts.sso_connections AS connection
+    WHERE connection.org_id = p_org_id AND connection.status = 'active'
+  ));
+  RETURN QUERY SELECT * FROM uts.sync_sso_organization_rows_before_workos_fence(p_environment, p_operation_id,
+    p_org_id, p_workos_organization_id, p_workos_connection_ids, p_domains, p_enforcement,
+    p_actor, p_workload, p_source_version);
+END
+$$;
+REVOKE ALL ON FUNCTION uts.lock_web_authority_workos_mappings(text[]),
+  uts.sync_sso_organization_rows(text, uuid, uuid, text, text[], text[], uts.sso_enforcement, text, text, bigint)
+FROM PUBLIC, uts_app;
 
 CREATE FUNCTION uts.record_web_authority_bootstrap(
   p_receipt jsonb, p_domain text, p_memberships jsonb, p_policies jsonb
@@ -162,6 +205,10 @@ BEGIN
       AND (state = 'prepared' OR (state = 'committed' AND last_version >= target_version)))
   THEN RETURN false; END IF;
 
+  -- Match the SSO writer's app-organization, domain, WorkOS mapping lock order.
+  PERFORM uts.lock_web_authority_workos_mappings(ARRAY(
+    SELECT policy->>2 FROM jsonb_array_elements(p_policies) AS policy
+  ));
   exact_policies := uts.web_authority_enrollment_policies(p_domain, orgs);
   IF exact_policies IS NULL OR exact_policies <> p_policies THEN RETURN false; END IF;
 
@@ -172,6 +219,7 @@ BEGIN
     AND subject = target_subject AND expires_at > clock_timestamp()) THEN
     RETURN EXISTS (SELECT 1 FROM uts.web_authority_bootstrap_receipts AS slot
       WHERE slot.environment = target_environment AND slot.subject = target_subject
+        AND slot.expires_at > clock_timestamp()
         AND slot.epoch = (p_receipt->>'epoch')::uuid AND slot.source_version = target_version
         AND slot.request_id = (p_receipt->>'requestId')::uuid AND slot.issued_at = captured_at
         AND slot.expires_at = deadline AND slot.receipt_digest = decode(p_receipt->>'receiptDigest', 'hex')
@@ -181,18 +229,25 @@ BEGIN
   IF (SELECT count(*) FROM uts.web_authority_bootstrap_receipts WHERE environment = target_environment
     AND expires_at > clock_timestamp()) >= 64 THEN RETURN false; END IF;
 
-  INSERT INTO uts.web_authority_bootstrap_receipts AS slot (environment, subject, epoch, source_version,
-    request_id, issued_at, expires_at, membership_digest, policy_digest, receipt_digest)
-  VALUES (target_environment, target_subject, (p_receipt->>'epoch')::uuid, target_version,
-    (p_receipt->>'requestId')::uuid, captured_at, deadline, decode(p_receipt->>'membershipDigest', 'hex'),
-    decode(p_receipt->>'policyDigest', 'hex'), decode(p_receipt->>'receiptDigest', 'hex'))
-  ON CONFLICT (environment, subject) DO UPDATE SET epoch = excluded.epoch,
-    source_version = excluded.source_version, request_id = excluded.request_id, issued_at = excluded.issued_at,
-    expires_at = excluded.expires_at, membership_digest = excluded.membership_digest,
-    policy_digest = excluded.policy_digest, receipt_digest = excluded.receipt_digest
-  WHERE slot.expires_at <= clock_timestamp();
-  GET DIAGNOSTICS updated = ROW_COUNT;
-  RETURN updated = 1;
+  BEGIN
+    INSERT INTO uts.web_authority_bootstrap_receipts AS slot (environment, subject, epoch, source_version,
+      request_id, issued_at, expires_at, membership_digest, policy_digest, receipt_digest)
+    VALUES (target_environment, target_subject, (p_receipt->>'epoch')::uuid, target_version,
+      (p_receipt->>'requestId')::uuid, captured_at, deadline, decode(p_receipt->>'membershipDigest', 'hex'),
+      decode(p_receipt->>'policyDigest', 'hex'), decode(p_receipt->>'receiptDigest', 'hex'))
+    ON CONFLICT (environment, subject) DO UPDATE SET epoch = excluded.epoch,
+      source_version = excluded.source_version, request_id = excluded.request_id, issued_at = excluded.issued_at,
+      expires_at = excluded.expires_at, membership_digest = excluded.membership_digest,
+      policy_digest = excluded.policy_digest, receipt_digest = excluded.receipt_digest
+    WHERE slot.expires_at <= clock_timestamp();
+    GET DIAGNOSTICS updated = ROW_COUNT;
+    IF deadline <= clock_timestamp() THEN
+      RAISE EXCEPTION 'Web authority evidence expired during write' USING ERRCODE = 'PBA01';
+    END IF;
+    RETURN updated = 1;
+  EXCEPTION WHEN SQLSTATE 'PBA01' THEN
+    RETURN false;
+  END;
 END
 $$;
 
@@ -215,7 +270,12 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
   RETURN QUERY SELECT * FROM uts.maintain_subject_rows_before_bootstrap();
-  DELETE FROM uts.web_authority_bootstrap_receipts WHERE expires_at <= clock_timestamp();
+  DELETE FROM uts.web_authority_bootstrap_receipts AS receipt USING (
+    SELECT environment, subject FROM uts.web_authority_bootstrap_receipts
+    WHERE expires_at <= statement_timestamp() ORDER BY expires_at, environment, subject
+    LIMIT 5000 FOR UPDATE SKIP LOCKED
+  ) AS expired
+  WHERE receipt.environment = expired.environment AND receipt.subject = expired.subject;
   kind := 'web_authority_bootstrap_receipts';
   GET DIAGNOSTICS deleted = ROW_COUNT;
   RETURN NEXT;

@@ -8,6 +8,8 @@ import {
   type AuthorityEnrollmentCheckpoint,
   AuthorityBootstrapReceiptSchema,
   UTS_AUTHORITY_BOOTSTRAP_PATH,
+  type AuthorityBootstrapRequest,
+  bootstrapReceiptDigest,
   UTS_AUTHORITY_BOOTSTRAP_SCOPE,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_AUTHORITY_ENROLLMENT_PATH,
@@ -34,6 +36,8 @@ const pendingMailbox = randomUUID();
 const newerMembership = randomUUID();
 const rosterOverflow = randomUUID();
 const outOfCohort = randomUUID();
+const absentOutsideCohort = randomUUID();
+const originalEpochSubject = randomUUID();
 const subjects = [
   plain,
   enterprise,
@@ -47,6 +51,7 @@ const subjects = [
   pendingMailbox,
   newerMembership,
   rosterOverflow,
+  originalEpochSubject,
 ];
 const version = 8;
 const connections = ['conn_a', 'conn_z'];
@@ -65,6 +70,73 @@ const memberCheckpoint = {
   membershipDigest: digest([[org, 'member']]),
   policyDigest: digest(['example.test', [[org, 6, 'org_exact', 'required', connections, domains]]]),
 };
+
+function absentRequest(
+  subject: string,
+  epochId = epoch,
+  issuedAt = Date.now()
+): AuthorityBootstrapRequest {
+  return {
+    ...checkpoint(subject),
+    epoch: epochId,
+    environment: 'production',
+    requestId: randomUUID(),
+    issuedAt,
+    mailboxDomain: 'unmanaged.test',
+    memberships: [],
+    policies: [],
+  };
+}
+
+async function recordBootstrap(client: pg.Client, request: AuthorityBootstrapRequest) {
+  const { mailboxDomain, memberships, policies, ...binding } = request;
+  const body = {
+    ...binding,
+    kind: 'web_authority_bootstrap_v1' as const,
+    expiresAt: request.issuedAt + 15_000,
+  };
+  const receipt = { ...body, receiptDigest: await bootstrapReceiptDigest(body) };
+  const { rows } = await client.query<{ recorded: boolean }>(
+    'SELECT uts.record_web_authority_bootstrap($1, $2, $3, $4) AS recorded',
+    [JSON.stringify(receipt), mailboxDomain, JSON.stringify(memberships), JSON.stringify(policies)]
+  );
+  return rows[0]?.recorded;
+}
+
+async function seedReceiptSlots(count: number, ageSeconds: number) {
+  await owner.query(
+    `
+    INSERT INTO uts.web_authority_bootstrap_receipts
+      (environment, subject, epoch, source_version, request_id, issued_at, expires_at,
+       membership_digest, policy_digest, receipt_digest)
+    SELECT 'production', 'slot-fixture-' || n, $3, 1, gen_random_uuid(),
+      statement_timestamp() - ($2::int * interval '1 second'),
+      statement_timestamp() - ($2::int * interval '1 second') + interval '15 seconds',
+      sha256(''::bytea), sha256(''::bytea), sha256(''::bytea)
+    FROM generate_series(1, $1::int) AS n`,
+    [count, ageSeconds, epoch]
+  );
+}
+
+async function backendPid(client: pg.Client) {
+  const { rows } = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  return rows[0].pid;
+}
+
+async function waiterCount(blockerPid: number, monitor: pg.Client, count: number) {
+  await vi.waitFor(
+    async () => {
+      const waiters = await monitor.query<{ count: number }>(
+        `
+      SELECT count(*)::int AS count FROM pg_stat_activity
+      WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))`,
+        [blockerPid]
+      );
+      expect(waiters.rows[0]?.count).toBe(count);
+    },
+    { timeout: 2_000, interval: 10 }
+  );
+}
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -470,10 +542,18 @@ it('records only bounded non-authenticating evidence for absent subjects and nev
   for (const refused of [
     { ...bootstrap, subject: enterprise },
     { ...bootstrap, subject: deleted },
-    { ...bootstrap, subject: outOfCohort },
+    { ...bootstrap, subject: absentOutsideCohort },
     { ...bootstrap, epoch: randomUUID() },
     { ...bootstrap, issuedAt: Date.now() - 15_001 },
     { ...bootstrap, policies: [], policyDigest: digest(['example.test', []]) },
+    {
+      ...bootstrap,
+      policies: [[org, 7, 'org_exact', 'required', connections, domains]],
+      policyDigest: digest([
+        'example.test',
+        [[org, 7, 'org_exact', 'required', connections, domains]],
+      ]),
+    },
   ])
     expect((await invoke(refused)).status).toBe(409);
 
@@ -498,6 +578,143 @@ it('records only bounded non-authenticating evidence for absent subjects and nev
     0
   );
   expect((await invoke(bootstrap)).status).toBe(409);
+});
+
+it('fences a different app organization from changing the same WorkOS mapping after validation', async () => {
+  const source = await db.connect('uts_app_a');
+  const sourcePid = await backendPid(source);
+  const writer = await db.connectAsOwner();
+  const monitor = await db.connectAsOwner();
+  const subject = randomUUID();
+  const otherOrg = randomUUID();
+  const request: AuthorityBootstrapRequest = {
+    ...absentRequest(subject),
+    mailboxDomain: 'example.test',
+    memberships: [[org, 'member']],
+    policies: [[org, 6, 'org_exact', 'required', connections, domains]],
+    membershipDigest: memberCheckpoint.membershipDigest,
+    policyDigest: memberCheckpoint.policyDigest,
+  };
+  let evidence: Promise<boolean | undefined> | undefined;
+  let sync: Promise<pg.QueryResult> | undefined;
+  await owner.query('BEGIN');
+  try {
+    await owner.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('uts.authority_bootstrap:production', 0))"
+    );
+    evidence = recordBootstrap(source, request);
+    void evidence.catch(() => undefined);
+    await waiterCount(await backendPid(owner), monitor, 1);
+    sync = writer.query(
+      `SELECT * FROM uts.sync_sso_organization('production', $1, $2,
+      'org_exact', ARRAY['conn_concurrent'], ARRAY['separate.test'], 'required', 'fixture', 'web', 9)`,
+      [randomUUID(), otherOrg]
+    );
+    void sync.catch(() => undefined);
+    await waiterCount(sourcePid, monitor, 1);
+    await owner.query('COMMIT');
+    await expect(evidence).resolves.toBe(true);
+    await expect(sync).resolves.toMatchObject({ rows: [{ outcome: 'applied' }] });
+  } finally {
+    await owner.query('ROLLBACK');
+    await Promise.allSettled([evidence, sync]);
+    await owner.query('DELETE FROM uts.web_authority_bootstrap_receipts WHERE subject = $1', [
+      subject,
+    ]);
+    await owner.query('DELETE FROM uts.sso_connections WHERE org_id = $1', [otherOrg]);
+    await owner.query('DELETE FROM uts.sso_domains WHERE org_id = $1', [otherOrg]);
+    await owner.query('DELETE FROM uts.org_sso_policies WHERE org_id = $1', [otherOrg]);
+  }
+});
+
+it('sharply bounds concurrent signed bootstrap requests across different epochs with one slot left', async () => {
+  const otherEpoch = randomUUID();
+  const otherSubject = randomUUID();
+  const other = await start(JSON.stringify({ epoch: otherEpoch, subjects: [otherSubject] }), true);
+  const otherBase = await other.url;
+  const bearer = await token({ scope: UTS_AUTHORITY_BOOTSTRAP_SCOPE });
+  const monitor = await db.connectAsOwner();
+  let results: Promise<{ status: number; body: unknown }[]> | undefined;
+  try {
+    await seedReceiptSlots(63, 0);
+    await owner.query('BEGIN');
+    await owner.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('uts.authority_bootstrap:production', 0))"
+    );
+    results = Promise.all([
+      post(absentRequest(originalEpochSubject), bearer, base, 0, UTS_AUTHORITY_BOOTSTRAP_PATH),
+      post(
+        absentRequest(otherSubject, otherEpoch),
+        bearer,
+        otherBase,
+        0,
+        UTS_AUTHORITY_BOOTSTRAP_PATH
+      ),
+    ]);
+    void results.catch(() => undefined);
+    await waiterCount(await backendPid(owner), monitor, 2);
+    await owner.query('COMMIT');
+    expect((await results).map(row => row.status).sort()).toEqual([200, 409]);
+    expect(
+      (await owner.query('SELECT count(*)::int AS count FROM uts.web_authority_bootstrap_receipts'))
+        .rows
+    ).toEqual([{ count: 64 }]);
+  } finally {
+    await owner.query('ROLLBACK');
+    await results?.catch(() => undefined);
+    await other.dispose();
+    await owner.query('DELETE FROM uts.web_authority_bootstrap_receipts');
+  }
+});
+
+it('rolls back a write that crosses the deadline inside PostgreSQL', async () => {
+  const subject = randomUUID();
+  await owner.query(`CREATE FUNCTION uts.fixture_wait_for_expiry() RETURNS trigger
+    LANGUAGE plpgsql AS $$ BEGIN
+      RAISE NOTICE 'expiry fixture reached the write';
+      PERFORM pg_sleep_until(NEW.expires_at);
+      RETURN NULL;
+    END $$;
+    CREATE TRIGGER fixture_wait_for_expiry AFTER INSERT ON uts.web_authority_bootstrap_receipts
+    FOR EACH ROW EXECUTE FUNCTION uts.fixture_wait_for_expiry()`);
+  const client = await db.connect('uts_app_b');
+  await client.query('SET client_min_messages TO notice');
+  let reached = false;
+  client.on('notice', notice => {
+    if (notice.message === 'expiry fixture reached the write') reached = true;
+  });
+  try {
+    expect(await recordBootstrap(client, absentRequest(subject, epoch, Date.now() - 14_000))).toBe(
+      false
+    );
+    expect(reached).toBe(true);
+    expect(
+      (
+        await owner.query('SELECT FROM uts.web_authority_bootstrap_receipts WHERE subject = $1', [
+          subject,
+        ])
+      ).rowCount
+    ).toBe(0);
+  } finally {
+    await owner.query(
+      'DROP TRIGGER fixture_wait_for_expiry ON uts.web_authority_bootstrap_receipts'
+    );
+    await owner.query('DROP FUNCTION uts.fixture_wait_for_expiry()');
+  }
+});
+
+it('reclaims expired bootstrap receipts in bounded batches without removing live receipts', async () => {
+  const subject = randomUUID();
+  expect(await recordBootstrap(await db.connect('uts_app_b'), absentRequest(subject))).toBe(true);
+  await seedReceiptSlots(5001, 20);
+  const cleanup = () =>
+    owner.query(`SELECT deleted FROM uts.maintain_subject_operation_rows()
+    WHERE kind = 'web_authority_bootstrap_receipts'`);
+  expect((await cleanup()).rows).toEqual([{ deleted: 5000 }]);
+  expect((await cleanup()).rows).toEqual([{ deleted: 1 }]);
+  expect(
+    (await owner.query('SELECT subject FROM uts.web_authority_bootstrap_receipts')).rows
+  ).toEqual([{ subject }]);
 });
 
 it('leaves bootstrap off with the same authorized checkpoint cohort', async () => {

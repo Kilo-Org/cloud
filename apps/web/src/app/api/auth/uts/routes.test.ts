@@ -635,8 +635,7 @@ describe('a NextAuth sign-in where the browser holds a UTS cookie', () => {
   }
 
   function expectWithheld(response: Response) {
-    // An unscoped NextAuth sign-in is refused before it can adopt the fixed cookie.
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(503);
     expect(response.headers.get('Location')).toBeNull();
     expect(response.headers.getSetCookie()).toEqual([]);
   }

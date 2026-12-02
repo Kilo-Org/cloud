@@ -288,6 +288,8 @@ Any other value answers `500` to every callback. Under an STS mode, a request th
 
 An STS token identifies the caller, not the request it can settle. Each dispatch generates an independent 256-bit capability in `x-webhook-callback-capability`; only its SHA-256 hash and lifetime are stored when `TriggerDO.claimDispatch` moves the request to `inprogress` with the prepared session id. A delivery that loses the claim cannot initiate or fail the winner's session. The STS and binding arms require a verified caller, the exact request's capability, and the claimed session id to settle an in-progress request. The legacy arm still verifies the request's HMAC and claimed session id. The receiver never logs the capability or its hash.
 
+Cloud Agent seals new callback capabilities before storing session metadata or enqueuing a callback. Keep its `NEXTAUTH_SECRET` stable while sealed callbacks are outstanding, and keep a sender that can open them serving during issuance rollback. Historical targets remain readable.
+
 By default, dispatch includes both the legacy HMAC and a capability with a seven-day expiry. `EXECUTION_CALLBACK_TARGET_AUTH=sts` applies only to newly prepared targets. It requires `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT=legacy-and-sts` and the canonical production STS callback URL. It issues no HMAC. Its capability remains valid while the exact request row is retained, independent of how long the session runs. A replay for an already settled row is acknowledged without another settlement. The writer does not change an existing target or request's capability.
 
 To roll out capability-only issuance, one step at a time:

@@ -63,6 +63,24 @@ async function failRequest(
   );
 }
 
+async function failClaimed(
+  stub: DurableObjectStub<TriggerDO>,
+  requestId: string,
+  sessionId: string,
+  message: string
+): Promise<void> {
+  await withDORetry(
+    () => stub,
+    doStub =>
+      doStub.settleExecutionCallback(requestId, sessionId, {
+        process_status: 'failed',
+        completed_at: new Date().toISOString(),
+        error_message: message,
+      }),
+    'settleExecutionCallback'
+  );
+}
+
 /**
  * Fails a request this delivery has not claimed (TriggerDO.failUnclaimedRequest): only while it is
  * still `captured`, or holds `dispatch`, this delivery's own claim whose answer was lost. A request
@@ -351,9 +369,15 @@ async function processWebhookMessage(
       });
       const configMissing = 'Trigger configuration not found - trigger may have been deleted';
       // A request read as `captured` may since have been claimed by another delivery.
-      await (request.processStatus === 'captured'
-        ? failUnclaimed(stub, webhook.requestId, configMissing)
-        : failRequest(stub, webhook.requestId, configMissing));
+      if (request.processStatus === 'captured') {
+        await failUnclaimed(stub, webhook.requestId, configMissing);
+      } else if (request.processStatus === 'inprogress') {
+        if (request.cloudAgentSessionId) {
+          await failClaimed(stub, webhook.requestId, request.cloudAgentSessionId, configMissing);
+        } else {
+          await failRequest(stub, webhook.requestId, configMissing);
+        }
+      }
       message.ack();
       return;
     }
@@ -410,21 +434,21 @@ async function processWebhookMessage(
     } = triggerConfig;
     if (!triggerMode || !triggerModel || !triggerGithubRepo) {
       const missingFields = 'Cloud Agent trigger missing required fields (mode, model, githubRepo)';
-      await (awaitingClaim
+      await (cloudAgentSessionId === null
         ? failUnclaimed(stub, webhook.requestId, missingFields)
-        : failRequest(stub, webhook.requestId, missingFields));
+        : failClaimed(stub, webhook.requestId, cloudAgentSessionId, missingFields));
       message.ack();
       return;
     }
 
     const { token } = await getOrMintToken(env, triggerConfig);
 
-    const [internalApiSecret, callback] = await Promise.all([
-      readSecret(env, 'INTERNAL_API_SECRET'),
-      cloudAgentSessionId === null ? prepareExecutionCallbackTarget(env, webhook) : null,
-    ]);
-
-    if (callback !== null) {
+    const internalSecret = readSecret(env, 'INTERNAL_API_SECRET');
+    if (cloudAgentSessionId === null) {
+      const [internalApiSecret, callback] = await Promise.all([
+        internalSecret,
+        prepareExecutionCallbackTarget(env, webhook),
+      ]);
       const renderedPrompt = renderPromptTemplate(triggerConfig.promptTemplate, {
         body: request.body,
         method: request.method,
@@ -608,6 +632,8 @@ async function processWebhookMessage(
       awaitingClaim = false;
     }
 
+    const internalApiSecret = await internalSecret;
+
     let initiateResponse: Response;
     try {
       initiateResponse = await env.CLOUD_AGENT.fetch(
@@ -640,7 +666,7 @@ async function processWebhookMessage(
         if (initiateResponse.ok) {
           logger.info('Session initiated successfully', {
             requestId: webhook.requestId,
-            cloudAgentSessionId: cloudAgentSessionId ?? 'unknown',
+            cloudAgentSessionId,
           });
         } else {
           logger.info('Initiate response treated as idempotent success', {
@@ -659,15 +685,11 @@ async function processWebhookMessage(
           status: initiateResponse.status,
           error: initiateAction.errorMessage,
         });
-        await withDORetry(
-          () => stub,
-          doStub =>
-            doStub.updateRequest(webhook.requestId, {
-              process_status: 'failed',
-              completed_at: new Date().toISOString(),
-              error_message: initiateAction.errorMessage,
-            }),
-          'updateRequest'
+        await failClaimed(
+          stub,
+          webhook.requestId,
+          cloudAgentSessionId,
+          initiateAction.errorMessage
         );
         message.ack();
         return;
@@ -716,9 +738,7 @@ async function processWebhookMessage(
       return;
     }
 
-    // Always mark request as failed after max retries, regardless of whether session was created.
-    // This prevents requests from getting stuck in 'captured' state when failures happen
-    // before session creation (e.g., token minting errors).
+    // Close an abandoned delivery without changing a claimed request that has already settled.
     try {
       const doKey = `${webhook.namespace}/${webhook.triggerId}`;
       const doId = env.TRIGGER_DO.idFromName(doKey);
@@ -728,6 +748,8 @@ async function processWebhookMessage(
         // This delivery's claim did not confirm: fail the request only if it is still captured or
         // holds this delivery's own claim, never a dispatch another delivery claimed.
         await failUnclaimed(stub, webhook.requestId, errorMessage, claimingDispatch);
+      } else if (cloudAgentSessionId !== null) {
+        await failClaimed(stub, webhook.requestId, cloudAgentSessionId, errorMessage);
       } else {
         await failRequest(stub, webhook.requestId, errorMessage);
       }

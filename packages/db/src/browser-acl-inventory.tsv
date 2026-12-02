@@ -969,7 +969,7 @@ services/cloud-agent-next/scripts/runtime-compatibility.ts	68e7282deb931e28ed27d
 services/cloud-agent-next/src/byoc/vercel-provider.test.ts	f4d1cbbb4339383fcb05b0c055da9941ddcf40e1eaeee708e7667eefeca0b27f	none
 services/cloud-agent-next/src/byoc/vercel-provider.ts	77b3f9248aa1fc19562fe331fa46866a111996ad7af71b14c92b5826c5f8fe88	none
 services/cloud-agent-next/src/callbacks/callback-auth.ts	a06bc61e4d666e7b79c4141c20dea885e693dfe770c345da71df93d1a6e33e23	none
-services/cloud-agent-next/src/callbacks/delivery.ts	4584fa28986d7f75bfc3df0743b7c913e9a654340f803c928871dce96435552f	none
+services/cloud-agent-next/src/callbacks/delivery.ts	8c8c390b81230e0679c7c5ec407991f8d36d6ab6f89741253cc980edcabe1855	none
 services/cloud-agent-next/src/cloud-agent-authority.test.ts	b920aeb6860c18ace92a080420e2a9a1e3cc18a54e4819c8664fee9df1fd3346	none
 services/cloud-agent-next/src/cloud-agent-authority.ts	18dc515ba81e77b530fba87274f8e84a82476d522caed8f1c178f36e545b32a6	none
 services/cloud-agent-next/src/cloud-agent-session-scope-proxy.ts	44c66a7b9ae44f5738222490557abe4d1115841b7df202ef759108c4ce8b2227	none
@@ -1018,7 +1018,7 @@ services/cloud-agent-next/src/control-plane/sandbox/worktree-deletion.ts	32a857a
 services/cloud-agent-next/src/control-plane/session/registration.ts	fafe3344d811415ede7aeca7b5448f36d3f55d094ac5dd26403fd9458a9576d7	none
 services/cloud-agent-next/src/control-plane/session/runtime-proxy-fence.test.ts	443591cad0df9238960af1fe5c42b256c09ffb2c57d5360c9eabb53cc7edc74a	none
 services/cloud-agent-next/src/control-plane/session/runtime-proxy-fence.ts	7b2e7f7c366de33ddf5b83d6f79e7030a437ca4466f53c6bbed40cec3d1ec4de	none
-services/cloud-agent-next/src/control-plane/session/session-do.ts	ee4788c06f9d4b751a65145a7dac62ca259c0da6ba7f2650069a7b2c85f25144	none
+services/cloud-agent-next/src/control-plane/session/session-do.ts	7d36dcf026f27c6afe4bd4540b73b6402ed8cb713a497198922f6ad93b258e35	none
 services/cloud-agent-next/src/control-plane/workspace/workspace-do.test.ts	35f31559b2848fc832de8077b8617d86e0762fa76c7d95d5752b55da25edde19	none
 services/cloud-agent-next/src/control-plane/workspace/workspace-do.ts	029e24d1ea50f13020f950cae194e1dd6d57d280e997ed20585c8662dcf9d238	none
 services/cloud-agent-next/src/e2e-surface/access-credentials.test.ts	a2c59d9cde413476a80a62d0da9c2c06be65f81343ebe49b5228442cc70b26e7	none
@@ -1625,8 +1625,8 @@ services/uts/test/unit/security-view.test.ts	4b4af10cc4b20f920524b5f587974fe1b42
 services/uts/test/unit/signer-choice.test.ts	2a1ccb670f76880994b2d14940905fa7719249b1c265f15b464c4cf76a992d5f	none
 services/uts/test/unit/signin-providers.test.ts	426a12c4f0122c43bd96c12d20f94217980dfee5ac64e3251265ffc5dc299c80	none
 services/uts/test/unit/subject-routes.test.ts	9aea51fb3f257f8ae6a10842ea6473e54df1e7e785b2c1dded0076bd21c608b5	none
-services/webhook-agent-ingest/README.md	080fafd3aaeafeee9dc1571b186a2d4b35842f9622419f4fa82836780f31af08	none
-services/webhook-agent-ingest/src/queue-consumer.test.ts	fc909eea7d02eaed87f3532b8c4081bf4099ebfefdee4e9e2556fe845a3c88b4	none
+services/webhook-agent-ingest/README.md	7dc162a5214fb686e8238d191a56a5976204fd6eecf3895dcb633768c8cba5a5	none
+services/webhook-agent-ingest/src/queue-consumer.test.ts	c14de4a73e0b75086c7524a48f6ba7498feb7d9b9f2f309ff78079f5ee221c47	none
 services/webhook-agent-ingest/src/routes/callbacks.test.ts	706273355fd7ccb93e6bed6cf753fd7b8523e4687e01f89337b70ba1d8cfd0df	none
 services/webhook-agent-ingest/src/secrets.test.ts	0f61f11b4e722562fec2fa057dc4da7d6adbbb8b99f6d724fd892253d2bcf3c5	none
 services/webhook-agent-ingest/src/secrets.ts	eba89fe108d124415336115bd28784ae35a8e6d6378848596f4438a16dda111b	none

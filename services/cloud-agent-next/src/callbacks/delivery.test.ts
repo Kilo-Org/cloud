@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
+import { sealCallbackTarget } from './capability-seal.js';
 import { classifyCallbackError, deliverCallbackJob } from './delivery.js';
 import { logger } from '../logger.js';
 import type { CallbackTarget, ExecutionCallbackPayload } from './types.js';
@@ -43,6 +44,39 @@ describe('deliverCallbackJob', () => {
   afterEach(() => {
     vi.useRealTimers();
     globalThis.fetch = originalFetch;
+  });
+
+  it('delivers historical capabilities but refuses to send a seal rebound to another request', async () => {
+    const header = 'x-webhook-callback-capability';
+    const capability = 'A'.repeat(43);
+    const target = {
+      url: 'https://hooks.kilosessions.ai/api/callbacks/execution',
+      headers: { [header]: capability, 'x-webhook-request-id': 'original-request' },
+    };
+    const readCallbackSealSecret = async () => 'synthetic-callback-sealing-fixture';
+    const sealed = await sealCallbackTarget(
+      target,
+      mockPayload.cloudAgentSessionId,
+      readCallbackSealSecret
+    );
+    const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    globalThis.fetch = fetch;
+
+    const rebound = {
+      ...sealed,
+      headers: { ...sealed.headers, 'x-webhook-request-id': 'other-request' },
+    };
+    expect(
+      await deliverCallbackJob(rebound, mockPayload, 5, { ...SENDER, readCallbackSealSecret })
+    ).toMatchObject({ type: 'failed' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await deliverCallbackJob(target, mockPayload, 1, SENDER)).toEqual({ type: 'success' });
+    expect(fetch).toHaveBeenCalledWith(
+      target.url,
+      expect.objectContaining({
+        headers: expect.objectContaining({ [header]: capability }),
+      })
+    );
   });
 
   describe('retry behavior based on attempts', () => {

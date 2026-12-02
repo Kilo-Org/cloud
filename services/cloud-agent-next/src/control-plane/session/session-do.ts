@@ -53,6 +53,7 @@ import { z } from 'zod';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import { sessionIngestExportCredential } from '../../session-ingest-caller-auth.js';
+import { sealCallbackMetadata } from '../../callbacks/capability-seal.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
 import { getSandboxProviderBinding } from '../../persistence/session-metadata.js';
@@ -893,6 +894,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       storage: ctx.storage,
       getMetadata: () => this.metadata,
       getCallbackQueue: () => this.env.CALLBACK_QUEUE,
+      readCallbackSealSecret: () => readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx),
       getRecentAssistantAnswersForUserMessage: (sessionId, kiloSessionId, parentMessageId) => {
         this.partText.flush();
         return this.eventQueries.getRecentAssistantAnswersForUserMessage(
@@ -1292,6 +1294,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.metadata = null;
       }
     }
+    if (this.metadata !== null) {
+      const sealed = await sealCallbackMetadata(this.metadata, this.env, this.ctx);
+      if (sealed !== this.metadata) {
+        await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(sealed));
+        this.metadata = sealed;
+      }
+    }
     const storedAuthorization = RuntimeAuthorizationSchema.safeParse(
       await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
     );
@@ -1391,13 +1400,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const sealed = await this.unsealAuthorization(runtimeAuthorizationSeal, validated.data);
     if (sealed.type === 'failure') return sealed.failure;
+    const callbackSealedMetadata = await sealCallbackMetadata(validated.data, this.env, this.ctx);
 
     await this.enqueue(async () => {
       if (validated.data.clone === undefined) markHistoryHydrated(this.ctx.storage);
       await this.ctx.storage.put(REGISTRATION_KEY, registration);
       this.registration = registration;
-      await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
-      this.metadata = validated.data;
+      await this.ctx.storage.put(
+        SESSION_METADATA_KEY,
+        serializeSessionMetadata(callbackSealedMetadata)
+      );
+      this.metadata = callbackSealedMetadata;
       if (sealed.authorization !== undefined) {
         await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, sealed.authorization);
         this.runtimeAuthorization = sealed.authorization;
@@ -1474,14 +1487,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (sealed.type === 'failure') {
       return { ...sealed.failure, rejectionReason: sealed.rejectionReason };
     }
+    const callbackSealedMetadata = await sealCallbackMetadata(metadata, this.env, this.ctx);
     await this.enqueue(async () => {
       // Finish seeding before metadata can make a registration retry return success.
       if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
       if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
       await this.ctx.storage.put(REGISTRATION_KEY, registration);
       this.registration = registration;
-      await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(metadata));
-      this.metadata = metadata;
+      await this.ctx.storage.put(
+        SESSION_METADATA_KEY,
+        serializeSessionMetadata(callbackSealedMetadata)
+      );
+      this.metadata = callbackSealedMetadata;
       if (sealed.authorization !== undefined) {
         await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, sealed.authorization);
         this.runtimeAuthorization = sealed.authorization;
@@ -3522,7 +3539,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       }
       let serialized: SessionMetadata;
       try {
-        serialized = serializeSessionMetadata(updated);
+        serialized = serializeSessionMetadata(
+          await sealCallbackMetadata(updated, this.env, this.ctx)
+        );
       } catch (error) {
         return {
           success: false,

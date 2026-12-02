@@ -6,6 +6,7 @@ import {
   PARENT_WORKSPACE_CALLBACK_URL,
   parseWorkspaceSessionCallbackTarget,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { readCloudAgentNextSecret } from '../secrets.js';
 import type { Env } from '../types.js';
 import { deliverWorkspaceSessionCallback } from './parent-session.js';
 import { deliverParentWorkspaceCallback } from './parent-workspace.js';
@@ -42,7 +43,11 @@ async function processMessage(
         ? await deliverWorkspaceSessionCallback(env, job, message.attempts)
         : interaction
           ? { type: 'failed' as const, error: 'Invalid question callback target' }
-          : await deliverCallbackJob(job.target, job.payload, message.attempts, { env, ctx });
+          : await deliverCallbackJob(job.target, job.payload, message.attempts, {
+              env,
+              ctx,
+              readCallbackSealSecret: () => readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx),
+            });
 
   switch (result.type) {
     case 'success':

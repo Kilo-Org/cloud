@@ -155,7 +155,7 @@ async function capture() {
 }
 
 type Captured = { trigger: TriggerStub; requestId: string };
-type Prepared = { sessionId: string; stored: CallbackTarget };
+type Prepared = { sessionId: string; stored: CallbackTarget; capability?: string };
 
 function agentFor(sessionId: string) {
   return getSandboxSessionStub(
@@ -198,14 +198,26 @@ async function prepareAgent(body: unknown): Promise<Prepared> {
     async (_instance, { storage }) =>
       parseSessionMetadata(await storage.get('session_metadata')).callback?.target
   );
-  expect(stored).toEqual(target);
+  const capability = target.headers?.[CALLBACK_CAPABILITY_HEADER];
+  if (capability === undefined) {
+    expect(stored).toEqual(target);
+  } else {
+    expect(stored?.headers?.[CALLBACK_CAPABILITY_HEADER]).toMatch(/^sealed-v1:/);
+    expect(JSON.stringify(stored)).not.toContain(capability);
+  }
   if (!stored) throw new Error('Fixture target missing from restored Agent session');
-  return { sessionId, stored };
+  return { sessionId, stored, capability };
 }
 
 async function dispatch(
   requestId: string,
-  targetAuth?: Env['EXECUTION_CALLBACK_TARGET_AUTH']
+  targetAuth?: Env['EXECUTION_CALLBACK_TARGET_AUTH'],
+  options: {
+    attempts?: number;
+    initiate?: () => Promise<Response>;
+    prior?: Prepared;
+    expectRetry?: boolean;
+  } = {}
 ): Promise<Prepared> {
   let prepared: Prepared | undefined;
   const ack = vi.fn();
@@ -213,7 +225,9 @@ async function dispatch(
   await handleWebhookDeliveryBatch(
     {
       queue: 'webhook-delivery',
-      messages: [{ attempts: 1, body: { namespace, triggerId, requestId }, ack, retry }],
+      messages: [
+        { attempts: options.attempts ?? 1, body: { namespace, triggerId, requestId }, ack, retry },
+      ],
     } as unknown as MessageBatch<WebhookDeliveryMessage>,
     {
       TRIGGER_DO: env.TRIGGER_DO,
@@ -232,11 +246,13 @@ async function dispatch(
         fetch: async (request: Request) => {
           switch (new URL(request.url).pathname) {
             case '/trpc/prepareSession':
+              expect(options.prior).toBeUndefined();
               prepared = await prepareAgent(await request.json());
               return Response.json({
                 result: { data: { cloudAgentSessionId: prepared.sessionId } },
               });
             case '/trpc/initiateFromKilocodeSessionV2':
+              if (options.initiate) return options.initiate();
               return Response.json({ result: { data: { executionId: 'fixture-execution' } } });
             default:
               throw new Error('Unexpected Agent service request');
@@ -245,10 +261,11 @@ async function dispatch(
       },
     } as unknown as Env
   );
-  expect(ack).toHaveBeenCalledOnce();
-  expect(retry).not.toHaveBeenCalled();
-  if (!prepared) throw new Error('Fixture dispatch did not prepare an Agent session');
-  return prepared;
+  expect(ack).toHaveBeenCalledTimes(options.expectRetry ? 0 : 1);
+  expect(retry).toHaveBeenCalledTimes(options.expectRetry ? 1 : 0);
+  const dispatched = prepared ?? options.prior;
+  if (!dispatched) throw new Error('Fixture dispatch did not prepare an Agent session');
+  return dispatched;
 }
 
 async function rawRow({ trigger, requestId }: Captured) {
@@ -305,8 +322,7 @@ async function startMessage(agent: AgentStub) {
 
 it('redelivers a persisted capability-only target after issuance rollback and settles once', async () => {
   const request = await capture();
-  const { sessionId, stored } = await dispatch(request.requestId, 'sts');
-  const capability = stored.headers?.[CALLBACK_CAPABILITY_HEADER];
+  const { sessionId, stored, capability } = await dispatch(request.requestId, 'sts');
   if (!capability) throw new Error('Missing stored capability');
   expect(stored.headers).not.toHaveProperty('X-Callback-Token');
   expect(await rawRow(request)).toMatchObject({
@@ -351,6 +367,7 @@ it('redelivers a persisted capability-only target after issuance rollback and se
     return job;
   });
   expect(pending.job.target).toEqual(stored);
+  expect(JSON.stringify(pending.job)).not.toContain(capability);
   expect(deliveries).toHaveLength(0);
   await abortAllDurableObjects();
   expect(await runDurableObjectAlarm(agentFor(sessionId))).toBe(true);
@@ -507,8 +524,8 @@ it('leaves the whole persisted row untouched for every capability and session re
   const other = await capture();
   const prepared = await dispatch(request.requestId);
   const otherPrepared = await dispatch(other.requestId);
-  const capability = prepared.stored.headers?.[CALLBACK_CAPABILITY_HEADER];
-  const otherCapability = otherPrepared.stored.headers?.[CALLBACK_CAPABILITY_HEADER];
+  const capability = prepared.capability;
+  const otherCapability = otherPrepared.capability;
   if (!capability || !otherCapability) throw new Error('Missing stored capabilities');
   await countSettlementWrites(request.trigger);
   const bearer = await signCallback();
@@ -552,4 +569,68 @@ it('leaves the whole persisted row untouched for every capability and session re
   await refuse(capability);
   expect(await writeCount(request)).toBe(0);
   expect(await writeCount(other)).toBe(0);
+  expect(Number((await rawRow(other)).callback_capability_expires_at)).toBeGreaterThan(Date.now());
+  await completeThroughSts(other, otherPrepared);
+  expect(await writeCount(other)).toBe(1);
 }, 20_000);
+
+async function completeThroughSts(request: Captured, prepared: Prepared) {
+  const deliveries = observeCallbackQueue({
+    STS: sts,
+    CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts',
+  });
+  const agent = agentFor(prepared.sessionId);
+  const lastMessageId = await startMessage(agent);
+  await agent.onOutcome({ sessionId: prepared.sessionId, status: 'completed', lastMessageId });
+  await waitFor(() =>
+    expect(deliveries.map(delivery => delivery.disposition)).toEqual([{ type: 'ack' }])
+  );
+  const posted = wire.filter(
+    entry => entry.headers.get('x-webhook-request-id') === request.requestId
+  );
+  expect(posted.map(entry => entry.status)).toEqual([200]);
+  expect(posted[0]?.headers.get(CALLBACK_CAPABILITY_HEADER)).toBe(prepared.capability);
+  expect(posted[0]?.headers.has('authorization')).toBe(true);
+  expect(posted[0]?.headers.has('x-callback-token')).toBe(false);
+  expect(await rawRow(request)).toMatchObject({ process_status: 'success' });
+}
+
+it.each([402, 503])(
+  'keeps callback success when a pending initiation retry returns %i',
+  async status => {
+    const request = await capture();
+    const prepared = await dispatch(request.requestId, undefined, {
+      initiate: async () => new Response(null, { status: 503 }),
+      expectRetry: true,
+    });
+    await countSettlementWrites(request.trigger);
+    const entered = Promise.withResolvers<void>();
+    const outcome = Promise.withResolvers<Response>();
+    const retry = dispatch(request.requestId, undefined, {
+      attempts: 3,
+      prior: prepared,
+      initiate: async () => {
+        entered.resolve();
+        return outcome.promise;
+      },
+    });
+    try {
+      await Promise.race([
+        entered.promise,
+        retry.then(() => {
+          throw new Error('Initiation did not retry');
+        }),
+      ]);
+      await completeThroughSts(request, prepared);
+      const settled = await rawRow(request);
+      outcome.resolve(new Response(null, { status }));
+      await retry;
+      expect(await rawRow(request)).toEqual(settled);
+      expect(await writeCount(request)).toBe(1);
+    } finally {
+      outcome.resolve(new Response(null, { status }));
+      await retry;
+    }
+  },
+  20_000
+);

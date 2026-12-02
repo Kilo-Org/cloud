@@ -10,26 +10,76 @@ vi.mock('@kilocode/db/client', async importOriginal => {
   return { ...actual, getWorkerDb: () => ({ execute }) };
 });
 
-it('uses the signed subject and exact generation in the personal-only dispatch lookup', async () => {
+it('claims one generation with the owner, subject kind and pending status in the same statement', async () => {
   const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
   execute
     .mockResolvedValueOnce({ rows: [] })
-    .mockResolvedValueOnce({ rows: [{ id: 'export-id' }] });
+    .mockResolvedValueOnce({ rows: [{ id: 'outbox-id' }] })
+    .mockResolvedValueOnce({ rows: [{ id: 'outbox-id' }] })
+    .mockResolvedValueOnce({ rows: [] });
 
-  await expect(state.exportGenerationBelongsToUser('export-id', 7, 'owner-id', true)).resolves.toBe(
-    false
-  );
-  await expect(state.exportGenerationBelongsToUser('export-id', 8, 'owner-id', true)).resolves.toBe(
-    true
-  );
+  await expect(
+    state.claimOutboxGeneration({
+      exportId: 'export-id',
+      generation: 7,
+      operation: 'generate',
+      caller: { kind: 'user', kiloUserId: 'owner-id', personalOnly: true },
+    })
+  ).resolves.toBe(false);
+  await expect(
+    state.claimOutboxGeneration({
+      exportId: 'export-id',
+      generation: 8,
+      operation: 'generate',
+      caller: { kind: 'user', kiloUserId: 'owner-id', personalOnly: true },
+    })
+  ).resolves.toBe(true);
+  await expect(
+    state.claimOutboxGeneration({
+      exportId: 'export-id',
+      generation: 8,
+      operation: 'generate',
+      caller: { kind: 'service' },
+    })
+  ).resolves.toBe(true);
+  await expect(
+    state.claimOutboxGeneration({
+      exportId: 'export-id',
+      generation: 8,
+      operation: 'generate',
+      caller: { kind: 'user', kiloUserId: 'owner-id' },
+    })
+  ).resolves.toBe(false);
+
   const dialect = new PgDialect();
-  for (const [index, generation] of [7, 8].entries()) {
-    const query = dialect.sqlToQuery(execute.mock.calls[index]?.[0] as SQL);
-    expect(query.sql).toContain("subject_type = 'user' AND kilo_user_id = $2");
-    expect(query.sql).toContain('dispatch_generation = $3');
-    expect(query.sql).not.toContain('organization');
-    expect(query.params).toEqual(['export-id', 'owner-id', generation]);
+  const [personal, service, organizer] = [0, 2, 3].map(index =>
+    dialect.sqlToQuery(execute.mock.calls[index]?.[0] as SQL)
+  );
+  // One statement decides: the row must be unsent, its generation the export's own, the export
+  // pending, and for a user caller the export theirs.
+  for (const query of [personal, service, organizer]) {
+    expect(query.sql).toContain('AND outbox.sent_at IS NULL');
+    expect(query.sql).toContain('exports.dispatch_generation = outbox.generation');
+    expect(query.sql).toContain("exports.status IN ('queued', 'processing', 'finalizing')");
+    expect(query.sql).toContain('UPDATE user_data_export_outbox');
   }
+  expect(personal.sql).toContain("exports.subject_type = 'user' AND exports.kilo_user_id = $4");
+  expect(personal.sql).not.toContain('organization_id');
+  expect(service.sql).toContain('TRUE');
+  expect(service.sql).not.toContain('kilo_user_id');
+  expect(organizer.sql).toContain('organization_id');
+  expect(personal.params).toEqual(['export-id', 7, 'generate', 'owner-id']);
+});
+
+it('releases a claim with a bounded backoff rather than dropping the dispatch', async () => {
+  const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  execute.mockResolvedValueOnce({ rows: [] });
+  await state.releaseOutboxClaim('export-id', 8);
+  const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
+  expect(query.sql).toContain('SET sent_at = NULL');
+  expect(query.sql).toContain('attempt_count = attempt_count + 1');
+  expect(query.sql).toContain("operation = 'generate'");
+  expect(query.params).toEqual(['export-id', 8]);
 });
 
 describe('replica database lifecycle', () => {

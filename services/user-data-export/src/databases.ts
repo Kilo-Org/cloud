@@ -238,47 +238,63 @@ export function createStateDb(binding: HyperdriveBinding) {
       `);
       return rows.rows;
     },
-    async markOutboxSent(id: string): Promise<void> {
-      await db.execute(
-        sql`UPDATE user_data_export_outbox SET sent_at = now(), updated_at = now() WHERE id = ${id}`
-      );
+    /**
+     * One atomic claim of the outbox row for this export generation, and the one admission every
+     * dispatch path shares: the row must still be unsent, its generation must still be the export's
+     * dispatch generation, the export must still be pending, and for a user caller the export must
+     * still be theirs (and, for a scoped user proof, a personal export).
+     *
+     * Claiming before sending is what makes the check and the send one decision: a second caller,
+     * a stale generation or a concurrent request cannot both pass the check and enqueue. The claim
+     * is recoverable — `releaseOutboxClaim` puts the row back with a backoff when the send fails.
+     */
+    async claimOutboxGeneration(input: {
+      exportId: string;
+      generation: number;
+      operation: 'generate';
+      caller: { kind: 'user'; kiloUserId: string; personalOnly?: true } | { kind: 'service' };
+    }): Promise<boolean> {
+      const owner =
+        input.caller.kind === 'service'
+          ? sql`TRUE`
+          : input.caller.personalOnly === true
+            ? sql`exports.subject_type = 'user' AND exports.kilo_user_id = ${input.caller.kiloUserId}`
+            : callerMayAccess(input.caller.kiloUserId);
+      const rows = await db.execute<{ id: string }>(sql`
+        WITH target AS (
+          SELECT outbox.id
+          FROM user_data_export_outbox outbox
+          INNER JOIN user_data_exports exports
+            ON exports.id = outbox.export_id
+            AND exports.dispatch_generation = outbox.generation
+            AND exports.status IN ('queued', 'processing', 'finalizing')
+          WHERE outbox.export_id = ${input.exportId}
+            AND outbox.generation = ${input.generation}
+            AND outbox.operation = ${input.operation}
+            AND outbox.sent_at IS NULL
+            AND outbox.available_at <= now()
+            AND ${owner}
+        )
+        UPDATE user_data_export_outbox outbox
+        SET sent_at = now(), updated_at = now()
+        FROM target
+        WHERE outbox.id = target.id
+        RETURNING outbox.id
+      `);
+      return rows.rows.length === 1;
     },
-    async recordOutboxFailure(id: string): Promise<void> {
+    /** Puts a claimed row back after a failed send, with the same backoff the sender had. */
+    async releaseOutboxClaim(exportId: string, generation: number): Promise<void> {
       await db.execute(sql`
         UPDATE user_data_export_outbox
-        SET attempt_count = attempt_count + 1,
+        SET sent_at = NULL,
+          attempt_count = attempt_count + 1,
           available_at = now() + make_interval(
             secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
           ),
           updated_at = now()
-        WHERE id = ${id} AND sent_at IS NULL
-      `);
-    },
-    async markOutboxGenerationSent(exportId: string, generation: number): Promise<void> {
-      await db.execute(sql`
-        UPDATE user_data_export_outbox SET sent_at = now(), updated_at = now()
         WHERE export_id = ${exportId} AND generation = ${generation} AND operation = 'generate'
       `);
-    },
-    async exportGenerationBelongsToUser(
-      exportId: string,
-      generation: number,
-      kiloUserId: string,
-      personalOnly?: true
-    ): Promise<boolean> {
-      const rows = await db.execute<{ id: string }>(sql`
-        SELECT id FROM user_data_exports
-        WHERE id = ${exportId}
-          AND ${
-            personalOnly
-              ? sql`subject_type = 'user' AND kilo_user_id = ${kiloUserId}`
-              : callerMayAccess(kiloUserId)
-          }
-          AND dispatch_generation = ${generation}
-          AND status IN ('queued', 'processing', 'finalizing')
-        LIMIT 1
-      `);
-      return rows.rows.length > 0;
     },
     async readyObject(exportId: string, kiloUserId: string): Promise<ReadyExportObject | null> {
       const rows = await db.execute<ReadyExportObject>(sql`

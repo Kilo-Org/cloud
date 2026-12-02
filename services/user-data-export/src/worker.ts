@@ -901,8 +901,8 @@ export async function processScheduledExportWork(
     | 'failedMultipartUploads'
     | 'clearMultipartUpload'
     | 'pendingOutbox'
-    | 'markOutboxSent'
-    | 'recordOutboxFailure'
+    | 'claimOutboxGeneration'
+    | 'releaseOutboxClaim'
   >
 ): Promise<void> {
   for (const item of await state.expiredObjects()) {
@@ -939,20 +939,32 @@ export async function processScheduledExportWork(
     }
   }
   for (const item of await state.pendingOutbox()) {
-    try {
-      await env.EXPORT_QUEUE.send({
-        version: 1,
-        operation: 'generate',
+    // The same claim the immediate dispatch uses: the row is sent only while its generation is
+    // still the export's and the export is still pending, and a lost race skips it here.
+    const message = {
+      version: 1,
+      operation: 'generate',
+      exportId: item.export_id,
+      generation: item.generation,
+    } as const;
+    if (
+      !(await state.claimOutboxGeneration({
         exportId: item.export_id,
         generation: item.generation,
-      });
-      await state.markOutboxSent(item.id);
+        operation: 'generate',
+        caller: { kind: 'service' },
+      }))
+    ) {
+      continue;
+    }
+    try {
+      await env.EXPORT_QUEUE.send(message);
       logExportEvent('info', 'export_outbox_dispatched', {
         exportId: item.export_id,
         generation: item.generation,
       });
     } catch (error) {
-      await state.recordOutboxFailure(item.id);
+      await state.releaseOutboxClaim(item.export_id, item.generation);
       logExportEvent('warn', 'export_outbox_dispatch_failed', {
         exportId: item.export_id,
         generation: item.generation,

@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { decodeJwt } from 'jose';
+import { SignJWT, decodeJwt } from 'jose';
 import {
   KILO_WEB_CLIENT_ID,
   UtsAccessTokenClaimsSchema,
@@ -20,6 +20,13 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  EXPORT_DISPATCH_TARGET_AUDIENCE,
+  EXPORT_DISPATCH_TARGET_HEADER,
+  EXPORT_DISPATCH_TARGET_TTL_SECONDS,
+} from '@kilocode/worker-utils';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import {
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
@@ -110,9 +117,14 @@ async function mintBrowserExportAssertion(
     return null;
   }
   const credential = decodeBrowserSessionCookie(selected.credential);
+  // The pepper as the primary holds it now, not as the tRPC context read it: a rotation between
+  // the request's own authentication and this mint must stop the mint rather than sign for a
+  // session the account has already retired.
+  const currentPepper = await readWebSessionPepper(userId).catch(() => undefined);
   if (
+    currentPepper === undefined ||
     !credential ||
-    !isBrowserSessionBindingCurrent(credential.binding, session.webSessionPepper)
+    !isBrowserSessionBindingCurrent(credential.binding, currentPepper)
   ) {
     return null;
   }
@@ -148,12 +160,39 @@ async function mintBrowserExportAssertion(
   }
 }
 
+/**
+ * The signed target of one dispatch: the exact export and generation this request may move. The
+ * user proof names only its owner, so without this binding a proof minted for one dispatch would
+ * authorize any other export of the same account inside its five minutes.
+ */
+async function mintDispatchTarget(
+  kiloUserId: string,
+  target: { exportId: string; generation: number }
+): Promise<string | null> {
+  try {
+    const issuedAt = Math.floor(Date.now() / 1000);
+    return await new SignJWT({
+      kiloUserId,
+      exportId: target.exportId,
+      generation: target.generation,
+    })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setAudience(EXPORT_DISPATCH_TARGET_AUDIENCE)
+      .setIssuedAt(issuedAt)
+      .setExpirationTime(issuedAt + EXPORT_DISPATCH_TARGET_TTL_SECONDS)
+      .sign(new TextEncoder().encode(await readNextAuthSecret()));
+  } catch {
+    return null;
+  }
+}
+
 async function postExportWorker(
   path: keyof typeof EXPORT_REQUEST_SCOPES,
   kiloUserId: string,
   body: object,
   fetchImpl: typeof fetch = fetch,
-  browserSession?: ExportBrowserSession
+  browserSession?: ExportBrowserSession,
+  target?: { exportId: string; generation: number }
 ): Promise<Response | null> {
   const baseUrl = exportWorkerUrl(USER_DATA_EXPORT_WORKER_URL);
   if (!baseUrl) return null;
@@ -183,25 +222,29 @@ async function postExportWorker(
   const utsIssuer = dispatch
     ? process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER
     : process.env.USER_DATA_EXPORT_DOWNLOAD_TOKEN_ISSUER;
-  let userAssertion: string | null;
-  if (
+  const useUts =
     browserSession !== undefined &&
     browserSession.scopedUtsBrowserSession === true &&
-    utsIssuer === 'uts'
-  ) {
-    userAssertion = await mintBrowserExportAssertion(
-      url,
-      kiloUserId,
-      browserSession,
-      dispatch ? USER_DATA_EXPORT_DISPATCH_SCOPE : USER_DATA_EXPORT_DOWNLOAD_SCOPE
-    ).catch(() => null);
-  } else {
-    userAssertion = await generateBoundedInternalServiceToken(kiloUserId, {
-      expiresIn: USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
-      audience: USER_DATA_EXPORT_AUDIENCE,
-    });
-  }
+    utsIssuer === 'uts';
+  const userAssertion = useUts
+    ? await mintBrowserExportAssertion(
+        url,
+        kiloUserId,
+        browserSession,
+        dispatch ? USER_DATA_EXPORT_DISPATCH_SCOPE : USER_DATA_EXPORT_DOWNLOAD_SCOPE
+      ).catch(() => null)
+    : await generateBoundedInternalServiceToken(kiloUserId, {
+        expiresIn: USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
+        audience: USER_DATA_EXPORT_AUDIENCE,
+      });
   if (userAssertion === null) return null;
+  // Only a selected UTS dispatch names its target in the signed call; the legacy arm keeps its
+  // body-only shape, and a refused target never falls back to an unbound request.
+  let dispatchTarget: string | null = null;
+  if (useUts && dispatch && target !== undefined) {
+    dispatchTarget = await mintDispatchTarget(kiloUserId, target);
+    if (dispatchTarget === null) return null;
+  }
   try {
     const response = await fetchImpl(url, {
       method: 'POST',
@@ -209,6 +252,7 @@ async function postExportWorker(
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${userAssertion}`,
+        ...(dispatchTarget === null ? {} : { [EXPORT_DISPATCH_TARGET_HEADER]: dispatchTarget }),
         ...credential,
       },
       body: JSON.stringify(body),
@@ -231,7 +275,8 @@ export async function dispatchUserDataExport(input: {
     input.kiloUserId,
     { version: 1, operation: 'generate', exportId: input.exportId, generation: input.generation },
     undefined,
-    input.browserSession
+    input.browserSession,
+    { exportId: input.exportId, generation: input.generation }
   );
   return response?.ok
     ? { kind: 'accepted' }

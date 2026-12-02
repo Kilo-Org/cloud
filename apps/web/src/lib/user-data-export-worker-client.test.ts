@@ -5,6 +5,7 @@ const mockBrowserSetup = jest.fn();
 const mockBrowserAuthority = jest.fn();
 const mockBrowserCredential = jest.fn();
 const mockBrowserMint = jest.fn();
+const mockCurrentPepper = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get USER_DATA_EXPORT_WORKER_URL() {
@@ -31,6 +32,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: (...args: unknown[]) => mockBrowserAuthority(...args),
 }));
 
+jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
+  readWebSessionPepper: (...args: unknown[]) => mockCurrentPepper(...args),
+}));
+
 import { SignJWT, generateKeyPair } from 'jose';
 import jwt from 'jsonwebtoken';
 import {
@@ -39,6 +44,10 @@ import {
   requestUserDataExportDownload,
 } from '@/lib/user-data-export-worker-client';
 import { serviceSenderToken } from '@kilocode/web-shared/lib/service-sender-sts';
+import {
+  EXPORT_DISPATCH_TARGET_AUDIENCE,
+  EXPORT_DISPATCH_TARGET_HEADER,
+} from '@kilocode/worker-utils';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
 const mockMint = jest.mocked(serviceSenderToken);
@@ -228,6 +237,8 @@ describe('personal export download from a UTS browser session', () => {
       handle: 'fixture-browser-handle',
     });
     mockBrowserMint.mockReset();
+    // The primary pepper the recheck reads, matching the cookie's binding.
+    mockCurrentPepper.mockReset().mockResolvedValue(input.browserSession.webSessionPepper);
     mockMint.mockResolvedValue({ kind: 'token', token: serviceProof });
   });
 
@@ -252,6 +263,15 @@ describe('personal export download from a UTS browser session', () => {
         scope: 'user-data-export:internal.dispatch',
       });
       expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const targetHeader = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get(
+        EXPORT_DISPATCH_TARGET_HEADER
+      );
+      expect(jwt.decode(targetHeader ?? '')).toMatchObject({
+        aud: EXPORT_DISPATCH_TARGET_AUDIENCE,
+        kiloUserId: userId,
+        exportId,
+        generation: 7,
+      });
       expect(fetchImpl).toHaveBeenCalledWith(
         new URL(`${UTS_WORKER_URL}/internal/exports/dispatch`),
         expect.objectContaining({
@@ -260,11 +280,40 @@ describe('personal export download from a UTS browser session', () => {
           headers: {
             'content-type': 'application/json',
             authorization: `Bearer ${token}`,
+            [EXPORT_DISPATCH_TARGET_HEADER]: expect.any(String),
             [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${serviceProof}`,
           },
           body: JSON.stringify({ version: 1, operation: 'generate', exportId, generation: 7 }),
         })
       );
+    });
+
+    it('mints nothing when the account pepper rotated after the request authenticated', async () => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      mockCurrentPepper.mockResolvedValue('rotated-after-authentication');
+      const fetchImpl = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(null, { status: 202 }));
+
+      await expect(dispatchUserDataExport(dispatchInput)).resolves.toEqual({
+        kind: 'unavailable',
+        reason: 'not_configured',
+      });
+      expect(mockCurrentPepper).toHaveBeenCalledWith(userId);
+      expect(mockBrowserMint).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it('mints nothing when the primary cannot be read', async () => {
+      process.env.USER_DATA_EXPORT_DISPATCH_TOKEN_ISSUER = 'uts';
+      mockCurrentPepper.mockRejectedValue(new Error('primary unavailable'));
+      const fetchImpl = jest.spyOn(globalThis, 'fetch');
+
+      await expect(dispatchUserDataExport(dispatchInput)).resolves.toMatchObject({
+        kind: 'unavailable',
+      });
+      expect(mockBrowserMint).not.toHaveBeenCalled();
+      expect(fetchImpl).not.toHaveBeenCalled();
     });
 
     it.each(['off', 'fixed cookie', 'no session'] as const)(

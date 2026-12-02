@@ -25,6 +25,7 @@ import {
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { EXPORT_DISPATCH_TARGET_HEADER, verifyExportDispatchTarget } from '@kilocode/worker-utils';
 import { logExportEvent, safeError } from './observability';
 import { compareUserDataExportSecrets, readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -216,24 +217,59 @@ async function authenticatedUserId(
     : { status: 'authenticated', userId };
 }
 
+/**
+ * The target binding a scoped user proof must carry. A secret read that fails is the same
+ * dependency failure the rest of the auth path reports; a binding that disagrees with the body is
+ * the caller's problem.
+ */
+async function admitDispatchTarget(
+  request: Request,
+  env: ExportEnv,
+  ctx: SecretsExecutionContext | undefined,
+  message: ExportQueueMessage,
+  kiloUserId: string
+): Promise<'match' | 'mismatch' | 'unavailable'> {
+  let secret: string;
+  try {
+    secret = await readUserDataExportSecret(env, 'NEXTAUTH_SECRET', ctx);
+  } catch {
+    return 'unavailable';
+  }
+  const matched = await verifyExportDispatchTarget({
+    token: request.headers.get(EXPORT_DISPATCH_TARGET_HEADER),
+    secret,
+    kiloUserId,
+    exportId: message.exportId,
+    generation: message.generation,
+  });
+  return matched ? 'match' : 'mismatch';
+}
+
 async function dispatchExport(
   message: ExportQueueMessage,
-  kiloUserId: string,
-  state: Pick<StateDb, 'exportGenerationBelongsToUser' | 'markOutboxGenerationSent'>,
-  queue: Pick<Queue<ExportQueueMessage>, 'send'>,
-  personalOnly?: true
-): Promise<'accepted' | 'not_found'> {
+  caller: { kind: 'user'; kiloUserId: string; personalOnly?: true } | { kind: 'service' },
+  state: Pick<StateDb, 'claimOutboxGeneration' | 'releaseOutboxClaim'>,
+  queue: Pick<Queue<ExportQueueMessage>, 'send'>
+): Promise<'accepted' | 'not_found' | 'unavailable'> {
+  // One atomic claim carries the owner, the subject kind, the exact generation and the pending
+  // status. A claim that loses to a concurrent request, a stale generation or another account
+  // never reaches the queue, so the check and the send are one decision.
   if (
-    !(await state.exportGenerationBelongsToUser(
-      message.exportId,
-      message.generation,
-      kiloUserId,
-      personalOnly
-    ))
+    !(await state.claimOutboxGeneration({
+      exportId: message.exportId,
+      generation: message.generation,
+      operation: 'generate',
+      caller,
+    }))
   )
     return 'not_found';
-  await queue.send(message);
-  await state.markOutboxGenerationSent(message.exportId, message.generation);
+  try {
+    await queue.send(message);
+  } catch {
+    // The send never left: put the row back so the scheduled sender retries it.
+    await state.releaseOutboxClaim(message.exportId, message.generation);
+    return 'unavailable';
+  }
   return 'accepted';
 }
 
@@ -314,17 +350,46 @@ export default {
           });
           return Response.json({ error: 'Invalid export dispatch' }, { status: 400 });
         }
+        const target =
+          authentication.personalDispatchOnly === true
+            ? await admitDispatchTarget(request, env, ctx, parsed.data, kiloUserId)
+            : 'match';
+        if (target !== 'match') {
+          // A user proof names its owner only; the target binding is what makes it authorize one
+          // export and generation. Refuse before any state is read.
+          logExportEvent('warn', 'export_dispatch_target_refused', {
+            exportId: parsed.data.exportId,
+            generation: parsed.data.generation,
+            reason: target === 'unavailable' ? 'unavailable' : 'mismatch',
+          });
+          return target === 'unavailable'
+            ? Response.json(
+                { error: 'Authentication unavailable' },
+                { status: 503, headers: { 'Retry-After': '30' } }
+              )
+            : Response.json({ error: 'Unauthorized' }, { status: 401 });
+        }
         const { createStateDb } = await import('./databases');
         const state = createStateDb(env.PRIMARY_STATE_DB);
-        if (
-          (await dispatchExport(
-            parsed.data,
-            kiloUserId,
-            state,
-            env.EXPORT_QUEUE,
-            authentication.personalDispatchOnly
-          )) === 'not_found'
-        ) {
+        const dispatched = await dispatchExport(
+          parsed.data,
+          authentication.personalDispatchOnly === true
+            ? { kind: 'user', kiloUserId, personalOnly: true }
+            : { kind: 'user', kiloUserId },
+          state,
+          env.EXPORT_QUEUE
+        );
+        if (dispatched === 'unavailable') {
+          logExportEvent('error', 'export_dispatch_unavailable', {
+            exportId: parsed.data.exportId,
+            generation: parsed.data.generation,
+          });
+          return Response.json(
+            { error: 'Dispatch unavailable' },
+            { status: 503, headers: { 'Retry-After': '30' } }
+          );
+        }
+        if (dispatched === 'not_found') {
           logExportEvent('warn', 'export_dispatch_not_found', {
             exportId: parsed.data.exportId,
             generation: parsed.data.generation,

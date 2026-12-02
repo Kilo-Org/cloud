@@ -334,7 +334,8 @@ describe('kiloJwtAuthMiddleware', () => {
       (await request(liveConnect, { env, path: '/api/instances/active' }).response).status
     ).toBe(403);
     expect((await request(instances, { env, path: '/api/me' }).response).status).toBe(403);
-    expect(dbState.queries).toBe(2);
+    // The roster read is one more user-pepper lookup; the two refusals stop at the gate.
+    expect(dbState.queries).toBe(3);
 
     userRowByUserId.set('usr_123', { blockedReason: 'disabled' });
     expect((await request(token, { env }).response).status).toBe(401);
@@ -342,7 +343,7 @@ describe('kiloJwtAuthMiddleware', () => {
     const unavailable = await request(token, { env }).response;
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers.get('Retry-After')).toBe('5');
-    expect(dbState.downstreamCalls).toBe(2);
+    expect(dbState.downstreamCalls).toBe(3);
     expect(legacySecret).not.toHaveBeenCalled();
   });
 

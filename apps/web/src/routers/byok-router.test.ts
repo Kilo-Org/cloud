@@ -20,9 +20,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'),
-  getVercelModelIdOverrides: jest.fn(async () => new Map()),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/ai-gateway-config-row', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/providers/ai-gateway-config-row'),
+  readVercelModelIdOverridesConfig: jest.fn(async () => null),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({

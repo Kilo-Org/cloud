@@ -1,8 +1,9 @@
 import type { TRPCError } from '@trpc/server';
-import { z } from 'zod';
 import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  mcpInvokeProcedureV1,
+  mcpInvokeTenantMatches,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
@@ -17,8 +18,6 @@ import {
   type KiloApiUtsPolicy,
   type KiloApiUtsScope,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
-import { isInvokableProcedurePath } from '@/lib/trpc/mcp-catalog-policy';
-import { rootRouter } from '@/routers/root-router';
 
 /**
  * The exact `/api/trpc` procedures that take UTS tokens. First-party scopes are for ordinary
@@ -49,25 +48,6 @@ const KILO_API_UTS_CLIENT_ENFORCED_SCOPES: ReadonlySet<KiloApiUtsScope> = new Se
   KILO_API_UTS_SCOPES.modelPreferencesRead,
   KILO_API_UTS_SCOPES.modelPreferencesWrite,
 ]);
-
-type ProcedureKind = 'query' | 'mutation';
-type ProcedureEntries = Record<string, { _def?: { type?: unknown } }>;
-
-/** The kind of every invokable router leaf, read once from the live router. */
-function routerProcedureKinds(router: { _def?: unknown }): ReadonlyMap<string, ProcedureKind> {
-  const kinds = new Map<string, ProcedureKind>();
-  const procedures = (router._def as { procedures?: ProcedureEntries } | undefined)?.procedures;
-  if (procedures === undefined) return kinds;
-  for (const [path, entry] of Object.entries(procedures)) {
-    const type = entry?._def?.type;
-    if ((type === 'query' || type === 'mutation') && isInvokableProcedurePath(path)) {
-      kinds.set(path, type);
-    }
-  }
-  return kinds;
-}
-
-export const KILO_API_INVOKE_PROCEDURES = routerProcedureKinds(rootRouter);
 
 /**
  * The `scope` an unverified UTS access token names, or null for any other bearer (a legacy token,
@@ -102,35 +82,40 @@ export function presentedUtsScope(authorization: string | null): string | null {
   }
 }
 
-const OrganizationInputSchema = z.object({
-  organizationId: z.string().min(1).optional(),
-  orgId: z.string().min(1).optional(),
-});
-
-/** The organization a procedure's own input names, when it carries the conventional key. */
-function inputOrganizationId(input: unknown): string | undefined {
-  const parsed = OrganizationInputSchema.safeParse(input);
-  return parsed.success ? (parsed.data.organizationId ?? parsed.data.orgId) : undefined;
-}
-
-/**
- * The one target an invoke token may name for this request, or null. The request must be one
- * unbatched call (a one-entry batch is still a batch), carry no method override, use the raw HTTP
- * method its kind requires, and name a router leaf whose kind is the request's own. The receiver
- * then matches the token's signed `target` against it.
- */
-function invokeTarget(
-  info: ControlPlaneRequestInfo,
-  path: string,
-  procedures: ReadonlyMap<string, ProcedureKind>
-): string | null {
-  if (info.isBatchCall === true) return null;
-  if (info.methodOverride !== undefined && info.methodOverride !== null) return null;
-  const kind = info.type;
-  if (kind !== 'query' && kind !== 'mutation') return null;
-  if (procedures.get(path) !== kind) return null;
-  if (info.method !== undefined && info.method !== (kind === 'query' ? 'GET' : 'POST')) return null;
-  return path;
+function invokePolicy(info: ControlPlaneRequestInfo | undefined): KiloApiUtsPolicy | undefined {
+  if (
+    info === undefined ||
+    info.calls?.length !== 1 ||
+    info.isBatchCall ||
+    (info.methodOverride !== undefined && info.methodOverride !== null)
+  ) {
+    return undefined;
+  }
+  const call = info.calls[0];
+  if (call === undefined) return undefined;
+  const procedure = mcpInvokeProcedureV1(call.path);
+  if (
+    procedure === undefined ||
+    info.type !== procedure.kind ||
+    info.method !== (procedure.kind === 'query' ? 'GET' : 'POST')
+  ) {
+    return undefined;
+  }
+  const { tenant } = procedure;
+  return {
+    scope: KILO_API_MCP_CALL_SCOPE,
+    target: call.path,
+    requiresSession: true,
+    acceptsOrganization: async signedOrg => {
+      if (tenant === 'global' || tenant === 'personal') {
+        return mcpInvokeTenantMatches(tenant, signedOrg, undefined);
+      }
+      return (
+        call.getRawInput !== undefined &&
+        mcpInvokeTenantMatches(tenant, signedOrg, await call.getRawInput())
+      );
+    },
+  };
 }
 
 /**
@@ -143,33 +128,17 @@ function invokeTarget(
  */
 export function kiloApiUtsProcedurePolicy(
   info: ControlPlaneRequestInfo | undefined,
-  procedures: ReadonlyMap<string, ProcedureKind> = KILO_API_INVOKE_PROCEDURES,
-  presentedScope: string | null | undefined = undefined
+  presentedScope?: string | null
 ): KiloApiUtsPolicy | undefined {
-  const calls = info?.calls ?? [];
-  // A legacy bearer keeps the pre-invoke table exactly; only a UTS bearer can opt a request in
-  // to the target-bound call scope.
-  const uts = presentedScope !== null;
-  const preferInvoke = presentedScope === KILO_API_MCP_CALL_SCOPE;
-  const singleInvokeTarget =
-    uts && info !== undefined && calls.length === 1 && calls[0] !== undefined
-      ? invokeTarget(info, calls[0].path, procedures)
-      : null;
+  if (presentedScope === KILO_API_MCP_CALL_SCOPE) return invokePolicy(info);
 
   let scope: KiloApiUtsScope | undefined;
   let unlisted = false;
-  for (const { path } of calls) {
+  for (const { path } of info?.calls ?? []) {
     let next = Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)
       ? KILO_API_UTS_PROCEDURE_SCOPES[path]
       : undefined;
     if (next === KILO_API_MCP_READ_SCOPE && info?.type !== 'query') next = undefined;
-    if (
-      singleInvokeTarget !== null &&
-      path === singleInvokeTarget &&
-      (next === undefined || preferInvoke)
-    ) {
-      next = KILO_API_MCP_CALL_SCOPE;
-    }
     if (next === undefined) {
       if (scope !== undefined) return KILO_API_UTS_MIXED_SCOPES;
       unlisted = true;
@@ -178,17 +147,10 @@ export function kiloApiUtsProcedurePolicy(
     if (unlisted || (scope !== undefined && scope !== next)) return KILO_API_UTS_MIXED_SCOPES;
     scope = next;
   }
-  if (scope === undefined) return undefined;
-  if (scope === KILO_API_MCP_CALL_SCOPE) {
-    const getRawInput = calls[0]?.getRawInput;
-    return {
-      scope,
-      target: singleInvokeTarget ?? '',
-      requiresSession: true,
-      ...(getRawInput !== undefined && {
-        readRequestOrganizationId: async () => inputOrganizationId(await getRawInput()),
-      }),
-    };
+  if (scope === undefined) {
+    // On an invoke-only target, verify a presented read grant against the required call scope
+    // so it still gets an insufficient-scope refusal, not a legacy bearer challenge.
+    return presentedScope === KILO_API_MCP_READ_SCOPE ? invokePolicy(info) : undefined;
   }
   if (scope === KILO_API_MCP_READ_SCOPE) return { scope, requiresSession: true };
   const allowedClients = KILO_API_UTS_CLIENT_ENFORCED_SCOPES.has(scope)

@@ -92,7 +92,6 @@ const handler = async (req: Request): Promise<Response> => {
               method: req.method,
               methodOverride: req.headers.get('x-http-method-override'),
             },
-            undefined,
             presentedUtsScope(req.headers.get('authorization'))
           ),
         });

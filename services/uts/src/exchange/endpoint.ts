@@ -15,6 +15,7 @@ import {
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
   audienceOfScope,
+  mcpInvokeProcedureV1,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
@@ -223,18 +224,16 @@ export async function handleTokenExchange(
   if (resourceOriginOf(config.environment, audienceOfScope(scope)) !== resource) {
     return oauthError('invalid_target', 400, 'resource must be the exact resource of the scope');
   }
-  // The one call scope names exactly one procedure; every other scope names none. The issuer
-  // checks only the bounded shape — the receiver matches the value against its own router.
   if (scope === KILO_API_MCP_CALL_SCOPE) {
     if (target === null || !UtsProcedureTargetSchema.safeParse(target).success) {
-      return oauthError(
-        'invalid_request',
-        400,
-        'the call scope requires one well-formed target procedure'
-      );
+      return oauthError('invalid_request', 400, 'the call scope requires one procedure target');
     }
   } else if (targetParam.status !== 'absent') {
     return oauthError('invalid_request', 400, 'only the call scope accepts a target');
+  }
+  const procedure = target === null ? undefined : mcpInvokeProcedureV1(target);
+  if (target !== null && procedure === undefined) {
+    return oauthError('invalid_target', 400, 'the procedure is not in the consented catalog');
   }
 
   // 3. The subject token.
@@ -269,6 +268,12 @@ export async function handleTokenExchange(
     ) !== null
   ) {
     return oauthError('invalid_grant', 400, 'the subject token is invalid, expired or revoked');
+  }
+  if (
+    (procedure?.tenant === 'personal' && claims.org !== undefined) ||
+    (procedure?.tenant === 'organizationId' && claims.org === undefined)
+  ) {
+    return oauthError('invalid_target', 400, 'the procedure does not act in the grant tenant');
   }
 
   // 5. The lifetime.

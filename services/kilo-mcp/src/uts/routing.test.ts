@@ -102,11 +102,17 @@ describe('UTS MCP route authority', () => {
     );
   });
 
-  it('refuses a guarded row even with the invoke consent', async () => {
+  it.each([
+    { ...row('debug.badInputError'), debug: true as const },
+    row('kiloChat.getToken'),
+    row('organizations.seatPurchases'),
+    row('user.getAutocompleteMetrics'),
+    row('models.newQuery'),
+  ])('refuses $path even with the invoke consent', async deniedRow => {
     const exchange = vi.fn(async () => 'Bearer delegated');
     await expect(
       fetchCatalogCall({
-        row: { ...row('debug.badInputError'), debug: true },
+        row: deniedRow,
         auth: caller(exchange, true),
         input: undefined,
         webBaseUrl,
@@ -114,6 +120,55 @@ describe('UTS MCP route authority', () => {
       })
     ).rejects.toThrow('cannot call');
     expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it('binds a global model read to its exact target on an invoke grant', async () => {
+    const exchange = vi.fn(async () => 'Bearer delegated');
+    await fetchCatalogCall({
+      row: row('models.preferred'),
+      auth: caller(exchange, true),
+      input: undefined,
+      webBaseUrl,
+      fetchImpl: async () => Response.json({ result: { data: [] } }),
+    });
+    expect(exchange).toHaveBeenCalledWith('models.preferred');
+  });
+
+  it.each([row('user.getMe'), { ...row('agentProfiles.create'), kind: 'mutation' as const }])(
+    'preserves the retry delay for the typed pre-dispatch 503 on $path',
+    async procedure => {
+      const fetchImpl = async () =>
+        Response.json(
+          { error: { data: { bearerRefusal: { error: 'temporarily_unavailable' } } } },
+          { status: 503, headers: { 'retry-after': '7' } }
+        );
+      await expect(
+        fetchCatalogCall({
+          row: procedure,
+          auth: caller(async () => 'Bearer delegated', true),
+          input: {},
+          webBaseUrl,
+          fetchImpl,
+        })
+      ).rejects.toMatchObject({ data: { retryable: true, retryAfterSeconds: 7, httpStatus: 503 } });
+    }
+  );
+
+  it('does not promise a retry after an unmarked mutation failure with Retry-After', async () => {
+    const fetchImpl = async () =>
+      Response.json(
+        { error: { message: 'Upstream failure' } },
+        { status: 503, headers: { 'retry-after': '7' } }
+      );
+    await expect(
+      fetchCatalogCall({
+        row: { ...row('agentProfiles.create'), kind: 'mutation' },
+        auth: caller(async () => 'Bearer delegated', true),
+        input: {},
+        webBaseUrl,
+        fetchImpl,
+      })
+    ).rejects.toMatchObject({ data: { ambiguous: true, httpStatus: 503 } });
   });
 
   it.each([

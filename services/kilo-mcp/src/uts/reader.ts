@@ -270,8 +270,7 @@ export function createKiloMcpUts<ReaderEnv>(
           authorizer.authorization(
             props,
             async request => {
-              // A read consent never mints an invoke token; refuse locally before the exchange.
-              if (target !== undefined && !props.canInvoke) return { status: 'failed' };
+              if (props.canInvoke !== (target !== undefined)) return { status: 'failed' };
               const exchanged = await deployment.delegation(request);
               if (exchanged.status !== 'issued') return exchanged;
               request.signal.throwIfAborted();

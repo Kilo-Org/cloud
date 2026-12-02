@@ -1525,22 +1525,12 @@ async function resolveKiloApiBearer(
   if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
     return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
-  // The MCP reads are global. Recheck membership for a bound token even though the resolver
-  // has no org input. For every other scope only the route selects an org. In either case the
-  // header can repeat the checked org but cannot substitute or add one.
+  // MCP delegates from the signed tenant and checks membership below. For all other scopes the
+  // route selects the tenant. A request header can repeat it but cannot add or substitute one.
   const signedOrganizationId = org === null ? null : canonicalOrganizationId(org);
   const organizationId = mcpDelegation ? signedOrganizationId : routeOrganizationId;
-  // An org-bound invoke token acts only in its own tenant: a procedure whose own input names
-  // another organization is refused before any database read. A personal token keeps the
-  // procedure's live membership check.
-  if (mcpCall && signedOrganizationId !== null) {
-    const requestOrganizationId = await uts.readRequestOrganizationId?.();
-    if (
-      requestOrganizationId !== undefined &&
-      canonicalOrganizationId(requestOrganizationId) !== signedOrganizationId
-    ) {
-      return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
-    }
+  if (mcpCall && (await uts.acceptsOrganization?.(signedOrganizationId)) !== true) {
+    return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
   }
   const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
   if (

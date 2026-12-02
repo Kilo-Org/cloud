@@ -1,7 +1,5 @@
 /**
- * The procedure paths the MCP catalog withholds even though no path segment is internal. Shared
- * by the catalog dump and the `/api/trpc` UTS invoke receiver, so an invoke token can never reach
- * a path the MCP catalog itself refuses to publish.
+ * The procedure paths the MCP catalog withholds even though no path segment is internal.
  *
  * `activeSessions.widgetCredential` mints a 30-day Home widget bearer and only native device
  * sessions may call it, so no MCP credential can use it. The `agentBriefing` generation and
@@ -83,13 +81,4 @@ export function isDenylistedPath(path: string): boolean {
     const lower = segment.toLowerCase();
     return lower === 'test' || lower.startsWith('admin') || lower.startsWith('dev');
   });
-}
-
-/**
- * Whether the UTS invoke receiver may admit a procedure path at all. Its kind is checked against
- * the router leaf separately. `debug` rows are guarded by `call_protected`/`submit_otp` on the MCP
- * side, and admin-guarded procedures with an ordinary path keep their live per-call admin guard.
- */
-export function isInvokableProcedurePath(path: string): boolean {
-  return path.split('.')[0] !== 'debug' && !isDenylistedPath(path);
 }

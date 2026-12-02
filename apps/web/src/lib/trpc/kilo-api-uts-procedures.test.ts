@@ -1,15 +1,18 @@
 import { describe, expect, test } from '@jest/globals';
-import { KILO_API_MCP_CALL_SCOPE, KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  KILO_API_MCP_READ_SCOPE,
+  MCP_INVOKE_PROCEDURES_V1,
+} from '@kilocode/uts-contracts';
 import {
   KILO_API_UTS_MIXED_SCOPES,
   KILO_API_UTS_SCOPES,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { rootRouter } from '@/routers/root-router';
-import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
-import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
+import { CATALOG_JSON_PATH, collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
+import { readFileSync } from 'node:fs';
 import {
-  KILO_API_INVOKE_PROCEDURES,
   KILO_API_UTS_PROCEDURE_SCOPES,
   kiloApiUtsProcedurePolicy,
 } from './kilo-api-uts-procedures';
@@ -58,7 +61,9 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test('one ordinary read takes the target-bound call scope', () => {
-    expect(kiloApiUtsProcedurePolicy(single('query', 'models.list'))).toEqual({
+    expect(
+      kiloApiUtsProcedurePolicy(single('query', 'models.list'), KILO_API_MCP_CALL_SCOPE)
+    ).toMatchObject({
       scope: KILO_API_MCP_CALL_SCOPE,
       target: 'models.list',
       requiresSession: true,
@@ -66,7 +71,9 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test('one ordinary mutation takes the target-bound call scope', () => {
-    expect(kiloApiUtsProcedurePolicy(single('mutation', 'agentProfiles.create'))).toEqual({
+    expect(
+      kiloApiUtsProcedurePolicy(single('mutation', 'agentProfiles.create'), KILO_API_MCP_CALL_SCOPE)
+    ).toMatchObject({
       scope: KILO_API_MCP_CALL_SCOPE,
       target: 'agentProfiles.create',
       requiresSession: true,
@@ -90,7 +97,10 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test('an explicit one-entry batch never takes the call scope', () => {
     expect(
-      kiloApiUtsProcedurePolicy({ ...single('query', 'models.list'), isBatchCall: true })
+      kiloApiUtsProcedurePolicy(
+        { ...single('query', 'models.list'), isBatchCall: true },
+        KILO_API_MCP_CALL_SCOPE
+      )
     ).toBeUndefined();
   });
 
@@ -99,9 +109,12 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['a raw method that is not the procedure kind', { method: 'POST' }],
     ['a kind the router leaf does not have', { type: 'mutation' as const }],
   ])('%s keeps the legacy bearer only', (_label, overrides) => {
-    expect(kiloApiUtsProcedurePolicy({ ...single('query', 'models.list'), ...overrides })).toBe(
-      undefined
-    );
+    expect(
+      kiloApiUtsProcedurePolicy(
+        { ...single('query', 'models.list'), ...overrides },
+        KILO_API_MCP_CALL_SCOPE
+      )
+    ).toBeUndefined();
   });
 
   test.each([
@@ -122,7 +135,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ['no procedure', calls('query')],
     ['no request info', undefined],
   ])('%s keep the legacy bearer only', (_label, info) => {
-    expect(kiloApiUtsProcedurePolicy(info)).toBeUndefined();
+    expect(kiloApiUtsProcedurePolicy(info, KILO_API_MCP_CALL_SCOPE)).toBeUndefined();
   });
 
   test('a path that only resembles an approved one is unlisted', () => {
@@ -132,32 +145,22 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test('a call token prefers its target even for a listed procedure', () => {
     expect(
-      kiloApiUtsProcedurePolicy(
-        single('query', 'user.getMe'),
-        KILO_API_INVOKE_PROCEDURES,
-        KILO_API_MCP_CALL_SCOPE
-      )
-    ).toEqual({ scope: KILO_API_MCP_CALL_SCOPE, target: 'user.getMe', requiresSession: true });
+      kiloApiUtsProcedurePolicy(single('query', 'user.getMe'), KILO_API_MCP_CALL_SCOPE)
+    ).toMatchObject({
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target: 'user.getMe',
+      requiresSession: true,
+    });
   });
 
   test('a legacy bearer keeps an unlisted procedure out of the call scope', () => {
-    expect(
-      kiloApiUtsProcedurePolicy(single('query', 'models.list'), KILO_API_INVOKE_PROCEDURES, null)
-    ).toBeUndefined();
+    expect(kiloApiUtsProcedurePolicy(single('query', 'models.list'), null)).toBeUndefined();
   });
 
   test('a legacy bearer keeps a listed procedure on its own scope', () => {
-    expect(
-      kiloApiUtsProcedurePolicy(single('query', 'user.getMe'), KILO_API_INVOKE_PROCEDURES, null)
-    ).toEqual({ scope: KILO_API_UTS_SCOPES.profileRead });
-  });
-
-  test('the procedure input organization is the policy tenant', async () => {
-    const policy = kiloApiUtsProcedurePolicy(
-      single('mutation', 'agentProfiles.create', { organizationId: 'org-1', name: 'x' })
-    );
-    if (policy === undefined || 'refusal' in policy) throw new Error('call policy not admitted');
-    await expect(policy.readRequestOrganizationId?.()).resolves.toBe('org-1');
+    expect(kiloApiUtsProcedurePolicy(single('query', 'user.getMe'), null)).toEqual({
+      scope: KILO_API_UTS_SCOPES.profileRead,
+    });
   });
 
   test.each([
@@ -207,13 +210,13 @@ describe('policy table against the router', () => {
     for (const path of paths) expect(leaves.get(path)).toMatchObject({ type: 'query', inputs: [] });
   });
 
-  test('the invoke set is every invokable query and mutation router leaf', () => {
-    for (const [path, leaf] of leaves) {
-      const expected =
-        (leaf.type === 'query' || leaf.type === 'mutation') &&
-        path.split('.')[0] !== 'debug' &&
-        !isDenylistedPath(path);
-      expect(KILO_API_INVOKE_PROCEDURES.has(path)).toBe(expected);
+  test('every consented invoke target is a published ordinary procedure with the same kind', () => {
+    const catalog: unknown = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8'));
+    for (const [path, { kind }] of Object.entries(MCP_INVOKE_PROCEDURES_V1)) {
+      expect(leaves.get(path)).toMatchObject({ type: kind });
+      expect(catalog).toHaveProperty([path], expect.objectContaining({ kind }));
+      expect(catalog).not.toHaveProperty([path, 'admin']);
+      expect(catalog).not.toHaveProperty([path, 'debug']);
     }
   });
 });

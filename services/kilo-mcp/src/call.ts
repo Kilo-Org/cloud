@@ -1,4 +1,6 @@
 import { Validator, type OutputUnit, type SchemaDraft } from '@cfworker/json-schema';
+import { mcpInvokeProcedureV1, mcpInvokeTenantMatches } from '@kilocode/uts-contracts';
+import { z } from 'zod';
 import { ENVIRONMENT_SETUP_PROCEDURE_PREFIX } from '../../../packages/worker-utils/src/environment-setup-authority';
 import { ORGANIZATION_ID_HEADER } from './auth';
 import { isGuardedRow } from './search';
@@ -19,6 +21,12 @@ import { isMcpDelegatedReadPath } from './uts/paths';
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32000;
+
+const PreDispatchUnavailableSchema = z.object({
+  error: z.object({
+    data: z.object({ bearerRefusal: z.object({ error: z.literal('temporarily_unavailable') }) }),
+  }),
+});
 
 /**
  * The one refusal a scoped grant gets for a denied call: a bad authority
@@ -370,18 +378,16 @@ export async function fetchCatalogCall(options: {
   fetchImpl?: typeof fetch;
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
-  // A UTS read consent reaches only the two global model reads; an invoke consent reaches every
-  // ordinary catalog row (query or mutation) with one target-bound exchange. Guarded admin and
-  // debug rows stay on the protected `call_protected`/`submit_otp` surface, which a UTS grant
-  // never has, so neither consent can call them.
-  if (
-    auth.credential === 'uts' &&
-    (isGuardedRow(row) ||
-      (row.kind !== 'query' && !auth.canInvoke) ||
-      (!auth.canInvoke && !isMcpDelegatedReadPath(row.path)) ||
-      (isMcpDelegatedReadPath(row.path) && input !== undefined))
-  ) {
-    throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
+  if (auth.credential === 'uts') {
+    const procedure = auth.canInvoke ? mcpInvokeProcedureV1(row.path) : undefined;
+    const allowed = auth.canInvoke
+      ? procedure !== undefined &&
+        procedure.kind === row.kind &&
+        mcpInvokeTenantMatches(procedure.tenant, auth.organizationId ?? null, input)
+      : row.kind === 'query' && isMcpDelegatedReadPath(row.path) && input === undefined;
+    if (!allowed || isGuardedRow(row)) {
+      throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
+    }
   }
   assertScopedCall(auth, row.path, input, row.kind);
   const path = row.path;
@@ -390,12 +396,11 @@ export async function fetchCatalogCall(options: {
   if (row.kind === 'query' && sendInput) {
     url.searchParams.set('input', JSON.stringify(input));
   }
-  const utsTarget = isMcpDelegatedReadPath(row.path) ? undefined : row.path;
   const headers: Record<string, string> = {
     Accept: 'application/json',
     Authorization:
       auth.credential === 'uts'
-        ? await auth.kiloApiAuthorization(utsTarget)
+        ? await auth.kiloApiAuthorization(auth.canInvoke ? path : undefined)
         : auth.authorization,
   };
   if (auth.organizationId) {
@@ -412,6 +417,7 @@ export async function fetchCatalogCall(options: {
       ? {
           method: 'POST',
           headers: { ...headers, 'Content-Type': 'application/json' },
+          ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}),
           body: JSON.stringify(sendInput ? input : {}),
         }
       : { method: 'GET', headers, ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}) };
@@ -439,6 +445,21 @@ export async function fetchCatalogCall(options: {
     body = await response.json();
   } catch {
     body = null;
+  }
+
+  if (
+    auth.credential === 'uts' &&
+    response.status === 503 &&
+    PreDispatchUnavailableSchema.safeParse(body).success
+  ) {
+    const retryAfterSeconds = Number(response.headers.get('retry-after'));
+    if (Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds > 0) {
+      throw new JsonRpcFailure(
+        INTERNAL_ERROR,
+        `The Kilo API could not authorize "${path}" before dispatch. Retry after ${retryAfterSeconds} seconds.`,
+        { path, httpStatus: 503, retryable: true, retryAfterSeconds }
+      );
+    }
   }
 
   if (!response.ok) {

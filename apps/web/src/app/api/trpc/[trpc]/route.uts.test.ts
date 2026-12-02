@@ -593,13 +593,30 @@ describe('/api/trpc with an MCP invoke token', () => {
     expect(response.status).toBe(401);
   });
 
-  test('a debug procedure is never invokable', async () => {
-    const response = await getSingle(
-      'debug.badInputError',
-      await invokeToken(await insertTestUser(), 'debug.badInputError')
-    );
-
+  test.each([
+    'debug.badInputError',
+    'kiloChat.getToken',
+    'organizations.seatPurchases',
+    'user.getAutocompleteMetrics',
+    'user.getNotificationHistory',
+  ])('a matching target cannot authorize unconsented %s', async path => {
+    const response = await getSingle(path, await invokeToken(await insertTestUser(), path));
     expect(response.status).toBe(401);
+  });
+
+  test('a temporary account-check failure returns a typed refusal without dispatching the mutation', async () => {
+    const user = await insertTestUser();
+    mockFailingAccountReads.add(user.id);
+    const response = await postSingle(
+      'agentProfiles.create',
+      { name: 'Not dispatched' },
+      await invokeToken(user, 'agentProfiles.create')
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    await expect(response.json()).resolves.toMatchObject({
+      error: { data: { bearerRefusal: { error: 'temporarily_unavailable' } } },
+    });
   });
 
   test('an org-bound token refuses a procedure input naming another organization', async () => {
@@ -617,6 +634,21 @@ describe('/api/trpc with an MCP invoke token', () => {
     await expect(response.json()).resolves.toMatchObject({
       error: { data: { bearerRefusal: { error: 'org_mismatch' } } },
     });
+  });
+
+  test('an org-bound mutation cannot omit its tenant and a personal token cannot select one', async () => {
+    const user = await insertTestUser();
+    const { id: org } = await createTestOrganization(`invoke-${crypto.randomUUID()}`, user.id, 0);
+    const path = 'agentProfiles.create';
+    const name = `invoke-${crypto.randomUUID()}`;
+    const orgToken = await invokeToken(user, path, { org });
+    const personalToken = await invokeToken(user, path);
+    expect((await postSingle(path, { name }, orgToken)).status).toBe(403);
+    expect((await postSingle(path, { name, organizationId: org }, personalToken)).status).toBe(403);
+    expect((await postSingle(path, { name, organizationId: org }, orgToken)).status).toBe(200);
+    expect(
+      (await getSingle('user.getMe', await invokeToken(user, 'user.getMe', { org }))).status
+    ).toBe(403);
   });
 });
 

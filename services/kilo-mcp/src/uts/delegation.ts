@@ -15,8 +15,7 @@ export type KiloApiDelegationRequest = {
   subjectToken: string;
   signal: AbortSignal;
   /**
-   * The one catalog procedure an invoke exchange is for. Absent for the two model reads, which use
-   * the read scope and carry no target.
+   * The one catalog procedure an invoke exchange is for. Absent only for a read grant.
    */
   target?: string;
 };

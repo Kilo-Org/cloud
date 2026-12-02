@@ -198,7 +198,10 @@ describe('the broker exchange', () => {
     const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE, sid });
     const grants = issuedStore();
     const response = await call(
-      await exchangeRequest(subject, { scope: KILO_API_MCP_CALL_SCOPE, target: 'models.list' }),
+      await exchangeRequest(subject, {
+        scope: KILO_API_MCP_CALL_SCOPE,
+        target: 'models.preferred',
+      }),
       grants
     );
     expect(response.status).toBe(200);
@@ -211,7 +214,7 @@ describe('the broker exchange', () => {
       sub: ACCOUNT,
       sid,
       scope: KILO_API_MCP_CALL_SCOPE,
-      target: 'models.list',
+      target: 'models.preferred',
       act: { sub: 'kilo-mcp' },
       req: 'kilo-mcp',
     });
@@ -224,33 +227,61 @@ describe('the broker exchange', () => {
     });
   });
 
-  it('lets an invoke consent exchange the two model reads without a target', async () => {
+  it('refuses a targetless read exchange from an invoke consent', async () => {
+    const grants = issuedStore();
     const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE });
-    const response = await call(await exchangeRequest(subject));
-    expect(response.status).toBe(200);
-    const body = TokenExchangeResponseSchema.parse(await response.json());
-    expect(body.scope).toBe(KILO_API_MCP_READ_SCOPE);
+    const response = await call(await exchangeRequest(subject), grants);
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_scope');
+    expect(grants.calls).toEqual([]);
   });
+
+  it.each([
+    [
+      'org grant for a personal target',
+      'user.getMe',
+      { org: crypto.randomUUID() },
+      'invalid_target',
+    ],
+    ['personal grant for an org target', 'organizations.usageStats', {}, 'invalid_target'],
+    ['first-party invoke subject', 'models.preferred', { client_id: 'kilo-cli' }, 'invalid_grant'],
+  ] as const)(
+    'refuses %s before the exchange statement',
+    async (_label, target, overrides, error) => {
+      const grants = issuedStore();
+      const subject = await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE, ...overrides });
+      const response = await call(
+        await exchangeRequest(subject, { scope: KILO_API_MCP_CALL_SCOPE, target }),
+        grants
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe(error);
+      expect(grants.calls).toEqual([]);
+    }
+  );
 
   it.each<[string, Record<string, string>, string]>([
     ['the call scope without a target', { scope: KILO_API_MCP_CALL_SCOPE }, 'invalid_request'],
+    ...[
+      'kiloChat.getToken',
+      'organizations.seatPurchases',
+      'user.getAutocompleteMetrics',
+      'models.newQuery',
+    ].map((target): [string, Record<string, string>, string] => [
+      target,
+      { scope: KILO_API_MCP_CALL_SCOPE, target },
+      'invalid_target',
+    ]),
     [
       'a malformed target',
       { scope: KILO_API_MCP_CALL_SCOPE, target: 'models list' },
       'invalid_request',
     ],
-    [
-      'a target on the read scope',
-      { target: 'models.list' },
-      'invalid_request',
-    ],
+    ['a target on the read scope', { target: 'models.list' }, 'invalid_request'],
   ])('refuses %s with no statement', async (_name, fields, error) => {
     const grants = issuedStore();
     const response = await call(
-      await exchangeRequest(
-        await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE }),
-        fields
-      ),
+      await exchangeRequest(await subjectToken({ scope: KILO_MCP_CATALOG_INVOKE_SCOPE }), fields),
       grants
     );
     expect(response.status).toBe(400);

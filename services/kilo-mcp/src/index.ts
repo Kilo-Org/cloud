@@ -1,6 +1,7 @@
 import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
+  mcpInvokeProcedureV1,
 } from '@kilocode/uts-contracts';
 import {
   ENVIRONMENT_SETUP_INSTRUCTIONS,
@@ -109,13 +110,19 @@ import {
 
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
 const catalog = catalogJson as unknown as Catalog;
-/** A read consent sees only the two model reads; an invoke consent sees the ordinary catalog. */
+/** Delegated callers see only the procedures covered by their consent. */
 const utsReadCatalog: Catalog = {};
-const utsInvokeCatalog: Catalog = {};
+const utsPersonalInvokeCatalog: Catalog = {};
+const utsOrgInvokeCatalog: Catalog = {};
 for (const [path, row] of Object.entries(catalog)) {
   if (isGuardedRow(row)) continue;
-  utsInvokeCatalog[path] = row;
-  if (path in MCP_DELEGATED_READ_PATHS && row.kind === 'query') utsReadCatalog[path] = row;
+  const procedure = mcpInvokeProcedureV1(path);
+  if (procedure?.kind === row.kind) {
+    if (procedure.tenant !== 'organizationId') utsPersonalInvokeCatalog[path] = row;
+    if (procedure.tenant !== 'personal') utsOrgInvokeCatalog[path] = row;
+  }
+  if (Object.hasOwn(MCP_DELEGATED_READ_PATHS, path) && row.kind === 'query')
+    utsReadCatalog[path] = row;
 }
 
 /** JSON-RPC 2.0 error codes (https://www.jsonrpc.org/specification). */
@@ -1228,8 +1235,13 @@ async function serve(
     const auth = await readUtsRequest(request, env, ctx);
     if (auth instanceof Response) return withCorsHeaders(auth);
     if (auth !== null) {
+      const catalog = !auth.canInvoke
+        ? utsReadCatalog
+        : auth.organizationId === undefined
+          ? utsPersonalInvokeCatalog
+          : utsOrgInvokeCatalog;
       return createMcpHandler({
-        catalog: auth.canInvoke ? utsInvokeCatalog : utsReadCatalog,
+        catalog,
         webBaseUrl: env.WEB_BASE_URL,
       })(request, auth);
     }

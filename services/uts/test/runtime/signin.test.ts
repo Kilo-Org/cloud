@@ -1,5 +1,6 @@
 import {
   DeviceAuthorizationResponseSchema,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   TicketRedemptionSchema,
   TicketResponseSchema,
   TokenResponseSchema,
@@ -543,6 +544,7 @@ describe('device authorization', () => {
     for (const refused of [
       'gateway:unknown.read',
       'kilo-api:organizations.write',
+      KILO_MCP_CATALOG_INVOKE_SCOPE,
       Array.from({ length: 33 }, (_, index) => `gateway:permission${index}`).join(' '),
     ]) {
       const response = await handleDeviceAuthorization(

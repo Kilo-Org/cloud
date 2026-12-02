@@ -132,8 +132,7 @@ export type UtsForwardedAuth = {
   /** True only for an MCP token carrying `kilo-mcp:catalog.invoke`, never `catalog.read`. */
   canInvoke: boolean;
   /**
-   * The bearer of one Kilo API call. A target names the one procedure of an invoke exchange; an
-   * omitted target is the read exchange for `models.preferred`/`models.providerNames`.
+   * Invoke always names the exact target. Only a read grant omits it for the two global reads.
    */
   kiloApiAuthorization(target?: string): Promise<string>;
 };

@@ -237,12 +237,16 @@ describe('extension account session commitment', () => {
     const signingIn = signInUts(dev, identity, new AbortController().signal);
     await network.arrived;
     network.respond(tokenResponse(canonical));
-    await expect(signingIn).resolves.toMatchObject({ kind: 'signedIn' });
+    const signed = await signingIn;
+    if (signed.kind !== 'signedIn') {
+      throw new Error('expected a signed-in status');
+    }
     const requestsAfterSignIn = network.urls.length;
 
     const gateway = await utsAccessToken(
       dev,
       'kilo-gateway:inference',
+      { grantId: signed.grantId, subject },
       new AbortController().signal
     );
 
@@ -272,7 +276,7 @@ describe('extension account session commitment', () => {
     const account = { grantId: signed.grantId, subject };
     const rotated = `${UTS_REFRESH_TOKEN_PREFIX}${'C'.repeat(65)}`;
     const requests: URLSearchParams[] = [];
-    vi.stubGlobal('fetch', async (input, init) => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);
       const body = new URLSearchParams(await request.text());
       requests.push(body);

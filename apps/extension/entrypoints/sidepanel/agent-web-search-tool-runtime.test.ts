@@ -14,7 +14,7 @@ const context = (fetchMock: FetchLike) => ({
   apiBaseUrl: 'https://app.kilo.ai',
   fetch: fetchMock,
   organizationId: 'org-1',
-  token: 'token-1',
+  getToken: () => Promise.resolve('token-1'),
 });
 
 describe('web search tool runtime', () => {

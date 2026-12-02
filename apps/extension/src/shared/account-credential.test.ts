@@ -1,8 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { cloudAgentScopeFor, trpcScopeFor, utsCredential } from './account-credential';
 import { UTS_TARGETS } from './uts-target';
-
-const tokenFor = vi.fn(async () => 'token');
 
 describe('account credential', () => {
   it('takes its product origin and cache identity from the confirmed grant', () => {

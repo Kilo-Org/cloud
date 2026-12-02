@@ -315,11 +315,20 @@ describe('kiloJwtAuthMiddleware', () => {
     }
     expect(dbState.queries).toBe(2);
 
-    // The account-wide roster is its own route scope: it reads no single session, and a
-    // live-connection token never reads the roster.
+    // The account-wide roster is its own route scope: only the web BFF's client may hold it,
+    // it reads no single session, and a live-connection token never reads the roster.
+    const cliInstances = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:instances.read',
+    });
+    expect(
+      (await request(cliInstances, { env, path: '/api/instances/active' }).response).status
+    ).toBe(403);
     const instances = await fixture.mint({
       aud: SESSION_INGEST_AUDIENCE,
       sub: 'usr_123',
+      client_id: 'kilo-web',
       scope: 'session-ingest:instances.read',
     });
     const roster = await request(instances, { env, path: '/api/instances/active' }).response;

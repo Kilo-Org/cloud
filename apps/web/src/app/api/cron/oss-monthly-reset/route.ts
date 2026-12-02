@@ -1,4 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { authorizeWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
@@ -90,15 +91,19 @@ async function markResetTimestamp(
  * Uses the standard credit granting function for proper audit trail and invariants.
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    console.warn(
-      '[oss-monthly-reset] SECURITY: Invalid CRON job authorization attempt:',
-      authHeader ? 'Invalid authorization header' : 'Missing authorization header'
-    );
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const unauthorized = await authorizeWebCron(request, 'oss-monthly-reset', async () => {
+    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+    const authHeader = request.headers.get('authorization');
+    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+      console.warn(
+        '[oss-monthly-reset] SECURITY: Invalid CRON job authorization attempt:',
+        authHeader ? 'Invalid authorization header' : 'Missing authorization header'
+      );
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return null;
+  });
+  if (unauthorized) return unauthorized;
 
   console.log('[oss-monthly-reset] Starting OSS monthly credit top-up...');
   const startTime = Date.now();

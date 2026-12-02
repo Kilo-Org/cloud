@@ -7,6 +7,7 @@ import {
   SPEND_ALERT_HOURLY_RETENTION_DAYS,
 } from '@/lib/spend-alerts/retention';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { authorizeWebCron } from '@/lib/web-cron-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 export const maxDuration = 300;
@@ -17,18 +18,22 @@ export const maxDuration = 300;
  * lock on `spend_alert_hourly`.
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    sentryLogger(
-      'cron',
-      'warning'
-    )(
-      'SECURITY: Invalid prune-spend-alert-hourly CRON authorization attempt: ' +
-        (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-    );
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const unauthorized = await authorizeWebCron(request, 'prune-spend-alert-hourly', async () => {
+    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+    const authHeader = request.headers.get('authorization');
+    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+      sentryLogger(
+        'cron',
+        'warning'
+      )(
+        'SECURITY: Invalid prune-spend-alert-hourly CRON authorization attempt: ' +
+          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+      );
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return null;
+  });
+  if (unauthorized) return unauthorized;
 
   const { deleted } = await pruneSpendAlertHourly(db, { now: new Date() });
 

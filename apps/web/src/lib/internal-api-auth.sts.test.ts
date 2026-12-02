@@ -6,6 +6,8 @@ import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
   STS_USAGE_RECORD,
+  WEB_CRON_MINUTE_MS,
+  WEB_CRON_SCHEDULED_AT_HEADER,
 } from '@kilocode/sts-contracts';
 import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
@@ -29,6 +31,7 @@ import {
   SECURITY_NOTIFICATIONS_SCOPES,
   type InternalServiceEdge,
 } from './internal-api-auth';
+import { authorizeWebCron } from './web-cron-auth';
 
 // The shared web receiver against a real verifier. Only the STS key-set fetch is stubbed. The
 // registry carries the web scopes `igor/sts-c1-registry` registers, as it will once that lands;
@@ -85,6 +88,15 @@ jest.mock('next/server', () => ({
   after: (fn: () => unknown) => void fn(),
 }));
 
+const mockClaimCronSlot = jest.fn<() => Promise<'OK' | null>>();
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/redis'),
+  getDeferredRedisClient: async () => {
+    await Promise.resolve();
+    return { set: mockClaimCronSlot };
+  },
+}));
+
 const KID = 'internal-service-test';
 const ORIGIN = new URL(APP_URL).origin;
 // The STS resource `/api/internal`, never the origin document that describes the UTS `kilo-api`.
@@ -108,6 +120,7 @@ const SWITCHES = [
   'WATCH_BOT_MINT_RECEIVER_AUTH',
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
+  'WEB_CRON_RECEIVER_AUTH',
 ] as const;
 const savedEnv = Object.fromEntries(SWITCHES.map(name => [name, process.env[name]]));
 const nativeFetch = globalThis.fetch;
@@ -859,5 +872,50 @@ describe('a local run naming the loopback issuer sts-local serves', () => {
     };
 
     expect(document.authorization_servers).toEqual([LOCAL_STS_ISSUER]);
+  });
+});
+
+describe('the scheduled Web receiver', () => {
+  const job = 'expire-credits';
+  const legacy = jest.fn<() => Promise<Response | null>>();
+
+  beforeEach(() => {
+    legacy.mockReset().mockResolvedValue(new Response(null, { status: 401 }));
+    mockClaimCronSlot.mockReset();
+    process.env.WEB_CRON_RECEIVER_AUTH = 'sts';
+  });
+
+  async function invocation(options: TokenOptions, timestamp: number) {
+    return new Request(`${ORIGIN}/api/cron/${job}`, {
+      headers: {
+        ...(await bearer(options)),
+        [WEB_CRON_SCHEDULED_AT_HEADER]: String(timestamp),
+      },
+    });
+  }
+
+  it('runs a valid scheduled slot once even if the queue delivers it again', async () => {
+    const slot = Math.floor(Date.now() / WEB_CRON_MINUTE_MS) * WEB_CRON_MINUTE_MS;
+    const request = await invocation({ workload: 'web-cron', scope: `web:cron.${job}` }, slot);
+    mockClaimCronSlot.mockResolvedValueOnce('OK').mockResolvedValueOnce(null);
+
+    expect(await authorizeWebCron(request, job, legacy)).toBeNull();
+    expect((await authorizeWebCron(request, job, legacy))?.status).toBe(204);
+    expect(mockClaimCronSlot).toHaveBeenCalledTimes(2);
+    expect(mockClaimCronSlot.mock.calls[0]).toEqual(mockClaimCronSlot.mock.calls[1]);
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('does not claim a slot on scope, workload, or timestamp mismatch', async () => {
+    const slot = Math.floor(Date.now() / WEB_CRON_MINUTE_MS) * WEB_CRON_MINUTE_MS;
+    for (const [request, status] of [
+      [await invocation({ workload: 'web-cron', scope: 'web:cron.agent-briefing' }, slot), 403],
+      [await invocation({ workload: 'web', scope: `web:cron.${job}` }, slot), 403],
+      [await invocation({ workload: 'web-cron', scope: `web:cron.${job}` }, slot - 1), 400],
+    ] as const) {
+      expect((await authorizeWebCron(request, job, legacy))?.status).toBe(status);
+    }
+    expect(mockClaimCronSlot).not.toHaveBeenCalled();
+    expect(legacy).not.toHaveBeenCalled();
   });
 });

@@ -1,0 +1,22 @@
+{
+  "name": "cloudflare-web-cron",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsgo --noEmit"
+  },
+  "dependencies": {
+    "@kilocode/service-token-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
+    "croner": "10.0.1",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@typescript/native-preview": "catalog:",
+    "vitest": "catalog:",
+    "wrangler": "catalog:"
+  }
+}

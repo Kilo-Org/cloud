@@ -6,6 +6,9 @@ import {
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
+  isWebCronJob,
+  WEB_CRON_JOBS,
+  webCronScope,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
@@ -585,6 +588,11 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
   for (const edge of Object.values<ReceiverEdge>(RECEIVER_EDGES)) {
     const mode = receiverMode(edge);
     if (mode === 'dual' || mode === 'sts') for (const grant of edge.grants) scopes.add(grant.scope);
+  }
+  if (process.env.WEB_CRON_RECEIVER_AUTH === 'sts') {
+    for (const job of Object.keys(WEB_CRON_JOBS).filter(isWebCronJob)) {
+      scopes.add(webCronScope(job));
+    }
   }
   if (scopes.size === 0) return notFound;
   const deployment = await webStsDeployment();

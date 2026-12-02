@@ -1,4 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { authorizeWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -7,11 +8,15 @@ import { runOrganizationPassIssuanceCron } from '@/lib/kilo-pass-org/service';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-    sentryLogger('cron', 'warning')('SECURITY: Invalid organization Pass issuance authorization');
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const unauthorized = await authorizeWebCron(request, 'kilo-pass-org-issuance', async () => {
+    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
+      sentryLogger('cron', 'warning')('SECURITY: Invalid organization Pass issuance authorization');
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return null;
+  });
+  if (unauthorized) return unauthorized;
   const summary = await runOrganizationPassIssuanceCron(db);
   for (const failure of summary.failures) {
     sentryLogger('kilo-pass-org-issuance', 'error')('Agreement issuance failed', {

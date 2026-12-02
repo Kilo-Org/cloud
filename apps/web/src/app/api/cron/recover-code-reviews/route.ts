@@ -8,6 +8,7 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { authorizeWebCron } from '@/lib/web-cron-auth';
 import {
   recoverMissedReviews,
   RECOVER_MISSED_REVIEWS_LOOKBACK_HOURS,
@@ -19,18 +20,22 @@ import {
 export const maxDuration = 300;
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!cronSecret || !isCronAuthorizationValid(authHeader, cronSecret)) {
-    sentryLogger(
-      'cron',
-      'warning'
-    )(
-      'Refused recover-code-reviews cron request: ' +
-        (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-    );
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const unauthorized = await authorizeWebCron(request, 'recover-code-reviews', async () => {
+    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+    const authHeader = request.headers.get('authorization');
+    if (!cronSecret || !isCronAuthorizationValid(authHeader, cronSecret)) {
+      sentryLogger(
+        'cron',
+        'warning'
+      )(
+        'Refused recover-code-reviews cron request: ' +
+          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+      );
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return null;
+  });
+  if (unauthorized) return unauthorized;
 
   const run = createScheduledJobRun({
     jobName: 'web.recover_missed_reviews',

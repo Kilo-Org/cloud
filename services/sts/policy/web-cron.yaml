@@ -1,0 +1,61 @@
+workload: web-cron
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets: []
+audiences:
+  - web
+scopes:
+  - web:cron.cleanup-environment-setup-runs
+  - web:cron.sync-model-stats
+  - web:cron.sync-providers
+  - web:cron.sync-direct-byok-providers
+  - web:cron.refresh-ai-gateway-metadata-cache
+  - web:cron.cleanup-api-request-log
+  - web:cron.anthropic-user-profile-cleanup
+  - web:cron.expire-credits
+  - web:cron.agent-briefing
+  - web:cron.agent-briefing-summaries
+  - web:cron.sync-enkrypt
+  - web:cron.cleanup-device-auth
+  - web:cron.cleanup-stale-analyses
+  - web:cron.cleanup-webhook-events
+  - web:cron.cleanup-admin-action-audit-logs
+  - web:cron.cleanup-auth-audit-logs
+  - web:cron.cleanup-mcp-connect-events
+  - web:cron.prune-sign-in-contexts
+  - web:cron.cleanup-pr-watches
+  - web:cron.kilo-pass-yearly-monthly-base
+  - web:cron.kilo-pass-org-bonus-repair
+  - web:cron.kilo-pass-org-issuance
+  - web:cron.kilo-pass-expire-referral-rewards
+  - web:cron.oss-monthly-reset
+  - web:cron.sales-demo-reset
+  - web:cron.discord-gateway
+  - web:cron.coding-plans-billing
+  - web:cron.coding-plans-inventory-summary
+  - web:cron.usage-daily-rollup-repairs
+  - web:cron.db-pool-metrics
+  - web:cron.db-replication-health
+  - web:cron.dispatch-affiliate-events
+  - web:cron.dispatch-analytics-outbox
+  - web:cron.dispatch-invite-email-outbox
+  - web:cron.store-credit-web-tip
+  - web:cron.dispatch-bouncer-credit-event-outbox
+  - web:cron.dispatch-bouncer-usage-event-outbox
+  - web:cron.process-user-deletions
+  - web:cron.process-kiloclaw-stripe-renewals
+  - web:cron.user-deletion-attention-summary
+  - web:cron.dispatch-pending-code-reviews
+  - web:cron.reap-stale-code-reviews
+  - web:cron.reap-abandoned-cloud-agent-uploads
+  - web:cron.usage-partition-maintenance
+  - web:cron.cleanup-review-memory
+  - web:cron.dispatch-spend-alerts
+  - web:cron.drain-spend-alert-deliveries
+  - web:cron.prune-spend-alert-hourly
+  - web:cron.usage-hourly-rollup
+  - web:cron.code-review-outcome-aggregate
+  - web:cron.backfill-users
+  - web:cron.recover-code-reviews

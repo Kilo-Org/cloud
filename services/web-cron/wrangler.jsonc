@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "web-cron",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-02",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "upload_source_maps": true,
+  "observability": { "enabled": true },
+  "logpush": true,
+  "vars": {
+    "WEB_APP_ORIGIN": "https://app.kilo.ai",
+    "WEB_CRON_ENABLED": "false",
+  },
+  "services": [
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "web-cron" },
+    },
+  ],
+  "triggers": { "crons": ["* * * * *"] },
+  "queues": {
+    "producers": [{ "binding": "JOB_QUEUE", "queue": "web-cron-jobs" }],
+    "consumers": [
+      {
+        "queue": "web-cron-jobs",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "retry_delay": 15,
+        "dead_letter_queue": "web-cron-jobs-dlq",
+      },
+    ],
+  },
+}

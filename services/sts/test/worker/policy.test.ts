@@ -8,6 +8,7 @@ import {
   STS_SCOPE_REGISTRY,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
+  WEB_CRON_JOBS,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -1589,6 +1590,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:bot-token.watch.mint': ['bouncer-watch'],
     'ai-attribution:admin.read': ['web'],
     'ai-attribution:admin.write': ['web'],
+    ...Object.fromEntries(Object.keys(WEB_CRON_JOBS).map(job => [`web:cron.${job}`, ['web-cron']])),
   };
   /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
   const ACTIVATED = [
@@ -1601,6 +1603,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing',
     'cloud-agent-next',
     'kilo-code-review-worker',
+    'web-cron',
   ];
   /**
    * Registered scopes outside phase 2 C1, each with its kind: the canary pair, the UTS service

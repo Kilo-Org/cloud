@@ -134,6 +134,7 @@ export const INTERNAL_CALLERS: readonly string[] = [
   'user-data-export',
   'uts',
   'web',
+  'web-cron',
   'webhook-agent-ingest',
 ];
 

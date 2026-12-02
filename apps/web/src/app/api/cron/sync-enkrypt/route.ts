@@ -1,4 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { authorizeWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { NextRequest } from 'next/server';
@@ -41,11 +42,15 @@ function countMetadata(counts: EnkryptSyncCounts | undefined) {
 }
 
 export async function GET(request: NextRequest) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const unauthorized = await authorizeWebCron(request, 'sync-enkrypt', async () => {
+    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+    const authHeader = request.headers.get('authorization');
+    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return null;
+  });
+  if (unauthorized) return unauthorized;
 
   const run = createScheduledJobRun({
     jobName: 'web.sync_enkrypt',

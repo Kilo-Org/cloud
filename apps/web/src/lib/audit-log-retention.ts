@@ -1,5 +1,6 @@
 import 'server-only';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import type { WebCronJob } from '@kilocode/sts-contracts';
 import { NextResponse } from 'next/server';
 import { asc, inArray, lt, sql } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
@@ -12,6 +13,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { authorizeWebCron } from '@/lib/web-cron-auth';
 
 // About six months.
 const RETENTION_DAYS = 183;
@@ -76,15 +78,19 @@ async function deleteExpiredBatch(
  * table-specific count in the scheduled-job success event.
  */
 export function auditLogRetentionCron(params: {
+  cronJob: WebCronJob;
   jobName: string;
   deletedCountField: string;
   source: AuditLogRetentionTable;
-}): (request: Request) => Promise<NextResponse> {
+}): (request: Request) => Promise<Response> {
   return async function GET(request: Request) {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    const unauthorized = await authorizeWebCron(request, params.cronJob, async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      return isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)
+        ? null
+        : NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    });
+    if (unauthorized) return unauthorized;
 
     const run = createScheduledJobRun({
       jobName: params.jobName,

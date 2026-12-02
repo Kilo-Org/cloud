@@ -4,6 +4,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { processPendingDailyUsageRollupRepairs } from '@kilocode/web-shared/lib/ai-gateway/usage-daily-rollup-repairs';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { authorizeWebCron } from '@/lib/web-cron-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 /**
@@ -20,18 +21,22 @@ const DAILY_USAGE_ROLLUP_REPAIR_LIMIT = 20;
 export const maxDuration = 300;
 
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    sentryLogger(
-      'cron',
-      'warning'
-    )(
-      'SECURITY: Invalid usage-daily-rollup-repairs CRON authorization attempt: ' +
-        (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-    );
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const unauthorized = await authorizeWebCron(request, 'usage-daily-rollup-repairs', async () => {
+    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+    const authHeader = request.headers.get('authorization');
+    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+      sentryLogger(
+        'cron',
+        'warning'
+      )(
+        'SECURITY: Invalid usage-daily-rollup-repairs CRON authorization attempt: ' +
+          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+      );
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return null;
+  });
+  if (unauthorized) return unauthorized;
 
   const summary = await processPendingDailyUsageRollupRepairs(db, {
     limit: DAILY_USAGE_ROLLUP_REPAIR_LIMIT,

@@ -1,4 +1,5 @@
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { authorizeWebCron } from '@/lib/web-cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -33,18 +34,22 @@ const STALE_ANOMALY_THRESHOLD = 10;
  * Recommended schedule: Every 15 minutes
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  // Verify authorization
-  const authHeader = request.headers.get('authorization');
+  const unauthorized = await authorizeWebCron(request, 'cleanup-stale-analyses', async () => {
+    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+    // Verify authorization
+    const authHeader = request.headers.get('authorization');
 
-  // Check if authorization header matches the secret
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    cronWarn(
-      'SECURITY: Invalid CRON job authorization attempt: ' +
-        (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-    );
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+    // Check if authorization header matches the secret
+    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+      cronWarn(
+        'SECURITY: Invalid CRON job authorization attempt: ' +
+          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+      );
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    return null;
+  });
+  if (unauthorized) return unauthorized;
 
   const run = createScheduledJobRun({
     jobName: 'web.cleanup_stale_analyses',

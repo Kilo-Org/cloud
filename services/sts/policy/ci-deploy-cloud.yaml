@@ -69,6 +69,7 @@ dynamic:
       - uts-feed
       # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy or staging grant.
       - user-data-export
+      - web-cron
     intendedRoutes:
       - 'ai-attribution.kiloapps.io/*'
       - 'ops.kiloapps.io/*'

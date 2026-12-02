@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { WEB_CRON_JOBS } from './web-cron';
 import {
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AUTO_ROUTING_ADMIN_READ,
@@ -259,6 +260,7 @@ describe('STS scope registry', () => {
           'web:mcp-catalog-token.mint',
           'web:bot-token.watch.mint',
           'web:bot-token.benchmark.mint',
+          ...Object.keys(WEB_CRON_JOBS).map(job => `web:cron.${job}`),
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },

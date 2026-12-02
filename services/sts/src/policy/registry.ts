@@ -12,6 +12,7 @@ export const POLICY_FILES = [
   'usage-ingest.yaml',
   'uts.yaml',
   'web.yaml',
+  'web-cron.yaml',
   'ci-deploy-bouncer.yaml',
   'ci-deploy-cloud.yaml',
   'ci-deploy-cloud-staging.yaml',

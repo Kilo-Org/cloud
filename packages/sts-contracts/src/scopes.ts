@@ -1,4 +1,5 @@
 import { AudienceSchema, ScopeSchema, scopeAudience } from './token';
+import { isWebCronJob, WEB_CRON_JOBS, webCronScope } from './web-cron';
 
 /**
  * STS service-token scopes by audience (design 5.3 scope model, 6.3 default deny). STS mints, and
@@ -824,6 +825,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
       STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
+      ...Object.keys(WEB_CRON_JOBS).filter(isWebCronJob).map(webCronScope),
     ],
   },
   'usage-ingest': { scopes: ['usage-ingest:sts.canary', STS_USAGE_PUBLISH.scope] },

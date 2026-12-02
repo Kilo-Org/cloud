@@ -4,6 +4,7 @@ import { auditLogRetentionCron } from '@/lib/audit-log-retention';
 export const maxDuration = 300;
 
 export const GET = auditLogRetentionCron({
+  cronJob: 'cleanup-auth-audit-logs',
   jobName: 'web.cleanup_auth_audit_logs',
   deletedCountField: 'deleted_auth_audit_logs_count',
   source: {

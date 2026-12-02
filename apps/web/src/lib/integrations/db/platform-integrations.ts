@@ -525,7 +525,9 @@ export async function updateRepositoriesForIntegration(
       const [previous] = await tx
         .select({
           repositories: platform_integrations.repositories,
-          gitLabInstance: sql<string | null>`${platform_integrations.metadata} ->> 'gitlab_instance_url'`,
+          gitLabInstance: sql<
+            string | null
+          >`${platform_integrations.metadata} ->> 'gitlab_instance_url'`,
         })
         .from(platform_integrations)
         .where(eq(platform_integrations.id, integrationId))

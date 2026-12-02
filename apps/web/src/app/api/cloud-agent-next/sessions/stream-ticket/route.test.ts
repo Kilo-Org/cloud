@@ -25,6 +25,10 @@ import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { POST } from './route';
 
 const mockVerifierState = jest.fn();
+jest.mock('next/headers', () => ({
+  headers: () => Promise.resolve(new Headers()),
+  cookies: jest.fn(),
+}));
 jest.mock('next-auth', () => ({
   __esModule: true,
   ...jest.requireActual<Record<string, unknown>>('next-auth'),

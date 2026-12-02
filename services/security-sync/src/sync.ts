@@ -16,6 +16,7 @@ import {
   type SecurityAgentCommandOwner,
 } from '@kilocode/db';
 import type { WorkerDb } from '@kilocode/db/client';
+import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
 import {
   agent_configs,
   github_app_installations,
@@ -957,7 +958,8 @@ async function markIntegrationAuthInvalid(
 ): Promise<void> {
   try {
     const now = new Date().toISOString();
-    await db
+    await db.transaction(async tx => {
+      const affected = await tx
       .update(platform_integrations)
       .set({
         auth_invalid_at: now,
@@ -969,7 +971,10 @@ async function markIntegrationAuthInvalid(
           eq(platform_integrations.id, platformIntegrationId),
           sql`(${platform_integrations.auth_invalid_at} IS NULL OR ${platform_integrations.auth_invalid_at} < now() - ${AUTH_INVALID_WRITE_THROTTLE_MS} * interval '1 millisecond')`
         )
-      );
+      )
+      .returning({ id: platform_integrations.id });
+      await fenceInstallationWorkGrants(tx, affected.map(row => row.id));
+    });
   } catch (error) {
     console.error('Failed to mark GitHub integration auth invalid', {
       error: error instanceof Error ? error.message : String(error),

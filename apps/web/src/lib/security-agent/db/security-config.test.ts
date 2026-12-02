@@ -88,7 +88,7 @@ it('rolls back enablement when the issuer refuses enrollment', async () => {
     isEnabled: true,
     createdBy: user.id,
     expectedRevision: null,
-    enrollWorkGrant,
+    workGrant: { enroll: enrollWorkGrant, integration: async () => randomUUID() },
   })).rejects.toThrow('Issuer refused work enrollment');
   expect(await readEnabled()).toBeNull();
 });
@@ -102,13 +102,15 @@ it('retires old authority before sending revoke, retries failure, and enrolls a 
   };
   const firstGrant = randomUUID();
   const secondGrant = randomUUID();
+  const integrationId = randomUUID();
+  const integration = async () => integrationId;
   const first = await saveSecurityAgentConfigWithRevision({
     owner: owner(),
     config: { auto_analysis_enabled: true },
     isEnabled: true,
     createdBy: user.id,
     expectedRevision: null,
-    enrollWorkGrant: async () => firstGrant,
+    workGrant: { enroll: async () => firstGrant, integration },
   });
   const row = await read();
   const target = `security-config:${row.id}`;
@@ -157,15 +159,20 @@ it('retires old authority before sending revoke, retries failure, and enrolls a 
       isEnabled: true,
       createdBy: user.id,
       expectedRevision: first.newRevision,
-      enrollWorkGrant: async id => {
-        expect(id).toBe(target);
-        return secondGrant;
+      workGrant: {
+        integration,
+        enroll: async id => {
+          expect(id).toBe(target);
+          return secondGrant;
+        },
       },
     });
     expect((await read()).runtime_state).toEqual({
       previous_state: 'preserved',
       uts_work_grants: { [target]: secondGrant, [unrelated]: unrelatedGrant },
       uts_pending_work_grant_revocations: {},
+      uts_work_grant_integrations: { [target]: integrationId },
+      uts_work_grant_removed_repository_ids: {},
     });
   } finally {
     fetch.mockRestore();

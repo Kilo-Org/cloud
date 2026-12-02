@@ -12,6 +12,7 @@ import {
   hasRequiredBitbucketWorkspaceAccessTokenScopes,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { platform_access_token_credentials, platform_integrations } from '@kilocode/db/schema';
+import { fenceInstallationWorkGrants, removedWorkGrantRepositories } from '@kilocode/db/unattended-work-grants';
 import { and, eq, exists, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -601,6 +602,13 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
           )
         )
         .returning({ id: platform_integrations.id });
+      if (updatedRow) {
+        await fenceInstallationWorkGrants(
+          tx,
+          [updatedRow.id],
+          removedWorkGrantRepositories(integration.row.repositories, repositories)
+        );
+      }
       return Boolean(updatedRow);
     });
   } catch (error) {

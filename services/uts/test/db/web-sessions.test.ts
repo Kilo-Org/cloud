@@ -640,6 +640,27 @@ describe('browser-session tickets', () => {
     ).toMatchObject({ outcome: 'redeemed' });
   });
 
+  it('caps the ticket at the session deadlines and never moves its idle clock', async () => {
+    const { sessionId, handle } = await webSession();
+    await owner.query(
+      `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '6 minutes',
+         idle_expires_at = now() + interval '30 seconds' WHERE id = $1`,
+      [sessionId]
+    );
+    const before = await sessionRow(sessionId);
+    const ticket = token();
+    const issued = await issue(handle, { ticket });
+    if (issued.outcome !== 'issued') throw new Error('expected a ticket');
+    const ttl = issued.expiresAt.getTime() - Date.now();
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(30_000);
+    expect(await sessionRow(sessionId)).toEqual(before);
+    const stored = await owner.query('SELECT expires_at FROM uts.tickets WHERE ticket_hash = $1', [
+      sha256(ticket),
+    ]);
+    expect(stored.rows[0].expires_at).toEqual(issued.expiresAt);
+  });
+
   it('refuses an ended session, a replaced handle and a replayed assertion', async () => {
     const ended = await webSession();
     const endedTicket = token();

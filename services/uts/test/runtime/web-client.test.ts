@@ -772,7 +772,7 @@ describe('browser-session API', () => {
 
   it('mints one ticket for the scope’s fixed purpose and audience, with its typed resource', async () => {
     const sessions = fakeSessions({
-      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date() }),
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
     });
     const ok = await call(
       formRequest(
@@ -805,6 +805,26 @@ describe('browser-session API', () => {
         orgId: null,
       },
     });
+  });
+
+  it('answers expires_in from the stored expiry, not a fixed lifetime', async () => {
+    const now = Date.now();
+    const sessions = fakeSessions({
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(now + 30_000) }),
+    });
+    const ok = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+        })
+      ),
+      webDeps(sessions, { now: () => now })
+    );
+    expect(ok.status).toBe(200);
+    expect(BrowserSessionTicketSchema.parse(await ok.json()).expires_in).toBe(30);
   });
 
   it('refuses a ticket whose purpose, audience, scope or resource the mapping does not allow', async () => {

@@ -78,17 +78,16 @@ BEGIN
     RETURN NEXT;
     RETURN;
   END IF;
-  IF live.last_seen_at < now() - interval '5 minutes' THEN
-    UPDATE uts.browser_sessions AS session
-    SET last_seen_at = now(), idle_expires_at = least(session.expires_at, now() + interval '14 days')
-    WHERE session.id = live.id AND session.last_seen_at < now() - interval '5 minutes';
-  END IF;
+  -- No idle refresh here: updating the session row after `uts.live_web_session` read it would take
+  -- the session lock after the account read that subject revocation takes first (0021). The
+  -- ticket lives at most 60 seconds and cannot outlive the session's idle or absolute deadline.
   INSERT INTO uts.tickets (
     ticket_hash, purpose, audience, account_id, resource, expires_at, grant_id, client_id, org_id,
     web_session_id
   ) VALUES (
     p_ticket_hash, p_purpose, p_audience, live.account_id, p_resource,
-    now() + interval '60 seconds', NULL, 'kilo-web', p_org_id, live.id
+    least(now() + interval '60 seconds', live.idle_expires_at, live.expires_at),
+    NULL, 'kilo-web', p_org_id, live.id
   ) RETURNING uts.tickets.expires_at INTO ticket_expires_at;
   PERFORM uts.write_audit_event(
     p_environment, 'ai.kilo.uts.ticket.issued', 6003, 1, 'success', NULL, live.account_id,

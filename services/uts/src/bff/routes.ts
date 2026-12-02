@@ -8,7 +8,6 @@ import {
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_DEVICE_REVOKE_PATH,
   UTS_RESOURCE_ORIGINS,
-  UTS_TICKET_LIFETIME_SECONDS,
   UtsScopeSchema,
   UtsTicketPurposeSchema,
   UtsTicketResourceSchema,
@@ -224,9 +223,11 @@ async function mintSessionTicket(
     })
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);
+  // The stored expiry may be shorter than 60 seconds when the session ends sooner.
+  const expiresIn = Math.max(1, Math.ceil((result.expiresAt.getTime() - deps.now()) / 1000));
   const body: TicketResponse = {
     ticket,
-    expires_in: UTS_TICKET_LIFETIME_SECONDS,
+    expires_in: expiresIn,
     purpose: mapping.purpose,
     audience: mapping.audience,
   };

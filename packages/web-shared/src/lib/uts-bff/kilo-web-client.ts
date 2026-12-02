@@ -472,7 +472,9 @@ export function createKiloWebClient(config: {
           BrowserSessionTicketSchema
         );
         if (answer.kind !== 'ok') return answer;
-        return answer.value.purpose === target.purpose ? answer : malformed();
+        return answer.value.purpose === target.purpose && answer.value.audience === target.resource
+          ? answer
+          : malformed();
       }),
 
     endSession: handle =>

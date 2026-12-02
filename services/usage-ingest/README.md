@@ -1666,3 +1666,7 @@ reconcile unresolved IDs; do not purge or replay as part of the comparison.
 Rollback is a small follow-up PR restoring the first admission window to 1–2
 seconds, followed by the normal review/deployment process. Already scheduled
 delayed deliveries remain scheduled. There is no runtime switch for rollback.
+
+## Additive routing metadata
+
+The [routing usage contract](../../packages/usage-contracts/routing-metadata.md) defines nullable routing fields, stable smallint codes, expected blanks and schema/reader-first rollout. Deploy the updated usage ingest and Frankfurt writer before new gateway writers; old ingest schemas strip these fields. Legacy messages remain readable and are not backfilled.

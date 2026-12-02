@@ -4,6 +4,7 @@ import {
   UTS_BOT_TOKEN_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
+  UTS_RUNTIME_DELEGATION_PATHS,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -45,6 +46,8 @@ import { handleInternalRequest } from './subjects/routes';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
+import { handleRuntimeDelegation } from './exchange/delegation-route';
+import { temporarilyUnavailable } from './oauth/errors';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import { MANAGER_JWKS_PATH } from './manager/config';
 import { managerKeySet } from './manager/key-set';
@@ -71,6 +74,7 @@ export type MintOptions = {
   recordingMailer: SignInMailer | null;
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
+  runtimeDelegationCallers?: ServiceTokenVerifier;
   metadataFetcher: MetadataFetcher;
   stsCallers: StsCallerVerifier | null;
   recordMintCompletion?: RecordMintCompletion;
@@ -200,6 +204,22 @@ export async function handleRequest(
   }
   const secrets = requestSecrets(env, config, ctx);
   const oauth = oauthService(env, ctx, config, mint, secrets);
+  const delegationOperation =
+    pathname === UTS_RUNTIME_DELEGATION_PATHS.renew
+      ? 'renew'
+      : pathname === UTS_RUNTIME_DELEGATION_PATHS.revoke
+        ? 'revoke'
+        : null;
+  if (delegationOperation !== null) {
+    if (oauth.kind !== 'ready') return temporarilyUnavailable();
+    return await handleRuntimeDelegation(request, delegationOperation, {
+      config,
+      callers: mint.runtimeDelegationCallers,
+      runtime: oauth.deps.exchange?.runtime,
+      sign: oauth.deps.sign,
+      now: Date.now,
+    });
+  }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });

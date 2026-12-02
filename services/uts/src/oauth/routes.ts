@@ -39,6 +39,7 @@ import {
   homeWidgetService,
 } from '../home-widget/exchange';
 import type { MintOptions } from '../http';
+import { delegationPepperTag, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
 import type { UtsSecrets } from '../secrets';
 import type { ScopeRegistry } from '../scopes/policy';
@@ -305,6 +306,10 @@ export function oauthService(
               keys: isolateSignerKeys(shardSignerKeys(env, config), exchangeKeys, Date.now),
               windows: exchangeWindows,
               now: Date.now,
+              runtime: {
+                store: runtimeDelegations(binding.connectionString, ctx),
+                pepperTag: id => delegationPepperTag(secrets, id),
+              },
             },
       homeWidget: homeWidgetService(env),
       ci: ciExchange(env, config, scopes, binding.connectionString, ctx),

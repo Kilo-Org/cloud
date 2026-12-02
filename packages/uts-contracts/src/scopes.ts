@@ -1,4 +1,5 @@
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, audienceOfScope } from './token';
+import { UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 
 /**
  * The UTS scope registry (design 5.3): every scope a UTS token, a PAT or an org bot key can carry.
@@ -211,6 +212,7 @@ function firstPartyScope(
     requiresSession: boolean;
     lifetimeSeconds?: number;
     orgRoles?: 'any' | readonly UtsOrgRole[];
+    delegatesTo?: readonly string[];
   }
 ): UtsScopeEntry {
   return {
@@ -229,7 +231,7 @@ function firstPartyScope(
     requiresOrgClaim: options.orgRoles !== undefined,
     delegable: false,
     issuance: 'grant',
-    delegatesTo: [],
+    delegatesTo: options.delegatesTo ?? [],
     consentText: null,
   };
 }
@@ -299,10 +301,12 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   // stream ticket. The mobile session-changes screen reads the same two worktree procedures.
   'kilo-api:cloud-agent.sessions.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
     requiresSession: true,
+    delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
   }),
   // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
   'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
     requiresSession: true,
+    delegatesTo: [KILO_GATEWAY_INFERENCE_SCOPE],
   }),
   'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
@@ -467,6 +471,22 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     issuance: 'token_exchange',
     delegatesTo: [],
     consentText: null,
+  },
+};
+
+/** Exchange issuance is actor-bound; direct grant issuance of the same scope is independent. */
+export const UTS_EXCHANGE_POLICY: Readonly<
+  Partial<Record<string, { subjectAudience: string; targetScope: string; renewable: boolean }>>
+> = {
+  [UTS_TOKEN_EXCHANGE_ACTOR]: {
+    subjectAudience: KILO_MCP_AUDIENCE,
+    targetScope: KILO_API_MCP_READ_SCOPE,
+    renewable: false,
+  },
+  [UTS_RUNTIME_DELEGATION_ACTOR]: {
+    subjectAudience: KILO_API_AUDIENCE,
+    targetScope: KILO_GATEWAY_INFERENCE_SCOPE,
+    renewable: true,
   },
 };
 

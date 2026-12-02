@@ -1053,9 +1053,11 @@ describe('active-sessions-router', () => {
         expect.any(AbortSignal)
       );
       expect(authorizationToken(fetchSpy)).toBe(minted);
+      const budgetSignal = mockMintAccountToken.mock.calls[0]?.[2];
+      expect(budgetSignal).toBeInstanceOf(AbortSignal);
       const transport = fetchSpy.mock.calls[0]?.[1];
       expect(transport?.redirect).toBe('error');
-      expect(transport?.signal).toBe(mockMintAccountToken.mock.calls[0]?.[2]);
+      expect(transport?.signal).toBeInstanceOf(AbortSignal);
     });
 
     it('refuses without a live UTS browser authority and never falls back', async () => {

@@ -186,6 +186,7 @@ async function botRuntimeToken(
     req: UTS_RUNTIME_DELEGATION_ACTOR,
     workflow_grant: true,
     workflow_root: 'rootGrantId' in link ? link.rootGrantId : row.grant_id,
+    ...('scope' in link ? { automation_runtime: true } : {}),
     ...('rootGrantId' in link ? { workflow_source: row.grant_id } : {}),
     ...('scope' in link && link.scope === 'cloud-agent-next:webhook.org-bot.execute'
       ? { bot_user: true }

@@ -168,7 +168,9 @@ export async function handleLlmProxyRequest(
     ? undefined
     : await resolveGatewayBearer(
         request.headers,
-        path === '/chat/completions' && request.method === 'POST' ? 'ci-chat' : undefined
+        request.method === 'POST'
+          ? path === '/chat/completions' ? 'ci-chat' : 'inference'
+          : undefined
       );
   if (!benchmark) {
     // Cap the account before this function starts any database work. Every WAF

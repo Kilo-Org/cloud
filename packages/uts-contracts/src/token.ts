@@ -85,6 +85,7 @@ export const UtsAccessTokenClaimsSchema = z
     workflow_grant: z.literal(true).optional(),
     workflow_root: z.uuid().optional(),
     workflow_source: z.uuid().optional(),
+    automation_runtime: z.literal(true).optional(),
     target: UtsWorkGrantTargetSchema.optional(),
     ...BotRuntimeClaimFields,
   })

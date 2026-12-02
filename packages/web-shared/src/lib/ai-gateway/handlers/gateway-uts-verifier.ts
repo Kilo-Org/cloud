@@ -9,6 +9,8 @@ import {
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { verifyGatewayUtsAccess } from './gateway-uts-access';
+import { verifyRuntimeProxyAttestation } from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 
 function configureVerifier(): Verifier<false> | null {
   const config = utsEnvironmentTransport();
@@ -36,7 +38,8 @@ let state: Verifier<false> | null | undefined;
 
 export async function verifyGatewayUtsBearer(
   authorization: string,
-  ci?: { requestedOrganizationId: string | null }
+  ci?: { requestedOrganizationId: string | null },
+  automation?: { bearer: string; requestedOrganizationId: string | null; proof: string | null }
 ) {
   if (state === undefined) state = configureVerifier();
   if (state === null) {
@@ -54,6 +57,22 @@ export async function verifyGatewayUtsBearer(
     authorization,
     state,
     { waitUntil },
-    ci && { ...ci, payer: process.env.KILO_GATEWAY_CI_INFERENCE }
+    ci && { ...ci, payer: process.env.KILO_GATEWAY_CI_INFERENCE },
+    automation && process.env.KILO_GATEWAY_AUTOMATION_RUNTIME === 'on'
+      ? {
+          requestedOrganizationId: automation.requestedOrganizationId,
+          attest: async (userId, authorizationId, resourceId) =>
+            automation.proof !== null &&
+            verifyRuntimeProxyAttestation({
+              value: automation.proof,
+              secret: await readNextAuthSecret(),
+              audience: KILO_GATEWAY_AUDIENCE,
+              userId,
+              authorizationId,
+              resourceId,
+              bearer: automation.bearer,
+            }),
+        }
+      : undefined
   );
 }

@@ -155,7 +155,10 @@ it.each([
 
 it('binds an organization operation to the requested organization', async () => {
   const org = crypto.randomUUID();
-  mint.mockResolvedValue({ kind: 'ok', value: token({ org }) });
+  mint.mockResolvedValue({
+    kind: 'ok',
+    value: token({ org, scope: 'cloud-agent-next:sessions.write' }),
+  });
 
   const response = await POST(request({ operation: 'sessions.write', organizationId: org }));
 

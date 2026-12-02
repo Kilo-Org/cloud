@@ -492,6 +492,7 @@ apps/web/src/lib/claude-billing/protocol.ts	bb2b94db67c26d92a9a192d6037bab9c016c
 apps/web/src/lib/cloud-agent-next/balance-check-eligibility.test.ts	c243522f79e36dfaf8fdc2fb4a78ee539c5b9de8d4b474d9ee18be1d405e1f16	none
 apps/web/src/lib/cloud-agent-next/balance-check-eligibility.ts	fcafc27005e9bdc34835a16bf8b22b60848e2099161ecf6fb47ebfe44661021a	none
 apps/web/src/lib/cloud-agent-next/cloud-agent-internal-api.ts	9429e50cd61e0d5492b4329f71c3e29098408ad9ffa3eb9e7ff10572d550fcc2	none
+apps/web/src/lib/cloud-agent-next/sandbox-allocation-offers.ts	dca388862b8eb0b10b329881a4a669e0742b90621c132a086ed24bae4f520f3d	none
 apps/web/src/lib/cloud-agent/github-integration-helpers.test.ts	ad9eda030cf13a5da75a83fa9ff1858feca6bc545544679656d5a3d79e51bfff	none
 apps/web/src/lib/cloud-agent/github-integration-helpers.ts	2cdf46db737ed814399b80c96560e7e138ce744aaee60300e1cd46ab11078783	none
 apps/web/src/lib/code-reviews/client/code-review-worker-client.ts	9c5b418ddbb266397d73fdb30bcd8ecb15e4b3b1b5300051d79a056fc13d5823	none

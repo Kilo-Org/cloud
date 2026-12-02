@@ -56,6 +56,13 @@ function unavailable(): TRPCError {
   });
 }
 
+function forbiddenOffers(): TRPCError {
+  return new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'Sandbox allocation offers access denied',
+  });
+}
+
 function readClaims(token: string) {
   try {
     return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
@@ -64,16 +71,51 @@ function readClaims(token: string) {
   }
 }
 
+type MintedOffersScope = {
+  token: string;
+  issuer: string;
+  environment: string;
+  origin: string;
+};
+
 /**
- * Reads one tenant's offers through the live browser session's own UTS scope. The scope names
- * the signed-in user and that tenant and nothing else: the Worker admits it only for the exact
- * offers read, and the claims below repeat that binding before the request leaves this process.
+ * One mint per request, tenant and browser session. A settings read asks for the unfiltered,
+ * GitHub and GitLab views together; they share this grant but each sends its own read.
  */
-async function readUtsSandboxCapabilities(
+const utsOffersScopeMints = new WeakMap<Headers, Map<string, Promise<MintedOffersScope>>>();
+
+function mintUtsOffersScope(
   ctx: SandboxOffersContext,
-  organizationId: string,
-  repositoryType: SandboxRepositoryType | undefined
-): Promise<SandboxSelectionCapabilities> {
+  organizationId: string
+): Promise<MintedOffersScope> {
+  const headers = ctx.headersList;
+  if (!headers) return mintUtsOffersScopeOnce(ctx, organizationId);
+  const key = `${organizationId}\n${ctx.webSessionId ?? ''}`;
+  let mints = utsOffersScopeMints.get(headers);
+  if (!mints) {
+    mints = new Map();
+    utsOffersScopeMints.set(headers, mints);
+  }
+  const requestMints = mints;
+  const cached = requestMints.get(key);
+  if (cached) return cached;
+  const pending = mintUtsOffersScopeOnce(ctx, organizationId).catch(error => {
+    requestMints.delete(key);
+    throw error;
+  });
+  requestMints.set(key, pending);
+  return pending;
+}
+
+/**
+ * Mints the tenant's offers scope through the live browser session's own UTS grant. The scope
+ * names the signed-in user and that tenant and nothing else; the claims below repeat that
+ * binding before any request carries the token.
+ */
+async function mintUtsOffersScopeOnce(
+  ctx: SandboxOffersContext,
+  organizationId: string
+): Promise<MintedOffersScope> {
   const timeout = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
   if (timeout.aborted) throw unavailable();
   const { headersList, webSessionId, webSessionPepper } = ctx;
@@ -118,7 +160,11 @@ async function readUtsSandboxCapabilities(
   );
   if (timeout.aborted) throw unavailable();
   if (minted.kind === 'invalid_session') throw staleSession();
-  if (minted.kind !== 'ok') throw unavailable();
+  if (minted.kind !== 'ok') {
+    // UTS refuses an organization the subject cannot act in; that is authorization, not an outage.
+    if (minted.kind === 'failed' && minted.httpStatus === 403) throw forbiddenOffers();
+    throw unavailable();
+  }
 
   const claims = readClaims(minted.value);
   if (
@@ -136,12 +182,25 @@ async function readUtsSandboxCapabilities(
   ) {
     throw unavailable();
   }
+  return { token: minted.value, issuer: setup.issuer, environment: setup.environment, origin };
+}
+
+/** Reads one tenant's offers with the request's single mint. */
+async function readUtsSandboxCapabilities(
+  ctx: SandboxOffersContext,
+  organizationId: string,
+  repositoryType: SandboxRepositoryType | undefined
+): Promise<SandboxSelectionCapabilities> {
+  const tenant = organizationId.toLowerCase();
+  const minted = await mintUtsOffersScope(ctx, tenant);
+  const timeout = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+  if (timeout.aborted) throw unavailable();
 
   const client = createTRPCUntypedClient({
     links: [
       httpLink({
-        url: `${origin}/trpc`,
-        headers: { authorization: `Bearer ${minted.value}` },
+        url: `${minted.origin}/trpc`,
+        headers: { authorization: `Bearer ${minted.token}` },
         fetch: (url, init) => {
           timeout.throwIfAborted();
           return fetch(url, { ...init, redirect: 'error', cache: 'no-store' });
@@ -150,7 +209,7 @@ async function readUtsSandboxCapabilities(
     ],
   });
   const input: GetSandboxSelectionOptionsInput = {
-    kilocodeOrganizationId: organizationId,
+    kilocodeOrganizationId: tenant,
     ...(repositoryType ? { repositoryType } : {}),
   };
   let result: unknown;
@@ -159,12 +218,7 @@ async function readUtsSandboxCapabilities(
   } catch (error) {
     if (error instanceof TRPCClientError) {
       if (error.data?.code === 'UNAUTHORIZED') throw staleSession();
-      if (error.data?.code === 'FORBIDDEN') {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Sandbox allocation offers access denied',
-        });
-      }
+      if (error.data?.code === 'FORBIDDEN') throw forbiddenOffers();
     }
     throw unavailable();
   }

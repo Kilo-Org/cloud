@@ -31,7 +31,7 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
     // The scope names one organization; a request for another (or for none) is refused.
     if (
       scopedUserId !== undefined &&
-      input.kilocodeOrganizationId !== ctx.utsAllocationOffersOrganizationId
+      input.kilocodeOrganizationId?.toLowerCase() !== ctx.utsAllocationOffersOrganizationId
     ) {
       throw new TRPCError({
         code: 'FORBIDDEN',

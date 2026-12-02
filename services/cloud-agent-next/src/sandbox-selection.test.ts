@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TRPCError } from '@trpc/server';
 import {
   getSandboxAllocation,
   getSandboxAllocationRequest,
@@ -663,6 +664,38 @@ describe('sandbox selection API', () => {
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     }
     expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts an upper-case tenant id for the canonical bearer organization', async () => {
+    const env = {
+      ...configured,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+    await expect(
+      scopedCaller(env, organizationId).getSandboxSelectionOptions({
+        kilocodeOrganizationId: organizationId.toUpperCase(),
+      })
+    ).resolves.toBeDefined();
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
+      expect.anything(),
+      owner.userId,
+      organizationId.toUpperCase()
+    );
+  });
+
+  it('refuses a matching tenant whose membership was removed', async () => {
+    const env = {
+      ...configured,
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as Env;
+    assertOrganizationMembershipMock.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'Organization membership is required' })
+    );
+    await expect(
+      scopedCaller(env, organizationId).getSandboxSelectionOptions({
+        kilocodeOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('offers both providers when BYOC enrollment has ready credentials', async () => {

@@ -125,6 +125,44 @@ it('mints one tenant scope and sends exactly one unbatched GET without legacy cr
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
+it('canonicalizes the tenant and mints once per request, tenant and session', async () => {
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async () => Response.json({ result: { data: capabilities } }));
+
+  await expect(loadSandboxCapabilities(ctx, organizationId.toUpperCase())).resolves.toEqual(
+    capabilities
+  );
+  await expect(loadSandboxCapabilities(ctx, organizationId, 'github')).resolves.toEqual(
+    capabilities
+  );
+
+  expect(mockMint).toHaveBeenCalledTimes(1);
+  expect(mockMint).toHaveBeenCalledWith(handle, { scope, org: organizationId });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  for (const [input] of fetch.mock.calls) {
+    expect(JSON.parse(new URL(String(input)).searchParams.get('input') ?? '')).toMatchObject({
+      kilocodeOrganizationId: organizationId,
+    });
+  }
+  expect(mockLegacyMint).not.toHaveBeenCalled();
+});
+
+it('refuses a UTS access denial without falling back to the control token', async () => {
+  mockMint.mockResolvedValue({
+    kind: 'failed',
+    reason: 'refused',
+    error: 'access_denied',
+    httpStatus: 403,
+  });
+  const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+  await expect(loadSandboxCapabilities(ctx, organizationId)).rejects.toMatchObject({
+    code: 'FORBIDDEN',
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  expect(mockLegacyMint).not.toHaveBeenCalled();
+});
+
 it.each([
   ['unset', undefined, organizationId, ctx],
   ['nonexact selector', 'UTS', organizationId, ctx],

@@ -1,10 +1,11 @@
 import 'server-only';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { browserSessionSetup, decodeBrowserSessionCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { isBrowserSessionBindingCurrent, utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { UTS_ENDPOINTS, UTS_WORK_GRANT_REVOKE_PATH, UTS_WORK_GRANT_REVOKE_SCOPE, type WorkflowGrantRequest } from '@kilocode/uts-contracts';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   github_app_installations,
   kilocode_users,
@@ -16,7 +17,7 @@ import {
 } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
-import { webStsDeployment, type WebStsDeployment } from '@/lib/internal-api-auth';
+import { webStsDeployment } from '@/lib/internal-api-auth';
 
 export type BotPlatform = 'slack' | 'github' | 'discord';
 
@@ -65,8 +66,8 @@ function currentInstallation(input: Installation) {
 }
 
 async function activeGrant(input: Installation & ({ grantId: string } | { providerAccountId: string })) {
-  const deployment = await webStsDeployment();
-  if (!deployment) return null;
+  const environment = utsBrowserSessionServingEnvironment();
+  if (!environment) return null;
   const [row] = await db.select({ id: platform_bot_grants.grant_id }).from(platform_bot_grants)
     .innerJoin(platform_integrations, eq(platform_bot_grants.platform_integration_id, platform_integrations.id))
     .innerJoin(kilocode_users, eq(platform_bot_grants.kilo_user_id, kilocode_users.id))
@@ -76,7 +77,7 @@ async function activeGrant(input: Installation & ({ grantId: string } | { provid
       input.platform === 'discord'
         ? sql`${platform_bot_grants.provider_installation_id} = coalesce(${platform_integrations.platform_installation_id}, ${platform_integrations.platform_account_id})`
         : eq(platform_bot_grants.provider_installation_id, platform_integrations.platform_installation_id),
-      eq(platform_bot_grants.environment, deployment.environment),
+      eq(platform_bot_grants.environment, environment),
       eq(platform_bot_grants.kilo_user_id, input.subject),
       organizationMatches(platform_bot_grants.organization_id, input.organizationId),
       isNull(platform_bot_grants.revoked_at),
@@ -110,11 +111,10 @@ export function botGrantEnrollmentEnabled(): boolean {
 
 type BotGrantRow = Pick<typeof platform_bot_grants.$inferSelect, 'grant_id' | 'platform_integration_id'>;
 
-async function flushRevocations(deployment: WebStsDeployment, rows: BotGrantRow[]): Promise<void> {
+async function flushRevocations(issuer: string, stsIssuer: string, rows: BotGrantRow[]): Promise<void> {
   if (rows.length === 0) return;
   try {
-    const { issuer } = UTS_ENDPOINTS[deployment.environment];
-    const token = await stsServiceTokenFrom(deployment.issuer, { audience: 'uts', scope: UTS_WORK_GRANT_REVOKE_SCOPE });
+    const token = await stsServiceTokenFrom(stsIssuer, { audience: 'uts', scope: UTS_WORK_GRANT_REVOKE_SCOPE });
     const results = await Promise.allSettled(rows.map(async row => {
       const response = await fetch(`${issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
         method: 'POST',
@@ -136,9 +136,8 @@ async function flushRevocations(deployment: WebStsDeployment, rows: BotGrantRow[
 }
 
 export async function enrollBotGrant(request: Request, input: Installation & { providerAccountId: string; providerInstallationId: string }): Promise<'linked' | 'denied' | 'unavailable'> {
-  const deployment = await webStsDeployment();
   const setup = browserSessionSetup(undefined, undefined, 'existing');
-  if (!deployment || !setup || deployment.environment !== setup.environment) return 'unavailable';
+  if (!setup) return 'unavailable';
   const authority = await readBrowserAuthority(request.headers.get('cookie'), NEXTAUTH_URL.startsWith('https://'));
   if (authority.kind === 'unavailable') return 'unavailable';
   if (authority.kind !== 'current' || authority.authority.family !== 'uts' || authority.authority.user_id !== input.subject) return 'denied';
@@ -164,7 +163,7 @@ export async function enrollBotGrant(request: Request, input: Installation & { p
       ) : eq(platform_integrations.platform_installation_id, input.providerInstallationId)
     )).for('update');
     if (!installation) return 'denied';
-    const actor = and(eq(platform_bot_grants.environment, deployment.environment),
+    const actor = and(eq(platform_bot_grants.environment, setup.environment),
       eq(platform_bot_grants.platform_integration_id, input.integrationId),
       eq(platform_bot_grants.provider_account_id, input.providerAccountId));
     const [current] = await tx.select({ subject: platform_bot_grants.kilo_user_id }).from(platform_bot_grants).where(and(actor, isNull(platform_bot_grants.revoked_at)));
@@ -181,7 +180,7 @@ export async function enrollBotGrant(request: Request, input: Installation & { p
     await tx.update(platform_bot_grants).set({ revoked_at: sql`now()` }).where(and(actor, isNull(platform_bot_grants.revoked_at)));
     await tx.insert(platform_bot_grants).values({
       grant_id: answer.value,
-      environment: deployment.environment,
+      environment: setup.environment,
       platform_integration_id: input.integrationId,
       platform: input.platform,
       provider_installation_id: input.providerInstallationId,
@@ -194,16 +193,16 @@ export async function enrollBotGrant(request: Request, input: Installation & { p
 }
 
 export async function revokeBotGrant(input: { integrationId: string; providerAccountId: string; subject: string; grantId: string }): Promise<void> {
-  const deployment = await webStsDeployment();
-  if (!deployment) return;
-  const rows = await db.update(platform_bot_grants).set({ revoked_at: sql`coalesce(${platform_bot_grants.revoked_at}, now())` }).where(and(
-    eq(platform_bot_grants.environment, deployment.environment),
+  const environment = utsBrowserSessionServingEnvironment();
+  if (!environment) return;
+  await db.update(platform_bot_grants).set({ revoked_at: sql`now()` }).where(and(
+    eq(platform_bot_grants.environment, environment),
+    isNull(platform_bot_grants.revoked_at),
     eq(platform_bot_grants.platform_integration_id, input.integrationId),
     eq(platform_bot_grants.provider_account_id, input.providerAccountId),
     eq(platform_bot_grants.kilo_user_id, input.subject),
     eq(platform_bot_grants.grant_id, input.grantId)
-  )).returning({ grant_id: platform_bot_grants.grant_id, platform_integration_id: platform_bot_grants.platform_integration_id });
-  await flushRevocations(deployment, rows);
+  ));
 }
 export async function validateBotGrant(input: Installation & { grantId: string }): Promise<boolean> {
   return (await activeGrant(input)) !== null;
@@ -218,19 +217,22 @@ export async function retireInstallationBotGrants(tx: DrizzleTransaction, ids: s
 }
 
 export async function flushPendingBotGrantRevocations(): Promise<void> {
+  const environment = utsBrowserSessionServingEnvironment();
   const deployment = await webStsDeployment();
-  if (!deployment) return;
+  if (!environment || !deployment || (
+    environment === 'development' ? deployment.issuer !== LOCAL_STS_ISSUER : environment !== deployment.environment
+  )) return;
   const rows = await db.select({ grant_id: platform_bot_grants.grant_id, platform_integration_id: platform_bot_grants.platform_integration_id })
-    .from(platform_bot_grants).where(and(eq(platform_bot_grants.environment, deployment.environment), isNotNull(platform_bot_grants.revoked_at)))
+    .from(platform_bot_grants).where(and(eq(platform_bot_grants.environment, environment), isNotNull(platform_bot_grants.revoked_at)))
     .orderBy(platform_bot_grants.revoked_at, platform_bot_grants.grant_id).limit(20);
-  await flushRevocations(deployment, rows);
+  await flushRevocations(UTS_ENDPOINTS[environment].issuer, deployment.issuer, rows);
 }
 
 export async function retireBotActorLink(input: { integrationId: string; providerAccountId: string; subject: string }): Promise<void> {
-  const deployment = await webStsDeployment();
-  if (!deployment) return;
+  const environment = utsBrowserSessionServingEnvironment();
+  if (!environment) return;
   const [observed] = await db.select({ grantId: platform_bot_grants.grant_id }).from(platform_bot_grants).where(and(
-    eq(platform_bot_grants.environment, deployment.environment),
+    eq(platform_bot_grants.environment, environment),
     eq(platform_bot_grants.platform_integration_id, input.integrationId),
     eq(platform_bot_grants.provider_account_id, input.providerAccountId),
     eq(platform_bot_grants.kilo_user_id, input.subject),

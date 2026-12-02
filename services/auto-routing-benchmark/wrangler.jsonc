@@ -23,22 +23,11 @@
   // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
   // (services/sts/test/repo/worker-configs.ts).
   "observability": { "enabled": true, "traces": { "enabled": false } },
-  // `ADMIN_CREDENTIAL_ACCEPT` is unset here, which means `legacy-only`: `/admin/*` accepts only
-  // `Authorization: Bearer <INTERNAL_API_SECRET>`, exactly as before (src/auth.ts).
-  // Accepting STS service tokens needs the
-  // `auto-routing-benchmark` scopes granted in STS policy (they are registered in
-  // @kilocode/sts-contracts), then a separate change that sets it
-  // (`legacy-and-sts`, later `sts-only`) and `STS_ENVIRONMENT` `production`. Rollback is a
-  // redeploy with it unset or `legacy-only`.
-  // `CASE_ADMIT_CREDENTIAL_ACCEPT` is also unset (`legacy-only`) and independent of admin auth.
-  // It governs only POST /internal/case-admit. The same accept modes apply; STS requires the
-  // production environment and the gateway's case-inference scope. To roll back from strict,
-  // restore legacy-and-sts first, deploy and confirm the legacy gateway sender, then restore
-  // this receiver to legacy-only.
-  // `CLIENT_EVAL_CREDENTIAL_ACCEPT` governs only POST /v1/eval/{plan,case,result}. It defaults
-  // to legacy-only. Set `legacy-and-sts` and `STS_ENVIRONMENT=production` before switching the
-  // Auto Routing sender. From `sts-only`, restore `legacy-and-sts` before reverting the sender.
   "vars": {
+    "ADMIN_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "CASE_ADMIT_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "CLIENT_EVAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
     "BENCHMARK_SCHEDULER_CONFIG": "{}",
     // Base URL for reaching apps/web's /api/internal/* routes. Other workers
     // that call apps/web internal endpoints use app.kilo.ai.

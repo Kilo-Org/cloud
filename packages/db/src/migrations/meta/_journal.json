@@ -2843,13 +2843,6 @@
       "when": 1796163973995,
       "tag": "0405_uts_web_authority",
       "breakpoints": true
-    },
-    {
-      "idx": 406,
-      "version": "7",
-      "when": 1796227591760,
-      "tag": "0406_omniscient_grandmaster",
-      "breakpoints": true
     }
   ]
 }

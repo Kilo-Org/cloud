@@ -58,6 +58,8 @@ export type AuthEnv = CloudAgentUploadEnv &
     EXCHANGE_ACCOUNT_LIMITER?: RateLimit;
     /** Bearer families the exchange accepts (`@kilocode/worker-uts-auth`); unset: legacy-only. */
     USER_BEARER_ACCEPT?: string;
+    /** Enables direct UTS sync and one-use socket tickets after issuer and clients are ready. */
+    UTS_SESSION_SYNC_ENABLED?: string;
     /** The UTS feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
     UTS_FEED?: UtsFeedBinding;
     /** The UTS mint Worker's `TicketRedeemer` entrypoint, which consumes one-use live tickets. */
@@ -148,15 +150,15 @@ type ExchangeBody = z.infer<typeof exchangeRequestSchema>;
  * database must still confirm; a UTS token was checked against the revocation feed, which covers
  * both (`revoked_before` and the revoked `sid`).
  */
-type Credential =
+type AccountCredential =
   | {
       kind: 'legacy';
       userID: string;
       pepper: string | null;
-      expiresAt: number;
       deviceSessionID: string | undefined;
     }
-  | { kind: 'uts'; userID: string; expiresAt: number };
+  | { kind: 'uts'; userID: string };
+type Credential = AccountCredential & { expiresAt: number };
 
 /** Refuses a secret that is missing or shorter than the minimum this Worker requires. */
 function requireSecret(value: string, minBytes: number): string {
@@ -311,7 +313,7 @@ async function verifyCredential(
 
 async function checkAccount(
   db: WorkerDb,
-  credential: Credential,
+  credential: AccountCredential,
   organizationID: string | undefined
 ): Promise<Response | undefined> {
   const deviceSessionID =
@@ -368,6 +370,22 @@ async function checkAccount(
     return failure(403, 'organization_access_denied', 'Organization access is required');
   }
   return undefined;
+}
+
+/** Recheck the account and organization on every directly admitted UTS request. */
+export async function authorizeUtsAccount(
+  env: Pick<AuthEnv, 'HYPERDRIVE'>,
+  principal: Principal
+): Promise<Response | undefined> {
+  try {
+    return await checkAccount(
+      getWorkerDb(env.HYPERDRIVE.connectionString),
+      { kind: 'uts', userID: principal.userID },
+      principal.tenant.type === 'organization' ? principal.tenant.id : undefined
+    );
+  } catch (error) {
+    return unavailable('authorize', error);
+  }
 }
 
 /**
@@ -453,7 +471,7 @@ export async function exchange(
 
     const now = Math.floor(Date.now() / 1000);
     if (credential.expiresAt <= now) return invalidCredential();
-    if (credential.kind === 'uts') {
+    if (credential.kind === 'uts' && env.UTS_SESSION_SYNC_ENABLED === 'true') {
       return jsonResponse(
         {
           version: 1,
@@ -526,13 +544,6 @@ export async function verifyGrant(
 }
 
 /**
- * A verified sync credential. A UTS access token is the resource-bound device credential UTS
- * issued for this Worker: the gate has already checked its issuer, audience, scope, session and
- * revocation feed entry, and `sid` names the exact device session it was minted from.
- */
-export type SyncCredential = { principal: Principal; expiresAt: number; sid?: string };
-
-/**
  * The UTS route a token names. The organization claim is read before verification only to select
  * the route; the gate verifies the token and refuses a token bound to another organization.
  */
@@ -564,7 +575,7 @@ async function verifyUtsCredential(
   env: AuthEnv,
   ctx: SecretsExecutionContext | undefined,
   gate: UtsUserGate<SessionSyncUserRoute>
-): Promise<SyncCredential | Response | undefined> {
+): Promise<Principal | Response | undefined> {
   const environment = env.ENVIRONMENT;
   if (!environment) {
     console.error('Session sync auth configuration error', { missing: 'ENVIRONMENT' });
@@ -587,11 +598,9 @@ async function verifyUtsCredential(
         : { type: 'organization' as const, id: decision.caller.org };
     const principal = principalSchema.safeParse({ userID: decision.caller.userId, tenant });
     if (!principal.success) return undefined;
-    return {
-      principal: principal.data,
-      expiresAt: decision.claims.exp,
-      ...(decision.claims.sid === undefined ? {} : { sid: decision.claims.sid }),
-    };
+    const denied = await authorizeUtsAccount(env, principal.data);
+    if (denied) return denied;
+    return principal.data;
   } catch (error) {
     return unavailable('authorize', error);
   }
@@ -603,19 +612,19 @@ async function verifyUtsCredential(
  * bearer families never fall back into each other. `undefined` means the bearer is not a valid
  * credential; a `Response` is the answer to send (a refusal or an unavailable dependency).
  */
-export async function verifySyncToken(
+async function verifySyncToken(
   token: string,
   env: AuthEnv,
   ctx?: SecretsExecutionContext,
   gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
-): Promise<SyncCredential | Response | undefined> {
+): Promise<Principal | Response | undefined> {
   const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
   if (acceptance === null) {
     console.error('Session sync auth configuration error', { missing: 'USER_BEARER_ACCEPT' });
     return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
   if (userBearerFamily(token) === 'uts') {
-    if (!acceptance.uts) {
+    if (!acceptance.uts || env.UTS_SESSION_SYNC_ENABLED !== 'true') {
       return failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
     }
     return verifyUtsCredential(token, env, ctx, gate);
@@ -625,9 +634,7 @@ export async function verifySyncToken(
   }
   try {
     const verified = await verifyGrant(token, env, ctx);
-    return verified === undefined
-      ? undefined
-      : { principal: verified.principal, expiresAt: verified.expiresAt };
+    return verified?.principal;
   } catch (error) {
     return unavailable('authorize', error);
   }
@@ -643,10 +650,7 @@ export async function authorize(
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token) return failure(401, 'unauthenticated', 'A sync grant is required');
   const verified = await verifySyncToken(token, env, ctx, gate);
-  if (verified instanceof Response) return verified;
-  return (
-    verified?.principal ?? failure(401, 'invalid_grant', 'The sync grant is invalid or expired')
-  );
+  return verified ?? failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
 }
 
 const transcriptClaims = z.object({

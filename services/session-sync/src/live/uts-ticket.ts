@@ -1,3 +1,8 @@
+import {
+  SESSION_SYNC_LIVE_AUDIENCE,
+  SESSION_SYNC_LIVE_PURPOSE,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { userBearerAcceptance } from '@kilocode/worker-uts-auth';
 import { z } from 'zod';
 
 import type { Env } from '../env';
@@ -14,23 +19,6 @@ import type { Env } from '../env';
  * for another purpose can mint nothing here. The resource marker keeps the three socket kinds
  * apart even though they share one purpose.
  */
-
-/** The UTS audience and scope family of live socket tickets. */
-export const UTS_LIVE_AUDIENCE = 'session-sync-live';
-
-/** One purpose serves the three sockets; the resource marker distinguishes them. */
-export const UTS_LIVE_PURPOSE = 'stream';
-
-/** A presence socket's resource marker. */
-export const PRESENCE_TICKET_RESOURCE = 'presence';
-
-/** A notifications socket's resource marker. */
-export const NOTIFICATIONS_TICKET_RESOURCE = 'notifications';
-
-/** The exact resource marker of a relay socket: its session id. */
-export function relayTicketResource(sessionID: string): string {
-  return sessionID;
-}
 
 /** A UTS ticket is 32 random bytes in unpadded base64url, never a signed JWT. */
 export function isOpaqueUtsTicket(token: string): boolean {
@@ -61,7 +49,7 @@ const redemptionSchema = z.strictObject({
   org: z.uuid().optional(),
 });
 
-export type UtsTicketRedemption = z.infer<typeof redemptionSchema>;
+type UtsTicketRedemption = z.infer<typeof redemptionSchema>;
 
 /**
  * `ok` carries the redeemed account and its device/grant (`sid`). A refusal is not retryable; an
@@ -77,15 +65,20 @@ export type UtsTicketCheck =
  * is ever accepted without a redemption.
  */
 export async function redeemUtsTicket(
-  env: Pick<Env, 'UTS_TICKETS'>,
+  env: Pick<Env, 'USER_BEARER_ACCEPT' | 'UTS_SESSION_SYNC_ENABLED' | 'UTS_TICKETS'>,
   ticket: string,
   resource: string
 ): Promise<UtsTicketCheck> {
+  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
+  if (acceptance === null) return { ok: false, retryable: true };
+  if (!acceptance.uts || env.UTS_SESSION_SYNC_ENABLED !== 'true') {
+    return { ok: false, retryable: false };
+  }
   const binding = env.UTS_TICKETS;
   if (binding === undefined) return { ok: false, retryable: false };
   let result: { status: string; redemption?: unknown };
   try {
-    result = await binding.redeem(ticket, UTS_LIVE_AUDIENCE, UTS_LIVE_PURPOSE, resource);
+    result = await binding.redeem(ticket, SESSION_SYNC_LIVE_AUDIENCE, SESSION_SYNC_LIVE_PURPOSE, resource);
   } catch {
     return { ok: false, retryable: true };
   }
@@ -95,8 +88,8 @@ export async function redeemUtsTicket(
   const parsed = redemptionSchema.safeParse(result.redemption);
   if (
     !parsed.success ||
-    parsed.data.audience !== UTS_LIVE_AUDIENCE ||
-    parsed.data.purpose !== UTS_LIVE_PURPOSE ||
+    parsed.data.audience !== SESSION_SYNC_LIVE_AUDIENCE ||
+    parsed.data.purpose !== SESSION_SYNC_LIVE_PURPOSE ||
     parsed.data.resource !== resource
   ) {
     return { ok: false, retryable: false };

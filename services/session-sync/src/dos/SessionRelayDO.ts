@@ -14,11 +14,10 @@ import {
   reconnectHint,
   sameTicket,
   send,
-  socketRole,
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
-import { verifyLiveTicket, type ExpectedTicket, type LiveTicket } from '../live/ticket';
+import { verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import { isBoundedJson, sessionIDSchema, tenantSchema, type Tenant } from '../protocol';
 import { getPresenceStub } from './SessionPresenceDO';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
@@ -123,13 +122,7 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket')
       return error(426, 'upgrade_required', 'Expected a WebSocket upgrade');
     const token = socketTicket(request);
-    const role = socketRole(request);
-    const ticket = token
-      ? await this.authorize(
-          token,
-          role === undefined ? undefined : { role, sessionID: this.sessionID() }
-        )
-      : undefined;
+    const ticket = token ? await this.authorize(token, 'upgrade') : undefined;
     if (this.purged || !ticket) return error(401, 'unauthorized', 'Invalid relay ticket');
     this.sweep();
     if (!this.takeRate(ticket))
@@ -209,7 +202,7 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   async command(input: { ticket: string; command: unknown }): Promise<Response> {
-    const ticket = await this.authorize(input.ticket);
+    const ticket = await this.authorize(input.ticket, 'command');
     if (this.purged || !ticket || ticket.role !== 'controller')
       return error(403, 'forbidden', 'A controller ticket is required');
     this.sweep();
@@ -221,7 +214,7 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   async commandStatus(input: { ticket: string; commandID: string }): Promise<Response> {
-    const ticket = await this.authorize(input.ticket);
+    const ticket = await this.authorize(input.ticket, 'command');
     if (this.purged || !ticket || ticket.role === 'runner')
       return error(403, 'forbidden', 'A viewer or controller ticket is required');
     this.sweep();
@@ -280,23 +273,20 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (state.ticket.role !== 'runner') this.sweep();
     if (frame.success) {
       if (frame.data.type === 'reauth') {
+        const expected = state.ticket;
+        const renewed = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
         const current = this.attachment(ws);
-        const ticket = await this.authorize(
-          frame.data.ticket,
-          current === undefined
-            ? undefined
-            : { role: current.ticket.role, sessionID: current.ticket.sessionID }
-        );
+        if (this.purged || !current || current.closed || current.ticket !== expected) return;
+        const fresh = attachmentSchema.shape.ticket.safeParse(renewed);
         if (
-          this.purged ||
-          !ticket ||
-          !current ||
-          current.closed ||
+          !fresh.success ||
           current.ticket.exp * 1000 <= Date.now() ||
-          !sameTicket(current.ticket, ticket)
+          fresh.data.exp * 1000 <= Date.now() ||
+          !sameTicket(current.ticket, fresh.data)
         ) {
-          if (current && !current.closed) this.close(ws, current, 1008, 'Invalid reauthorization');
+          this.close(ws, current, 1008, 'Invalid reauthorization');
         } else {
+          const ticket = fresh.data;
           current.ticket = ticket;
           current.reauthNotified = false;
           this.saveAttachment(ws, current);
@@ -382,29 +372,12 @@ export class SessionRelayDO extends DurableObject<Env> {
     await this.schedule();
   }
 
-  /**
-   * The session this object owns, read from the name its stub was created with. A UTS one-use
-   * ticket names no session, so the object itself supplies the exact target.
-   */
-  private sessionID(): string | undefined {
-    const name = this.ctx.id.name;
-    if (name === undefined) return undefined;
-    try {
-      const parts: unknown = JSON.parse(name);
-      if (!Array.isArray(parts) || parts.length !== 3) return undefined;
-      const parsed = sessionIDSchema.safeParse(parts[2]);
-      return parsed.success ? parsed.data : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
   private async authorize(
     token: string,
-    expected?: ExpectedTicket
+    source: 'upgrade' | 'command'
   ): Promise<Attachment['ticket'] | undefined> {
     if (this.purged) return undefined;
-    const ticket = await verifyLiveTicket(token, this.env, 'session-relay', this.ctx, expected);
+    const ticket = await verifyTicket(token, this.env, 'session-relay', this.ctx, source);
     if (this.purged || !ticket?.sessionID) return undefined;
     const name = JSON.stringify([ticket.tenant.type, ticket.tenant.id, ticket.sessionID]);
     if (!this.env.SESSION_RELAY_DO.idFromName(name).equals(this.ctx.id)) return undefined;

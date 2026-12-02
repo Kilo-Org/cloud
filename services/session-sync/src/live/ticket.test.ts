@@ -1,6 +1,12 @@
+import {
+  SESSION_SYNC_LIVE_AUDIENCE,
+  sessionSyncRelayResource,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { SignJWT } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { app } from '../app';
 import { authorize, verifyGrant } from '../auth';
 import type { Env } from '../env';
 import type { Principal } from '../protocol';
@@ -8,6 +14,8 @@ import { testEnv } from '../../test/helpers';
 import { sameTicket } from './protocol';
 import {
   LiveTicketError,
+  forwardLiveTicket,
+  issueCommandTicket,
   mintTicket,
   redeemLiveTicket,
   verifyLiveTicket,
@@ -15,7 +23,7 @@ import {
   type LiveRole,
   type LiveTicket,
 } from './ticket';
-import { UTS_LIVE_AUDIENCE, isOpaqueUtsTicket } from './uts-ticket';
+import { isOpaqueUtsTicket } from './uts-ticket';
 
 const SECRET = 'synthetic-live-ticket-signing-key-0123456789';
 const USER = 'usr-ticket-owner';
@@ -332,18 +340,20 @@ describe('UTS one-use live tickets', () => {
   const SID = '11111111-1111-4111-8111-111111111111';
   const OPAQUE = 'A'.repeat(43);
 
+  const utsEnv: Env = { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts', UTS_SESSION_SYNC_ENABLED: 'true' };
+
   function redeemer(status: string, redemption?: Record<string, unknown>) {
     return { redeem: vi.fn(async () => ({ status, redemption })) };
   }
 
-  function redeemed(overrides: Record<string, unknown> = {}) {
+  function redeemed(resource: string, overrides: Record<string, unknown> = {}) {
     return {
       sub: USER,
       sid: SID,
       client_id: 'kilo-cli',
       purpose: 'stream',
-      audience: UTS_LIVE_AUDIENCE,
-      resource: SESSION,
+      audience: SESSION_SYNC_LIVE_AUDIENCE,
+      resource,
       ...overrides,
     };
   }
@@ -355,10 +365,11 @@ describe('UTS one-use live tickets', () => {
     expect(isOpaqueUtsTicket(`kilo_pat_${'A'.repeat(49)}`)).toBe(false);
   });
 
-  it('binds a relay redemption to the exact session and device grant', async () => {
-    const binding = redeemer('redeemed', redeemed());
+  it('binds a relay redemption to the exact session, role and device grant', async () => {
+    const resource = await sessionSyncRelayResource('runner', SESSION);
+    const binding = redeemer('redeemed', redeemed(resource));
     const ticket = await redeemLiveTicket(
-      { ...env, UTS_TICKETS: binding },
+      { ...utsEnv, UTS_TICKETS: binding },
       OPAQUE,
       'session-relay',
       'runner',
@@ -374,13 +385,13 @@ describe('UTS one-use live tickets', () => {
       tenant: principal.tenant,
     });
     expect(ticket.ticket.exp - ticket.ticket.iat).toBe(120);
-    expect(binding.redeem).toHaveBeenCalledWith(OPAQUE, UTS_LIVE_AUDIENCE, 'stream', SESSION);
+    expect(binding.redeem).toHaveBeenCalledWith(OPAQUE, SESSION_SYNC_LIVE_AUDIENCE, 'stream', resource);
   });
 
   it('preserves the organization tenant and the presence marker', async () => {
-    const binding = redeemer('redeemed', redeemed({ org: ORG, resource: 'presence' }));
+    const binding = redeemer('redeemed', redeemed('presence:viewer', { org: ORG }));
     const ticket = await redeemLiveTicket(
-      { ...env, UTS_TICKETS: binding },
+      { ...utsEnv, UTS_TICKETS: binding },
       OPAQUE,
       'session-presence',
       'viewer'
@@ -393,17 +404,21 @@ describe('UTS one-use live tickets', () => {
       sid: SID,
     });
     expect(ticket.ticket).not.toHaveProperty('sessionID');
-    expect(binding.redeem).toHaveBeenCalledWith(OPAQUE, UTS_LIVE_AUDIENCE, 'stream', 'presence');
+    expect(binding.redeem).toHaveBeenCalledWith(
+      OPAQUE, SESSION_SYNC_LIVE_AUDIENCE, 'stream', 'presence:viewer'
+    );
   });
 
   it.each([
     ['another audience', { audience: 'session-sync' }],
     ['another purpose', { purpose: 'download' }],
-    ['another resource', { resource: 'ses_other' }],
+    ['another session', { resource: 'relay:viewer:other' }],
+    ['another role', { resource: 'relay:runner:other' }],
     ['a missing resource', { resource: undefined }],
   ])('refuses a redemption for %s', async (_name, overrides) => {
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
     const result = await redeemLiveTicket(
-      { ...env, UTS_TICKETS: redeemer('redeemed', redeemed(overrides)) },
+      { ...utsEnv, UTS_TICKETS: redeemer('redeemed', redeemed(resource, overrides)) },
       OPAQUE,
       'session-relay',
       'viewer',
@@ -412,27 +427,69 @@ describe('UTS one-use live tickets', () => {
     expect(result).toEqual({ ok: false, retryable: false });
   });
 
-  it('never accepts an opaque ticket without a redeemer binding', async () => {
-    expect(
-      await verifyLiveTicket(OPAQUE, env, 'session-relay', undefined, {
-        role: 'viewer',
-        sessionID: SESSION,
-      })
-    ).toBeUndefined();
+  it.each([
+    ['/v1/sessions/ses_ticket_security/live?role=viewer', 'relay'],
+    ['/v1/presence?role=viewer', 'presence:viewer'],
+    ['/v1/notifications', 'notifications:viewer'],
+  ])('requires an upgrade before redeeming on %s and observes acceptance modes', async (path, target) => {
+    const binding = redeemer('invalid_ticket');
+    const headers = { authorization: `Bearer ${OPAQUE}` };
+    const request = (upgrade: boolean, overrides: Partial<Env> = {}) =>
+      app.request(path, { headers: upgrade ? { ...headers, upgrade: 'websocket' } : headers }, {
+        ...utsEnv, UTS_TICKETS: binding, ...overrides,
+      });
+    expect((await request(false)).status).toBe(426);
+    expect((await request(true, { USER_BEARER_ACCEPT: 'legacy-only' })).status).toBe(401);
+    expect((await request(true, { USER_BEARER_ACCEPT: 'disabled' })).status).toBe(401);
+    expect((await request(true, { UTS_SESSION_SYNC_ENABLED: undefined })).status).toBe(401);
+    expect(binding.redeem).not.toHaveBeenCalled();
+    expect((await request(true)).status).toBe(401);
+    expect(binding.redeem).toHaveBeenCalledExactlyOnceWith(
+      OPAQUE, SESSION_SYNC_LIVE_AUDIENCE, 'stream',
+      target === 'relay' ? await sessionSyncRelayResource('viewer', SESSION) : target
+    );
   });
 
-  it('requires the expected role and session for an opaque ticket', async () => {
-    expect(await verifyLiveTicket(OPAQUE, env, 'session-relay')).toBeUndefined();
-    const binding = redeemer('redeemed', redeemed());
-    expect(
-      await verifyLiveTicket(OPAQUE, { ...env, UTS_TICKETS: binding }, 'session-relay')
-    ).toBeUndefined();
+  it('refuses opaque renewal before RPC when disabled or on a legacy socket', async () => {
+    const legacy = await verified(await sign(ticketClaims()));
+    const binding = redeemer('redeemed', redeemed(await sessionSyncRelayResource('viewer', SESSION)));
+    const configured = { ...utsEnv, UTS_TICKETS: binding };
+    const expected = { ...legacy, sid: SID };
+    expect(await verifyLiveTicket(OPAQUE, configured, legacy)).toBeUndefined();
+    expect(await verifyLiveTicket(OPAQUE, utsEnv, expected)).toBeUndefined();
+    for (const mode of ['legacy-only', 'disabled']) {
+      expect(await verifyLiveTicket(OPAQUE, { ...configured, USER_BEARER_ACCEPT: mode }, expected))
+        .toBeUndefined();
+    }
+    expect(binding.redeem).not.toHaveBeenCalled();
+  });
+
+  it('redeems renewal only for the already connected role, and refuses a different device', async () => {
+    const legacy = await verified(await sign(ticketClaims()));
+    const resource = await sessionSyncRelayResource('viewer', SESSION);
+    const binding = redeemer('redeemed', redeemed(resource, { sid: crypto.randomUUID() }));
+    expect(await verifyLiveTicket(OPAQUE, { ...utsEnv, UTS_TICKETS: binding }, { ...legacy, sid: SID }))
+      .toBeUndefined();
+    expect(binding.redeem).toHaveBeenCalledExactlyOnceWith(
+      OPAQUE, SESSION_SYNC_LIVE_AUDIENCE, 'stream', resource
+    );
+  });
+
+  it('cannot substitute a direct UTS access token for a legacy mint grant', async () => {
+    const { feed, mint } = await createUtsFixture();
+    const access = await mint({ aud: 'session-sync', scope: 'session-sync:grants.exchange', sub: USER });
+    const get = vi.fn(async () => SECRET);
+    await expect(mintTicket(
+      request(access), { ...utsEnv, UTS_FEED: feed, SESSION_SYNC_SECRET: { get } },
+      principal, 'session-relay', 'viewer', SESSION
+    )).rejects.toMatchObject({ status: 401, code: 'invalid_grant' });
+    expect(get).not.toHaveBeenCalled();
   });
 
   it('maps an unavailable store to a retryable refusal and a used ticket to a final one', async () => {
     expect(
       await redeemLiveTicket(
-        { ...env, UTS_TICKETS: redeemer('unavailable') },
+        { ...utsEnv, UTS_TICKETS: redeemer('unavailable') },
         OPAQUE,
         'session-relay',
         'viewer',
@@ -441,7 +498,7 @@ describe('UTS one-use live tickets', () => {
     ).toEqual({ ok: false, retryable: true });
     expect(
       await redeemLiveTicket(
-        { ...env, UTS_TICKETS: redeemer('invalid_ticket') },
+        { ...utsEnv, UTS_TICKETS: redeemer('invalid_ticket') },
         OPAQUE,
         'session-relay',
         'viewer',
@@ -450,12 +507,25 @@ describe('UTS one-use live tickets', () => {
     ).toEqual({ ok: false, retryable: false });
   });
 
-  it('keeps the signed-ticket path unchanged beside UTS tickets', async () => {
-    const token = await sign(ticketClaims({ sid: SID }));
-    expect(await verifyLiveTicket(token, env, 'session-relay')).toMatchObject({ sid: SID });
-    // A reauthorization keeps the same device grant.
-    const ticket = await verified(token);
-    expect(sameTicket(ticket, { ...ticket, iat: ticket.iat + 1, exp: ticket.exp + 1 })).toBe(true);
-    expect(sameTicket(ticket, { ...ticket, sid: crypto.randomUUID() })).toBe(false);
+  it('never accepts a signed socket handoff on the public upgrade or on renewal', async () => {
+    const legacy = await verified(await sign(ticketClaims()));
+    const identity = { ...legacy, sid: SID };
+    const req = new Request(`https://session-sync.test/v1/sessions/${SESSION}/live?role=viewer`, {
+      headers: { upgrade: 'websocket' },
+    });
+    const forwarded = await forwardLiveTicket(req, utsEnv, identity);
+    const token = forwarded.headers.get('authorization')?.replace(/^Bearer /, '');
+    if (!token) throw new Error('Missing internal handoff');
+    expect((await app.fetch(forwarded, utsEnv)).status).toBe(401);
+    expect(await verifyTicket(token, utsEnv, 'session-relay', undefined, 'upgrade'))
+      .toEqual(identity);
+    expect(await verifyTicket(await sign(ticketClaims({ sid: SID })), utsEnv, 'session-relay'))
+      .toBeUndefined();
+    expect(await verifyLiveTicket(token, utsEnv, identity)).toBeUndefined();
+    const command = await issueCommandTicket(utsEnv, principal, 'session-relay', SESSION);
+    expect(await verifyTicket(command, utsEnv, 'session-relay', undefined, 'command'))
+      .toMatchObject({ role: 'controller' });
+    expect(await verifyTicket(command, utsEnv, 'session-relay', undefined, 'upgrade'))
+      .toBeUndefined();
   });
 });

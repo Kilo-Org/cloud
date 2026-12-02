@@ -463,7 +463,12 @@ describe('authorize with a UTS access token', () => {
     const pending: Promise<unknown>[] = [];
     const result = await authorize(
       dataRequest(token),
-      env({ USER_BEARER_ACCEPT: 'legacy-and-uts', UTS_FEED: feed, ...overrides }),
+      env({
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_SESSION_SYNC_ENABLED: 'true',
+        UTS_FEED: feed,
+        ...overrides,
+      }),
       { waitUntil: promise => void pending.push(promise) },
       gate
     );
@@ -471,17 +476,18 @@ describe('authorize with a UTS access token', () => {
     return result;
   }
 
-  it('returns the personal principal a UTS token names', async () => {
-    await expect(utsAuthorize()).resolves.toEqual({
-      userID: USER,
-      tenant: { type: 'user', id: USER },
+  it('fails closed if the local account database cannot confirm access', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await errorCode(await utsAuthorize())).toEqual({
+      status: 503,
+      code: 'auth_unavailable',
     });
   });
 
-  it('returns the organization tenant the token is bound to', async () => {
-    await expect(utsAuthorize({ org: ORGANIZATION })).resolves.toEqual({
-      userID: USER,
-      tenant: { type: 'organization', id: ORGANIZATION },
+  it('keeps direct UTS admission off until explicitly enabled', async () => {
+    expect(await errorCode(await utsAuthorize({}, { UTS_SESSION_SYNC_ENABLED: undefined }))).toEqual({
+      status: 401,
+      code: 'invalid_grant',
     });
   });
 

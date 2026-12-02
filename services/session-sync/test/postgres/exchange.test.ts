@@ -298,6 +298,7 @@ describe('UTS token exchange against the account database', () => {
       const response = await exchange(request(token), {
         ...env,
         USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_SESSION_SYNC_ENABLED: 'true',
         UTS_FEED: feed,
       });
       expect(response.status).toBe(200);
@@ -307,6 +308,60 @@ describe('UTS token exchange against the account database', () => {
       expect(Date.parse(body.expiresAt)).toBe(exp * 1000);
       expect(body).toMatchObject({ userID: user.id, tenant: { type: 'user', id: user.id } });
     }
+  });
+
+  it('keeps the existing signed exchange grant usable while direct admission is off', async () => {
+    const user = await account();
+    const response = await utsExchange(user.id);
+    expect(response.status).toBe(200);
+    const { token } = exchangeResponseSchema.parse(await response.json());
+    const data = new Request('https://session-sync.test/v1/sessions', {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    await expect(authorize(data, { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts' })).resolves.toEqual({
+      userID: user.id,
+      tenant: { type: 'user', id: user.id },
+    });
+  });
+
+  it('rechecks block status and organization membership for the same direct credential', async () => {
+    const user = await account();
+    const org = await organization(user.id);
+    const { feed, mint } = await fixture;
+    const directEnv = {
+      ...env,
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      UTS_SESSION_SYNC_ENABLED: 'true',
+      UTS_FEED: feed,
+    };
+    const token = await mint({ aud: 'session-sync', scope: SCOPE, sub: user.id, org });
+    const use = () =>
+      authorize(
+        new Request('https://session-sync.test/v1/sessions', {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+        directEnv
+      );
+    await expect(use()).resolves.toEqual({
+      userID: user.id,
+      tenant: { type: 'organization', id: org },
+    });
+    await client.db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, org));
+    const noMembership = await use();
+    if (!(noMembership instanceof Response)) throw new Error('Membership still admitted');
+    expect(await code(noMembership)).toEqual({ status: 403, code: 'organization_access_denied' });
+    await client.db
+      .insert(organization_memberships)
+      .values({ organization_id: org, kilo_user_id: user.id, role: 'member' });
+    await client.db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'synthetic block' })
+      .where(eq(kilocode_users.id, user.id));
+    const blocked = await use();
+    if (!(blocked instanceof Response)) throw new Error('Blocked account still admitted');
+    expect(await code(blocked)).toEqual({ status: 403, code: 'account_blocked' });
   });
 
   it('needs no pepper or device session row: the feed covers both', async () => {

@@ -6,6 +6,7 @@ import {
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
+import { sessionSyncRelayResource } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -1160,6 +1161,35 @@ describe('one-time tickets', () => {
     });
   });
 
+  it('passes only an exact role-bound Session Sync resource to the issue statement', async () => {
+    const store = fakeTickets({
+      issue: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 60_000) }),
+    });
+    const resource = 'urn:kilo:service:session-sync-live';
+    const marker = await sessionSyncRelayResource('viewer', 'ses_東京');
+    for (const fields of [
+      { resource_id: 'presence' },
+      { resource_id: 'notifications:runner' },
+      { resource_id: 'relay:viewer:short' },
+      { resource_id: marker, purpose: 'terminal' },
+    ]) {
+      expect(
+        await errorOf(await handleTicketIssue(await issueRequest({ resource, ...fields }), store.deps))
+      ).toBe('invalid_request');
+    }
+    expect(store.calls).toEqual([]);
+    const response = await handleTicketIssue(
+      await issueRequest({ resource, resource_id: marker }),
+      store.deps
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls[0].input[0]).toMatchObject({
+      audience: 'session-sync-live',
+      purpose: 'stream',
+      resource: marker,
+    });
+  });
+
   it('refuse a sign-in ticket, another resource form, a token proof and a missing proof', async () => {
     const store = fakeTickets();
     expect(
@@ -1291,7 +1321,7 @@ describe('one-time tickets', () => {
         outcome: 'redeemed',
         accountId: 'oauth/runtime-user',
         purpose: 'stream',
-        resource: 'presence',
+        resource: 'presence:viewer',
         orgId: null,
         grantId,
         clientId: 'kilo-cli',
@@ -1304,13 +1334,13 @@ describe('one-time tickets', () => {
       randomCredential(),
       'session-sync-live',
       'stream',
-      'presence'
+      'presence:viewer'
     );
     expect(result.status).toBe('redeemed');
     expect(store.calls).toEqual([
       {
         method: 'redeem',
-        input: ['production', expect.any(Uint8Array), 'session-sync-live', 'stream', 'presence'],
+        input: ['production', expect.any(Uint8Array), 'session-sync-live', 'stream', 'presence:viewer'],
       },
     ]);
   });

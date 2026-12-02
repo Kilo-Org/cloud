@@ -541,6 +541,55 @@ describe('live presence', () => {
     expect((await viewer.closed).code).toBe(4001);
   });
 
+  it('keeps an instance advertised when its heartbeat completes during renewal', async () => {
+    const principal = personal(`usr-${crypto.randomUUID()}`);
+    const runner = await connect(principal, 'runner');
+    await runner.next('hello');
+    const renewed = await ticket(principal, 'runner');
+    const secret = testEnv.SESSION_SYNC_SECRET;
+    if (typeof secret !== 'string') throw new Error('Expected the local test signing secret');
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string>();
+    await reconstruct(
+      getPresenceStub(testEnv, principal.userID),
+      async (restored, state) => {
+        const [socket] = state.getWebSockets();
+        if (!socket) throw new Error('Missing accepted runner socket');
+        const reauth = restored.webSocketMessage(
+          socket,
+          JSON.stringify({ type: 'reauth', ticket: renewed })
+        );
+        await entered.promise;
+        try {
+          await restored.webSocketMessage(
+            socket,
+            JSON.stringify({
+              type: 'heartbeat',
+              instanceID: 'during-renewal',
+              advertisement: advertisement(),
+            })
+          );
+        } finally {
+          release.resolve(secret);
+          await reauth;
+        }
+        await expect(restored.list()).resolves.toMatchObject([
+          { instanceID: 'during-renewal', online: true },
+        ]);
+      },
+      {
+        ...testEnv,
+        SESSION_SYNC_SECRET: {
+          get() {
+            entered.resolve();
+            return release.promise;
+          },
+        },
+      }
+    );
+    expect(await runner.next('reauthorized')).toMatchObject({ type: 'reauthorized' });
+  });
+
   it('rejects reauthorization into a different tenant for the same user', async () => {
     const userID = `usr-${crypto.randomUUID()}`;
     const a = member(userID, crypto.randomUUID());

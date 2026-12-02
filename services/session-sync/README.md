@@ -106,12 +106,12 @@ the pepper and device-session reads and is re-read for every request, so a revok
 or account stops sync access at once. The IP and account limits, the account, block and
 membership checks stay the same.
 
-A UTS access token is the resource-bound device credential: the exchange verifies the same
-account and tenant and returns that issuer-signed token unchanged, with the issuer's own expiry.
-No Worker-local signing secret is read on that path. A legacy credential still receives the
-Worker-signed grant until the legacy cohorts drain; the two bearer families never fall back into
-each other. Routes accept either credential according to `USER_BEARER_ACCEPT`, and a UTS token is
-verified live against the feed on every request rather than trusted to the exchange's deadline.
+Direct UTS admission requires `UTS_SESSION_SYNC_ENABLED=true` as well as a `USER_BEARER_ACCEPT`
+mode that admits UTS. When enabled, the exchange verifies the account and tenant and returns the
+issuer-signed token unchanged with the issuer's expiry. Data routes check both the live revocation
+feed and current account and organization access on each UTS request. Otherwise the exchange
+continues issuing Worker-signed grants to admitted credentials. The two bearer families never fall
+back into each other.
 
 The local Worker binds `FeedReader` on `uts-feed-local` as `session-sync-local`; production binds
 `uts-feed` as `session-sync`.
@@ -674,27 +674,31 @@ in Logpush-visible URLs. Never log authorization or subprotocol headers.
 | POST | `/v1/presence/instances/:instanceID/commands` | Opaque live-only instance command, awaiting reply up to ten seconds |
 | GET | `/v1/sessions?limit=50&cursor=…` | Creator-index page `{version:1,items,cursor}` |
 
-A socket credential is either a Worker-signed ticket from the mint endpoints above
-(legacy cohorts) or a UTS one-use ticket the client mints itself at the issuer
-(`POST /tickets`) from its live UTS grant. A UTS ticket carries audience
-`session-sync-live`, purpose `stream` and one exact resource marker: the session id
-for a relay socket, `presence`, or `notifications`. The Worker redeems it through the
-UTS `TicketRedeemer` entrypoint before use, so the issuer consumes it on first use and
-a second use, another marker or another audience redeems nothing. The distinct
-markers keep the null-target presence and notifications sockets from substituting
-for each other. The UTS grant must hold the `session-sync-live:connect` scope; a grant
-for another purpose mints nothing here. Redeeming binds the ticket's account and
-`sid` (the exact UTS grant/device) to the socket.
+Only legacy sync grants can obtain reusable Worker-signed tickets from the mint endpoints above.
+When direct UTS admission is enabled, UTS clients mint a fresh one-use ticket from their UTS grant
+at the issuer (`POST /tickets`). Use `resource=urn:kilo:service:session-sync-live`, `purpose=stream`
+and an exact `resource_id`:
+
+| Socket | `resource_id` | Upgrade query |
+|---|---|---|
+| Relay | `relay:<role>:<lowercase hex SHA-256 of the UTF-8 session ID>` | `role` |
+| Presence | `presence:<role>` | `role` |
+| Notifications | `notifications:viewer` | None (viewer only) |
+
+Enabling direct UTS admission depends on the issuer granting `session-sync-live:connect` to the
+intended clients and those clients issuing role-bound tickets for connect and renewal. Keep it off
+until both changes are available. An ordinary HTTP request is rejected before the Worker consumes
+the ticket. The issuer consumes it only for the matching purpose, role and resource. It cannot be
+replayed, and the internal Durable Object handoff is never a client credential.
 
 Minting a Worker-signed ticket first checks the SyncDO ACL. That ticket is audience,
 environment, tenant, subject, role, and session/user bound; its lifetime is at most
 120 seconds and never exceeds the parent grant. Relay and Presence verify
 Worker-signed tickets without account-database queries, allowing five seconds
-issued-at clock skew. A redeemed UTS ticket is mapped first to the exact session and
-role the socket opens: the relay checks the session ACL at connect, and a socket keeps
-the `sid` it opened with. Send `{type:"reauth",ticket}` before expiry with a fresh
-credential (a new UTS one-use ticket for a UTS socket). Reauthorization extends
-lifetime but cannot change identity, role, session or `sid`. All `expiresAt`/`reauthAt` values are ISO8601
+issued-at clock skew. UTS upgrades and renewals check the account and organization; the relay also
+checks the session ACL at connect. Send `{type:"reauth",ticket}` before expiry, using a fresh
+one-use issuer ticket for a UTS socket. Reauthorization cannot change family, identity, role,
+session or device grant (`sid`). All `expiresAt`/`reauthAt` values are ISO8601
 strings; expired credentials never authorize frames. Idle session runners are
 fenced lazily on the next message/connect, without periodic/expiry alarms or a
 pushed `reauth_required`. Runners schedule renewal themselves from `reauthAt`.

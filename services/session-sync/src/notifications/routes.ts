@@ -1,16 +1,11 @@
 import { Hono } from 'hono';
 
-import { authorize } from '../auth';
+import { authorize, authorizeUtsAccount } from '../auth';
 import { getSessionNotificationsDOStub } from '../dos/SessionNotificationsDO';
 import type { Env } from '../env';
-import { socketTicket } from '../live/protocol';
-import { LiveTicketError, issueTicket, mintTicket, verifyTicket } from '../live/ticket';
-import {
-  NOTIFICATIONS_TICKET_RESOURCE,
-  isOpaqueUtsTicket,
-  redeemUtsTicket,
-} from '../live/uts-ticket';
-import { principalSchema } from '../protocol';
+import { requireWebSocketUpgrade, socketTicket } from '../live/protocol';
+import { forwardLiveTicket, mintTicket, redeemLiveTicket, verifyTicket } from '../live/ticket';
+import { isOpaqueUtsTicket } from '../live/uts-ticket';
 import { rateLimit } from '../rate-limit';
 import { requestContext } from '../request-context';
 
@@ -35,6 +30,8 @@ notifications.post('/notifications/ticket', async c => {
 });
 
 notifications.get('/notifications', async c => {
+  const upgradeRequired = requireWebSocketUpgrade(c.req.raw);
+  if (upgradeRequired) return upgradeRequired;
   const token = socketTicket(c.req.raw);
   const invalid = () =>
     c.json(
@@ -43,7 +40,7 @@ notifications.get('/notifications', async c => {
     );
   if (!token) return invalid();
   if (isOpaqueUtsTicket(token)) {
-    const redeemed = await redeemUtsTicket(c.env, token, NOTIFICATIONS_TICKET_RESOURCE);
+    const redeemed = await redeemLiveTicket(c.env, token, 'session-notifications', 'viewer');
     if (!redeemed.ok) {
       return redeemed.retryable
         ? c.json(
@@ -57,42 +54,13 @@ notifications.get('/notifications', async c => {
           )
         : invalid();
     }
-    const principal = principalSchema.safeParse({
-      userID: redeemed.redemption.sub,
-      tenant:
-        redeemed.redemption.org === undefined
-          ? { type: 'user', id: redeemed.redemption.sub }
-          : { type: 'organization', id: redeemed.redemption.org },
-    });
-    if (!principal.success) return invalid();
-    const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, principal.data.userID);
+    const ticket = redeemed.ticket;
+    const denied =
+      (await rateLimit(c.env.USER_REQUEST_LIMITER, ticket.userID)) ??
+      (await authorizeUtsAccount(c.env, ticket));
     if (denied) return denied;
-    let internal: { ticket: string };
-    try {
-      internal = await issueTicket(
-        c.env,
-        {
-          audience: 'session-notifications',
-          role: 'viewer',
-          tenant: principal.data.tenant,
-          userID: principal.data.userID,
-          sid: redeemed.redemption.sid,
-        },
-        Math.floor(Date.now() / 1000) + 120,
-        requestContext(c)
-      );
-    } catch (thrown) {
-      if (thrown instanceof LiveTicketError)
-        return c.json(
-          { error: { code: thrown.code, message: thrown.message } },
-          thrown.status === 503 ? 503 : thrown.status === 401 ? 401 : 400
-        );
-      throw thrown;
-    }
-    const headers = new Headers(c.req.raw.headers);
-    headers.set('authorization', `Bearer ${internal.ticket}`);
-    return getSessionNotificationsDOStub(c.env, principal.data.userID).fetch(
-      new Request(c.req.raw, { headers })
+    return getSessionNotificationsDOStub(c.env, ticket.userID).fetch(
+      await forwardLiveTicket(c.req.raw, c.env, ticket, requestContext(c))
     );
   }
   const ticket = await verifyTicket(token, c.env, 'session-notifications', requestContext(c));

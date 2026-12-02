@@ -1,5 +1,4 @@
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
-import { z } from 'zod';
 
 import type { Env } from '../env';
 import type { LiveRole, LiveTicket } from './ticket';
@@ -48,15 +47,13 @@ export function socketProtocol(request: Request): string | undefined {
   return selected && /^[A-Za-z0-9_.-]+$/.test(selected) ? selected : undefined;
 }
 
-const ROLE = z.enum(['runner', 'viewer', 'controller']);
-
-/**
- * The role a UTS one-use ticket opens, which the ticket itself cannot name. A signed Worker
- * ticket carries its own role, so this value is used only when a ticket is redeemed.
- */
-export function socketRole(request: Request): LiveRole | undefined {
-  const parsed = ROLE.safeParse(new URL(request.url).searchParams.get('role') ?? undefined);
-  return parsed.success ? parsed.data : undefined;
+/** Reject ordinary HTTP before opening or consuming any socket credential. */
+export function requireWebSocketUpgrade(request: Request): Response | undefined {
+  if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') return undefined;
+  return Response.json(
+    { error: { code: 'upgrade_required', message: 'Expected a WebSocket upgrade' } },
+    { status: 426, headers: { 'cache-control': 'no-store' } }
+  );
 }
 
 export function socketTicket(request: Request): string | undefined {

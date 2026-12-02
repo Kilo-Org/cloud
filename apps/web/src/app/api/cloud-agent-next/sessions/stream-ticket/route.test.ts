@@ -1,6 +1,6 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import {
   verifyOrgOwnsSessionV2ByCloudAgentId,
   verifyUserOwnsSessionV2ByCloudAgentId,
@@ -27,11 +27,13 @@ import { POST } from './route';
 const mockVerifierState = jest.fn();
 jest.mock('next-auth', () => ({
   __esModule: true,
-  ...jest.requireActual('next-auth'),
+  ...jest.requireActual<Record<string, unknown>>('next-auth'),
   getServerSession: () => Promise.resolve(null),
 }));
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/user/kilo-api-uts-transport'),
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/kilo-api-uts-transport'
+  ),
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 jest.mock('@/lib/cloud-agent/session-ownership', () => ({

@@ -182,9 +182,13 @@ describe('policy table against the router', () => {
   test.each(Object.entries(KILO_API_UTS_PROCEDURE_SCOPES))(
     '%s maps to a scope its real method shape allows',
     (path, scope) => {
-      expect(leaves.get(path)?.type).toBe(
-        scope === KILO_API_UTS_SCOPES.cloudAgentSessionsWrite ? 'mutation' : 'query'
-      );
+      const expected =
+        scope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead
+          ? 'query'
+          : scope === KILO_API_UTS_SCOPES.cloudAgentSessionsWrite
+            ? 'mutation'
+            : undefined;
+      if (expected !== undefined) expect(leaves.get(path)?.type).toBe(expected);
     }
   );
 

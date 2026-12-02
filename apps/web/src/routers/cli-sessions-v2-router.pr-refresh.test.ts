@@ -1054,7 +1054,9 @@ describe('cliSessionsV2.list review-decision refresh', () => {
 
     await createCaller({ user }).list({ fetchReviewDecision: true });
 
-    expect(jest.mocked(after)).toHaveBeenCalled();
+    const scheduled = jest.mocked(after).mock.calls[0]?.[0];
+    expect(typeof scheduled).toBe('function');
+    if (typeof scheduled === 'function') scheduled();
     expect(jest.mocked(triggerBatchReviewDecisionFetchIfNeeded)).toHaveBeenCalledWith(true, {
       userId: USER_ID,
       organizationId: null,

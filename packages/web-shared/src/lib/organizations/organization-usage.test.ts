@@ -8,6 +8,7 @@ import {
   organizations,
   organization_memberships,
   organization_user_limits,
+  organization_seats_purchases,
   organization_user_usage,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -1521,11 +1522,11 @@ describe('microdollars_used tracking', () => {
     const TRIAL_ENDED = '2025-01-01T00:00:00.000Z';
     const TRIAL_RUNNING = '2999-01-01T00:00:00.000Z';
 
-    // A child whose parent's plan, trial and paid purchases decide the family's trust.
+    // A child whose parent's trial end, paid purchases and SSO domain decide the family's trust.
     async function familyChildOfParent(facts: {
-      plan: 'teams' | 'enterprise';
       freeTrialEndAt: string;
       paidMicrodollars?: number;
+      paidSeats?: boolean;
       ssoDomain?: string;
     }) {
       const owner = await insertTestUser();
@@ -1535,12 +1536,14 @@ describe('microdollars_used tracking', () => {
       await db
         .update(organizations)
         .set({
-          parent_organization_id: parent.id,
-          plan: facts.plan,
           free_trial_end_at: facts.freeTrialEndAt,
           ...(facts.ssoDomain ? { sso_domain: facts.ssoDomain } : {}),
         })
         .where(eq(organizations.id, parent.id));
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
       if (facts.paidMicrodollars) {
         await db.insert(credit_transactions).values({
           kilo_user_id: owner.id,
@@ -1550,13 +1553,22 @@ describe('microdollars_used tracking', () => {
           description: 'Organization top-up',
         });
       }
+      if (facts.paidSeats) {
+        await db.insert(organization_seats_purchases).values({
+          organization_id: parent.id,
+          subscription_stripe_id: `sub_${crypto.randomUUID()}`,
+          seat_count: 3,
+          amount_usd: 180,
+          starts_at: TRIAL_ENDED,
+          expires_at: TRIAL_RUNNING,
+        });
+      }
       await addUserToOrganization(child.id, member.id, 'member');
       return { member, parent, child };
     }
 
-    test('trusts a sub-organization of a paid enterprise parent', async () => {
+    test('trusts a sub-organization of a parent that paid for credits', async () => {
       const { member, parent, child } = await familyChildOfParent({
-        plan: 'enterprise',
         freeTrialEndAt: TRIAL_ENDED,
         paidMicrodollars: 100_000,
       });
@@ -1569,11 +1581,10 @@ describe('microdollars_used tracking', () => {
       });
     });
 
-    test('trusts a paid teams family past its trial', async () => {
+    test('trusts a sub-organization of a parent that paid for seats', async () => {
       const { member, child } = await familyChildOfParent({
-        plan: 'teams',
         freeTrialEndAt: TRIAL_ENDED,
-        paidMicrodollars: 100_000,
+        paidSeats: true,
       });
 
       const result = await getBalanceForOrganizationUser(child.id, member.id);
@@ -1581,9 +1592,8 @@ describe('microdollars_used tracking', () => {
       expect(result.payer?.bouncer?.trustedEnterprise).toBe(true);
     });
 
-    test('trusts an enterprise parent that proved its domain with SSO without paid credits', async () => {
+    test('trusts a parent that proved its domain with SSO without paid purchases', async () => {
       const { member, child } = await familyChildOfParent({
-        plan: 'enterprise',
         freeTrialEndAt: TRIAL_ENDED,
         ssoDomain: 'parent.example.com',
       });
@@ -1596,12 +1606,9 @@ describe('microdollars_used tracking', () => {
     test.each([
       [
         'a paid parent still in its trial',
-        { plan: 'enterprise', freeTrialEndAt: TRIAL_RUNNING, paidMicrodollars: 100_000 },
+        { freeTrialEndAt: TRIAL_RUNNING, paidMicrodollars: 100_000 },
       ],
-      [
-        'a parent that has never paid and has no SSO domain',
-        { plan: 'enterprise', freeTrialEndAt: TRIAL_ENDED },
-      ],
+      ['a parent that has never paid and has no SSO domain', { freeTrialEndAt: TRIAL_ENDED }],
     ] as const)('does not trust a sub-organization of %s', async (_name, facts) => {
       const { member, parent, child } = await familyChildOfParent(facts);
 

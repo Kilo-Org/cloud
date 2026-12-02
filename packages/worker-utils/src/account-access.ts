@@ -10,7 +10,7 @@ import {
   type Organization,
   type OrganizationUserLimitType,
 } from '@kilocode/db/schema';
-import type { OrganizationPlan, OrganizationRole } from '@kilocode/db/schema-types';
+import type { OrganizationRole } from '@kilocode/db/schema-types';
 import { and, eq, inArray, isNull, not, sql } from 'drizzle-orm';
 import {
   activeOrganizationJoinCondition,
@@ -75,8 +75,6 @@ export type OrganizationPayerFamily = {
   payerRootOrganizationId: string;
   /** `created_at` of the root organization. */
   payerRootCreatedAt: string;
-  /** Plan of the root organization. */
-  payerRootPlan: OrganizationPlan;
   /** `free_trial_end_at` of the root organization, null when it has no trial end. */
   payerRootFreeTrialEndAt: string | null;
   /** `sso_domain` of the root organization, null when it has none. */
@@ -85,12 +83,10 @@ export type OrganizationPayerFamily = {
   payerMicrodollarsUsed: number;
   /** Sum of `total_microdollars_acquired` over the root and its children. */
   payerTotalMicrodollarsAcquired: number;
-  /** Sum of paid credit purchases and seat subscriptions over the root and its children. */
-  payerPaidMicrodollars: number;
   /**
-   * Whether the family is an established paying enterprise: the root is on a paid plan, has left
-   * its trial, and the family has paid for usage or proved its domain with SSO. Bouncer uses it to
-   * tell a sub-organization sharing its parent's card apart from card sharing.
+   * Whether the family is an established paying enterprise: the root has left its trial, and the
+   * family has paid for credits or seats or proved its domain with SSO. Bouncer uses it to tell a
+   * sub-organization sharing its parent's card apart from card sharing.
    */
   payerTrustedEnterprise: boolean;
 };
@@ -101,24 +97,31 @@ const organizationFamily = sql`(
   select
     root.id as root_organization_id,
     root.created_at as root_created_at,
-    root.plan as root_plan,
     root.free_trial_end_at as root_free_trial_end_at,
     root.sso_domain as root_sso_domain,
     coalesce(sum(member.microdollars_used), 0) as microdollars_used,
     coalesce(sum(member.total_microdollars_acquired), 0) as total_microdollars_acquired,
-    coalesce((
-      select sum(paid.amount_microdollars)
-      from credit_transactions paid
-      join organizations paid_member on paid_member.id = paid.organization_id
-      where (paid_member.id = root.id or paid_member.parent_organization_id = root.id)
+    exists (
+      select 1
+      from ${credit_transactions} paid
+      where paid.organization_id in (
+          select family_member.id
+          from organizations family_member
+          where family_member.id = root.id
+            or family_member.parent_organization_id = root.id
+        )
         and paid.is_free = false
         and paid.amount_microdollars > 0
-    ), 0) + coalesce((
-      select sum(seat.amount_usd) * 1000000
-      from organization_seats_purchases seat
-      join organizations seat_member on seat_member.id = seat.organization_id
-      where seat_member.id = root.id or seat_member.parent_organization_id = root.id
-    ), 0) as paid_microdollars
+    ) or exists (
+      select 1
+      from ${organization_seats_purchases} seat
+      where seat.organization_id in (
+        select family_member.id
+        from organizations family_member
+        where family_member.id = root.id
+          or family_member.parent_organization_id = root.id
+      )
+    ) as has_paid
   from organizations root
   join organizations member
     on member.id = root.id or member.parent_organization_id = root.id
@@ -129,21 +132,18 @@ const organizationFamily = sql`(
 const organizationPayerFamily = {
   payerRootOrganizationId: sql<string>`organization_family.root_organization_id`,
   payerRootCreatedAt: sql<string>`organization_family.root_created_at`,
-  payerRootPlan: sql<OrganizationPlan>`organization_family.root_plan`,
   payerRootFreeTrialEndAt: sql<string | null>`organization_family.root_free_trial_end_at`,
   payerRootSsoDomain: sql<string | null>`organization_family.root_sso_domain`,
   payerMicrodollarsUsed: sql<number>`organization_family.microdollars_used`.mapWith(Number),
   payerTotalMicrodollarsAcquired:
     sql<number>`organization_family.total_microdollars_acquired`.mapWith(Number),
-  payerPaidMicrodollars: sql<number>`organization_family.paid_microdollars`.mapWith(Number),
   payerTrustedEnterprise: sql<boolean>`(
-    organization_family.root_plan in ('teams', 'enterprise')
-    and (
+    (
       organization_family.root_free_trial_end_at is null
       or organization_family.root_free_trial_end_at <= now()
     )
     and (
-      organization_family.paid_microdollars > 0
+      organization_family.has_paid
       or organization_family.root_sso_domain is not null
     )
   )`,

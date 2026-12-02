@@ -3,10 +3,8 @@ import { waitUntil } from '@vercel/functions';
 import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
   KILO_GATEWAY_AUDIENCE,
-  KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_FEED_HTTPS_WORKLOADS,
   resourceOriginOf,
-  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
@@ -15,9 +13,9 @@ import {
   utsPatAcceptEnabled,
   utsPatConfig,
 } from '@kilocode/web-shared/lib/user/uts-pat-verification';
+import { decideGatewayUtsAccess } from './gateway-uts-access';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
-const scopeEntry = utsScopeEntry(SCOPE);
 
 function configureVerifier(): Verifier<true> | null {
   const config = utsEnvironmentTransport();
@@ -46,11 +44,15 @@ function configureVerifier(): Verifier<true> | null {
 let state: Verifier<true> | null | undefined;
 
 /**
- * The gateway's one inference credential, as the reviewed gateway JWT or a PAT of the same scope.
- * `clientAddress` is the address the platform observed: a PAT needs it for its per-address lookup
- * limit, and a request without one refuses any PAT with 400 before a lookup.
+ * The gateway's one inference credential, as a reviewed gateway JWT, a CI gateway token or a PAT of
+ * the same scope. `clientAddress` is the address the platform observed: a PAT needs it for its
+ * per-address lookup limit, and a request without one refuses any PAT with 400 before a lookup.
  */
-export async function verifyGatewayUtsBearer(authorization: string, clientAddress: string | null) {
+export async function verifyGatewayUtsBearer(
+  authorization: string,
+  clientAddress: string | null,
+  ci?: { requestedOrganizationId: string | null }
+) {
   if (state === undefined) state = configureVerifier();
   if (state === null) {
     return {
@@ -68,21 +70,11 @@ export async function verifyGatewayUtsBearer(authorization: string, clientAddres
     { issuer: 'uts', scope: SCOPE },
     { waitUntil, clientAddress }
   );
-  if (!result.ok) {
-    return {
-      kind: 'refused',
-      status: result.status,
-      error: result.error ?? 'invalid_token',
-      reason: result.reason,
-      scope: result.body?.scope,
-      retryAfter: result.headers['retry-after'],
-    } as const;
-  }
   // A PAT is a long-lived credential the user manages: it carries no actor, no session and no
-  // lifetime claim, so the client allow-list and lifetime bound below describe only a signed grant.
-  // The same rule holds for it: this scope adds no organization, and the account check that follows
-  // admits one only through the app's current effective membership.
-  if (result.credential === 'pat') {
+  // lifetime claim, so the client allow-list, lifetime bound and CI payer rule describe only a
+  // signed grant. The same rule holds for it: this scope adds no organization, and the account check
+  // that follows admits one only through the app's current effective membership.
+  if (result.ok && result.credential === 'pat') {
     if (result.caller.kind !== 'pat') {
       return {
         kind: 'refused',
@@ -101,30 +93,9 @@ export async function verifyGatewayUtsBearer(authorization: string, clientAddres
     }
     return { kind: 'uts', subject: result.caller.subject } as const;
   }
-  // Only a user grant reaches the scope policy: the scope names user inference alone.
-  if (result.caller.kind !== 'user') {
-    return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'caller_kind' } as const;
-  }
-  const { actor, clientId, org, subject } = result.caller;
-  const reason =
-    actor !== null || result.claims.req !== undefined || 'bot_user' in result.claims
-      ? 'non_user_grant'
-      : !scopeEntry?.allowedClients.includes(clientId)
-        ? 'client_not_allowed'
-        : result.claims.exp - result.claims.iat > scopeEntry.maxLifetimeSeconds
-          ? 'lifetime'
-          : null;
-  if (reason !== null) {
-    return {
-      kind: 'refused',
-      status: 403,
-      error: 'insufficient_scope',
-      reason,
-      scope: SCOPE,
-    } as const;
-  }
-  if (org !== null) {
-    return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;
-  }
-  return { kind: 'uts', subject } as const;
+  // Every other credential is the access policy's: one verifier call, one decision.
+  return decideGatewayUtsAccess(
+    result,
+    ci && { ...ci, payer: process.env.KILO_GATEWAY_CI_INFERENCE }
+  );
 }

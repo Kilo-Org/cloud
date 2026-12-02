@@ -21,3 +21,4 @@ environmentGrants:
       - github-relay
     scopes:
       - github-relay:migration-proxy.read
+      - github-relay:migration-proxy.mint

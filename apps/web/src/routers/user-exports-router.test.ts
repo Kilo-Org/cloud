@@ -825,6 +825,42 @@ describe('user exports router guards and serialization', () => {
     expect(mockWorkerDownload).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['user', true],
+    ['user', false],
+    ['organization', true],
+  ] as const)(
+    'selects browser authority for a %s export with scoped session=%s only after the emailed code',
+    async (subject, scoped) => {
+      const exportId =
+        subject === 'user'
+          ? await insertReadyExport(owner.id)
+          : await insertReadyOrganizationExport(
+              owner.id,
+              (await createTestOrganization('Export Browser Authority', owner.id, 0)).id
+            );
+      const { challengeId, code } = await requestCode(owner.id, exportId);
+      const session = {
+        browserSessionFamily: 'uts' as const,
+        ...(scoped ? { scopedUtsBrowserSession: true as const } : {}),
+        webSessionId: crypto.randomUUID(),
+        headersList: new Headers({ cookie: 'fixture=browser' }),
+        webSessionPepper: null,
+      };
+      const caller = userExportsRouter.createCaller({ user: owner, ...session });
+      await expect(caller.createDownload({ exportId, challengeId, code })).resolves.toMatchObject({
+        downloadUrl: 'https://r2.example.com/signed-export',
+      });
+      expect(mockWorkerDownload).toHaveBeenCalledWith({
+        exportId,
+        kiloUserId: owner.id,
+        ...(subject === 'user' && scoped
+          ? { browserSession: expect.objectContaining(session) }
+          : {}),
+      });
+    }
+  );
+
   it('does not accept a code minted for a different export', async () => {
     const targetExportId = await insertReadyExport(owner.id);
     const otherExportId = await insertReadyExport(owner.id);

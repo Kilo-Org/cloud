@@ -111,7 +111,9 @@ describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
   it.each([undefined, '', 'legacy-only', 'sts-only', 'LEGACY-AND-STS'])(
     'refuses the gateway scope while %s enables no contract for it',
     async value => {
-      const vars = value === undefined ? {} : { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: value };
+      // The production overlay now sets the selector; an explicit undefined is the pre-switch
+      // deployment these cases describe.
+      const vars = { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: value };
       const result = await send(stsEnv(vars), {
         body: LOW_BALANCE_BODY,
         credentials: { authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}` },
@@ -131,7 +133,10 @@ describe('POST /internal/v1/dispatch with the gateway switch dormant', () => {
   );
 
   it('defaults to the legacy credential and publishes no STS discovery when both selectors are absent', async () => {
-    const defaults = stsEnv({ INTERNAL_CREDENTIAL_ACCEPT: undefined });
+    const defaults = stsEnv({
+      INTERNAL_CREDENTIAL_ACCEPT: undefined,
+      LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: undefined,
+    });
     expect(await metadata(defaults)).toMatchObject({ status: 404 });
 
     vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
@@ -468,5 +473,19 @@ describe('POST /internal/v1/dispatch with the gateway switch dual', () => {
       resource: `${ORIGIN}/internal`,
       scopes_supported: [INTERNAL_CALL_SCOPE, LOW_BALANCE_SCOPE],
     });
+  });
+
+  it('publishes only static metadata and never the shared secret', async () => {
+    vi.spyOn(env.INTERNAL_API_SECRET, 'get').mockResolvedValue(LEGACY_SECRET);
+    const result = await metadata(stsEnv(LOW_BALANCE_DUAL));
+
+    expect(result.status).toBe(200);
+    expect(Object.keys(result.body as Record<string, unknown>).sort()).toEqual([
+      'authorization_servers',
+      'bearer_methods_supported',
+      'resource',
+      'scopes_supported',
+    ]);
+    expect(JSON.stringify(result.body)).not.toContain(LEGACY_SECRET);
   });
 });

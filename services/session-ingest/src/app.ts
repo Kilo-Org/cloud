@@ -39,6 +39,11 @@ import {
   protectedResourceMetadata,
 } from './session-access-invalidate-auth';
 import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
+import {
+  requireWebRouteCredential,
+  webRouteCredentialMetadata,
+  webRouteCredentialMetadataPath,
+} from './web-route-auth';
 
 const invalidateSessionAccessSchema = z.object({
   kiloUserId: z.string().min(1),
@@ -136,6 +141,10 @@ app.get(RESOURCE_METADATA_PATH, async (c, next) => {
   );
 });
 
+app.get(webRouteCredentialMetadataPath, async (c, next) => {
+  return webRouteCredentialMetadata(c.env) ?? (await next());
+});
+
 // Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
 app.on('POST', '/api/session', selectUtsUserRoute('write'));
 app.on(
@@ -151,6 +160,12 @@ app.on(
   'POST',
   ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
   selectUtsUserRoute('share')
+);
+app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
+app.on(
+  'POST',
+  '/api/session/:sessionId/rename-notify',
+  requireWebRouteCredential('rename', 'POST')
 );
 app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', api);

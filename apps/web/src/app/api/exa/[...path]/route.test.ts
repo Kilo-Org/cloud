@@ -330,7 +330,7 @@ describe('POST /api/exa/[...path]', () => {
           makeUpstreamResponse({ results: [], costDollars: { total: 0.01 } })
         );
 
-        const response = await postExaRequest(utsWithOrganization());
+        const response = await postExaRequest(utsWithOrganization() as never);
 
         expect(response.status).toBe(200);
         const [[authOptions]] = mockedGetUserFromAuth.mock.calls;
@@ -356,7 +356,7 @@ describe('POST /api/exa/[...path]', () => {
         setUserAuth();
         mockedHasEffectiveOrganizationAccess.mockResolvedValue(false);
 
-        const response = await postExaRequest(utsWithOrganization());
+        const response = await postExaRequest(utsWithOrganization() as never);
 
         expect(response.status).toBe(403);
         expect(mockedFetch).not.toHaveBeenCalled();
@@ -367,7 +367,7 @@ describe('POST /api/exa/[...path]', () => {
       it('refuses a malformed organization id with 400', async () => {
         setUserAuth();
 
-        const response = await postExaRequest(utsWithOrganization('not-a-uuid'));
+        const response = await postExaRequest(utsWithOrganization('not-a-uuid') as never);
 
         expect(response.status).toBe(400);
         expect(mockedHasEffectiveOrganizationAccess).not.toHaveBeenCalled();

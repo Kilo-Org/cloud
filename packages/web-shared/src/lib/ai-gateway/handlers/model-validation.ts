@@ -85,7 +85,8 @@ export async function isGatewayModelAvailable(params: {
   return (
     appendLocalFakeDeterministicCatalogModels(models.data.concat(byokModels)).some(
       model => model.id === modelId
-    ) || customRouters.some(router => customRouterModelId(router.ownerType, router.slug) === modelId)
+    ) ||
+    customRouters.some(router => customRouterModelId(router.ownerType, router.slug) === modelId)
   );
 }
 

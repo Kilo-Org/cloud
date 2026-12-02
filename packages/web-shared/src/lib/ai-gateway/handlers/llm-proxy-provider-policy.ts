@@ -224,6 +224,10 @@ export async function resolveProviderAndPolicy(
   if (getProviderResult.kind === 'byok-key-unreadable') {
     return reject(credentialUnreadableResponse('byok'));
   }
+  if (getProviderResult.kind === 'custom-llm-credential-unreadable') {
+    // Only a caller who may use the custom LLM gets here, so the response reveals nothing new.
+    return reject(credentialUnreadableResponse('custom-llm'));
+  }
   if (getProviderResult.kind === 'claude-billing-reconnect') {
     // The organization's Claude link was connected by a person who is gone.
     // Only an owner reconnecting it changes the outcome.

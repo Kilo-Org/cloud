@@ -151,7 +151,7 @@ describe('UTS panel account lifecycle', () => {
     expect(state.signOutUts).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await screen.findByRole('button', { name: 'Sign in' });
-    expect(state.signOutUts).toHaveBeenCalledTimes(1);
+    expect(state.signOutUts).toHaveBeenCalledOnce();
   });
 
   it('keeps a same-account reconnect’s data and establishes ownership without the legacy bearer', async () => {

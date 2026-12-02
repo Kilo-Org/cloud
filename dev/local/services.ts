@@ -3,12 +3,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 import { authDir, feedOrigin, managerOrigin, stsOrigin, utsOrigin } from './auth/paths';
-import { resolveFakeAdminToken } from '../../services/cloud-agent-next/test/e2e/fake-llm-admin';
 import { resolveE2eInternalSecret } from '../../services/cloud-agent-next/test/e2e/e2e-internal-secret';
-import { readEnvFile } from './env-sync/parse';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
-const CLOUD_AGENT_DEV_VARS_PATH = path.join(REPO_ROOT, 'services/cloud-agent-next/.dev.vars');
 
 type ServiceType = 'infra' | 'nextjs' | 'worker' | 'process';
 
@@ -190,7 +187,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'fake-llm': {
     group: 'cloud-agent',
-    dependsOn: [],
+    dependsOn: ['sts'],
     dir: 'services/cloud-agent-next/test/e2e',
   },
   // HTTP e2e profile: the Worker runs the rendered e2e config and the fake LLM
@@ -212,7 +209,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'fake-llm-worker': {
     group: 'cloud-agent-next-http',
-    dependsOn: [],
+    dependsOn: ['uts-feed'],
     dir: 'services/cloud-agent-next',
   },
   'cloud-agent-public-tunnels': { group: 'cloud-agent-public-tunnels', dependsOn: [] },
@@ -475,35 +472,6 @@ export function resolveDeletionMockSessionEnv(args: {
   return sessionEnv;
 }
 
-// The E2E driver resolves `FAKE_LLM_ADMIN_TOKEN` from its own process
-// environment and the spawned fake server must agree, but a tmux pane only
-// receives the curated session environment. Publish the token here rather than
-// in the service command string, which tmux mirrors into `dev/logs/*`. The HTTP
-// e2e profile's fake *Worker* also needs `NEXTAUTH_SECRET` for the same reason;
-// it is delivered the same way so neither secret is written to a log.
-export function resolveFakeLlmSessionEnv(args: {
-  serviceNames: string[];
-  env?: NodeJS.ProcessEnv;
-  devVars?: Map<string, string>;
-}): Record<string, string> | undefined {
-  const env = args.env ?? process.env;
-  const wantsNodeFake = args.serviceNames.includes('fake-llm');
-  const wantsWorkerFake = args.serviceNames.includes('fake-llm-worker');
-  if (!wantsNodeFake && !wantsWorkerFake) return undefined;
-
-  const sessionEnv: Record<string, string> = {
-    FAKE_LLM_ADMIN_TOKEN: resolveFakeAdminToken(env),
-  };
-  if (wantsWorkerFake) {
-    // The fake Worker verifies the same Kilo JWTs as the main Worker, so it
-    // needs the identical NEXTAUTH_SECRET. It is not in the dev shell's
-    // process env; read the package `.dev.vars` the main Worker also loads.
-    const devVars = args.devVars ?? readEnvFile(CLOUD_AGENT_DEV_VARS_PATH);
-    const secret = env.NEXTAUTH_SECRET?.trim() || devVars.get('NEXTAUTH_SECRET')?.trim();
-    if (secret) sessionEnv.NEXTAUTH_SECRET = secret;
-  }
-  return sessionEnv;
-}
 
 /**
  * The HTTP e2e Worker reads its `INTERNAL_API_SECRET` binding from the generated
@@ -704,6 +672,15 @@ function buildServiceDefs(): ServiceDef[] {
           `AI_GATEWAY_URL=http://localhost:${aiGatewayPort()}`,
           `STS_URL=${stsOrigin}`,
           `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
+          'SESSION_INGEST_READ_TOKEN_ISSUER=uts',
+          'SESSION_INGEST_SHARE_TOKEN_ISSUER=uts',
+          'KILO_CHAT_TOKEN_ISSUER=uts',
+          'USER_DATA_EXPORT_SENDER_AUTH=sts',
+          'USER_DATA_EXPORT_READY_RECEIVER_AUTH=sts',
+          'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
+          'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH=sts',
+          'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH=sts',
+          'USAGE_RECEIPTS_RECEIVER_AUTH=sts',
           'STS_LOCAL_WORKLOAD=web',
           'UTS_BROWSER_SESSIONS=on',
           'pnpm',
@@ -778,7 +755,7 @@ function buildServiceDefs(): ServiceDef[] {
         dir: meta.dir ?? name,
         port: fakeLlmPort,
         dependsOn: meta.dependsOn,
-        command: ['env', `PORT=${fakeLlmPort}`, 'pnpm', 'exec', 'tsx', 'fake-llm-server.ts'],
+        command: ['env', 'LOCAL_DEV_STS=true', `PORT=${fakeLlmPort}`, 'pnpm', 'exec', 'tsx', 'fake-llm-server.ts'],
         group: meta.group,
       });
       continue;
@@ -786,9 +763,6 @@ function buildServiceDefs(): ServiceDef[] {
 
     if (name === 'fake-llm-worker') {
       const fakeLlmWorkerPort = resolveFakeLlmWorkerPort();
-      // The secrets are referenced through shell variables, never inlined, so
-      // the command string does not carry them into `dev/logs/*`. The session
-      // environment (see `resolveFakeLlmSessionEnv`) supplies the values.
       defs.push({
         name,
         type: 'worker',
@@ -798,20 +772,13 @@ function buildServiceDefs(): ServiceDef[] {
         command: [
           'pnpm',
           'exec',
-          'wrangler',
-          'dev',
-          '--config',
-          'test/e2e/wrangler.fake-llm.jsonc',
-          '--var',
-          'NEXTAUTH_SECRET:$NEXTAUTH_SECRET',
-          '--var',
-          'FAKE_LLM_ADMIN_TOKEN:$FAKE_LLM_ADMIN_TOKEN',
+          'tsx',
+          '../../dev/local/auth/worker.ts',
+          '--fake-llm',
           '--port',
           String(fakeLlmWorkerPort),
           '--inspector-port',
           String(fakeLlmWorkerPort + 10000),
-          '--ip',
-          '0.0.0.0',
         ],
         group: meta.group,
       });

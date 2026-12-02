@@ -32,5 +32,5 @@
     "scopes": ["uts-feed:revocation.read", "uts:accounts.import", "uts:accounts.read", "user-data-export:internal.dispatch", "user-data-export:internal.download", "kilo-chat:messages.post-as-user", "session-ingest:session-access.invalidate", "cloud-agent-next:session.prepare", "cloud-agent-next:session.cleanup", "cloud-agent-next:balance.bypass", "auto-routing:admin.read", "auto-routing:admin.write", "auto-routing-benchmark:admin.read", "auto-routing-benchmark:admin.write"]
   },
   "ai-gateway": { "secrets": ["OPENROUTER_API_KEY"], "scopes": ["uts-feed:revocation.read", "auto-routing:decide", "auto-routing-benchmark:routing-tables.read"] },
-  "dev-stack": { "secrets": [], "scopes": ["auto-routing-benchmark:routing-tables.read", "fake-llm:fixture.control"] }
+  "dev-stack": { "secrets": [], "scopes": ["fake-llm:fixture.control"] }
 }

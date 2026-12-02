@@ -1,7 +1,8 @@
-import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { generateEnvelopeKeypair, LOCAL_ENVELOPE_KEY_SPECS } from '../envelope-keys';
 import { authDir } from './paths';
 
 export const nodeWorkloads = ['web', 'ai-gateway', 'dev-stack'] as const;
@@ -46,8 +47,23 @@ export function localWebJwk() {
   return webJwkSchema.parse(JSON.parse(readFileSync(file, 'utf8')));
 }
 
+export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, string> {
+  const vars: Record<string, string> = {};
+  for (const spec of LOCAL_ENVELOPE_KEY_SPECS) {
+    vars[spec.keyIdEnv] = spec.keyId;
+    if (!includePublicKey) continue;
+    const path = privateFile(`git-token-service-dev.${spec.privateKeyEnv}`, () => generateEnvelopeKeypair().privateKey);
+    const privateKey = Buffer.from(readFileSync(path, 'utf8'), 'base64').toString('utf8');
+    const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
+    vars[spec.publicKeyEnv] = Buffer.from(publicKey).toString('base64');
+  }
+  return vars;
+}
+
 function syntheticValue(name: string): string {
   if (name === 'UTS_KILO_WEB_CLIENT_KEY') return JSON.stringify(localWebJwk());
+  if (LOCAL_ENVELOPE_KEY_SPECS.some(spec => spec.privateKeyEnv === name)) return generateEnvelopeKeypair().privateKey;
+  if (name === 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY') return randomBytes(32).toString('base64');
   if (name.endsWith('_PRIVATE_KEY')) {
     return generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
       format: 'pem',

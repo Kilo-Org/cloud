@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
 import { identityDbPort, stsOrigin, utsOrigin } from './paths';
-import { localIdentityFiles, localWebJwk, privateFile } from './state';
+import { localGitEnvelopeVars, localIdentityFiles, localWebJwk, privateFile } from './state';
 import workloads from './workloads.json';
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -32,6 +32,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   sts: { profile: 'local' },
   uts: { caller: 'uts', vars: { UTS_DEV_REAL_STS: 'true' } },
   'uts-feed': { profile: 'local' },
+  'fake-llm': { feed: true, vars: { LOCAL_DEV_STS: 'true' } },
   'auto-routing': {
     caller: 'auto-routing',
     feed: true,
@@ -112,11 +113,11 @@ function localize(value: unknown): unknown {
     .map(([key, child]) => [key, localize(child)]));
 }
 
-export function renderLocalWorker(directory: string, portOffset: number) {
-  const service = basename(directory);
+export function renderLocalWorker(directory: string, portOffset: number, service = basename(directory)) {
   const local = localWorkers[service];
   if (!local) throw new Error(`No strict local configuration for ${service}`);
-  const source = service === 'uts' ? 'wrangler.dev.jsonc' : 'wrangler.jsonc';
+  const source = service === 'fake-llm' ? 'test/e2e/wrangler.fake-llm.jsonc'
+    : service === 'uts' ? 'wrangler.dev.jsonc' : 'wrangler.jsonc';
   const original = configSchema.parse(parseJsonc(readFileSync(join(directory, source), 'utf8')));
   const { env, ...base } = original;
   const profile = local.profile === undefined ? undefined : env?.[local.profile];
@@ -153,6 +154,7 @@ export function renderLocalWorker(directory: string, portOffset: number) {
     const { d: _private, ...publicKey } = localWebJwk();
     vars.KILO_WEB_CLIENT_JWKS = JSON.stringify({ keys: [publicKey] });
   }
+  if (service === 'git-token-service') Object.assign(vars, localGitEnvelopeVars(false));
   if (!isAuthWorker) {
     vars.WORKER_ENV = 'development';
     vars.STS_ENVIRONMENT = 'staging';
@@ -180,7 +182,7 @@ export function renderLocalWorker(directory: string, portOffset: number) {
   const generated = {
     ...config,
     name: service === 'uts' ? config.name : local.caller ?? config.name,
-    main: resolve(directory, service === 'sts' ? 'src/local.ts' : config.main),
+    main: resolve(directory, service === 'sts' ? 'src/local.ts' : service === 'fake-llm' ? `test/e2e/${config.main}` : config.main),
     dev: { ...config.dev, port: localPort, ip: '127.0.0.1' },
     build: {
       ...varsSchema.parse(config.build ?? {}),
@@ -209,13 +211,14 @@ async function main() {
   const { values: args } = parseArgs({ options: {
     port: { type: 'string' }, 'inspector-port': { type: 'string' }, ip: { type: 'string' },
     'test-scheduled': { type: 'boolean' },
+    'fake-llm': { type: 'boolean' },
   } });
   const dir = process.cwd();
-  const service = basename(dir);
+  const service = args['fake-llm'] ? 'fake-llm' : basename(dir);
   const isAuthWorker = service === 'sts' || service === 'uts' || service === 'uts-feed';
   const offset = z.coerce.number().int().min(0).max(5000).parse(process.env.KILO_PORT_OFFSET ?? 0);
-  const config = renderLocalWorker(dir, offset);
-  const configDir = join(dir, '.wrangler', 'dev-auth');
+  const config = renderLocalWorker(dir, offset, service);
+  const configDir = join(dir, '.wrangler', 'dev-auth', ...(service === 'fake-llm' ? [service] : []));
   mkdirSync(configDir, { recursive: true });
   const configPath = join(configDir, 'wrangler.dev.jsonc');
   writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
@@ -244,7 +247,7 @@ async function main() {
   const child = spawn(join(dir, 'node_modules', '.bin', 'wrangler'), [
     'dev', '--local', '--config', configPath, '--env-file', varsPath, '--persist-to',
     isAuthWorker ? join(configDir, 'state') : join(dir, '.wrangler', 'state'),
-    '--ip', isAuthWorker ? '127.0.0.1' : args.ip ?? '127.0.0.1',
+    '--ip', isAuthWorker || service === 'fake-llm' ? '127.0.0.1' : args.ip ?? '127.0.0.1',
     ...(!isAuthWorker && args.port ? ['--port', args.port] : []),
     ...(args['inspector-port'] ? ['--inspector-port', args['inspector-port']] : []),
     ...(args['test-scheduled'] ? ['--test-scheduled'] : []),

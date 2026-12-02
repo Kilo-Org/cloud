@@ -19,7 +19,6 @@ import {
   resolveDeletionMockSessionEnv,
   resolveE2eInternalSecretSessionEnv,
   resolveFakeLlmWorkerPort,
-  resolveFakeLlmSessionEnv,
   resolveSessionNextAuthUrl,
   resolveTargets,
   serviceCommand,
@@ -29,7 +28,6 @@ import {
 
 import { buildStartCommand } from './runner';
 import { restartSelection } from './manifest';
-import { LOCAL_FAKE_LLM_ADMIN_TOKEN } from '../../services/cloud-agent-next/test/e2e/fake-llm-admin';
 import { LOCAL_E2E_INTERNAL_API_SECRET } from '../../services/cloud-agent-next/test/e2e/e2e-internal-secret';
 
 test('uses an automatic port offset for secondary worktrees by default', () => {
@@ -603,55 +601,6 @@ test('keeps existing deletion provider keys when injecting deletion-mock hosts',
   assert.equal(env?.POSTHOG_PERSONAL_API_KEY, undefined);
   assert.equal(env?.POSTHOG_ENVIRONMENT_ID, undefined);
   assert.equal(env?.POSTHOG_HOST, 'http://127.0.0.1:4010');
-});
-
-test('propagates the fake-llm admin token through the session environment', () => {
-  assert.equal(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['nextjs'],
-      env: { FAKE_LLM_ADMIN_TOKEN: 'custom-admin-token' },
-    }),
-    undefined
-  );
-
-  assert.deepEqual(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['fake-llm'],
-      env: { FAKE_LLM_ADMIN_TOKEN: 'custom-admin-token' },
-    }),
-    { FAKE_LLM_ADMIN_TOKEN: 'custom-admin-token' }
-  );
-
-  assert.deepEqual(resolveFakeLlmSessionEnv({ serviceNames: ['fake-llm'], env: {} }), {
-    FAKE_LLM_ADMIN_TOKEN: LOCAL_FAKE_LLM_ADMIN_TOKEN,
-  });
-});
-
-test('gives the fake-llm Worker the same NEXTAUTH_SECRET as the main Worker', () => {
-  assert.deepEqual(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['fake-llm-worker'],
-      env: { FAKE_LLM_ADMIN_TOKEN: 'worker-admin-token' },
-      devVars: new Map([['NEXTAUTH_SECRET', 'worker-nextauth-secret']]),
-    }),
-    {
-      FAKE_LLM_ADMIN_TOKEN: 'worker-admin-token',
-      NEXTAUTH_SECRET: 'worker-nextauth-secret',
-    }
-  );
-
-  // The shell environment wins when it already carries a secret.
-  assert.deepEqual(
-    resolveFakeLlmSessionEnv({
-      serviceNames: ['fake-llm-worker'],
-      env: { NEXTAUTH_SECRET: 'shell-secret' },
-      devVars: new Map([['NEXTAUTH_SECRET', 'file-secret']]),
-    }),
-    {
-      FAKE_LLM_ADMIN_TOKEN: LOCAL_FAKE_LLM_ADMIN_TOKEN,
-      NEXTAUTH_SECRET: 'shell-secret',
-    }
-  );
 });
 
 test('publishes the e2e internal secret into the HTTP e2e session environment only', () => {

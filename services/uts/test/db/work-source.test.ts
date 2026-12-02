@@ -1,0 +1,316 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import type pg from 'pg';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { TestDatabase, insertAccount, insertBrowserSession, sqlStateOf } from './harness';
+
+let db: TestDatabase;
+let owner: pg.Client;
+let app: pg.Client;
+
+beforeAll(async () => {
+  db = await TestDatabase.create();
+  owner = await db.connectAsOwner();
+  app = await db.connect('uts_app_a');
+});
+afterAll(() => db.drop());
+
+const environment = 'development';
+const review = {
+  actor: 'kilo-code-review-worker',
+  kind: 'installation',
+  audience: 'code-review',
+  purpose: 'code-review',
+  scope: 'cloud-agent-next:review-session.start',
+  target: 'installation/example',
+  principal: 'session',
+  org: null as string | null,
+};
+
+async function browserAuthority(account: string) {
+  const session = await insertBrowserSession(owner, account);
+  const hash = randomBytes(32);
+  await owner.query(
+    `UPDATE uts.browser_sessions
+     SET handle_hash = $2, handle_issued_at = now() - interval '1 minute',
+       handle_auth_time = now() - interval '1 hour', handle_amr = '{oauth}'
+     WHERE id = $1`,
+    [session, hash]
+  );
+  return { hash, session };
+}
+
+async function membership(account: string, org: string, role: string) {
+  await owner.query(
+    'INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, $3, 1)',
+    [org, account, role]
+  );
+}
+
+async function enroll(hash: Buffer, source = review, jti = randomUUID(), jkt = randomBytes(32)) {
+  const { rows } = await app.query<{ outcome: string; grant_id: string | null }>(
+    `SELECT * FROM uts.create_work_source($1, $2, $3, $4, now() + interval '5 minutes',
+      $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [
+      environment,
+      hash,
+      jkt,
+      jti,
+      source.purpose,
+      source.actor,
+      [source.scope],
+      source.org,
+      source.kind,
+      source.audience,
+      source.target,
+      source.principal,
+    ]
+  );
+  return rows[0];
+}
+
+async function enrolled(hash: Buffer, source = review) {
+  const row = await enroll(hash, source);
+  expect(row?.outcome).toBe('created');
+  if (!row?.grant_id) throw new Error('Missing enrolled grant ID');
+  return row.grant_id;
+}
+
+async function exchange(grant: string, source = review, subject: string | null = null, validated = false) {
+  const { rows } = await app.query(
+    'SELECT * FROM uts.exchange_work_source($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
+    [
+      environment,
+      grant,
+      source.actor,
+      source.kind,
+      source.audience,
+      source.purpose,
+      source.scope,
+      source.target,
+      source.principal,
+      subject,
+      validated,
+    ]
+  );
+  return rows[0];
+}
+
+it('enrolls only with live browser authority and single-use client assertion', async () => {
+  const account = await insertAccount(owner);
+  const { hash, session } = await browserAuthority(account);
+  const jti = randomUUID();
+  const jkt = randomBytes(32);
+  expect(await enroll(randomBytes(32))).toEqual({ outcome: 'invalid_session', grant_id: null });
+  expect(await enroll(hash, review, jti, jkt)).toMatchObject({ outcome: 'created' });
+  expect(await enroll(hash, review, jti, jkt)).toEqual({
+    outcome: 'assertion_replay',
+    grant_id: null,
+  });
+  await owner.query('DELETE FROM uts.browser_sessions WHERE id = $1', [session]);
+  expect(await enroll(hash)).toEqual({ outcome: 'invalid_session', grant_id: null });
+});
+
+it('binds exchange to the exact source and prevents unbound mint and direct table writes', async () => {
+  const account = await insertAccount(owner);
+  const { hash } = await browserAuthority(account);
+  const grant = await enrolled(hash);
+  for (const mismatch of [
+    { actor: 'web' },
+    { kind: 'run' },
+    { audience: 'kilo-api' },
+    { purpose: 'webhook-trigger' },
+    { scope: 'cloud-agent-next:review-session.resume' },
+    { target: 'installation/other' },
+    { principal: 'security_actor' },
+  ]) {
+    expect(await exchange(grant, { ...review, ...mismatch })).toMatchObject({
+      outcome: 'invalid_grant',
+      token_id: null,
+    });
+  }
+  const { rows } = await app.query(
+    'SELECT * FROM uts.mint_workflow_token($1, $2, $3, $4, $5, 60)',
+    [environment, review.actor, grant, review.scope, [review.purpose]]
+  );
+  expect(rows).toMatchObject([{ outcome: 'grant_inactive', token_id: null }]);
+  for (const statement of [
+    `INSERT INTO uts.work_sources (grant_id, kind, audience, target, principal)
+     VALUES ($1, 'run', 'code-review', 'other', 'session')`,
+    "UPDATE uts.work_sources SET target = 'other' WHERE grant_id = $1",
+    'DELETE FROM uts.work_sources WHERE grant_id = $1',
+  ]) {
+    expect(await sqlStateOf(() => app.query(statement, [grant]))).toBe('42501');
+  }
+  expect(await exchange(grant)).toMatchObject({
+    outcome: 'issued',
+    subject_id: account,
+    org_id: null,
+  });
+});
+
+it('derives the Webhook bot at the issuer from the enrolled organization', async () => {
+  const authorizer = await insertAccount(owner);
+  const { hash } = await browserAuthority(authorizer);
+  const org = randomUUID();
+  const otherOrg = randomUUID();
+  const bot = `bot-webhook-${org}`;
+  const source = {
+    ...review,
+    actor: 'cloudflare-webhook-agent-ingest',
+    audience: 'webhook-agent-ingest',
+    purpose: 'webhook-trigger',
+    scope: 'cloud-agent-next:webhook.org-bot.execute',
+    target: `org/${org}/trigger`,
+    principal: 'webhook_bot',
+    org,
+  };
+  await membership(authorizer, org, 'owner');
+  await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+    bot,
+    `${bot}@example.test`,
+  ]);
+  await membership(bot, otherOrg, 'member');
+  expect(await enroll(hash, source)).toMatchObject({ outcome: 'org_denied' });
+  await membership(bot, org, 'member');
+  expect(await enroll(hash, { ...source, target: `org/${otherOrg}/trigger` })).toMatchObject({
+    outcome: 'org_denied',
+  });
+  const grant = await enrolled(hash, source);
+  expect(await exchange(grant, source, authorizer)).toMatchObject({
+    outcome: 'issued',
+    subject_id: bot,
+    org_id: org,
+  });
+  await owner.query(
+    "UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1 AND account_id = $2",
+    [org, bot]
+  );
+  expect(await exchange(grant, source)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
+  const revoked = await owner.query<{ kind: string }>(
+    'SELECT kind FROM uts.revocations WHERE subject_id = $1',
+    [grant]
+  );
+  expect(revoked.rows).toEqual([{ kind: 'workflow_grant' }]);
+});
+
+it('requires Web resolution of a Security organization principal and rechecks membership', async () => {
+  const authorizer = await insertAccount(owner);
+  const { hash } = await browserAuthority(authorizer);
+  const org = randomUUID();
+  const source = {
+    ...review,
+    actor: 'security-auto-analysis',
+    kind: 'run',
+    audience: 'security-auto-analysis',
+    purpose: 'security-auto-analysis',
+    scope: 'cloud-agent-next:security-analysis.control',
+    target: 'run/example',
+    principal: 'security_actor',
+    org,
+  };
+  await membership(authorizer, org, 'owner');
+  const grant = await enrolled(hash, source);
+  expect(await exchange(grant, source)).toMatchObject({
+    outcome: 'resolve_principal',
+    token_id: null,
+    subject_id: null,
+    org_id: org,
+  });
+  const resolved = await insertAccount(owner);
+  await membership(resolved, randomUUID(), 'owner');
+  expect(await exchange(grant, source, resolved)).toMatchObject({
+    outcome: 'invalid_grant',
+    token_id: null,
+  });
+  await membership(resolved, org, 'admin');
+  expect(await exchange(grant, source, resolved)).toMatchObject({
+    outcome: 'invalid_grant',
+    token_id: null,
+  });
+  await owner.query(
+    "UPDATE uts.org_memberships SET role = 'member' WHERE org_id = $1 AND account_id = $2",
+    [org, resolved]
+  );
+  expect(await exchange(grant, source, resolved)).toMatchObject({
+    outcome: 'issued',
+    subject_id: resolved,
+    org_id: org,
+  });
+  await owner.query(
+    "UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1 AND account_id = $2",
+    [org, resolved]
+  );
+  expect(await exchange(grant, source, resolved)).toMatchObject({
+    outcome: 'invalid_grant',
+    token_id: null,
+  });
+});
+
+it('allows only the enrolled producer and target to revoke, replaying the same feed entry', async () => {
+  const { hash } = await browserAuthority(await insertAccount(owner));
+  const grant = await enrolled(hash);
+  async function revoke(actor: string, target: string) {
+    const { rows } = await app.query('SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [
+      environment,
+      actor,
+      grant,
+      target,
+    ]);
+    return rows[0];
+  }
+  expect(await revoke('web', review.target)).toEqual({ outcome: 'not_found', feed_entries: [] });
+  expect(await revoke(review.actor, 'installation/other')).toEqual({
+    outcome: 'not_found',
+    feed_entries: [],
+  });
+  expect(await exchange(grant)).toMatchObject({ outcome: 'issued' });
+  const first = await revoke(review.actor, review.target);
+  expect(first).toMatchObject({
+    outcome: 'revoked',
+    feed_entries: [{ kind: 'workflow_grant', id: grant }],
+  });
+  expect(await revoke(review.actor, review.target)).toEqual(first);
+  expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
+});
+
+it('derives an exact idempotent child from an active root, never from another child', async () => {
+  const { hash } = await browserAuthority(await insertAccount(owner));
+  const installation = { ...review, kind: 'root', target: `review-installation:${randomUUID()}:123` };
+  const run = { ...review, target: `review-attempt:${randomUUID()}` };
+  const root = await enrolled(hash, installation);
+  async function derive(grant: string, source = run, env = environment) {
+    const { rows } = await app.query<{ grant_id: string | null }>(
+      'SELECT uts.derive_work_source($1, $2, $3, $4, $5, $6, $7) AS grant_id',
+      [env, grant, source.actor, source.purpose, source.scope, source.kind, source.target]
+    );
+    return rows[0]?.grant_id;
+  }
+
+  expect(await derive(root, { ...run, actor: 'web' })).toBeNull();
+  expect(await derive(root, { ...run, scope: 'cloud-agent-next:review-session.resume' })).toBeNull();
+  expect(await derive(root, run, 'production')).toBeNull();
+  expect(await exchange(root, installation)).toMatchObject({ outcome: 'invalid_grant' });
+  const child = await derive(root);
+  if (!child) throw new Error('Expected a derived grant');
+  expect(await derive(root)).toBe(child);
+  expect(await derive(child)).toBeNull();
+  expect(await exchange(child, run)).toMatchObject({ outcome: 'validate_link', parent_grant_id: root });
+  expect(await exchange(child, run, null, true)).toMatchObject({ outcome: 'issued', parent_grant_id: root });
+  expect(await exchange(child, { ...run, target: `review-attempt:${randomUUID()}` }, null, true))
+    .toMatchObject({ outcome: 'invalid_grant' });
+
+  const revokedChild = await app.query('SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [
+    environment, review.actor, child, run.target,
+  ]);
+  expect(revokedChild.rows[0]).toMatchObject({ feed_entries: [{ kind: 'workflow_grant', id: child }] });
+  expect(await derive(root)).toBeNull();
+  const newerRun = { ...run, target: `review-attempt:${randomUUID()}` };
+  const otherChild = await derive(root, newerRun);
+  if (!otherChild) throw new Error('Expected an independent derived grant');
+  const revokedRoot = await app.query('SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [
+    environment, review.actor, root, installation.target,
+  ]);
+  expect(revokedRoot.rows[0]).toMatchObject({ feed_entries: [{ kind: 'workflow_grant', id: root }] });
+  expect(await derive(root, newerRun)).toBeNull();
+  expect(await exchange(otherChild, newerRun, null, true)).toMatchObject({ outcome: 'invalid_grant' });
+});

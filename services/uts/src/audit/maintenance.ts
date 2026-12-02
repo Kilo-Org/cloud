@@ -159,5 +159,6 @@ export async function runMaintenance(store: IdentityStore): Promise<void> {
   await step('subject_operation_rows', () => rowMaintenance(store, 'subject_operation_rows'));
   await step('attestation_rows', () => rowMaintenance(store, 'attestation_rows'));
   await step('third_party_client_rows', () => rowMaintenance(store, 'third_party_client_rows'));
+  await step('runtime_delegations', () => rowMaintenance(store, 'runtime_delegations'));
   await step('relay_lag', () => relayLag(store));
 }

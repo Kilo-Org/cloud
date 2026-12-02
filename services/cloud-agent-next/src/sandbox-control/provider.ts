@@ -182,6 +182,8 @@ export type ProviderBillingProjection = {
 /** The first process that a provider runs in a new or restored sandbox. */
 export type ProviderStartupCommand = {
   argv: readonly string[];
+  /** The command's runtime bootstrap fails if it has not finished by this time. */
+  deadlineAt?: number;
   /** Trusted bootstrap needs to install runtime files outside the workspace. */
   user?: 'root';
   /** Digests of the trusted CLI and control artifacts, in that order. */

@@ -280,6 +280,16 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(f.ec2.runInstance).toHaveBeenCalledTimes(1);
   });
 
+  it('lets the host start the workload until the startup command expires', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    const command = { ...startup.command, deadlineAt: 30_000 };
+    await f.controller.launch(ref, { ...startup, command }, 5000);
+    const launch = JSON.parse(f.documents.get(awsEc2LaunchKey(f.workspace())) ?? 'null');
+    expect(launch.deadlineAt).toBe(30_000);
+    expect(f.workspace().allocation.deadlineAt).toBe(5000);
+  });
+
   it('replays a completed launch after the coordinator loses its result', async () => {
     const f = fixture();
     const ref = await f.controller.reserve(firstAllocation);

@@ -438,5 +438,5 @@ export function renderRuntimeBootstrap(input: {
     'trap - 0',
     `exec ${environment} KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS=${shellQuote(runtimeReleaseHarness(descriptor))} ${mainArgv}`,
   ].join('\n');
-  return { argv: ['/bin/sh', '-c', script] };
+  return { argv: ['/bin/sh', '-c', script], deadlineAt: input.deadlineAt };
 }

@@ -369,6 +369,7 @@ describe('startup selection and preflight', () => {
       ).toBe(true);
       expect(command.argv[0]).toBe('/bin/sh');
       expect(command.user).toBe('root');
+      expect(command.deadlineAt).toBe(deadlineAt);
       expect(command.argv.every(arg => new TextEncoder().encode(arg).byteLength < 128 * 1024)).toBe(
         true
       );

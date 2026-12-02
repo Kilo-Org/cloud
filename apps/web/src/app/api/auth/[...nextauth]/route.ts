@@ -7,6 +7,8 @@ import {
   legacyOAuthAttemptOptions,
   withLegacyBrowserAttempt,
 } from '@/lib/auth/legacy-browser-attempt';
+import { legacyBrowserReturnPath } from '@/lib/auth/legacy-browser-attempt';
+import { guidedLegacyIntent } from '@/lib/auth/guided-migration-config';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   browserSessionResponse,
@@ -191,10 +193,19 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
       }`,
     });
   }
+  let migration = false;
+  if (request.method === 'POST' && (action === 'signin' || (action === 'callback' && provider === 'email'))) {
+    const form = await request.clone().formData().catch(() => null);
+    const [callbackUrl, duplicate] = form?.getAll('callbackUrl') ?? [];
+    if (typeof callbackUrl === 'string' && duplicate === undefined) {
+      const location = legacyBrowserReturnPath(callbackUrl, new URL(NEXTAUTH_URL).origin);
+      migration = guidedLegacyIntent(location) !== null;
+    }
+  }
   const link =
     provider !== undefined &&
     (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
-  if (!scoped && !link && action === 'callback') {
+  if (!scoped && !link && !migration && action === 'callback') {
     return browserSessionResponse({
       status: 400,
       text: 'The sign-in moved. Start the sign-in again.',
@@ -212,7 +223,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   return withWebSignInDevice(
     request,
     async () => {
-      if (!scoped && !link) return nextAuthHttpHandler(authRequest, context);
+      if (!scoped && !link && !migration) return nextAuthHttpHandler(authRequest, context);
       const response = await withLegacyBrowserAttempt(
         request,
         nextauth,
@@ -226,7 +237,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
             legacyOAuthAttemptOptions(options, attempt, secure)
           );
         },
-        link ? 'link' : 'reauth'
+        migration ? 'migration' : link ? 'link' : 'reauth'
       );
       return cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
         ? response

@@ -63,6 +63,30 @@ export function isKiloExtensionRedirect(uri: string): boolean {
 /** Where the web BFF receives the authorization code, on its own origin. */
 export const KILO_WEB_CALLBACK_PATH = '/api/auth/uts/callback';
 
+/**
+ * The Web BFF callback on a development loopback: plain HTTP on `localhost` or `127.0.0.1`, any
+ * port, exactly `KILO_WEB_CALLBACK_PATH`, no credentials, query or fragment. The parsed form must
+ * be the sent form, so no normalization hides another target.
+ */
+export function isKiloWebLoopbackRedirect(redirectUri: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(redirectUri);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === 'http:' &&
+    (url.hostname === 'localhost' || url.hostname === '127.0.0.1') &&
+    url.username === '' &&
+    url.password === '' &&
+    url.pathname === KILO_WEB_CALLBACK_PATH &&
+    url.search === '' &&
+    url.hash === '' &&
+    url.href === redirectUri
+  );
+}
+
 /** The BFF's redirect URI: its callback path on the environment's `kilo-api` resource origin. */
 function kiloWebRedirectUris(environment: UtsEnvironment): readonly string[] {
   const origin = resourceOriginOf(environment, KILO_API_AUDIENCE);

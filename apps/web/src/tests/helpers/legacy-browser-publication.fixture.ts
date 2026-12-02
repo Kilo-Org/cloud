@@ -18,7 +18,7 @@ import {
   guidedMethodKey,
   type GuidedWorkosBinding,
 } from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
-import { guidedMigrationEnvironment } from './guided-migration-config';
+import { guidedMigrationEnvironment } from '@/lib/auth/guided-migration-config';
 
 const MAX_LEGACY_SESSION_SECONDS = 30 * 24 * 60 * 60;
 

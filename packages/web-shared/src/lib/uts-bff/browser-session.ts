@@ -9,6 +9,7 @@ import {
   UTS_STAFF_STEP_UP_PAGE_PATH,
   UTS_ENDPOINTS,
   firstPartyClient,
+  isKiloWebLoopbackRedirect,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -116,9 +117,9 @@ export function browserSessionSetup(
   const registered = firstPartyClient(KILO_WEB_CLIENT_ID);
   if (registered?.kind !== 'confidential_web') return null;
   // Local development moves the Web app with a port offset (and `APP_URL_OVERRIDE` may point it
-  // at another address), so the dev callback follows the app's own origin. The issuer accepts
-  // that origin only in development; every deployed environment keeps the registered URI, and
-  // `isAppOriginRequest` still requires this exact origin.
+  // at another loopback address), so the dev callback follows the app's own origin. The issuer
+  // accepts that origin only in development; every deployed environment keeps the registered URI,
+  // and `isAppOriginRequest` still requires this exact origin.
   const { issuer } = UTS_ENDPOINTS[environment];
   const [registeredRedirect, ...otherRedirects] = registered.redirectUris[environment];
   const developmentOrigin =
@@ -132,7 +133,7 @@ export function browserSessionSetup(
   if (
     redirectUri === undefined ||
     (developmentOrigin === null && otherRedirects.length > 0) ||
-    (developmentOrigin !== null && !redirectUri.startsWith('http://localhost'))
+    (developmentOrigin !== null && !isKiloWebLoopbackRedirect(redirectUri))
   ) {
     return null;
   }

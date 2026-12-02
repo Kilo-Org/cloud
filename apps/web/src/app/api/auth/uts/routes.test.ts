@@ -24,7 +24,7 @@ import {
   readBrowserAuthority,
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
+import { publishLegacyBrowserSignIn } from '@/tests/helpers/legacy-browser-publication.fixture';
 import {
   createFakeUts,
   generateKiloWebTestKey,

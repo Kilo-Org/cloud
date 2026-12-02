@@ -552,7 +552,9 @@ async function indexFiles(
   if (!manifestHasFiles(manifest, uploadedPaths)) {
     const indexed = new Set(Object.values(manifest.files));
     const missing = uploadedPaths.filter(filePath => !indexed.has(filePath));
-    throw new Error(`Manifest is missing ${missing.length} uploaded file(s): ${missing.join(', ')}`);
+    throw new Error(
+      `Manifest is missing ${missing.length} uploaded file(s): ${missing.join(', ')}`
+    );
   }
 
   console.log(`   Distinct files: ${Object.keys(manifest.files).length}`);

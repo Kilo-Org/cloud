@@ -251,7 +251,9 @@ export async function getCodeIndexOrganizationId(
   // spelling. The index namespace is a case-sensitive string key, so every index operation uses
   // that spelling; a personal UTS token and every legacy credential keep the request's own value.
   const organizationId =
-    ctx.userBearerFamily === 'uts' ? (ctx.organizationId ?? input.organizationId) : input.organizationId;
+    ctx.userBearerFamily === 'uts'
+      ? (ctx.organizationId ?? input.organizationId)
+      : input.organizationId;
   if (organizationId) {
     const org = await ensureOrganizationAccessAndFetchOrg(ctx, organizationId, access.roles);
     if (org.settings.code_indexing_enabled === false) {

@@ -436,27 +436,56 @@ describe('gateway models audience authentication', () => {
       return { pat, record };
     }
 
-    // A fresh module instance, so the verifier is built from this test's transport: the route
-    // memoizes one verifier for the whole instance, and the other tests built theirs already.
-    async function authorize(pat: string) {
-      return await jest.isolateModulesAsync(async () => {
-        const fresh = await import(
-          '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer'
-        );
-        return await fresh.getGatewayUserFromAuth(
-          new Headers({
-            authorization: `Bearer ${pat}`,
-            'x-vercel-forwarded-for': '203.0.113.7',
-          })
-        );
+    // The bearer module memoizes one verifier per instance, and the earlier cases built theirs
+    // without a PAT lookup, so each case takes a fresh module copy.
+    type Decision = {
+      kind: string;
+      status: number | null;
+      cache: string | null;
+      retryAfter: string | null;
+      subject: string | null;
+    };
+
+    async function patDecision(pat: string): Promise<Decision> {
+      const headers = new Headers({
+        authorization: `Bearer ${pat}`,
+        'x-vercel-forwarded-for': '203.0.113.7',
       });
+      const decision: Decision = {
+        kind: '',
+        status: null,
+        cache: null,
+        retryAfter: null,
+        subject: null,
+      };
+      await jest.isolateModulesAsync(async () => {
+        const fresh = await import('@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer');
+        const bearer = await fresh.resolveGatewayBearer(headers);
+        decision.kind = bearer.kind;
+        if (bearer.kind === 'refused') {
+          decision.status = bearer.auth.authFailedResponse.status;
+          decision.cache = bearer.auth.authFailedResponse.headers.get('cache-control');
+          decision.retryAfter = bearer.auth.authFailedResponse.headers.get('retry-after');
+          return;
+        }
+        if (bearer.kind !== 'uts') return;
+        decision.subject = bearer.subject;
+        // The accepted subject then passes the same account check as a UTS access token.
+        const auth = await fresh.getGatewayUserFromAuth(headers, bearer);
+        decision.status = auth.authFailedResponse?.status ?? null;
+        decision.cache = auth.authFailedResponse?.headers.get('cache-control') ?? null;
+      });
+      return decision;
     }
 
     const live = await issuePat();
-    const accepted = await authorize(live.pat);
-    expect(accepted.authFailedResponse).toBeNull();
-    expect(accepted.user?.id).toBe(user.id);
-    expect(accepted.userBearerFamily).toBe('uts');
+    expect(await patDecision(live.pat)).toEqual({
+      kind: 'uts',
+      status: null,
+      cache: null,
+      retryAfter: null,
+      subject: user.id,
+    });
 
     const refused = [
       [
@@ -470,23 +499,23 @@ describe('gateway models audience authentication', () => {
     ] as const;
     list.revoked_pat_ids.push(live.record.patId);
     for (const [scenario, presented, status] of refused) {
-      const refusedAuth = await authorize(presented.pat);
-      expect({
+      expect({ scenario, ...(await patDecision(presented.pat)) }).toMatchObject({
         scenario,
-        status: refusedAuth.authFailedResponse?.status,
-        cache: refusedAuth.authFailedResponse?.headers.get('cache-control'),
-      }).toEqual({ scenario, status, cache: 'no-store' });
+        kind: 'refused',
+        status,
+        cache: 'no-store',
+        subject: null,
+      });
     }
 
-    const unknown = await authorize(createPatString());
-    expect(unknown.authFailedResponse?.status).toBe(401);
+    expect((await patDecision(createPatString())).status).toBe(401);
 
     patLookup.lookup = async () => {
       throw new Error('lookup unreachable');
     };
-    const unavailable = await authorize((await issuePat()).pat);
-    expect(unavailable.authFailedResponse?.status).toBe(503);
-    expect(unavailable.authFailedResponse?.headers.get('retry-after')).not.toBeNull();
+    const unavailable = await patDecision((await issuePat()).pat);
+    expect(unavailable).toMatchObject({ kind: 'refused', status: 503 });
+    expect(unavailable.retryAfter).not.toBeNull();
   });
 
   test('Benchmark bot tokens reach only their own catalog, under a current direct membership', async () => {

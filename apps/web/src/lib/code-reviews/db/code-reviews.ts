@@ -121,6 +121,7 @@ export type ReviewScope = {
   platformIntegrationId?: string;
   providerRepositoryId?: string | null;
   gitLabInstanceUrl?: string;
+  platformProjectId?: number;
 };
 
 /**
@@ -149,6 +150,9 @@ function reviewScopeConditions(scope: ReviewScope) {
     scope.gitLabInstanceUrl === undefined
       ? undefined
       : eq(cloud_agent_code_reviews.gitlab_instance_url, scope.gitLabInstanceUrl),
+    scope.platformProjectId === undefined
+      ? undefined
+      : eq(cloud_agent_code_reviews.platform_project_id, scope.platformProjectId),
     ...(scope.platformIntegrationId
       ? [
           eq(cloud_agent_code_reviews.platform_integration_id, scope.platformIntegrationId),
@@ -402,9 +406,10 @@ export async function createVerifiedGitLabWebhookReview(
       platformIntegrationId: params.platformIntegrationId,
       gitLabInstanceUrl: params.gitLabInstanceUrl,
       providerRepositoryId: null,
+      platformProjectId: params.platformProjectId,
     };
     const cancelled = await cancelCodeReviewsWithDatabase(tx, {
-      targetPredicate: sql`${and(...reviewScopeConditions(scope), eq(cloud_agent_code_reviews.platform_project_id, params.platformProjectId))}`,
+      targetPredicate: sql`${and(...reviewScopeConditions(scope))}`,
       terminalReason: 'superseded',
       errorMessage: 'Superseded by a verified merge request delivery',
       clearDispatchReservation: false,

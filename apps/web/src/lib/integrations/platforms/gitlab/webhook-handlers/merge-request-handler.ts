@@ -311,6 +311,13 @@ export async function handleMergeRequestCodeReview(
     // Cancel any existing reviews for this MR (different SHA).
     // This prevents spam when user pushes multiple commits quickly.
     const cancelledReviews = await cancelSupersededReviewsForPR(reviewScope, headSha);
+    if (providerRepositoryId && branchExclusionScope !== null) {
+      const legacyCancelled = await cancelSupersededReviewsForPR(
+        { ...reviewScope, providerRepositoryId: null, platformProjectId: project.id },
+        headSha
+      );
+      cancelledReviews.push(...legacyCancelled);
+    }
 
     if (cancelledReviews.length > 0) {
       const cancellationCounts = {

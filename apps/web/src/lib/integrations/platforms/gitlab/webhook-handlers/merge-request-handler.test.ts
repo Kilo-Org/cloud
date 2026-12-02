@@ -238,6 +238,58 @@ describe('project-bound GitLab webhook reviews', () => {
     );
   });
 
+  it('retires the exact older legacy publisher without creating a review for a verified excluded branch', async () => {
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: { selected_repository_ids: [123], excluded_base_branches: ['main'] },
+    });
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
+    mockCancelSupersededReviewsForPR.mockImplementation(async (scope, excludeSha) =>
+      scope.providerRepositoryId === null &&
+      scope.gitLabInstanceUrl === instanceUrl &&
+      scope.platformProjectId === 123 &&
+      scope.platformIntegrationId === row.id &&
+      scope.repoFullName === 'acme/widgets' &&
+      scope.prNumber === 42 &&
+      excludeSha === 'abc123'
+        ? [
+            {
+              id: 'legacy-review',
+              prevStatus: 'running',
+              sessionId: 'legacy-session',
+              latestActiveAttemptId: 'legacy-attempt',
+              checkRunId: null,
+              headSha: 'old-head',
+              platform: 'gitlab',
+              platformProjectId: 123,
+              platformIntegrationId: row.id,
+            },
+          ]
+        : []
+    );
+
+    const response = await handleMergeRequestCodeReview(payload, row, binding);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ message: 'Skipped excluded branch' });
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      'legacy-review',
+      'Superseded by new push',
+      'legacy-attempt'
+    );
+    expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'old-head',
+      'canceled',
+      expect.anything(),
+      instanceUrl
+    );
+    expect(mockCreateVerifiedGitLabWebhookReview).not.toHaveBeenCalled();
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
   it.each([
     { web_url: `${instanceUrl}/acme/other/-/merge_requests/42` },
     { target_project_id: 456 },

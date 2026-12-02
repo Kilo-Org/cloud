@@ -293,9 +293,8 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
   const MODEL = 'anthropic/claude-sonnet-4';
 
   function callModelPreferences(path: string, input: unknown, token: string): Promise<Response> {
-    return path === 'modelPreferences.get'
-      ? trpcBatch([path], token)
-      : trpcPostBatch([path], [input], token);
+    // None of these procedures takes `null`: an omitted input is what a missing argument sends.
+    return trpcPostBatch([path], [input ?? undefined], token);
   }
 
   test.each([
@@ -312,7 +311,11 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
       { model: MODEL },
       KILO_API_UTS_SCOPES.modelPreferencesWrite,
     ],
-    ['modelPreferences.setFavorites', { models: [MODEL] }, KILO_API_UTS_SCOPES.modelPreferencesWrite],
+    [
+      'modelPreferences.setFavorites',
+      { models: [MODEL] },
+      KILO_API_UTS_SCOPES.modelPreferencesWrite,
+    ],
   ] as const)('%s accepts a token carrying its scope', async (path, input, scope) => {
     const user = await insertTestUser();
 
@@ -360,7 +363,7 @@ describe('/api/trpc with a UTS token on the Chat model preferences', () => {
 
     const response = await trpcPostBatch(
       ['modelPreferences.get', 'modelPreferences.addFavorite'],
-      [null, { model: MODEL }],
+      [undefined, { model: MODEL }],
       await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead })
     );
 

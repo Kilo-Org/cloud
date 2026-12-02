@@ -102,9 +102,9 @@ function makeUpstreamResponse(body: unknown, headers?: Record<string, string>, s
 /** The `at+jwt` EdDSA header that selects the UTS bearer family. */
 function utsBearerToken(): string {
   const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' })).toString('base64url');
-  const payload = Buffer.from(
-    JSON.stringify({ scope: KILO_API_UTS_SCOPES.exaSearch })
-  ).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ scope: KILO_API_UTS_SCOPES.exaSearch })).toString(
+    'base64url'
+  );
   return `${header}.${payload}.signature`;
 }
 
@@ -163,9 +163,13 @@ describe('POST /api/exa/[...path]', () => {
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
 
       const response = await postExaRequest(
-        makeRequest('/search', { query: 'test' }, {
-          Authorization: `Bearer ${utsBearerToken()}`,
-        }) as never
+        makeRequest(
+          '/search',
+          { query: 'test' },
+          {
+            Authorization: `Bearer ${utsBearerToken()}`,
+          }
+        ) as never
       );
 
       expect(response.status).toBe(200);
@@ -184,9 +188,13 @@ describe('POST /api/exa/[...path]', () => {
       mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse });
 
       const response = await postExaRequest(
-        makeRequest('/search', { query: 'test' }, {
-          Authorization: `Bearer ${utsBearerToken()}`,
-        }) as never
+        makeRequest(
+          '/search',
+          { query: 'test' },
+          {
+            Authorization: `Bearer ${utsBearerToken()}`,
+          }
+        ) as never
       );
 
       expect(response).toBe(authFailedResponse);
@@ -218,9 +226,13 @@ describe('POST /api/exa/[...path]', () => {
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
 
       await postExaRequest(
-        makeRequest('/search', { query: 'test' }, {
-          Authorization: `Bearer ${legacyBearerToken()}`,
-        }) as never
+        makeRequest(
+          '/search',
+          { query: 'test' },
+          {
+            Authorization: `Bearer ${legacyBearerToken()}`,
+          }
+        ) as never
       );
 
       expect(mockedGetUserFromAuth).toHaveBeenCalledWith({

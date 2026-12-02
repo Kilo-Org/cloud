@@ -158,6 +158,21 @@ export function temporarilyUnavailableResponse() {
   );
 }
 
+/**
+ * The service that opens stored provider credentials could not answer in time, so no provider
+ * was called and nobody was billed. A retry may succeed; it never falls back to another payer.
+ * Says nothing about which credential, key or owner was involved.
+ */
+export function providerCredentialsUnavailableResponse() {
+  const error =
+    'Loading provider credentials is temporarily unavailable, so the request was not sent to the model provider. Please try again shortly.';
+  return NextResponse.json(
+    { error, error_type: ProxyErrorType.provider_credentials_unavailable, message: error },
+    // The gateway already spent its KMS retry budget, so ask clients not to retry at once.
+    { status: 503, headers: { 'Retry-After': '5' } }
+  );
+}
+
 export async function usageLimitExceededResponse(user: User, balance?: number) {
   const payments = await summarizeUserPayments(user.id);
 

@@ -17,6 +17,7 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { randomBytes } from 'crypto';
 import {
+  ByokKmsUnavailableError,
   createByokDataKey,
   decryptByokEnvelope,
   encryptByokForStorage,
@@ -480,9 +481,9 @@ describe('byok kms client', () => {
     global.fetch = fetchMock as unknown as typeof fetch;
 
     try {
-      await expect(
-        encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId })
-      ).rejects.toThrow('The operation timed out.');
+      const failure = encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId });
+      await expect(failure).rejects.toThrow('BYOK KMS /data-key request failed: TimeoutError');
+      await expect(failure).rejects.toBeInstanceOf(ByokKmsUnavailableError);
       expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       nowSpy.mockRestore();
@@ -696,5 +697,134 @@ describe('byok data key cache', () => {
 
     await expect(decryptByokEnvelope(envelope, context)).rejects.toThrow('BYOK_KMS_SERVICE_URL');
     expect(mockRedis.get).not.toHaveBeenCalled();
+  });
+});
+
+describe('decrypt failures a later request may not repeat', () => {
+  /** A stored envelope, then a KMS whose `/decrypt` answers with `respond`. */
+  async function envelopeWithDecrypt(respond: () => Promise<Response>) {
+    installFakeKms();
+    const envelope = await encryptByokForStorage({ apiKey: 'sk-secret', context, actorUserId });
+    const fetchMock = jest.fn(respond);
+    global.fetch = fetchMock as unknown as typeof fetch;
+    return { envelope, fetchMock };
+  }
+
+  test.each([408, 429, 500, 503])(
+    'reports status %s as the KMS being unavailable after the retries',
+    async status => {
+      const { envelope, fetchMock } = await envelopeWithDecrypt(
+        async () => new Response('{}', { status })
+      );
+      const { restore } = recordRetryWaits();
+
+      try {
+        const failure = decryptByokEnvelope(envelope, context);
+        await expect(failure).rejects.toBeInstanceOf(ByokKmsUnavailableError);
+        await expect(failure).rejects.toThrow(`BYOK KMS /decrypt failed with status ${status}`);
+        expect(fetchMock).toHaveBeenCalledTimes(KMS_MAX_ATTEMPTS);
+      } finally {
+        restore();
+      }
+    }
+  );
+
+  test('reports a connection failure as the KMS being unavailable, keeping the cause', async () => {
+    const networkError = new TypeError('fetch failed');
+    const { envelope, fetchMock } = await envelopeWithDecrypt(async () => {
+      throw networkError;
+    });
+    const { restore } = recordRetryWaits();
+
+    try {
+      const failure = decryptByokEnvelope(envelope, context);
+      await expect(failure).rejects.toMatchObject({
+        name: 'ByokKmsUnavailableError',
+        message: 'BYOK KMS /decrypt request failed: TypeError',
+        cause: networkError,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(KMS_MAX_ATTEMPTS);
+    } finally {
+      restore();
+    }
+  });
+
+  test('reports a response body that times out as the KMS being unavailable', async () => {
+    const { envelope, fetchMock } = await envelopeWithDecrypt(async () => {
+      const response = new Response('{}', { status: 200 });
+      jest
+        .spyOn(response, 'json')
+        .mockRejectedValue(new DOMException('The operation timed out.', 'TimeoutError'));
+      return response;
+    });
+    const { restore } = recordRetryWaits();
+
+    try {
+      await expect(decryptByokEnvelope(envelope, context)).rejects.toMatchObject({
+        name: 'ByokKmsUnavailableError',
+        message: 'BYOK KMS /decrypt request failed: TimeoutError',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(KMS_MAX_ATTEMPTS);
+    } finally {
+      restore();
+    }
+  });
+
+  test.each([400, 403, 404])(
+    'does not report a rejected request (status %s) as the KMS being unavailable',
+    async status => {
+      const { envelope, fetchMock } = await envelopeWithDecrypt(
+        async () => new Response('{}', { status })
+      );
+
+      const failure = decryptByokEnvelope(envelope, context);
+      await expect(failure).rejects.toThrow(`status ${status}`);
+      await expect(failure).rejects.not.toBeInstanceOf(ByokKmsUnavailableError);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test('does not report a data key that does not open the ciphertext as unavailable', async () => {
+    const { envelope } = await envelopeWithDecrypt(async () =>
+      Response.json({ data_key: randomBytes(32).toString('base64') })
+    );
+
+    await expect(decryptByokEnvelope(envelope, context)).rejects.not.toBeInstanceOf(
+      ByokKmsUnavailableError
+    );
+  });
+
+  test('does not report a missing configuration as unavailable', async () => {
+    installFakeKms();
+    const envelope = await encryptByokForStorage({ apiKey: 'sk-secret', context, actorUserId });
+    delete process.env.BYOK_KMS_SERVICE_URL;
+
+    await expect(decryptByokEnvelope(envelope, context)).rejects.not.toBeInstanceOf(
+      ByokKmsUnavailableError
+    );
+  });
+
+  test('keeps serving a cached data key while the KMS answers 503', async () => {
+    const { fakeFetch } = installFakeKms();
+    const envelope = await encryptByokForStorage({ apiKey: 'sk-secret', context, actorUserId });
+    await decryptByokEnvelope(envelope, context);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    let outageCalls = 0;
+    const { promise: retriesDone, resolve: retriesFinished } = Promise.withResolvers<void>();
+    fakeFetch.mockImplementation(async () => {
+      outageCalls += 1;
+      if (outageCalls === KMS_MAX_ATTEMPTS) retriesFinished();
+      return new Response('{}', { status: 503 });
+    });
+    const { restore } = recordRetryWaits();
+
+    try {
+      await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-secret');
+      // The KMS is still asked, with its bounded retries, while the cached key serves.
+      await retriesDone;
+      expect(outageCalls).toBe(KMS_MAX_ATTEMPTS);
+    } finally {
+      restore();
+    }
   });
 });

@@ -6,6 +6,7 @@ import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { getBYOKforOrganization, getBYOKforUser } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { ByokKmsUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import type {
   MicrodollarUsageContext,
@@ -579,6 +580,37 @@ describe('POST /api/fim/completions', () => {
     const [, init] = mockedFetch.mock.calls[0];
     const headers = new Headers(init?.headers);
     expect(headers.get('authorization')).toBe('Bearer org-mistral-key');
+  });
+
+  it('answers a KMS outage while loading BYOK keys with a retryable 503', async () => {
+    setOrganizationAuth();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedGetBYOKforOrganization.mockRejectedValue(
+      new ByokKmsUnavailableError('BYOK KMS /decrypt failed with status 503')
+    );
+
+    const { handleFimCompletionsRequest } = await import('./fim-completions');
+    const response = await handleFimCompletionsRequest(makeRequest() as never);
+
+    expect(response.status).toBe(503);
+    const body = await response.json();
+    expect(body).toMatchObject({
+      error_type: ProxyErrorType.provider_credentials_unavailable,
+      message: expect.stringContaining('provider credentials is temporarily unavailable'),
+    });
+    expect(JSON.stringify(body)).not.toMatch(/KMS|decrypt|org-123|user-123/);
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('still fails a BYOK key that does not open instead of answering 503', async () => {
+    setOrganizationAuth();
+    mockedGetBYOKforOrganization.mockRejectedValue(
+      new Error('BYOK KMS /decrypt failed with status 403')
+    );
+
+    const { handleFimCompletionsRequest } = await import('./fim-completions');
+    await expect(handleFimCompletionsRequest(makeRequest() as never)).rejects.toThrow('status 403');
+    expect(mockedFetch).not.toHaveBeenCalled();
   });
 
   it('asks Mistral to report usage in a stream and bills it', async () => {

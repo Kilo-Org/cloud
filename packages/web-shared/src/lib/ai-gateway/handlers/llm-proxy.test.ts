@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import type { CustomPricingTiers, OrganizationSettings } from '@kilocode/db/schema-types';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { simHash64 } from '@kilocode/web-shared/lib/bouncer/simhash';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import { agent_briefing_snapshots, api_request_log_2, type User } from '@kilocode/db/schema';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
@@ -88,6 +88,11 @@ import {
   getStoredByokKeys,
   type EnabledByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import {
+  decryptByokEnvelope,
+  encryptByokWithDataKey,
+  KMS_MAX_ATTEMPTS,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import type * as AutoRoutingDeniedModelsModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
@@ -10444,5 +10449,141 @@ describe('BYOK failover', () => {
 
     expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
     expect(failovers[0]).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  { path: '/chat/completions', input: { messages: makeBody().messages } },
+  { path: '/responses', input: { input: 'hello' } },
+  { path: '/messages', input: { messages: makeBody().messages, max_tokens: 100 } },
+])('BYOK KMS outage on $path', ({ path, input }) => {
+  const kmsUrl = 'http://kms.test';
+  const originalFetch = global.fetch;
+  const kmsEnvKeys = ['BYOK_KMS_SERVICE_URL', 'BYOK_KMS_SERVICE_TOKEN'] as const;
+  const originalKmsEnv = Object.fromEntries(kmsEnvKeys.map(key => [key, process.env[key]]));
+  const envelope = encryptByokWithDataKey('sk-byok-secret', {
+    data_key: randomBytes(32).toString('base64'),
+    wrapped_dek: 'wrapped-dek-secret',
+    kms_key_id: 'alias/kms-key',
+    kms_key_version: '1',
+  });
+  const kmsContext = {
+    key_id: 'byok-key-1',
+    owner_type: 'user',
+    owner_id: 'user-123',
+    provider_id: 'openai',
+  } as const;
+  let kmsStatus: number;
+  let kmsCalls: number;
+
+  /** Stored keys whose decrypt goes through the real KMS client, as `getStoredByokKeys` does. */
+  function storedKeysOpenedByKms(): Awaited<ReturnType<typeof getStoredByokKeys>> {
+    return {
+      keys: [{ providerId: 'openai', serveCatalogModels: false, isEnabled: true }],
+      decrypt: async providerId => ({
+        decryptedAPIKey: await decryptByokEnvelope(envelope, kmsContext),
+        providerId,
+      }),
+    };
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    setUserAuth();
+    mockedGetOpenRouterChatModelIds.mockResolvedValue(new Set());
+    mockedIsValidOpenRouterModelId.mockResolvedValue(true);
+    process.env.BYOK_KMS_SERVICE_URL = kmsUrl;
+    process.env.BYOK_KMS_SERVICE_TOKEN = 'kms-token-secret';
+    kmsStatus = 503;
+    kmsCalls = 0;
+    global.fetch = jest.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = url instanceof Request ? url.url : String(url);
+      if (!target.startsWith(kmsUrl)) return originalFetch(url, init);
+      kmsCalls += 1;
+      return new Response('{"error":"kms internal detail"}', { status: kmsStatus });
+    }) as typeof fetch;
+    mockedGetStoredByokKeys.mockResolvedValue(storedKeysOpenedByKms());
+    // Routes like `getProvider` does: the caller's key is decrypted before the route exists.
+    mockedGetProvider.mockImplementation(async ({ loadStoredByokKeys }) => {
+      const stored = await loadStoredByokKeys?.();
+      if (!stored) throw new Error('Expected the handler to supply the stored keys');
+      const credential = await stored.decrypt('openai');
+      return providerResult({
+        provider: { ...provider, apiKey: credential.decryptedAPIKey },
+        userByok: [credential],
+        isFree: false,
+        bypassAccessCheck: false,
+      });
+    });
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    for (const key of kmsEnvKeys) {
+      if (originalKmsEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = originalKmsEnv[key];
+    }
+    const logger = console.warn;
+    if (jest.isMockFunction(logger)) logger.mockRestore();
+  });
+
+  it('answers 503 provider_credentials_unavailable without calling the provider', async () => {
+    const response = await handleLlmProxyRequest(
+      makeRequest({ model: 'openai/gpt-4o', ...input }, undefined, path)
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('5');
+    const body = await response.json();
+    expect(body).toEqual({
+      error: expect.stringContaining('Loading provider credentials is temporarily unavailable'),
+      error_type: 'provider_credentials_unavailable',
+      message: body.error,
+    });
+    const text = JSON.stringify(body);
+    for (const hidden of [
+      'KMS',
+      'decrypt',
+      'kms internal detail',
+      'wrapped-dek-secret',
+      'kms-token-secret',
+      'byok-key-1',
+      'user-123',
+      'openai',
+    ]) {
+      expect(text).not.toContain(hidden);
+    }
+    // The client's bounded retries ran; the request still failed closed.
+    expect(kmsCalls).toBe(KMS_MAX_ATTEMPTS);
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('still fails a key the KMS refuses instead of answering 503', async () => {
+    kmsStatus = 403;
+
+    await expect(
+      handleLlmProxyRequest(makeRequest({ model: 'openai/gpt-4o', ...input }, undefined, path))
+    ).rejects.toThrow('status 403');
+    expect(kmsCalls).toBe(1);
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it('does not report an upstream provider 503 as unavailable credentials', async () => {
+    mockedGetStoredByokKeys.mockResolvedValue(storedKeys([{ providerId: 'openai' }]));
+    mockedAccountForMicrodollarUsage.mockReturnValue(usageAccountingResult());
+    mockedUpstreamRequest.mockResolvedValue({
+      type: 'success',
+      response: upstreamJsonResponse({ error: { message: 'provider overloaded' } }, 503),
+    });
+
+    const response = await handleLlmProxyRequest(
+      makeRequest({ model: 'openai/gpt-4o', ...input }, undefined, path)
+    );
+
+    expect(response.status).toBe(503);
+    expect(JSON.stringify(await response.json())).not.toContain('provider_credentials_unavailable');
+    expect(mockedUpstreamRequest).toHaveBeenCalled();
+    expect(kmsCalls).toBe(0);
   });
 });

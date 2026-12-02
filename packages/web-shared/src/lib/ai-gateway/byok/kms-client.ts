@@ -49,19 +49,36 @@ async function getByokKmsClientConfig(): Promise<ByokKmsClientConfig> {
   return { url: url.replace(/\/+$/, ''), token };
 }
 
-/** A timeout or a connection failure: the only transport failures a repeat can change. */
-function isTransientKmsError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
+/**
+ * The KMS service could not answer in time: a timeout, a connection failure, or a 408, 429 or 5xx
+ * status, after the retries the time budget allows. A later request may succeed, unlike a rejected
+ * request, a missing configuration or a key that does not open. The message carries the KMS path
+ * and status or the transport error name only, never key material.
+ */
+export class ByokKmsUnavailableError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'ByokKmsUnavailableError';
+  }
+}
+
+/**
+ * The name of a timeout or a connection failure, the only transport failures a repeat can change;
+ * null for any other failure.
+ */
+function transientKmsErrorName(error: unknown): string | null {
+  if (typeof error !== 'object' || error === null) return null;
   // fetch raises a TypeError for network-level failures such as a reset connection.
-  if (error instanceof TypeError) return true;
+  if (error instanceof TypeError) return error.name;
   // AbortSignal.timeout rejects with a TimeoutError DOMException, which does not extend Error.
   const { name } = error as { name?: unknown };
-  return name === 'TimeoutError' || name === 'AbortError';
+  return name === 'TimeoutError' || name === 'AbortError' ? name : null;
 }
 
 type KmsAttempt =
+  | { kind: 'body'; body: unknown }
   | { kind: 'response'; response: Response }
-  | { kind: 'error'; error: unknown; retryable: boolean };
+  | { kind: 'error'; error: unknown; transientName: string | null };
 
 /** The wait a `Retry-After` header asks for, in ms; a date is measured from `now`. */
 function retryAfterMs(response: Response, now: number): number | null {
@@ -85,9 +102,12 @@ async function attemptKmsRequest(
       headers: { ...init.headers, authorization: `Bearer ${config.token}` },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return { kind: 'response', response };
+    if (!response.ok) return { kind: 'response', response };
+    // Read here so a body that stalls or drops is a transport failure like a missing response.
+    const body: unknown = await response.json();
+    return { kind: 'body', body };
   } catch (error) {
-    return { kind: 'error', error, retryable: isTransientKmsError(error) };
+    return { kind: 'error', error, transientName: transientKmsErrorName(error) };
   }
 }
 
@@ -97,6 +117,7 @@ async function sendToKms(
   init: RequestInit
 ): Promise<unknown> {
   const deadline = Date.now() + KMS_TOTAL_BUDGET_MS;
+  const path = new URL(url).pathname;
   let failure: unknown;
   for (let attempt = 1; ; attempt++) {
     const remainingMs = deadline - Date.now();
@@ -107,21 +128,26 @@ async function sendToKms(
     let error: unknown;
     let retryable: boolean;
     let retryAfter: number | null = null;
+    if (outcome.kind === 'body') return outcome.body;
     if (outcome.kind === 'response') {
-      if (outcome.response.ok) {
-        const body: unknown = await outcome.response.json();
-        return body;
-      }
       const { status } = outcome.response;
       // Release the unused body so the retry reuses the connection.
       void outcome.response.body?.cancel().catch(() => {});
-      error = new Error(`BYOK KMS ${new URL(url).pathname} failed with status ${status}`);
       // 408 and 429 are the 4xx answers a lagging or rate-limited KMS returns; every other 4xx
       // rejects the request itself, so a repeat would only add latency.
       retryable = status === 408 || status === 429 || status >= 500;
+      const message = `BYOK KMS ${path} failed with status ${status}`;
+      error = retryable ? new ByokKmsUnavailableError(message) : new Error(message);
       if (retryable) retryAfter = retryAfterMs(outcome.response, Date.now());
     } else {
-      ({ error, retryable } = outcome);
+      const { transientName } = outcome;
+      retryable = transientName !== null;
+      error =
+        transientName === null
+          ? outcome.error
+          : new ByokKmsUnavailableError(`BYOK KMS ${path} request failed: ${transientName}`, {
+              cause: outcome.error,
+            });
     }
 
     // A rate-limited service can ask for a specific wait; sleeping shorter gains nothing, and a

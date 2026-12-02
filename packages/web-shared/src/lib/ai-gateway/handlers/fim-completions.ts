@@ -16,6 +16,7 @@ import {
   extractHeaderAndLimitLength,
   invalidRequestResponse,
   malformedJsonResponse,
+  providerCredentialsUnavailableResponse,
   temporarilyUnavailableResponse,
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
@@ -24,6 +25,7 @@ import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { getBYOKforOrganization, getBYOKforUser } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { ByokKmsUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { checkDirectProviderAccess } from '@kilocode/web-shared/lib/ai-gateway/direct-provider-access';
 import {
@@ -155,9 +157,17 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
 
   const byokProviderKeys: UserByokProviderId[] = ['codestral', 'mistral'];
 
-  const userByok = organizationId
-    ? await getBYOKforOrganization(readDb, organizationId, byokProviderKeys)
-    : await getBYOKforUser(readDb, user.id, byokProviderKeys);
+  let userByok: Awaited<ReturnType<typeof getBYOKforUser>>;
+  try {
+    userByok = organizationId
+      ? await getBYOKforOrganization(readDb, organizationId, byokProviderKeys)
+      : await getBYOKforUser(readDb, user.id, byokProviderKeys);
+  } catch (error) {
+    // Only a KMS outage is answered here; any other failure still fails the request closed.
+    if (!(error instanceof ByokKmsUnavailableError)) throw error;
+    console.warn('[fim-proxy] Provider credentials could not be loaded', error.message);
+    return providerCredentialsUnavailableResponse();
+  }
   // Keys arrive in `BYOK_KEY_ORDER`, so the key the owner ranked first serves the model; its
   // provider also selects the upstream host.
   const userByokEntry = userByok?.find(entry => byokProviderKeys.includes(entry.providerId));

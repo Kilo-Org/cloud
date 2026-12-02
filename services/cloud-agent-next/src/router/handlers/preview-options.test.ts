@@ -59,6 +59,7 @@ describe('getPreviewOptions', () => {
     const scoped = router({ getPreviewOptions }).createCaller({
       env: { PREVIEW_HOST_SUFFIX: 'preview.test' } as Env,
       userId: 'user-1',
+      authToken: 'token',
       utsSessionReaderUserId: 'user-1',
       request: new Request('http://worker.test/trpc'),
     } satisfies TRPCContext);

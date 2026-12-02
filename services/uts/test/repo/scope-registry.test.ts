@@ -355,9 +355,7 @@ describe('the UTS scope registry', () => {
         allowedClients:
           scope === 'kilo-api:organizations.read'
             ? ['kilo-cli', 'kilo-mobile', 'kilo-web']
-            : scope === 'kilo-api:organizations.write'
-              ? ['kilo-cli', 'kilo-web']
-              : ['kilo-cli'],
+            : ['kilo-cli', 'kilo-web'],
         subjects: orgMembers ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
         thirdPartySafe: false,
         stepUp: false,

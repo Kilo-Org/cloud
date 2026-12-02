@@ -659,8 +659,8 @@ apps/web/src/routers/dolthub-router.ts	2731375c7b81a25dd07110583b75f2224a83ee20d
 apps/web/src/routers/github-apps-router.test.ts	d8a44a2c5ff8ebec3139599a88994952e1f192f9c4febb252f09b695f064a31c	none
 apps/web/src/routers/github-apps-router.ts	9b625935a9e7d7825d5f9c84073a6022c30ee5384cbd9c558aee84e739eb2111	none
 apps/web/src/routers/gitlab-router.ts	9fce93f28119d3f103e4d8189aaecd5effa14e5f4e8e9c5ebcb5da3b71fa1f36	none
-apps/web/src/routers/kilo-pass-router.test.ts	336f4656178736332c0e47cb1c4ba28866e86bec4237d7d1b62582e062015259	none
-apps/web/src/routers/kilo-pass-router.ts	31ef126c306aea6f45bb7b8738908815afb335ecb20beebc153d0d31d0f9985d	none
+apps/web/src/routers/kilo-pass-router.test.ts	7005041c945a001be41f234697a17e06a2c0ea06106df28472f349950beb3499	none
+apps/web/src/routers/kilo-pass-router.ts	253cbd6b4655e213fb4f494a77683691e2db49b737c461960789f4f514865b48	none
 apps/web/src/routers/kiloclaw-billing-router.status.test.ts	052af03a6569cadf16e5237abe5592468259bb136cd695c9a9262f87591e370a	none
 apps/web/src/routers/kiloclaw-router.test.ts	09c70b806579bbcf5c688f00a721c1446a7b7ae75d2422445a11b16a177efa15	none
 apps/web/src/routers/kiloclaw-router.ts	0b6d427a4dfe8d65f85e9321e38c1237445513a40f05c48434546d510699401f	none

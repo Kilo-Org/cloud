@@ -733,9 +733,7 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
           await tx
             .update(platform_access_token_credentials)
             .set({ credential_version: 2, token_encrypted: 'winner-ciphertext' })
-            .where(
-              eq(platform_access_token_credentials.platform_integration_id, integration.id)
-            );
+            .where(eq(platform_access_token_credentials.platform_integration_id, integration.id));
           await tx
             .update(platform_integrations)
             .set({
@@ -772,9 +770,7 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
           await tx
             .update(platform_access_token_credentials)
             .set({ credential_version: 2, token_encrypted: 'winner-ciphertext' })
-            .where(
-              eq(platform_access_token_credentials.platform_integration_id, integration.id)
-            );
+            .where(eq(platform_access_token_credentials.platform_integration_id, integration.id));
           await tx
             .update(platform_integrations)
             .set({
@@ -811,9 +807,7 @@ describe('Bitbucket Workspace Access Token repository cache', () => {
           await tx
             .update(platform_access_token_credentials)
             .set({ credential_version: 2, token_encrypted: 'winner-ciphertext' })
-            .where(
-              eq(platform_access_token_credentials.platform_integration_id, integration.id)
-            );
+            .where(eq(platform_access_token_credentials.platform_integration_id, integration.id));
           await tx
             .update(platform_integrations)
             .set({

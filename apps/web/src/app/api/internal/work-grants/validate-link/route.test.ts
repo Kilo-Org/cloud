@@ -677,7 +677,8 @@ it('refuses unlinked or active bot grants and admits only exact pending installa
     await expectValid(retirement);
     await expectValid(retirement);
   } finally {
-    if (installed) await db.execute(sql`DELETE FROM public.platform_bot_grants WHERE grant_id = ${grantId}`);
+    if (installed)
+      await db.execute(sql`DELETE FROM public.platform_bot_grants WHERE grant_id = ${grantId}`);
     else await db.execute(sql`DROP TABLE public.platform_bot_grants`);
   }
 });

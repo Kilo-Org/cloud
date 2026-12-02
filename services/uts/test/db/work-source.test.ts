@@ -466,25 +466,34 @@ it('publishes a Web bot retirement only when its pending installation link is ve
   };
   const id = await enrolled((await browserAuthority(account)).hash, installation);
   const published: string[] = [];
-  const revoke = (pending: boolean) => handleWorkSourceRevoke(
-    new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
-      method: 'POST', body: JSON.stringify({ grant_id: id, target: installation.target }),
-    }),
-    {
-      config: {
-        environment, endpoints: UTS_ENDPOINTS.development, jurisdiction: 'none',
-        relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
-        extensionReleaseClient: false, managerBaseUrl: null, loginRotation: { status: 'off' },
-      },
-      callers: async () => ({ status: 'verified', workload: 'web' }),
-      store: workSources(db.url('uts_app_a'), { waitUntil: () => undefined }),
-      validateWebRevocation: async input => pending && input.grant_id === id && input.target === installation.target ? 'valid' : 'not_found',
-      publish: async entries => {
-        published.push(...entries.map(entry => entry.id));
-        return 'published';
-      },
-    }
-  );
+  const revoke = (pending: boolean) =>
+    handleWorkSourceRevoke(
+      new Request(`${UTS_ENDPOINTS.development.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify({ grant_id: id, target: installation.target }),
+      }),
+      {
+        config: {
+          environment,
+          endpoints: UTS_ENDPOINTS.development,
+          jurisdiction: 'none',
+          relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
+          extensionReleaseClient: false,
+          managerBaseUrl: null,
+          loginRotation: { status: 'off' },
+        },
+        callers: async () => ({ status: 'verified', workload: 'web' }),
+        store: workSources(db.url('uts_app_a'), { waitUntil: () => undefined }),
+        validateWebRevocation: async input =>
+          pending && input.grant_id === id && input.target === installation.target
+            ? 'valid'
+            : 'not_found',
+        publish: async entries => {
+          published.push(...entries.map(entry => entry.id));
+          return 'published';
+        },
+      }
+    );
 
   expect((await revoke(false)).status).toBe(404);
   expect(published).toEqual([]);

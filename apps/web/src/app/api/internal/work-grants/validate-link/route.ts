@@ -12,7 +12,11 @@ import {
   buildGitLabPlatformRepositoryId,
   GitLabInstanceUrlError,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
-import { verifyServiceToken, webStsDeployment, type WebStsDeployment } from '@/lib/internal-api-auth';
+import {
+  verifyServiceToken,
+  webStsDeployment,
+  type WebStsDeployment,
+} from '@/lib/internal-api-auth';
 import { parseSecurityAgentConfig } from '@/lib/security-agent/core/constants';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
@@ -78,7 +82,8 @@ async function pendingWebRevocation(
       (environment === 'development'
         ? deployment.issuer !== LOCAL_STS_ISSUER
         : deployment.environment !== environment)
-    ) return false;
+    )
+      return false;
 
     const integrationId = input.target.slice('installation:'.length);
     try {

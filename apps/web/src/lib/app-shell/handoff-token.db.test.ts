@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it, jest } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { app_shell_handoff_tokens } from '@kilocode/db/schema';
-import { db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GET as handoffRoute } from '@/app/(app-shell)/app-shell/handoff/route';
@@ -75,16 +75,28 @@ describe('app shell hand-off tokens', () => {
 
   it('spends a legacy hand-off with one statement', async () => {
     const { token } = await mintHandoff('/app-shell/github-app');
-    const query = jest.spyOn(pool, 'query');
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    process.env.DEBUG_QUERY_LOGGING = 'true';
     try {
-      const response = await handoffRoute(handoffRequest(token));
-      expect(response.headers.get('location')).toBe('/app-shell/github-app');
+      // The statement logger is fixed when the database module loads, so this
+      // reads a fresh module graph with logging on: a test-only loading boundary.
+      await jest.isolateModulesAsync(async () => {
+        const { GET } = await import('@/app/(app-shell)/app-shell/handoff/route');
+        const { closeAllDrizzleConnections } = await import('@kilocode/web-shared/lib/drizzle');
+        try {
+          const response = await GET(handoffRequest(token));
+          expect(response.headers.get('location')).toBe('/app-shell/github-app');
+        } finally {
+          await closeAllDrizzleConnections();
+        }
+      });
     } finally {
-      query.mockRestore();
+      delete process.env.DEBUG_QUERY_LOGGING;
+      log.mockRestore();
     }
-    const statements = query.mock.calls.filter(([text]) =>
-      String(text).includes('app_shell_handoff_tokens')
-    );
+    const statements = log.mock.calls
+      .map(args => args.map(String).join(' '))
+      .filter(statement => statement.includes('app_shell_handoff_tokens'));
     expect(statements).toHaveLength(1);
   });
 

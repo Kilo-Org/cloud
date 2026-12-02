@@ -75,6 +75,16 @@ describe('unreadable markers', () => {
     await expect(readOwner(storage)).rejects.toThrow(/owner marker/u);
   });
 
+  it('treats a null read from the storage API as an absent marker', async () => {
+    const storage = {
+      getItem: () => Promise.resolve(null),
+      removeItem: () => Promise.resolve(),
+      setItem: () => Promise.resolve(),
+    };
+    await expect(readOwner(storage)).resolves.toBeNull();
+    await expect(readPendingCleanup(storage)).resolves.toBeNull();
+  });
+
   it('reports a cleanup marker it cannot parse instead of dropping the barrier', async () => {
     const storage = memoryStorage({ 'local:kiloAccountCleanup': 'not-json' });
     await expect(readPendingCleanup(storage)).rejects.toThrow(/cleanup marker/u);

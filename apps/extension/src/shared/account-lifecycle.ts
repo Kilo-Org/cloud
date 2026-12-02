@@ -39,8 +39,8 @@ export const ACCOUNT_OWNER_KEY = 'local:kiloAccountOwner';
 export const ACCOUNT_CLEANUP_KEY = 'local:kiloAccountCleanup';
 export const LEGACY_RETIREMENT_KEY = 'local:kiloLegacyRetirement';
 
-/** Every marker this module writes is a string or a boolean. */
-export type StoredMarker = boolean | string | undefined;
+/** Every marker this module writes is a string or a boolean; an absent key reads as null or undefined. */
+export type StoredMarker = boolean | string | null | undefined;
 
 export interface MarkerStorageArea {
   getItem(key: string): Promise<StoredMarker> | StoredMarker;
@@ -71,7 +71,7 @@ const jsonObjectSchema = z.record(z.string(), z.unknown());
  */
 export const readOwner = async (storage: MarkerStorageArea): Promise<AccountGrant | null> => {
   const raw = await storage.getItem(ACCOUNT_OWNER_KEY);
-  if (raw === undefined) {
+  if (raw === undefined || raw === null) {
     return null;
   }
   const stored = markerTextSchema.safeParse(raw);
@@ -105,7 +105,7 @@ export const readPendingCleanup = async (
   storage: MarkerStorageArea
 ): Promise<CleanupIntent | null> => {
   const raw = await storage.getItem(ACCOUNT_CLEANUP_KEY);
-  if (raw === undefined) {
+  if (raw === undefined || raw === null) {
     return null;
   }
   const stored = markerTextSchema.safeParse(raw);

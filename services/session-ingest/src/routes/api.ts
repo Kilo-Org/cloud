@@ -183,32 +183,42 @@ type SessionDeletedRow = Pick<
 >;
 
 /**
- * A cycle that the path-guarded CTE can reach must run through the root: a
- * node in a parent cycle has its parent inside the cycle, so it can never be a
- * child of a node outside it. Following the root's parent chain therefore
- * finds it.
+ * The owned personal subtree for the scoped arm. A node has one parent, so the
+ * only cycle this traversal can reach runs through the root; stopping an edge
+ * that returns to the root terminates it without an ancestor array.
  */
-function rootParentLoops(
-  rows: readonly { session_id: string; parent_session_id: string | null }[],
-  rootSessionId: string
-): boolean {
-  const parentOf = new Map(rows.map(row => [row.session_id, row.parent_session_id]));
-  let current = parentOf.get(rootSessionId) ?? null;
-  const seen = new Set<string>();
-  while (current !== null && parentOf.has(current)) {
-    if (current === rootSessionId || seen.has(current)) return true;
-    seen.add(current);
-    current = parentOf.get(current) ?? null;
-  }
-  return false;
+function ownedPersonalSessionTree(kiloUserId: string, sessionId: string) {
+  return sql`
+    WITH RECURSIVE tree AS (
+      SELECT
+        session_id,
+        parent_session_id,
+        kilo_user_id,
+        organization_id,
+        0 AS depth
+      FROM ${cli_sessions_v2}
+      WHERE session_id = ${sessionId} AND kilo_user_id = ${kiloUserId}
+      UNION ALL
+      SELECT
+        c.session_id,
+        c.parent_session_id,
+        c.kilo_user_id,
+        c.organization_id,
+        t.depth + 1
+      FROM ${cli_sessions_v2} c
+      INNER JOIN tree t ON c.parent_session_id = t.session_id AND c.kilo_user_id = t.kilo_user_id
+      WHERE c.session_id <> ${sessionId}
+    )
+  `;
 }
 
 /**
- * The owned personal subtree rooted at `sessionId`, child rows first. One
- * session can be reachable by more than one path, so reachability is
- * deduplicated by session id and the child-first order is computed once here.
- * The rows are locked for update, so a concurrent insert or reclassification
- * cannot slip between validation and the delete.
+ * The owned personal subtree rooted at `sessionId`, child rows first. The
+ * parent edge makes every reachable row unique, and the order is computed once
+ * here. The root's parent appears in the result exactly when the tree closes a
+ * cycle through the root, which is rejected. The rows are locked for update, so
+ * a concurrent insert or reclassification cannot slip between validation and
+ * the delete.
  */
 async function loadPersonalSessionTree(
   tx: SessionDeleteTransaction,
@@ -216,14 +226,15 @@ async function loadPersonalSessionTree(
   sessionId: string
 ): Promise<{ kind: 'not_found' } | { kind: 'workspace_conflict' } | { kind: 'ok'; ids: string[] }> {
   const tree = await tx.execute<{ session_id: string; parent_session_id: string | null }>(sql`
-    ${ownedSessionTree(kiloUserId, sessionId)}
-    SELECT session_id, parent_session_id, MIN(depth) AS depth
-    FROM tree
-    GROUP BY session_id, parent_session_id
-    ORDER BY depth DESC, session_id
+    ${ownedPersonalSessionTree(kiloUserId, sessionId)}
+    SELECT session_id, parent_session_id FROM tree ORDER BY depth DESC, session_id
   `);
   if (tree.rows.length === 0) return { kind: 'not_found' };
-  if (rootParentLoops(tree.rows, sessionId)) return { kind: 'not_found' };
+  const rootParent =
+    tree.rows.find(row => row.session_id === sessionId)?.parent_session_id ?? null;
+  if (rootParent !== null && tree.rows.some(row => row.session_id === rootParent)) {
+    return { kind: 'not_found' };
+  }
   const ids = tree.rows.map(row => row.session_id);
   const rows = await tx
     .select({
@@ -259,31 +270,20 @@ const PERSONAL_DELETE_CLEANUP_BUDGET_MS = 20_000;
 
 /**
  * Clears every cache and ingest object for the locked tree. The budget bounds
- * how long the row locks are held: on expiry the transaction rolls back with
- * every row intact and the caller can retry the idempotent cleanup.
+ * how long the row locks are held: the deadline is checked before each step,
+ * and no new step starts once it has passed. A dispatched call is always
+ * awaited, so an abandoned write can never outlive the lock. On expiry the
+ * transaction rolls back with every row intact and the caller retries.
  */
 async function clearPersonalTreeLocalState(
   env: Env,
   kiloUserId: string,
   orderedSessionIds: string[]
 ): Promise<void> {
-  const cleanup = (async () => {
-    for (const sessionId of orderedSessionIds) {
-      await clearSessionLocalState(env, kiloUserId, sessionId);
-    }
-  })();
-  // A timed-out cleanup keeps running in the background; it is idempotent and
-  // must not become an unhandled rejection.
-  cleanup.catch(() => undefined);
-  const timeout = Promise.withResolvers<never>();
-  const timer = setTimeout(
-    () => timeout.reject(new SessionDeleteCleanupTimeoutError()),
-    PERSONAL_DELETE_CLEANUP_BUDGET_MS
-  );
-  try {
-    await Promise.race([cleanup, timeout.promise]);
-  } finally {
-    clearTimeout(timer);
+  const deadline = Date.now() + PERSONAL_DELETE_CLEANUP_BUDGET_MS;
+  for (const sessionId of orderedSessionIds) {
+    if (Date.now() >= deadline) throw new SessionDeleteCleanupTimeoutError();
+    await clearSessionLocalState(env, kiloUserId, sessionId);
   }
 }
 
@@ -313,7 +313,8 @@ async function deletePersonalSessionTree(
     deleted = await runSessionDeleteTransaction(db, async tx => {
       const tree = await loadPersonalSessionTree(tx, kiloUserId, sessionId);
       if (tree.kind !== 'ok') return tree;
-      await clearPersonalTreeLocalState(c.env, kiloUserId, tree.ids);
+      // The set delete fires every foreign-key and constraint check before
+      // storage cleanup starts; a failure at either step rolls both back.
       const rows = await tx
         .delete(cli_sessions_v2)
         .where(
@@ -330,6 +331,7 @@ async function deletePersonalSessionTree(
           git_branch: cli_sessions_v2.git_branch,
           created_on_platform: cli_sessions_v2.created_on_platform,
         });
+      await clearPersonalTreeLocalState(c.env, kiloUserId, tree.ids);
       return { kind: 'deleted', ids: tree.ids, rows } as const;
     });
   } catch (error) {

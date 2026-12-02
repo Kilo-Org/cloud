@@ -362,22 +362,39 @@ describe('Session Ingest personal browser deletion', () => {
   it('refuses when a concurrent organization assignment holds the row before validation', async () => {
     const root = await seedSession();
     const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
-    const locked = Promise.withResolvers<void>();
+    const locked = Promise.withResolvers<number>();
     const release = Promise.withResolvers<void>();
     const assignment = client.db.transaction(async tx => {
       await tx
         .update(cli_sessions_v2)
         .set({ organization_id: orgId })
         .where(and(eq(cli_sessions_v2.session_id, root), eq(cli_sessions_v2.kilo_user_id, userId)));
-      locked.resolve();
+      const { rows } = await tx.execute<{ pid: number }>(
+        sql`select pg_backend_pid()::int as pid`
+      );
+      if (!rows[0]) throw new Error('Missing assignment backend PID');
+      locked.resolve(rows[0].pid);
       await release.promise;
     });
-    await locked.promise;
+    void assignment.catch(locked.reject);
+    const holderPid = await locked.promise;
     const pending = request(`/api/session/${root}`, deleteBearer, deletion, env);
-    release.resolve();
+    let queued = false;
+    try {
+      for (let attempt = 0; attempt < 400 && !queued; attempt++) {
+        const { rows } = await client.db.execute(sql`
+          select 1 from pg_stat_activity where datname = current_database()
+            and wait_event_type = 'Lock' and ${holderPid} = any(pg_blocking_pids(pid))
+        `);
+        queued = rows.length > 0;
+      }
+    } finally {
+      release.resolve();
+      await assignment;
+    }
     const response = await pending;
-    await assignment;
 
+    expect(queued).toBe(true);
     expect(response.status).toBe(404);
     expect(clear).not.toHaveBeenCalled();
     expect(clearSession).not.toHaveBeenCalled();

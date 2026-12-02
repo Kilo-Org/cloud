@@ -11,6 +11,7 @@ import {
   MAX_INGEST_ITEM_BYTES,
 } from './util/ingest-limits';
 import { getSessionIngestDO, type IngestResult } from './dos/SessionIngestDO';
+import { provePersonalDiffUpload } from './services/session-access';
 import { withDORetry } from '@kilocode/worker-utils';
 import { applyMetadataChanges, flushPartialMetadataChanges } from './ingest/metadata';
 export { createItemExtractor } from './ingest/item-extractor';
@@ -156,7 +157,7 @@ async function ingestStagedSessionItems(
   }
 
   // Handle any remaining items not flushed yet.
-  await chunker.flushChunkToSessionDO();
+  await chunker.flushChunkToSessionDO(true);
   return chunker.wasAccepted();
 }
 
@@ -297,8 +298,9 @@ function createIngestChunker(
   let chunkR2References: Record<string, string> = {};
   let chunkBytes = 0;
   let accepted = true;
+  let completeUpload = true;
 
-  const flushChunkToSessionDO = async (): Promise<void> => {
+  const flushChunkToSessionDO = async (endOfUpload = false): Promise<void> => {
     if (chunk.length === 0) return;
     const items = chunk.splice(0);
     const r2References = Object.keys(chunkR2References).length > 0 ? chunkR2References : undefined;
@@ -306,10 +308,25 @@ function createIngestChunker(
     chunkR2References = {};
     chunkBytes = 0;
 
+    // Earlier chunks cannot attest that a later chunk will not name an organization.
+    const personalUpload =
+      endOfUpload && completeUpload && !r2References?.session_diff
+        ? await provePersonalDiffUpload(env, kiloUserId, sessionId, items)
+        : undefined;
+    completeUpload = false;
+
     const ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, IngestResult>(
       () => getSessionIngestDO(env, { kiloUserId, sessionId }),
       async stub =>
-        stub.ingest(items, kiloUserId, sessionId, ingestVersion, ingestedAt, r2References),
+        stub.ingest(
+          items,
+          kiloUserId,
+          sessionId,
+          ingestVersion,
+          ingestedAt,
+          r2References,
+          ...(personalUpload ? ([personalUpload] as const) : [])
+        ),
       'SessionIngestDO.ingest'
     );
     if (ingestResult.accepted === false) {
@@ -326,6 +343,7 @@ function createIngestChunker(
     if (!accepted) return false;
     const parsed = SessionItemSchema.safeParse(rawItem);
     if (!parsed.success) {
+      completeUpload = false;
       console.warn('Skipping invalid item in queue consumer', {
         r2Key,
         type: rawItem['type'],
@@ -351,6 +369,7 @@ function createIngestChunker(
     const offloadToR2 = itemDataBytes > MAX_INGEST_ITEM_BYTES;
     const itemForRpc = offloadToR2 ? slimItemForR2Reference(item) : item;
     if (itemForRpc === null) {
+      completeUpload = false;
       // Fail closed: the item has no projection within MAX_PROJECTED_ITEM_BYTES, so
       // skipping it is the only way to keep the RPC bounded. Log the kind only.
       console.warn('Skipping item without a bounded RPC projection', {
@@ -374,6 +393,7 @@ function createIngestChunker(
     // A single item that cannot fit one chunk would overrun the RPC budget on its own.
     // Never send it; the other items in the payload still ingest.
     if (itemRpcBytes + CHUNK_ARRAY_FRAMING_BYTES > INGEST_CHUNK_MAX_BYTES) {
+      completeUpload = false;
       console.warn('Skipping item larger than one ingest RPC', { r2Key, type: item.type });
       return true;
     }

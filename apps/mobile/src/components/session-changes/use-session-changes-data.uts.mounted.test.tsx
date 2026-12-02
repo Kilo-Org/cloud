@@ -71,7 +71,7 @@ beforeEach(() => {
 });
 
 it('loads a personal diff from a cold cache without a Web procedure', async () => {
-  fetchFixture.mockResolvedValueOnce(Response.json({ kind: 'personal' })).mockResolvedValueOnce(
+  fetchFixture.mockResolvedValueOnce(
     Response.json({
       success: true,
       kiloSessionId: 'ses-1',
@@ -79,30 +79,23 @@ it('loads a personal diff from a cold cache without a Web procedure', async () =
     })
   );
   expect(await renderChanges()).toEqual({ kind: 'files', paths: ['src/a.ts'] });
-  expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([`${path}?view=availability`, path]);
+  expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([path]);
 });
 
-it('does not request organization diff content when personal admission is unavailable', async () => {
+it('renders a managed diff 404 as unavailable without retrying', async () => {
   fetchFixture.mockResolvedValueOnce(Response.json({}, { status: 404 }));
   expect(await renderChanges()).toMatchObject({ kind: 'unavailable' });
-  expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([`${path}?view=availability`]);
+  expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([path]);
 });
 
-it('retries a temporary availability failure instead of marking the diff unavailable', async () => {
-  fetchFixture
-    .mockResolvedValueOnce(Response.json({}, { status: 503 }))
-    .mockResolvedValueOnce(Response.json({ kind: 'personal' }))
-    .mockResolvedValueOnce(
-      Response.json({
-        success: true,
-        kiloSessionId: 'ses-1',
-        diff: { kind: 'value', files: [file] },
-      })
-    );
+it('retries a temporary failure instead of marking the diff unavailable', async () => {
+  fetchFixture.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockResolvedValueOnce(
+    Response.json({
+      success: true,
+      kiloSessionId: 'ses-1',
+      diff: { kind: 'value', files: [file] },
+    })
+  );
   expect(await renderChanges()).toEqual({ kind: 'files', paths: ['src/a.ts'] });
-  expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([
-    `${path}?view=availability`,
-    `${path}?view=availability`,
-    path,
-  ]);
+  expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([path, path]);
 });

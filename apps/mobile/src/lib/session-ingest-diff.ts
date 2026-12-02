@@ -4,6 +4,7 @@ import { fetch } from 'expo/fetch';
 import { z } from 'zod';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth/auth-epoch';
+import { isSignOutTeardownActive } from './auth/auth-transition-state';
 import { MobileUtsError } from './auth/uts-error';
 
 /** The change view's payload: the stored files, or the one oversized answer. */
@@ -17,8 +18,6 @@ const sessionDiffResponseSchema = z.object({
   kiloSessionId: z.string(),
   diff: sessionDiffReadSchema,
 });
-
-const personalAvailabilitySchema = z.object({ kind: z.literal('personal') });
 
 export async function fetchPersonalSessionDiff(
   sessionId: string,
@@ -39,15 +38,9 @@ export async function fetchPersonalSessionDiff(
         signal: deadline,
       } as const;
       if (deadline.aborted) throw deadline.reason;
-      if (!isCurrentAuthEpoch(epoch)) throw new MobileUtsError('superseded');
-      const availability = await fetch(`${path}?view=availability`, init);
-      if (availability.status === 404) return { kind: 'unavailable' };
-      if (!availability.ok) {
-        throw new Error(`Session diff availability failed: ${availability.status}`);
+      if (!isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
+        throw new MobileUtsError('superseded');
       }
-      personalAvailabilitySchema.parse(await availability.json());
-      if (deadline.aborted) throw deadline.reason;
-      if (!isCurrentAuthEpoch(epoch)) throw new MobileUtsError('superseded');
       const response = await fetch(path, init);
       if (response.status === 404) return { kind: 'unavailable' };
       if (!response.ok) throw new Error(`Session diff read failed: ${response.status}`);

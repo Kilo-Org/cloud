@@ -201,11 +201,6 @@ it('serves the signed mobile bearer only on the authorized personal diff route',
   readDiff.mockResolvedValue(diff);
   readPersonalDiff.mockResolvedValue(diff);
 
-  const availability = await request(`${path}/diff?view=availability`, signed);
-  expect(availability.status).toBe(200);
-  expect(await availability.json()).toEqual({ kind: 'personal' });
-  expect(readPersonalDiff).not.toHaveBeenCalled();
-
   const admitted = await request(`${path}/diff`, signed);
   expect(admitted.status).toBe(200);
   expect(await admitted.json()).toEqual({ success: true, kiloSessionId: id, diff });
@@ -229,24 +224,41 @@ it('serves the signed mobile bearer only on the authorized personal diff route',
   expect(readPersonalDiff).not.toHaveBeenCalled();
   expect(readDiff).not.toHaveBeenCalled();
 
+  const oldReader = await request(`${path}/diff`, readBearer);
+  expect(oldReader.status).toBe(200);
+  expect(await oldReader.json()).toEqual({ success: true, kiloSessionId: id, diff });
+  expect(readDiff).toHaveBeenCalledOnce();
+  readDiff.mockClear();
+  const legacyOnly = makeEnv({ USER_BEARER_ACCEPT: 'legacy-only' });
+  expect((await request(`${path}/diff`, signed, {}, legacyOnly)).status).toBe(401);
+  expect(readDiff).not.toHaveBeenCalled();
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+
   expect((await request(`${path}/export`, legacyBearer)).status).toBe(200);
   expect(cache.get(id)?.organizationId).toBe(null);
   await reclassify(id);
-  expect((await request(`${path}/diff?view=availability`, signed)).status).toBe(404);
   expect((await request(`${path}/diff`, signed)).status).toBe(404);
   expect(readPersonalDiff).not.toHaveBeenCalled();
   expect(readDiff).not.toHaveBeenCalled();
   expect((await request(`${path}/diff`, readBearer)).status).toBe(404);
-  expect(
-    (
-      await request(
-        `${path}/diff`,
-        legacyBearer,
-        {},
-        makeEnv({ USER_BEARER_ACCEPT: 'legacy-only' })
-      )
-    ).status
-  ).toBe(200);
+  expect((await request(`${path}/diff`, legacyBearer, {}, legacyOnly)).status).toBe(200);
+});
+
+it.each([
+  { cloud_agent_session_scope_id: 'hosted-parent' },
+  { cloud_agent_worktree_id: 'hosted-worktree' },
+])('refuses a personal hosted child without a root Cloud Agent ID (%j)', async linkage => {
+  const id = await seedSession();
+  await client.db.update(cli_sessions_v2).set(linkage).where(eq(cli_sessions_v2.session_id, id));
+  const bearer = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  readPersonalDiff.mockResolvedValue({ kind: 'value', files: [] });
+  expect((await request(`/api/session/${id}/diff`, bearer)).status).toBe(404);
+  expect(readPersonalDiff).not.toHaveBeenCalled();
 });
 
 it('refuses HEAD with a mobile diff bearer before reading the diff', async () => {

@@ -224,6 +224,61 @@ describe('queue', () => {
     expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
   });
 
+  it.each([false, true])(
+    'proves only a complete personal envelope (trailing organization: %s)',
+    async lateOrg => {
+      const ingest = vi.fn(async (..._args: unknown[]) => ({ changes: [] }));
+      mockIngestWithR2(ingest);
+      const limit = vi.fn(async () => [{ session_id: 'ses_queued_diff' }]);
+      const where = vi.fn(() => ({ limit }));
+      const from = vi.fn(() => ({ where }));
+      vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+      const data = [
+        { type: 'kilo_meta', data: { platform: 'cli' } },
+        { type: 'session_diff', data: [] },
+        ...(lateOrg
+          ? [
+              {
+                type: 'kilo_meta',
+                data: { platform: 'cli', orgId: '46b3b63c-a1e4-451d-992b-46835320ce55' },
+              },
+            ]
+          : []),
+      ];
+      const env = {
+        HYPERDRIVE: { connectionString: 'postgres://unused' },
+        SESSION_INGEST_R2: {
+          get: async () => new Response(JSON.stringify({ data })),
+          delete: vi.fn(async () => undefined),
+        },
+      } as never;
+      const ack = vi.fn();
+      await queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'staging/diff',
+                kiloUserId: 'usr_queued_diff',
+                sessionId: 'ses_queued_diff',
+                ingestVersion: 1,
+                ingestedAt: 1,
+              },
+              ack,
+              retry: vi.fn(),
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+      expect(ack).toHaveBeenCalledOnce();
+      expect(ingest.mock.calls.map(args => args[6])).toEqual(
+        lateOrg ? [undefined, undefined] : [true]
+      );
+    }
+  );
+
   it('passes a slim oversized message and its R2 reference into ingest', async () => {
     const ingest = vi.fn(async () => ({ changes: [] }));
     mockIngestWithR2(ingest);

@@ -1,6 +1,7 @@
 import { CONTROL_PLANE_DEADLINE_MS, RequestDeadlineError } from '@kilocode/event-service';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { setSignOutTeardownActive } from './auth/auth-transition-state';
 import { fetchPersonalSessionDiff } from './session-ingest-diff';
 
 const deps = vi.hoisted(() => ({ fetch: vi.fn(), credential: vi.fn() }));
@@ -20,14 +21,11 @@ function answer(status: number, body: unknown) {
   });
 }
 
-beforeEach(() => {
-  deps.fetch.mockResolvedValueOnce(answer(200, { kind: 'personal' }));
-});
-
 afterEach(() => {
   deps.fetch.mockReset();
   deps.credential.mockReset();
   vi.useRealTimers();
+  setSignOutTeardownActive(false);
 });
 
 describe('the personal session diff read', () => {
@@ -45,9 +43,7 @@ describe('the personal session diff read', () => {
       kind: 'files',
       files: [FILE],
     });
-    expect(deps.fetch).toHaveBeenCalledTimes(2);
-    expect(deps.fetch).toHaveBeenNthCalledWith(
-      2,
+    expect(deps.fetch).toHaveBeenCalledExactlyOnceWith(
       `${ORIGIN}/api/session/${SESSION_ID}/diff`,
       expect.objectContaining({
         credentials: 'omit',
@@ -70,7 +66,7 @@ describe('the personal session diff read', () => {
     await expect(fetchPersonalSessionDiff(SESSION_ID)).resolves.toEqual({ kind: 'too_large' });
   });
 
-  it('treats a missing diff after positive admission as a terminal result', async () => {
+  it('treats a missing or unsupported diff as a terminal result', async () => {
     deps.credential.mockResolvedValue({ origin: ORIGIN, token: 'diff-token' });
     deps.fetch.mockResolvedValue(answer(404, { success: false, error: 'session_not_found' }));
 
@@ -132,6 +128,22 @@ describe('the personal session diff read', () => {
     const outcome = expect(pending).rejects.toBe(aborted);
     await entered.promise;
     controller.abort(aborted);
+    credential.resolve({ origin: ORIGIN, token: 'diff-token' });
+    await outcome;
+    expect(deps.fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch when sign-out starts without first changing the auth epoch', async () => {
+    const entered = Promise.withResolvers<void>();
+    const credential = Promise.withResolvers<{ origin: string; token: string }>();
+    deps.credential.mockImplementation(() => {
+      entered.resolve();
+      return credential.promise;
+    });
+    const pending = fetchPersonalSessionDiff(SESSION_ID);
+    const outcome = expect(pending).rejects.toMatchObject({ code: 'superseded' });
+    await entered.promise;
+    setSignOutTeardownActive(true);
     credential.resolve({ origin: ORIGIN, token: 'diff-token' });
     await outcome;
     expect(deps.fetch).not.toHaveBeenCalled();

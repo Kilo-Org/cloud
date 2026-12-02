@@ -208,6 +208,23 @@ describe('agent_notification direct ingest', () => {
     expect(markAgentNotificationDispatched).toHaveBeenCalledWith('note_1');
   });
 
+  it('only proves direct diffs with complete personal session metadata', async () => {
+    const diff = { type: 'session_diff', data: [] };
+    const meta = { type: 'kilo_meta', data: { platform: 'cli' } };
+    for (const items of [[meta, diff], [diff]]) {
+      const { request, ingest } = makeRequest({ items, sessionRow: { parentSessionId: null } });
+      expect((await handleDirectIngestRequest(request)).status).toBe(200);
+      expect(ingest).toHaveBeenCalledExactlyOnceWith(
+        items,
+        'usr_agent',
+        'ses_agent',
+        1,
+        1,
+        ...(items.length === 2 ? [undefined, true] : [])
+      );
+    }
+  });
+
   it('drops an invalid agent_notification item and dispatches the valid one', async () => {
     const { request, sendAgentSessionNotification, markAgentNotificationDispatched, ingest } =
       makeRequest({

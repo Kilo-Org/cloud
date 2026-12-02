@@ -1328,27 +1328,38 @@ describe('SessionIngestDO integration', () => {
     it('discards a diff that became organization content during the read before projection', async () => {
       const sessionId = 'ses_diff_read_org_move_0000001';
       const stub = getStub(kiloUserId, sessionId);
-      await stub.ingest([{ type: 'session_diff', data: [] }], kiloUserId, sessionId, 1);
+      await stub.ingest(
+        [
+          { type: 'kilo_meta', data: { platform: 'cli' } },
+          { type: 'session_diff', data: [] },
+        ],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        undefined,
+        true
+      );
       expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [] });
 
       await runInDurableObject(stub, async instance => {
-        const read = instance.readSessionDiff.bind(instance);
+        const digest = crypto.subtle.digest.bind(crypto.subtle);
         const delayedRead = vi
-          .spyOn(instance, 'readSessionDiff')
-          .mockImplementationOnce(async () => {
+          .spyOn(crypto.subtle, 'digest')
+          .mockImplementationOnce(async (...args) => {
             await instance.ingest(
               [
                 {
                   type: 'kilo_meta',
                   data: { platform: 'cli', orgId: '11111111-1111-4111-8111-111111111111' },
                 },
-                { type: 'session_diff', data: [modifiedFile] },
               ],
               kiloUserId,
               sessionId,
-              1
+              1,
+              1001
             );
-            return read();
+            return digest(...args);
           });
         try {
           expect(await instance.readPersonalSessionDiff()).toBeNull();
@@ -1357,7 +1368,49 @@ describe('SessionIngestDO integration', () => {
         }
       });
       expect(await stub.readPersonalSessionDiff()).toBeNull();
+      expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [] });
+    });
+
+    it('never serves an unproven diff committed before a later chunk reports the organization', async () => {
+      const sessionId = 'ses_diff_read_org_later_000001';
+      const stub = getStub(kiloUserId, sessionId);
+      await stub.ingest(
+        [
+          { type: 'kilo_meta', data: { platform: 'cli' } },
+          { type: 'session_diff', data: [] },
+        ],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        undefined,
+        true
+      );
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [] });
+
+      await stub.ingest(
+        [{ type: 'session_diff', data: [modifiedFile] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1001
+      );
       expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [modifiedFile] });
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+
+      await stub.ingest(
+        [
+          {
+            type: 'kilo_meta',
+            data: { platform: 'cli', orgId: '11111111-1111-4111-8111-111111111111' },
+          },
+        ],
+        kiloUserId,
+        sessionId,
+        1,
+        1001
+      );
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
     });
 
     it('reads the latest diff, drops patchless historical entries and unknown keys', async () => {

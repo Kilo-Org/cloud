@@ -5,6 +5,7 @@ import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-uti
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { withDORetry } from '@kilocode/worker-utils';
+import type { IngestBatch } from '../types/session-sync';
 
 export type AccessibleKiloSession = {
   kiloSessionId: string;
@@ -28,11 +29,39 @@ export async function isPersonalDiffSession(env: Env, kiloUserId: string, kiloSe
         eq(cli_sessions_v2.session_id, kiloSessionId),
         eq(cli_sessions_v2.kilo_user_id, kiloUserId),
         isNull(cli_sessions_v2.organization_id),
-        isNull(cli_sessions_v2.cloud_agent_session_id)
+        isNull(cli_sessions_v2.cloud_agent_session_id),
+        isNull(cli_sessions_v2.cloud_agent_session_scope_id),
+        isNull(cli_sessions_v2.cloud_agent_worktree_id)
       )
     )
     .limit(1);
   return row !== undefined;
+}
+
+export async function provePersonalDiffUpload(
+  env: Env,
+  kiloUserId: string,
+  kiloSessionId: string,
+  items: IngestBatch
+): Promise<true | undefined> {
+  let personalMetadata = false;
+  let hasDiff = false;
+  for (const item of items) {
+    if (item.type === 'kilo_meta') {
+      if (item.data.orgId !== undefined) return undefined;
+      personalMetadata = true;
+    } else if (item.type === 'session_diff') {
+      hasDiff = true;
+    }
+  }
+  if (
+    personalMetadata &&
+    hasDiff &&
+    (await isPersonalDiffSession(env, kiloUserId, kiloSessionId))
+  ) {
+    return true;
+  }
+  return undefined;
 }
 
 export async function resolveAccessibleKiloSession(

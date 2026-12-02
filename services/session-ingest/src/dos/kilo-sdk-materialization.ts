@@ -1,6 +1,7 @@
-import { and, desc, eq, gt, gte, lt } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, isNull, lt } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
+import { sha256Hex } from '@kilocode/worker-utils';
 
 import {
   decodeKiloSdkMessagesCursor,
@@ -782,6 +783,30 @@ function parseSessionDiffFiles(text: string): SessionDiffFile[] | null {
     files.push(file.data);
   }
   return files;
+}
+
+export function personalDiffVersion(ingestedAt: number, body: string): Promise<string> {
+  return sha256Hex(`${ingestedAt}\n${body}`);
+}
+
+export async function readProvenPersonalDiff(
+  db: DrizzleSqliteDODatabase,
+  provenVersion: string
+): Promise<SessionDiffRead | null> {
+  const row = db
+    .select({ itemData: ingestItems.item_data, ingestedAt: ingestItems.ingested_at })
+    .from(ingestItems)
+    .where(and(eq(ingestItems.item_id, 'session_diff'), isNull(ingestItems.item_data_r2_key)))
+    .get();
+  if (
+    !row ||
+    row.ingestedAt === null ||
+    (await personalDiffVersion(row.ingestedAt, row.itemData)) !== provenVersion
+  ) {
+    return null;
+  }
+  const files = parseSessionDiffFiles(row.itemData);
+  return files ? { kind: 'value', files } : { kind: 'invalid_data' };
 }
 
 /**

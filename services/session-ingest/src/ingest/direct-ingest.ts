@@ -27,6 +27,7 @@ import {
   type StageAndEnqueueFailureStage,
 } from './stage-and-enqueue';
 import { validateAndParseIngestPayload } from './validate';
+import { provePersonalDiffUpload } from '../services/session-access';
 
 type DirectIngestContext = { waitUntil(promise: Promise<unknown>): void };
 
@@ -306,6 +307,15 @@ export async function handleDirectIngestRequest(
 
   let ingestResult: DirectIngestResult;
   try {
+    const personalUpload =
+      validation.skippedItemCount === 0
+        ? await provePersonalDiffUpload(
+            request.env,
+            request.kiloUserId,
+            request.sessionId,
+            validation.items
+          )
+        : undefined;
     ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, DirectIngestResult>(
       () =>
         getSessionIngestDO(request.env, {
@@ -318,7 +328,8 @@ export async function handleDirectIngestRequest(
           request.kiloUserId,
           request.sessionId,
           request.ingestVersion,
-          request.ingestedAt
+          request.ingestedAt,
+          ...(personalUpload ? ([undefined, personalUpload] as const) : [])
         ),
       'SessionIngestDO.ingest.direct',
       { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }

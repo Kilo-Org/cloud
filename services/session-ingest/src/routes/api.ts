@@ -688,10 +688,6 @@ api.get('/session/:sessionId/diff', async c => {
   if (!session) {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
-  if (managedDiff && c.req.query('view') === 'availability') {
-    return c.json({ kind: 'personal' });
-  }
-
   const rawDiff = await withDORetry<ReturnType<typeof getSessionIngestDO>, unknown>(
     () => getSessionIngestDO(c.env, { kiloUserId, sessionId: parsed.data }),
     stub => (managedDiff ? stub.readPersonalSessionDiff() : stub.readSessionDiff()),

@@ -94,6 +94,8 @@ import {
 import {
   readKiloSdkMessages,
   readKiloSdkSessionSnapshot,
+  personalDiffVersion,
+  readProvenPersonalDiff,
   readSessionDiff,
   type KiloSdkSessionSnapshotRead,
 } from './kilo-sdk-materialization';
@@ -139,6 +141,7 @@ type IngestMetaKey =
   | 'metricsEmitted'
   | 'deleted'
   | 'personalDiffOrganizationFence'
+  | 'provenPersonalDiffVersion'
   | 'sessionReadyNotified'
   | 'liveSummaryState'
   | 'lastLiveSummaryPersisted'
@@ -668,8 +671,18 @@ export class SessionIngestDO extends DurableObject<Env> {
     sessionId: string,
     ingestVersion = 0,
     ingestedAt?: number,
-    r2References?: Record<string, string>
+    r2References?: Record<string, string>,
+    personalUpload?: true
   ): Promise<IngestResult> {
+    const inlineDiff =
+      personalUpload && ingestedAt !== undefined && r2References?.session_diff === undefined
+        ? payload.findLast(item => item.type === 'session_diff')
+        : undefined;
+    const inlineDiffBody = inlineDiff ? JSON.stringify(inlineDiff.data) : undefined;
+    const provenVersion =
+      inlineDiffBody !== undefined && ingestedAt !== undefined
+        ? await personalDiffVersion(ingestedAt, inlineDiffBody)
+        : null;
     const deletedRow = this.db
       .select({ value: ingestMeta.value })
       .from(ingestMeta)
@@ -810,7 +823,9 @@ export class SessionIngestDO extends DurableObject<Env> {
         }
 
         const r2Key = r2References?.[item_id];
-        const itemDataJson = r2Key ? '{}' : JSON.stringify(item.data);
+        const itemDataJson = r2Key
+          ? '{}'
+          : ((item === inlineDiff ? inlineDiffBody : undefined) ?? JSON.stringify(item.data));
         const itemDataR2Key = r2Key ?? null;
         // A message row stores its contribution beside the body it was decided from, so a
         // later version of the row moves the running total without reading that body. An
@@ -964,6 +979,21 @@ export class SessionIngestDO extends DurableObject<Env> {
             lifecycleEvents.push({ type: 'session_close', reason: item.data.reason });
           }
         }
+      }
+      if (storedItems.some(item => item.type === 'session_diff')) {
+        const version =
+          provenVersion &&
+          inlineDiff &&
+          storedItems.includes(inlineDiff) &&
+          storedItems.some(item => item.type === 'kilo_meta' && item.data.orgId === undefined) &&
+          !hasIngestMeta(this.db, 'orgId') &&
+          !hasIngestMeta(this.db, 'personalDiffOrganizationFence')
+            ? provenVersion
+            : null;
+        writeIngestMetaIfChanged(this.db, {
+          key: 'provenPersonalDiffVersion',
+          incomingValue: version,
+        });
       }
 
       // Same transaction as the rows, so the total cannot miss a stored contribution.
@@ -1643,10 +1673,12 @@ export class SessionIngestDO extends DurableObject<Env> {
       !hasIngestMeta(this.db, 'orgId') &&
       !hasIngestMeta(this.db, 'personalDiffOrganizationFence');
     if (!isPersonal()) return null;
-    // A cumulative diff cannot prove which files predate an organization move.
-    // Re-check after any R2 await, including when the reader reselects a newer row.
-    const diff = await this.readSessionDiff();
-    return isPersonal() ? diff : null;
+    const version = readIngestMetaValue(this.db, 'provenPersonalDiffVersion');
+    if (version === null) return null;
+    const diff = await readProvenPersonalDiff(this.db, version);
+    return isPersonal() && readIngestMetaValue(this.db, 'provenPersonalDiffVersion') === version
+      ? diff
+      : null;
   }
 
   /**

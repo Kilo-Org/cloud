@@ -297,6 +297,7 @@ function makeReview(overrides: Partial<CloudAgentCodeReview> = {}): CloudAgentCo
     head_sha: 'abc123',
     platform: 'github',
     platform_project_id: null,
+    provider_repository_id: null,
     session_id: null,
     cli_session_id: null,
     status: 'running',

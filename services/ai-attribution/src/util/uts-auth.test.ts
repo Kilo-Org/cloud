@@ -207,8 +207,9 @@ describe('the attribution UTS arm on a legacy-and-uts deployment', () => {
       })
     );
 
-    expect(status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toContain('error="invalid_token"');
+    // The verifier answers an audience that is not this resource's as a scope refusal.
+    expect(status).toBe(403);
+    expect(response.headers.get('www-authenticate')).toContain(`scope="${READ_SCOPE}"`);
     expect(calls).toBe(0);
   });
 

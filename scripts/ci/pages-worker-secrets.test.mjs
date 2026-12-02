@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { test } from 'node:test';
-import { SECRET_NAMES, audienceUrl, fetchBundle, main, putSecrets } from './pages-worker-secrets.mjs';
+import {
+  SECRET_NAMES,
+  audienceUrl,
+  fetchBundle,
+  main,
+  putSecrets,
+} from './pages-worker-secrets.mjs';
 
 const STS = 'https://sts.kiloapps.io';
 const ACCOUNT = 'e115e769bcdd4c3d66af59d3332cb394';
@@ -26,8 +32,10 @@ function apiFetch({ put = () => ({ status: 200 }) } = {}) {
     calls,
     fetchImpl: async (url, init) => {
       calls.push({ url: String(url), init });
-      if (String(url).includes('/oidc')) return { status: 200, json: async () => ({ value: 'a.b.c' }) };
-      if (String(url).endsWith('/v1/bundle')) return { status: 200, json: async () => bundle(values) };
+      if (String(url).includes('/oidc'))
+        return { status: 200, json: async () => ({ value: 'a.b.c' }) };
+      if (String(url).endsWith('/v1/bundle'))
+        return { status: 200, json: async () => bundle(values) };
       if (String(url).includes('/workers/scripts/')) {
         const body = JSON.parse(init.body);
         const answer = put(body);
@@ -89,7 +97,10 @@ test('putSecrets fails on a missing Worker, a bad status or a missing receipt', 
   for (const [put, expected] of [
     [() => ({ status: 404 }), /Worker pages-dev was not found/],
     [() => ({ status: 500 }), /returned HTTP 500/],
-    [() => ({ status: 200, json: { success: false, result: { name: 'OTHER' } } }), /did not confirm/],
+    [
+      () => ({ status: 200, json: { success: false, result: { name: 'OTHER' } } }),
+      /did not confirm/,
+    ],
   ]) {
     const fake = apiFetch({ put });
     await assert.rejects(

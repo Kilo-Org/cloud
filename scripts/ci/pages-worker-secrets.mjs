@@ -117,7 +117,8 @@ export async function putSecrets(
       }
     );
     if (response.status === 404) throw new Error(`Cloudflare Worker ${worker} was not found`);
-    if (response.status !== 200) throw new Error(`Cloudflare secret ${name} returned HTTP ${response.status}`);
+    if (response.status !== 200)
+      throw new Error(`Cloudflare secret ${name} returned HTTP ${response.status}`);
     let body;
     try {
       body = await response.json();

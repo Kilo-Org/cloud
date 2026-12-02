@@ -36,7 +36,9 @@ describe('ReconnectPage', () => {
       await ReconnectPage({ searchParams: Promise.resolve({ callbackPath: '/profile' }) })
     );
     expect(html).toContain('Reconnect to Kilo');
-    expect(html).toContain('href="/api/auth/uts/start?callbackPath=%2Fprofile"');
+    expect(html).toContain(
+      'href="/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile"'
+    );
     expect(html).not.toContain('legacy-credential');
   });
 

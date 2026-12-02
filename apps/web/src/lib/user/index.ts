@@ -266,7 +266,7 @@ export type CreateOrUpdateUserArgs = {
   display_name?: string | null;
 };
 
-/** Options for callers that are not interactive signups. */
+/** Optional controls at the account settlement boundary. */
 export type CreateOrUpdateUserOptions = {
   /**
    * Skips Bouncer signup admission. Only for machine-initiated provisioning
@@ -294,6 +294,7 @@ export type CreateOrUpdateUserOptions = {
    * proof that costs a provider request is not spent on ordinary sign-ins.
    */
   resolveEmailProof?: () => Promise<boolean>;
+  rejectExisting?: true;
 };
 
 /**
@@ -562,7 +563,13 @@ export async function createOrUpdateUser(
   verifyNewAccountAdmission?: () => Promise<boolean>,
   options: CreateOrUpdateUserOptions = {}
 ): Promise<CreateOrUpdateUserResult> {
-  const existingUser = await findAndSyncExistingUser(args);
+  if (
+    options.rejectExisting &&
+    (await findUserIdByAuthProvider(args.provider, args.provider_account_id)) !== null
+  ) {
+    return failureResult('EMAIL-ALREADY-USED');
+  }
+  const existingUser = options.rejectExisting ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
     if (deferSignInAnalytics) {
       return successResult({
@@ -598,6 +605,7 @@ export async function createOrUpdateUser(
   // check to see if we have a user with the same email
   const userByEmail = await findUserByEmail(args.google_user_email);
   if (userByEmail) {
+    if (options.rejectExisting) return failureResult('EMAIL-ALREADY-USED');
     const existingProviders = await getUserAuthProviders(userByEmail.id);
     const hasThisProvider = existingProviders.some(p => p.provider === args.provider);
     const onlyHasFakeLogin =

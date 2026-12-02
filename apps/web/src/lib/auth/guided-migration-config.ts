@@ -11,7 +11,8 @@ import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/ut
 
 export const MOVE_ACCOUNT_PATH = UTS_GUIDED_WEB_PATH;
 export const GUIDED_FINISH_PATH = `${MOVE_ACCOUNT_PATH}/finish`;
-export const PREVIOUS_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(MOVE_ACCOUNT_PATH)}`;
+export const GUIDED_PREVIOUS_PATH = `${MOVE_ACCOUNT_PATH}/previous`;
+export const GUIDED_SIGNUP_PATH = `${MOVE_ACCOUNT_PATH}/signup`;
 
 export const guidedFlowIdSchema = z.uuid();
 
@@ -20,7 +21,21 @@ export function guidedPagePath(path: string, flowId?: string) {
 }
 
 export function guidedPreviousSignInPath(flowId?: string) {
-  return `/users/sign_in?${new URLSearchParams({ callbackPath: guidedPagePath(MOVE_ACCOUNT_PATH, flowId) })}`;
+  return guidedPagePath(GUIDED_PREVIOUS_PATH, flowId);
+}
+
+export function guidedLegacyIntent(path: string | null | undefined) {
+  if (guidedMigrationEnvironment() === null || !path) return null;
+  const parsed = URL.parse(path, 'http://localhost');
+  if (parsed?.origin !== 'http://localhost' || parsed.hash) return null;
+  const [rawFlow, duplicate] = parsed.searchParams.getAll('flow');
+  const flow = rawFlow === undefined ? null : guidedFlowIdSchema.safeParse(rawFlow).data;
+  if (flow === undefined || duplicate !== undefined) return null;
+  if (parsed.pathname === MOVE_ACCOUNT_PATH) return { kind: 'previous' as const, flow };
+  if (parsed.pathname === GUIDED_SIGNUP_PATH && flow === null) {
+    return { kind: 'enroll' as const, flow };
+  }
+  return null;
 }
 
 /**

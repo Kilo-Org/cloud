@@ -45,6 +45,7 @@ import { authenticationResponseSchema } from './passkey-response';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import type { PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/server';
 import { guidedMigrationEnvironment } from './guided-migration-config';
+import { readGuidedPreviousProof } from './guided-previous-proof';
 import {
   readGuidedWebDestination,
   safeGuidedWebDestination,
@@ -109,6 +110,7 @@ type Context = {
   provider: string;
   expiresAt: number;
   methodKey?: string;
+  passkeyId?: string;
   sessionPepper: string | null;
   workos?: GuidedWorkosBinding;
   authenticatedAt: number;
@@ -118,7 +120,8 @@ type Context = {
 
 async function readContext(flowId?: string): Promise<Context | null> {
   if (guidedMigrationEnvironment() === null) return null;
-  const legacy = await readLegacyMigrationSession();
+  const previousProof = await readGuidedPreviousProof(flowId);
+  const legacy = previousProof ?? (await readLegacyMigrationSession());
   const auth = legacy?.auth;
   if (
     !auth?.user ||
@@ -139,6 +142,7 @@ async function readContext(flowId?: string): Promise<Context | null> {
     sessionPepper: auth.webSessionPepper ?? null,
     provider: legacy.provider,
     methodKey: legacy.methodKey,
+    passkeyId: previousProof?.passkeyId,
     workos: legacy.workos,
     expiresAt,
     authenticatedAt: auth.authenticatedAt * 1000,
@@ -173,12 +177,10 @@ function canProveGuidedPasskey(context: Context, current: GuidedSnapshotAuthorit
 function strongest(context: Context, current: GuidedSnapshotAuthority, flow?: Flow): boolean {
   const now = Date.now();
   if (context.authenticatedAt > now || context.expiresAt <= now) return false;
-  if (current.hasPasskeys)
-    return (
-      canProveGuidedPasskey(context, current) &&
-      flow?.provedPasskeyId !== undefined &&
-      current.passkeyIds.includes(flow.provedPasskeyId)
-    );
+  if (current.hasPasskeys) {
+    const proved = context.passkeyId ?? flow?.provedPasskeyId;
+    return canProveGuidedPasskey(context, current) && proved !== undefined && current.passkeyIds.includes(proved);
+  }
   if (current.company && context.provider !== 'workos') return false;
   return context.methodKey !== undefined && current.methodKeys.includes(context.methodKey);
 }

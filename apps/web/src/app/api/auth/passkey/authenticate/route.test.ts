@@ -415,20 +415,14 @@ describe('Web passkey browser-session check', () => {
     expect(response.headers.get('location')).toBeNull();
   }
 
-  it.each(['flag off', 'no opt-in'])('leaves the ticket contract untouched with %s', async arm => {
-    if (arm === 'flag off') environment.mockReturnValue(null);
-    const response = await POST(
-      createRequest(verifyBody, {
-        origin,
-        ...(arm === 'no opt-in' ? {} : optIn),
-        cookie,
-      })
-    );
-    expect(configured).not.toHaveBeenCalled();
+  it('an unmarked request keeps the native ticket contract, but an opted-in browser does not', async () => {
+    const native = await POST(createRequest(verifyBody, { origin, cookie }));
+    expect(native.status).toBe(200);
+    expect(await native.json()).toEqual({ ticket: 'one-time-ticket' });
+    const browser = await POST(createRequest(verifyBody, { origin, ...optIn, cookie }));
+    await checkReply(browser, 503, 'browser_session_unavailable');
     expect(mockVerifyAuthenticationOwner).not.toHaveBeenCalled();
     expect(mockVerifyAuthentication).toHaveBeenCalledTimes(1);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ticket: 'one-time-ticket' });
   });
 
   it.each([

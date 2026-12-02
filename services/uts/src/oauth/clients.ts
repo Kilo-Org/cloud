@@ -1,5 +1,5 @@
 import type { UtsEnvironment, UtsFirstPartyClient } from '@kilocode/uts-contracts';
-import { KILO_EXTENSION_CLIENT_ID, KILO_WEB_CALLBACK_PATH } from '@kilocode/uts-contracts';
+import { KILO_EXTENSION_CLIENT_ID, isKiloWebLoopbackRedirect } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import type { AttestationPolicy } from '../attest/config';
 import { matchesPrivateUseRedirect } from '../signin/native/redirect';
@@ -187,8 +187,9 @@ export function isRegisteredRedirect(
 /**
  * True when `redirectUri` is one of the exact URIs the web client registered for `environment`.
  * In development the Web app may move with a port offset (`APP_URL_OVERRIDE`, `PORT`), so its
- * exact callback path is accepted on any loopback origin. Every deployed environment keeps the
- * registered URI, and the app itself still requires the exact origin it derived.
+ * exact callback path is accepted on any HTTP `localhost` or `127.0.0.1` origin. Every deployed
+ * environment keeps the registered URI, and the app itself still requires the exact origin it
+ * derived.
  */
 export function isRegisteredWebRedirect(
   client: Extract<UtsFirstPartyClient, { kind: 'confidential_web' }>,
@@ -196,18 +197,5 @@ export function isRegisteredWebRedirect(
   redirectUri: string
 ): boolean {
   if (client.redirectUris[environment].includes(redirectUri)) return true;
-  if (environment !== 'development') return false;
-  let url: URL;
-  try {
-    url = new URL(redirectUri);
-  } catch {
-    return false;
-  }
-  return (
-    (url.hostname === 'localhost' || url.hostname === '127.0.0.1') &&
-    url.pathname === KILO_WEB_CALLBACK_PATH &&
-    url.search === '' &&
-    url.hash === '' &&
-    url.href === redirectUri
-  );
+  return environment === 'development' && isKiloWebLoopbackRedirect(redirectUri);
 }

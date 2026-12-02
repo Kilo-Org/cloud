@@ -7,7 +7,7 @@ import {
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
-import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
+import getSignInCallbackUrl, { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 
 /**
@@ -19,11 +19,11 @@ import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 export default async function ReconnectPage({
   searchParams,
 }: {
-  searchParams: Promise<Record<string, string>>;
+  searchParams: Promise<NextAppSearchParams>;
 }) {
   const params = await searchParams;
   const callbackPath =
-    params.callbackPath !== undefined && isValidCallbackPath(params.callbackPath)
+    typeof params.callbackPath === 'string' && isValidCallbackPath(params.callbackPath)
       ? params.callbackPath
       : '/';
   if (utsBrowserSessionEnvironment() === null) redirect('/users/sign_in');
@@ -36,7 +36,9 @@ export default async function ReconnectPage({
     redirect('/users/sign_in');
   }
 
-  const startPath = `/api/auth/uts/start?${new URLSearchParams({ callbackPath })}`;
+  const startPath = `/api/auth/uts/start?${new URLSearchParams({
+    callbackPath: getSignInCallbackUrl(params),
+  })}`;
   return (
     <AuthPageLayout>
       <div className="mx-auto flex w-full max-w-sm flex-col items-center text-center">

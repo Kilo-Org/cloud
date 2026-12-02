@@ -95,6 +95,7 @@ import { hosted_domain_specials, SSO_SIGNIN_PATH } from '@kilocode/web-shared/li
 import { authFailureRedirectUrl, ssoSignInRedirectUrl } from '@/lib/auth/redirect-urls';
 import {
   guidedMigrationEnvironment,
+  guidedLegacyIntent,
   isGuidedLegacyReturn,
 } from '@/lib/auth/guided-migration-config';
 import { guidedMethodKey } from '@kilocode/web-shared/lib/uts-bff/guided-method-key';
@@ -1404,7 +1405,10 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       const openAiLink = scopedOpenAi ? browserAttempt?.openAiLink : undefined;
       const connectingOpenAi = openAiLink?.kind === 'connect';
       const redirectContext = await getSignInRedirectContext();
-      const movingAccount = isGuidedLegacyReturn(redirectContext.callbackPath);
+      const movingAccount =
+        isGuidedLegacyReturn(redirectContext.callbackPath) ||
+        (browserAttempt?.mode === 'migration' &&
+          guidedLegacyIntent(browserAttempt.returnPath)?.kind === 'previous');
       const redirectUrlForCode = (
         error: AuthErrorType,
         stepUpMethods?: readonly SignupStepUpMethod[]
@@ -1499,7 +1503,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             )
               return redirectUrlForCode('LINKING-FAILED');
           }
-        } else {
+        } else if (browserAttempt?.mode !== 'migration') {
           linkingSession = await getAccountLinkingSession(browserAttempt?.linkFingerprint);
           isAccountLinking =
             linkingSession && linkingSession.targetProvider === accountInfo.provider;

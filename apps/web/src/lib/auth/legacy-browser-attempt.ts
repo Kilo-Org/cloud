@@ -5,6 +5,7 @@ import type { NextAuthOptions } from 'next-auth';
 import type { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { guidedWorkosProfile } from '@/lib/auth/guided-migration-workos';
+import { guidedLegacyIntent } from './guided-migration-config';
 import {
   browserSessionResponse,
   browserSessionSetup,
@@ -82,14 +83,14 @@ const oauthStartSchema = z.strictObject({
   provider: oauthProviders,
   id: attemptIdSchema,
   returnPath: z.string().refine(value => safeReturnPath(value) !== null),
-  mode: z.enum(['issue', 'reauth', 'link']),
+  mode: z.enum(['issue', 'reauth', 'link', 'migration']),
   linkFingerprint: fingerprintSchema.optional(),
   openAiLink: openAiLinkSchema.optional(),
 });
 type OAuthStart = z.infer<typeof oauthStartSchema>;
 type OAuthAttempt = Pick<
   OAuthStart,
-  'id' | 'provider' | 'openAiLink' | 'returnPath' | 'linkFingerprint'
+  'id' | 'provider' | 'openAiLink' | 'returnPath' | 'linkFingerprint' | 'mode'
 >;
 
 const providerSchema = z.union([oauthProviders, credentialProviders]);
@@ -107,6 +108,7 @@ export const legacyBrowserFactsSchema = z.strictObject({
   githubMailboxProof: z.boolean().nullable(),
   utsImportObservation: z.unknown().optional(),
   returnPath: z.string(),
+  guidedProof: z.literal(true).optional(),
   scopedReauth: z.literal(true).optional(),
   guidedWorkosProfile: guidedWorkosProfile.optional(),
 });
@@ -185,6 +187,7 @@ export async function parkLegacyBrowserVerification(
     ...facts,
     returnPath: attempt.returnPath ?? facts.returnPath,
     ...(attempt.mode === 'reauth' ? { scopedReauth: true as const } : {}),
+    ...(attempt.mode === 'migration' ? { guidedProof: true as const } : {}),
   } satisfies LegacyBrowserFacts;
   if (attempt.savedStart !== null) {
     if (
@@ -439,6 +442,9 @@ async function runLegacyBrowserAttempt(
         body === null ? undefined : onlyString(body.getAll('callbackUrl')),
         setup.appOrigin
       );
+      if (mode === 'migration' && guidedLegacyIntent(returnPath)?.kind !== 'previous') {
+        return unavailable();
+      }
       const pendingLink = mode === 'link' ? await peekAccountLinkingSession() : undefined;
       if (mode === 'link') {
         if (pendingLink?.session.targetProvider !== provider) return unavailable();
@@ -576,10 +582,12 @@ async function runLegacyBrowserAttempt(
       const row = await readBrowserContinuation(correlation, 'oauth_start');
       if (row === undefined) return unavailable();
       const facts = oauthStartSchema.safeParse(row.facts);
-      if (!facts.success || facts.data.provider !== oauth.data || facts.data.mode !== mode)
-        return unavailable();
+      if (!facts.success || facts.data.provider !== oauth.data) return unavailable();
+      if (facts.data.mode === 'migration') {
+        if (guidedLegacyIntent(facts.data.returnPath)?.kind !== 'previous') return unavailable();
+      } else if (facts.data.mode !== mode) return unavailable();
       if (facts.data.openAiLink && !openai) return unavailable();
-      if (mode === 'link' && (openai ? !facts.data.openAiLink : !facts.data.linkFingerprint)) {
+      if (facts.data.mode === 'link' && (openai ? !facts.data.openAiLink : !facts.data.linkFingerprint)) {
         return unavailable();
       }
       oauthAttempt = facts.data;
@@ -604,6 +612,15 @@ async function runLegacyBrowserAttempt(
     } else {
       if (mode === 'link') return unavailable();
       if (!isOrigin || request.method !== 'POST') return unavailable();
+      if (mode === 'migration') {
+        if (provider !== 'email') return unavailable();
+        const form = await request.clone().formData().catch(() => null);
+        returnPath = legacyBrowserReturnPath(
+          form === null ? undefined : onlyString(form.getAll('callbackUrl')),
+          setup.appOrigin
+        );
+        if (!guidedLegacyIntent(returnPath)) return unavailable();
+      }
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
@@ -641,7 +658,7 @@ async function runLegacyBrowserAttempt(
       provider,
       returnPath,
       secure,
-      mode,
+      mode: oauthAttempt?.mode ?? mode,
       linkFingerprint: oauthAttempt?.linkFingerprint,
       openAiLink: oauthAttempt?.openAiLink,
     };

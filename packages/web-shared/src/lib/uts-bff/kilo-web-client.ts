@@ -137,6 +137,9 @@ export type KiloWebClient = {
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
 
+// Deploy Web before UTS; the previous issuer does not send the deadline.
+const BrowserMintResponseSchema = BrowserSessionTokenSchema.partial({ session_deadline: true });
+
 /** The clock-free order of a session's times, and its liveness by this server's clock. */
 function isUsableSession(session: BrowserSession): boolean {
   const now = Math.floor(Date.now() / 1000);
@@ -393,7 +396,7 @@ export function createKiloWebClient(config: {
             scope: UTS_BROWSER_SESSION_READ_SCOPE,
             resource: config.issuer,
           },
-          BrowserSessionTokenSchema
+          BrowserMintResponseSchema
         );
         if (answer.kind !== 'ok') return answer;
         return answer.value.scope === UTS_BROWSER_SESSION_READ_SCOPE
@@ -432,7 +435,7 @@ export function createKiloWebClient(config: {
             resource,
             ...(target.org === undefined ? {} : { org: target.org }),
           },
-          BrowserSessionTokenSchema
+          BrowserMintResponseSchema
         );
         if (answer.kind !== 'ok') return answer;
         return answer.value.scope === target.scope

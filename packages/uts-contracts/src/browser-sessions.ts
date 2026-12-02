@@ -192,11 +192,12 @@ export const BrowserSessionReadSchema = z
   .refine(ssoOnlyWithSso, SSO_RULE);
 export type BrowserSessionRead = z.infer<typeof BrowserSessionReadSchema>;
 
-/** `token` (200): one access token for one scope, no refresh members. */
+/** `token` (200): one access token and the effective session deadline in Unix seconds. */
 export const BrowserSessionTokenSchema = z.strictObject({
   access_token: z.string().min(1),
   token_type: z.literal('Bearer'),
   expires_in: z.number().int().positive(),
+  session_deadline: EpochSeconds,
   scope: UtsScopeSchema,
 });
 export type BrowserSessionToken = z.infer<typeof BrowserSessionTokenSchema>;

@@ -38,7 +38,7 @@ import {
 } from './client-auth';
 import type { Minted } from '../grants/store';
 import { WEB_MINT_CLIENT as WEB_CLIENT, type WebClientDeps } from './deps';
-import { invalidClient, sessionFields, webClientUnavailable } from './responses';
+import { invalidClient, invalidSession, sessionFields, webClientUnavailable } from './responses';
 import type { WebSession } from './store';
 
 /**
@@ -82,7 +82,13 @@ async function sessionGrant(
   // The code's own scopes, when the request names none, are checked here before signing.
   const stepUp = stepUpRefusal(minted.scopes, deps);
   if (stepUp !== null) return stepUp;
-  const signed = await signMinted(deps, WEB_CLIENT, session.sessionId, minted);
+  const signed = await signMinted(deps, WEB_CLIENT, session.sessionId, minted, {
+    nowMs: deps.now(),
+    deadlineSeconds: Math.floor(
+      Math.min(session.idleExpiresAt.getTime(), session.expiresAt.getTime()) / 1000
+    ),
+    ended: invalidSession,
+  });
   if (signed instanceof Response) return signed;
   return jsonResponse(
     {

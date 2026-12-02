@@ -20,7 +20,13 @@ function clientWith(environment: 'production' | 'development' | 'staging', fetch
 
 function answer(scope: string) {
   return Response.json(
-    { access_token: 'minted-token', token_type: 'Bearer', expires_in: 600, scope },
+    {
+      access_token: 'minted-token',
+      token_type: 'Bearer',
+      expires_in: 600,
+      session_deadline: 2_000_000_000,
+      scope,
+    },
     { headers: { 'Cache-Control': 'no-store' } }
   );
 }

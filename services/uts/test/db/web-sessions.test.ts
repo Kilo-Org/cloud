@@ -524,11 +524,25 @@ describe('read and token', () => {
       scopes: [SCOPE],
     });
     const after = await sessionRow(sessionId);
+    expect(minted).toMatchObject({ sessionDeadline: after.idle_expires_at });
     expect(after.idle_expires_at.getTime()).toBeGreaterThan(Date.now() + 13.9 * 86_400_000);
     expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
       grantType: 'browser_session',
       sessionId,
     });
+  });
+
+  it('caps the idle refresh and mint deadline at the absolute expiry', async () => {
+    const { sessionId, handle } = await webSession();
+    const { rows } = await owner.query<{ expires_at: Date }>(
+      `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '6 minutes',
+         idle_expires_at = now() + interval '15 seconds', expires_at = now() + interval '30 seconds'
+       WHERE id = $1 RETURNING expires_at`,
+      [sessionId]
+    );
+    expect(
+      await sessions.mint({ ...handleInput(handle), scope: SCOPE, stepUp: false, orgId: null })
+    ).toMatchObject({ outcome: 'issued', sessionDeadline: rows[0].expires_at });
   });
 
   it('refuses a step-up scope without a recent passkey and writes nothing', async () => {

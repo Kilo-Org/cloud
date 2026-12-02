@@ -122,7 +122,12 @@ async function mintSessionToken(
     sessions.mint({ ...input, scope: scope.data, stepUp: entry.stepUp, orgId })
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);
-  const signed = await signMinted(deps, client, result.sessionId, result);
+  const deadlineSeconds = Math.floor(result.sessionDeadline.getTime() / 1000);
+  const signed = await signMinted(deps, client, result.sessionId, result, {
+    nowMs: deps.now(),
+    deadlineSeconds,
+    ended: invalidSession,
+  });
   if (signed instanceof Response) return signed;
   const [claims] = signed.claims;
   return jsonResponse(
@@ -130,6 +135,7 @@ async function mintSessionToken(
       access_token: signed.tokens[0],
       token_type: 'Bearer',
       expires_in: claims.exp - claims.iat,
+      session_deadline: deadlineSeconds,
       scope: claims.scope,
     },
     200,

@@ -316,7 +316,7 @@ describe('Session Ingest personal browser deletion', () => {
   it.each([
     { label: 'a request-bound claim', claims: { req: 'req_fixture' } },
     { label: 'a bot claim', claims: { bot_user: true as const } },
-  ])('refuses %s on an otherwise valid delete bearer', async ({ claims }) => {
+  ])('refuses $label on an otherwise valid delete bearer', async ({ claims }) => {
     const id = await seedSession();
     const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
     const token = await fixture.mint({

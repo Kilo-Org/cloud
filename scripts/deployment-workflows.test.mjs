@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -1033,7 +1032,12 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
 test('Vercel callers do not forward repository deployment credentials', () => {
   for (const document of [production, redeploy, secureProxy]) {
     for (const [id, job] of Object.entries(document.jobs)) {
-      if (!/\/(decide-vercel-apps|stage-vercel-deployment|promote-vercel-deployment)\.yml$/.test(job.uses ?? '')) continue;
+      if (
+        !/\/(decide-vercel-apps|stage-vercel-deployment|promote-vercel-deployment)\.yml$/.test(
+          job.uses ?? ''
+        )
+      )
+        continue;
       assert.equal(job.with.use_sts, true, id);
       assert.equal(job.secrets, undefined, id);
     }

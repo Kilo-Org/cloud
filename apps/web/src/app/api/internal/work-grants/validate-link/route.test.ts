@@ -242,9 +242,8 @@ beforeAll(async () => {
   });
   // Load the route after Jest has installed the loopback deployment fixture.
   POST = (await import('./route')).POST;
-  const { verifyGitHubInstallationRepository } = await import(
-    '@/lib/integrations/platforms/github/adapter'
-  );
+  const { verifyGitHubInstallationRepository } =
+    await import('@/lib/integrations/platforms/github/adapter');
   githubAccess = jest.mocked(verifyGitHubInstallationRepository);
   githubAccess.mockResolvedValue(true);
 

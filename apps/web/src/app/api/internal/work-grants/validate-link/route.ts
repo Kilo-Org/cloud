@@ -339,7 +339,11 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
         ...(input.org === null ? {} : { organizationId: input.org }),
       }
     );
-    const access = await fetchGitLabProjectAccessLevel(token, String(match.gitLabProjectId), instanceUrl);
+    const access = await fetchGitLabProjectAccessLevel(
+      token,
+      String(match.gitLabProjectId),
+      instanceUrl
+    );
     return access !== null && access >= GITLAB_ACCESS_LEVELS.REPORTER;
   } catch (error) {
     if (

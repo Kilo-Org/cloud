@@ -11,7 +11,13 @@ import {
  * `/workloads/cloudflare-scim-sync`; `INTERNAL_API_SECRET` from `/shared`.
  * services/sts/policy/cloudflare-scim-sync.yaml grants all three.
  */
-export type ScimSyncSecretName = 'WORKOS_API_KEY' | 'WORKOS_CLIENT_ID' | 'INTERNAL_API_SECRET';
+const BINDINGS = {
+  WORKOS_API_KEY: 'WORKOS_API_KEY',
+  WORKOS_CLIENT_ID: 'WORKOS_CLIENT_ID',
+  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET',
+} as const;
+
+export type ScimSyncSecretName = keyof typeof BINDINGS;
 
 type StagingSecretBinding = string | { get(): Promise<string> };
 
@@ -33,8 +39,9 @@ export async function readScimSyncSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   if (env.ENVIRONMENT === 'staging') {
-    const value = env[name];
-    if (value === undefined) throw new Error(`${name} is not configured`);
+    const binding = BINDINGS[name];
+    const value = env[binding];
+    if (value === undefined) throw new Error(`${binding} is not configured`);
     return typeof value === 'string' ? value : value.get();
   }
 

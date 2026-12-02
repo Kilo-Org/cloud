@@ -376,9 +376,13 @@ const EXCEPTIONS = {
   },
   'packages/worker-utils/src/internal-service-receiver.ts': {
     reason:
-      'The shared internal-route STS receiver (design section 6.5, decision D59), gated by INTERNAL_CREDENTIAL_ACCEPT; its adopting Workers (session-sync, notifications, model-eval-ingest, security-auto-analysis, security-sync, webhook-agent-ingest) are the surfaces',
-    signals: { 'verify-library': 1 },
-    pins: ['export function createInternalServiceReceiver(', 'INTERNAL_CREDENTIAL_ACCEPT_MODES'],
+      'The shared internal-route STS receiver and bearer-scope hint use @kilocode/verify; the hint only selects a receiver, and that receiver verifies the token. Adopting Workers are the verification surfaces.',
+    signals: { 'verify-library': 2 },
+    pins: [
+      'export function createInternalServiceReceiver(',
+      'INTERNAL_CREDENTIAL_ACCEPT_MODES',
+      "export { inspectBearerScope, type BearerInspection } from '@kilocode/verify'",
+    ],
   },
   'packages/worker-utils/src/kilo-token-auth.ts': {
     reason: sharedWorker,

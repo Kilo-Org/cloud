@@ -251,8 +251,11 @@ nothing. The protected job uses GitHub OIDC to read its STS bundle, including
 `PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` from the CI-only secret folder. This account-owned
 token grants access to the existing `pages-dev` Worker only and is never written to the Worker.
 The activation policy marks `PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` in `localOnlySecrets`
-so a same-named `/shared` entry cannot supply the token. Enable the workflow only after its
-policy grant, the selected shared Infisical rows and the local token are in place.
+so a same-named `/shared` entry cannot supply the token. Leave `PAGES_SECRETS_SOURCE` unset until
+the STS policy grant is deployed, the selected shared Infisical rows and the local token are in
+place, and the GitHub environment `deploy-pages-dev` exists. Configure its deployment branch
+policy to allow only `main` and verify that rule in the environment settings before enabling the
+workflow.
 
 To rotate the exchange secret, set a new value in both places. Until both
 match, sign-in fails and nothing else changes.

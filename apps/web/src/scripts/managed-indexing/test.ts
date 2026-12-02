@@ -434,7 +434,7 @@ async function indexFiles(
   projectId: string,
   gitBranch: string,
   folderPath: string
-): Promise<{ uploadedPaths: string[]; probe: { query: string; filePath: string } | null }> {
+): Promise<{ uploadedPaths: string[]; probe: { query: string; filePaths: string[] } | null }> {
   const { organizationId, baseUrl, tokens } = auth;
   console.log('🚀 Starting code indexing...');
   console.log(`   Organization ID: ${organizationId}`);
@@ -553,15 +553,26 @@ async function indexFiles(
 
   const uploads = await Promise.all(uploadPromises);
   const failed = uploads.filter(upload => !upload.result.success);
-  let probe: { query: string; filePath: string } | null = null;
+  let probeSource: { query: string; fileHash: string } | null = null;
   for (const { relPath, result } of uploads) {
     if (!result.success) continue;
     // The hash of the bytes this upload sent; nothing here reads the file again.
     uploaded.push({ fileHash: result.fileHash, filePath: relPath });
-    if (probe === null && result.probe !== null) {
-      probe = { query: result.probe, filePath: relPath };
+    if (probeSource === null && result.probe !== null) {
+      probeSource = { query: result.probe, fileHash: result.fileHash };
     }
   }
+  // Any identical copy of the probe chunk is a hit for it, so the probe carries every
+  // uploaded path sharing its hash.
+  const probe =
+    probeSource === null
+      ? null
+      : {
+          query: probeSource.query,
+          filePaths: uploaded
+            .filter(({ fileHash }) => fileHash === probeSource.fileHash)
+            .map(({ filePath }) => filePath),
+        };
 
   console.log('');
   console.log(`📊 Indexing complete:`);
@@ -605,7 +616,7 @@ async function runSearches(
   organizationId: string | null,
   projectId: string,
   gitBranch: string,
-  probe: { query: string; filePath: string } | null,
+  probe: { query: string; filePaths: string[] } | null,
   baseUrl: string,
   authToken: string
 ): Promise<void> {
@@ -635,7 +646,7 @@ async function runSearches(
       );
       displaySearchResults('Fixture probe', probe.query, results);
       matchedProbeFile = results.some(
-        result => result.gitBranch === gitBranch && result.filePath === probe.filePath
+        result => result.gitBranch === gitBranch && probe.filePaths.includes(result.filePath)
       );
     } catch (error) {
       failures.push(`Fixture probe: ${error instanceof Error ? error.message : String(error)}`);

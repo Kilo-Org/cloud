@@ -74,16 +74,20 @@ afterEach(() => {
 type MockIndex = {
   branch: string;
   manifestFiles: Record<string, string>;
+  uploadedPaths: string[];
   searchBodies: Array<{ query?: string; preferBranch?: string; fallbackBranch?: string }>;
   deleteFilePaths: string[][];
 };
 
 /** A loopback stand-in for the five operations, its manifest keyed by content hash. */
-function mockIndexServer(
-  search: (index: MockIndex) => Response,
-  onUpload?: () => void
-): MockIndex {
-  const index: MockIndex = { branch: '', manifestFiles: {}, searchBodies: [], deleteFilePaths: [] };
+function mockIndexServer(search: (index: MockIndex) => Response, onUpload?: () => void): MockIndex {
+  const index: MockIndex = {
+    branch: '',
+    manifestFiles: {},
+    uploadedPaths: [],
+    searchBodies: [],
+    deleteFilePaths: [],
+  };
   globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     requestedUrls.push(url.toString());
@@ -113,6 +117,7 @@ function mockIndexServer(
       index.branch = gitBranch;
       // Hash-keyed like the real manifest: byte-identical files collapse to one entry.
       index.manifestFiles[fileHash] = filePath;
+      index.uploadedPaths.push(filePath);
       onUpload?.();
       return jsonResponse(200, { success: true, chunksProcessed: 1 });
     }
@@ -140,19 +145,17 @@ function mockIndexServer(
   return index;
 }
 
-/** A search answer matching one indexed fixture file on the branch it was uploaded to. */
+/** A search answer matching every indexed fixture file on the branch it was uploaded to. */
 function knownMatch(index: MockIndex): Response {
   return jsonResponse(
     200,
-    Object.values(index.manifestFiles)
-      .slice(0, 1)
-      .map(filePath => ({
-        filePath,
-        startLine: 1,
-        endLine: 1,
-        score: 0.9,
-        gitBranch: index.branch,
-      }))
+    index.uploadedPaths.map(filePath => ({
+      filePath,
+      startLine: 1,
+      endLine: 1,
+      score: 0.9,
+      gitBranch: index.branch,
+    }))
   );
 }
 

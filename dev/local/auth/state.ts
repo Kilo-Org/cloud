@@ -72,7 +72,6 @@ export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, 
 }
 
 function syntheticValue(name: string): string {
-  if (name === 'UTS_KILO_WEB_CLIENT_KEY') return JSON.stringify(localWebJwk());
   if (LOCAL_ENVELOPE_KEY_SPECS.some(spec => spec.privateKeyEnv === name))
     return generateEnvelopeKeypair().privateKey;
   if (name === 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY') return randomBytes(32).toString('base64');
@@ -95,10 +94,9 @@ export function localFixtureValues(
       Object.fromEntries(
         secrets.map(name => [
           name,
-          readFileSync(
-            privateFile(`${workload}.${name}`, () => syntheticValue(name)),
-            'utf8'
-          ),
+          name === 'UTS_KILO_WEB_CLIENT_KEY'
+            ? JSON.stringify(localWebJwk())
+            : readFileSync(privateFile(`${workload}.${name}`, () => syntheticValue(name)), 'utf8'),
         ])
       ),
     ])

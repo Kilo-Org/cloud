@@ -31,6 +31,12 @@ const bundleBody = z
   .object({ secrets: z.record(z.string(), z.unknown()) })
   .parse(await bundle.json());
 assert.deepEqual(Object.keys(bundleBody.secrets), ['UTS_KILO_WEB_CLIENT_KEY']);
+const signingKey = z.string().parse(bundleBody.secrets.UTS_KILO_WEB_CLIENT_KEY);
+assert(
+  z.object({ alg: z.literal('EdDSA'), use: z.literal('sig') }).safeParse(JSON.parse(signingKey))
+    .success,
+  'local STS serves the canonical Web signing key metadata'
+);
 console.log('local STS bundle: 200, only Web workload grant');
 
 const mint = await post(`${stsOrigin}/v1/token`, web, {

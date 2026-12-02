@@ -1,3 +1,5 @@
+import { RoutingUsageMetadataSchema } from './routing-metadata';
+export * from './routing-metadata';
 import {
   ABUSE_CLASSIFICATION,
   GatewayApiKindSchema,
@@ -69,6 +71,7 @@ const CoreUsageSchema = z.object({
 });
 
 const UsageMetadataSchema = z.object({
+  ...RoutingUsageMetadataSchema.shape,
   id: z.string(),
   message_id: z.string(),
   created_at: z.iso.datetime(),

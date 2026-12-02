@@ -69,6 +69,7 @@ beforeAll(async () => {
       deletion_completed_at timestamptz,
       runtime_locations jsonb NOT NULL DEFAULT '[]'::jsonb,
       deletion_manifest jsonb,
+      deletion_sole_root_session_id text,
       deleted_session_ids text[] NOT NULL DEFAULT '{}'::text[]
     );
     CREATE TEMP TABLE cli_sessions_v2 (

@@ -6,6 +6,7 @@ import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
+  credentialUnreadableResponse,
   extractHeaderAndLimitLength,
   inferenceProvidersNotAllowedResponse,
   makeErrorReadable,
@@ -218,7 +219,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     : undefined;
   // System One is served by OpenRouter, and by the Vercel AI Gateway when the owner's key or the
   // organization's gateway settings route it there. Models only Vercel serves are not supported.
-  const route = await resolveEmbeddingOrDecisionRoute({
+  const resolvedRoute = await resolveEmbeddingOrDecisionRoute({
     requestedModel: resolvedModel,
     modelType: 'evaluation',
     user,
@@ -230,6 +231,8 @@ export async function handleSystemOneRequest(request: NextRequest) {
         : organizationDecision?.eligibleProviderRoutes,
     openRouterDisabled: gatewaySettings.openRouterDisabled,
   });
+  if ('kind' in resolvedRoute) return credentialUnreadableResponse('byok');
+  const route = resolvedRoute;
   const gatewayRejection = gatewaySettingsRejection(gatewaySettings, route);
   if (gatewayRejection) return gatewayRejection;
   const dataRegion = getRouteInferenceRegion(gatewaySettings, route);

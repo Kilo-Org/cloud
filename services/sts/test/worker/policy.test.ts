@@ -1792,7 +1792,7 @@ describe('the shipped kilo-mcp policy', () => {
   });
 
   it.each(STS_ENVIRONMENTS)(
-    'admits exchange only from the exact enrolled Workers in %s',
+    'limits STS exchange enrollment to the exact Workers in %s; UTS admission is separate',
     environment => {
       const exchangeCallers = policyIndex
         .forEnvironment(environment)

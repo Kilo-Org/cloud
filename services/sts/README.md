@@ -2759,3 +2759,21 @@ STS revoke; that live leases keep their sessions through several sweeps; that th
 `app_pool`, `postgres` and a dropped role that was never a lease survive every sweep; that a
 paused replica gives a `failed` row and its return an `ended` row with `afterFailures`; and that
 no sweep row or log line carries a lease username, a password or a host.
+
+### Signed JWKS snapshot signer migration
+
+Deploy the key-set object with `signSnapshot` while `JWKS_SNAPSHOT_SIGNER` is
+unset (`worker`). Once that version serves all traffic, deploy the reviewed
+configuration change to `JWKS_SNAPSHOT_SIGNER=key-set`. Keep the bootstrap
+secret until a serving snapshot verifies against the existing public pin and
+the observation window is clean. The key-set object refuses to persist a
+bootstrap key that does not match `JWKS_SNAPSHOT_PUBLIC_KEY`. The HTTP route
+returns an unavailable response if the selected key-set object cannot sign;
+it does not automatically fall back to signing in the HTTP Worker.
+
+If the first key-set request refuses the bootstrap, restore `worker` mode in
+configuration before removing the bootstrap binding. Compare the configured
+public key against the verifier's existing pin and restore the matching
+private key using the approved secret workflow. Do not change the verifier pin
+to match an accidental replacement. A rejected bootstrap import writes no
+key, so correcting the binding and switching back to `key-set` is sufficient.

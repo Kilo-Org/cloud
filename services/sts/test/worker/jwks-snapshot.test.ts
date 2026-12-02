@@ -58,6 +58,7 @@ async function snapshot(overrides: Partial<Env> = {}): Promise<Response> {
     {
       ...env,
       JWKS_SNAPSHOT_KEY_VERSION: KEY_VERSION,
+      JWKS_SNAPSHOT_SIGNER: 'key-set',
       ...overrides,
     },
     createExecutionContext()
@@ -150,6 +151,29 @@ describe('signed key-set snapshot', () => {
       const response = await snapshot({ JWKS_SNAPSHOT_KEY_VERSION: version });
       expect(response.status).toBe(404);
     }
+  });
+
+  it('keeps serving the Worker signature before cutover and refuses a failed signer RPC after cutover', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(TokenKeySetDO.prototype, 'signSnapshot').mockRejectedValue(
+      new TypeError('No such method')
+    );
+    const credentials = { JWKS_SNAPSHOT_SIGNING_KEY_PKCS8: signing.pkcs8 };
+    const before = await snapshot({ ...credentials, JWKS_SNAPSHOT_SIGNER: undefined });
+    expect(before.status).toBe(200);
+    expect((await payloadOf(await before.text())).payload.key_version).toBe(KEY_VERSION);
+    const after = await snapshot(credentials);
+    expect(after.status).toBe(503);
+  });
+
+  it('reuses a fresh signature for the same version and revocations only', async () => {
+    const current = await authoritative(unusedKid());
+    const first = await (await snapshot()).text();
+    expect(await (await snapshot()).text()).toBe(first);
+    const revoked = current[0].kid;
+    const changed = await snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked });
+    const { payload } = await payloadOf(await changed.text());
+    expect(payload.jwks.keys.map(key => key.kid)).not.toContain(revoked);
   });
 
   it('answers 503 when the enabled route has no signing key', async () => {

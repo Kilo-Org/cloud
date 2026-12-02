@@ -205,3 +205,19 @@ it('leaves the existing sender untouched with the selector unset', async () => {
   expect(lookupBotGrant).not.toHaveBeenCalled();
   expect(net).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['slack', 'SLACK_BOT_CLOUD_AGENT_TOKEN_ISSUER'],
+  ['github', 'GITHUB_BOT_CLOUD_AGENT_TOKEN_ISSUER'],
+  ['discord', 'DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER'],
+] as const)('refuses an explicitly empty %s selector instead of restoring legacy', async (platform, selector) => {
+  process.env[selector] = '';
+  const net = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('unexpected HTTP request'));
+  await expect(
+    botCloudAgentToken({ ...binding, platform, operation: 'launch' })
+  ).rejects.toThrow('unavailable');
+  expect(lookupBotGrant).not.toHaveBeenCalled();
+  expect(net).not.toHaveBeenCalled();
+});

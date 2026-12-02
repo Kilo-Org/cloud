@@ -28,6 +28,8 @@ const mockRunSessionToCompletion = jest.fn<(input: RunSessionInput) => Promise<R
 const mockGetGitHubTokenForUser = jest.fn<() => Promise<string | undefined>>();
 const mockGetGitHubTokenForOrganization = jest.fn<() => Promise<string | undefined>>();
 let mockDiscordContextForPrompt = '';
+const mockBotCloudAgentToken = jest.fn<(input: unknown) => Promise<string | null>>();
+const mockDiscordBotConsentUrl = jest.fn<(input: unknown) => Promise<string>>();
 
 // Factories delegate through lazy wrappers so the hoisted `jest.mock` calls do
 // not read the mock constants before this module initializes them.
@@ -47,6 +49,22 @@ jest.mock('@/lib/cloud-agent-next/run-session', () => ({
 jest.mock('@/lib/cloud-agent/github-integration-helpers', () => ({
   getGitHubTokenForUser: () => mockGetGitHubTokenForUser(),
   getGitHubTokenForOrganization: () => mockGetGitHubTokenForOrganization(),
+}));
+
+jest.mock('@/lib/bot/cloud-agent-authorization', () => {
+  class BotCloudAgentReconnectRequired extends Error {
+    constructor() {
+      super('Reconnect your Kilo account for this installation, then mention Kilo again.');
+    }
+  }
+  return {
+    BotCloudAgentReconnectRequired,
+    botCloudAgentToken: (input: unknown) => mockBotCloudAgentToken(input),
+  };
+});
+
+jest.mock('@/lib/discord-bot/discord-bot-consent', () => ({
+  discordBotConsentUrl: (input: unknown) => mockDiscordBotConsentUrl(input),
 }));
 
 const CONNECTED_REPOSITORY = 'kilo-test/connected-repo';
@@ -169,6 +187,10 @@ describe('processDiscordBotMessage session start authorization', () => {
     });
     mockGetGitHubTokenForUser.mockResolvedValue('github-installation-token');
     mockGetGitHubTokenForOrganization.mockResolvedValue('github-installation-token');
+    mockBotCloudAgentToken.mockResolvedValue(null);
+    mockDiscordBotConsentUrl.mockResolvedValue(
+      'https://app.example.test/api/discord/bot-consent?state=fixture'
+    );
 
     installationOwner = await insertTestUser();
     guildId = await createDiscordInstallation(installationOwner.id);
@@ -364,6 +386,87 @@ describe('processDiscordBotMessage session start authorization', () => {
       createdOnPlatform: 'discord',
     });
     expect(result.cloudAgentSessionId).toBe('cloud-session-1');
+  });
+
+  async function makeOrganizationOwned() {
+    const organization = await createTestOrganization(
+      'Discord workspace',
+      installationOwner.id,
+      0
+    );
+    await db
+      .update(platform_integrations)
+      .set({ owned_by_user_id: null, owned_by_organization_id: organization.id })
+      .where(eq(platform_integrations.owned_by_user_id, installationOwner.id));
+    return organization;
+  }
+
+  it('signs the stream ticket for the linked human on a UTS organization launch', async () => {
+    const organization = await makeOrganizationOwned();
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    mockBotCloudAgentToken.mockResolvedValue('uts-fixture-token');
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(result.response).toBe('The session finished.');
+    const [sessionInput] = mockRunSessionToCompletion.mock.calls[0];
+    expect(sessionInput.ticketPayload).toEqual({
+      userId: installationOwner.id,
+      organizationId: organization.id,
+    });
+  });
+
+  it('keeps the bot account as the stream ticket subject on a legacy organization launch', async () => {
+    const organization = await makeOrganizationOwned();
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(result.response).toBe('The session finished.');
+    const [sessionInput] = mockRunSessionToCompletion.mock.calls[0];
+    expect(sessionInput.ticketPayload).toEqual({
+      userId: generateBotUserId(organization.id, 'discord-bot'),
+      organizationId: organization.id,
+    });
+  });
+
+  it('issues the installation-bound consent link when no installation grant exists', async () => {
+    const { BotCloudAgentReconnectRequired } = await import('@/lib/bot/cloud-agent-authorization');
+    const discordUserId = nextSnowflake();
+    await linkDiscordAccount(installationOwner.id, discordUserId);
+    mockBotCloudAgentToken.mockRejectedValue(new BotCloudAgentReconnectRequired());
+
+    const result = await processDiscordBotMessage(
+      `Change something in ${CONNECTED_REPOSITORY}`,
+      guildId,
+      eventContext(discordUserId)
+    );
+
+    expect(result.response).toContain(
+      'https://app.example.test/api/discord/bot-consent?state=fixture'
+    );
+    expect(mockDiscordBotConsentUrl.mock.calls).toEqual([
+      [
+        {
+          guildId,
+          integrationId: expect.any(String),
+          organizationId: null,
+          subject: installationOwner.id,
+          providerAccountId: discordUserId,
+        },
+      ],
+    ]);
+    expect(mockRunSessionToCompletion).not.toHaveBeenCalled();
   });
 
   it.each(['user', 'org'] as const)(

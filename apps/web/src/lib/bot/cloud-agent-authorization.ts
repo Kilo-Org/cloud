@@ -70,8 +70,10 @@ export async function botCloudAgentToken(input: {
   const { platform, integrationId, providerAccountId, subject, organizationId, operation } = input;
   if (platform !== 'slack' && platform !== 'github' && platform !== 'discord') return null;
   const config = sessions[platform];
-  const mode = getEnvVariable(config.selector);
-  if (mode === '') return null;
+  // Read the selector directly: `getEnvVariable` collapses an explicitly
+  // configured empty value and an absent one, but only absence keeps legacy.
+  const mode = process.env[config.selector];
+  if (mode === undefined) return null;
   if (mode !== 'uts' || (process.env.KILO_STS_WORKLOAD ?? 'web') !== 'web') {
     throw unavailable();
   }

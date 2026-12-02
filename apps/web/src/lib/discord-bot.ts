@@ -47,6 +47,7 @@ import {
   botCloudAgentToken,
   BotCloudAgentReconnectRequired,
 } from '@/lib/bot/cloud-agent-authorization';
+import { discordBotConsentUrl } from '@/lib/discord-bot/discord-bot-consent';
 
 // Version string for API requests
 const DISCORD_BOT_VERSION = '5.0.0';
@@ -183,7 +184,12 @@ async function spawnCloudAgentSession(
   owner: Owner,
   model: string,
   ticketUserId: string,
-  sessionRequester: { discordUserId: string; kiloUserId: string; integrationId: string },
+  sessionRequester: {
+    discordUserId: string;
+    kiloUserId: string;
+    integrationId: string;
+    guildId: string;
+  },
   requesterInfo?: DiscordRequesterInfo
 ): Promise<{ response: string; sessionId?: string }> {
   console.log(
@@ -223,6 +229,7 @@ async function spawnCloudAgentSession(
   }
 
   let authToken: string;
+  let ticketSubject = ticketUserId;
   try {
     const utsToken = await botCloudAgentToken({
       platform: 'discord',
@@ -234,6 +241,9 @@ async function spawnCloudAgentSession(
     });
     if (utsToken) {
       authToken = utsToken;
+      // The receiver registers a UTS session under the linked human, so the
+      // stream ticket must name that subject, not the bot account.
+      ticketSubject = sessionRequester.kiloUserId;
     } else {
       const user = await findUserById(ticketUserId);
       if (!user) {
@@ -249,7 +259,21 @@ async function spawnCloudAgentSession(
     }
   } catch (error) {
     if (error instanceof BotCloudAgentReconnectRequired) {
-      return { response: DISCORD_SESSION_DENIAL_MESSAGES.unlinked_account };
+      try {
+        const consentUrl = await discordBotConsentUrl({
+          guildId: sessionRequester.guildId,
+          integrationId: sessionRequester.integrationId,
+          organizationId: kilocodeOrganizationId ?? null,
+          subject: sessionRequester.kiloUserId,
+          providerAccountId: sessionRequester.discordUserId,
+        });
+        return {
+          response: `Reconnect your Kilo account for this Discord server: ${consentUrl}\nThen mention Kilo again.`,
+        };
+      } catch (consentError) {
+        console.error('[DiscordBot] Failed to issue the bot consent link:', consentError);
+        return { response: DISCORD_SESSION_DENIAL_MESSAGES.unlinked_account };
+      }
     }
     throw error;
   }
@@ -291,7 +315,7 @@ async function spawnCloudAgentSession(
       createdOnPlatform: 'discord',
     },
     ticketPayload: {
-      userId: ticketUserId,
+      userId: ticketSubject,
       organizationId: owner.type === 'org' ? owner.id : undefined,
     },
     logPrefix: '[DiscordBot]',
@@ -462,6 +486,7 @@ export async function processDiscordBotMessage(
           discordUserId: authorization.discordUserId,
           kiloUserId: authorization.kiloUserId,
           integrationId: installation.id,
+          guildId,
         },
         requesterInfo
       );

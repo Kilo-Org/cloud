@@ -264,9 +264,9 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
 /**
  * One receiving edge: its switch, how its legacy credential travels and the grants STS policy
  * gives its senders.
- * - `switch`: the Vercel variable. Absent, empty or `legacy` keeps only the route's legacy check,
- *   exactly as before, with no STS work; `dual` also accepts an STS token; `sts` accepts only
- *   the token. Any other value refuses every request with 503.
+ * - `switch`: when omitted the edge requires an STS token. If defined, an unset variable, an
+ *   empty value or `legacy` keeps only the route's legacy check; `dual` also accepts an STS
+ *   token; `sts` accepts only the token. Any other value refuses every request with 503.
  * - `legacyHeaders`: every header the route's legacy check reads.
  * - `bearerSecret`: the legacy secret travels as `Authorization: Bearer <secret>`, the header an
  *   STS token uses too. Under `dual` the route's legacy check runs first on every bearer and an
@@ -277,7 +277,7 @@ type ReceiverMode = 'legacy' | 'dual' | 'sts';
  * the per-resource callback capability (M190).
  */
 type ReceiverEdge = {
-  switch: string;
+  switch?: string;
   legacyHeaders: readonly string[];
   bearerSecret?: true;
   grants: readonly [ServiceGrant, ...ServiceGrant[]];
@@ -354,8 +354,7 @@ const RECEIVER_EDGES = {
     grants: [{ scope: WEB_USAGE_RECEIPTS_READ, ...BENCHMARK }],
   },
   claude_billing_payer_state: {
-    switch: 'CLAUDE_BILLING_PAYER_STATE_RECEIVER_AUTH',
-    legacyHeaders: SECRET_HEADERS,
+    legacyHeaders: [],
     grants: [
       { scope: WEB_CLAUDE_BILLING_PAYER_STATE_READ, workload: 'ai-gateway', caller: 'ai-gateway' },
     ],
@@ -451,6 +450,7 @@ export const SECURITY_NOTIFICATIONS_SCOPES = {
 export type InternalServiceCaller = { credential: 'legacy' } | { credential: 'sts'; scope: string };
 
 function receiverMode(edge: ReceiverEdge): ReceiverMode | null {
+  if (edge.switch === undefined) return 'sts';
   const value = process.env[edge.switch];
   if (value === undefined || value === '' || value === 'legacy') return 'legacy';
   return value === 'dual' || value === 'sts' ? value : null;
@@ -588,9 +588,9 @@ export function authorizeInternalRouteRequest(
 
 /**
  * The RFC 9728 metadata of `<origin>/api/internal`, the document every receiver edge's challenge
- * names: this deployment's STS issuer and the scopes of the edges whose switch is `dual` or `sts`.
- * A plain 404 while no edge accepts STS tokens or the deployment has no STS environment, issuer and
- * canonical origin. It reads configuration only: no request value, secret or key set.
+ * names: this deployment's STS issuer and the scopes the receiver admits. A plain 404 when
+ * the deployment has no STS environment, issuer and canonical origin. It reads configuration
+ * only: no request value, secret or key set.
  */
 export async function internalServiceResourceMetadata(): Promise<Response> {
   const notFound = new Response(null, { status: 404 });
@@ -599,7 +599,6 @@ export async function internalServiceResourceMetadata(): Promise<Response> {
     const mode = receiverMode(edge);
     if (mode === 'dual' || mode === 'sts') for (const grant of edge.grants) scopes.add(grant.scope);
   }
-  if (scopes.size === 0) return notFound;
   const deployment = await webStsDeployment();
   if (deployment === null) return notFound;
   return Response.json(

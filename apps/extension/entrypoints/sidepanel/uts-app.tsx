@@ -127,6 +127,13 @@ type OwnerRead =
   | { readonly kind: 'grant'; readonly owner: AccountGrant | null }
   | { readonly kind: 'unreadable' };
 
+/* A successful read of `null` is the only proof that no transition is pending. */
+const readPendingIntent = (): Promise<CleanupIntent | null | 'unreadable'> =>
+  readPendingCleanup(storage).then(
+    (stored): CleanupIntent | null => stored,
+    (): 'unreadable' => 'unreadable'
+  );
+
 const signedInGrantId = (state: ViewState): string =>
   state.kind === 'signedIn' ? state.grant.grantId : '';
 
@@ -328,15 +335,12 @@ export function UtsApp({
    */
   const runBarrier = useCallback(
     async (intent: CleanupIntent, next: AccountState | null): Promise<boolean> => {
-      const read = await readPendingCleanup(storage).then(
-        (stored): CleanupIntent | 'unreadable' => stored ?? intent,
-        (): 'unreadable' => 'unreadable'
-      );
-      if (read === 'unreadable') {
+      const stored = await readPendingIntent();
+      if (stored === 'unreadable') {
         update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
         return false;
       }
-      const active = read;
+      const active = stored ?? intent;
       update({ intent: active, kind: 'cleaning', retry: next });
       try {
         await markCleanup(storage, active);
@@ -443,10 +447,8 @@ export function UtsApp({
           return;
         }
         await withStoresLock(async () => {
-          let pending: CleanupIntent | null;
-          try {
-            pending = await readPendingCleanup(storage);
-          } catch {
+          const pending = await readPendingIntent();
+          if (pending === 'unreadable') {
             update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
             return;
           }
@@ -596,24 +598,19 @@ export function UtsApp({
       let proceed = false;
       try {
         await withStoresLock(async () => {
-          let pending: CleanupIntent | null;
-          try {
-            pending = await readPendingCleanup(storage);
-          } catch {
+          const pending = await readPendingIntent();
+          if (pending === 'unreadable') {
             update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
             return;
           }
           if (pending !== null && !(await runBarrier(pending, null))) {
             return;
           }
-          let remaining: CleanupIntent | null;
-          try {
-            remaining = await readPendingCleanup(storage);
-          } catch {
-            update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
-            return;
-          }
+          const remaining = await readPendingIntent();
           if (remaining !== null) {
+            if (remaining === 'unreadable') {
+              update({ action: 'resume', canSignOut: false, kind: 'unavailable' });
+            }
             return;
           }
           proceed = true;

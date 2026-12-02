@@ -3140,16 +3140,24 @@ export const kiloclawRouter = createTRPCRouter({
     if (instances.length === 0) return [];
     const admit = await prepareClawBrowserGrant(ctx);
     const eligible = admit
-      ? (await Promise.all(instances.map(async instance => {
-          if (instance.organizationId === null) return instance;
-          try {
-            await ensureMemberOrganizationAccess(ctx.user, instance.organizationId);
-            return instance;
-          } catch (error) {
-            if (error instanceof TRPCError && (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND')) return null;
-            throw error;
-          }
-        }))).filter(instance => instance !== null)
+      ? (
+          await Promise.all(
+            instances.map(async instance => {
+              if (instance.organizationId === null) return instance;
+              try {
+                await ensureMemberOrganizationAccess(ctx.user, instance.organizationId);
+                return instance;
+              } catch (error) {
+                if (
+                  error instanceof TRPCError &&
+                  (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND')
+                )
+                  return null;
+                throw error;
+              }
+            })
+          )
+        ).filter(instance => instance !== null)
       : instances;
 
     // Build org name map for instances that belong to organizations
@@ -3183,7 +3191,12 @@ export const kiloclawRouter = createTRPCRouter({
             botEmoji = workerStatus.botEmoji;
           }
         } catch (error) {
-          if (admit && error instanceof TRPCError && (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND')) return null;
+          if (
+            admit &&
+            error instanceof TRPCError &&
+            (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND')
+          )
+            return null;
           // Keep metadata for other authorized rows when status is unavailable.
         }
         return {

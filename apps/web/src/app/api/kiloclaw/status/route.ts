@@ -46,7 +46,10 @@ export async function GET(request: Request) {
     const requestedOrg = header ?? organizationId;
     if (requestedOrg !== undefined) {
       const org = OrganizationId.safeParse(requestedOrg);
-      if (!org.success || (organizationId !== undefined && organizationId.toLowerCase() !== org.data)) {
+      if (
+        !org.success ||
+        (organizationId !== undefined && organizationId.toLowerCase() !== org.data)
+      ) {
         return reply({ error: 'KiloClaw access denied' }, 403);
       }
       organizationId = org.data;
@@ -74,12 +77,16 @@ export async function GET(request: Request) {
       return reply(await new KiloClawInternalClient().getStatus(user.id, instance.id));
     }
     if (senderMode !== undefined && senderMode !== '' && senderMode !== 'legacy') {
-      return reply(await new KiloClawInternalClient().getStatus(user.id, workerInstanceId(instance)));
+      return reply(
+        await new KiloClawInternalClient().getStatus(user.id, workerInstanceId(instance))
+      );
     }
 
     const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.fiveMinutes });
     const client = new KiloClawUserClient(token);
-    return reply(await client.getStatus({ userId: user.id, instanceId: workerInstanceId(instance) }));
+    return reply(
+      await client.getStatus({ userId: user.id, instanceId: workerInstanceId(instance) })
+    );
   } catch (error) {
     if (error instanceof TRPCError) {
       if (error.code === 'UNAUTHORIZED' || error.code === 'FORBIDDEN') {
@@ -91,6 +98,9 @@ export async function GET(request: Request) {
       }
     }
     const status = error instanceof KiloClawApiError ? error.statusCode : 502;
-    return reply({ error: 'KiloClaw request failed' }, armedBrowser && status === 401 ? 403 : status);
+    return reply(
+      { error: 'KiloClaw request failed' },
+      armedBrowser && status === 401 ? 403 : status
+    );
   }
 }

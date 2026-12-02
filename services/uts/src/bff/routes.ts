@@ -277,7 +277,10 @@ export async function handleBrowserSessionRequest(
       return oauthError('invalid_request', 400, 'session_handle is required once');
     }
     const handleHash = await sha256(handle.data);
-    if (pathname !== UTS_BROWSER_SESSION_END_PATH && pathname !== UTS_BROWSER_SESSION_END_ALL_PATH) {
+    if (
+      pathname !== UTS_BROWSER_SESSION_END_PATH &&
+      pathname !== UTS_BROWSER_SESSION_END_ALL_PATH
+    ) {
       const retryAfter = handleRetryAfter(
         deps.windows,
         Buffer.from(handleHash).toString('base64url'),

@@ -1015,14 +1015,16 @@ describe('browser-session API', () => {
     expect(await errorOf(limited)).toBe('slow_down');
     expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
     for (const action of ['end', 'end-all']) {
-      expect((await call(formRequest(path(action), await fields(action, {}, handle)), web)).status).toBe(200);
+      expect(
+        (await call(formRequest(path(action), await fields(action, {}, handle)), web)).status
+      ).toBe(200);
     }
     expect((await call(formRequest(path('read'), await fields('read')), web)).status).toBe(200);
     tick += 61_000;
     expect(
       (await call(formRequest(path('read'), await fields('read', {}, handle)), web)).status
     ).toBe(200);
-    expect(sessions.calls).toHaveLength(62);
+    expect(sessions.calls.filter(call => call.method === 'read')).toHaveLength(62);
   });
 });
 

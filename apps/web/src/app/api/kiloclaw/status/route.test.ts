@@ -22,17 +22,31 @@ jest.mock('jose', () => ({
   ...jest.requireActual('jose'),
   createRemoteJWKSet: () => () => mockPublicKey,
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ NEXTAUTH_URL: 'http://localhost:3000' }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: (...args: unknown[]) => mockAuth(...args) }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({ readBrowserAuthority: (...args: unknown[]) => mockAuthority(...args) }));
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  NEXTAUTH_URL: 'http://localhost:3000',
+}));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromAuth: (...args: unknown[]) => mockAuth(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  readBrowserAuthority: (...args: unknown[]) => mockAuthority(...args),
+}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: () => ({ issuer: 'http://localhost:8800', environment: 'development', client: { mintClawGrant: mockMint, readSession: mockRead } }),
-  decodeBrowserSessionCookie: (value: string) => value === 'selected-credential' ? { handle: 'selected-handle', binding: 'none' } : null,
+  browserSessionSetup: () => ({
+    issuer: 'http://localhost:8800',
+    environment: 'development',
+    client: { mintClawGrant: mockMint, readSession: mockRead },
+  }),
+  decodeBrowserSessionCookie: (value: string) =>
+    value === 'selected-credential' ? { handle: 'selected-handle', binding: 'none' } : null,
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: (...args: unknown[]) => mockMember(...args),
 }));
-jest.mock('@/lib/auth/kilo-token-signing', () => ({ generateApiToken: (...args: unknown[]) => mockLegacyMint(...args), TOKEN_EXPIRY: { fiveMinutes: 300 } }));
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateApiToken: (...args: unknown[]) => mockLegacyMint(...args),
+  TOKEN_EXPIRY: { fiveMinutes: 300 },
+}));
 jest.mock('@/lib/kiloclaw/instance-registry', () => ({
   getActiveInstance: (...args: unknown[]) => mockPersonalInstance(...args),
   getActiveOrgInstance: (...args: unknown[]) => mockOrgInstance(...args),
@@ -42,10 +56,14 @@ jest.mock('@/lib/kiloclaw/instance-registry', () => ({
 jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
   KILOCLAW_READ_SENDER_AUTH: 'KILOCLAW_READ_SENDER_AUTH',
   KiloClawApiError: class extends Error {},
-  KiloClawInternalClient: class { getStatus = mockWorker; },
+  KiloClawInternalClient: class {
+    getStatus = mockWorker;
+  },
 }));
 jest.mock('@/lib/kiloclaw/kiloclaw-user-client', () => ({
-  KiloClawUserClient: class { getStatus = mockLegacyWorker; },
+  KiloClawUserClient: class {
+    getStatus = mockLegacyWorker;
+  },
 }));
 
 const actor = 'claw-test-actor';
@@ -55,33 +73,61 @@ const instance = { id: randomUUID(), userId: actor, organizationId: org, sandbox
 const target = { scope: CLAW_STATUS_READ_SCOPE, claw_instance: instance.id, org };
 const live = { kind: 'ok', value: { session_id: sessionId, subject: actor, amr: ['oauth'] } };
 const browserAuth = {
-  user: { id: actor }, authFailedResponse: null, credential: 'uts_session',
-  webSessionId: sessionId, webSessionPepper: null, scopedUtsBrowserSession: true,
+  user: { id: actor },
+  authFailedResponse: null,
+  credential: 'uts_session',
+  webSessionId: sessionId,
+  webSessionPepper: null,
+  scopedUtsBrowserSession: true,
 };
 
 function request(organization = org, bearer = false) {
-  return new Request('http://localhost:3000/api/kiloclaw/status', { headers: {
-    [ORGANIZATION_ID_HEADER]: organization,
-    ...(bearer ? { authorization: 'Bearer legacy-fixture' } : { cookie: 'web-authority=selected' }),
-  } });
+  return new Request('http://localhost:3000/api/kiloclaw/status', {
+    headers: {
+      [ORGANIZATION_ID_HEADER]: organization,
+      ...(bearer
+        ? { authorization: 'Bearer legacy-fixture' }
+        : { cookie: 'web-authority=selected' }),
+    },
+  });
 }
 
 async function grant(overrides: Record<string, unknown> = {}) {
   const now = Math.floor(Date.now() / 1000);
   const value = await new SignJWT({
-    ...target, iss: 'http://localhost:8800', aud: 'kilo-api', env: 'development',
-    sub: actor, sid: sessionId, client_id: 'kilo-web', jti: randomUUID(),
-    iat: now, exp: now + 15, ...overrides,
-  }).setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' }).sign(privateKey);
+    ...target,
+    iss: 'http://localhost:8800',
+    aud: 'kilo-api',
+    env: 'development',
+    sub: actor,
+    sid: sessionId,
+    client_id: 'kilo-web',
+    jti: randomUUID(),
+    iat: now,
+    exp: now + 15,
+    ...overrides,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' })
+    .sign(privateKey);
   return { kind: 'ok', value: { access_token: value } };
 }
 
-beforeAll(async () => { ({ privateKey, publicKey: mockPublicKey } = await generateKeyPair('EdDSA')); });
+beforeAll(async () => {
+  ({ privateKey, publicKey: mockPublicKey } = await generateKeyPair('EdDSA'));
+});
 beforeEach(() => {
   jest.resetAllMocks();
-  jest.replaceProperty(process, 'env', { ...process.env, KILOCLAW_BROWSER_READ_GRANTS: 'on', KILOCLAW_READ_SENDER_AUTH: 'sts' });
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    KILOCLAW_BROWSER_READ_GRANTS: 'on',
+    KILOCLAW_READ_SENDER_AUTH: 'sts',
+  });
   mockAuth.mockResolvedValue(browserAuth);
-  mockAuthority.mockResolvedValue({ kind: 'current', credential: 'selected-credential', authority: { family: 'uts', user_id: actor } });
+  mockAuthority.mockResolvedValue({
+    kind: 'current',
+    credential: 'selected-credential',
+    authority: { family: 'uts', user_id: actor },
+  });
   mockOrgInstance.mockResolvedValue(instance);
   mockMember.mockResolvedValue('member');
   mockRead.mockResolvedValue(live);

@@ -38,6 +38,10 @@ import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-c
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
 import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  withinBudget,
+} from '@/lib/bounded-service-fetch';
+import {
   readFirstPageStreamState,
   type FirstPageStreamState,
 } from '@/lib/cloud-agent-next/first-page-stream-state';
@@ -2094,7 +2098,6 @@ export const cliSessionsV2Router = createTRPCRouter({
     .input(getSessionMessagesPageInputSchema)
     .query(async ({ ctx, input }) => {
       const session = await getSessionWithAccessCheck(input.session_id, ctx);
-      const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'read');
 
       // The first page also carries what the stream would replay first: the
       // event-log watermark, so the transport can use `fromId` on its first
@@ -2107,20 +2110,34 @@ export const cliSessionsV2Router = createTRPCRouter({
         ? readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId)
         : Promise.resolve({ watermarkEventId: null, preparationAttempts: [] });
 
-      // The transcript page and stream-state reads run concurrently.
+      // One upstream deadline covers the credential mint and the transcript
+      // fetch: a cold UTS mint spends the same budget as the fetch, and the two
+      // serialized would each get a fresh one and break the live CLI's 15s
+      // replay deadline. The stream-state read above is independent and starts
+      // beside them, not after the mint.
+      const fetchDeadlineAt = Date.now() + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+
       const pagePromise = (async () => {
         try {
+          const credential = await withinBudget(
+            sessionIngestUserCredential(ctx, session.organization_id, 'read'),
+            fetchDeadlineAt - Date.now()
+          );
           return await fetchSessionMessagesPage(input.session_id, credential, {
             limit: input.limit,
             ...(input.cursor !== undefined ? { before: input.cursor } : {}),
             ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
+            budgetMs: fetchDeadlineAt - Date.now(),
           });
         } catch (error) {
+          // A refusal from the credential helper already carries its own
+          // stable code (UNAUTHORIZED, FORBIDDEN, SERVICE_UNAVAILABLE).
+          if (error instanceof TRPCError) throw error;
           // Match the existing `getSessionMessages` error contract: surface a
-          // stable code the mobile client can map without inferring retry
-          // semantics from the worker's text — the budget expiry as the
-          // retryable `SERVICE_UNAVAILABLE`, anything else as
-          // `INTERNAL_SERVER_ERROR`. The client already calls
+          // stable code the client can map without inferring retry semantics
+          // from the worker's text — a budget expiry or a worker 503 as the
+          // retryable `SERVICE_UNAVAILABLE`, a worker 401 as `UNAUTHORIZED`,
+          // anything else as `INTERNAL_SERVER_ERROR`. The client already calls
           // `captureException`; we do not double-capture here.
           console.error(
             `Failed to fetch session messages page for session ${input.session_id}:`,

@@ -63,6 +63,7 @@ let authority: CurrentAuthority;
 let claimsOverrides: Record<string, unknown>;
 let issuerStatus: number;
 let workerStatus: number;
+let workerRetryAfter: string | null;
 const issuerScopes: string[] = [];
 const workerCalls: {
   method: string;
@@ -99,6 +100,7 @@ beforeEach(async () => {
   claimsOverrides = {};
   issuerStatus = 200;
   workerStatus = 200;
+  workerRetryAfter = null;
   owner = await insertTestUser();
   const other = await insertTestUser();
   const org = randomUUID();
@@ -201,7 +203,14 @@ beforeEach(async () => {
       scope: claims.scope,
       redirect: init?.redirect,
     });
-    if (workerStatus !== 200) return Response.json({ success: false }, { status: workerStatus });
+    if (workerStatus !== 200)
+      return Response.json(
+        { success: false },
+        {
+          status: workerStatus,
+          ...(workerRetryAfter === null ? {} : { headers: { 'Retry-After': workerRetryAfter } }),
+        }
+      );
     if (target.pathname.endsWith('/export'))
       return Response.json({ info: { id: personal }, messages: [] });
     if (target.pathname.endsWith('/messages'))
@@ -373,6 +382,16 @@ it.each([
   expect(workerCalls).toEqual([]);
 });
 
+it('refuses a read envelope minted with only the share scope before any dispatch', async () => {
+  process.env[readFlag] = 'uts';
+  // The envelope asks for the read scope; the JWT UTS signed carries the share
+  // scope instead. The read must be refused, never dispatched with it.
+  claimsOverrides = { scope: 'session-ingest:sessions.share' };
+  expect((await send('getSessionMessagesPage')).status).toBe(503);
+  expect(issuerScopes).toEqual(['session-ingest:sessions.read']);
+  expect(workerCalls).toEqual([]);
+});
+
 it('does not fall back when either the issuer or the worker refuses', async () => {
   process.env[readFlag] = 'uts';
   issuerStatus = 503;
@@ -380,6 +399,16 @@ it('does not fall back when either the issuer or the worker refuses', async () =
   expect(workerCalls).toEqual([]);
   issuerStatus = 200;
   workerStatus = 401;
-  expect((await send('getSessionMessages')).status).toBe(500);
+  expect((await send('getSessionMessages')).status).toBe(401);
+  expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.read']);
+});
+
+it('keeps a worker 503 retryable with the worker Retry-After and no second request', async () => {
+  process.env[readFlag] = 'uts';
+  workerStatus = 503;
+  workerRetryAfter = '7';
+  const response = await send('getSessionMessages');
+  expect(response.status).toBe(503);
+  expect(response.headers.get('Retry-After')).toBe('7');
   expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.read']);
 });

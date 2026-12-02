@@ -182,21 +182,120 @@ async function fetchSessionIngest(
 }
 
 /**
+ * A UTS-minted Session Ingest bearer the worker refused with 401. The browser
+ * session's credential is no longer accepted, so the caller must not retry the
+ * read with the legacy service assertion.
+ */
+export class SessionIngestAuthDeniedError extends Error {
+  constructor() {
+    super('Session Ingest refused the browser-session credential');
+    this.name = 'SessionIngestAuthDeniedError';
+  }
+}
+
+/**
+ * A UTS Session Ingest worker that answered 503: retryable unavailability,
+ * carrying the worker's `Retry-After` in whole seconds when it named one.
+ */
+export class SessionIngestUnavailableError extends Error {
+  constructor(readonly retryAfterSeconds: number | null) {
+    super('Session Ingest is temporarily unavailable');
+    this.name = 'SessionIngestUnavailableError';
+  }
+}
+
+/** Whole seconds of a `Retry-After` header, or null when it names none. */
+function retryAfterSecondsOf(response: Response): number | null {
+  const value = response.headers.get('Retry-After');
+  if (value === null) return null;
+  const seconds = Number(value);
+  return Number.isInteger(seconds) && seconds >= 0 ? seconds : null;
+}
+
+type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare';
+
+/**
+ * The error one refused Session Ingest answer becomes.
+ *
+ * The selected UTS arm keeps the worker's meaning: 401 is a typed auth denial
+ * and 503 is retryable unavailability with the worker's `Retry-After`. Its body
+ * is never read, so no worker text reaches a client, an error message or
+ * Sentry. The legacy arm keeps today's error text, which includes the body.
+ */
+async function sessionIngestFailure(
+  response: Response,
+  endpoint: SessionIngestFailureEndpoint,
+  label: string,
+  sessionId: string,
+  uts: boolean
+): Promise<Error> {
+  if (uts) {
+    void response.body?.cancel().catch(() => undefined);
+    const error =
+      response.status === 401
+        ? new SessionIngestAuthDeniedError()
+        : response.status === 503
+          ? new SessionIngestUnavailableError(retryAfterSecondsOf(response))
+          : new Error(`${label} failed: ${response.status} ${response.statusText}`);
+    captureException(error, {
+      tags: { source: 'session-ingest-client', endpoint },
+      extra: { sessionId, status: response.status },
+    });
+    return error;
+  }
+
+  const errorText = await response.text().catch(() => '');
+  const error = new Error(
+    `${label} failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+  );
+  captureException(error, {
+    tags: { source: 'session-ingest-client', endpoint },
+    extra: { sessionId, status: response.status },
+  });
+  return error;
+}
+
+/**
  * The tRPC error one session-ingest call failure becomes.
  *
- * A budget expiry is an upstream that did not answer in time, not a fault in
- * this control plane, so it must stay retryable: `SERVICE_UNAVAILABLE`. Every
- * other failure keeps the `INTERNAL_SERVER_ERROR` contract the routers already
- * publish for an unexpected worker answer. `cause` is preserved so the
- * original timeout stays attributable in logs and Sentry.
+ * A budget expiry or a worker's 503 is an upstream that is not answering now,
+ * not a fault in this control plane, so it stays retryable:
+ * `SERVICE_UNAVAILABLE`. A 401 on the UTS arm is a typed auth denial:
+ * `UNAUTHORIZED`. Every other failure keeps the `INTERNAL_SERVER_ERROR`
+ * contract the routers already publish for an unexpected worker answer.
+ * `cause` is preserved so the original failure stays attributable in logs,
+ * Sentry and the route adapter's `Retry-After`.
  */
 export function sessionIngestTrpcError(message: string, cause: unknown): TRPCError {
   return new TRPCError({
     code:
-      cause instanceof ServiceFetchTimeoutError ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_SERVER_ERROR',
+      cause instanceof SessionIngestAuthDeniedError
+        ? 'UNAUTHORIZED'
+        : cause instanceof ServiceFetchTimeoutError ||
+            cause instanceof SessionIngestUnavailableError
+          ? 'SERVICE_UNAVAILABLE'
+          : 'INTERNAL_SERVER_ERROR',
     message,
     cause,
   });
+}
+
+/**
+ * The `Retry-After` a session-ingest procedure failure asks for, for the route
+ * adapter's `responseMeta`; empty otherwise.
+ */
+export function sessionIngestResponseHeaders(
+  errors: readonly TRPCError[]
+): Record<string, string> {
+  for (const error of errors) {
+    if (
+      error.cause instanceof SessionIngestUnavailableError &&
+      error.cause.retryAfterSeconds !== null
+    ) {
+      return { 'Retry-After': String(error.cause.retryAfterSeconds) };
+    }
+  }
+  return {};
 }
 
 async function sessionIngestUserBearer(credential: SessionIngestUserCredential) {
@@ -239,15 +338,13 @@ export async function fetchSessionSnapshot(
   }
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const error = new Error(
-      `Session ingest export failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+    throw await sessionIngestFailure(
+      response,
+      'export',
+      'Session ingest export',
+      sessionId,
+      typeof credential !== 'string'
     );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'export' },
-      extra: { sessionId, status: response.status },
-    });
-    throw error;
   }
 
   return SessionSnapshotSchema.parse(await response.json());
@@ -281,6 +378,12 @@ export type SessionMessagesPageOptions = {
   before?: string;
   /** Server-only progress for the caller's existing outer deadline. */
   progress?: ControlPlaneProgress;
+  /**
+   * What is left of the caller's single upstream deadline. A cold credential
+   * mint spends part of it, so the fetch must not start a fresh budget of its
+   * own. Omitted means the full {@link CONTROL_PLANE_UPSTREAM_BUDGET_MS}.
+   */
+  budgetMs?: number;
 };
 
 export type SessionMessagesPageResult = {
@@ -325,10 +428,14 @@ export async function fetchSessionMessagesPage(
   const { token, ...transport } = await sessionIngestUserBearer(credential);
   const { progress } = options;
   if (progress) progress.pendingPhase = 'session_ingest_history_headers';
-  const response = await fetchSessionIngest(url, {
-    headers: { Authorization: `Bearer ${token}` },
-    ...transport,
-  });
+  const response = await fetchSessionIngest(
+    url,
+    {
+      headers: { Authorization: `Bearer ${token}` },
+      ...transport,
+    },
+    options.budgetMs
+  );
 
   if (response.status === 404) {
     return null;
@@ -336,17 +443,13 @@ export async function fetchSessionMessagesPage(
 
   if (progress) progress.pendingPhase = 'session_ingest_history_body';
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const error = new Error(
-      `Session ingest messages page failed: ${response.status} ${response.statusText}${
-        errorText ? ` - ${errorText}` : ''
-      }`
+    throw await sessionIngestFailure(
+      response,
+      'messagesPage',
+      'Session ingest messages page',
+      sessionId,
+      typeof credential !== 'string'
     );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'messagesPage' },
-      extra: { sessionId, status: response.status },
-    });
-    throw error;
   }
 
   const parsed = SessionMessagesPageResponseSchema.safeParse(await response.json());
@@ -496,15 +599,13 @@ export async function shareSession(
   }
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const error = new Error(
-      `Session ingest share failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+    throw await sessionIngestFailure(
+      response,
+      'share',
+      'Session ingest share',
+      sessionId,
+      typeof credential !== 'string'
     );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'share' },
-      extra: { sessionId, status: response.status },
-    });
-    throw error;
   }
 
   const body = ShareResponseSchema.parse(await response.json());
@@ -539,15 +640,13 @@ export async function unshareSession(
   }
 
   if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    const error = new Error(
-      `Session ingest unshare failed: ${response.status} ${response.statusText}${errorText ? ` - ${errorText}` : ''}`
+    throw await sessionIngestFailure(
+      response,
+      'unshare',
+      'Session ingest unshare',
+      sessionId,
+      typeof credential !== 'string'
     );
-    captureException(error, {
-      tags: { source: 'session-ingest-client', endpoint: 'unshare' },
-      extra: { sessionId, status: response.status },
-    });
-    throw error;
   }
 }
 

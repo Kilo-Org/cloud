@@ -1248,29 +1248,14 @@ export async function removeDirectoryMembership(
  * the same parent is not the identity provider's statement about enterprise
  * membership, so a membership there does not keep the parent access alive.
  *
- * `directoryId`, when given, also requires the remaining sibling to belong to
- * that directory. It changes nothing today — a sub-organization inherits its
- * parent's `directory_id`, so every live sibling under a directory's parent
- * carries the same one — but it states the invariant the revoke-all caller
- * relies on: that call is scoped to one directory, and a sibling from another
- * directory must never be what keeps a membership alive. The single-removal
- * path passes nothing and is unchanged.
- *
- * `txn` lets a caller revoking many memberships do the row work in one
- * transaction; `removeUserFromOrganization` then skips its outbound session
- * invalidation and the caller performs it after commit.
- *
  * Idempotent: with the membership already gone `removeUserFromOrganization`
  * reports no rows and this answers false.
  */
 async function revokeParentWhenLastGroupLeft(
   parentOrganizationId: string,
-  kiloUserId: string,
-  options: { directoryId?: string; txn?: DrizzleTransaction; captureAuthority?: boolean } = {}
+  kiloUserId: string
 ): Promise<boolean> {
-  // Reads through the transaction when one is given, so the sibling test sees
-  // the group memberships this call already deleted inside it.
-  const remaining = await (options.txn ?? db)
+  const remaining = await db
     .select({ id: organizations.id })
     .from(organizations)
     .innerJoin(
@@ -1281,9 +1266,6 @@ async function revokeParentWhenLastGroupLeft(
       and(
         eq(organizations.parent_organization_id, parentOrganizationId),
         isNotNull(organizations.directory_group_id),
-        options.directoryId === undefined
-          ? undefined
-          : eq(organizations.directory_id, options.directoryId),
         liveOrganization,
         eq(organization_memberships.kilo_user_id, kiloUserId)
       )
@@ -1292,13 +1274,7 @@ async function revokeParentWhenLastGroupLeft(
 
   if (remaining.length > 0) return false;
 
-  const { rowCount } = await removeUserFromOrganization(
-    parentOrganizationId,
-    kiloUserId,
-    undefined,
-    options.txn,
-    options.captureAuthority
-  );
+  const { rowCount } = await removeUserFromOrganization(parentOrganizationId, kiloUserId);
   return (rowCount ?? 0) > 0;
 }
 
@@ -1329,8 +1305,7 @@ async function revokeParentWhenLastGroupLeft(
  * budget rather than paying a transaction and a session-invalidation round trip
  * per group; the invalidation runs once per organization after commit.
  *
- * The rule-4 parent test then runs over two sets of candidate parents, both
- * within this directory:
+ * The rule-4 parent test then runs over two sets of candidate parents:
  *
  * - the parents of the groups just left, and
  * - this directory's own organization — its live unparented row — when the user
@@ -1367,10 +1342,8 @@ export async function revokeAllDirectoryMemberships(
     return { kiloUserId: null, revokedOrganizationIds: [] };
   }
 
-  // Both candidate sets are confined to the event's directory. An account bound
-  // to this directory can hold memberships under another one — an administrator
-  // add, a seat assignment, and an invitation all write a membership without
-  // consulting `directory_id` — and those are not this directory's to revoke.
+  // Select group memberships from the event's directory. A group's parent is a
+  // candidate through that relationship even when its own directory ID differs.
   const readMemberships = (executor: typeof db | DrizzleTransaction) =>
     executor
       .select({
@@ -1427,16 +1400,35 @@ export async function revokeAllDirectoryMemberships(
     if (current.some(row => !locked.has(row.id) || (row.parent && !locked.has(row.parent)))) {
       throw new WebAuthorityHoldUnavailable();
     }
+    const groups = new Set<string>();
+    const candidateParents = new Set<string>();
+    for (const row of current) {
+      if (row.directoryGroupId !== null) {
+        groups.add(row.id);
+        if (row.parent !== null) candidateParents.add(row.parent);
+      }
+      if (row.parent === null) candidateParents.add(row.id);
+    }
+
+    // Every remaining live directory-bound group in this directory is in
+    // `groups` and will be removed. Plan parent effects only for memberships
+    // that exist, and never declare the same organization twice.
+    const parentIds = [...candidateParents].filter(id => !groups.has(id));
+    const parentMemberships = parentIds.length
+      ? await tx
+          .select({ id: organization_memberships.organization_id })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.kilo_user_id, user.id),
+              inArray(organization_memberships.organization_id, parentIds)
+            )
+          )
+      : [];
     return {
       current,
-      groups: current
-        .filter(row => row.directoryGroupId !== null)
-        .map(row => row.id)
-        .sort(),
-      parents: current
-        .filter(row => row.parent === null)
-        .map(row => row.id)
-        .sort(),
+      groups: [...groups].sort(),
+      parents: parentMemberships.map(row => row.id).sort(),
     };
   };
 
@@ -1453,33 +1445,15 @@ export async function revokeAllDirectoryMemberships(
   ) => {
     const revoked: string[] = [];
 
-    for (const group of groups) {
+    for (const organizationId of [...groups, ...parents]) {
       const { rowCount } = await removeUserFromOrganization(
-        group,
+        organizationId,
         user.id,
         undefined,
         txn,
         captureAuthority
       );
-      if ((rowCount ?? 0) > 0) revoked.push(group);
-    }
-
-    // After the groups, so the sibling test sees the memberships this call
-    // removed. A sibling group the user remains in — one under a different
-    // parent, or one whose membership this call did not touch — still keeps its
-    // parent membership alive. A sub-organization with no directory binding
-    // does not: `revokeParentWhenLastGroupLeft` counts only rows carrying a
-    // `directory_group_id`, which is what rule 4 requires.
-    for (const parent of parents) {
-      if (
-        await revokeParentWhenLastGroupLeft(parent, user.id, {
-          directoryId: input.directoryId,
-          txn,
-          captureAuthority,
-        })
-      ) {
-        revoked.push(parent);
-      }
+      if ((rowCount ?? 0) > 0) revoked.push(organizationId);
     }
 
     return revoked;

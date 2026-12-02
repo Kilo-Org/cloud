@@ -721,9 +721,7 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     const directoryId = `directory_${root}`;
     const externalId = `directory_user_${root}`;
     const children = Array.from({ length: 64 }, () => randomUUID());
-    await db
-      .insert(organizations)
-      .values({ id: root, directory_id: directoryId, name: 'Directory' });
+    await db.insert(organizations).values({ id: root, name: 'Directory' });
     await db.insert(organizations).values(
       children.map(id => ({
         id,

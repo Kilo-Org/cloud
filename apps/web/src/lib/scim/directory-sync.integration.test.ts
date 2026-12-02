@@ -1731,6 +1731,40 @@ describe('revokeAllDirectoryMemberships', () => {
     expect(user.google_user_email).toBe(email);
   });
 
+  test.each([true, false])(
+    'revokes a group whose parent directory is unbound (parent member: %s)',
+    async parentMember => {
+      const parentId = await seedOrganization();
+      const childId = await seedSubOrganization();
+      const userId = await seedUser();
+      await addDirectoryMembership({ directoryGroupId, externalId });
+      await db
+        .update(organizations)
+        .set({ directory_id: null })
+        .where(eq(organizations.id, parentId));
+      if (!parentMember) {
+        await db
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, parentId),
+              eq(organization_memberships.kilo_user_id, userId)
+            )
+          );
+      }
+
+      await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).resolves.toEqual({
+        kiloUserId: userId,
+        revokedOrganizationIds: parentMember ? [childId, parentId] : [childId],
+      });
+      const remaining = await db
+        .select({ id: organization_memberships.organization_id })
+        .from(organization_memberships)
+        .where(eq(organization_memberships.kilo_user_id, userId));
+      expect(remaining).toEqual([]);
+    }
+  );
+
   test('a user holding only the parent membership of a directory organization loses it', async () => {
     const parentId = await seedOrganization();
     await seedSubOrganization();

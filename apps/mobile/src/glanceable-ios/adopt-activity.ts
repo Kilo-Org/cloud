@@ -145,6 +145,8 @@ async function readManagedContext(): Promise<SessionRestoreScope> {
   };
 }
 
+type ScopeSnapshot = { current: SessionRestoreScope };
+
 async function reconcileManagedActivities(): Promise<void> {
   if (!getLiveActivityEnabled()) {
     iosSink.endImmediate();
@@ -157,16 +159,14 @@ async function reconcileManagedActivities(): Promise<void> {
   if (initial.kind === 'unreadable' || initial.isCurrent?.() === false) {
     return;
   }
-  let reread: SessionRestoreScope | undefined = undefined;
+  const scope: ScopeSnapshot = { current: initial };
   await restoreFollowedSessionCards(async () => {
-    const scope = reread ?? initial;
-    if (scope.kind !== 'unreadable' && scope.isCurrent?.() === false) {
-      reread = await readManagedContext();
-      return reread;
+    if (scope.current.kind !== 'unreadable' && scope.current.isCurrent?.() === false) {
+      scope.current = await readManagedContext();
     }
-    return scope;
+    return scope.current;
   });
-  const current = reread ?? initial;
+  const { current } = scope;
   if (current.kind === 'unreadable' || current.isCurrent?.() === false) {
     return;
   }

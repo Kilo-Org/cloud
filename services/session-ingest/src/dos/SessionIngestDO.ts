@@ -10,7 +10,7 @@ import {
 import {
   desc,
   eq,
-  notInArray,
+  ne,
   gt,
   gte,
   lt,
@@ -29,7 +29,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
-import { sessionRowExists } from '../services/session-row';
+import { readCommittedSessionRetirement } from '../services/session-creation-fence';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
@@ -139,9 +139,6 @@ type IngestMetaKey =
   | 'closeReason'
   | 'metricsEmitted'
   | 'deleted'
-  | 'pendingDelete'
-  | 'pendingDeleteGeneration'
-  | 'pendingErase'
   | 'sessionReadyNotified'
   | 'liveSummaryState'
   | 'lastLiveSummaryPersisted'
@@ -649,9 +646,6 @@ function isSameCloneStage(
   );
 }
 
-/** One session a committed personal delete still owes an erase, with its generation. */
-export type SessionEraseEntry = { sessionId: string; generation: string };
-
 export class SessionIngestDO extends DurableObject<Env> {
   private db: DrizzleSqliteDODatabase;
   private readonly activeR2Writes = new Set<Promise<unknown>>();
@@ -676,7 +670,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     ingestedAt?: number,
     r2References?: Record<string, string>
   ): Promise<IngestResult> {
-    if (await this.isRetired(kiloUserId, sessionId)) {
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
       // Clean up any R2 blobs the caller uploaded for this now-deleted session
       if (r2References) {
         const keys = Object.values(r2References);
@@ -2132,7 +2126,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (maxBytes !== undefined && body instanceof Uint8Array && body.byteLength > maxBytes) {
       return 'too_large';
     }
-    if (this.isDeleted()) {
+    if ((await this.isRetired(params.kiloUserId, params.sessionId)) || this.isDeleted()) {
       await cancelBody();
       return false;
     }
@@ -2291,144 +2285,18 @@ export class SessionIngestDO extends DurableObject<Env> {
     await this.clearSessionData({ kiloUserId, sessionId });
   }
 
-  /**
-   * The fast, idempotent pre-commit fence of a personal delete. It records a
-   * pending mark and the generation it retires, but not the permanent tombstone:
-   * a rolled-back transaction leaves only that mark, which the next ingest
-   * resolves against the Postgres row. On the tree root, `pendingErase` names
-   * every session whose data erase is still owed once the delete commits.
-   */
-  async seal(generation: string, pendingErase?: readonly SessionEraseEntry[]): Promise<void> {
-    writeIngestMetaValue(this.db, 'pendingDelete', 'true');
-    writeIngestMetaValue(this.db, 'pendingDeleteGeneration', generation);
-    if (pendingErase !== undefined) {
-      writeIngestMetaValue(this.db, 'pendingErase', JSON.stringify(pendingErase));
-    }
-  }
-
-  /** The sessions whose erase a committed delete still owes, or null. */
-  async pendingErase(): Promise<SessionEraseEntry[] | null> {
-    const value = this.db
-      .select({ value: ingestMeta.value })
-      .from(ingestMeta)
-      .where(eq(ingestMeta.key, 'pendingErase'))
-      .get()?.value;
-    if (!value) return null;
-    try {
-      const parsed: unknown = JSON.parse(value);
-      if (!Array.isArray(parsed)) return null;
-      const entries: SessionEraseEntry[] = [];
-      for (const item of parsed) {
-        const entry: unknown = item;
-        if (typeof entry !== 'object' || entry === null) return null;
-        if (!('sessionId' in entry) || typeof entry.sessionId !== 'string') return null;
-        if (!('generation' in entry) || typeof entry.generation !== 'string') return null;
-        entries.push({ sessionId: entry.sessionId, generation: entry.generation });
-      }
-      return entries;
-    } catch {
-      return null;
-    }
-  }
-
-  /** The generation this DO retires, or null when no delete is pending. */
-  private pendingDeleteGeneration(): string | null {
-    if (!this.isDeletePending()) return null;
-    return (
-      this.db
-        .select({ value: ingestMeta.value })
-        .from(ingestMeta)
-        .where(eq(ingestMeta.key, 'pendingDeleteGeneration'))
-        .get()?.value ?? null
-    );
-  }
-
-  private isDeletePending(): boolean {
-    return (
-      this.db
-        .select({ value: ingestMeta.value })
-        .from(ingestMeta)
-        .where(eq(ingestMeta.key, 'pendingDelete'))
-        .get()?.value === 'true'
-    );
-  }
-
-  private clearPendingDelete(): void {
-    this.db
-      .delete(ingestMeta)
-      .where(inArray(ingestMeta.key, ['pendingDelete', 'pendingDeleteGeneration', 'pendingErase']))
-      .run();
-  }
-
-  markDeleted(): void {
-    writeIngestMetaValue(this.db, 'deleted', 'true');
-  }
-
-  /**
-   * Whether a writer must treat this session as deleted. A permanent tombstone
-   * always retires it. A pending mark retires it only when Postgres no longer
-   * holds the row: otherwise the delete rolled back, the mark is cleared, and
-   * the writer accepts.
-   */
-  async isRetired(kiloUserId: string, sessionId: string): Promise<boolean> {
-    for (;;) {
-      if (this.isDeleted()) return true;
-      const generation = this.pendingDeleteGeneration();
-      if (generation === null) return false;
-      const survives = await sessionRowExists(
-        this.env.HYPERDRIVE.connectionString,
-        kiloUserId,
-        sessionId
-      );
-      // The DO can receive another seal (or finish cleanup) during the lookup.
-      if (this.isDeleted()) return true;
-      if (this.pendingDeleteGeneration() !== generation) continue;
-      if (survives) this.clearPendingDelete();
-      else this.markDeleted();
-      return !survives;
-    }
-  }
-
-  /** Whether this DO still retires exactly `generation`. */
-  async ownsGeneration(generation: string): Promise<boolean> {
-    return this.pendingDeleteGeneration() === generation;
-  }
-
-  /**
-   * Post-commit retirement of one generation: the permanent tombstone, then the
-   * data erase. Returns false when this DO no longer holds that generation
-   * (already erased or recreated), so a stale manifest never erases a new one.
-   */
-  async retire(generation: string): Promise<boolean> {
-    if (this.pendingDeleteGeneration() !== generation) return false;
-    const meta = this.db
-      .select()
-      .from(ingestMeta)
-      .where(inArray(ingestMeta.key, ['kiloUserId', 'sessionId']))
-      .all();
-    const kiloUserId = meta.find(row => row.key === 'kiloUserId')?.value;
-    const sessionId = meta.find(row => row.key === 'sessionId')?.value;
-    await this.clearSessionData(kiloUserId && sessionId ? { kiloUserId, sessionId } : undefined);
-    return true;
-  }
-
-  /**
-   * The permanent tombstone of one generation, before its data erase. A
-   * creator that runs after this refuses the ID even while the erase is in
-   * flight, so the retirement fence can be released before the long erase.
-   */
-  async retirePermanently(generation: string): Promise<boolean> {
-    if (this.pendingDeleteGeneration() !== generation) return false;
+  private async isRetired(kiloUserId: string, sessionId: string): Promise<boolean> {
+    if (this.isDeleted()) return true;
+    if (!(await readCommittedSessionRetirement(this.env, kiloUserId, sessionId))) return false;
     writeIngestMetaValue(this.db, 'deleted', 'true');
     return true;
   }
 
-  /** Retires the manifest only after the whole tree is erased. */
-  async clearPendingErase(): Promise<void> {
-    this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'pendingErase')).run();
-  }
-
-  async clear(): Promise<void> {
+  async clear(identity?: { kiloUserId: string; sessionId: string }): Promise<void> {
+    if (identity) {
+      await this.clearSessionData(identity);
+      return;
+    }
     const meta = this.db
       .select()
       .from(ingestMeta)
@@ -2492,17 +2360,39 @@ export class SessionIngestDO extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       this.db.delete(ingestItems).run();
       this.db.delete(agentNotificationDispatch).run();
-      // The permanent tombstone and the erase manifest outlive an erase so a
-      // retry can still resume the tree; the manifest is retired explicitly.
-      this.db
-        .delete(ingestMeta)
-        .where(notInArray(ingestMeta.key, ['deleted', 'pendingErase']))
-        .run();
+      this.db.delete(ingestMeta).where(ne(ingestMeta.key, 'deleted')).run();
     });
     await this.ctx.storage.deleteAlarm();
   }
 
-  private async wipeStorage(): Promise<void> {
+  async stageCloneR2Object(
+    kiloUserId: string,
+    sessionId: string,
+    key: string,
+    body: string
+  ): Promise<boolean> {
+    const name = `${kiloUserId}/${sessionId}`;
+    if (
+      !key.startsWith(`items/${name}/clone/`) ||
+      (this.ctx.id.name && this.ctx.id.name !== name)
+    ) {
+      throw new Error('Session R2 identity conflict');
+    }
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) return false;
+    const write = this.env.SESSION_INGEST_R2.put(key, body);
+    this.activeR2Writes.add(write);
+    try {
+      await write;
+      return !this.isDeleted();
+    } finally {
+      this.activeR2Writes.delete(write);
+    }
+  }
+
+  private async wipeStorage(kiloUserId: string, sessionId: string): Promise<void> {
+    if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     // Capture the R2 keys first (synchronous SQLite). The SQLite wipe below must
     // never be separated from this key read by an R2 await: an R2 await opens the
     // Durable Object input gate, so a same-destination stageCloneBatch could commit
@@ -2514,13 +2404,12 @@ export class SessionIngestDO extends DurableObject<Env> {
       .all();
     const r2Keys = r2Rows.map(r => r.item_data_r2_key).filter((k): k is string => k !== null);
 
-    await this.ctx.storage.deleteAlarm();
-    if (this.isDeleted()) throw new Error('Session deleted');
     this.ctx.storage.transactionSync(() => {
       this.db.delete(ingestItems).run();
       this.db.delete(agentNotificationDispatch).run();
       this.db.delete(ingestMeta).run();
     });
+    await this.ctx.storage.deleteAlarm();
 
     // Delete the captured R2 objects last, after the SQLite wipe is complete.
     if (r2Keys.length > 0) {
@@ -2655,8 +2544,13 @@ export class SessionIngestDO extends DurableObject<Env> {
    * same rows and rewrites the same meta. A different stored source, destination,
    * or message cut is rejected without mutation.
    */
-  stageCloneBatch(params: StageCloneBatchParams): StageCloneBatchResult {
-    if (this.isDeleted()) throw new Error('Session deleted');
+  async stageCloneBatch(
+    kiloUserId: string,
+    params: StageCloneBatchParams
+  ): Promise<StageCloneBatchResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind === 'complete') {
@@ -2785,7 +2679,13 @@ export class SessionIngestDO extends DurableObject<Env> {
    * Idempotent for the same stage identity; a stage of another source,
    * destination, or cut is reported as a mismatch without mutation.
    */
-  stageCloneVerification(params: StageCloneVerificationParams): StageCloneVerificationResult {
+  async stageCloneVerification(
+    kiloUserId: string,
+    params: StageCloneVerificationParams
+  ): Promise<StageCloneVerificationResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind !== 'in_progress' || !isSameCloneStage(stage, params)) {
@@ -2808,7 +2708,13 @@ export class SessionIngestDO extends DurableObject<Env> {
     return { status: 'staged' };
   }
 
-  finalizeCloneStage(params: FinalizeCloneStageParams): FinalizeCloneStageResult {
+  async finalizeCloneStage(
+    kiloUserId: string,
+    params: FinalizeCloneStageParams
+  ): Promise<FinalizeCloneStageResult> {
+    if ((await this.isRetired(kiloUserId, params.destinationSessionId)) || this.isDeleted()) {
+      throw new Error('Session deleted');
+    }
     const stage = this.readCloneStage();
 
     if (stage.kind === 'empty') {
@@ -2853,9 +2759,8 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   /** Delete every staged row, any R2 objects the stage wrote, and the clone state markers. */
-  async resetCloneStage(): Promise<void> {
-    if (this.isDeleted()) throw new Error('Session deleted');
-    await this.wipeStorage();
+  async resetCloneStage(kiloUserId: string, sessionId: string): Promise<void> {
+    await this.wipeStorage(kiloUserId, sessionId);
   }
 }
 

@@ -1,5 +1,7 @@
 import { cli_session_retirements } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
+import type { Env } from '../env';
 import type { SessionDeleteTransaction } from './session-delete-serialization';
 import { lockSessionRetirement } from './session-row';
 
@@ -15,10 +17,34 @@ export async function sessionRetirementForCreation(
   identity: { kiloUserId: string; sessionId: string }
 ): Promise<SessionRetirement> {
   await lockSessionRetirement(tx, identity.kiloUserId, [identity.sessionId]);
-  const [row] = await tx
+  return (await isSessionRetired(tx, identity.kiloUserId, identity.sessionId))
+    ? { kind: 'retired' }
+    : { kind: 'available' };
+}
+
+export function readCommittedSessionRetirement(
+  env: Env,
+  kiloUserId: string,
+  sessionId: string
+): Promise<boolean> {
+  return isSessionRetired(getWorkerDb(env.HYPERDRIVE.connectionString), kiloUserId, sessionId);
+}
+
+async function isSessionRetired(
+  db: Pick<WorkerDb, 'select'>,
+  kiloUserId: string,
+  sessionId: string
+): Promise<boolean> {
+  const [row] = await db
     .select({ sessionId: cli_session_retirements.session_id })
     .from(cli_session_retirements)
-    .where(eq(cli_session_retirements.session_id, identity.sessionId))
-    .limit(1);
-  return row ? { kind: 'retired' } : { kind: 'available' };
+    .where(
+      and(
+        eq(cli_session_retirements.kilo_user_id, kiloUserId),
+        eq(cli_session_retirements.session_id, sessionId)
+      )
+    )
+    .limit(1)
+    .for('key share');
+  return row !== undefined;
 }

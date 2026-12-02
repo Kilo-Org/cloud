@@ -10,6 +10,12 @@ describe('session delete race classification', () => {
     );
   });
 
+  it('retries a PostgreSQL deadlock reported by the driver', () => {
+    expect(isRetryableDeleteConflict(new Error('wrapped', { cause: { code: '40P01' } }))).toBe(
+      true
+    );
+  });
+
   it('retries only the session tree parent constraint, not another foreign key', () => {
     expect(
       isRetryableDeleteConflict({

@@ -8,6 +8,7 @@
   // flag keeps a caught verification failure from surfacing as an unhandled rejection
   // (panva/jose#892). The staging block inherits it.
   "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  "triggers": { "crons": ["* * * * *"] },
   "dev": {
     "port": 8800,
     "local_protocol": "http",

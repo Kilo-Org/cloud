@@ -493,7 +493,7 @@ describe('api routes', () => {
     expect(env.NOTIFICATIONS.sendSessionReadyNotification).not.toHaveBeenCalled();
   });
 
-  it('POST /session rejects a tombstoned session and removes the resurrected row', async () => {
+  it('POST /session removes a newly created row when deletion begins after the preflight', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
@@ -512,7 +512,7 @@ describe('api routes', () => {
         status_updated_at: null,
       },
     ]);
-    const tombstone = vi.fn(async () => true);
+    const tombstone = vi.fn(async () => true).mockResolvedValueOnce(false);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       isDeleted: tombstone,
       isRetired: tombstone,
@@ -536,13 +536,12 @@ describe('api routes', () => {
     expect(sessionCache.putValidated).not.toHaveBeenCalled();
   });
 
-  it('POST /session rejects an existing tombstoned parent without deleting its row', async () => {
+  it('POST /session rejects a pre-existing DO-only tombstone before attempting insertion', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
-    fns.insertResult.mockResolvedValueOnce([]);
-    fns.delete.mockImplementation(() => {
-      throw new Error('parent row is still referenced by descendants');
+    fns.insert.mockImplementation(() => {
+      throw new Error('inserting a tombstoned ID must not be attempted');
     });
     const tombstone = vi.fn(async () => true);
     vi.mocked(getSessionIngestDO).mockReturnValue({
@@ -600,7 +599,7 @@ describe('api routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(isDeleted).toHaveBeenCalledTimes(1);
+    expect(fns.insert).toHaveBeenCalledTimes(1);
     expect(fns.delete).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).toHaveBeenCalledWith(
       expect.anything(),
@@ -628,9 +627,11 @@ describe('api routes', () => {
         status_updated_at: null,
       },
     ]);
-    const tombstone = vi.fn<() => Promise<boolean>>(async () => {
-      throw new Error('DO unavailable');
-    });
+    const tombstone = vi
+      .fn<() => Promise<boolean>>(async () => {
+        throw new Error('DO unavailable');
+      })
+      .mockResolvedValueOnce(false);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       isDeleted: tombstone,
       isRetired: tombstone,
@@ -3078,7 +3079,6 @@ describe('api routes', () => {
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ success: false, error: 'session_not_found' });
     expect(fns.delete).not.toHaveBeenCalled();
-    expect(fns.transaction).not.toHaveBeenCalled();
   });
 
   it('DELETE /session/:sessionId clears DO/cache when the owned row is already gone', async () => {
@@ -3160,7 +3160,6 @@ describe('api routes', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true });
     expect(resolveAccessibleKiloSession).not.toHaveBeenCalled();
-    expect(fns.executeResult).not.toHaveBeenCalled();
     expect(fns.deleteWhere).toHaveBeenCalledTimes(1);
     const dialect = new PgDialect();
     const deletePredicate = fns.deleteWhere.mock.calls[0]?.[0];
@@ -3249,7 +3248,6 @@ describe('api routes', () => {
     );
 
     expect(res.status).toBe(200);
-    expect(fns.executeResult).not.toHaveBeenCalled();
     expect(fns.deleteWhere).toHaveBeenCalledTimes(1);
     const dialect = new PgDialect();
     const deletePredicate = fns.deleteWhere.mock.calls[0]?.[0];

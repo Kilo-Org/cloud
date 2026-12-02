@@ -121,6 +121,8 @@ function makeDb(selectResults: unknown[][], insertResult: unknown[], updateResul
     }),
     limit: vi.fn(() => select),
     for: vi.fn(async () => {
+      if (selectedTable === cli_session_retirements) return [];
+
       const condition = selectConditions.at(-1);
       if (condition) forConditions.push(condition);
       return selectResults.shift() ?? [];

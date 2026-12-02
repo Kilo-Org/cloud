@@ -116,7 +116,10 @@ import {
 import { app } from './app';
 import { mapSessionEventRow, notifyUserSessionEvent } from './session-events';
 import { cloneSessionIntoDestination } from './clone/session-clone';
-import { sessionRetirementForCreation } from './services/session-creation-fence';
+import {
+  readCommittedSessionRetirement,
+  sessionRetirementForCreation,
+} from './services/session-creation-fence';
 import {
   canCreateCliSessionForUser,
   USER_SESSION_ADMISSION_ERROR,
@@ -404,10 +407,14 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
 
     const inputGitUrl = parsed.gitUrl === undefined ? undefined : normalizeGitUrl(parsed.gitUrl);
 
-    // Require available ingest storage before any clone or row write, so the
-    // caller learns the destination cannot accept data instead of receiving a
-    // ready result it cannot use. A probe error keeps create available; the
-    // insert transaction refuses a committed retirement from PostgreSQL.
+    if (
+      parsed.cloneFromKiloSessionId !== undefined &&
+      (await readCommittedSessionRetirement(this.env, parsed.kiloUserId, parsed.sessionId))
+    ) {
+      return { status: 'rejected', code: 'session_retired' };
+    }
+
+    // Keep the probe for worktree and older deletes that wrote only a DO tombstone.
     let destinationRetired = false;
     try {
       destinationRetired = await withDORetry(
@@ -457,6 +464,11 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         destinationOrganizationId: parsed.organizationId ?? null,
         destinationTitle: parsed.title,
         upToMessageId: parsed.cloneUpToMessageId,
+      }).catch(async error => {
+        if (await readCommittedSessionRetirement(this.env, parsed.kiloUserId, parsed.sessionId)) {
+          return { status: 'rejected', code: 'session_retired' } as const;
+        }
+        throw error;
       });
 
       if (outcome.status === 'rejected') return { status: 'rejected', code: outcome.code };
@@ -496,7 +508,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
             kiloUserId: parsed.kiloUserId,
             sessionId: parsed.sessionId,
           }),
-        stub => stub.resetCloneStage(),
+        stub => stub.resetCloneStage(parsed.kiloUserId, parsed.sessionId),
         'SessionIngestDO.resetCloneStage'
       );
       throw error;
@@ -1554,7 +1566,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
               kiloUserId: parsed.kiloUserId,
               sessionId: parsed.sessionId,
             }),
-          stub => stub.resetCloneStage(),
+          stub => stub.resetCloneStage(parsed.kiloUserId, parsed.sessionId),
           'SessionIngestDO.resetCloneStage'
         );
       } catch (error) {

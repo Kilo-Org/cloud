@@ -4,6 +4,8 @@ export type SessionDeleteTransaction = Parameters<Parameters<WorkerDb['transacti
 
 /** PostgreSQL `serialization_failure`; a repeatable-read transaction lost a race. */
 const SERIALIZATION_FAILURE = '40001';
+const DEADLOCK_DETECTED = '40P01';
+
 /** PostgreSQL `foreign_key_violation` on the session tree's own parent constraint. */
 const FOREIGN_KEY_VIOLATION = '23503';
 const SESSION_TREE_PARENT_CONSTRAINT = 'cli_sessions_v2_parent_session_id_kilo_user_id_fk';
@@ -53,7 +55,7 @@ export function isSerializationFailure(error: unknown): boolean {
  */
 export function isRetryableDeleteConflict(error: unknown): boolean {
   const code = driverField(error, value => ('code' in value ? value.code : undefined));
-  if (code === SERIALIZATION_FAILURE) return true;
+  if (code === SERIALIZATION_FAILURE || code === DEADLOCK_DETECTED) return true;
   return (
     code === FOREIGN_KEY_VIOLATION &&
     driverField(error, value => ('constraint' in value ? value.constraint : undefined)) ===

@@ -1,10 +1,16 @@
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
-import { cli_sessions_v2, kilocode_users, organizations } from '@kilocode/db/schema';
+import {
+  cli_session_retirements,
+  cli_sessions_v2,
+  kilocode_users,
+  organizations,
+} from '@kilocode/db/schema';
 import {
   cloudAgentSessionScopeHeaders,
   cloudAgentSessionScopeV2Headers,
 } from '@kilocode/session-ingest-contracts';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
+import { SESSION_INGEST_USER_DELETION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { SESSION_INGEST_DELETE_SCOPE } from '@kilocode/uts-contracts';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -13,14 +19,13 @@ import { z } from 'zod';
 import { app } from '../../src/app';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
-import { sessionRowExists } from '../../src/services/session-row';
+import { lockSessionRetirement } from '../../src/services/session-row';
+import worker from '../../src/index';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {},
   WorkerEntrypoint: class WorkerEntrypoint {},
 }));
-
-type EraseEntry = { sessionId: string; generation: string };
 
 const {
   cache,
@@ -31,12 +36,6 @@ const {
   clear,
   clearSession,
   notifySessionEvent,
-  seal,
-  ownsGeneration,
-  retirePermanent,
-  retire,
-  pendingErase,
-  clearPendingErase,
   isRetired,
   ingestState,
 } = vi.hoisted(() => {
@@ -47,15 +46,8 @@ const {
   };
   const cache = new Map<string, CacheEntry>();
   const deleted = new Set<string>();
-  const generations = new Map<string, string>();
-  const manifests = new Map<string, { sessionId: string; generation: string }[]>();
   const ingestState = {
-    beforeSeal: new Map<string, () => Promise<void>>(),
-    afterSeal: new Map<string, () => Promise<void>>(),
-    failRetireFor: new Set<string>(),
-    failSealFor: new Set<string>(),
-    stalledRetireFor: new Map<string, Promise<void>>(),
-    onRetireStart: new Map<string, () => void>(),
+    failClearFor: new Set<string>(),
     beforeErase: new Map<string, () => Promise<void>>(),
     failIsRetiredFor: new Set<string>(),
   };
@@ -67,49 +59,16 @@ const {
     }),
     consumeTicket: vi.fn(),
     remove: vi.fn(async () => undefined),
-    // The legacy root-only clear preserves a pending manifest.
-    clear: vi.fn(async () => undefined),
+    clear: vi.fn(async (kiloUserId: string, sessionId: string) => {
+      await ingestState.beforeErase.get(sessionId)?.();
+      if (ingestState.failClearFor.delete(sessionId)) throw new Error('erase failed');
+      deleted.add(`${kiloUserId}/${sessionId}`);
+    }),
     clearSession: vi.fn(async () => undefined),
     notifySessionEvent: vi.fn(async () => ({ delivered: 0 })),
-    seal: vi.fn(
-      async (
-        sessionId: string,
-        generation: string,
-        entries?: readonly { sessionId: string; generation: string }[]
-      ) => {
-        await ingestState.beforeSeal.get(sessionId)?.();
-        if (ingestState.failSealFor.delete(sessionId)) throw new Error('seal failed');
-        generations.set(sessionId, generation);
-        if (entries !== undefined) manifests.set(sessionId, [...entries]);
-        await ingestState.afterSeal.get(sessionId)?.();
-      }
-    ),
-    ownsGeneration: vi.fn(
-      async (sessionId: string, generation: string) => generations.get(sessionId) === generation
-    ),
-    retirePermanent: vi.fn(async (sessionId: string, generation: string) => {
-      if (generations.get(sessionId) !== generation) return false;
-      deleted.add(sessionId);
-      return true;
-    }),
-    retire: vi.fn(async (sessionId: string, generation: string) => {
-      await ingestState.beforeErase.get(sessionId)?.();
-      ingestState.onRetireStart.get(sessionId)?.();
-      if (generations.get(sessionId) !== generation) return false;
-      // The permanent tombstone lands before the data erase.
-      deleted.add(sessionId);
-      if (ingestState.failRetireFor.delete(sessionId)) throw new Error('retire failed');
-      await ingestState.stalledRetireFor.get(sessionId);
-      generations.delete(sessionId);
-      return true;
-    }),
-    pendingErase: vi.fn(async (sessionId: string) => manifests.get(sessionId) ?? null),
-    clearPendingErase: vi.fn(async (sessionId: string) => {
-      manifests.delete(sessionId);
-    }),
-    isRetired: vi.fn(async (sessionId: string) => {
+    isRetired: vi.fn(async (kiloUserId: string, sessionId: string) => {
       if (ingestState.failIsRetiredFor.has(sessionId)) throw new Error('probe unavailable');
-      return deleted.has(sessionId) || generations.has(sessionId);
+      return deleted.has(`${kiloUserId}/${sessionId}`);
     }),
     ingestState,
   };
@@ -128,16 +87,8 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
       getSharedSessionStream: stream,
       captureShareInfo: () => Date.now(),
       deleteShareInfo: () => undefined,
-      clear: () => clear(),
-      seal: (generation: string, entries?: readonly EraseEntry[]) =>
-        seal(params.sessionId, generation, entries),
-      ownsGeneration: (generation: string) => ownsGeneration(params.sessionId, generation),
-      retirePermanently: (generation: string) => retirePermanent(params.sessionId, generation),
-      retire: (generation: string) => retire(params.sessionId, generation),
-      isDeleted: () => isRetired(params.sessionId),
-      isRetired: () => isRetired(params.sessionId),
-      pendingErase: () => pendingErase(params.sessionId),
-      clearPendingErase: () => clearPendingErase(params.sessionId),
+      clear: () => clear(params.kiloUserId, params.sessionId),
+      isDeleted: () => isRetired(params.kiloUserId, params.sessionId),
     };
   },
 }));
@@ -220,6 +171,9 @@ beforeAll(async () => {
 afterAll(async () => {
   if (!client) return;
   try {
+    await client.db
+      .delete(cli_session_retirements)
+      .where(inArray(cli_session_retirements.kilo_user_id, [userId, otherUserId]));
     await client.db.delete(cli_sessions_v2).where(sql`kilo_user_id in (${userId}, ${otherUserId})`);
     await client.db.delete(organizations).where(eq(organizations.id, orgId));
     await client.db.delete(kilocode_users).where(sql`id in (${userId}, ${otherUserId})`);
@@ -232,14 +186,9 @@ beforeEach(() => {
   clearSecretCacheForTest();
   vi.clearAllMocks();
   cache.clear();
-  ingestState.beforeSeal.clear();
-  ingestState.afterSeal.clear();
   ingestState.beforeErase.clear();
   ingestState.failIsRetiredFor.clear();
-  ingestState.failRetireFor.clear();
-  ingestState.failSealFor.clear();
-  ingestState.stalledRetireFor.clear();
-  ingestState.onRetireStart.clear();
+  ingestState.failClearFor.clear();
 });
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
@@ -386,6 +335,31 @@ describe('Session Ingest personal browser deletion', () => {
     expect(await publicIdOf(id)).toBeNull();
   });
 
+  it('admits and advertises the opted-in UTS delete in strict mode without accepting legacy user credentials', async () => {
+    const env = makeEnv({
+      USER_BEARER_ACCEPT: 'uts-only',
+      SESSION_INGEST_UTS_DELETE: 'legacy-and-uts',
+    });
+    const metadata = await request('/.well-known/oauth-protected-resource', null, {}, env);
+    expect(await metadata.json()).toMatchObject({
+      scopes_supported: expect.arrayContaining([SESSION_INGEST_DELETE_SCOPE]),
+    });
+    const id = await seedSession();
+    const path = `/api/session/${id}`;
+    expect((await request(path, legacyBearer, deletion, env)).status).toBe(401);
+    expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);
+
+    const accountLeaf = await seedSession();
+    const { token } = await signKiloToken({
+      userId,
+      secret: legacySecret,
+      expiresInSeconds: 600,
+      audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
+    });
+    expect((await request(`/api/session/${accountLeaf}`, token, deletion, env)).status).toBe(200);
+    expect(await publicIdOf(accountLeaf)).toBeUndefined();
+  });
+
   it('deletes an owned personal subtree with its events and cleanup, never another owner or tenant', async () => {
     const root = await seedSession();
     const child = await seedSession(null, { parent_session_id: root });
@@ -416,17 +390,10 @@ describe('Session Ingest personal browser deletion', () => {
     expect(await deleted.json()).toEqual({ success: true });
     expect(await publicIdOf(root)).toBeUndefined();
     expect(await publicIdOf(child)).toBeUndefined();
-    expect(retire).toHaveBeenCalledTimes(2);
-    expect(clearSession.mock.calls).toEqual([[child], [root]]);
-    expect(seal).toHaveBeenCalledWith(child, expect.any(String), undefined);
-    expect(seal).toHaveBeenCalledWith(
-      root,
-      expect.any(String),
-      expect.arrayContaining([
-        { sessionId: child, generation: expect.any(String) },
-        { sessionId: root, generation: expect.any(String) },
-      ])
-    );
+    expect(clear).toHaveBeenCalledTimes(2);
+    expect(clear).toHaveBeenCalledWith(userId, root);
+    expect(clear).toHaveBeenCalledWith(userId, child);
+    expect(new Set(clearSession.mock.calls.flat())).toEqual(new Set([root, child]));
     expect(notifySessionEvent.mock.calls).toEqual(
       [child, root].map(sessionId => [
         expect.objectContaining({
@@ -438,7 +405,7 @@ describe('Session Ingest personal browser deletion', () => {
     // The rows are gone and the tombstone remains, so a retry answers success
     // instead of 404 (the erase is already complete).
     expect((await remove(root)).status).toBe(200);
-    expect(retire).toHaveBeenCalledTimes(2);
+    expect(clear).toHaveBeenCalledTimes(2);
     expect(
       (
         await request(
@@ -487,7 +454,7 @@ describe('Session Ingest personal browser deletion', () => {
     expect(await publicIdOf(child)).toBeNull();
   });
 
-  it('deletes a personal chain deeper than the legacy traversal cap', async () => {
+  it('commits the entire subtree, erases it in bounded batches and resumes without the root DO', async () => {
     const ids: string[] = [];
     let parent: string | undefined;
     for (let depth = 0; depth < 12; depth += 1) {
@@ -496,8 +463,15 @@ describe('Session Ingest personal browser deletion', () => {
       parent = id;
     }
     const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
-    expect((await request(`/api/session/${ids[0]}`, deleteBearer, deletion, env)).status).toBe(200);
+    const path = `/api/session/${ids[0]}`;
+    expect((await request(path, deleteBearer, deletion, env)).status).toBe(409);
     for (const id of ids) expect(await publicIdOf(id)).toBeUndefined();
+    expect(clear).toHaveBeenCalledTimes(8);
+    await worker.scheduled({ scheduledTime: Date.now(), cron: '* * * * *', noRetry() {} }, env);
+    expect(clear).toHaveBeenCalledTimes(12);
+    expect(new Set(clear.mock.calls.map(([, id]) => id))).toEqual(new Set(ids));
+    expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);
+    expect(clear).toHaveBeenCalledTimes(12);
   });
 
   it('refuses when a concurrent organization assignment holds the row before validation', async () => {
@@ -555,39 +529,63 @@ describe('Session Ingest personal browser deletion', () => {
       .where(eq(cli_sessions_v2.session_id, id));
     expect(remaining).toEqual([{ owner: otherUserId }]);
     expect(clearSession.mock.calls).toEqual([[id]]);
+    const otherWriter = await mutationBearer('session-ingest:sessions.write', { sub: otherUserId });
+    expect(
+      (
+        await request(
+          '/api/session',
+          otherWriter,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId: id }),
+          },
+          env
+        )
+      ).status
+    ).toBe(200);
   });
 
-  it.each(['commit', 'rollback'])(
-    'waits for the sealed SQL delete to %s before resolving retirement',
-    async outcome => {
-      const id = await seedSession();
-      const deleter = `delete-${id}`;
-      const reader = `read-${id}`;
-      const sealed = Promise.withResolvers<boolean>();
-      const finish = Promise.withResolvers<void>();
-      ingestState.afterSeal.set(id, async () => {
-        sealed.resolve(true);
-        await finish.promise;
-        if (outcome === 'rollback') throw new Error('roll back the sealed delete');
-      });
-      const deleting = request(
-        `/api/session/${id}`,
-        deleteBearer,
-        deletion,
-        deletionEnvFor(deleter)
-      );
-      expect(await Promise.race([sealed.promise, deleting.then(() => false)])).toBe(true);
-      const lookup = sessionRowExists(taggedConnection(reader), userId, id);
-      try {
-        expect(await waitsForDelete(reader, deleter, lookup)).toBe(true);
-      } finally {
-        finish.resolve();
-        await deleting;
-      }
-      expect((await deleting).status).toBe(outcome === 'commit' ? 200 : 500);
-      expect(await lookup).toBe(outcome === 'rollback');
+  it('takes the same retirement fence for overlapping scoped and legacy subtree deletes', async () => {
+    const root = await seedSession();
+    const child = await seedSession(null, { parent_session_id: root });
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holderName = `hold-${root}`;
+    const holder = client.db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('application_name', ${holderName}, true)`);
+      await lockSessionRetirement(tx, userId, [child]);
+      held.resolve();
+      await release.promise;
+    });
+    void holder.catch(held.reject);
+    await held.promise;
+    const legacyName = `legacy-${root}`;
+    const scopedName = `scoped-${root}`;
+    const legacy = request(
+      `/api/session/${root}`,
+      legacyBearer,
+      deletion,
+      deletionEnvFor(legacyName)
+    );
+    const scoped = request(
+      `/api/session/${child}`,
+      deleteBearer,
+      deletion,
+      deletionEnvFor(scopedName)
+    );
+    try {
+      expect(await waitsForDelete(legacyName, holderName, legacy)).toBe(true);
+      expect(await waitsForDelete(scopedName, holderName, scoped)).toBe(true);
+    } finally {
+      release.resolve();
+      await holder;
+      await Promise.all([legacy, scoped]);
     }
-  );
+    expect((await legacy).status).toBe(200);
+    expect(await publicIdOf(root)).toBeUndefined();
+    expect(await publicIdOf(child)).toBeUndefined();
+  });
 
   it.each(['v1', 'v2'])(
     'refuses %s scoped creation queued behind the personal delete of the same ID',
@@ -602,19 +600,30 @@ describe('Session Ingest personal browser deletion', () => {
       });
       const deleter = `delete-${id}`;
       const creator = `create-${id}`;
-      const deletingRow = Promise.withResolvers<boolean>();
+      const held = Promise.withResolvers<void>();
       const finish = Promise.withResolvers<void>();
-      ingestState.beforeSeal.set(id, async () => {
-        deletingRow.resolve(true);
+      const lockName = `hold-${id}`;
+      const holder = client.db.transaction(async tx => {
+        await tx.execute(sql`SELECT set_config('application_name', ${lockName}, true)`);
+        await tx
+          .select({ id: cli_sessions_v2.session_id })
+          .from(cli_sessions_v2)
+          .where(and(eq(cli_sessions_v2.session_id, id), eq(cli_sessions_v2.kilo_user_id, userId)))
+          .for('update');
+        held.resolve();
         await finish.promise;
       });
+      void holder.catch(held.reject);
+      await held.promise;
       const deleting = request(
         `/api/session/${id}`,
         deleteBearer,
         deletion,
         deletionEnvFor(deleter)
       );
-      expect(await Promise.race([deletingRow.promise, deleting.then(() => false)])).toBe(true);
+      const queued = await waitsForDelete(deleter, lockName, deleting);
+      if (!queued) finish.resolve();
+      expect(queued).toBe(true);
       const creation = request(
         '/internal/cloud-agent/v1/session',
         legacyBearer,
@@ -644,6 +653,7 @@ describe('Session Ingest personal browser deletion', () => {
         expect(await waitsForDelete(creator, deleter, creation)).toBe(true);
       } finally {
         finish.resolve();
+        await holder;
         await deleting;
       }
       expect((await deleting).status).toBe(200);
@@ -676,7 +686,8 @@ describe('Session Ingest personal browser deletion', () => {
   it('refuses an ID with a committed retirement while the Durable Object cannot answer', async () => {
     const id = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
     await client.db.execute(sql`
-      INSERT INTO cli_session_retirements (session_id) VALUES (${id}) ON CONFLICT DO NOTHING
+      INSERT INTO cli_session_retirements (kilo_user_id, session_id, erase_root_session_id)
+      VALUES (${userId}, ${id}, ${id})
     `);
     ingestState.failIsRetiredFor.add(id);
     const writeBearer = await mutationBearer('session-ingest:sessions.write');
@@ -694,7 +705,14 @@ describe('Session Ingest personal browser deletion', () => {
 
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ success: false, error: 'session_retired' });
-    await client.db.execute(sql`DELETE FROM cli_session_retirements WHERE session_id = ${id}`);
+    await client.db
+      .delete(cli_session_retirements)
+      .where(
+        and(
+          eq(cli_session_retirements.kilo_user_id, userId),
+          eq(cli_session_retirements.session_id, id)
+        )
+      );
   });
 
   it('does not let a stalled retirement fence hold another session create for the same user', async () => {
@@ -747,7 +765,7 @@ describe('Session Ingest personal browser deletion', () => {
     const root = await seedSession();
     const child = await seedSession(null, { parent_session_id: root });
     const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
-    ingestState.failRetireFor.add(root);
+    ingestState.failClearFor.add(root);
 
     const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
     expect(first.status).toBe(409);
@@ -758,14 +776,15 @@ describe('Session Ingest personal browser deletion', () => {
     const retry = await request(`/api/session/${root}`, deleteBearer, deletion, env);
     expect(retry.status).toBe(200);
     expect(await retry.json()).toEqual({ success: true });
-    expect(pendingErase).toHaveBeenCalledWith(root);
+    expect(clear.mock.calls.filter(([, id]) => id === child)).toHaveLength(1);
+    expect(clear.mock.calls.filter(([, id]) => id === root)).toHaveLength(2);
   });
 
-  it('keeps the erase manifest through a legacy root clear so a scoped retry erases the child', async () => {
+  it('keeps unfinished descendant cleanup after the root is cleared through the legacy route', async () => {
     const root = await seedSession();
     const child = await seedSession(null, { parent_session_id: root });
     const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
-    ingestState.failRetireFor.add(child);
+    ingestState.failClearFor.add(child);
 
     const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
     expect(first.status).toBe(409);
@@ -774,110 +793,11 @@ describe('Session Ingest personal browser deletion', () => {
 
     // A legacy delete of the now-missing root clears only the root's local state.
     expect((await request(`/api/session/${root}`, legacyBearer, deletion, env)).status).toBe(404);
-    expect(await pendingErase(root)).not.toBeNull();
 
     const retry = await request(`/api/session/${root}`, deleteBearer, deletion, env);
     expect(retry.status).toBe(200);
     expect(await retry.json()).toEqual({ success: true });
-    expect(await isRetired(child)).toBe(true);
-    expect(await pendingErase(root)).toBeNull();
-  });
-
-  it('frees the retirement fence before the erase, so a creator sees the tombstone', async () => {
-    const root = await seedSession();
-    const child = await seedSession(null, { parent_session_id: root });
-    const path = `/api/session/${root}`;
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
-    ingestState.failRetireFor.add(child);
-    expect((await request(path, deleteBearer, deletion, env)).status).toBe(409);
-    expect(await pendingErase(root)).not.toBeNull();
-
-    let fenceFree: boolean | undefined;
-    ingestState.beforeErase.set(child, async () => {
-      const result = await client.db.execute(sql`
-        SELECT EXISTS (
-          SELECT 1
-          FROM pg_locks
-          WHERE locktype = 'advisory'
-            AND objsubid = 1
-            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-            AND (classid::bigint << 32 | objid::bigint) = hashtextextended(
-              jsonb_build_array('session-retirement', ${userId}::text, ${child}::text)::text,
-              0::bigint
-            )
-        ) AS held
-      `);
-      fenceFree = result.rows[0]?.held === false;
-    });
-
-    expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);
-    expect(fenceFree).toBe(true);
-    expect(await pendingErase(root)).toBeNull();
-  });
-
-  it('preserves a reparented organization child on a browser retry of a rolled-back delete', async () => {
-    const root = await seedSession();
-    const child = await seedSession(null, { parent_session_id: root });
-    const organizationRoot = await seedSession(null, { organization_id: orgId });
-    const path = `/api/session/${root}`;
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
-    ingestState.afterSeal.set(root, async () => {
-      throw new Error('roll back after sealing the whole tree');
-    });
-
-    expect((await request(path, deleteBearer, deletion, env)).status).toBe(500);
-    expect(await pendingErase(root)).not.toBeNull();
-    await client.db
-      .update(cli_sessions_v2)
-      .set({ organization_id: orgId, parent_session_id: organizationRoot })
-      .where(and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, child)));
-    expect((await request(path, legacyBearer, deletion, env)).status).toBe(200);
-    expect(await publicIdOf(root)).toBeUndefined();
-
-    retire.mockClear();
-    clearSession.mockClear();
-    remove.mockClear();
-    expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);
-    expect(retire).not.toHaveBeenCalledWith(child, expect.any(String));
-    expect(clearSession).not.toHaveBeenCalledWith(child);
-    expect(remove).not.toHaveBeenCalledWith(child);
-    expect(await publicIdOf(child)).toBeNull();
-  });
-
-  it('keeps a recreated descendant when the resume holds a stale generation', async () => {
-    const root = await seedSession();
-    const child = await seedSession(null, { parent_session_id: root });
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
-    ingestState.failRetireFor.add(child);
-
-    const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
-    expect(first.status).toBe(409);
-
-    // A newer generation owns the child's ID; the stale manifest must not erase it.
-    await seal(child, 'recreated-generation');
-    const retireCallsBefore = retire.mock.calls.length;
-
-    const retry = await request(`/api/session/${root}`, deleteBearer, deletion, env);
-    expect(retry.status).toBe(200);
-    const callsAfter = retire.mock.calls.slice(retireCallsBefore);
-    expect(callsAfter.map(([sessionId]) => sessionId)).toEqual([root]);
-    expect(await ownsGeneration(child, 'recreated-generation')).toBe(true);
-    expect(await pendingErase(root)).toBeNull();
-  });
-
-  it('leaves a rolled-back tombstone harmless so the whole delete can be retried', async () => {
-    const root = await seedSession();
-    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
-    ingestState.failSealFor.add(root);
-
-    const failed = await request(`/api/session/${root}`, deleteBearer, deletion, env);
-    expect(failed.status).toBe(500);
-    expect(await publicIdOf(root)).toBeNull();
-
-    const retry = await request(`/api/session/${root}`, deleteBearer, deletion, env);
-    expect(retry.status).toBe(200);
-    expect(await retry.json()).toEqual({ success: true });
-    expect(await publicIdOf(root)).toBeUndefined();
+    expect(await isRetired(userId, child)).toBe(true);
   });
 
   it('fences recreation and reads while the post-commit erase is stalled', async () => {
@@ -885,8 +805,10 @@ describe('Session Ingest personal browser deletion', () => {
     const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
     const started = Promise.withResolvers<void>();
     const stalled = Promise.withResolvers<void>();
-    ingestState.onRetireStart.set(id, () => started.resolve());
-    ingestState.stalledRetireFor.set(id, stalled.promise);
+    ingestState.beforeErase.set(id, async () => {
+      started.resolve();
+      await stalled.promise;
+    });
 
     const pendingDelete = request(`/api/session/${id}`, deleteBearer, deletion, env);
     await started.promise;

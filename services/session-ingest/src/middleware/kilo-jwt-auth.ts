@@ -20,7 +20,7 @@ import {
   userBearerFamily,
 } from '@kilocode/worker-uts-auth';
 import { SESSION_INGEST_DELETE_SCOPE, signerOfTokenKid } from '@kilocode/uts-contracts';
-import { PAT_PREFIX } from '@kilocode/verify';
+import { MAX_AUTHORIZATION_LENGTH, PAT_PREFIX } from '@kilocode/verify';
 import { z } from 'zod';
 
 import type { Env } from '../env';
@@ -55,7 +55,7 @@ function userBearerEnv(env: Env) {
 // so it moves only after its web issuer does, independently of read and share.
 export function deleteScopeEnabled(env: Env): boolean {
   return (
-    env.USER_BEARER_ACCEPT === 'legacy-and-uts' &&
+    userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true &&
     env.SESSION_INGEST_UTS_DELETE === 'legacy-and-uts'
   );
 }
@@ -90,6 +90,15 @@ const WEB_WEBSOCKET_PATH = '/api/user/web';
 
 function isSessionLeafDelete(method: string, path: string): boolean {
   return method === 'DELETE' && SESSION_LEAF_DELETE_PATH.test(path);
+}
+
+function namesAccountDeletionAudience(token: string | null): boolean {
+  if (token === null || token.length + 'Bearer '.length > MAX_AUTHORIZATION_LENGTH) return false;
+  try {
+    return decodeJwt(token).aud === SESSION_INGEST_USER_DELETION_AUDIENCE;
+  } catch {
+    return false;
+  }
 }
 
 // The CLI client (kilocode packages/opencode/src/kilo-sessions/remote-ws.ts)
@@ -179,7 +188,13 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
   let token = extractBearerToken(c.req.header('Authorization'));
   const route = c.get('utsRoute');
-  if (route !== undefined) {
+  // This audience hint only selects the account deletion verifier. Strict
+  // mode never falls back to the legacy user credential verifier.
+  const strictAccountDeletion =
+    route === 'delete' &&
+    c.env.USER_BEARER_ACCEPT === 'uts-only' &&
+    namesAccountDeletionAudience(token);
+  if (route !== undefined && !strictAccountDeletion) {
     const ctx = requestContext(c);
     const decision = await userGate.decide(token, userBearerEnv(c.env), route, promise =>
       ctx?.waitUntil(promise)
@@ -250,7 +265,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       }
       auth = deletionAuth;
       deletionAudience = true;
-    } else {
+    } else if (!strictAccountDeletion) {
       auth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
         token,
         nextAuthSecret: { get: () => readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', ctx) },

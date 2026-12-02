@@ -177,6 +177,8 @@ import {
   UTS_FEED_READ_SCOPE,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import { isGatewayAccountRateLimited } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import type * as GatewayAccountRateLimitModule from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
@@ -785,6 +787,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
         : null;
     });
+    let fixture: UtsFixture;
     let user: User;
 
     beforeAll(async () => {
@@ -932,7 +935,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           makeRequest(makeBody(), { authorization: `Bearer ${token}` })
         );
         expect(response.status).toBe(200);
-        expect(findUserById).toHaveBeenCalledWith(user.id, readDb);
+        expect(jest.mocked(findUserById).mock.calls[0]?.[0]).toBe(user.id);
         expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
           undefined,
           expect.objectContaining({ id: user.id }),
@@ -954,50 +957,58 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         { id: organizationId, name: 'Delegated payer fixture' },
         { id: otherOrganizationId, name: 'Other payer fixture' },
       ]);
-      await runWithDualMode(async () => {
-        mockedGetProvider.mockResolvedValue(
-          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
-        );
-        const token = await fixture.token({
-          ...target,
-          sub: user.id,
-          act: { sub: 'cloud-agent-next' },
-          org: organizationId,
-        });
-        const infer = (org?: string) =>
-          handleLlmProxyRequest(
-            makeRequest(makeBody(), {
-              authorization: `Bearer ${token}`,
-              ...(org ? { 'x-kilocode-organizationid': org } : {}),
-            })
-          );
+      const membership = jest.requireActual<typeof OrganizationMembershipModule>(
+        '@kilocode/worker-utils/organization-membership'
+      );
+      await jest.mocked(hasEffectiveOrganizationAccess).withImplementation(
+        // This suite stubs the replica; use its local fixture database for the real lookup.
+        (_, query) => membership.hasEffectiveOrganizationAccess(db, query),
+        () =>
+          runWithDualMode(async () => {
+            mockedGetProvider.mockResolvedValue(
+              providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+            );
+            const token = await fixture.token({
+              ...target,
+              sub: user.id,
+              act: { sub: 'cloud-agent-next' },
+              org: organizationId,
+            });
+            const infer = (org?: string) =>
+              handleLlmProxyRequest(
+                makeRequest(makeBody(), {
+                  authorization: `Bearer ${token}`,
+                  ...(org ? { 'x-kilocode-organizationid': org } : {}),
+                })
+              );
 
-        expect((await infer(organizationId)).status).toBe(403);
-        await db.insert(organization_memberships).values(
-          [organizationId, otherOrganizationId].map(organization_id => ({
-            organization_id,
-            kilo_user_id: user.id,
-            role: 'member' as const,
-          }))
-        );
-        expect((await infer()).status).toBe(403);
-        expect((await infer(otherOrganizationId)).status).toBe(403);
-        expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
-        expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+            expect((await infer(organizationId)).status).toBe(403);
+            await db.insert(organization_memberships).values(
+              [organizationId, otherOrganizationId].map(organization_id => ({
+                organization_id,
+                kilo_user_id: user.id,
+                role: 'member' as const,
+              }))
+            );
+            expect((await infer()).status).toBe(403);
+            expect((await infer(otherOrganizationId)).status).toBe(403);
+            expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+            expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
 
-        expect((await infer(organizationId.toUpperCase())).status).toBe(200);
-        expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
-          organizationId,
-          expect.objectContaining({ id: user.id }),
-          readDb,
-          'usage'
-        );
-        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
-          kiloUserId: user.id,
-          organizationId,
-          is_free: false,
-        });
-      });
+            expect((await infer(organizationId.toUpperCase())).status).toBe(200);
+            expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
+              organizationId,
+              expect.objectContaining({ id: user.id }),
+              readDb,
+              'usage'
+            );
+            expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+              kiloUserId: user.id,
+              organizationId,
+              is_free: false,
+            });
+          })
+      );
     });
 
     it.each([

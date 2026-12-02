@@ -315,11 +315,7 @@ describe('POST /api/exa/[...path]', () => {
 
       it('checks membership with the verified subject and bills the organization', async () => {
         const user = await insertTestUser();
-        const organization = await createTestOrganization(
-          `uts-${crypto.randomUUID()}`,
-          user.id,
-          0
-        );
+        const organization = await createTestOrganization(`uts-${crypto.randomUUID()}`, user.id, 0);
         setUserAuth(user.id);
         mockedGetExaMonthlyUsage.mockResolvedValue({
           usage: EXA_MONTHLY_ALLOWANCE_MICRODOLLARS,

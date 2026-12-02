@@ -1995,7 +1995,10 @@ jobs:
       # This proof reads both workspaces; Web's filtered jobs do not install Benchmark.
       - name: Run joined Benchmark Web mint proof
         if: matrix.workspace.name == 'auto-routing-benchmark'
-        run: pnpm --filter web exec jest --config jest.benchmark-mint.config.ts --runInBand
+        run: |
+          pnpm --filter web exec tsgo --project tsconfig.benchmark-mint.json
+          pnpm exec oxlint --config .oxlintrc.json apps/web/proof/benchmark-web-mint.test.ts apps/web/jest.benchmark-mint.config.ts
+          pnpm --filter web exec jest --config jest.benchmark-mint.config.ts --runInBand
 
       - name: Run STS mint tests
         if: matrix.workspace.name == 'cloudflare-sts' && matrix.workspace.suite == 'mint'

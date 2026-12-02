@@ -2116,8 +2116,12 @@ test('the joined Benchmark Web mint proof runs in the Benchmark matrix row', () 
   assert.equal(install?.run, 'pnpm install --frozen-lockfile');
   assert.equal(joined?.if, "matrix.workspace.name == 'auto-routing-benchmark'");
   assert.equal(
-    joined?.run,
-    'pnpm --filter web exec jest --config jest.benchmark-mint.config.ts --runInBand'
+    joined?.run.trim(),
+    [
+      'pnpm --filter web exec tsgo --project tsconfig.benchmark-mint.json',
+      'pnpm exec oxlint --config .oxlintrc.json apps/web/proof/benchmark-web-mint.test.ts apps/web/jest.benchmark-mint.config.ts',
+      'pnpm --filter web exec jest --config jest.benchmark-mint.config.ts --runInBand',
+    ].join('\n')
   );
   assert.ok(job.steps.indexOf(install) < job.steps.indexOf(joined));
   assert.ok(ciJobs.test.needs.includes('workspace-tests'));

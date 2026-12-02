@@ -1,3 +1,4 @@
+import { stsBinding } from '../test-support/sts';
 import { env } from 'cloudflare:test';
 import { describe, it, expect, vi } from 'vitest';
 import { ulid } from 'ulid';
@@ -42,9 +43,11 @@ const R2_SECRET_KEY = 'SECRET-TEST';
 function makeEnv(): Env {
   return {
     ...env,
-    GATEWAY_TOKEN_SECRET: { get: () => Promise.resolve(GATEWAY_SECRET) },
-    R2_ACCESS_KEY_ID: { get: () => Promise.resolve(R2_ACCESS_KEY) },
-    R2_SECRET_ACCESS_KEY: { get: () => Promise.resolve(R2_SECRET_KEY) },
+    STS: stsBinding({
+      GATEWAY_TOKEN_SECRET: GATEWAY_SECRET,
+      R2_ACCESS_KEY_ID: R2_ACCESS_KEY,
+      R2_SECRET_ACCESS_KEY: R2_SECRET_KEY,
+    }),
   } as unknown as Env;
 }
 

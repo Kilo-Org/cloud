@@ -20,11 +20,11 @@ export function reconnectLegacyHeaders(readHeaders: () => Promise<Record<string,
   }
 
   return {
-    async single(this: void, { op }: { op: Operation }) {
+    single: async ({ op }: { op: Operation }) => {
       const headers = await forEpoch(authEpochSchema.parse(op.context.mobileAuthEpoch));
       return headers;
     },
-    async batch(this: void, { opList }: { opList: readonly [Operation, ...Operation[]] }) {
+    batch: async ({ opList }: { opList: readonly [Operation, ...Operation[]] }) => {
       const epoch = authEpochSchema.parse(opList[0].context.mobileAuthEpoch);
       if (opList.some(op => op.context.mobileAuthEpoch !== epoch)) {
         throw new MobileUtsError('superseded');

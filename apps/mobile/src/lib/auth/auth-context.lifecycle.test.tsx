@@ -41,7 +41,9 @@ vi.mock('./uts-dpop', () => ({
   sha256Base64url: vi.fn().mockResolvedValue('fixture-challenge'),
 }));
 
-const identityWire = vi.hoisted(() => vi.fn<(url: string, init?: RequestInit) => Promise<Response>>());
+const identityWire = vi.hoisted(() =>
+  vi.fn<(url: string, init?: RequestInit) => Promise<Response>>()
+);
 vi.mock('expo/fetch', () => ({ fetch: identityWire }));
 
 // The mobile-app gate runs `vitest related` over ~170 files concurrently with
@@ -4086,18 +4088,23 @@ describe('guided same-account reconnect', () => {
   it.each([
     { subject: 'other-fixture', verified: 'other-fixture', code: 'account_mismatch' },
     { subject: incumbentUserId, verified: 'other-fixture', code: 'invalid_response' },
-  ])('preserves the incumbent and revokes only the candidate on $code', async ({ subject, verified, code }) => {
+  ])(
+    'preserves the incumbent and revokes only the candidate on $code',
+    async ({ subject, verified, code }) => {
       const storage = fixtureReconnect();
       fixtureIdentity(verified);
       const { refreshToken } = mockUtsAuthorization(subject);
       const first = await mountAndGetContext();
       onTestFinished(first.unmount);
-      await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({ code });
+      await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({
+        code,
+      });
       expect(first.getCtx()).toMatchObject({ token: incumbentToken, utsUserId: undefined });
       expect(storage.records.has(utsStorageKey)).toBe(false);
       expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
       expect(identityWire).toHaveBeenCalledTimes(2);
-  });
+    }
+  );
 
   it('leaves the incumbent intact when the browser cancels or the issuer rejects attestation', async () => {
     const storage = fixtureReconnect();

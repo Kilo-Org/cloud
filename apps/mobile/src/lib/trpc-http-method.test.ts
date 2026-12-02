@@ -42,7 +42,9 @@ vi.mock('expo-application', () => ({
 
 const hostedWire = vi.hoisted(() => vi.fn());
 vi.mock('expo/fetch', () => ({ fetch: hostedWire }));
-vi.mock('./auth/uts-session', () => ({ mobileAccessToken: vi.fn().mockResolvedValue('fixture-managed') }));
+vi.mock('./auth/uts-session', () => ({
+  mobileAccessToken: vi.fn().mockResolvedValue('fixture-managed'),
+}));
 
 type CapturedRequest = { url: string; init: RequestInit };
 
@@ -125,17 +127,23 @@ it('uses the restored incumbent until cutover and never sends a legacy batch acr
   setActiveToken('fixture-incumbent', Date.now() + 600_000);
   await client.user.getMe.query();
   expect(lastRequest().url).toBe('https://api.example.com/api/trpc/user.getMe');
-  expect(new Headers(lastRequest().init.headers).get('Authorization')).toBe('Bearer fixture-incumbent');
+  expect(new Headers(lastRequest().init.headers).get('Authorization')).toBe(
+    'Bearer fixture-incumbent'
+  );
 
   const queued = client.kiloPass.getState.query();
   bumpAuthEpoch();
   clearActiveToken();
   await expect(queued).rejects.toMatchObject({ cause: { code: 'superseded' } });
   await expect(client.user.getMe.query()).resolves.toEqual({ id: 'fixture-account' });
-  await expect(client.kiloPass.getState.query()).rejects.toMatchObject({ cause: { code: 'route_not_available' } });
+  await expect(client.kiloPass.getState.query()).rejects.toMatchObject({
+    cause: { code: 'route_not_available' },
+  });
   expect(capturedRequests).toHaveLength(1);
   expect(hostedWire).toHaveBeenCalledExactlyOnceWith(
     'http://localhost:3000/api/trpc/user.getMe?batch=1',
-    expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer fixture-managed' }) })
+    expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer fixture-managed' }),
+    })
   );
 });

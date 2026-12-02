@@ -39,7 +39,10 @@ function accountClient(origin: string, token: string) {
   });
 }
 
-async function verifiedUserId(client: TRPCClient<MobileRouter>, signal: AbortSignal): Promise<string> {
+async function verifiedUserId(
+  client: TRPCClient<MobileRouter>,
+  signal: AbortSignal
+): Promise<string> {
   const profile = await withDeadline(
     CONTROL_PLANE_DEADLINE_MS,
     async requestSignal => {
@@ -74,9 +77,9 @@ export async function verifyReconnectAccount(
   }
   return {
     userId,
-    async revokeIncumbent(this: void) {
-      await withDeadline(CONTROL_PLANE_DEADLINE_MS, async signal => {
-        await incumbent.user.revokeCurrentDeviceSession.mutate(undefined, { signal });
+    revokeIncumbent: async () => {
+      await withDeadline(CONTROL_PLANE_DEADLINE_MS, async revokeSignal => {
+        await incumbent.user.revokeCurrentDeviceSession.mutate(undefined, { signal: revokeSignal });
       });
     },
   };

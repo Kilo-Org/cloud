@@ -761,216 +761,214 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     }
   }, []);
 
-  const signOut = useCallback<SignOut>(async (ended = false, cause = 'user', epoch) => {
-      // The ENTIRE sign-out body runs inside the FIFO auth-transition queue.
-      // Dedupe inside the queued run, not at enqueue: a sign-out queued behind
-      // an in-flight sign-out (or after a completed teardown) no-ops, so
-      // double sign-out runs teardown exactly once.
-      await chainSave('auth-transition', async () => {
-        if (
-          isSignedOutReference.current ||
-          (epoch !== undefined && !isCurrentAuthEpoch(epoch))
-        ) {
+  const signOut = useCallback<SignOut>(async (ended, reason, epoch) => {
+    // The ENTIRE sign-out body runs inside the FIFO auth-transition queue.
+    // Dedupe inside the queued run, not at enqueue: a sign-out queued behind
+    // an in-flight sign-out (or after a completed teardown) no-ops, so
+    // double sign-out runs teardown exactly once.
+    await chainSave('auth-transition', async () => {
+      if (isSignedOutReference.current || (epoch !== undefined && !isCurrentAuthEpoch(epoch))) {
+        return;
+      }
+      const legacySession = !MOBILE_USES_UTS || hasReconnectLegacyOwner();
+      const cause = reason ?? 'user';
+      isSignedOutReference.current = true;
+      // A sign-out from the restore-error surface is the explicit escape
+      // hatch: clear the restore flag and the loading flag before the first
+      // await so the tree leaves the error screen for the login route
+      // immediately — even when a retry load is still in flight — instead of
+      // holding the settled surface (or a hidden blank) until teardown
+      // finishes.
+      setRestoreFailed(false);
+      setIsLoading(false);
+      // Close the teardown guard synchronously, before the first await: a
+      // refresh or request-token cold read must not touch the old credentials
+      // while the remote cleanup runs and the deletion batch is queued. The
+      // in-memory owner still serves the cleanup's auth headers until the
+      // epoch bump below.
+      setSignOutTeardownActive(true);
+      // Close the cache publication fence synchronously, before the epoch
+      // bump and before any await, so a write can never land in the scope
+      // that the cleanup below clears. The same flag drives the reactive
+      // `isSigningOut`, which flips in the same render as the epoch bump, so
+      // the read-cache mount unsubscribes and cannot resubscribe while the old
+      // user id is still cached.
+      setSignOutActive(true);
+      if (MOBILE_USES_UTS) {
+        try {
+          const { retireMobileGrant } = await import('@/lib/auth/uts-session');
+          await retireMobileGrant();
+        } catch {
+          isSignedOutReference.current = false;
+          setSignOutTeardownActive(false);
+          setSignOutActive(false);
+          setRestoreFailed(true);
           return;
         }
-        const legacySession = !MOBILE_USES_UTS || hasReconnectLegacyOwner();
-        isSignedOutReference.current = true;
-        // A sign-out from the restore-error surface is the explicit escape
-        // hatch: clear the restore flag and the loading flag before the first
-        // await so the tree leaves the error screen for the login route
-        // immediately — even when a retry load is still in flight — instead of
-        // holding the settled surface (or a hidden blank) until teardown
-        // finishes.
-        setRestoreFailed(false);
-        setIsLoading(false);
-        // Close the teardown guard synchronously, before the first await: a
-        // refresh or request-token cold read must not touch the old credentials
-        // while the remote cleanup runs and the deletion batch is queued. The
-        // in-memory owner still serves the cleanup's auth headers until the
-        // epoch bump below.
-        setSignOutTeardownActive(true);
-        // Close the cache publication fence synchronously, before the epoch
-        // bump and before any await, so a write can never land in the scope
-        // that the cleanup below clears. The same flag drives the reactive
-        // `isSigningOut`, which flips in the same render as the epoch bump, so
-        // the read-cache mount unsubscribes and cannot resubscribe while the old
-        // user id is still cached.
-        setSignOutActive(true);
-        if (MOBILE_USES_UTS) {
-          try {
-            const { retireMobileGrant } = await import('@/lib/auth/uts-session');
-            await retireMobileGrant();
-          } catch {
-            isSignedOutReference.current = false;
-            setSignOutTeardownActive(false);
-            setSignOutActive(false);
-            setRestoreFailed(true);
-            return;
-          }
+      }
+      beginAuthenticatedOwner();
+      // Blank the glanceable surface synchronously, before the first await, so
+      // widgets/activities never outlive the session.
+      writeSignedOutSnapshotAndEnd();
+      // Drop an account-bound pending deep-link destination synchronously,
+      // before the first await, so a different account signed in later in this
+      // process cannot navigate to the previous account's destination. A
+      // destination captured while signed out is account-independent and
+      // survives the sign-out (a redundant sign-out, or a signed-out link
+      // opened just before sign-in, must not lose it). The in-memory clear is
+      // synchronous; the persisted delete chains behind any in-flight persist.
+      clearAccountBoundPendingDeepLink();
+      try {
+        // Record the branch that fired immediately before the logout event,
+        // so exactly one row lands per actual sign-out — a deduped sign-out
+        // returned above and writes nothing — and it is attributed to the
+        // user.
+        reportAuthBranch({ cause });
+        // Capture the logout event before any telemetry teardown step.
+        captureEvent(LOGOUT_EVENT);
+        // Remote cleanup (session revoke + push unregister + tombstone)
+        // runs BEFORE the epoch bump while the token owner still serves auth
+        // headers, and while optional telemetry is still allowed so the
+        // unregister emit in logout-cleanup can capture. Never throws by
+        // contract.
+        if (legacySession) {
+          await runLogoutCleanup();
         }
-        beginAuthenticatedOwner();
-        // Blank the glanceable surface synchronously, before the first await, so
-        // widgets/activities never outlive the session.
-        writeSignedOutSnapshotAndEnd();
-        // Drop an account-bound pending deep-link destination synchronously,
-        // before the first await, so a different account signed in later in this
-        // process cannot navigate to the previous account's destination. A
-        // destination captured while signed out is account-independent and
-        // survives the sign-out (a redundant sign-out, or a signed-out link
-        // opened just before sign-in, must not lose it). The in-memory clear is
-        // synchronous; the persisted delete chains behind any in-flight persist.
-        clearAccountBoundPendingDeepLink();
+        // Flush the logout and any cleanup-captured events, then tear the SDK
+        // down — drop queues, do not flush them. Must happen before any
+        // SecureStore or cache awaits so optional analytics cannot transmit
+        // during the teardown window. Each step is individually caught: a
+        // telemetry failure must never block sign-out.
+        await flushLastPostHogEvent();
+        clearTelemetryDecision();
+        // A consent outcome queued before PostHog became ready must not
+        // survive sign-out and drain onto a later account's client.
+        clearPendingConsentOutcome();
+        clearSentryUser();
+        resetAppsFlyerState();
         try {
-          // Record the branch that fired immediately before the logout event,
-          // so exactly one row lands per actual sign-out — a deduped sign-out
-          // returned above and writes nothing — and it is attributed to the
-          // user.
-          reportAuthBranch({ cause });
-          // Capture the logout event before any telemetry teardown step.
-          captureEvent(LOGOUT_EVENT);
-          // Remote cleanup (session revoke + push unregister + tombstone)
-          // runs BEFORE the epoch bump while the token owner still serves auth
-          // headers, and while optional telemetry is still allowed so the
-          // unregister emit in logout-cleanup can capture. Never throws by
-          // contract.
-          if (legacySession) {
-            await runLogoutCleanup();
-          }
-          // Flush the logout and any cleanup-captured events, then tear the SDK
-          // down — drop queues, do not flush them. Must happen before any
-          // SecureStore or cache awaits so optional analytics cannot transmit
-          // during the teardown window. Each step is individually caught: a
-          // telemetry failure must never block sign-out.
-          await flushLastPostHogEvent();
-          clearTelemetryDecision();
-          // A consent outcome queued before PostHog became ready must not
-          // survive sign-out and drain onto a later account's client.
-          clearPendingConsentOutcome();
-          clearSentryUser();
-          resetAppsFlyerState();
-          try {
-            await discardPostHog();
-          } catch {
-            // Optional analytics teardown is best effort.
-          }
-          try {
-            purgePostHogPersistence();
-          } catch {
-            // Optional telemetry storage purge is best effort.
-          }
+          await discardPostHog();
+        } catch {
+          // Optional analytics teardown is best effort.
+        }
+        try {
+          purgePostHogPersistence();
+        } catch {
+          // Optional telemetry storage purge is best effort.
+        }
+      } finally {
+        // The epoch bumps after remote cleanup (cleanup requests pass the
+        // fence) and before any local deletion (no deferred save can land
+        // after it).
+        bumpAuthEpoch();
+        beginAuthenticatedOwner();
+        setAuthEpoch(currentAuthEpoch());
+        // The signed-out session owns no user id: a destination captured
+        // during teardown is recorded as "captured while signed out".
+        setCurrentDeepLinkUserId(null);
+        clearActiveToken();
+        try {
+          // Independent local cleanup, concurrent via allSettled: a
+          // rejection in any member must never stop the others or the
+          // preference clears. The credential deletion and the identity-hint
+          // deletion are members of the same always-attempted batch.
+          await Promise.allSettled([
+            legacySession
+              ? writeCredentials(async () => {
+                  await deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
+                  await deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
+                  await deleteStoredValue(TOKEN_EXPIRES_AT_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
+                  await deleteStoredValue(LEGACY_EXCHANGE_DONE_KEY);
+                })
+              : undefined,
+            // The next sign-in can belong to a different account.
+            legacySession && cause === 'user' && Platform.OS === 'ios'
+              ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
+              : undefined,
+            deleteAccountMetadata(ACTIVE_USER_ID_KEY),
+            deleteAccountMetadata(CHAT_BACKENDS_KEY),
+            deleteAccountMetadata(ORGANIZATION_STORAGE_KEY),
+            // The Personal-choice marker is account-scoped selection state
+            // beside the organization key. Clearing it here (and never on the
+            // token-less cold-launch render, which has no account yet) means
+            // the next account on this device resolves its own default
+            // instead of inheriting the signed-out account's explicit
+            // Personal choice.
+            deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY),
+            deleteAccountMetadata(SESSION_FILTERS_KEY),
+            deleteAccountMetadata(LIVE_SESSION_FILTERS_KEY),
+            deleteAccountMetadata(NOTIFICATION_PROMPT_SEEN_KEY),
+            deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
+            deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY),
+            deleteAccountMetadata(PICKER_RESTORE_RECORD_KEY),
+            // Phase 4b read-cache cleanup: capture the authoritative user
+            // id from the getMe cache while it is still present (the batch
+            // expression runs before queryClient.clear()), then remove that
+            // user's cache scope (or every `cache:` scope when the id is
+            // unknown — privacy wins). Best effort: a failed cleanup can
+            // never abort sign-out.
+            clearCacheScopeForSignOut(readCachedUserId(queryClient)),
+            // The chats on the device are read from the same cached user id,
+            // and an unknown one takes every chat rather than leaving one
+            // account's conversations for the next person to sign in.
+            clearChatsForSignOut(readCachedUserId(queryClient)),
+            clearRecentPrs(),
+            clearViewedFiles(),
+            clearSessionAttentionForSignOut(),
+            // The offline translation cache holds the signed-out account's tool
+            // text (paths, commands, descriptions) and is refetchable, so it is
+            // a cache row that must not outlive the account. The runtime reset
+            // runs first and drains the writes it already dispatched (bounded,
+            // so a hung write cannot hold teardown); the write fence in the
+            // store then keeps a persist that settles after this clear from
+            // recreating its entry. The scope clear itself is bounded too, so a
+            // native clear that never answers still lets the batch settle.
+            // Best effort: both helpers swallow a storage failure.
+            (async () => {
+              try {
+                await clearToolSummaryTranslationMemoryForSignOut();
+              } finally {
+                // The allSettled batch contains a reset rejection, but the
+                // independent disk clear must still run before it settles.
+                await clearToolSummaryTranslationsForSignOut();
+              }
+            })(),
+          ]);
+          // Synchronous preference clears (best-effort) so nothing leaks to
+          // the next signed-in account.
+          clearAgentModelPreference();
+          clearRunOnDestinationPreference();
+          clearEnvironmentChoices();
+          clearReasoningPreference();
+          clearHideThinkingPreference();
+          clearKeepScreenOnPreference();
+          clearLiveActivityPreference();
+          clearTrackingPromptDismissed();
+          clearSessionScopedState();
+          // The remote MCP connection and the servers stored behind it (which
+          // hold bearer tokens) belong to the account that is leaving. The
+          // settings-tools group switch is account-scoped and cleared by
+          // `clearSessionScopedState` above, on this path and the switch alike.
+          forgetRemoteMcp();
+          clearRemoteMcpServers();
+          clearPrReviewFooterPreference();
+          clearCondenseToolCallsPreference();
+          clearCollapsedConnectCtasPreference();
         } finally {
-          // The epoch bumps after remote cleanup (cleanup requests pass the
-          // fence) and before any local deletion (no deferred save can land
-          // after it).
-          bumpAuthEpoch();
-          beginAuthenticatedOwner();
-          setAuthEpoch(currentAuthEpoch());
-          // The signed-out session owns no user id: a destination captured
-          // during teardown is recorded as "captured while signed out".
-          setCurrentDeepLinkUserId(null);
-          clearActiveToken();
-          try {
-            // Independent local cleanup, concurrent via allSettled: a
-            // rejection in any member must never stop the others or the
-            // preference clears. The credential deletion and the identity-hint
-            // deletion are members of the same always-attempted batch.
-            await Promise.allSettled([
-              legacySession
-                ? writeCredentials(async () => {
-                    await deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
-                    await deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
-                    await deleteStoredValue(TOKEN_EXPIRES_AT_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
-                    await deleteStoredValue(LEGACY_EXCHANGE_DONE_KEY);
-                  })
-                : undefined,
-              // The next sign-in can belong to a different account.
-              legacySession && cause === 'user' && Platform.OS === 'ios'
-                ? deleteStoredValueWithRetry(ATTEST_KEY_ID_KEY)
-                : undefined,
-              deleteAccountMetadata(ACTIVE_USER_ID_KEY),
-              deleteAccountMetadata(CHAT_BACKENDS_KEY),
-              deleteAccountMetadata(ORGANIZATION_STORAGE_KEY),
-              // The Personal-choice marker is account-scoped selection state
-              // beside the organization key. Clearing it here (and never on the
-              // token-less cold-launch render, which has no account yet) means
-              // the next account on this device resolves its own default
-              // instead of inheriting the signed-out account's explicit
-              // Personal choice.
-              deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY),
-              deleteAccountMetadata(SESSION_FILTERS_KEY),
-              deleteAccountMetadata(LIVE_SESSION_FILTERS_KEY),
-              deleteAccountMetadata(NOTIFICATION_PROMPT_SEEN_KEY),
-              deleteAccountMetadata(PENDING_DEEP_LINK_KEY),
-              deleteAccountMetadata(PICKER_LAUNCH_CONTEXT_KEY),
-              deleteAccountMetadata(PICKER_RESTORE_RECORD_KEY),
-              // Phase 4b read-cache cleanup: capture the authoritative user
-              // id from the getMe cache while it is still present (the batch
-              // expression runs before queryClient.clear()), then remove that
-              // user's cache scope (or every `cache:` scope when the id is
-              // unknown — privacy wins). Best effort: a failed cleanup can
-              // never abort sign-out.
-              clearCacheScopeForSignOut(readCachedUserId(queryClient)),
-              // The chats on the device are read from the same cached user id,
-              // and an unknown one takes every chat rather than leaving one
-              // account's conversations for the next person to sign in.
-              clearChatsForSignOut(readCachedUserId(queryClient)),
-              clearRecentPrs(),
-              clearViewedFiles(),
-              clearSessionAttentionForSignOut(),
-              // The offline translation cache holds the signed-out account's tool
-              // text (paths, commands, descriptions) and is refetchable, so it is
-              // a cache row that must not outlive the account. The runtime reset
-              // runs first and drains the writes it already dispatched (bounded,
-              // so a hung write cannot hold teardown); the write fence in the
-              // store then keeps a persist that settles after this clear from
-              // recreating its entry. The scope clear itself is bounded too, so a
-              // native clear that never answers still lets the batch settle.
-              // Best effort: both helpers swallow a storage failure.
-              (async () => {
-                try {
-                  await clearToolSummaryTranslationMemoryForSignOut();
-                } finally {
-                  // The allSettled batch contains a reset rejection, but the
-                  // independent disk clear must still run before it settles.
-                  await clearToolSummaryTranslationsForSignOut();
-                }
-              })(),
-            ]);
-            // Synchronous preference clears (best-effort) so nothing leaks to
-            // the next signed-in account.
-            clearAgentModelPreference();
-            clearRunOnDestinationPreference();
-            clearEnvironmentChoices();
-            clearReasoningPreference();
-            clearHideThinkingPreference();
-            clearKeepScreenOnPreference();
-            clearLiveActivityPreference();
-            clearTrackingPromptDismissed();
-            clearSessionScopedState();
-            // The remote MCP connection and the servers stored behind it (which
-            // hold bearer tokens) belong to the account that is leaving. The
-            // settings-tools group switch is account-scoped and cleared by
-            // `clearSessionScopedState` above, on this path and the switch alike.
-            forgetRemoteMcp();
-            clearRemoteMcpServers();
-            clearPrReviewFooterPreference();
-            clearCondenseToolCallsPreference();
-            clearCollapsedConnectCtasPreference();
-          } finally {
-            /* Still inside the auth-transition run and ahead of the token
+          /* Still inside the auth-transition run and ahead of the token
              clearing below, so the signed-out login screen cannot mount, let
              alone restore, before a retirement this process owes is retried.
              It never rejects: a sign-out may not fail on a keychain write. */
-            if (legacySession) {
-              await retireLoginAttempt();
-            }
-            queryClient.clear();
-            setSessionEnded(ended);
-            setToken(undefined);
-            setUtsUserId(undefined);
+          if (legacySession) {
+            await retireLoginAttempt();
           }
+          queryClient.clear();
+          setSessionEnded(ended ?? false);
+          setToken(undefined);
+          setUtsUserId(undefined);
         }
-      });
+      }
+    });
   }, []);
 
   // Unauthorized handler: try refresh first, sign out only on a refused 401.

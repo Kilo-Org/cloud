@@ -112,9 +112,10 @@ async function recordExaUsageWithinDeadline(record: ExaUsageRecord, remainingMs:
 
 /**
  * The legacy path keeps `KILO_GATEWAY_AUDIENCE`; the UTS admission refuses that audience on an
- * opted-in route. So a UTS bearer, and any request the configured mode refuses to the legacy
- * family (or does not configure), takes the UTS gate; every other request keeps the legacy call
- * unchanged.
+ * opted-in route. The bearer family is decided first, so a UTS bearer, even one this server
+ * cannot verify, never reaches the legacy verifier under its gateway audience. After that, any
+ * request the configured mode refuses to the legacy family (or does not configure) takes the UTS
+ * gate, and every other request keeps the legacy call unchanged.
  */
 function acceptsUtsAdmission(authorization: string | null): boolean {
   const token = extractBearerToken(authorization);

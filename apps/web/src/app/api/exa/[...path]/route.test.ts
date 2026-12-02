@@ -99,13 +99,12 @@ function makeUpstreamResponse(body: unknown, headers?: Record<string, string>, s
   });
 }
 
-/** The `at+jwt` EdDSA header that selects the UTS bearer family. */
-function utsBearerToken(): string {
+/** The `at+jwt` EdDSA header that selects the UTS bearer family; `payload` need not be a JWT. */
+function utsBearerToken(
+  payload = JSON.stringify({ scope: KILO_API_UTS_SCOPES.exaSearch })
+): string {
   const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' })).toString('base64url');
-  const payload = Buffer.from(JSON.stringify({ scope: KILO_API_UTS_SCOPES.exaSearch })).toString(
-    'base64url'
-  );
-  return `${header}.${payload}.signature`;
+  return `${header}.${Buffer.from(payload).toString('base64url')}.signature`;
 }
 
 function legacyBearerToken(): string {
@@ -238,6 +237,33 @@ describe('POST /api/exa/[...path]', () => {
         adminOnly: false,
         uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
       });
+    });
+
+    it('sends a malformed UTS bearer to the gate in additive mode, never the gateway audience', async () => {
+      process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts-additive';
+      const authFailedResponse = NextResponse.json(failureResult('invalid_token'), {
+        status: 401,
+      });
+      mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse });
+
+      const response = await postExaRequest(
+        makeRequest(
+          '/search',
+          { query: 'test' },
+          {
+            Authorization: `Bearer ${utsBearerToken('not-a-jwt-payload')}`,
+          }
+        ) as never
+      );
+
+      expect(response).toBe(authFailedResponse);
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+        adminOnly: false,
+        uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
+      });
+      expect(mockedGetUserFromAuth).not.toHaveBeenCalledWith(
+        expect.objectContaining({ expectedAudience: KILO_GATEWAY_AUDIENCE })
+      );
     });
   });
 

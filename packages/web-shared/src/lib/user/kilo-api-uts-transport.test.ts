@@ -127,6 +127,14 @@ describe('UTS deployment selection', () => {
     });
     expect(transport.scopeRegistry('kilo-web', scope)).toBeNull();
   });
+
+  test('an extension-less Web scope stays closed to the extension', () => {
+    // The widened owner check above must not admit the extension anywhere its registry entry does
+    // not name it. `kilo-api:notifications.read` is a CLI-only scope.
+    expect(utsScopeEntry(KILO_API_UTS_SCOPES.notificationsRead)?.allowedClients).toEqual([
+      'kilo-cli',
+    ]);
+  });
 });
 
 describe('authenticated feed transport', () => {

@@ -67,8 +67,6 @@ describe('readUserDataExportSecret', () => {
     const sts = stsBinding(okBundle({ ...fullBundle, NEXTAUTH_SECRET: '' }));
 
     // The caller applies its own empty-value policy; the reader must not substitute anything.
-    expect(
-      await readUserDataExportSecret({ STS: sts.binding }, 'NEXTAUTH_SECRET')
-    ).toBe('');
+    expect(await readUserDataExportSecret({ STS: sts.binding }, 'NEXTAUTH_SECRET')).toBe('');
   });
 });

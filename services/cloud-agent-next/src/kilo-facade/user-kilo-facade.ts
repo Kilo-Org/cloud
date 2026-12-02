@@ -189,7 +189,7 @@ export type KiloFacadeRequestDeps = {
     userId: string;
     cloudAgentSessionId: string;
     kiloSessionId: string;
-  }) => Response;
+  }) => Promise<Response>;
   globalEvents?: KiloFacadeGlobalEvents;
 };
 
@@ -1122,8 +1122,7 @@ async function eventStreamResponse(params: {
     if (target instanceof Response) {
       return target;
     }
-    const openSystemFeed = deps?.systemFeed ?? openSystemFeedStream;
-    return openSystemFeed({
+    return (deps?.systemFeed ?? openSystemFeedStream)({
       env,
       userId,
       cloudAgentSessionId: target.cloudAgentSessionId,

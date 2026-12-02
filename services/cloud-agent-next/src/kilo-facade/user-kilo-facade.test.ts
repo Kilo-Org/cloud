@@ -819,7 +819,7 @@ describe('handleKiloFacadeRequest', () => {
   it('opens the system event feed for an owned root without waking the runtime', async () => {
     const env = envStub();
     const systemFeed = vi.fn(
-      () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
+      async () => new Response('stream', { headers: { 'Content-Type': 'text/event-stream' } })
     );
 
     const response = await handleKiloFacadeRequest({

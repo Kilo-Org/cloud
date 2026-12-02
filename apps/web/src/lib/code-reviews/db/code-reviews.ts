@@ -120,6 +120,7 @@ export type ReviewScope = {
   prNumber: number;
   platformIntegrationId?: string;
   providerRepositoryId?: string | null;
+  gitLabInstanceUrl?: string;
 };
 
 /**
@@ -145,6 +146,9 @@ function reviewScopeConditions(scope: ReviewScope) {
     eq(cloud_agent_code_reviews.repo_full_name, scope.repoFullName),
     eq(cloud_agent_code_reviews.pr_number, scope.prNumber),
     providerRepositoryCondition(scope.providerRepositoryId),
+    scope.gitLabInstanceUrl === undefined
+      ? undefined
+      : eq(cloud_agent_code_reviews.gitlab_instance_url, scope.gitLabInstanceUrl),
     ...(scope.platformIntegrationId
       ? [
           eq(cloud_agent_code_reviews.platform_integration_id, scope.platformIntegrationId),
@@ -285,6 +289,7 @@ function codeReviewInsertValues(
     head_sha: params.headSha,
     platform: params.platform ?? 'github',
     platform_project_id: params.platformProjectId ?? null,
+    gitlab_instance_url: params.gitLabInstanceUrl ?? null,
     provider_repository_id: params.providerRepositoryId ?? null,
     manual_config: params.manualConfig ?? null,
     manual_operation_key: params.manualOperationKey ?? null,
@@ -377,6 +382,46 @@ export async function createCodeReview(params: CreateReviewParams): Promise<stri
     });
     throw error;
   }
+}
+
+export async function createVerifiedGitLabWebhookReview(
+  params: CreateReviewParams & {
+    gitLabInstanceUrl: string;
+    platformIntegrationId: string;
+    platformProjectId: number;
+    providerRepositoryId: string;
+  }
+): Promise<{ reviewId: string; cancelled: CancelledReviewRow[] }> {
+  CreateReviewParamsSchema.parse(params);
+  const result = await db.transaction(async tx => {
+    const scope: ReviewScope = {
+      owner: params.owner,
+      platform: 'gitlab',
+      repoFullName: params.repoFullName,
+      prNumber: params.prNumber,
+      platformIntegrationId: params.platformIntegrationId,
+      gitLabInstanceUrl: params.gitLabInstanceUrl,
+      providerRepositoryId: null,
+    };
+    const cancelled = await cancelCodeReviewsWithDatabase(tx, {
+      targetPredicate: sql`${and(...reviewScopeConditions(scope), eq(cloud_agent_code_reviews.platform_project_id, params.platformProjectId))}`,
+      terminalReason: 'superseded',
+      errorMessage: 'Superseded by a verified merge request delivery',
+      clearDispatchReservation: false,
+    });
+    const [review] = await tx
+      .insert(cloud_agent_code_reviews)
+      .values(codeReviewInsertValues(params))
+      .returning({ id: cloud_agent_code_reviews.id });
+    return { reviewId: review.id, cancelled };
+  });
+  await admitCodeReviewLedgerRow({
+    reviewId: result.reviewId,
+    userId: params.owner.userId,
+    orgId: params.owner.type === 'org' ? params.owner.id : null,
+    triggerSource: params.triggerSource ?? null,
+  });
+  return result;
 }
 
 /**
@@ -2078,6 +2123,7 @@ export async function findActiveProviderPublishingReview(input: {
   platformIntegrationId: string;
   repoFullName: string;
   prNumber: number;
+  gitLabInstanceUrl?: string | null;
 }): Promise<{ id: string } | null> {
   try {
     const [review] = await db
@@ -2088,6 +2134,14 @@ export async function findActiveProviderPublishingReview(input: {
           eq(cloud_agent_code_reviews.platform_integration_id, input.platformIntegrationId),
           eq(cloud_agent_code_reviews.repo_full_name, input.repoFullName),
           eq(cloud_agent_code_reviews.pr_number, input.prNumber),
+          input.gitLabInstanceUrl === undefined
+            ? undefined
+            : input.gitLabInstanceUrl === null
+              ? isNull(cloud_agent_code_reviews.gitlab_instance_url)
+              : or(
+                  eq(cloud_agent_code_reviews.gitlab_instance_url, input.gitLabInstanceUrl),
+                  isNull(cloud_agent_code_reviews.gitlab_instance_url)
+                ),
           providerPublishingCondition(),
           inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES])
         )

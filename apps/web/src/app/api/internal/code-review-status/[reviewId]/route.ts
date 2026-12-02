@@ -1042,7 +1042,11 @@ async function upsertFailureSummaryComment(
     const instanceUrl = getGitLabInstanceUrl(integration);
     const accessToken =
       gitlabAccessToken ??
-      (await resolveGitLabAccessToken(integration, review.platform_project_id));
+      (await resolveGitLabAccessToken(
+        integration,
+        review.platform_project_id,
+        review.gitlab_instance_url
+      ));
     const existing = await findKiloReviewNote(
       accessToken,
       review.repo_full_name,
@@ -1129,7 +1133,8 @@ async function updatePRGateCheck(
     const instanceUrl = getGitLabInstanceUrl(integration);
     const projectId = review.platform_project_id;
     const accessToken =
-      gitlabAccessToken ?? (await resolveGitLabAccessToken(integration, projectId));
+      gitlabAccessToken ??
+      (await resolveGitLabAccessToken(integration, projectId, review.gitlab_instance_url));
 
     const state = mapStatusToGitLabState(reviewStatus, gateResult);
 
@@ -1875,9 +1880,11 @@ export async function POST(
     const isGitLab = reviewPlatform === PLATFORM.GITLAB;
     const gitlabAccessToken =
       integration && isGitLab
-        ? await resolveGitLabAccessToken(integration, review.platform_project_id).catch(
-            () => undefined
-          )
+        ? await resolveGitLabAccessToken(
+            integration,
+            review.platform_project_id,
+            review.gitlab_instance_url
+          ).catch(() => undefined)
         : undefined;
 
     // Council decisions are code-owned (the LLM never reports a `gateResult`), so derive the gate
@@ -2082,7 +2089,11 @@ export async function POST(
               const instanceUrl = getGitLabInstanceUrl(integration);
               const accessToken =
                 gitlabAccessToken ??
-                (await resolveGitLabAccessToken(integration, review.platform_project_id));
+                (await resolveGitLabAccessToken(
+                  integration,
+                  review.platform_project_id,
+                  review.gitlab_instance_url
+                ));
 
               // Reaction
               const emoji = status === 'completed' ? 'tada' : 'confused';

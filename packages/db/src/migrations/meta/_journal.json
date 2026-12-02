@@ -2885,6 +2885,20 @@
       "when": 1796244063065,
       "tag": "0411_drop_superseded_review_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 412,
+      "version": "7",
+      "when": 1796245530656,
+      "tag": "0412_gitlab_publisher_instance",
+      "breakpoints": true
+    },
+    {
+      "idx": 413,
+      "version": "7",
+      "when": 1796245650461,
+      "tag": "0413_drop_superseded_publisher_index",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,5 @@
 import type { PlatformIntegration } from '@kilocode/db/schema';
+import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
 
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import {
@@ -12,8 +13,15 @@ import {
  */
 export async function resolveGitLabAccessToken(
   integration: PlatformIntegration,
-  projectId: number | null
+  projectId: number | null,
+  expectedInstanceUrl?: string | null
 ): Promise<string> {
+  if (
+    expectedInstanceUrl &&
+    normalizeGitLabInstanceUrl(getGitLabInstanceUrl(integration)) !== expectedInstanceUrl
+  ) {
+    throw new Error('GitLab integration has moved to a different instance');
+  }
   let userId: string;
   let organizationId: string | undefined;
   if (integration.owned_by_organization_id) {

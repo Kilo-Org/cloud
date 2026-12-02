@@ -218,7 +218,11 @@ async function closeProviderGate(review: CloudAgentCodeReview): Promise<boolean>
     return true;
   }
 
-  const accessToken = await resolveGitLabAccessToken(integration, review.platform_project_id);
+  const accessToken = await resolveGitLabAccessToken(
+    integration,
+    review.platform_project_id,
+    review.gitlab_instance_url
+  );
   await setCommitStatus(
     accessToken,
     review.platform_project_id ?? review.repo_full_name,

@@ -127,6 +127,31 @@ describe('syncWebhooksForRepositories', () => {
     );
   });
 
+  it('retries a recorded removal even when selection is unchanged and signing is unavailable', async () => {
+    mockDeleteProjectWebhook.mockRejectedValueOnce(new Error('GitLab unavailable'));
+    mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          throw new Error('STS unavailable');
+        },
+        { fromSts: () => true }
+      )
+    );
+    const recorded = { '123': { hook_id: 42, created_at: '2026-01-01T00:00:00.000Z' } };
+    const failed = await syncWebhooksForRepositories('token', webhook, [456], [456], recorded);
+    expect(failed.updatedWebhooks).toEqual(recorded);
+    const retried = await syncWebhooksForRepositories(
+      'token',
+      webhook,
+      [456],
+      [456],
+      failed.updatedWebhooks
+    );
+    expect(retried.result.deleted).toEqual([{ projectId: 123, hookId: 42 }]);
+    expect(retried.updatedWebhooks).toEqual({});
+  });
+
   it('still deletes a repository dropped from the selection', async () => {
     mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
 

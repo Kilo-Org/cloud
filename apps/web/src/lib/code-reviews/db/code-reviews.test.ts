@@ -22,6 +22,7 @@ import {
   cancelCodeReview,
   cancelSupersededReviewsForPR,
   createCodeReview,
+  createVerifiedGitLabWebhookReview,
   createCodeReviewIfAbsentInTransaction,
   createCodeReviewAttempt,
   disableBitbucketCodeReviewerForIntegration,
@@ -531,10 +532,15 @@ describe('review identity', () => {
     };
     const firstIdentity = 'https://gitlab-a.example.com/-/projects/42';
     const secondIdentity = 'https://gitlab-b.example.com/-/projects/42';
-    const insert = (providerRepositoryId?: string) =>
+    const insert = (
+      providerRepositoryId?: string,
+      gitLabInstanceUrl = 'https://gitlab-a.example.com'
+    ) =>
       createCodeReview({
         ...scope,
         providerRepositoryId,
+        gitLabInstanceUrl,
+        platformProjectId: 42,
         prUrl: 'https://gitlab.example.com/group/repo/-/merge_requests/24',
         prTitle: 'GitLab repository identity',
         prAuthor: 'gitlab-user',
@@ -545,24 +551,46 @@ describe('review identity', () => {
     const legacyId = await insert();
     createdReviewIds.push(legacyId);
     await expect(insert(firstIdentity)).rejects.toMatchObject({
-      cause: { constraint: 'UQ_cloud_agent_code_reviews_active_provider_publisher' },
+      cause: { constraint: 'UQ_code_reviews_active_publisher_instance' },
     });
 
     const legacy = { ...scope, providerRepositoryId: null };
     expect(await findActiveReviewsForPR(legacy, 'other-head')).toEqual([legacyId]);
-    await cancelSupersededReviewsForPR(legacy, 'other-head');
-    const firstId = await insert(firstIdentity);
+    await expect(
+      createVerifiedGitLabWebhookReview({
+        ...scope,
+        providerRepositoryId: firstIdentity,
+        gitLabInstanceUrl: 'https://gitlab-a.example.com',
+        platformProjectId: 99,
+        prUrl: 'https://gitlab-a.example.com/group/repo/-/merge_requests/24',
+        prTitle: 'GitLab repository identity',
+        prAuthor: 'gitlab-user',
+        baseRef: 'main',
+        headRef: 'feature',
+        headSha: 'verified-head',
+      })
+    ).rejects.toMatchObject({ cause: { constraint: 'UQ_code_reviews_active_publisher_instance' } });
+    expect(await findActiveReviewsForPR(legacy, 'other-head')).toEqual([legacyId]);
+    const { reviewId: firstId, cancelled } = await createVerifiedGitLabWebhookReview({
+      ...scope,
+      providerRepositoryId: firstIdentity,
+      gitLabInstanceUrl: 'https://gitlab-a.example.com',
+      platformProjectId: 42,
+      prUrl: 'https://gitlab-a.example.com/group/repo/-/merge_requests/24',
+      prTitle: 'GitLab repository identity',
+      prAuthor: 'gitlab-user',
+      baseRef: 'main',
+      headRef: 'feature',
+      headSha: 'verified-head',
+    });
+    expect(cancelled.map(row => row.id)).toEqual([legacyId]);
     createdReviewIds.push(firstId);
     expect(await cancelSupersededReviewsForPR(legacy, 'other-head')).toEqual([]);
-    await cancelSupersededReviewsForPR(
-      { ...scope, providerRepositoryId: firstIdentity },
-      'other-head'
-    );
-    const secondId = await insert(secondIdentity);
+    const secondId = await insert(secondIdentity, 'https://gitlab-b.example.com');
     createdReviewIds.push(secondId);
     expect(
-      await findExistingReview({ ...scope, providerRepositoryId: firstIdentity }, 'shared-head')
-    ).toMatchObject({ id: firstId, status: 'cancelled' });
+      await findExistingReview({ ...scope, providerRepositoryId: firstIdentity }, 'verified-head')
+    ).toMatchObject({ id: firstId, status: 'pending' });
     expect(
       await findExistingReview({ ...scope, providerRepositoryId: secondIdentity }, 'shared-head')
     ).toMatchObject({ id: secondId, status: 'pending' });

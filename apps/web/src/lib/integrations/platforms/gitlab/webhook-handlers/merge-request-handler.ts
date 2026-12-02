@@ -7,7 +7,9 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   cancelActiveCodeReviewsById,
   createCodeReview,
+  createVerifiedGitLabWebhookReview,
   cancelSupersededReviewsForPR,
+  findActiveProviderPublishingReview,
   findExistingReview,
   findActiveReviewsForPR,
   updateReviewHeadShaAndCheckRun,
@@ -239,6 +241,11 @@ export async function handleMergeRequestCodeReview(
       providerRepositoryId = buildGitLabPlatformRepositoryId(binding);
     }
 
+    const fullIntegration = binding?.integration ?? (await getIntegrationById(integration.id));
+    const metadata = fullIntegration?.metadata as {
+      gitlab_instance_url?: string;
+    } | null;
+    const instanceUrl = normalizeGitLabInstanceUrl(metadata?.gitlab_instance_url);
     const reviewScope = {
       owner,
       platform: 'gitlab',
@@ -246,6 +253,7 @@ export async function handleMergeRequestCodeReview(
       prNumber: mr.iid,
       platformIntegrationId: integration.id,
       providerRepositoryId: providerRepositoryId ?? null,
+      gitLabInstanceUrl: instanceUrl,
     } satisfies ReviewScope;
 
     // Skip merge commits on update (e.g. merging base branch into feature branch).
@@ -322,11 +330,6 @@ export async function handleMergeRequestCodeReview(
     // Status cleanup must run before the duplicate-review return so
     // redeliveries still clean up stale statuses on superseded SHAs even
     // when the new review already exists.
-    const fullIntegration = binding?.integration ?? (await getIntegrationById(integration.id));
-    const metadata = fullIntegration?.metadata as {
-      gitlab_instance_url?: string;
-    } | null;
-    const instanceUrl = normalizeGitLabInstanceUrl(metadata?.gitlab_instance_url);
 
     if (cancelledReviews.length > 0 && fullIntegration) {
       await setCancelledGitLabStatuses({
@@ -354,10 +357,24 @@ export async function handleMergeRequestCodeReview(
       );
     }
 
+    if (
+      await findActiveProviderPublishingReview({
+        platformIntegrationId: integration.id,
+        repoFullName: project.path_with_namespace,
+        prNumber: mr.iid,
+        gitLabInstanceUrl: providerRepositoryId ? null : instanceUrl,
+      })
+    ) {
+      return NextResponse.json(
+        { message: 'A review is already publishing for this merge request' },
+        { status: 503 }
+      );
+    }
+
     const { checkoutRef } = resolveMergeRequestCheckoutRef(payload);
 
     // The review record's session_id is updated async.
-    const reviewId = await createCodeReview({
+    const reviewParams = {
       owner,
       platformIntegrationId: integration.id,
       repoFullName: project.path_with_namespace,
@@ -370,9 +387,33 @@ export async function handleMergeRequestCodeReview(
       headSha,
       platform: PLATFORM.GITLAB,
       platformProjectId: project.id,
+      gitLabInstanceUrl: instanceUrl,
       providerRepositoryId,
       triggerSource: 'webhook',
-    });
+    } as const;
+    let reviewId: string;
+    if (providerRepositoryId && fullIntegration) {
+      const verified = await createVerifiedGitLabWebhookReview({
+        ...reviewParams,
+        providerRepositoryId,
+      });
+      reviewId = verified.reviewId;
+      if (verified.cancelled.length > 0) {
+        await interruptCancelledReviews(verified.cancelled, SUPERSEDED_BY_NEW_PUSH_REASON, {
+          repo: project.path_with_namespace,
+          prNumber: mr.iid,
+        });
+        await setCancelledGitLabStatuses({
+          cancelledReviews: verified.cancelled,
+          fullIntegration,
+          instanceUrl,
+          description: SUPERSEDED_BY_NEW_PUSH_REASON,
+          credentialActor,
+        });
+      }
+    } else {
+      reviewId = await createCodeReview(reviewParams);
+    }
 
     logExceptInTest(`Created code review ${reviewId} for ${project.path_with_namespace}!${mr.iid}`);
 
@@ -452,13 +493,10 @@ export async function handleMergeRequestCodeReview(
       { status: 202 }
     );
   } catch (error) {
-    if (
-      getUniqueViolationConstraint(error) ===
-      'UQ_cloud_agent_code_reviews_active_provider_publisher'
-    ) {
+    if (getUniqueViolationConstraint(error) === 'UQ_code_reviews_active_publisher_instance') {
       return NextResponse.json(
         { message: 'A review is already publishing for this merge request' },
-        { status: 200 }
+        { status: 503 }
       );
     }
     logExceptInTest('Error processing code review:', error);

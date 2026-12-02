@@ -159,7 +159,7 @@ export default function AppLayout() {
   useGlanceableOrgFence();
 
   return (
-    <MobileSessionShell>
+    <MobileSessionShell onlineMounts={<ForegroundReconciliationMount />}>
       <ActiveSessionsLiveSyncMount />
       <ArtifactMirrorSyncMount />
       <SystemSearchIndexMount />

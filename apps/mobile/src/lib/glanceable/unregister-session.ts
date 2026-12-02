@@ -28,6 +28,9 @@ export async function deleteActivityTokens(
   records: readonly Set<string>[],
   sessionId?: string
 ): Promise<string[]> {
+  if (tokens.length === 0) {
+    return [];
+  }
   const results = await Promise.all(
     tokens.map(async token => {
       try {

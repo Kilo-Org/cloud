@@ -373,6 +373,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:auto-routing.write',
       KILO_API_BENCHMARK_CATALOG_SCOPE,
       'kilo-api:credits.redeem',
+      'kilo-api:delivery.manage',
       'kilo-api:feedback.write',
       'kilo-api:home-widget.use',
       'kilo-api:mcp.read',
@@ -383,6 +384,16 @@ describe('the UTS scope registry', () => {
       'kilo-api:sessions.write',
       'kilo-api:shell-security.analyze',
     ]);
+  });
+
+  it('issues delivery management only to a live mobile grant', () => {
+    const scope = 'kilo-api:delivery.manage';
+    expect(utsScopeEntry(scope)).toMatchObject({
+      allowedClients: ['kilo-mobile'],
+      requiresSession: true,
+      delegable: false,
+    });
+    expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
   });
 
   it('lists the Kilo MCP catalog scope for third-party clients and the CLI, delegating only the Kilo API MCP read', () => {

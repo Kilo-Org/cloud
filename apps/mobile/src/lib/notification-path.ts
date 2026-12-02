@@ -66,7 +66,7 @@ export function notificationPathForData(data: PushData): string | null {
       switch (event) {
         case 'passkey_added':
         case 'passkey_removed': {
-          return '/(app)/(tabs)/(3_profile)/passkeys?via=push';
+          return null;
         }
         case 'sign_in_method_linked':
         case 'sign_in_method_unlinked':

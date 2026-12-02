@@ -54,6 +54,8 @@ async function requestUtsToken<T>(
       credentials: 'omit',
       redirect: 'error',
       signal: controller.signal,
+    }).catch(() => {
+      throw new MobileUtsError('network_unavailable');
     });
     const body: unknown = await response.json();
     if (!response.ok) {

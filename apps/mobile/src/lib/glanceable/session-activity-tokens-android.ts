@@ -262,11 +262,12 @@ async function deleteSessionRow(
   generation: number
 ): Promise<readonly string[]> {
   let remaining: readonly string[] = tokens;
+  const authEpoch = currentAuthEpoch();
   await enqueueTokenMutation(async () => {
-    if (generations.get(sessionId) !== generation) {
+    if (generations.get(sessionId) !== generation || !isCurrentAuthEpoch(authEpoch)) {
       return;
     }
-    remaining = await deleteActivityTokens([...tokens], [androidSessionActivityTokens], sessionId);
+    remaining = await deleteActivityTokens(tokens, [androidSessionActivityTokens], sessionId);
   });
   return remaining;
 }

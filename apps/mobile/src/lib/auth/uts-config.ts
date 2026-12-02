@@ -21,6 +21,7 @@ if (client?.kind !== 'public_native' || client.redirect.kind !== 'private_use_sc
 export const MOBILE_UTS_REDIRECT = client.redirect.uri;
 export { KILO_API_PROFILE_READ_SCOPE as PROFILE_SCOPE };
 export const ORGANIZATIONS_SCOPE = 'kilo-api:organizations.read';
+export const DELIVERY_SCOPE = 'kilo-api:delivery.manage';
 export const EVENT_SCOPE = 'event-service:events.subscribe';
 export const GATEWAY_SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 /**
@@ -32,6 +33,7 @@ export const SESSION_SYNC_SCOPE = 'session-sync:grants.exchange';
 export const MOBILE_SCOPES: readonly string[] = [
   KILO_API_PROFILE_READ_SCOPE,
   ORGANIZATIONS_SCOPE,
+  DELIVERY_SCOPE,
   EVENT_SCOPE,
   GATEWAY_SCOPE,
   SESSION_SYNC_SCOPE,

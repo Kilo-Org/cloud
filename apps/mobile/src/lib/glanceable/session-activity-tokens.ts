@@ -258,6 +258,7 @@ export async function collectSessionScopeTokens(): Promise<void> {
 export async function unregisterSessionActivityToken(
   activityToken?: Promise<string | null>
 ): Promise<{ ok: boolean; tokens: string[] }> {
+  const authEpoch = currentAuthEpoch();
   const result = await enqueueTokenMutation(async () => {
     let token: string | null = null;
     try {
@@ -265,7 +266,7 @@ export async function unregisterSessionActivityToken(
     } catch {
       // No token to delete.
     }
-    if (token === null) {
+    if (token === null || !isCurrentAuthEpoch(authEpoch)) {
       return { ok: true, tokens: [] };
     }
     sessionActivityTokens.add(token);

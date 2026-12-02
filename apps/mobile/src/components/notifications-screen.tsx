@@ -236,9 +236,10 @@ type CategoryMeta = (typeof CATEGORY_META)[number];
 /** Per-category availability from the preferences response `capabilities` map. */
 type NotificationPreferencesResponse =
   inferRouterOutputs<MobileRouter>['user']['getNotificationPreferences'];
-type NotificationCategoryCapability = NonNullable<
-  NotificationPreferencesResponse['capabilities']
->[NotificationCategoryKey];
+type NotificationCategoryCapability = Extract<
+  NotificationPreferencesResponse,
+  { capabilities: unknown }
+>['capabilities'][NotificationCategoryKey];
 type UnavailableReasonCode = NonNullable<NotificationCategoryCapability['unavailableReasonCode']>;
 
 /**
@@ -436,7 +437,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
     refetch: refetchPreferences,
   } = useQuery({
     ...trpc.user.getNotificationPreferences.queryOptions(),
-    select: result => (result.reconnectDelivery === undefined ? result : undefined),
+    select: result => ('reconnectDelivery' in result ? undefined : result),
     enabled: isAuthenticated,
   });
   const preferencesQueryKey = trpc.user.getNotificationPreferences.queryOptions().queryKey;

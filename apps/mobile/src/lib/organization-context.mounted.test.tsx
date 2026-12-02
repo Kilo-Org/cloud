@@ -392,7 +392,7 @@ describe('OrganizationProvider restoration fencing', () => {
       await waitFor(() => scope().organizationId === 'org-b');
       storage.read.mockRejectedValue(new Error('Storage unavailable'));
       _setScopeStoreForTests({ getItemAsync: storage.read });
-      const registered = vi.fn();
+      const registered = vi.fn<(organizationId: string | null, userId: string) => void>();
       const recovery = Promise.withResolvers<(assertOwner: () => void) => Promise<void>>();
       rememberActivityRecovery(
         {

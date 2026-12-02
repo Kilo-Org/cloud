@@ -40,25 +40,26 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-// Auth middleware - validates customer token
-export const protectedProcedure = t.procedure.use(opts => {
-  if (opts.ctx.cloudAgentAuthority) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Cloud Agent authority only permits preparation',
-    });
-  }
-  if (!opts.ctx.userId || !opts.ctx.authToken) {
-    throw new TRPCError({
-      code: 'UNAUTHORIZED',
-      message: 'Authentication required',
-    });
-  }
-
-  return opts.next({
-    ctx: opts.ctx,
+function customerProcedure(utsPath?: 'getPreparationAttempts') {
+  return t.procedure.use(({ ctx, next, path }) => {
+    if (ctx.cloudAgentAuthority) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Cloud Agent authority only permits preparation',
+      });
+    }
+    if (!(path === utsPath && ctx.utsSessionReaderUserId) && (!ctx.userId || !ctx.authToken)) {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required',
+      });
+    }
+    return next({ ctx });
   });
-});
+}
+
+export const protectedProcedure = customerProcedure();
+export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
 
 /**
  * Protected procedure that additionally accepts a Cloud Agent parent authority

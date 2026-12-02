@@ -137,11 +137,7 @@ function readUserIdFromToken(token: string): string | null {
 }
 
 type RefusedGrant = { epoch: number; refreshToken: string };
-type SignOut = (
-  ended?: boolean,
-  cause?: AuthSignOutCause,
-  owner?: number | RefusedGrant
-) => Promise<void>;
+type SignOut = (ended?: boolean, cause?: AuthSignOutCause, refused?: RefusedGrant) => Promise<void>;
 
 type AuthContextValue = {
   token: string | undefined;
@@ -656,11 +652,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     // an in-flight sign-out (or after a completed teardown) no-ops, so
     // double sign-out runs teardown exactly once.
     await chainSave('auth-transition', async () => {
-      const epoch = typeof refused === 'number' ? refused : refused?.epoch;
+      const epoch = refused?.epoch;
       if (isSignedOutReference.current || (epoch !== undefined && !isCurrentAuthEpoch(epoch))) {
         return;
       }
-      if (typeof refused === 'object') {
+      if (refused !== undefined) {
         const stored = await readRecord();
         if (stored?.kind !== 'grant' || stored.refreshToken !== refused.refreshToken) {
           return;

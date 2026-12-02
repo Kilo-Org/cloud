@@ -4,7 +4,6 @@ import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { DELIVERY_SCOPE, MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
-import { exchangeHomeWidgetGrant } from './uts-protocol';
 import { isScopeRefusal, refresh, refreshOwnerAccess } from './uts-grant-refresh';
 import {
   cleanupObligation,
@@ -12,7 +11,6 @@ import {
   readRecord,
   retireWidgetSigner,
   type StoredGrant,
-  type StoredRecord,
   writeRecord,
 } from './uts-grant-store';
 import { nativeWidgetKeySchema } from './uts-record-schema';
@@ -204,17 +202,12 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
 }
 
 export async function retireMobileGrant(): Promise<void> {
-  let record: StoredRecord | null = null;
-  try {
-    record = await readRecord();
-  } catch (error) {
-    if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
-      throw error;
+  const record = await readRecord().catch((error: unknown) => {
+    if (error instanceof MobileUtsError && error.code === 'stored_grant_invalid') {
+      return null;
     }
-    await writeRecord({ kind: 'retired', legacyCleanupPending: true });
-    active = undefined;
-    return;
-  }
+    throw error;
+  });
   if (record === null || record.kind === 'retired') {
     if (record === null) {
       await writeRecord({ kind: 'retired', legacyCleanupPending: true });
@@ -248,27 +241,6 @@ export function requireMobileGrantOwner(userId: string, epoch: number): MobileUt
     throw new MobileUtsError('superseded');
   }
   return owner.session;
-}
-
-export function widgetGrantOwner(userId: string, epoch: number): string | undefined {
-  return nativeWidgetKeySchema.safeParse(requireMobileGrantOwner(userId, epoch).key).data;
-}
-
-export function issueMobileWidgetGrant(
-  context: { userId: string; organizationId: string | null },
-  epoch: number,
-  key: string
-) {
-  const owner = active;
-  if (!owner || widgetGrantOwner(context.userId, epoch) !== key) {
-    throw new MobileUtsError('superseded');
-  }
-  return exchangeHomeWidgetGrant({
-    ...context,
-    key,
-    parentRefresh: owner.session.refreshToken,
-    parentGrantId: owner.session.subject.grantId,
-  });
 }
 
 export async function mobileDeliveryRetirementToken(epoch: number): Promise<string> {

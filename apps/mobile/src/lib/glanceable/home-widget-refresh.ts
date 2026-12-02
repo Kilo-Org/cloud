@@ -20,7 +20,7 @@ import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileWidgetGrant, revokeMobileGrant } from '@/lib/auth/uts-protocol';
-import { issueMobileWidgetGrant, widgetGrantOwner } from '@/lib/auth/uts-session';
+import { issueMobileWidgetGrant, widgetGrantOwner } from '@/lib/auth/uts-widget-grant';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
 
 import { readRecord } from '@/lib/auth/uts-grant-store';

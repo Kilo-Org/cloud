@@ -3,7 +3,8 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
 import { setSignOutTeardownActive } from './auth-transition-state';
 import { type StoredRecord } from './uts-grant-store';
-import { type MobileUtsSession, publishMobileGrant, widgetGrantOwner } from './uts-session';
+import { type MobileUtsSession, publishMobileGrant } from './uts-session';
+import { widgetGrantOwner } from './uts-widget-grant';
 import { reauthorizeMobileWidget } from './uts-widget-reauthorize';
 
 const deps = vi.hoisted(() => ({

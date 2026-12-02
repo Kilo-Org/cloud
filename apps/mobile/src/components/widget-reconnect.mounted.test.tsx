@@ -29,7 +29,7 @@ vi.mock('@/lib/auth/auth-context', () => ({
 vi.mock('@/lib/auth/uts-config', () => ({
   mobileUtsConfig: () => ({ environment: 'development' }),
 }));
-vi.mock('@/lib/auth/uts-session', () => ({ widgetGrantOwner: deps.widgetOwner }));
+vi.mock('@/lib/auth/uts-widget-grant', () => ({ widgetGrantOwner: deps.widgetOwner }));
 vi.mock('@/lib/auth/uts-widget-key', () => ({ widgetUtsSupported: deps.supported }));
 
 beforeEach(() => {

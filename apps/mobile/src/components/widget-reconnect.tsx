@@ -7,7 +7,7 @@ import { Text } from '@/components/ui/text';
 import { useAuth } from '@/lib/auth/auth-context';
 import { mobileUtsConfig } from '@/lib/auth/uts-config';
 import { MobileUtsError } from '@/lib/auth/uts-error';
-import { widgetGrantOwner } from '@/lib/auth/uts-session';
+import { widgetGrantOwner } from '@/lib/auth/uts-widget-grant';
 import { widgetUtsSupported } from '@/lib/auth/uts-widget-key';
 import { requestHomeWidgetRefresh } from '@/lib/glanceable/home-widget-refresh-request';
 

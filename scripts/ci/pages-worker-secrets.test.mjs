@@ -85,7 +85,17 @@ test('fetchBundle reads the four values through OIDC and the workload bundle', a
 });
 
 test('patchSecrets writes all four values in one PATCH to the existing Worker', async () => {
-  const fake = apiFetch();
+  const fake = apiFetch({
+    patch: body => ({
+      json: {
+        success: true,
+        result: {
+          ...receipt(body.secrets).result,
+          PRESERVED_ENTRY: { name: 'PRESERVED_ENTRY', type: 'secret_text' },
+        },
+      },
+    }),
+  });
   const names = await patchSecrets(values, {
     accountId: ACCOUNT,
     token: 'token',
@@ -124,6 +134,14 @@ test('patchSecrets fails on a missing Worker, a bad status or a wrong receipt', 
       body => {
         const result = receipt(body.secrets).result;
         result[SECRET_NAMES[0]] = { name: 'OTHER', type: 'secret_text' };
+        return { json: { success: true, result } };
+      },
+      /does not bind/,
+    ],
+    [
+      body => {
+        const result = receipt(body.secrets).result;
+        result[SECRET_NAMES[0]] = { name: SECRET_NAMES[0], type: 'plain_text' };
         return { json: { success: true, result } };
       },
       /does not bind/,

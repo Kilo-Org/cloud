@@ -124,10 +124,11 @@ export async function patchSecrets(secrets, { accountId, token, fetchImpl = fetc
   } catch {
     throw new Error('Cloudflare returned no receipt');
   }
-  const names = body?.success === true && body?.result ? Object.keys(body.result) : [];
   const confirmed =
-    names.length === SECRET_NAMES.length &&
-    SECRET_NAMES.every(name => body.result[name]?.name === name);
+    body?.success === true &&
+    SECRET_NAMES.every(
+      name => body.result?.[name]?.name === name && body.result[name]?.type === 'secret_text'
+    );
   if (!confirmed) throw new Error('Cloudflare receipt does not bind the four secret names');
   return [...SECRET_NAMES];
 }

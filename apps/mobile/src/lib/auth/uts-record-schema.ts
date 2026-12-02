@@ -1,5 +1,6 @@
 import { UTS_REFRESH_TOKEN_PREFIX } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { deliveryCleanupSchema } from './delivery-cleanup-record';
 
 export const refreshGrantSchema = z
   .string()
@@ -13,6 +14,7 @@ export const mobileGrantRecordSchema = z.discriminatedUnion('kind', [
     boundUserId: z.string().min(1).optional(),
     legacyRetired: z.literal(true).optional(),
     legacyCleanupPending: z.literal(true).optional(),
+    deliveryCleanup: deliveryCleanupSchema.optional(),
   }),
   z.strictObject({
     kind: z.literal('revoking'),

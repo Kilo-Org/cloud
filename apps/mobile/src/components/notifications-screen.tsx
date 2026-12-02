@@ -648,7 +648,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       // `requesting-permission` while the token is being written.
       setEnablePhase('registering-token');
       try {
-        await registerPushAtEpoch(epoch, async () => {
+        await registerPushAtEpoch(epoch, token, async () => {
           await registerToken.mutateAsync({
             token,
             platform: getPlatform(),

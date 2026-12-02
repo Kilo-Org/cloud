@@ -2186,7 +2186,22 @@ export const userRouter = createTRPCRouter({
             )
           )
           .returning({ id: user_push_tokens.id });
-        return { success: removed.length === 1 };
+        const pending =
+          removed.length === 0
+            ? await db
+                .select({ id: user_push_tokens.id })
+                .from(user_push_tokens)
+                .where(
+                  and(
+                    eq(user_push_tokens.user_id, ctx.user.id),
+                    eq(user_push_tokens.id, input.registration.id)
+                  )
+                )
+            : [];
+        return {
+          success: pending.length === 0,
+          pendingRegistrationIds: pending.map(row => row.id),
+        };
       }
       await db
         .delete(user_push_tokens)
@@ -2386,6 +2401,7 @@ export const userRouter = createTRPCRouter({
           )
         )
         .returning({
+          id: user_activity_tokens.id,
           kind: user_activity_tokens.kind,
           organizationId: user_activity_tokens.organization_id,
         });
@@ -2399,7 +2415,26 @@ export const userRouter = createTRPCRouter({
           console.error('[unregisterActivityToken] Failed to request glanceable refresh:', error);
         });
       }
-      return { success: !guarded || removed.length === input.registrations.length };
+      if (!guarded) {
+        return { success: true };
+      }
+      const removedIds = new Set(removed.map(row => row.id));
+      const unmatchedIds = input.registrations
+        .filter(row => !removedIds.has(row.id))
+        .map(row => row.id);
+      const pending =
+        unmatchedIds.length > 0
+          ? await db
+              .select({ id: user_activity_tokens.id })
+              .from(user_activity_tokens)
+              .where(
+                and(
+                  eq(user_activity_tokens.user_id, ctx.user.id),
+                  inArray(user_activity_tokens.id, unmatchedIds)
+                )
+              )
+          : [];
+      return { success: pending.length === 0, pendingRegistrationIds: pending.map(row => row.id) };
     }),
 
   getMyPushTokens: baseProcedure.query(async ({ ctx }) => {

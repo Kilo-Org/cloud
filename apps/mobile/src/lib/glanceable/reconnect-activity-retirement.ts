@@ -18,9 +18,7 @@ export async function retireReconnectActivityTokens(
   dispatched: Set<string>
 ): Promise<void> {
   assertActivityRetirementCurrent(attempt);
-  if (tokens.length > 0) {
-    await attempt.deleteTokens(tokens, dispatched);
-  }
+  await attempt.deleteTokens(tokens, dispatched);
   assertActivityRetirementCurrent(attempt);
 }
 

@@ -46,9 +46,13 @@ const identityWire = vi.hoisted(() =>
   vi.fn<(url: string, init?: RequestInit) => Promise<Response>>()
 );
 vi.mock('expo/fetch', () => ({ fetch: identityWire }));
+const retirement = vi.hoisted(() => ({ discovery: vi.fn(), clearWidget: vi.fn() }));
+vi.mock('@/lib/glanceable/legacy-widget-cleanup', () => ({
+  detachLegacyWidgetCredential: retirement.clearWidget,
+}));
 vi.mock('expo-application', () => ({ nativeApplicationVersion: '1.2.3' }));
 vi.mock('@/lib/notifications', () => ({
-  getDevicePushTokenOutcome: vi.fn().mockResolvedValue({ kind: 'none' }),
+  getDevicePushTokenOutcome: retirement.discovery,
   getInstallationPushToken: vi.fn().mockResolvedValue('fixture-installation'),
   emitNotificationTokenUpdated: vi.fn(),
   getPlatform: () => 'ios',
@@ -4017,6 +4021,10 @@ function fixtureReconnect({
  * legacy bearer must never appear on a request; a test that sees it fails.
  */
 function fixtureIdentity(assignedUser: string) {
+  retirement.discovery
+    .mockReset()
+    .mockResolvedValue({ kind: 'token', token: 'fixture-installation' });
+  retirement.clearWidget.mockReset().mockResolvedValue(undefined);
   identityWire.mockReset().mockImplementation(async (input, init) => {
     await Promise.resolve();
     expect(init?.credentials).toBe('omit');
@@ -4142,7 +4150,7 @@ describe('guided same-account reconnect', () => {
     expect(storage.records.has(AUTH_TOKEN_KEY)).toBe(false);
     expect(storage.records.has(REFRESH_TOKEN_KEY)).toBe(false);
     expect(storage.records.has(TOKEN_EXPIRES_AT_KEY)).toBe(false);
-    // The candidate retires exactly the matched Expo row before the local cutover.
+    // The candidate retires exactly the matched Expo row after the durable local cutover.
     expect(identityWire.mock.calls.map(([input]) => new URL(input).pathname)).toEqual([
       '/api/trpc/user.getMe',
       '/api/trpc/user.lookupDeliveryRegistrations',
@@ -4164,7 +4172,7 @@ describe('guided same-account reconnect', () => {
     });
   });
 
-  it('retires the matching activity version before it can publish the grant', async () => {
+  it('does not retire the activity until the account grant and its retirement obligation are stored', async () => {
     const storage = fixtureReconnect({
       beforeWrite: async write => {
         await Promise.resolve();
@@ -4173,7 +4181,7 @@ describe('guided same-account reconnect', () => {
             identityWire.mock.calls.some(
               ([input]) => new URL(input).pathname === '/api/trpc/user.unregisterActivityToken'
             )
-          ).toBe(true);
+          ).toBe(false);
         }
       },
     });
@@ -4202,6 +4210,67 @@ describe('guided same-account reconnect', () => {
     });
     expect(storage.records.has(AUTH_TOKEN_KEY)).toBe(false);
     expect(mounted.getCtx().utsUserId).toBe(incumbentUserId);
+    expect(
+      identityWire.mock.calls.some(
+        ([input]) => new URL(input).pathname === '/api/trpc/user.unregisterActivityToken'
+      )
+    ).toBe(true);
+  });
+
+  it('signs in despite Expo being unreachable and retains the unresolved cleanup', async () => {
+    const storage = fixtureReconnect();
+    fixtureIdentity(incumbentUserId);
+    retirement.discovery.mockResolvedValueOnce({ kind: 'lookup-failed' });
+    mockUtsAuthorization(incumbentUserId);
+    const mounted = await mountAndGetContext();
+    onTestFinished(mounted.unmount);
+    await act(async () => {
+      await mounted.ctx.reconnectWithUts(new AbortController().signal);
+    });
+    expect(mounted.getCtx()).toMatchObject({
+      utsUserId: incumbentUserId,
+      reconnectRequired: false,
+    });
+    expect(storage.records.get(utsStorageKey)).toContain('deliveryCleanup');
+    expect(identityWire.mock.calls.map(([input]) => new URL(input).pathname)).toEqual([
+      '/api/trpc/user.getMe',
+    ]);
+  });
+
+  it('uses a recorded Expo registration without contacting the token service', async () => {
+    const storage = fixtureReconnect();
+    storage.records.set('mobile-installation-push-registration', 'fixture-installation');
+    fixtureIdentity(incumbentUserId);
+    mockUtsAuthorization(incumbentUserId);
+    const mounted = await mountAndGetContext();
+    onTestFinished(mounted.unmount);
+    await act(async () => {
+      await mounted.ctx.reconnectWithUts(new AbortController().signal);
+    });
+    expect(retirement.discovery).not.toHaveBeenCalled();
+    expect(
+      identityWire.mock.calls.some(
+        ([input]) => new URL(input).pathname === '/api/trpc/user.unregisterPushToken'
+      )
+    ).toBe(true);
+  });
+
+  it('keeps native legacy detachment pending across a relaunch until the widget can clear it', async () => {
+    const storage = fixtureReconnect();
+    fixtureIdentity(incumbentUserId);
+    retirement.clearWidget.mockRejectedValueOnce(new Error('Widget keychain unavailable'));
+    const { subject } = mockUtsAuthorization(incumbentUserId);
+    const first = await mountAndGetContext();
+    await act(async () => {
+      await first.ctx.reconnectWithUts(new AbortController().signal);
+    });
+    expect(storage.records.get(utsStorageKey)).toContain('legacyCleanupPending');
+    first.unmount();
+    uts.renew.mockResolvedValueOnce(restoreResponse(subject.userId, subject.grantId));
+    const restored = await mountAndGetContext();
+    onTestFinished(restored.unmount);
+    expect(retirement.clearWidget).toHaveBeenCalledTimes(2);
+    expect(storage.records.get(utsStorageKey)).not.toContain('legacyCleanupPending');
   });
 
   it('does not start sign-in when the incumbent marker cannot name an account', async () => {

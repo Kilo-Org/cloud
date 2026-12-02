@@ -1,11 +1,11 @@
-import { audienceOfScope, resourceOriginOf, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
+import { audienceOfScope, resourceOriginOf } from '@kilocode/uts-contracts';
 import { WEB_BASE_URL } from '@/lib/config';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
 import { MOBILE_USES_UTS } from './token-issuer';
 import { DELIVERY_SCOPE, MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
-import { readScopedTokens, requestUtsTokens, tokenSelection } from './uts-protocol';
+import { isScopeRefusal, refresh, refreshOwnerAccess } from './uts-grant-refresh';
 import {
   cleanupObligation,
   clearRevokedRecord,
@@ -16,6 +16,7 @@ import {
   type StoredRecord,
   writeRecord,
 } from './uts-grant-store';
+import { singleFlightGrantRestore, withStoredGrant } from './uts-restore-fence';
 
 export type MobileUtsSession = {
   key: string;
@@ -39,34 +40,15 @@ export function setMobileGrantRefusedHandler(
   };
 }
 
-async function refresh(key: string, refreshToken: string, scope: string) {
-  const params = tokenSelection([scope]);
-  params.set('grant_type', UTS_GRANT_TYPES.refreshToken);
-  params.set('refresh_token', refreshToken);
-  const response = await requestUtsTokens(key, params);
-  if (response.refresh_token !== undefined) {
-    throw new MobileUtsError('invalid_response');
-  }
-  return readScopedTokens(response, [scope]);
-}
-
-/**
- * Refusals that mean this grant can no longer mint the requested scope, so only a fresh
- * interactive sign-in can recover: the grant itself ended, or it never included this scope (a
- * profile-only restore is still a valid grant for profile, but the issuer refuses it
- * `invalid_scope` when Session Sync is first exchanged).
- */
-function isScopeRefusal(error: unknown): error is MobileUtsError {
-  return (
-    error instanceof MobileUtsError &&
-    (error.code === 'invalid_grant' || error.code === 'invalid_scope')
-  );
-}
+const restoreProfile = singleFlightGrantRestore((key, refreshToken) =>
+  refresh(key, refreshToken, PROFILE_SCOPE)
+);
 
 export type GrantRestore =
   | { kind: 'grant'; session: MobileUtsSession }
   | { kind: 'offline'; userId: string }
   | { kind: 'absent' }
+  | { kind: 'superseded' }
   | { kind: 'retired' };
 
 export async function restoreMobileGrant(
@@ -86,36 +68,53 @@ export async function restoreMobileGrant(
   }
   const { key, refreshToken } = record;
   try {
-    const { subject, tokens } = await refresh(key, refreshToken, PROFILE_SCOPE);
+    const { subject, tokens } = await restoreProfile(key, refreshToken);
     if (record.boundUserId !== undefined && subject.userId !== record.boundUserId) {
       throw new MobileUtsError('invalid_grant');
     }
-    return { kind: 'grant', session: { key, refreshToken, subject, tokens } };
+    const confirmed = await withStoredGrant(record, () => ({
+      kind: 'grant' as const,
+      session: { key, refreshToken, subject, tokens },
+    }));
+    return confirmed ?? { kind: 'superseded' };
   } catch (error) {
     if (
       error instanceof MobileUtsError &&
       error.code === 'network_unavailable' &&
       record.boundUserId !== undefined
     ) {
-      if (
-        owner?.epoch === epoch &&
-        active === owner &&
-        isCurrentAuthEpoch(epoch) &&
-        isRestoreCurrent()
-      ) {
-        active = undefined;
-      }
-      return { kind: 'offline', userId: record.boundUserId };
+      const userId = record.boundUserId;
+      const confirmed = await withStoredGrant(record, () => {
+        if (
+          owner?.epoch === epoch &&
+          active === owner &&
+          isCurrentAuthEpoch(epoch) &&
+          isRestoreCurrent()
+        ) {
+          active = undefined;
+        }
+        return { kind: 'offline' as const, userId };
+      });
+      return confirmed ?? { kind: 'superseded' };
     }
-    if (
-      isScopeRefusal(error) &&
-      owner?.epoch === epoch &&
-      owner.session.refreshToken === refreshToken &&
-      active === owner &&
-      isCurrentAuthEpoch(epoch) &&
-      isRestoreCurrent()
-    ) {
-      active = undefined;
+    if (isScopeRefusal(error)) {
+      const refused = await withStoredGrant(record, async () => {
+        const retiring: StoredGrant = {
+          kind: 'revoking',
+          refreshToken,
+          legacyRetired: true,
+          ...cleanupObligation(record),
+        };
+        await writeRecord(retiring);
+        if (active?.session.refreshToken === refreshToken && active.session.key === key) {
+          active = undefined;
+        }
+        await clearRevokedRecord(retiring).catch(() => undefined);
+        return true;
+      });
+      if (refused !== true && (await readRecord())?.kind === 'grant') {
+        return { kind: 'superseded' };
+      }
     }
     throw error;
   }
@@ -154,6 +153,7 @@ export async function persistReconnectedMobileGrant(
     boundUserId,
     legacyRetired: true,
     legacyCleanupPending: true,
+    deliveryCleanup: {},
   });
 }
 
@@ -250,17 +250,9 @@ export async function mobileDeliveryRetirementToken(epoch: number): Promise<stri
   }
   // This is a teardown credential. Do not invoke the normal refusal handler
   // while sign-out already owns the auth transition.
-  const { subject, tokens } = await refresh(session.key, session.refreshToken, DELIVERY_SCOPE);
-  const renewed = tokens.get(DELIVERY_SCOPE);
+  const renewed = await refreshOwnerAccess(session, DELIVERY_SCOPE);
   if (active !== owner || !isCurrentAuthEpoch(epoch)) {
     throw new MobileUtsError('superseded');
-  }
-  if (
-    !renewed ||
-    subject.userId !== session.subject.userId ||
-    subject.grantId !== session.subject.grantId
-  ) {
-    throw new MobileUtsError('invalid_response');
   }
   return renewed.value;
 }
@@ -268,17 +260,9 @@ export async function mobileDeliveryRetirementToken(epoch: number): Promise<stri
 async function renewAccess(owner: Active, scope: string): Promise<string> {
   const { session, epoch } = owner;
   try {
-    const { subject, tokens } = await refresh(session.key, session.refreshToken, scope);
+    const token = await refreshOwnerAccess(session, scope);
     if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
       throw new MobileUtsError('superseded');
-    }
-    const token = tokens.get(scope);
-    if (
-      !token ||
-      subject.grantId !== session.subject.grantId ||
-      subject.userId !== session.subject.userId
-    ) {
-      throw new MobileUtsError('invalid_response');
     }
     session.tokens.set(scope, token);
     return token.value;

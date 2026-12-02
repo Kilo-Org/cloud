@@ -21,7 +21,9 @@ const mockMint = jest.fn<
 const mockSignLegacy = jest.fn<(kiloUserId: string, options: unknown) => Promise<string>>(
   async () => 'legacy-bounded-token'
 );
-jest.mock('./forge-token-mint', () => ({ mintForgeAccountToken: mockMint }));
+jest.mock('@/lib/integrations/platforms/bitbucket/forge-token-mint', () => ({
+  mintForgeAccountToken: mockMint,
+}));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   ...jest.requireActual<typeof KiloTokenSigningModule>('@/lib/auth/kilo-token-signing'),
   generateBoundedInternalServiceToken: mockSignLegacy,

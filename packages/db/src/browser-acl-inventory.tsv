@@ -1645,4 +1645,5 @@ services/webhook-agent-ingest/wrangler.jsonc	6ed640c0de74530046f69ad68c3ab38ce42
 tools/i18n/check-catalogs.mjs	f7ad0c354eb750f241c85dd8133a9eeedd0ab3940fba65992e5d5639063f0c34	none
 tools/oxlint/anti-slop/LICENSE	10ed33bf340d6d63dc0633dfc917a346b369b6aa41fe20734aefc6a3fb75ba17	none
 packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts	a5d8a1fc0747f1f699a79d7f7b6cf4f1d1acb9620a9ebaee044e81d17f27cccb	none
+packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-verifier.ts	2ef5f0bee89cfa47dd8a83b3c210e319006a996f1ae75cd3eccf8cf5dd410c44	none
 apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts	30bc0aa5f0c585f8ac4ed1c7564807f129b4117f0cc48124359109d2d1b1e37e	none

@@ -84,7 +84,7 @@ export function useSessionChangesData(sessionId: string) {
   const legacyDiffQuery = useQuery({
     queryKey: ['session-changes', 'session-ingest-diff', sessionId] as const,
     queryFn: ({ signal }) => fetchPersonalSessionDiff(sessionId, signal),
-    enabled: readOnly,
+    enabled: MOBILE_USES_UTS,
   });
 
   const refreshMutation = useMutation({

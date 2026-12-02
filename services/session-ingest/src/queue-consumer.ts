@@ -723,9 +723,26 @@ export async function queue(
         attempts: msg.attempts,
         error: err instanceof Error ? err.message : String(err),
       });
+      if (msg.attempts >= QUEUE_DELIVERY_ATTEMPTS) await abandonPendingDiffProof(env, msg.body);
       msg.retry({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
     }
   }
+}
+
+/** `max_retries` 3 means the fourth delivery is the last one before the dead-letter queue. */
+const QUEUE_DELIVERY_ATTEMPTS = 4;
+
+async function abandonPendingDiffProof(env: Env, msg: IngestQueueMessage): Promise<void> {
+  await withDORetry(
+    () => getSessionIngestDO(env, { kiloUserId: msg.kiloUserId, sessionId: msg.sessionId }),
+    stub => stub.abandonPendingPersonalDiff(),
+    'SessionIngestDO.abandonPendingPersonalDiff'
+  ).catch((error: unknown) => {
+    console.error('Failed to settle an abandoned diff proof', {
+      r2Key: msg.r2Key,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 }
 
 async function deleteStagedObject(env: Env, msg: IngestQueueMessage, replayableDiffs: boolean) {

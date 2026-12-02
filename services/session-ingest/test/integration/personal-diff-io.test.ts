@@ -150,6 +150,34 @@ it('keeps superseded diff objects until their staged upload can no longer be rep
   });
 });
 
+it('keeps retirement records until the R2 deletion succeeds and refuses reuse', async () => {
+  const id = sessionId('retire-durable');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const uploadKey = `ingest/${kiloUserId}/${id}/upload`;
+  const key = `items/${kiloUserId}/${id}/session_diff/replayable/old`;
+  await env.SESSION_INGEST_R2.put(uploadKey, '{}');
+  const bytes = new TextEncoder().encode(JSON.stringify([{ ...file, patch: 'old' }]));
+  expect(await stub.stageR2Object({ kiloUserId, sessionId: id, key, replayableFrom: uploadKey }, bytes)).toBe(
+    true
+  );
+  const failure = vi.spyOn(env.SESSION_INGEST_R2, 'delete').mockRejectedValueOnce(new Error('r2 unavailable'));
+  try {
+    await expect(stub.releaseReplayableDiffObjects(uploadKey)).rejects.toThrow();
+  } finally {
+    failure.mockRestore();
+  }
+  expect(await env.SESSION_INGEST_R2.head(key)).not.toBeNull();
+  await env.SESSION_INGEST_R2.delete(uploadKey);
+  await expect(
+    stub.stageR2Object(
+      { kiloUserId, sessionId: id, key, replayableFrom: uploadKey },
+      new TextEncoder().encode('[]')
+    )
+  ).rejects.toThrow('Replayable diff staging identity conflict');
+  await stub.releaseReplayableDiffObjects(uploadKey);
+  expect(await env.SESSION_INGEST_R2.head(key)).toBeNull();
+});
+
 it('publishes a diff from an earlier chunk only after the complete upload', async () => {
   const id = sessionId('complete');
   const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);

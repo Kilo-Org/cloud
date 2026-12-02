@@ -229,6 +229,50 @@ describe('queue', () => {
     expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
   });
 
+  it('settles an abandoned pending diff proof only on the last delivery', async () => {
+    const limit = vi.fn(async () => [{ session_id: 'ses_settle' }]);
+    const where = vi.fn(() => ({ limit }));
+    const from = vi.fn(() => ({ where }));
+    vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
+    const ingest = vi.fn(async () => {
+      throw new Error('SessionIngestDO unavailable');
+    });
+    const abandonPendingPersonalDiff = vi.fn(async () => {});
+    vi.mocked(getSessionIngestDO).mockReturnValue({ ingest, abandonPendingPersonalDiff } as never);
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: vi.fn(async () => new Response('{"data":[{"type":"session_status","data":{"status":"idle"}}]}')),
+      },
+    } as never;
+    const deliver = (attempts: number) =>
+      queue(
+        {
+          messages: [
+            {
+              body: {
+                r2Key: 'ingest/settle',
+                kiloUserId: 'usr_settle',
+                sessionId: 'ses_settle',
+                ingestVersion: 1,
+                ingestedAt: 1,
+              },
+              attempts,
+              ack: vi.fn(),
+              retry: vi.fn(),
+            },
+          ],
+        } as never,
+        env,
+        { waitUntil: vi.fn() } as unknown as ExecutionContext
+      );
+
+    await deliver(2);
+    expect(abandonPendingPersonalDiff).not.toHaveBeenCalled();
+    await deliver(4);
+    expect(abandonPendingPersonalDiff).toHaveBeenCalledOnce();
+  });
+
   it.each(['personal', 'offloaded', 'late-org', 'truncated', 'extractor-skip'] as const)(
     'proves only a complete personal envelope (%s)',
     async variant => {

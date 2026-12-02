@@ -9,6 +9,7 @@ import { createMobileUtsTrpcLink } from '@/lib/auth/uts-trpc';
 import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const fetchFixture = vi.hoisted(() => vi.fn());
+const webDiff = vi.hoisted(() => ({ reads: 0 }));
 const path = 'http://localhost:8821/api/session/ses-1/diff';
 const issuer = vi.hoisted(() => ({ usesUts: true }));
 vi.mock('@/lib/auth/token-issuer', () => ({
@@ -39,13 +40,18 @@ vi.mock('@/lib/trpc', () => ({
               issuer.usesUts
                 ? trpc.cliSessionsV2.get.query(input)
                 : Promise.resolve({ cloud_agent_session_id: null, organization_id: null }),
+            ...(issuer.usesUts
+              ? {}
+              : { initialData: { cloud_agent_session_id: null, organization_id: null } }),
           }),
         },
         getSessionDiff: {
           queryOptions: (input: { session_id: string }) => ({
             queryKey: ['cliSessionsV2', 'diff', input],
-            queryFn: () =>
-              Promise.resolve({ kind: 'files', files: [{ ...file, file: 'old-web-diff.ts' }] }),
+            queryFn: () => {
+              webDiff.reads += 1;
+              return Promise.resolve({ kind: 'files', files: [{ ...file, file: 'old-web-diff.ts' }] });
+            },
           }),
         },
       },
@@ -58,7 +64,7 @@ vi.mock('react-i18next', () => ({
 
 const file = { file: 'src/a.ts', additions: 2, deletions: 1, status: 'modified', patch: '@@' };
 
-async function renderChanges() {
+async function renderChanges(awaitData = true) {
   const outcome: { kind: string | undefined; paths: string[] | undefined } = {
     kind: undefined,
     paths: undefined,
@@ -69,15 +75,17 @@ async function renderChanges() {
     outcome.paths = data.legacyFiles?.map(entry => entry.path);
     return null;
   }
-  await renderWithProviders(createElement(Probe), {
+  const rendered = await renderWithProviders(createElement(Probe), {
     queryClient: new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 0 } } }),
   });
-  await waitFor(() => outcome.kind !== undefined);
+  await waitFor(() => outcome.kind !== undefined || !awaitData);
+  rendered.unmount();
   return outcome;
 }
 
 beforeEach(() => {
   issuer.usesUts = true;
+  webDiff.reads = 0;
   fetchFixture.mockReset();
 });
 
@@ -93,7 +101,7 @@ it('loads a personal diff from a cold cache without a Web procedure', async () =
   expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([path]);
 });
 
-it('uses the native diff even with the older shared issuer setting', async () => {
+it('leaves a legacy issuer without any session-diff action', async () => {
   issuer.usesUts = false;
   fetchFixture.mockResolvedValueOnce(
     Response.json({
@@ -104,6 +112,8 @@ it('uses the native diff even with the older shared issuer setting', async () =>
   );
   expect(await renderChanges()).toEqual({ kind: 'files', paths: ['src/a.ts'] });
   expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([path]);
+  const outcome = await renderChanges(false);
+  await expect(waitFor(() => outcome.kind !== undefined)).rejects.toThrow();
 });
 
 it('renders a managed diff 404 as unavailable without retrying', async () => {

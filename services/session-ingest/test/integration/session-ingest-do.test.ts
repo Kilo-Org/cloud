@@ -21,6 +21,7 @@ import {
   SESSION_METRICS_WINDOW_MAX_ROW_BYTES,
   SESSION_METRICS_WINDOW_MAX_ROWS,
 } from '../../src/dos/session-metrics-window';
+import { PERSONAL_DIFF_PENDING_MS } from '../../src/dos/SessionIngestDO';
 import { INGEST_CHUNK_MAX_BYTES, MAX_INGEST_ITEM_BYTES } from '../../src/util/ingest-limits';
 import type { SessionMetricsParamsInput } from '@kilocode/worker-utils';
 
@@ -1446,6 +1447,50 @@ describe('SessionIngestDO integration', () => {
       await stub.publishPersonalDiff(stored.personalDiff.receipt, stored.personalDiff.version);
       expect(await stub.readPersonalSessionDiff()).toBeNull();
       expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [modifiedFile] });
+    });
+
+    it('stops presenting an abandoned pending proof and refuses to publish it later', async () => {
+      const sessionId = 'ses_diff_read_abandoned_000001';
+      const stub = getStub(kiloUserId, sessionId);
+      const stored = await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        undefined,
+        'pending'
+      );
+      if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
+      await stub.abandonPendingPersonalDiff();
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+      await stub.publishPersonalDiff(stored.personalDiff.receipt, stored.personalDiff.version);
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+    });
+
+    it('expires a pending proof that no delivery settles', async () => {
+      const sessionId = 'ses_diff_read_expired_0000001';
+      const stub = getStub(kiloUserId, sessionId);
+      const stored = await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        undefined,
+        'pending'
+      );
+      if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now + PERSONAL_DIFF_PENDING_MS + 1);
+      try {
+        expect(await stub.readPersonalSessionDiff()).toBeNull();
+      } finally {
+        clock.mockRestore();
+      }
+      await stub.publishPersonalDiff(stored.personalDiff.receipt, stored.personalDiff.version);
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
     });
 
     it('never serves an unproven diff committed before a later chunk reports the organization', async () => {

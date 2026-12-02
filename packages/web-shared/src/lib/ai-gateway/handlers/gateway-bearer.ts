@@ -11,6 +11,7 @@ import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/mayb
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import {
   kiloApiBearerAcceptance,
   type KiloApiBearerAcceptance,
@@ -117,8 +118,6 @@ async function resolveDualBearer(
   ci?: { requestedOrganizationId: string | null }
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
-  const { kiloApiBearerFamily } =
-    await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
   if (kiloApiBearerFamily(token) === 'legacy') {
     if (!acceptance.legacy) return invalidToken('family_not_accepted');
     if (!acceptance.singleLegacyAudience) return LEGACY;

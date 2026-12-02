@@ -5,7 +5,10 @@ import {
   KILO_WEB_CLIENT_ID,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
-import { KILO_CHAT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  EVENT_SERVICE_AUDIENCE,
+  KILO_CHAT_AUDIENCE,
+} from '@kilocode/worker-utils/internal-service-token-audiences';
 import { decodeJwt } from 'jose';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
@@ -21,6 +24,7 @@ import type { KiloChatTokenResponse } from './token-schema';
 
 const KILO_CHAT_TOKEN_TTL_SECONDS = 60 * 60;
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
+const EVENT_SUBSCRIBE_SCOPE = 'event-service:events.subscribe';
 
 export type KiloChatTokenIssuer = 'legacy' | 'uts';
 
@@ -38,7 +42,7 @@ export function kiloChatTokenIssuer(
  * The legacy HS256 mint, byte-identical to the response main has always served: exactly `token`,
  * `expiresAt` and `userId`. This is what the Web REST route returns while the switch is off and
  * what the mobile `kiloChat.getToken` procedure returns at every flag value, so neither grows an
- * `issuer` member. Only the new Event result and the new UTS Chat result name their issuer.
+ * `issuer` member. UTS results name their issuer explicitly.
  */
 export async function createKiloChatTokenResponse(user: User): Promise<KiloChatTokenResponse> {
   const token = await generateApiToken(
@@ -48,21 +52,6 @@ export async function createKiloChatTokenResponse(user: User): Promise<KiloChatT
   );
   const expiresAt = new Date(Date.now() + KILO_CHAT_TOKEN_TTL_SECONDS * 1000).toISOString();
   return { token, expiresAt, userId: user.id } satisfies KiloChatTokenResponse;
-}
-
-/**
- * The Event service's legacy credential. The Event reader still takes only the legacy HS256
- * token, so this mint stays available whatever `KILO_CHAT_TOKEN_ISSUER` selects for Chat. It
- * reports what the Chat mint currently issues so the browser can share this one legacy mint
- * with Chat only while Chat is also legacy.
- */
-export async function createKiloChatEventServiceTokenResponse(
-  user: User
-): Promise<KiloChatTokenResponse> {
-  const response = await createKiloChatTokenResponse(user);
-  // The Event result is a new wire shape, so it names both facts explicitly: the token it carries
-  // (`issuer`) and what the Chat mint would issue in this deployment (`chatIssuer`).
-  return { ...response, issuer: 'legacy', chatIssuer: kiloChatTokenIssuer() };
 }
 
 /**
@@ -83,7 +72,12 @@ export type KiloChatTokenIssuance =
   | {
       kind: 'refused';
       status: 401 | 403 | 503;
-      error: 'uts_session_stale' | 'kilo_chat_token_denied' | 'kilo_chat_token_unavailable';
+      error:
+        | 'uts_session_stale'
+        | 'kilo_chat_token_denied'
+        | 'kilo_chat_token_unavailable'
+        | 'event_service_token_denied'
+        | 'event_service_token_unavailable';
       retryAfterSeconds: number | null;
     };
 
@@ -105,25 +99,29 @@ function claimsOf(token: string) {
 }
 
 /**
- * The UTS arm's deliberate fail-closed scope, unchanged by the issuer switch itself:
+ * Fail-closed issuance from the request's current scoped browser authority.
  *
- * A Chat UTS token exists only for a request that carries the *current* scoped browser authority
- * of this account: `browserSessionFamily === 'uts'`, a web session id and pepper, and a live
+ * The request must carry `browserSessionFamily === 'uts'`, a web session id and pepper, and a live
  * `readBrowserAuthority` answer whose family is `uts`, whose subject is the same user, and whose
- * credential binding matches that session. The NextAuth cookie alone is not authority — an
+ * credential binding matches that session.
+ * The NextAuth cookie alone is not authority — an
  * authenticated standalone session (including a pasted `Authorization: Bearer` and any other
  * caller without the browser-session facts) is refused `401 uts_session_stale`. This function
  * never mints the legacy token as a fallback, never widens or derives credentials, and treats an
  * unreadable authority, a missing setup, a binding mismatch, an ended session, a retryable mint
- * and every claim mismatch as the refusals above. Changing that boundary is a security decision,
- * not a Chat issuer change.
+ * and every claim mismatch as a refusal.
  */
-async function mintUtsKiloChatToken(session: KiloChatSession): Promise<KiloChatTokenIssuance> {
+async function mintBrowserServiceToken(
+  session: KiloChatSession,
+  scope: typeof KILO_CHAT_USE_SCOPE | typeof EVENT_SUBSCRIBE_SCOPE
+): Promise<KiloChatTokenIssuance> {
+  const isChat = scope === KILO_CHAT_USE_SCOPE;
+  const audience = isChat ? KILO_CHAT_AUDIENCE : EVENT_SERVICE_AUDIENCE;
+  const unavailable = isChat ? 'kilo_chat_token_unavailable' : 'event_service_token_unavailable';
+  const denied = isChat ? 'kilo_chat_token_denied' : 'event_service_token_denied';
   // `existing`: a live UTS session can still be served, and minted for, while new issuance is off.
   const setup = browserSessionSetup(undefined, undefined, 'existing');
-  // The switch is on but this deployment has no browser-session setup: fail closed, never mint
-  // the legacy token in its place.
-  if (setup === null) return refused(503, 'kilo_chat_token_unavailable');
+  if (setup === null) return refused(503, unavailable);
 
   if (
     session.browserSessionFamily !== 'uts' ||
@@ -134,7 +132,7 @@ async function mintUtsKiloChatToken(session: KiloChatSession): Promise<KiloChatT
   }
 
   const authority = await readBrowserAuthority(session.cookieHeader, SECURE_BROWSER);
-  if (authority.kind === 'unavailable') return refused(503, 'kilo_chat_token_unavailable');
+  if (authority.kind === 'unavailable') return refused(503, unavailable);
   if (
     authority.kind !== 'current' ||
     authority.authority.family !== 'uts' ||
@@ -150,17 +148,13 @@ async function mintUtsKiloChatToken(session: KiloChatSession): Promise<KiloChatT
     return refused(401, 'uts_session_stale');
   }
 
-  const mint = await setup.client.mintAccountToken(credential.handle, {
-    scope: KILO_CHAT_USE_SCOPE,
-  });
+  const mint = await setup.client.mintAccountToken(credential.handle, { scope });
   if (mint.kind === 'invalid_session') return refused(401, 'uts_session_stale');
   if (mint.kind === 'retryable') {
-    return refused(503, 'kilo_chat_token_unavailable', mint.retryAfterSeconds);
+    return refused(503, unavailable, mint.retryAfterSeconds);
   }
   if (mint.kind !== 'ok') {
-    return mint.httpStatus === 403
-      ? refused(403, 'kilo_chat_token_denied')
-      : refused(503, 'kilo_chat_token_unavailable');
+    return mint.httpStatus === 403 ? refused(403, denied) : refused(503, unavailable);
   }
 
   const claims = claimsOf(mint.value);
@@ -168,8 +162,8 @@ async function mintUtsKiloChatToken(session: KiloChatSession): Promise<KiloChatT
     claims?.iss !== setup.issuer ||
     claims.env !== setup.environment ||
     claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== KILO_CHAT_AUDIENCE ||
-    claims.scope !== KILO_CHAT_USE_SCOPE ||
+    claims.aud !== audience ||
+    claims.scope !== scope ||
     claims.sid !== session.webSessionId ||
     claims.sub !== session.user.id ||
     claims.org !== undefined ||
@@ -177,7 +171,7 @@ async function mintUtsKiloChatToken(session: KiloChatSession): Promise<KiloChatT
     claims.req !== undefined ||
     claims.bot_user !== undefined
   ) {
-    return refused(503, 'kilo_chat_token_unavailable');
+    return refused(503, unavailable);
   }
 
   return {
@@ -200,5 +194,11 @@ export async function issueKiloChatToken(session: KiloChatSession): Promise<Kilo
   if (kiloChatTokenIssuer() === 'legacy') {
     return { kind: 'issued', response: await createKiloChatTokenResponse(session.user) };
   }
-  return mintUtsKiloChatToken(session);
+  return mintBrowserServiceToken(session, KILO_CHAT_USE_SCOPE);
+}
+
+export function issueKiloChatEventServiceToken(
+  session: KiloChatSession
+): Promise<KiloChatTokenIssuance> {
+  return mintBrowserServiceToken(session, EVENT_SUBSCRIBE_SCOPE);
 }

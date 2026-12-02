@@ -1,6 +1,11 @@
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CALLBACK_ROUTES, callbackAuth, callbackRouteOf } from './callback-auth.js';
+import {
+  CALLBACK_ROUTES,
+  callbackAuth,
+  callbackRouteOf,
+  selectWebhookCallbackAuth,
+} from './callback-auth.js';
 import { deliverCallbackJob } from './delivery.js';
 import type { ExecutionCallbackPayload } from './types.js';
 
@@ -135,7 +140,12 @@ describe('callbackAuth', () => {
     };
 
     expect(
-      await callbackAuth({ STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts' }, target)
+      await callbackAuth(
+        { STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts' },
+        target,
+        undefined,
+        selectWebhookCallbackAuth('sts', target)
+      )
     ).toEqual({
       kind: 'headers',
       headers: {
@@ -185,6 +195,7 @@ describe('callbackAuth', () => {
       expect(
         await deliverCallbackJob(target, payload, 1, {
           env: { STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts' },
+          webhookAuth: selectWebhookCallbackAuth('sts', target),
         })
       ).toEqual({ type: 'success' });
       expect(fetch).toHaveBeenCalledTimes(1);
@@ -219,11 +230,66 @@ describe('callbackAuth', () => {
         },
         payload,
         1,
-        { env: { STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts' } }
+        { env: { STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts' }, webhookAuth: 'sts' }
       )
     ).toMatchObject({ type: 'retry' });
     expect(STS.mintTokens).toHaveBeenCalledOnce();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('redelivers a pinned STS job without its HMAC after the capability expires', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const STS = mintBinding();
+      const fetch = vi
+        .fn(async (_url: string, _request: RequestInit) => new Response(null, { status: 403 }))
+        .mockResolvedValueOnce(new Response(null, { status: 503 }));
+      vi.stubGlobal('fetch', fetch);
+      const target = {
+        url: WEBHOOK_URL,
+        headers: {
+          'X-Callback-Token': 'derived',
+          'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+          'X-Webhook-Callback-Capability-Expires-At': String(now + 60_000),
+        },
+      };
+      const job = {
+        target,
+        payload,
+        webhookAuth: selectWebhookCallbackAuth('sts', target),
+      };
+      const env = { STS, CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: 'sts' };
+      expect(
+        await deliverCallbackJob(job.target, job.payload, 1, {
+          env,
+          webhookAuth: job.webhookAuth,
+        })
+      ).toMatchObject({ type: 'retry' });
+
+      clock.mockReturnValue(now + 60_001);
+      const redelivery = structuredClone(job);
+      expect(
+        await deliverCallbackJob(redelivery.target, redelivery.payload, 2, {
+          env,
+          webhookAuth: redelivery.webhookAuth,
+        })
+      ).toMatchObject({ type: 'failed' });
+      expect(fetch.mock.calls.map(([, request]) => request.headers)).toEqual([
+        {
+          'Content-Type': 'application/json',
+          'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+          Authorization: `Bearer ${MINTED}`,
+        },
+        {
+          'Content-Type': 'application/json',
+          'X-Webhook-Callback-Capability': WEBHOOK_CAPABILITY,
+          Authorization: `Bearer ${MINTED}`,
+        },
+      ]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('applies each receiver switch only to its own routes', async () => {

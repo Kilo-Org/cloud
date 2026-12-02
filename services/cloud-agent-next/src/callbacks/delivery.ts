@@ -9,6 +9,7 @@ import {
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
 import type {
   CallbackDeliveryIdentity,
+  CallbackJob,
   CallbackTarget,
   ExecutionCallbackPayload,
 } from './types.js';
@@ -179,13 +180,17 @@ export async function deliverCallbackJob(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
   attempts: number,
-  sender: { env: CallbackSenderAuthEnv; ctx?: ServiceTokensExecutionContext }
+  sender: {
+    env: CallbackSenderAuthEnv;
+    ctx?: ServiceTokensExecutionContext;
+    webhookAuth?: CallbackJob['webhookAuth'];
+  }
 ): Promise<DeliveryResult> {
   if (target.url === SECURITY_CALLBACK_BINDING_TARGET || target.securityCallback !== undefined) {
     const result = await deliverSecurityCallback(target, payload, sender.env);
     return classifyCallbackDelivery(result, payload, attempts);
   }
-  const auth = await callbackAuth(sender.env, target, sender.ctx);
+  const auth = await callbackAuth(sender.env, target, sender.ctx, sender.webhookAuth);
   if (auth.kind === 'unavailable') {
     logger
       .withFields({

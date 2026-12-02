@@ -287,7 +287,7 @@ Any other value answers `500` to every callback. Under an STS mode, a request th
 
 Every authenticated callback can update only the named request while it is `inprogress` and its claimed session ID matches the callback. STS and binding delivery also require the live per-request capability; only its hash and expiry are stored on the request row. New dispatches persist the capability, its expiry, and the scoped legacy HMAC in the callback target.
 
-Enable `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=sts` only with the capability-checking dual receiver deployed. The sender selects STS for targets with an unexpired capability and omits the HMAC. Targets without a live capability (including older targets that lack expiry metadata) use only their stored legacy HMAC. The sender never retries an STS denial as legacy. Verify both delivery paths in isolation before enabling the sender.
+Enable `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=sts` only with the capability-checking dual receiver deployed. When saving a callback job, the sender selects STS for targets with an unexpired capability and omits the HMAC on delivery. Targets without a live capability (including older targets that lack expiry metadata) use only their stored legacy HMAC. The job keeps that choice through retries, even if its capability expires. Verify both delivery paths in isolation before enabling the sender.
 
 After the sender switch, record the following for the exact serving versions of both Workers, compared with a baseline window taken just before the sender switch while the same receiver version was serving:
 

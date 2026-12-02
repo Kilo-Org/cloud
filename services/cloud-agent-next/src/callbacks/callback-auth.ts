@@ -8,7 +8,7 @@ import {
   senderAuth,
   type StsTokenUnavailableReason,
 } from '@kilocode/worker-utils/sts-sender';
-import type { CallbackTarget } from './types.js';
+import type { CallbackJob, CallbackTarget } from './types.js';
 
 /**
  * The switch of each callback receiver (`@kilocode/worker-utils/sts-sender`), so each receiver
@@ -141,37 +141,57 @@ export type CallbackAuth =
       deniedReason?: ServiceTokenError['deniedReason'];
     };
 
-/**
- * The headers of one delivery to `target`. A target that is no listed route, or whose receiver's
- * switch is unset or `legacy`, keeps exactly the headers it was registered with. A listed route
- * under `sts` gets its STS token in `Authorization`, without the receiver-issued token or any
- * stored `Authorization`. Old webhook targets without a live capability keep the scoped HMAC.
- */
+export function selectWebhookCallbackAuth(
+  configured: string | undefined,
+  target: CallbackTarget
+): CallbackJob['webhookAuth'] {
+  if (
+    configured !== 'sts' ||
+    callbackRouteOf(target.url)?.switch !== 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST'
+  ) {
+    return undefined;
+  }
+  let capability: string | undefined;
+  let expiresAt = 0;
+  for (const [name, value] of Object.entries(target.headers ?? {})) {
+    switch (name.toLowerCase()) {
+      case WEBHOOK_CAPABILITY_HEADER:
+        capability = value;
+        break;
+      case WEBHOOK_CAPABILITY_EXPIRY:
+        expiresAt = Number(value);
+        break;
+    }
+  }
+  return capability !== undefined &&
+    WEBHOOK_CAPABILITY_PATTERN.test(capability) &&
+    Number.isSafeInteger(expiresAt) &&
+    expiresAt > Date.now()
+    ? 'sts'
+    : 'legacy';
+}
+
 export async function callbackAuth(
   env: CallbackSenderAuthEnv,
   target: CallbackTarget,
-  ctx?: ServiceTokensExecutionContext
+  ctx?: ServiceTokensExecutionContext,
+  pinnedWebhookAuth?: CallbackJob['webhookAuth']
 ): Promise<CallbackAuth> {
   const stored: Record<string, string> = { 'Content-Type': 'application/json', ...target.headers };
   const route = callbackRouteOf(target.url);
   if (route === null) return { kind: 'headers', headers: stored };
   const configured = env[route.switch];
-  let capability: string | undefined;
-  let expiresAt = 0;
-  if (route.switch === 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST') {
+  const isWebhook = route.switch === 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST';
+  // An unpinned job was enqueued before the STS rollout or while the switch was off.
+  const webhookAuth = isWebhook
+    ? (pinnedWebhookAuth ?? (configured === 'sts' ? 'legacy' : undefined))
+    : undefined;
+  if (isWebhook) {
     for (const name in stored) {
-      switch (name.toLowerCase()) {
-        case WEBHOOK_CAPABILITY_HEADER:
-          capability = stored[name];
-          break;
-        case WEBHOOK_CAPABILITY_EXPIRY:
-          expiresAt = Number(stored[name]);
-          delete stored[name];
-          break;
-      }
+      if (name.toLowerCase() === WEBHOOK_CAPABILITY_EXPIRY) delete stored[name];
     }
   }
-  if (configured === 'binding' && route.binding !== undefined) {
+  if (webhookAuth === undefined && configured === 'binding' && route.binding !== undefined) {
     const fetcher = env[route.binding];
     if (fetcher === undefined) return { kind: 'unavailable', reason: 'callback_binding_missing' };
     const headers: Record<string, string> = {};
@@ -180,21 +200,7 @@ export async function callbackAuth(
     }
     return { kind: 'binding', headers, fetcher };
   }
-  const mode = senderAuth(
-    configured === 'binding' && route.switch === 'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS'
-      ? 'legacy'
-      : configured
-  );
-  if (mode === null) return { kind: 'unavailable', reason: 'invalid_auth' };
-  if (mode === 'legacy') return { kind: 'headers', headers: stored };
-
-  if (
-    route.switch === 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST' &&
-    (capability === undefined ||
-      !WEBHOOK_CAPABILITY_PATTERN.test(capability) ||
-      !Number.isSafeInteger(expiresAt) ||
-      expiresAt <= Date.now())
-  ) {
+  if (webhookAuth === 'legacy') {
     let hasLegacyToken = false;
     for (const name in stored) {
       const lower = name.toLowerCase();
@@ -205,6 +211,15 @@ export async function callbackAuth(
       ? { kind: 'headers', headers: stored, legacyWebhook: true }
       : { kind: 'unavailable', reason: 'webhook_callback_capability_unavailable' };
   }
+  const mode =
+    webhookAuth ??
+    senderAuth(
+      configured === 'binding' && route.switch === 'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS'
+        ? 'legacy'
+        : configured
+    );
+  if (mode === null) return { kind: 'unavailable', reason: 'invalid_auth' };
+  if (mode === 'legacy') return { kind: 'headers', headers: stored };
 
   const read = await readStsToken(env.STS, { audience: route.audience, scope: route.scope }, ctx);
   if (read.kind === 'unavailable') return read;

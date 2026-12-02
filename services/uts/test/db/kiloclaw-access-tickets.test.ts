@@ -9,7 +9,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { SignJWT, generateKeyPair } from 'jose';
 import type pg from 'pg';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { TestDatabase, insertAccount, insertBrowserSession } from './harness';
 import {
   consumeKiloClawAccessTicket,
@@ -119,6 +119,66 @@ it('requires a live organization membership at issuance and redemption', async (
     [t.org, t.account]
   );
   expect(await consume(t)).toBe(false);
+});
+
+it('refuses issuance and redemption while organization authority is held, without spending a ticket', async () => {
+  const org = randomUUID();
+  const t = await fixture(org);
+  await owner.query(
+    `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
+     VALUES ($1, $2, 'member', 1)`,
+    [org, t.account]
+  );
+  expect(await issue(t)).toBe('issued');
+  await owner.query('SELECT uts.bulk_import_ready($1, true)', [t.environment]);
+  const domain = `${randomUUID()}.example.test`;
+  const held = await app.query(
+    'SELECT outcome FROM uts.organization_authority_hold($1, $2, $3)',
+    [t.environment, 'web', {
+      action: 'prepare', app_organization_id: org, intent_id: randomUUID(), predecessor_version: 0,
+      mutation_digest: 'a'.repeat(64), domains: [domain], effect: {
+        kind: 'sync', actor: 'system:fixture', workos_organization_id: `org_${randomUUID()}`,
+        workos_connection_ids: [`conn_${randomUUID()}`], verified_domains: [domain], enforcement: 'required',
+      },
+    }]
+  );
+  expect(held.rows).toEqual([{ outcome: 'prepared' }]);
+  expect(await issue({ ...t, hash: randomBytes(32), jti: randomUUID() })).toBe('org_denied');
+  expect(await consume(t)).toBe(false);
+  const stored = await owner.query('SELECT consumed_at FROM uts.kiloclaw_access_tickets WHERE ticket_hash = $1', [t.hash]);
+  expect(stored.rows).toEqual([{ consumed_at: null }]);
+});
+
+it('does not consume a ticket that expires while waiting for its row lock', async () => {
+  const t = await fixture();
+  expect(await issue(t)).toBe('issued');
+  const expires = await owner.query<{ expires_at: Date }>(
+    `UPDATE uts.kiloclaw_access_tickets SET expires_at = clock_timestamp() + interval '2 seconds'
+     WHERE ticket_hash = $1 RETURNING expires_at`,
+    [t.hash]
+  );
+  const locker = await db.connectAsOwner();
+  const holder = (await locker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  const redeemer = (await app.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+  await locker.query('BEGIN');
+  await locker.query('SELECT 1 FROM uts.kiloclaw_access_tickets WHERE ticket_hash = $1 FOR UPDATE', [t.hash]);
+  const pending = consume(t);
+  try {
+    await vi.waitFor(async () => {
+      const blocked = await locker.query<{ waiting: boolean }>(
+        'SELECT $1::integer = ANY(pg_blocking_pids($2)) AS waiting', [holder, redeemer]
+      );
+      expect(blocked.rows[0]?.waiting).toBe(true);
+    }, { timeout: 1000 });
+    await locker.query(`SELECT pg_sleep(greatest(0, extract(epoch FROM $1::timestamptz - clock_timestamp())) + 0.05)`,
+      [expires.rows[0].expires_at]);
+  } finally {
+    await locker.query('ROLLBACK');
+  }
+  expect(await pending).toBe(false);
+  const stored = await owner.query('SELECT consumed_at FROM uts.kiloclaw_access_tickets WHERE ticket_hash = $1', [t.hash]);
+  expect(stored.rows).toEqual([{ consumed_at: null }]);
+  await owner.query('DELETE FROM uts.kiloclaw_access_tickets WHERE ticket_hash = $1', [t.hash]);
 });
 
 it('refuses expired and ended-session tickets and deletes expired storage', async () => {

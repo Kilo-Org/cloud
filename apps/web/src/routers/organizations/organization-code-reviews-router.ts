@@ -533,7 +533,8 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     .query(async ({ input }) => {
       return await fetchAllGitHubRepositoriesForOrganization(
         input.organizationId,
-        input.forceRefresh
+        input.forceRefresh,
+        'code_review'
       );
     }),
 

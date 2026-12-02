@@ -40,6 +40,7 @@ import {
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
 } from '@kilocode/db/unattended-work-grants';
+import { isOrganizationInGitHubReviewFamily } from '@/lib/integrations/github/review-repository-assignments';
 
 export type DbTransaction = DrizzleTransaction;
 
@@ -498,7 +499,16 @@ export async function connectVerifiedGitHubInstallation(
     const requiresSharingAdmission =
       role === 'agent_only' && (!existing || existing.github_disconnected_at !== null);
     if (requiresSharingAdmission) {
-      if (owner.type !== 'org' || !canOrganizationCreateSharedGitHubConnection(owner.id)) {
+      // A sibling or child organization of the workflow holder shares the
+      // installation without the environment allowlist: the family is the
+      // delegation boundary the repository assignments are written inside.
+      const approved =
+        owner.type === 'org' && canOrganizationCreateSharedGitHubConnection(owner.id);
+      const familyAllowed =
+        !approved &&
+        owner.type === 'org' &&
+        (await isOrganizationInGitHubReviewFamily(canonical.id, owner.id, tx));
+      if (owner.type !== 'org' || (!approved && !familyAllowed)) {
         return { ok: false, reason: 'shared_installation_disabled' };
       }
       if (

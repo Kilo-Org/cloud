@@ -368,9 +368,7 @@ describe('Session Ingest personal browser deletion', () => {
       await tx
         .update(cli_sessions_v2)
         .set({ organization_id: orgId })
-        .where(
-          and(eq(cli_sessions_v2.session_id, root), eq(cli_sessions_v2.kilo_user_id, userId))
-        );
+        .where(and(eq(cli_sessions_v2.session_id, root), eq(cli_sessions_v2.kilo_user_id, userId)));
       locked.resolve();
       await release.promise;
     });

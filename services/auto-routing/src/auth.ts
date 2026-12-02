@@ -208,6 +208,29 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
   /** The shared-secret check for the switch's routes; only an accepted secret reaches `admitted`. */
   const legacyAdmitted: MiddlewareHandler<HonoEnv> = (c, next) =>
     legacy(c, () => admitted(c, next));
+
+  /**
+   * The shared-secret attempt. `legacy` owns the exact, constant-time comparison; its own 401
+   * answer is discarded because the same bearer may still be an STS token. A failing read is
+   * reported, not thrown, so a compact STS bearer can still be verified.
+   */
+  type SharedSecretAttempt =
+    | { outcome: 'admitted' }
+    | { outcome: 'refused' }
+    | { outcome: 'unavailable'; error: unknown };
+
+  async function attemptSharedSecret(c: Context<HonoEnv, string>): Promise<SharedSecretAttempt> {
+    try {
+      let admittedBySecret = false;
+      await legacy(c, async () => {
+        admittedBySecret = true;
+      });
+      return admittedBySecret ? { outcome: 'admitted' } : { outcome: 'refused' };
+    } catch (error) {
+      return { outcome: 'unavailable', error };
+    }
+  }
+
   const verifiers = new Map<string, Verifier<false>>();
 
   function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
@@ -274,15 +297,34 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     if (!acceptance.legacy && !acceptance.sts) return unauthorized(c);
 
     const authorization = c.req.header('Authorization') ?? null;
+    // Under `legacy-and-sts`, compare the presented bearer with the configured shared secret
+    // first, exactly as every mode did before the switch: a secret may contain a comma or have a
+    // compact-JWS shape, and both worked before. Only a non-matching bearer is classified.
+    if (acceptance.legacy) {
+      const attempt = await attemptSharedSecret(c);
+      if (attempt.outcome === 'admitted') {
+        await admitted(c, next);
+        return;
+      }
+      // A failing legacy read keeps the failure for a legacy-shaped bearer; a compact JWS is
+      // verified by STS instead of failing before its own check.
+      if (
+        attempt.outcome === 'unavailable' &&
+        (authorization === null || !JWS_BEARER.test(authorization))
+      ) {
+        throw attempt.error;
+      }
+    }
     // Both credentials travel in `Authorization`, so a request carries two only as a repeated or
     // comma-joined header. Answer neither, so no request is decided by the weaker one.
     if (authorization?.includes(',')) {
       refusedLog(routeFamily(c.req.method, c.req.path), 400, 'mixed_credentials');
       return Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
     }
-    // Under `legacy-and-sts`, a bearer that is not a compact JWS is the shared secret or nothing.
+    // Under `legacy-and-sts`, a bearer that is not a compact JWS is the shared secret or nothing;
+    // the comparison above already refused it.
     if (acceptance.legacy && (authorization === null || !JWS_BEARER.test(authorization))) {
-      return legacyAdmitted(c, next);
+      return unauthorized(c);
     }
 
     const family = routeFamily(c.req.method, c.req.path);

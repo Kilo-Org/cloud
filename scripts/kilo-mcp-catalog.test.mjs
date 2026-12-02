@@ -304,16 +304,11 @@ function detectionPattern(step, jobName) {
 }
 
 /**
- * Compiles the paths-filter patterns the backend uses: `**` across directories,
- * `*` within one and `prefix/!(literal/path)` for one exact exclusion.
+ * Compiles the paths-filter patterns the backend uses: `**` across directories
+ * and `*` within one.
  */
 function globToRegExp(glob) {
   const escape = text => text.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  const exclusion = /^([^*]+\/)!\(([^*()]+)\)$/.exec(glob);
-  if (exclusion) {
-    const [, prefix, excluded] = exclusion;
-    return new RegExp(`^${escape(prefix)}(?!${escape(excluded)}$).+$`);
-  }
   const escaped = escape(glob);
   // One pass: a `**` replaced first would leave a `*` behind for the single
   // star rule to eat.
@@ -943,12 +938,11 @@ test('the catalog publisher runs trusted main code with job-specific permissions
   }
 });
 
-test('the backend filter keeps database source but not the ACL review inventory', () => {
+test('the backend filter covers database source', () => {
   const patterns = webTestFilterPaths().map(globToRegExp);
   const matches = path => patterns.some(pattern => pattern.test(path));
   assert.equal(matches('packages/db/src/index.ts'), true);
-  assert.equal(matches('packages/db/src/subdir/browser-acl-inventory.tsv'), true);
-  assert.equal(matches('packages/db/src/browser-acl-inventory.tsv'), false);
+  assert.equal(matches('packages/db/src/migrations/0392_restrict_web_browser_readers.sql'), true);
 });
 
 test('change detection covers every workspace a catalog source reads', () => {

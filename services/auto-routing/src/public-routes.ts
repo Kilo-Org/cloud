@@ -172,7 +172,8 @@ async function loadServingRouter(
 }
 
 export const publicDecideHandler = publicHandler(async c => {
-  const caller = await authenticateCaller(c.env, c.req.raw.headers, requestContext(c));
+  const caller = await authenticateCaller(c.env, c.req.raw.headers, 'decide', requestContext(c));
+  if (caller instanceof Response) return caller;
   await requireCallerPaidUsageBalance(caller);
   const { byteLength, json } = await readJson(c, MAX_DECIDE_REQUEST_BODY_BYTES);
   const request = parseBody(CustomRouterDecideRequestSchema, json);
@@ -386,7 +387,8 @@ async function loadEditableRouter(
 }
 
 export const evalPlanHandler = publicHandler(async c => {
-  const caller = await authenticateCaller(c.env, c.req.raw.headers, requestContext(c));
+  const caller = await authenticateCaller(c.env, c.req.raw.headers, 'evalPlan', requestContext(c));
+  if (caller instanceof Response) return caller;
   await requireEvalPayerPaidUsageBalance(caller);
   const request = parseBody(
     ClientEvalPlanRequestSchema,
@@ -405,7 +407,8 @@ export const evalPlanHandler = publicHandler(async c => {
 });
 
 export const evalCaseHandler = publicHandler(async c => {
-  const caller = await authenticateCaller(c.env, c.req.raw.headers, requestContext(c));
+  const caller = await authenticateCaller(c.env, c.req.raw.headers, 'evalCase', requestContext(c));
+  if (caller instanceof Response) return caller;
   await requireEvalPayerPaidUsageBalance(caller);
   const request = parseBody(
     ClientEvalCaseRequestSchema,
@@ -421,7 +424,13 @@ export const evalCaseHandler = publicHandler(async c => {
 });
 
 export const evalResultHandler = publicHandler(async c => {
-  const caller = await authenticateCaller(c.env, c.req.raw.headers, requestContext(c));
+  const caller = await authenticateCaller(
+    c.env,
+    c.req.raw.headers,
+    'evalResult',
+    requestContext(c)
+  );
+  if (caller instanceof Response) return caller;
   await requireEvalPayerPaidUsageBalance(caller);
   const upload = parseBody(
     ClientEvalResultUploadSchema,

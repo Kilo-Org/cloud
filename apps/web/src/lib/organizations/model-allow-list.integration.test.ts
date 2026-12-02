@@ -5,6 +5,7 @@ import { modelsByProvider, organizations } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import {
   classifyModelAccessLists,
   computeModelAllowList,
@@ -408,7 +409,9 @@ describe('reconcileModelAllowLists', () => {
       for (let attempt = 0; attempt < 100 && !waited; attempt++) {
         const { rows } = await db.execute<{ waiting: number }>(
           sql`SELECT count(*)::int AS waiting FROM pg_stat_activity
-              WHERE wait_event_type = 'Lock' AND query LIKE '%UPDATE "organizations"%'`
+              WHERE wait_event_type = 'Lock'
+                AND (query LIKE '%UPDATE "organizations"%'
+                  OR query LIKE '%FROM "organizations"%')`
         );
         waited = rows[0].waiting > 0;
         if (!waited) await new Promise(resolve => setTimeout(resolve, 20));
@@ -550,4 +553,61 @@ describe('reconcileModelAllowLists', () => {
     });
     expect(await settingsOf(org.id)).toEqual(markedSettings);
   });
+
+  test('locks a batch in ascending organization id order while it waits on a row', async () => {
+    const snapshotId = await storeSnapshot();
+    const lowId = '00000000-0000-4000-8000-0000000000a1';
+    const middleId = '00000000-0000-4000-8000-0000000000b1';
+    const highId = '00000000-0000-4000-8000-0000000000c1';
+    // Insert out of UUID order so heap order cannot stand in for the ordering.
+    await db.insert(organizations).values([
+      { id: highId, name: 'Order high', plan: 'enterprise' },
+      { id: lowId, name: 'Order low', plan: 'enterprise' },
+      { id: middleId, name: 'Order middle', plan: 'enterprise' },
+    ]);
+
+    const { promise: locked, resolve: signalLocked } = Promise.withResolvers<void>();
+    const { promise: release, resolve: allowRelease } = Promise.withResolvers<void>();
+    let holderPid = 0;
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${middleId} FOR UPDATE`);
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      holderPid = rows[0].pid;
+      signalLocked();
+      await release;
+    });
+    await locked;
+
+    const reconciling = reconcile(snapshotId);
+    try {
+      let blocked = false;
+      for (let attempt = 0; attempt < 2000 && !blocked; attempt++) {
+        const { rows } = await db.execute<{ pid: number }>(sql`
+          SELECT pid FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND ${holderPid} = ANY(pg_blocking_pids(pid))
+        `);
+        blocked = rows.length > 0;
+      }
+      expect(blocked).toBe(true);
+      // The batch already holds the lower row, or it could not be queued on
+      // the middle one, and it has not taken the higher row.
+      const code = await db
+        .transaction(async tx => {
+          await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${lowId} FOR UPDATE NOWAIT`);
+        })
+        .then(
+          () => null,
+          (error: unknown) => getPostgresErrorCode(error)
+        );
+      expect(code).toBe('55P03');
+      await db.transaction(async tx => {
+        await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${highId} FOR UPDATE NOWAIT`);
+      });
+    } finally {
+      allowRelease();
+      await holder;
+    }
+    await expect(reconciling).resolves.toEqual({ updatedCount: 3, status: 'complete' });
+  }, 30_000);
 });

@@ -37,6 +37,9 @@
   ],
   "vars": {
     "ENVIRONMENT": "production",
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://security-auto-analysis.kilosessions.ai",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the lifecycle push to
     // `/api/internal/security-agent/notifications` sends `INTERNAL_API_SECRET` as

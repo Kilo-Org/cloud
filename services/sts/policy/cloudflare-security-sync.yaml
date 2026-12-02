@@ -9,3 +9,7 @@ identity:
   kind: worker-binding
 secrets:
   - INTERNAL_API_SECRET
+audiences:
+  - web
+scopes:
+  - web:security-notifications.dispatch

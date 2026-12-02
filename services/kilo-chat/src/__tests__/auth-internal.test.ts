@@ -114,6 +114,25 @@ describe('post-as-user resource metadata', () => {
       authorization_servers: ['http://localhost:8825'],
     });
   });
+
+  it('publishes only static metadata under the production switches', async () => {
+    const urls = stubFetch();
+    const { env, reads } = makeEnv({
+      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+    });
+    const res = await app().request(`https://chat.kiloapps.io${METADATA_PATH}`, {}, env);
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(Object.keys(JSON.parse(text) as Record<string, unknown>).sort()).toEqual([
+      'authorization_servers',
+      'resource',
+      'scopes_supported',
+    ]);
+    expect(text).not.toContain(SECRET);
+    expect(reads()).toBe(0);
+    expect(urls).toEqual([]);
+  });
 });
 
 async function expectAdmitted(res: Response) {

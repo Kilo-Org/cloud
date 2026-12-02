@@ -455,13 +455,15 @@ export function UtsApp({
         return;
       }
 
-      let storedOwner: AccountGrant | null;
-      try {
-        storedOwner = await readOwner(storage);
-      } catch {
+      const ownerRead = await readOwner(storage).then(
+        (owner): { ok: true; owner: AccountGrant | null } => ({ ok: true, owner }),
+        (): { ok: false } => ({ ok: false })
+      );
+      if (!ownerRead.ok) {
         update({ canSignOut: true, kind: 'unavailable' });
         return;
       }
+      const { owner: storedOwner } = ownerRead;
       const hadGrant = previous.kind === 'signedIn' || storedOwner !== null;
       const reason: CleanupReason =
         status.kind === 'signedOut' && status.reason === 'expired' ? 'expired' : 'absent';
@@ -580,7 +582,7 @@ export function UtsApp({
       }
       changes.removeEventListener('message', onChange);
     };
-  }, [revalidate, run, target.environment]);
+  }, [revalidate, run, runCleanup, target.environment]);
 
   useEffect(() => {
     if (state.kind !== 'signedIn') {

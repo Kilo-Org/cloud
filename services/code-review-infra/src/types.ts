@@ -14,7 +14,6 @@ import type { MintBinding } from '@kilocode/service-token-client';
 import { CLOUD_AGENT_TERMINAL_REASONS } from '@kilocode/worker-utils/cloud-agent-next-client';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import * as z from 'zod';
-import type { CallbackCopyBindings } from './callback-secret-copy';
 
 export type { Owner, MCPServerConfig };
 export type { ReviewAgentSelection, ReviewAgentsConfig };
@@ -166,7 +165,7 @@ export interface CodeReviewResponse {
 /**
  * Environment bindings for the worker
  */
-export interface Env extends CallbackCopyBindings {
+export interface Env {
   // Durable Object bindings
   CODE_REVIEW_ORCHESTRATOR: DurableObjectNamespace<CodeReviewOrchestrator>;
 
@@ -183,12 +182,6 @@ export interface Env extends CallbackCopyBindings {
   CALLBACK_TOKEN_SECRET?: string;
   BACKEND_AUTH_TOKEN?: string;
   SECRETS_SOURCE?: string;
-  /**
-   * `true` turns on the once-per-isolate comparison of each runtime secret between the two
-   * sources after a review request is admitted with the legacy shared secret
-   * (`src/secrets-compare.ts`). Any other value reads nothing.
-   */
-  SECRETS_COMPARE_ENABLED?: string;
   /**
    * STS `SecretsBroker`, `props.caller` `kilo-code-review-worker`: one binding serves both entry
    * points, the bundle read (`BundleBinding`) and the status-write token mint (`MintBinding`).

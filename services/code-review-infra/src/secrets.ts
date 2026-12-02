@@ -70,13 +70,17 @@ export async function readCodeReviewInfraSecret(
     }
     return readBundleSecret(binding, name, ctx);
   }
-  return readSecretsStoreSecret(env, name);
+  const bindingName = BINDINGS[name];
+  const value = env[bindingName];
+  if (value === undefined) {
+    throw new Error(`${bindingName} is not configured`);
+  }
+  return typeof value === 'string' ? value : value.get();
 }
 
 /**
- * Reads one secret from the STS bundle over `binding`, whatever `SECRETS_SOURCE` selects, through
- * the isolate's one client for that binding. The serving read above and the source comparison
- * (src/secrets-compare.ts) share that client and its bundle.
+ * Reads one secret from the STS bundle over `binding`, through the isolate's one client for that
+ * binding.
  */
 export async function readBundleSecret(
   binding: BundleBinding,
@@ -89,17 +93,4 @@ export async function readBundleSecret(
     stsClients.set(binding, client);
   }
   return client.get(name, ctx);
-}
-
-/** Reads one secret from its legacy binding, whatever `SECRETS_SOURCE` selects. */
-export async function readSecretsStoreSecret(
-  env: CodeReviewInfraSecretsEnv,
-  name: CodeReviewInfraSecretName
-): Promise<string> {
-  const bindingName = BINDINGS[name];
-  const value = env[bindingName];
-  if (value === undefined) {
-    throw new Error(`${bindingName} is not configured`);
-  }
-  return typeof value === 'string' ? value : value.get();
 }

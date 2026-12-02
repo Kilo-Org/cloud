@@ -12,7 +12,6 @@ import {
   type ReviewRouteName,
 } from '../../src/backend-auth';
 import type { Env } from '../../src/types';
-import { secretsComparison } from '../../src/secrets-compare';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
 
 const ISSUER = STS_ISSUERS.production;

@@ -23,7 +23,8 @@ cleanup() {
   rm -rf "$fixture" "$checkout_home"
 }
 trap cleanup EXIT
-mkdir -p "${policy%/*}" "${checkout_policy%/*}"
+mkdir -m 700 "$operator_home" "$operator_home/.config" "${policy%/*}" \
+  "$checkout_home/.config" "${checkout_policy%/*}"
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$host" \
   -addext "subjectAltName=DNS:$host" -keyout "$fixture/server.key" \

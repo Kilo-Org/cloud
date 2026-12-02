@@ -26,11 +26,10 @@ export type MobileUtsSession = {
 
 type Active = { session: MobileUtsSession; epoch: number; renewals: Map<string, Promise<string>> };
 let active: Active | undefined = undefined;
-let onGrantRefused: ((epoch: number) => Promise<void>) | undefined = undefined;
+type GrantRefusedHandler = (epoch: number, refreshToken: string) => Promise<void>;
+let onGrantRefused: GrantRefusedHandler | undefined = undefined;
 
-export function setMobileGrantRefusedHandler(
-  handler: (epoch: number) => Promise<void>
-): () => void {
+export function setMobileGrantRefusedHandler(handler: GrantRefusedHandler): () => void {
   onGrantRefused = handler;
   return () => {
     if (onGrantRefused === handler) {
@@ -211,7 +210,7 @@ export async function retireMobileGrant(): Promise<void> {
   await clearRevokedRecord(retiring).catch(() => undefined);
 }
 
-export function widgetGrantOwner(userId: string, epoch: number): string | undefined {
+export function requireMobileGrantOwner(userId: string, epoch: number): MobileUtsSession {
   const owner = active;
   if (
     !owner ||
@@ -222,7 +221,11 @@ export function widgetGrantOwner(userId: string, epoch: number): string | undefi
   ) {
     throw new MobileUtsError('superseded');
   }
-  return nativeWidgetKeySchema.safeParse(owner.session.key).data;
+  return owner.session;
+}
+
+export function widgetGrantOwner(userId: string, epoch: number): string | undefined {
+  return nativeWidgetKeySchema.safeParse(requireMobileGrantOwner(userId, epoch).key).data;
 }
 
 export function issueMobileWidgetGrant(
@@ -284,7 +287,7 @@ async function renewAccess(owner: Active, scope: string): Promise<string> {
       !isSignOutTeardownActive()
     ) {
       active = undefined;
-      await onGrantRefused?.(epoch);
+      await onGrantRefused?.(epoch, session.refreshToken);
     }
     throw error;
   } finally {

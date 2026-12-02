@@ -11,6 +11,7 @@ import {
   waitFor,
 } from '@/test/render-with-providers';
 
+import { requestHomeWidgetRefresh } from './home-widget-refresh-request';
 import { GlanceablePublisherMount } from './mount';
 
 // The publisher is the effect under test: it is what carries a derive to the
@@ -168,6 +169,21 @@ describe('GlanceablePublisherMount ack hydration hold', () => {
 
     await waitFor(() => syncWidget.mock.calls.length > 0);
     expect(syncWidget).toHaveBeenCalledWith(
+      { userId: 'u1', organizationId: null },
+      expect.any(Function)
+    );
+  });
+
+  it('retries widget provisioning for the current scope on a foreground refresh request', async () => {
+    const result = await renderWithProviders(createElement(GlanceablePublisherMount), {
+      queryClient: makeTestQueryClient(),
+    });
+    mounts.push(result);
+    await waitFor(() => syncWidget.mock.calls.length > 0);
+    syncWidget.mockClear();
+
+    requestHomeWidgetRefresh();
+    expect(syncWidget).toHaveBeenCalledExactlyOnceWith(
       { userId: 'u1', organizationId: null },
       expect.any(Function)
     );

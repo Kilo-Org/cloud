@@ -155,7 +155,7 @@ describe('mobile UTS grant ownership', () => {
     expect(refused).not.toHaveBeenCalled();
     deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toThrow();
-    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
+    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch, refreshToken);
     remove();
   });
 
@@ -227,7 +227,7 @@ describe('mobile UTS grant ownership', () => {
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
       code: 'invalid_scope',
     });
-    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch);
+    expect(refused).toHaveBeenCalledExactlyOnceWith(epoch, refreshToken);
     // The owner is gone, so the exchange arm refuses rather than reusing a token.
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).rejects.toMatchObject({
       code: 'resource_not_available',

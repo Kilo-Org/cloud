@@ -57,6 +57,7 @@ vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: undefin
 vi.mock('@/components/hosted-feature-unavailable', () => ({
   HostedFeatureUnavailable: 'HostedFeatureUnavailable',
 }));
+vi.mock('@/components/widget-reconnect', () => ({ WidgetReconnect: 'WidgetReconnect' }));
 vi.mock('react-native', () => ({
   Alert: { alert: alertMock },
   Platform: platformMock,

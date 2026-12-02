@@ -28,6 +28,7 @@ import {
   restoreNativeHomeWidgetData,
   syncHomeWidgetRefresh,
 } from './home-widget-refresh';
+import { subscribeHomeWidgetRefreshRequest } from './home-widget-refresh-request';
 import { persistGlanceableSink, restorePersistedGlanceable } from './persist';
 import { type GlanceablePublisher } from './publisher';
 import { registerGlanceableSink } from './sink-registry';
@@ -204,6 +205,7 @@ export function GlanceablePublisherMount(): null {
       void syncHomeWidgetRefresh({ userId, organizationId }, () => current);
     };
     const unsubscribe = subscribeHomeWidgetData(sync);
+    const unsubscribeRequest = subscribeHomeWidgetRefreshRequest(sync);
     // The foreground fetch may leave the snapshot unchanged, so a locked
     // configure needs the existing protected-data wakeup too.
     const unsubscribeUnlock = subscribeToProtectedDataAvailable(sync);
@@ -217,6 +219,7 @@ export function GlanceablePublisherMount(): null {
     return () => {
       current = false;
       unsubscribe();
+      unsubscribeRequest();
       unsubscribeUnlock();
       foreground.remove();
       i18n.off('languageChanged', sync);

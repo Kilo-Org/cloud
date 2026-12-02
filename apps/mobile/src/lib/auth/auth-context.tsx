@@ -51,7 +51,7 @@ import {
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import { DELIVERY_SCOPE, mobileUtsConfig } from '@/lib/auth/uts-config';
 import { MobileUtsError } from '@/lib/auth/uts-error';
-import { resumeLegacyCredentialCleanup } from '@/lib/auth/uts-grant-store';
+import { readRecord, resumeLegacyCredentialCleanup } from '@/lib/auth/uts-grant-store';
 import { type GrantRestore, type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type AuthSignOutCause, reportAuthBranch } from '@/lib/auth/sign-out-telemetry';
 import { chainSave } from '@/lib/hooks/save-chain';
@@ -136,7 +136,12 @@ function readUserIdFromToken(token: string): string | null {
   }
 }
 
-type SignOut = (ended?: boolean, cause?: AuthSignOutCause, epoch?: number) => Promise<void>;
+type RefusedGrant = { epoch: number; refreshToken: string };
+type SignOut = (
+  ended?: boolean,
+  cause?: AuthSignOutCause,
+  owner?: number | RefusedGrant
+) => Promise<void>;
 type DeliveryRecovery = { restore?: Parameters<ReconnectActivityRetirement['restoreUsing']>[0] };
 
 type AuthContextValue = {
@@ -166,6 +171,7 @@ type AuthContextValue = {
   reconnectRequired: boolean;
   signInWithUts: (signal: AbortSignal) => Promise<void>;
   reconnectWithUts: (signal: AbortSignal) => Promise<void>;
+  reauthorizeWidget: (signal: AbortSignal) => Promise<boolean>;
   signOut: SignOut;
 };
 
@@ -258,7 +264,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setAuthEpoch(restore.epoch);
           if (result.kind === 'grant') {
             setOfflineUtsUserId(undefined);
-            markRestoredAuthenticatedOwner();
+            markRestoredAuthenticatedOwner(result.session.subject.userId);
             restore.store.publishMobileGrant(result.session, restore.epoch);
             setCurrentDeepLinkUserId(result.session.subject.userId);
             setManagedAuthOwner({
@@ -540,6 +546,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     [publishSignIn]
   );
 
+  const reauthorizeWidget = useCallback(async (signal: AbortSignal) => {
+    const owner = getManagedAuthOwner();
+    if (owner.kind !== 'account' || isSignOutActive()) {
+      throw new MobileUtsError('superseded');
+    }
+    // The reauthorization uses native browser and widget key operations.
+    const { reauthorizeMobileWidget } = await import('@/lib/auth/uts-widget-reauthorize');
+    const replaced = await reauthorizeMobileWidget(owner.userId, owner.epoch, signal);
+    return replaced;
+  }, []);
+
   const reconnectWithUts = useCallback(async (signal: AbortSignal) => {
     const epoch = currentAuthEpoch();
     const sequence = restoreSequence.current;
@@ -638,14 +655,21 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     }
   }, []);
 
-  const signOut = useCallback<SignOut>(async (ended, reason, epoch) => {
+  const signOut = useCallback<SignOut>(async (ended, reason, refused) => {
     // The ENTIRE sign-out body runs inside the FIFO auth-transition queue.
     // Dedupe inside the queued run, not at enqueue: a sign-out queued behind
     // an in-flight sign-out (or after a completed teardown) no-ops, so
     // double sign-out runs teardown exactly once.
     await chainSave('auth-transition', async () => {
+      const epoch = typeof refused === 'number' ? refused : refused?.epoch;
       if (isSignedOutReference.current || (epoch !== undefined && !isCurrentAuthEpoch(epoch))) {
         return;
+      }
+      if (typeof refused === 'object') {
+        const stored = await readRecord();
+        if (stored?.kind !== 'grant' || stored.refreshToken !== refused.refreshToken) {
+          return;
+        }
       }
       const cause = reason ?? 'user';
       isSignedOutReference.current = true;
@@ -851,10 +875,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     void (async () => {
       const { setMobileGrantRefusedHandler } = await import('@/lib/auth/uts-session');
       if (!subscription.signal.aborted) {
-        unregister = setMobileGrantRefusedHandler(async epoch => {
-          if (isCurrentAuthEpoch(epoch)) {
-            await signOut(true, 'session_ended', epoch);
-          }
+        unregister = setMobileGrantRefusedHandler(async (epoch, refreshToken) => {
+          await signOut(true, 'session_ended', { epoch, refreshToken });
         });
       }
     })();
@@ -916,6 +938,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       reconnectRequired,
       signInWithUts,
       reconnectWithUts,
+      reauthorizeWidget,
       signOut,
     }),
     [
@@ -931,6 +954,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       reconnectRequired,
       signInWithUts,
       reconnectWithUts,
+      reauthorizeWidget,
       signOut,
     ]
   );

@@ -47,7 +47,10 @@ export async function discardMobileSession(session: MobileUtsSession): Promise<v
   await revokeMobileGrant(session.refreshToken).catch(() => undefined);
 }
 
-export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSession | null> {
+export async function authorizeMobile(
+  signal: AbortSignal,
+  { requireWidget = false }: { requireWidget?: boolean } = {}
+): Promise<MobileUtsSession | null> {
   const { environment, issuer, scopes, unattestedLoopback, localAndroidAttestation } =
     mobileUtsConfig();
   if (
@@ -61,6 +64,9 @@ export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSes
     return null;
   }
   const signer = await createWidgetSigner(environment);
+  if (requireWidget && signer === null) {
+    throw new MobileUtsError('widget_signer_unavailable');
+  }
   let session: MobileUtsSession | null = null;
   try {
     const [key, verifier, state] = await Promise.all([

@@ -4,6 +4,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Alert, AppState, Platform } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { HostedFeatureUnavailable } from '@/components/hosted-feature-unavailable';
+import { WidgetReconnect } from '@/components/widget-reconnect';
 import { useAuth } from '@/lib/auth/auth-context';
 
 import { i18n } from '@/i18n';
@@ -143,10 +144,16 @@ async function retryGitHubInstall(organizationId?: string): Promise<void> {
 }
 
 export default function AgentSessionList() {
-  const { utsUserId } = useAuth();
+  const { utsUserId, authEpoch, offlineUtsUserId } = useAuth();
   const { t } = useTranslation();
   if (utsUserId !== undefined) {
-    return <HostedFeatureUnavailable title={t('common.agents')} />;
+    return (
+      <HostedFeatureUnavailable title={t('common.agents')}>
+        {offlineUtsUserId === undefined && (
+          <WidgetReconnect key={`${utsUserId}:${authEpoch}`} userId={utsUserId} epoch={authEpoch} />
+        )}
+      </HostedFeatureUnavailable>
+    );
   }
   return <LegacyAgentSessionList />;
 }

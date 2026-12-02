@@ -21,8 +21,6 @@
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import React, { act, createElement } from 'react';
-import { SessionContext, type SessionContextValue } from 'next-auth/react';
-import type { Session } from 'next-auth';
 import {
   QueryClient,
   QueryClientProvider,
@@ -196,7 +194,7 @@ describe('UtsSessionProvider revalidation', () => {
     throw new Error(`Did not reach ${what}`);
   }
 
-  async function render(legacy?: SessionContextValue) {
+  async function render() {
     if (!dom) throw new Error('Install the DOM before mounting');
     // A static import would evaluate `react-dom/client` before the linkedom globals above
     // exist, so the DOM must be installed first and the module loaded here.
@@ -210,19 +208,11 @@ describe('UtsSessionProvider revalidation', () => {
     root = createRoot(dom.container);
     const child = createElement(
       UtsSessionProvider,
-      { discoverLegacy: legacy !== undefined },
+      { served: true },
       createElement(SessionProbe)
     );
     await act(async () => {
-      root?.render(
-        createElement(
-          QueryClientProvider,
-          { client: queryClient },
-          legacy === undefined
-            ? child
-            : createElement(SessionContext.Provider, { value: legacy }, child)
-        )
-      );
+      root?.render(createElement(QueryClientProvider, { client: queryClient }, child));
     });
   }
 
@@ -231,50 +221,6 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().status === 'authenticated', 'the first session answer');
     await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
   }
-
-  test('an ordinary flag-off session keeps NextAuth and makes no second status request', async () => {
-    jest.useFakeTimers({ now: START });
-    dom = installDom();
-    answerInOrder(unavailableAnswer);
-    await render({ status: 'unauthenticated', data: null, update: async () => null });
-    expect(probe()).toEqual({ status: 'unauthenticated', text: 'no identity' });
-    expect(requested).toEqual([]);
-  });
-
-  test('an outcome-only scoped marker never authorizes the viewer, even on a 503', async () => {
-    jest.useFakeTimers({ now: START });
-    dom = installDom();
-    // TanStack loads before linkedom installs window, so its default server check disables timers.
-    environmentManager.setIsServer(() => false);
-    answerInOrder(unavailableAnswer, signedInAnswer);
-    const viewer = jest.fn(() => viewerAnswer());
-    readViewer = viewer;
-    await render({
-      status: 'authenticated',
-      data: { browserAuthority: 'scoped' } as unknown as Session,
-      update: async () => null,
-    });
-    await settle(
-      () => dom?.document.querySelector('[role="status"]') !== null,
-      'the scoped unavailable answer'
-    );
-    expect(probe()).toEqual({ status: 'loading', text: 'no identity' });
-    expect(dom.container.querySelector('[data-testid="probe"]')?.getAttribute('data-mode')).toBe(
-      'uts'
-    );
-    expect(viewer).not.toHaveBeenCalled();
-    expect(requested).toEqual([SESSION_PATH]);
-    expect(mockFetch?.mock.calls[0]).toEqual([
-      SESSION_PATH,
-      { cache: 'no-store', signal: expect.any(AbortSignal) },
-    ]);
-    await act(async () => {
-      await jest.advanceTimersByTimeAsync(5100);
-    });
-    await settle(() => probe().text === 'person@example.com', 'the verified scoped viewer');
-    expect(viewer).toHaveBeenCalledTimes(1);
-    expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
-  });
 
   test('a fresh focus does not fetch; a stale focus keeps status but withholds viewer data on 503', async () => {
     jest.useFakeTimers({ now: START });

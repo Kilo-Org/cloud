@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
-import { signIn } from 'next-auth/react';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { useSignInHint, type SignInHint } from '@/hooks/useSignInHint';
@@ -13,6 +12,13 @@ import { orderNewAccountProviders, resolveSignInMethods } from '@/lib/auth/sign-
 
 export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'redirecting';
 export type Tier = 'returning' | 'new' | 'invite';
+
+/** Browser sign-in is UTS: every provider or SSO choice continues on the one authorization flow. */
+function startUtsBrowserSignIn(callbackUrl: string): void {
+  window.location.assign(
+    `/api/auth/uts/start?${new URLSearchParams({ callbackPath: callbackUrl })}`
+  );
+}
 
 const callbackAuthErrors = new Set([
   'BLOCKED',
@@ -304,7 +310,7 @@ export function useSignInFlow({
           setIsVerifying(false);
           setShowTurnstile(false);
           setFlowState('redirecting');
-          await signIn('workos', { callbackUrl }, { organization: result.ssoOrganizationId });
+          startUtsBrowserSignIn(callbackUrl);
           return true;
         }
         setIsVerifying(false);
@@ -493,7 +499,7 @@ export function useSignInFlow({
           setShowTurnstile(false);
           setFlowState('redirecting');
           const callbackUrl = getSignInCallbackUrl(params);
-          await signIn('workos', { callbackUrl }, { organization: checkResult.organizationId });
+          startUtsBrowserSignIn(callbackUrl);
           return;
         }
 
@@ -520,7 +526,7 @@ export function useSignInFlow({
           setShowTurnstile(false);
           setFlowState('redirecting');
           const callbackUrl = getSignInCallbackUrl(params);
-          await signIn(resolution.provider, { callbackUrl });
+          startUtsBrowserSignIn(callbackUrl);
           return;
         }
         if (resolution.kind === 'automatic-email') {
@@ -688,7 +694,7 @@ export function useSignInFlow({
           setShowTurnstile(false);
           setFlowState('redirecting');
           const callbackUrl = getSignInCallbackUrl(params);
-          await signIn('workos', { callbackUrl }, { organization: pendingSSOOrgId });
+          startUtsBrowserSignIn(callbackUrl);
           return;
         }
 
@@ -712,7 +718,7 @@ export function useSignInFlow({
           setShowTurnstile(false);
           setFlowState('redirecting');
           const callbackUrl = getSignInCallbackUrl(params);
-          await signIn(pendingSignIn, { callbackUrl });
+          startUtsBrowserSignIn(callbackUrl);
           return;
         }
 
@@ -815,7 +821,7 @@ export function useSignInFlow({
         });
         setFlowState('redirecting');
         const callbackUrl = getSignInCallbackUrl(params);
-        await signIn(provider, { callbackUrl });
+        startUtsBrowserSignIn(callbackUrl);
         return true;
       } catch (error) {
         console.error('[SignInForm] OAuth sign-in failed:', error);

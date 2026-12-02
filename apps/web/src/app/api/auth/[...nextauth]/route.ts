@@ -3,7 +3,6 @@ import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
 import {
-  hasScopedOAuthAttempt,
   legacyOAuthAttemptOptions,
   withLegacyBrowserAttempt,
 } from '@/lib/auth/legacy-browser-attempt';
@@ -147,36 +146,46 @@ async function replacingStaleUtsSession(
 
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
   const environment = utsBrowserSessionEnvironment();
+  // A deployment without a registered UTS callback (a Vercel preview) has no browser sign-in at
+  // all: NextAuth is not a fallback, so every sign-in action is absent here.
+  if (environment === null) return new Response(null, { status: 404 });
   const cookie = request.headers.get('cookie');
   const binding = hasBrowserBinding(cookie);
   const scoped =
     hasScopedBrowserAuthority(cookie) ||
     (binding &&
-      (environment !== null ||
-        (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !==
-          'initial'));
+      (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !==
+        'initial');
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
-  const scopedOpenAi = environment !== null && provider === 'openai';
+  const scopedOpenAi = provider === 'openai';
   // The provider only registers /auth/openai/callback. There is no raw NextAuth
   // completion path when the ChatGPT browser handoff is enabled.
   if (scopedOpenAi && action !== 'signin') return browserSessionResponse({ status: 503 });
-  if (nextauth.length === 1 && action === 'session') {
-    if (environment === null && scoped) {
-      return NextResponse.json(
-        { browserAuthority: 'scoped' },
-        { headers: { 'Cache-Control': 'no-store' } }
-      );
-    }
-    if (environment !== null) return nonRenewingSession();
-  }
-  const scopedReauth =
-    environment === null &&
-    provider !== 'openai' &&
-    ((scoped && (action === 'signin' || action === 'callback')) ||
-      (action === 'callback' && hasScopedOAuthAttempt(cookie)));
+  if (nextauth.length === 1 && action === 'session') return nonRenewingSession();
   if (scoped && action === 'signout') {
     return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
+  }
+  // Browser sign-in is UTS. A request with no app-started flow is sent there instead of minting
+  // a NextAuth session; a stale NextAuth callback cannot complete one.
+  if (!scoped) {
+    if (action === 'signin' && request.method === 'GET') {
+      const callbackUrl = request.nextUrl.searchParams.get('callbackUrl');
+      const callbackPath =
+        callbackUrl === null ? null : new URL(callbackUrl, 'http://localhost').pathname;
+      return browserSessionResponse({
+        status: 303,
+        location: `${request.nextUrl.origin}/api/auth/uts/start${
+          callbackPath === null ? '' : `?${new URLSearchParams({ callbackPath })}`
+        }`,
+      });
+    }
+    if (action === 'callback') {
+      return browserSessionResponse({
+        status: 400,
+        text: 'The sign-in moved. Start the sign-in again.',
+      });
+    }
   }
 
   if (request.method === 'GET') {
@@ -197,7 +206,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   return withWebSignInDevice(
     request,
     async () => {
-      if (environment === null && !scopedReauth) return nextAuthHttpHandler(authRequest, context);
+      if (!scoped) return nextAuthHttpHandler(authRequest, context);
       const response = await withLegacyBrowserAttempt(
         request,
         nextauth,
@@ -211,10 +220,9 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
             legacyOAuthAttemptOptions(options, attempt, secure)
           );
         },
-        scopedReauth ? 'reauth' : 'issue'
+        'reauth'
       );
-      return environment === null ||
-        cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
+      return cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
         ? response
         : replacingStaleUtsSession(request, response);
     },

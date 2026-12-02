@@ -47,13 +47,6 @@ import {
 } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 import { authAuditRequestFromCurrentRequest, recordAuthEvent } from '@/lib/auth/auth-audit';
 import { runAfterResponse } from '@/lib/after-response';
-import {
-  assignBrowserSessionCohort,
-  browserSessionCohortSecret,
-  browserSessionCohortStage,
-} from '@/lib/auth/browser-session-cohort';
-import { isGuidedLegacyReturn } from '@/lib/auth/guided-migration-config';
-import { PENDING_LINK_COOKIE } from '@/lib/auth/pending-link';
 
 export const LEGACY_BROWSER_CONFIRM_PATH = '/users/sign_in/finish';
 export const LEGACY_OAUTH_PKCE_COOKIE = `${NEXTAUTH_URL?.startsWith('https://') ? '__Secure-' : ''}next-auth.pkce.code_verifier`;
@@ -91,24 +84,7 @@ const oauthStartSchema = z.strictObject({
   returnPath: z.string().refine(value => safeReturnPath(value) !== null),
   mode: z.enum(['issue', 'reauth']),
   openAiLink: openAiLinkSchema.optional(),
-  /**
-   * The D136 stable assignment this browser carried when the attempt started. Absent when no
-   * cohort stage is on, so a deployment with the switch off stores exactly the facts it stored
-   * before.
-   */
-  cohortId: z.string().min(1).max(128).optional(),
 });
-/**
- * Providers whose fresh sign-in a cohort stage may start through UTS: only the hosted flows UTS
- * serves today. SSO, BYOK/linking and every other provider stay legacy.
- */
-const cohortProviders: Readonly<Record<string, true>> = {
-  google: true,
-  github: true,
-  gitlab: true,
-  linkedin: true,
-  discord: true,
-};
 type OAuthStart = z.infer<typeof oauthStartSchema>;
 type OAuthAttempt = Pick<OAuthStart, 'id' | 'provider' | 'openAiLink' | 'returnPath'>;
 
@@ -501,55 +477,14 @@ async function runLegacyBrowserAttempt(
           }
         }
       }
-      // The cohort only establishes this browser's stable assignment on an ordinary sign-in; a
-      // provider-specific click keeps its own flow, because the generic UTS launch cannot honour
-      // the selected method yet. The signed assignment goes out now, so the next attempt (and an
-      // account-page setup call to action) reads the same bucket instead of drawing a new one.
-      let cohortId: OAuthStart['cohortId'];
-      let assignmentCookie: string | undefined;
-      if (mode === 'issue' && !openai) {
-        const stage = browserSessionCohortStage();
-        const returned = URL.parse(returnPath, setup.appOrigin)?.searchParams;
-        const signup = returned?.get('signup') === 'true';
-        // A device request and a pending link continue work the visitor already started, and an
-        // organization's SSO entry must keep its connection: all stay on the route that serves them.
-        const deviceConfirmation =
-          returned?.get('callbackPath')?.startsWith('/device-auth') === true;
-        const pendingLink = cookieValues(cookieHeader, PENDING_LINK_COOKIE).length > 0;
-        const secret = stage === 'off' ? null : await browserSessionCohortSecret();
-        if (
-          secret !== null &&
-          cohortProviders[oauth.data] === true &&
-          !signup &&
-          !deviceConfirmation &&
-          !pendingLink &&
-          !isGuidedLegacyReturn(returnPath)
-        ) {
-          // Only the stable, server-signed browser bucket is established here; the route this
-          // browser's assignment selects is decided where a generic launch starts.
-          const assignment = assignBrowserSessionCohort({
-            stage,
-            secure,
-            cookieHeader,
-            secret,
-            staff: false,
-            holder: selected.kind === 'current' && authority.family === 'uts',
-          });
-          cohortId = assignment.id ?? undefined;
-          assignmentCookie = assignment.setCookie;
-        }
-      }
       const started: OAuthStart = {
         id: crypto.randomUUID(),
         provider: oauth.data,
         returnPath,
         mode,
         ...(openAiLink ? { openAiLink } : {}),
-        ...(cohortId === undefined ? {} : { cohortId }),
       };
-      const handled = await handle(started, secure);
-      const response =
-        assignmentCookie === undefined ? handled : withCookies(handled, [assignmentCookie]);
+      const response = await handle(started, secure);
       const openAiCookies = openai ? response.headers.getSetCookie() : undefined;
       if (openAiCookies?.some(value => nextAuthSessionCookieWrite(value) === 'issue'))
         return unavailable();

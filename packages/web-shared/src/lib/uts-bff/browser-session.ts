@@ -1,6 +1,7 @@
 import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
+  KILO_WEB_CALLBACK_PATH,
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
@@ -23,6 +24,7 @@ import {
   browserSessionPepperBinding,
   cookieValues,
   isBrowserSessionBindingCurrent,
+  NEXTAUTH_SESSION_COOKIE,
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
   type BrowserSessionCookieNames,
@@ -68,11 +70,6 @@ const MAX_RETURN_PATH_LENGTH = 2048;
 const RETURN_PATH_PATTERN =
   /^\/(?:[\w\-.~!$&'()*+,;=:@][\w\-.~!$&'()*+,;=:@/]*)?(?:\?(?:[\w\-.~!$&'()*+,;=:@/?]|%[0-9A-Fa-f]{2})*)?$/;
 const RETURN_PATH_BASE = 'https://return-path.invalid';
-/**
- * The NextAuth session cookie and its chunks (`.0`, `.1`, …), under NextAuth's own default name:
- * `next-auth.session-token`, prefixed `__Secure-` where the app runs over HTTPS.
- */
-const NEXTAUTH_SESSION_COOKIE = /^(?:__Secure-)?next-auth\.session-token(?:\.\d{1,2})?$/;
 
 /**
  * `candidate` when it is a canonical page path on the app origin, else null. Dot segments and
@@ -117,9 +114,27 @@ export function browserSessionSetup(
   if (environment === null) return null;
   const registered = firstPartyClient(KILO_WEB_CLIENT_ID);
   if (registered?.kind !== 'confidential_web') return null;
-  const [redirectUri, ...others] = registered.redirectUris[environment];
-  if (redirectUri === undefined || others.length > 0) return null;
+  // Local development moves the Web app with a port offset (and `APP_URL_OVERRIDE` may point it
+  // at another address), so the dev callback follows the app's own origin. The issuer accepts
+  // that origin only in development; every deployed environment keeps the registered URI, and
+  // `isAppOriginRequest` still requires this exact origin.
   const { issuer } = UTS_ENDPOINTS[environment];
+  const [registeredRedirect, ...otherRedirects] = registered.redirectUris[environment];
+  const developmentOrigin =
+    environment === 'development'
+      ? (runtime.APP_URL_OVERRIDE ?? `http://localhost:${runtime.PORT ?? '3000'}`)
+      : null;
+  const redirectUri =
+    developmentOrigin === null
+      ? registeredRedirect
+      : `${new URL(developmentOrigin).origin}${KILO_WEB_CALLBACK_PATH}`;
+  if (
+    redirectUri === undefined ||
+    (developmentOrigin === null && otherRedirects.length > 0) ||
+    (developmentOrigin !== null && !redirectUri.startsWith('http://localhost'))
+  ) {
+    return null;
+  }
   return {
     environment,
     issuer,
@@ -335,6 +350,9 @@ function prepareBrowserSignIn(setup: BrowserSessionSetup, returnTo: string | nul
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
   });
+  // The local issuer approves a synthetic account with no browser session; `kilo-web` needs a
+  // real one, so development asks it for the sign-in pages (services/uts/src/dev.ts).
+  if (setup.environment === 'development') query.set('dev_handoff', 'signin');
   return { transaction, query, codeChallenge, startedAt };
 }
 

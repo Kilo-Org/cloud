@@ -90,6 +90,25 @@ export function browserSessionCookieNames(environment: UtsEnvironment): BrowserS
   return { session: `${prefix}kilo-web-session`, transaction: `${prefix}kilo-web-tx` };
 }
 
+/**
+ * The NextAuth session cookie and its chunks (`.0`, `.1`, …), under NextAuth's own default name:
+ * `next-auth.session-token`, prefixed `__Secure-` where the app runs over HTTPS.
+ */
+export const NEXTAUTH_SESSION_COOKIE = /^(?:__Secure-)?next-auth\.session-token(?:\.\d{1,2})?$/;
+
+/**
+ * Whether the request carries a legacy NextAuth session cookie. This answers presence only: the
+ * cookie is a credential of the retired browser sign-in and is never decoded or admitted. A
+ * browser that holds one is offered the Reconnect page, and its next UTS sign-in expires it.
+ */
+export function hasNextAuthSessionCookie(header: string | null): boolean {
+  if (header === null) return false;
+  return header.split(';').some(pair => {
+    const separator = pair.indexOf('=');
+    return separator !== -1 && NEXTAUTH_SESSION_COOKIE.test(pair.slice(0, separator).trim());
+  });
+}
+
 /** Every value of cookie `name` in a `Cookie` request header. */
 export function cookieValues(header: string | null, name: string): string[] {
   if (header === null) return [];

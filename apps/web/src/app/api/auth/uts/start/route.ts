@@ -16,62 +16,7 @@ import {
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
-  type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
-import {
-  browserSessionCohortSecret,
-  browserSessionCohortStage,
-  browserSessionStaffSubject,
-  readBrowserCohortId,
-  readBrowserCohortLaunch,
-  type BrowserCohortLaunch,
-} from '@/lib/auth/browser-session-cohort';
-
-const ATTEMPT_PATTERN = /^[A-Za-z0-9_-]{43}$/;
-
-/** Verify the already-selected launch without re-evaluating its rollout stage. */
-async function cohortLaunch(
-  request: NextRequest,
-  secure: boolean,
-  cookieHeader: string | null,
-  selected: BrowserAuthorityRead,
-  secret: string
-): Promise<BrowserCohortLaunch | null> {
-  const attempts = request.nextUrl.searchParams.getAll('attempt');
-  const [attempt] = attempts;
-  if (attempts.length !== 1 || attempt === undefined || !ATTEMPT_PATTERN.test(attempt)) {
-    return null;
-  }
-  const launch = readBrowserCohortLaunch({ secure, secret, cookieHeader, attempt });
-  const cohortId = readBrowserCohortId(cookieHeader, secure, secret);
-  const returnPaths = request.nextUrl.searchParams.getAll('callbackPath');
-  if (
-    launch === null ||
-    cohortId === null ||
-    launch.cohortId !== cohortId ||
-    returnPaths.length !== 1 ||
-    returnPaths[0] !== launch.returnPath
-  ) {
-    return null;
-  }
-  if (
-    selected.kind === 'current'
-      ? selected.authority.user_id !== launch.subject
-      : selected.kind !== 'unbound' && selected.kind !== 'initial'
-  ) {
-    return null;
-  }
-  const { user } = await getUserFromSessionForCredentialIssuance();
-  if (
-    user?.id !== launch.subject ||
-    (launch.requiresStaff &&
-      (selected.kind !== 'current' || (await browserSessionStaffSubject(user.id)) === null))
-  ) {
-    return null;
-  }
-  return launch;
-}
 
 /**
  * Starts a UTS browser sign-in (design 5.5): a new PKCE transaction in an HTTP-only cookie, then a
@@ -79,7 +24,7 @@ async function cohortLaunch(
  * serve UTS browser sessions. Only a navigation the app started (or a typed URL) on the origin
  * of the registered callback may start one, since the transaction cookie must come back to that
  * callback. `callbackPath` names the app page to return to; anything that is not a page path
- * returns to `/`.
+ * returns to `/`. No prior Web session is required: UTS is the browser sign-in.
  */
 export async function GET(request: NextRequest): Promise<Response> {
   const reauth = request.nextUrl.searchParams.getAll('reauth');
@@ -119,23 +64,6 @@ export async function GET(request: NextRequest): Promise<Response> {
         status: 409,
         text: 'Your sign-in has changed. Reload the account page.',
       });
-    }
-    let launch: BrowserCohortLaunch | null = null;
-    if (
-      reauth.length === 0 &&
-      (request.nextUrl.searchParams.has('attempt') || browserSessionCohortStage() !== 'off')
-    ) {
-      const cohortSecret = await browserSessionCohortSecret();
-      if (cohortSecret === null) {
-        return browserSessionResponse({
-          status: 503,
-          text: 'A new sign-in is unavailable. Your current session has not ended.',
-        });
-      }
-      launch = await cohortLaunch(request, secure, cookieHeader, selected, cohortSecret);
-      if (launch === null) {
-        return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
-      }
     }
     if (isAppOriginRequest(setup, request, new URL(request.url))) {
       expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
@@ -179,19 +107,12 @@ export async function GET(request: NextRequest): Promise<Response> {
       }
       const state = new URL(pending.location).searchParams.get('state');
       if (state !== null) {
-        const facts = {
-          ...(launch === null
-            ? {}
-            : { launch_cohort_id: launch.cohortId, expected_subject: launch.subject }),
-          ...(launch?.provider == null ? {} : { selected_provider: launch.provider }),
-        };
         await storeBrowserContinuation(
           state,
           authority,
           {
             kind: 'uts_start',
             ...(reauth.length === 0 ? {} : { user_id: authority.user_id }),
-            ...(Object.keys(facts).length === 0 ? {} : { facts }),
           },
           600
         );

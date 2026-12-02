@@ -165,8 +165,22 @@ function legacySession(user: User, token: { exp?: number; isAdmin?: boolean } = 
   );
 }
 
-describe('a non-serving deployment and NextAuth-only browsers', () => {
-  test('with a non-serving deployment the UTS cookie is ignored and NextAuth is read as before', async () => {
+describe('the retired NextAuth cookie', () => {
+  test('never authenticates a browser and is never read', async () => {
+    const user = await insertTestUser();
+    requestWith('next-auth.session-token=x');
+    legacySession(user);
+    fetchSpy.mockClear();
+
+    const result = await getUserFromAuth({ adminOnly: false });
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+    expect(await getBrowserSessionState()).toEqual({ status: 'signed_out' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test('a non-serving deployment serves no browser session, whatever cookie it holds', async () => {
     const bffUser = await insertTestUser();
     const legacyUser = await insertTestUser();
     const cookie = await signInThroughUts(bffUser);
@@ -176,74 +190,10 @@ describe('a non-serving deployment and NextAuth-only browsers', () => {
     legacySession(legacyUser);
 
     const result = await getUserFromAuth({ adminOnly: false });
-    expect(result.user?.id).toBe(legacyUser.id);
-    expect(result.credential).toBe('session');
-    expect(result.utsBrowserRefusal).toBeUndefined();
-    expect(mockGetServerSession.mock.calls).toEqual([
-      [{ ...sessionAuthOptions, secret: getEnvVariable('NEXTAUTH_SECRET') }],
-    ]);
-    expect(await getBrowserSessionState()).toMatchObject({
-      status: 'signed_in',
-      family: 'nextauth',
-      expires: expect.any(String),
-    });
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  test('a request without a UTS cookie reads NextAuth as before, without calling UTS', async () => {
-    const user = await insertTestUser();
-    requestWith('next-auth.session-token=x');
-    legacySession(user);
-    fetchSpy.mockClear();
-
-    const result = await getUserFromAuth({ adminOnly: false });
-    expect(result.user?.id).toBe(user.id);
-    expect(result.credential).toBe('session');
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  test('the NextAuth session answers the browser state without a UTS cookie; a rotated one is signed out', async () => {
-    const user = await insertTestUser();
-    requestWith('next-auth.session-token=x');
-    legacySession(user);
-    fetchSpy.mockClear();
-
-    expect(await getBrowserSessionState()).toMatchObject({
-      status: 'signed_in',
-      family: 'nextauth',
-      expires: expect.any(String),
-    });
-    await revokeWebSessions(user.id);
+    expect(result.user).toBeNull();
     expect(await getBrowserSessionState()).toEqual({ status: 'signed_out' });
+    expect(mockGetServerSession).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
-  });
-});
-
-describe('NextAuth session expiry', () => {
-  test('the browser state carries the verified token expiry, not the dropped renewal, and re-signs nothing', async () => {
-    const admin = await insertTestUser({ is_admin: true });
-    const exp = Math.floor(Date.now() / 1000) + 3 * DAY_SECONDS;
-    requestWith('next-auth.session-token=x');
-    legacySession(admin, { exp, isAdmin: true });
-    fetchSpy.mockClear();
-
-    expect(await getBrowserSessionState()).toEqual({
-      status: 'signed_in',
-      family: 'nextauth',
-      expires: new Date(exp * 1000).toISOString(),
-    });
-    // One read, through the Server Component adapter, which has no response to set a cookie on.
-    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
-    expect(mockGetServerSession.mock.calls[0]).toHaveLength(1);
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  test('a session read without a verified expiry never signs the browser in', async () => {
-    const user = await insertTestUser();
-    requestWith('next-auth.session-token=x');
-    legacySession(user, { exp: undefined });
-
-    await expect(getBrowserSessionState()).rejects.toThrow('without a verified expiry');
   });
 });
 

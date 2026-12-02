@@ -1370,6 +1370,7 @@ it('rejects a malformed inferenceProxy without consuming the generation', async 
   // generation in `activeCases`. The early return then left that entry behind with no
   // release, so the case looked active forever: every later cancel reported 'dequeued' and
   // a legitimate retry was refused as a duplicate. Nothing below may touch job state.
+  const deliverResult = stubResultDelivery();
   await loadServer();
   const callback = paidCallback(4_000);
 
@@ -1386,6 +1387,7 @@ it('rejects a malformed inferenceProxy without consuming the generation', async 
   });
   // No subprocess started and nothing was reported for this generation.
   expect(mocks.spawn).not.toHaveBeenCalled();
+  expect(deliverResult).not.toHaveBeenCalled();
 
   // The valid replay of the SAME generation must run, which is only possible if the failed
   // envelope left no active entry behind.
@@ -1395,6 +1397,7 @@ it('rejects a malformed inferenceProxy without consuming the generation', async 
   expect(mocks.spawn).toHaveBeenCalledOnce();
   mocks.children[0].emit('close', 0);
   expect((await valid.done).status).toBe(200);
+  expect(deliverResult).toHaveBeenCalledOnce();
 });
 
 it('leaves the generation cancellable after a malformed inferenceProxy', async () => {
@@ -1556,7 +1559,7 @@ it('sends only the route-specific debug credential to the pinned origin', async 
     }).done;
     expect(result).toEqual({ status: 200, body: '{}' });
     const [target, init] = fetch.mock.lastCall ?? [];
-    expect(String(target)).toBe(`https://example.test${destination}`);
+    expect(target instanceof URL ? target.href : target).toBe(`https://example.test${destination}`);
     expect(init).toMatchObject({ method, redirect: 'manual' });
     expect(init?.headers).toEqual({ authorization: `Bearer ${token}` });
   }
@@ -1604,7 +1607,11 @@ it('keeps real credentials out of the split child and refuses its decision trans
   expect(env.KILO_AI_GATEWAY_URL).toBe(`${env.KILO_API_URL}/api/gateway/v1`);
   expect(env.KILO_AUTO_ROUTING_URL).toBe(env.KILO_API_URL);
   expect(JSON.parse(env.KILO_AUTH_CONTENT).kilo.key).toBe('benchmark-proxy');
-  for (const token of [splitDebug.kiloToken, splitDebug.kiloApiToken, splitDebug.debugCatalogToken]) {
+  for (const token of [
+    splitDebug.kiloToken,
+    splitDebug.kiloApiToken,
+    splitDebug.debugCatalogToken,
+  ]) {
     expect(JSON.stringify(env)).not.toContain(token);
   }
   expect((await proxyRequest('POST', '/v1/decide', '{}')).status).toBe(404);

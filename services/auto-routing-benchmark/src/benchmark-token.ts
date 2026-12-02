@@ -68,8 +68,9 @@ export const DEBUG_CLI_API_DESTINATION = {
   scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
 } as const satisfies BenchmarkTokenDestination;
 
-export function benchmarkDebugCliUsesSplitTokens(env: BenchmarkBotTokenEnv): boolean {
-  return env.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER === 'uts';
+export function benchmarkDebugCliTokenMode(env: BenchmarkBotTokenEnv) {
+  if (env.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER !== 'uts') return 'legacy';
+  return env.BENCHMARK_BOT_TOKEN_SOURCE === 'uts' ? 'split' : 'uts-source-required';
 }
 
 export type BenchmarkBotTokenEnv = Omit<AutoRoutingBenchmarkSecretsEnv, 'STS'> &

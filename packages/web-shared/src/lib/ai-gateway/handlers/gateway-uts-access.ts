@@ -74,7 +74,12 @@ export async function verifyGatewayUtsAccess(
     if (chat && isBenchmarkBotGrant(claims)) {
       const requested = chat.requestedOrganizationId;
       if (requested !== null && canonicalUuid(requested) !== claims.org) {
-        return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'benchmark_org' } as const;
+        return {
+          kind: 'refused',
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'benchmark_org',
+        } as const;
       }
       return { kind: 'uts-benchmark', subject, organizationId: claims.org } as const;
     }

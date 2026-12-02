@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, test } from '@jest/globals';
+import { afterEach, expect, test } from '@jest/globals';
 import {
   DEFAULT_BENCHMARK_ORG_ID,
   DEFAULT_BENCHMARK_USER_ID,
@@ -28,10 +28,13 @@ import { NextRequest } from 'next/server';
 import { GET as getMode } from '../mode/route';
 import { GET as listRouters, POST as createRouter } from './route';
 import { DELETE as deleteRouter, PATCH as updateRouter } from './[scope]/[slug]/route';
-import { DELETE as removeEntry, POST as registerEntry } from './[scope]/[slug]/client-entries/route';
+import {
+  DELETE as removeEntry,
+  POST as registerEntry,
+} from './[scope]/[slug]/client-entries/route';
 
 let mockHeaders = new Headers();
-const mockVerifierState = jest.fn<() => KiloApiUserVerifierState>();
+const mockVerifierState = jest.fn<KiloApiUserVerifierState, []>();
 const originalMode = process.env.KILO_API_BEARER_ACCEPT;
 
 jest.mock('next/headers', () => ({ headers: async () => mockHeaders }));
@@ -88,12 +91,12 @@ test('admits the signed org-bound benchmark bearer on the router list, not sibli
   const list = await listRouters(request('GET', routers, token, search, DEFAULT_BENCHMARK_ORG_ID));
   expect(list.status).toBe(200);
   await expect(list.json()).resolves.toEqual({ routers: [], canCreate: true });
-  expect((await listRouters(request('GET', routers, token, '', DEFAULT_BENCHMARK_ORG_ID))).status).toBe(
-    403
-  );
-  expect((await listRouters(request('GET', routers, token, search, crypto.randomUUID()))).status).toBe(
-    403
-  );
+  expect(
+    (await listRouters(request('GET', routers, token, '', DEFAULT_BENCHMARK_ORG_ID))).status
+  ).toBe(403);
+  expect(
+    (await listRouters(request('GET', routers, token, search, crypto.randomUUID()))).status
+  ).toBe(403);
   expect((await getMode(request('GET', 'mode', token, search))).status).toBe(403);
 
   for (const wrong of [

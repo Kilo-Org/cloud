@@ -67,7 +67,10 @@ import { NextRequest } from 'next/server';
 import { GET as models } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  defineTestUserInsert,
+  insertTestUser,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   blacklisted_domains,
   kilocode_users,
@@ -566,8 +569,14 @@ describe('gateway models audience authentication', () => {
   });
 
   test('admits the signed benchmark inference grant only on chat for its bot and organization', async () => {
-    await insertTestUser({ id: DEFAULT_BENCHMARK_USER_ID, is_bot: true });
-    await db.insert(organizations).values({ id: DEFAULT_BENCHMARK_ORG_ID, name: 'Debug fixture' });
+    await db
+      .insert(kilocode_users)
+      .values(defineTestUserInsert({ id: DEFAULT_BENCHMARK_USER_ID, is_bot: true }))
+      .onConflictDoNothing({ target: kilocode_users.id });
+    await db
+      .insert(organizations)
+      .values({ id: DEFAULT_BENCHMARK_ORG_ID, name: 'Debug fixture' })
+      .onConflictDoNothing({ target: organizations.id });
     await db.insert(organization_memberships).values({
       organization_id: DEFAULT_BENCHMARK_ORG_ID,
       kilo_user_id: DEFAULT_BENCHMARK_USER_ID,

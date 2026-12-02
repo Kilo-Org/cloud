@@ -129,7 +129,7 @@ import { loadRoutingTableResponse } from './routing-table-response';
 import { getSchedulerOverrides, resolveSchedulerConfig, saveSchedulerOverrides } from './scheduler';
 import type { HonoEnv } from './hono-env';
 import {
-  benchmarkDebugCliUsesSplitTokens,
+  benchmarkDebugCliTokenMode,
   DEBUG_CLI_API_DESTINATION,
   DEBUG_CLI_GATEWAY_DESTINATION,
   fetchBenchmarkDestinationToken,
@@ -846,14 +846,14 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
         throw error;
       }
       // The split debug proxy holds a different credential for each route class.
-      const splitTokens = benchmarkDebugCliUsesSplitTokens(c.env);
-      if (splitTokens && c.env.BENCHMARK_BOT_TOKEN_SOURCE !== 'uts') {
+      const tokenMode = benchmarkDebugCliTokenMode(c.env);
+      if (tokenMode === 'uts-source-required') {
         return c.json({ error: 'Split debug CLI requires BENCHMARK_BOT_TOKEN_SOURCE=uts' }, 503);
       }
       let kiloToken: string;
       let kiloApiToken: string | undefined;
       let debugCatalogToken: string | undefined;
-      if (splitTokens) {
+      if (tokenMode === 'split') {
         const ctx = requestContext(c);
         kiloToken = await fetchBenchmarkDestinationToken(
           c.env,

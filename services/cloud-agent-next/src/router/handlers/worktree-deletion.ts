@@ -25,7 +25,7 @@ import {
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics';
 import { withDORetry } from '../../utils/do-retry';
 import type { TRPCContext } from '../../types';
-import { protectedProcedure } from '../auth';
+import { cloudAgentSoleWorktreeDeleteProcedure } from '../auth';
 
 const ROOT_DELETION_CONCURRENCY = 8;
 const WORKTREE_IDENTITY_CONFLICT = 'worktree_identity_conflict';
@@ -112,7 +112,8 @@ export const DeleteWorktreeOutput = z
 
 export async function deleteWorktreeResources(
   input: z.infer<typeof DeleteWorktreeInput>,
-  ctx: TRPCContext
+  ctx: TRPCContext,
+  options: { requireSoleRootProof?: boolean } = {}
 ): Promise<z.infer<typeof DeleteWorktreeOutput>> {
   if (ctx.botId !== undefined)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
@@ -156,6 +157,7 @@ export async function deleteWorktreeResources(
       await ctx.env.SESSION_INGEST.beginCloudAgentWorktreeDeletion({
         ...params,
         ...(input.onlyIfSoleSessionId ? { onlyIfSoleSessionId: input.onlyIfSoleSessionId } : {}),
+        ...(options.requireSoleRootProof ? { requireSoleRootProof: true } : {}),
       })
     );
     sessionCount = state.manifest.sessions.length;
@@ -501,7 +503,18 @@ export async function deleteWorktreeResources(
   }
 }
 
-export const deleteWorktree = protectedProcedure
+export const deleteWorktree = cloudAgentSoleWorktreeDeleteProcedure
   .input(DeleteWorktreeInput)
   .output(DeleteWorktreeOutput)
-  .mutation(({ input, ctx }) => deleteWorktreeResources(input, ctx));
+  .mutation(({ input, ctx }) => {
+    const scopedUserId = ctx.utsSoleWorktreeDeleteUserId;
+    if (scopedUserId === undefined) return deleteWorktreeResources(input, ctx);
+    if (input.kilocodeOrganizationId !== undefined || input.onlyIfSoleSessionId === undefined) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+    }
+    return deleteWorktreeResources(
+      input,
+      { ...ctx, userId: scopedUserId },
+      { requireSoleRootProof: true }
+    );
+  });

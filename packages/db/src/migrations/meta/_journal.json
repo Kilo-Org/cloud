@@ -2847,8 +2847,15 @@
     {
       "idx": 406,
       "version": "7",
-      "when": 1796216567714,
-      "tag": "0406_secret_midnight",
+      "when": 1796214499195,
+      "tag": "0406_worktree_deletion_sole_root",
+      "breakpoints": true
+    },
+    {
+      "idx": 407,
+      "version": "7",
+      "when": 1796226365250,
+      "tag": "0407_secret_midnight",
       "breakpoints": true
     }
   ]

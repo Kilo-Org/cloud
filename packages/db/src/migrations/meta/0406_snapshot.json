@@ -1,5 +1,5 @@
 {
-  "id": "13a00a9a-7d78-4458-855f-ca2dd690819a",
+  "id": "bb4ac91c-1019-4756-95ca-9d354ea46de8",
   "prevId": "d3c96b75-fac4-4d2d-ac16-f56afd6f52e8",
   "version": "7",
   "dialect": "postgresql",
@@ -2870,12 +2870,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "uts_session_id": {
-          "name": "uts_session_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         },
         "web_session_pepper": {
           "name": "web_session_pepper",
@@ -9909,6 +9903,12 @@
         "deletion_manifest": {
           "name": "deletion_manifest",
           "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deletion_sole_root_session_id": {
+          "name": "deletion_sole_root_session_id",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

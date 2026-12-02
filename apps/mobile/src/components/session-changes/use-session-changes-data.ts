@@ -36,7 +36,8 @@ export function useSessionChangesData(sessionId: string) {
   const session = personalDiffAvailable ? undefined : sessionQuery.data;
   const cloudAgentSessionId = parseCloudAgentSessionId(session?.cloud_agent_session_id);
   const organizationId = parseOrganizationScope(session?.organization_id);
-  const readOnly = personalDiffAvailable || (sessionQuery.isSuccess && cloudAgentSessionId === null);
+  const readOnly =
+    personalDiffAvailable || (sessionQuery.isSuccess && cloudAgentSessionId === null);
 
   const cloudSessionKey = [
     'session-changes',

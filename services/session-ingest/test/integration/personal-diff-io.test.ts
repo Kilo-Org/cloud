@@ -170,22 +170,25 @@ it('keeps retirement records until the R2 deletion succeeds and refuses reuse', 
   expect(
     await stub.stageR2Object({ kiloUserId, sessionId: id, key, replayableFrom: uploadKey }, bytes)
   ).toBe(true);
-  const failure = vi
-    .spyOn(env.SESSION_INGEST_R2, 'delete')
-    .mockRejectedValueOnce(new Error('r2 unavailable'));
-  try {
-    await expect(stub.releaseReplayableDiffObjects(uploadKey)).rejects.toThrow();
-  } finally {
-    failure.mockRestore();
-  }
+  await runInDurableObject(stub, async instance => {
+    const failure = vi
+      .spyOn(env.SESSION_INGEST_R2, 'delete')
+      .mockRejectedValueOnce(new Error('r2 unavailable'));
+    try {
+      const release = instance.releaseReplayableDiffObjects(uploadKey);
+      await expect(release).rejects.toThrow('r2 unavailable');
+    } finally {
+      failure.mockRestore();
+    }
+  });
   expect(await env.SESSION_INGEST_R2.head(key)).not.toBeNull();
-  await env.SESSION_INGEST_R2.delete(uploadKey);
   await expect(
     stub.stageR2Object(
       { kiloUserId, sessionId: id, key, replayableFrom: uploadKey },
       new TextEncoder().encode('[]')
     )
-  ).rejects.toThrow('Replayable diff staging identity conflict');
+  ).resolves.toBe(false);
+  await env.SESSION_INGEST_R2.delete(uploadKey);
   await stub.releaseReplayableDiffObjects(uploadKey);
   expect(await env.SESSION_INGEST_R2.head(key)).toBeNull();
 });

@@ -229,7 +229,9 @@ it.each([undefined, 'fixture-user'])('offers View Changes only with a UTS accoun
   holder.utsUserId = userId;
   const view = renderSheet('unavailable');
   try {
-    expect(view.root.findAllByProps({ testID: 'session-context-sheet-view-changes' }).length > 0).toBe(userId !== undefined);
+    expect(
+      view.root.findAllByProps({ testID: 'session-context-sheet-view-changes' }).length > 0
+    ).toBe(userId !== undefined);
   } finally {
     view.unmount();
     holder.utsUserId = undefined;
@@ -431,6 +433,7 @@ function pressByTestID(renderer: TestRenderer.ReactTestRenderer, testID: string)
 }
 
 beforeEach(() => {
+  holder.utsUserId = undefined;
   holder.instances = [];
   holder.isPending = false;
   holder.copied = [];
@@ -743,6 +746,7 @@ describe('SessionContextSheet copy row values', () => {
 
 describe('SessionContextSheet view changes row touch target', () => {
   it('renders the view changes row on the shared full target', async () => {
+    holder.utsUserId = 'fixture-user';
     // It kept a 44 dp frame between two 48 dp copy rows, so one action list
     // used two row heights — visible the moment a row gets a pressed fill.
     const renderer = await mountSheet();

@@ -7,8 +7,11 @@ import { renderWithProviders } from '@/test/render-with-providers';
 const route = vi.hoisted(() => ({ name: 'session-changes/[session-id]' }));
 vi.mock('expo-router', () => ({
   Stack: Object.assign(
-    ({ screenLayout }: { screenLayout: (props: { route: typeof route; children: ReactNode }) => ReactNode }) =>
-      screenLayout({ route, children: createElement('PersonalChanges') }),
+    ({
+      screenLayout,
+    }: {
+      screenLayout: (props: { route: typeof route; children: ReactNode }) => ReactNode;
+    }) => screenLayout({ route, children: createElement('PersonalChanges') }),
     { Screen: () => null }
   ),
 }));

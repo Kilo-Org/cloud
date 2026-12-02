@@ -1509,8 +1509,11 @@ describe('SessionIngestDO integration', () => {
     it('never presents a receipt with no valid deadline as pending', async () => {
       const stub = getStub(kiloUserId, 'ses_diff_read_undated_0000001');
       await runInDurableObject(stub, async (instance, state) => {
-        state.storage.sql.exec('INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
-          'pendingPersonalDiffReceipt', 'invalid:receipt:upload');
+        state.storage.sql.exec(
+          'INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+          'pendingPersonalDiffReceipt',
+          'invalid:receipt:upload'
+        );
         expect(await instance.readPersonalSessionDiff()).toBeNull();
       });
     });

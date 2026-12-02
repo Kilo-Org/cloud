@@ -1029,17 +1029,22 @@ export class SessionIngestDO extends DurableObject<Env> {
             ? provenVersion
             : null;
         const pendingUpload = typeof personalUpload === 'object' ? personalUpload : undefined;
-        const expiresAt = pendingUpload && ingestedAt !== undefined
-          ? ingestedAt + PERSONAL_DIFF_PENDING_MS
-          : 0;
-        if (pendingUpload && version !== null && Number.isSafeInteger(expiresAt) && Date.now() < expiresAt) {
+        const expiresAt =
+          pendingUpload && ingestedAt !== undefined ? ingestedAt + PERSONAL_DIFF_PENDING_MS : 0;
+        if (
+          pendingUpload &&
+          version !== null &&
+          Number.isSafeInteger(expiresAt) &&
+          Date.now() < expiresAt
+        ) {
           personalDiff = { receipt: crypto.randomUUID(), version };
         }
         writeIngestMetaIfChanged(this.db, {
           key: 'pendingPersonalDiffReceipt',
-          incomingValue: personalDiff && pendingUpload
-            ? `${expiresAt}:${personalDiff.receipt}:${pendingUpload.uploadKey}`
-            : null,
+          incomingValue:
+            personalDiff && pendingUpload
+              ? `${expiresAt}:${personalDiff.receipt}:${pendingUpload.uploadKey}`
+              : null,
         });
         writeIngestMetaIfChanged(this.db, {
           key: 'provenPersonalDiffVersion',
@@ -2242,11 +2247,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   async releaseReplayableDiffObjects(uploadKey: string): Promise<void> {
     const existing = this.replayReleases.get(uploadKey);
     if (existing) return existing;
-    const release = Promise.resolve().then(async () => {
-      const staging = this.replayStages.get(uploadKey);
-      if (staging) await Promise.allSettled(staging);
-      await this.retireReplayableDiffObjects(uploadKey);
-    });
+    const release = this.retireReplayableDiffObjects(uploadKey);
     this.replayReleases.set(uploadKey, release);
     try {
       await release;
@@ -2256,6 +2257,8 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   private async retireReplayableDiffObjects(uploadKey: string): Promise<void> {
+    const staging = this.replayStages.get(uploadKey);
+    if (staging) await Promise.allSettled(staging);
     const prefix = 'replayableDiff/';
     const retired = `retired:${uploadKey}`;
     const rows = this.db
@@ -2278,7 +2281,10 @@ export class SessionIngestDO extends DurableObject<Env> {
     const reclaimable = keys.filter(key => key !== current);
     this.ctx.storage.transactionSync(() => {
       if (current && keys.includes(current)) {
-        this.db.delete(ingestMeta).where(eq(ingestMeta.key, `${prefix}${current}`)).run();
+        this.db
+          .delete(ingestMeta)
+          .where(eq(ingestMeta.key, `${prefix}${current}`))
+          .run();
       }
       for (const key of reclaimable) {
         this.db
@@ -2371,11 +2377,12 @@ export class SessionIngestDO extends DurableObject<Env> {
         .from(ingestMeta)
         .where(eq(ingestMeta.key, `replayableDiff/${params.key}`))
         .get();
-      if ((prior?.value ?? '').startsWith('retired:')) {
-        await cancelBody();
-        throw new Error('Replayable diff staging identity conflict');
-      }
-      if (!sourceExists || this.isDeleted() || this.replayReleases.has(params.replayableFrom)) {
+      if (
+        !sourceExists ||
+        this.isDeleted() ||
+        this.replayReleases.has(params.replayableFrom) ||
+        (prior?.value ?? '').startsWith('retired:')
+      ) {
         await cancelBody();
         return false;
       }

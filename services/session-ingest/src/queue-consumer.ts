@@ -689,14 +689,11 @@ export async function queue(
       msg.ack();
     } catch (err) {
       if (err instanceof MalformedIngestPayloadError) {
-        console.error(
-          'Staged ingest object is not parseable JSON',
-          {
-            r2Key: msg.body.r2Key,
-            sessionId: msg.body.sessionId,
-            error: err.message,
-          }
-        );
+        console.error('Staged ingest object is not parseable JSON', {
+          r2Key: msg.body.r2Key,
+          sessionId: msg.body.sessionId,
+          error: err.message,
+        });
         try {
           await deleteStagedObject(env, msg.body, err.replayableDiffs);
           msg.ack();

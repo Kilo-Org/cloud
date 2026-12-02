@@ -128,7 +128,10 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     commentsDisabledReason = t('agentChat.sessionChanges.noCaptureReason');
   }
 
-  const diffHasCapture = personalDiffAvailable && legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
+  const diffHasCapture =
+    personalDiffAvailable &&
+    legacyDiffQuery.isSuccess &&
+    legacyDiffQuery.data.kind !== 'unavailable';
   const asOf = useMemo(() => {
     if (snapshot !== null) {
       return t('agentChat.sessionChanges.asOf', {
@@ -151,12 +154,14 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
   // its place without pulsing. It is dropped only when a read settled
   // successfully without a capture time: the title then centres alone instead of
   // keeping a line no label fills.
-  const captureReadPending = cloudAgentSessionId === null
-    ? personalDiffAvailable && legacyDiffQuery.isPending
-    : changesQuery.isPending;
-  const captureReadFailed = cloudAgentSessionId === null
-    ? personalDiffAvailable && legacyDiffQuery.isError
-    : changesQuery.isError;
+  const captureReadPending =
+    cloudAgentSessionId === null
+      ? personalDiffAvailable && legacyDiffQuery.isPending
+      : changesQuery.isPending;
+  const captureReadFailed =
+    cloudAgentSessionId === null
+      ? personalDiffAvailable && legacyDiffQuery.isError
+      : changesQuery.isError;
   let eyebrow: HeaderEyebrow = { kind: 'none' };
   if (asOf !== undefined) {
     eyebrow = { kind: 'ready', text: asOf };
@@ -235,7 +240,9 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
             readOnly={readOnly}
             legacyFiles={legacyFiles}
             legacyTooLarge={legacyDiffQuery.data?.kind === 'too_large'}
-            legacyUnavailable={!personalDiffAvailable || legacyDiffQuery.data?.kind === 'unavailable'}
+            legacyUnavailable={
+              !personalDiffAvailable || legacyDiffQuery.data?.kind === 'unavailable'
+            }
             legacyPending={personalDiffAvailable && legacyDiffQuery.isPending}
             legacyFailed={personalDiffAvailable && legacyDiffQuery.isError}
             onRetryLegacy={() => {

@@ -88,17 +88,6 @@ function messageId(): string {
   return `msg_${hex}${suffix}`;
 }
 
-function b64url(value: string): string {
-  return btoa(value).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
-}
-
-/** A Kilo token that decodes to `runtimeAuthorization` (modern authorization). */
-function runtimeAuthorizedKiloToken(): string {
-  const header = b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }));
-  const payload = b64url(JSON.stringify({ runtimeAuthorization: { id: 'ra_1' } }));
-  return `${header}.${payload}.sig`;
-}
-
 function promptPayload(messageIdValue: string): ControlPlanePromptPayload {
   return {
     messageId: messageIdValue,

@@ -118,20 +118,17 @@ export async function claimLiveOwners(
     await tx
       .insert(cli_session_live_owners)
       .values(
-        registered.map(sessionId => {
-          const session = bySessionId.get(sessionId)!;
-          return {
-            kilo_user_id: params.kiloUserId,
-            session_id: sessionId,
-            organization_id: session.organization_id,
-            lineage_parent_session_id: session.parent_session_id,
-            lineage_scope_id: session.cloud_agent_session_scope_id,
-            lineage_worktree_id: session.cloud_agent_worktree_id,
-            socket_family: params.socketFamily,
-            connection_incarnation: params.connectionIncarnation,
-            lease_expires_at: leaseExpiresAt,
-          };
-        })
+        sessions.map(session => ({
+          kilo_user_id: params.kiloUserId,
+          session_id: session.session_id,
+          organization_id: session.organization_id,
+          lineage_parent_session_id: session.parent_session_id,
+          lineage_scope_id: session.cloud_agent_session_scope_id,
+          lineage_worktree_id: session.cloud_agent_worktree_id,
+          socket_family: params.socketFamily,
+          connection_incarnation: params.connectionIncarnation,
+          lease_expires_at: leaseExpiresAt,
+        }))
       )
       .onConflictDoNothing({
         target: [cli_session_live_owners.kilo_user_id, cli_session_live_owners.session_id],
@@ -150,7 +147,8 @@ export async function claimLiveOwners(
 
     const renewing: string[] = [];
     for (const slot of slots) {
-      const session = bySessionId.get(slot.session_id)!;
+      const session = bySessionId.get(slot.session_id);
+      if (!session) continue;
       const sameOwner =
         slot.connection_incarnation === params.connectionIncarnation && slot.released_at === null;
       const tenantChanged = (session.organization_id ?? null) !== (slot.organization_id ?? null);

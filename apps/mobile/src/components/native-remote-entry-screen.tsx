@@ -103,7 +103,9 @@ export function ManagedPersonalAgents() {
   const { organizationId, isLoaded } = useOrganization();
   const router = useRouter();
   const { t } = useTranslation();
-  if (!isLoaded) return <NativeRemoteLoading />;
+  if (!isLoaded) {
+    return <NativeRemoteLoading />;
+  }
   const baseUrl = sessionSyncResourceOrigin();
   if (utsUserId === undefined || isSigningOut || organizationId != null || baseUrl === null) {
     return <HostedFeatureUnavailable title={t('common.agents')} />;
@@ -114,12 +116,12 @@ export function ManagedPersonalAgents() {
       epoch={authEpoch}
       baseUrl={baseUrl}
       organizationID={undefined}
-      onViewChanges={sessionId =>
+      onViewChanges={sessionId => {
         router.push({
           pathname: '/(app)/session-changes/[session-id]',
           params: { 'session-id': sessionId },
-        })
-      }
+        });
+      }}
     />
   );
 }

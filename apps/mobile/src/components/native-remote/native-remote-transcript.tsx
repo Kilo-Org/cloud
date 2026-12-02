@@ -49,7 +49,9 @@ export function NativeRemoteTranscript({
         <Button
           variant="outline"
           testID="native-remote-view-changes"
-          onPress={() => onViewChanges(sessionID)}
+          onPress={() => {
+            onViewChanges(sessionID);
+          }}
         >
           <Text>{t('agentChat.sessionChanges.viewChanges')}</Text>
         </Button>

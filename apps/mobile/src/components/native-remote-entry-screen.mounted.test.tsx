@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   client: vi.fn(function NativeClient() {
     return {};
   }),
-  demo: vi.fn(() => null),
+  demo: vi.fn((_props: { onViewChanges?: (id: string) => void }) => null),
   navigate: vi.fn(),
   unavailable: vi.fn(() => null),
   redirect: vi.fn(() => null),
@@ -109,8 +109,13 @@ it('opens Changes for the selected personal session from managed Agents in a rel
   mocks.url = undefined;
   mocks.utsUserId = 'fixture-user';
   const renderer = mount(ManagedPersonalAgents);
-  const demo = renderer.root.findByType(mocks.demo);
-  act(() => demo.props.onViewChanges('ses-fixture'));
+  const open = mocks.demo.mock.lastCall?.[0].onViewChanges;
+  if (!open) {
+    throw new Error('The transcript does not expose Changes');
+  }
+  act(() => {
+    open('ses-fixture');
+  });
   expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith({
     pathname: '/(app)/session-changes/[session-id]',
     params: { 'session-id': 'ses-fixture' },
@@ -119,10 +124,14 @@ it('opens Changes for the selected personal session from managed Agents in a rel
     expect.objectContaining({ baseUrl: 'https://session-sync.kiloapps.io' })
   );
   mocks.organizationId = 'other-org';
-  act(() => renderer.update(createElement(ManagedPersonalAgents)));
+  act(() => {
+    renderer.update(createElement(ManagedPersonalAgents));
+  });
   expect(renderer.root.findAllByType(mocks.demo)).toHaveLength(0);
   expect(mocks.unavailable).toHaveBeenCalled();
-  act(() => renderer.unmount());
+  act(() => {
+    renderer.unmount();
+  });
 });
 
 const REFUSALS = {

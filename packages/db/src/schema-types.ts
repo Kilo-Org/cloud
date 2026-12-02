@@ -2669,6 +2669,40 @@ export const RepositoryModelOverrideSchema = z.object({
 });
 export type RepositoryModelOverride = z.infer<typeof RepositoryModelOverrideSchema>;
 
+// A target branch name excluded from automatic reviews. Trimmed first, so a branch with
+// surrounding whitespace stores its exact provider name. Whitespace and Unicode `Cc` are then
+// rejected: a branch name never contains either, and storing one would never match the live
+// target. Case is preserved because matching is exact and case-sensitive.
+export const ExcludedBaseBranchNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(255)
+  .refine(value => !/\s/.test(value), 'Use a branch name with no whitespace')
+  .refine(value => !/\p{Cc}/u.test(value), 'Use a branch name with no control characters');
+
+// Bound each list so a caller cannot grow the JSONB config unbounded. The per-repository list is
+// larger because it covers every repository the owner configures.
+export const MAX_EXCLUDED_BASE_BRANCHES = 100;
+export const MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY = 100;
+export const MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES = 1_000;
+
+// Per-repository target-branch exclusion. `repository_id` matches the platform repository ID by
+// exact value and type, exactly like `RepositoryModelOverrideSchema.repository_id`; the display
+// name is carried for the settings UI and is never used for matching. Uniqueness is enforced at
+// the write boundary, not here, so an older stored row still parses.
+export const RepositoryExcludedBaseBranchesSchema = z.object({
+  repository_id: z.union([z.number(), z.string()]),
+  repo_full_name: z.string().max(511),
+  branches: z
+    .array(ExcludedBaseBranchNameSchema)
+    .min(1)
+    .max(MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY),
+});
+export type RepositoryExcludedBaseBranchesEntry = z.infer<
+  typeof RepositoryExcludedBaseBranchesSchema
+>;
+
 export const ReviewGuidelineSourceRepositoriesSchema = z
   .array(
     z
@@ -2710,6 +2744,22 @@ export const CodeReviewAgentConfigSchema = z.object({
   manually_added_repositories: z.array(ManuallyAddedRepositorySchema).optional(),
   // Per-repository model overrides. Absent/empty = every repo uses the global model_slug.
   repository_model_overrides: z.array(RepositoryModelOverrideSchema).optional(),
+  // Target branches excluded from AUTOMATIC reviews. A PR/MR/pull request whose exact,
+  // case-sensitive target branch is listed here skips automatic admission; the check is
+  // additive, so either this global list or the matching repository entry skips it. Manual
+  // reviews and direct user retries are unaffected: they carry a person's explicit request.
+  // Absent/empty = every target branch is eligible. Covers every repository in the current
+  // account or organization on this platform.
+  excluded_base_branches: z
+    .array(ExcludedBaseBranchNameSchema)
+    .max(MAX_EXCLUDED_BASE_BRANCHES)
+    .optional(),
+  // Per-repository target-branch exclusions; matched on the exact typed repository ID from the
+  // webhook, not on the display name. Additive with `excluded_base_branches`.
+  repository_excluded_base_branches: z
+    .array(RepositoryExcludedBaseBranchesSchema)
+    .max(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES)
+    .optional(),
   // Per-repository council opt-in. A repository whose ID is listed here runs the COUNCIL review
   // type on automated (webhook) reviews, using the single org-level `council` config above.
   // Absent/empty = no repo runs council automatically. Only meaningful when the org is

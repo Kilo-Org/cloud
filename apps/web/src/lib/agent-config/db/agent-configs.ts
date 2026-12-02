@@ -72,7 +72,7 @@ type AgentConfigUpsertOptions = {
 
 function configForAtomicUpdate(
   config: CodeReviewAgentConfig | Record<string, unknown>,
-  options: AgentConfigUpsertOptions
+  options: AgentConfigUpsertOptions & { platform: string }
 ) {
   if (
     !options.preserveCodeReviewFeatureSettings &&
@@ -86,10 +86,14 @@ function configForAtomicUpdate(
     throw new Error('Agent config must be JSON serializable');
   }
 
-  const replacement = options.preserveCodeReviewRepositorySelection
-    ? sql`coalesce(${agent_configs.config}, '{}'::jsonb) || (${serializedConfig}::jsonb -
-        ARRAY['repository_selection_mode', 'selected_repository_ids', 'manually_added_repositories'])`
-    : sql`${serializedConfig}::jsonb`;
+  let replacement = sql`${serializedConfig}::jsonb`;
+  if (options.preserveCodeReviewRepositorySelection) {
+    const fixedMode = options.platform === 'gitlab' || options.platform === 'bitbucket';
+    const preserved = fixedMode
+      ? sql`ARRAY['selected_repository_ids', 'manually_added_repositories']`
+      : sql`ARRAY['repository_selection_mode', 'selected_repository_ids', 'manually_added_repositories']`;
+    replacement = sql`coalesce(${agent_configs.config}, '{}'::jsonb) || (${replacement} - ${preserved})`;
+  }
   if (!options.preserveCodeReviewFeatureSettings) return replacement;
   return sql<CodeReviewAgentConfig | Record<string, unknown>>`jsonb_set(
     jsonb_set(

@@ -39,6 +39,7 @@ const {
   const pending = new Map<string, string[]>();
   const ingestState = {
     failClearFor: new Set<string>(),
+    failSealFor: new Set<string>(),
     stalledClearFor: new Map<string, Promise<void>>(),
     onClearStart: new Map<string, () => void>(),
   };
@@ -60,6 +61,7 @@ const {
     clearSession: vi.fn(async () => undefined),
     notifySessionEvent: vi.fn(async () => ({ delivered: 0 })),
     seal: vi.fn(async (sessionId: string, ids?: readonly string[]) => {
+      if (ingestState.failSealFor.delete(sessionId)) throw new Error('seal failed');
       deleted.add(sessionId);
       if (ids !== undefined) pending.set(sessionId, [...ids]);
     }),
@@ -184,6 +186,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   cache.clear();
   ingestState.failClearFor.clear();
+  ingestState.failSealFor.clear();
   ingestState.stalledClearFor.clear();
   ingestState.onClearStart.clear();
 });
@@ -484,6 +487,21 @@ describe('Session Ingest personal browser deletion', () => {
     expect(retry.status).toBe(200);
     expect(await retry.json()).toEqual({ success: true });
     expect(pendingErase).toHaveBeenCalledWith(root);
+  });
+
+  it('leaves a rolled-back tombstone harmless so the whole delete can be retried', async () => {
+    const root = await seedSession();
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    ingestState.failSealFor.add(root);
+
+    const failed = await request(`/api/session/${root}`, deleteBearer, deletion, env);
+    expect(failed.status).toBe(500);
+    expect(await publicIdOf(root)).toBeNull();
+
+    const retry = await request(`/api/session/${root}`, deleteBearer, deletion, env);
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toEqual({ success: true });
+    expect(await publicIdOf(root)).toBeUndefined();
   });
 
   it('fences recreation and reads while the post-commit erase is stalled', async () => {

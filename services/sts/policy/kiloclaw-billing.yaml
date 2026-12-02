@@ -7,3 +7,7 @@ identity:
   kind: worker-binding
 secrets:
   - INTERNAL_API_SECRET
+audiences:
+  - web
+scopes:
+  - web:kiloclaw.billing-side-effects

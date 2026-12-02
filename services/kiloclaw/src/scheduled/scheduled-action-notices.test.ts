@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { dispatchOne, runSweepWithIO, type SweepIO } from './scheduled-action-notices';
 import type { KiloClawEnv } from '../types';
 
@@ -32,6 +32,48 @@ function makeRow(overrides: Partial<DueRow> = {}): DueRow {
     ...overrides,
   };
 }
+
+it('sends a scoped STS notice without the old secret and never retries a refusal', async () => {
+  const mintTokens = vi.fn<NonNullable<KiloClawEnv['STS']>['mintTokens']>(async () => ({
+    status: 'ok',
+    tokens: [
+      {
+        status: 'issued',
+        audience: 'web',
+        scope: 'web:kiloclaw.scheduled-action-side-effects',
+        token: 'fixture-sts-token',
+        jti: 'fixture-jti',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      },
+    ],
+  }));
+  const fetchSpy = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  const env = {
+    BACKEND_API_URL: 'https://web.example.test',
+    WEB_CALLBACK_AUTH: 'sts',
+    STS: { mintTokens, getBundle: vi.fn().mockRejectedValue(new Error('unexpected bundle read')) },
+  } as KiloClawEnv;
+  try {
+    expect(await dispatchOne(env, makeRow())).toEqual({ ok: true });
+    expect(mintTokens).toHaveBeenCalledWith({
+      tokens: [{ audience: 'web', scope: 'web:kiloclaw.scheduled-action-side-effects' }],
+    });
+    expect(fetchSpy).toHaveBeenCalledWith(
+      'https://web.example.test/api/internal/kiloclaw/scheduled-action-side-effects',
+      expect.objectContaining({
+        headers: { 'Content-Type': 'application/json', authorization: 'Bearer fixture-sts-token' },
+      })
+    );
+    expect(
+      await dispatchOne({ ...env, STS: undefined, INTERNAL_API_SECRET: 'legacy-secret' }, makeRow())
+    ).toEqual({ ok: false, error: 'sts_binding_missing' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
 
 type FakeIO = SweepIO & {
   calls: {

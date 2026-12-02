@@ -24,6 +24,8 @@ import {
   updateGoogleOAuthConnectionTokenData,
 } from '../db';
 import { capturePostHogEvent } from '../lib/posthog';
+import { STS_WEB_KILOCLAW_INSTANCE_READY } from '@kilocode/sts-contracts';
+import { webInternalCredential } from '@kilocode/worker-utils/web-internal-credential';
 
 const ProductTelemetrySchema = z.object({
   openclawVersion: z.string().nullable(),
@@ -165,17 +167,23 @@ function backendApiOrigin(backendApiUrl: string | undefined): string {
  */
 async function notifyInstanceReady(
   backendOrigin: string,
-  internalSecret: string,
+  env: AppEnv['Bindings'],
   userId: string,
   sandboxId: string,
   instanceId?: string,
   shouldNotify?: boolean
 ): Promise<void> {
+  const credential = await webInternalCredential(
+    { WEB_INTERNAL_AUTH: env.WEB_CALLBACK_AUTH, STS: env.STS },
+    STS_WEB_KILOCLAW_INSTANCE_READY,
+    { header: 'X-Internal-Secret', secret: async () => env.INTERNAL_API_SECRET }
+  );
+  if (credential.kind !== 'ready') return;
   const res = await fetch(`${backendOrigin}/api/internal/kiloclaw/instance-ready`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Internal-Secret': internalSecret,
+      [credential.header]: credential.value,
     },
     body: JSON.stringify({ userId, sandboxId, instanceId, shouldNotify }),
   });
@@ -450,11 +458,11 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
       const apiOrigin = backendApiOrigin(c.env.BACKEND_API_URL);
       const { shouldNotify } = await stub.tryMarkInstanceReady();
 
-      if (c.env.INTERNAL_API_SECRET) {
+      if (c.env.WEB_CALLBACK_AUTH || c.env.INTERNAL_API_SECRET) {
         waitUntil(
           notifyInstanceReady(
             apiOrigin,
-            c.env.INTERNAL_API_SECRET,
+            c.env,
             userId,
             data.sandboxId,
             isInstanceKeyedSandboxId(data.sandboxId) ? doKey : undefined,

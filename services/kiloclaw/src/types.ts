@@ -1,4 +1,5 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
+import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import type { KiloClawInstance } from './durable-objects/kiloclaw-instance';
 import type { KiloClawApp } from './durable-objects/kiloclaw-app';
 import type { KiloClawRegistry } from './durable-objects/kiloclaw-registry';
@@ -20,7 +21,8 @@ export type KiloClawEnv = {
   KV_CLAW_CACHE: KVNamespace;
   SNAPSHOT_RESTORE_QUEUE?: Queue<SnapshotRestoreMessage>;
 
-  STS?: BundleBinding;
+  STS?: BundleBinding & NonNullable<WebInternalAuthEnv['STS']>;
+  WEB_CALLBACK_AUTH?: string;
   PROVIDER_SECRETS_SOURCE?: string;
   SECRETS_COMPARE_ENABLED?: string;
 

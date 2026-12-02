@@ -84,6 +84,8 @@ import type {
 import { logger, withLogTags, type BillingLogFields } from './logger.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { readKiloclawBillingSecret } from './secrets.js';
+import { STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS } from '@kilocode/sts-contracts';
+import { webInternalCredential } from '@kilocode/worker-utils/web-internal-credential';
 
 const MS_PER_DAY = 86_400_000;
 const DESTRUCTION_GRACE_DAYS = 7;
@@ -985,13 +987,16 @@ async function callBillingSideEffect<T extends SideEffectRequest>(
   request: T,
   entityFields: BillingEntityFields = {}
 ): Promise<SideEffectResponse<T>> {
-  const internalApiSecret = await readKiloclawBillingSecret(
-    env,
-    'INTERNAL_API_SECRET',
-    context.ctx
+  const credential = await webInternalCredential(
+    { WEB_INTERNAL_AUTH: env.WEB_CALLBACK_AUTH, STS: env.STS },
+    STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS,
+    {
+      header: 'x-internal-api-key',
+      secret: () => readKiloclawBillingSecret(env, 'INTERNAL_API_SECRET', context.ctx),
+    }
   );
-  if (!internalApiSecret) {
-    throw new Error('INTERNAL_API_SECRET is not configured');
+  if (credential.kind !== 'ready') {
+    throw new Error(`Billing callback credential: ${credential.reason}`);
   }
 
   const billingCallId = crypto.randomUUID();
@@ -1012,7 +1017,7 @@ async function callBillingSideEffect<T extends SideEffectRequest>(
     async () => {
       const headers = new Headers({
         'content-type': 'application/json',
-        'x-internal-api-key': internalApiSecret,
+        [credential.header]: credential.value,
       });
       const correlationHeaders = createBillingCorrelationHeaders(callContext);
       for (const key of Object.keys(correlationHeaders)) {

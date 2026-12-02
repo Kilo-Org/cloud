@@ -10,3 +10,8 @@ secrets:
   - GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY
   - NF_API_TOKEN
   - NF_EDGE_HEADER_VALUE
+audiences:
+  - web
+scopes:
+  - web:kiloclaw.instance-ready
+  - web:kiloclaw.scheduled-action-side-effects

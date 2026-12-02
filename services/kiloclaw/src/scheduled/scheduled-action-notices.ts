@@ -43,6 +43,8 @@ import {
   kilocode_users,
 } from '@kilocode/db/schema';
 import { and, eq, sql } from 'drizzle-orm';
+import { STS_WEB_KILOCLAW_SCHEDULED_ACTION_SIDE_EFFECTS } from '@kilocode/sts-contracts';
+import { webInternalCredential } from '@kilocode/worker-utils/web-internal-credential';
 import { z } from 'zod';
 import type { KiloClawEnv } from '../types';
 
@@ -249,14 +251,22 @@ export async function runSweepWithIO(io: SweepIO): Promise<SweepResult> {
   return { processed: due.length, sent, failed, recovered, voidedStale };
 }
 
+function noticeCredential(env: KiloClawEnv) {
+  return webInternalCredential(
+    { WEB_INTERNAL_AUTH: env.WEB_CALLBACK_AUTH, STS: env.STS },
+    STS_WEB_KILOCLAW_SCHEDULED_ACTION_SIDE_EFFECTS,
+    { header: 'X-Internal-Secret', secret: async () => env.INTERNAL_API_SECRET }
+  );
+}
+
 export async function runScheduledActionNoticesSweep(env: KiloClawEnv): Promise<SweepResult> {
   const connectionString = env.HYPERDRIVE?.connectionString;
   if (!connectionString) {
     console.warn('[notices-sweep] HYPERDRIVE not bound; skipping');
     return { processed: 0, sent: 0, failed: 0, recovered: 0, voidedStale: 0 };
   }
-  if (!env.BACKEND_API_URL || !env.INTERNAL_API_SECRET) {
-    console.warn('[notices-sweep] BACKEND_API_URL or internal secret missing; skipping');
+  if (!env.BACKEND_API_URL || (await noticeCredential(env)).kind !== 'ready') {
+    console.warn('[notices-sweep] backend URL or dispatch credential unavailable; skipping');
     return { processed: 0, sent: 0, failed: 0, recovered: 0, voidedStale: 0 };
   }
 
@@ -427,18 +437,12 @@ async function dispatchEmail(
   env: KiloClawEnv,
   row: DueNotificationRow
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  // Narrow the optional bindings explicitly. The entry-point
-  // runScheduledActionNoticesSweep already returns early when either
-  // is missing, so in production this guard is dead code — but
-  // dispatchOne is exported for unit tests that pass {} as KiloClawEnv,
-  // and a future refactor of the entry-point shouldn't be able to
-  // silently send an empty 'X-Internal-Secret' header (which the
-  // backend would 401, marking every row failed with an opaque
-  // 'dispatcher 401' instead of skipping the sweep loudly).
-  if (!env.BACKEND_API_URL || !env.INTERNAL_API_SECRET) {
-    return { ok: false, error: 'BACKEND_API_URL or internal secret not bound' };
+  if (!env.BACKEND_API_URL) {
+    return { ok: false, error: 'BACKEND_API_URL not bound' };
   }
   try {
+    const credential = await noticeCredential(env);
+    if (credential.kind !== 'ready') return { ok: false, error: credential.reason };
     const res = await fetch(
       `${env.BACKEND_API_URL}/api/internal/kiloclaw/scheduled-action-side-effects`,
       {
@@ -446,7 +450,7 @@ async function dispatchEmail(
         signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
         headers: {
           'Content-Type': 'application/json',
-          'X-Internal-Secret': env.INTERNAL_API_SECRET,
+          [credential.header]: credential.value,
         },
         body: JSON.stringify({
           notificationId: row.notification_id,

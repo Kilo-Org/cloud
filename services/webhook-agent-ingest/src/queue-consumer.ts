@@ -12,6 +12,10 @@ import { findActiveSandboxIdForInstance, getWorkerDb } from './db/queries';
 import { getKiloChat } from './kilo-chat-binding';
 import type { PostMessageAsUserResult } from '@kilocode/kilo-chat';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
+  GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
+} from '@kilocode/worker-utils/github-authorization';
 import { CALLBACK_CAPABILITY_HEADER, issueCallbackCapability } from './util/callback-capability';
 import {
   isSelectableSandboxAllocation,
@@ -318,6 +322,7 @@ async function processWebhookMessage(
   const webhook = message.body;
   let sessionCreated = false;
   let canRetryInitiate = false;
+  let prepareRetryDelaySeconds: number | undefined;
   let cloudAgentSessionId: string | null = null;
   // An unread request may already belong to another delivery. Use the conditional failure
   // write until this delivery knows its path or has confirmed its own session claim.
@@ -584,6 +589,14 @@ async function processWebhookMessage(
           }
         })();
         if (prepareResponse.status >= 500) {
+          if (
+            prepareResponse.status === 503 &&
+            (errorMessage === GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE ||
+              (errorMessage.startsWith('Repository ') &&
+                errorMessage.endsWith(`: ${GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE}`)))
+          ) {
+            prepareRetryDelaySeconds = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
+          }
           throw new Error(`prepareSession failed: ${prepareResponse.status} - ${errorMessage}`);
         }
 
@@ -755,7 +768,8 @@ async function processWebhookMessage(
         requestId: webhook.requestId,
         attempt: message.attempts,
       });
-      message.retry();
+      if (prepareRetryDelaySeconds === undefined) message.retry();
+      else message.retry({ delaySeconds: prepareRetryDelaySeconds });
       return;
     }
 

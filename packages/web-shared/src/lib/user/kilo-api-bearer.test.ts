@@ -12,12 +12,13 @@ const ACCESS_TOKEN_HEADER = { alg: 'EdDSA', typ: 'at+jwt', kid: 'k' };
 
 describe('kiloApiBearerAcceptance', () => {
   test.each([
-    [undefined, { legacy: true, uts: false }],
-    ['', { legacy: true, uts: false }],
-    ['disabled', { legacy: false, uts: false }],
-    ['legacy-only', { legacy: true, uts: false }],
-    ['legacy-and-uts', { legacy: true, uts: true }],
-    ['uts-only', { legacy: false, uts: true }],
+    [undefined, { legacy: true, singleLegacyAudience: false, uts: false }],
+    ['', { legacy: true, singleLegacyAudience: false, uts: false }],
+    ['disabled', { legacy: false, singleLegacyAudience: false, uts: false }],
+    ['legacy-only', { legacy: true, singleLegacyAudience: false, uts: false }],
+    ['legacy-and-uts', { legacy: true, singleLegacyAudience: true, uts: true }],
+    ['legacy-and-uts-additive', { legacy: true, singleLegacyAudience: false, uts: true }],
+    ['uts-only', { legacy: false, singleLegacyAudience: false, uts: true }],
   ])('%p admits %p', (value, expected) => {
     expect(kiloApiBearerAcceptance(value)).toEqual(expected);
   });
@@ -42,7 +43,11 @@ describe('kiloApiBearerAcceptance', () => {
         });
       }
       const policy = await import('./kilo-api-bearer');
-      expect(policy.kiloApiBearerAcceptance(undefined)).toEqual({ legacy: true, uts: false });
+      expect(policy.kiloApiBearerAcceptance(undefined)).toEqual({
+        legacy: true,
+        singleLegacyAudience: false,
+        uts: false,
+      });
     });
   });
 });
@@ -59,6 +64,11 @@ describe('kiloApiBearerFamily', () => {
   test('only the header decides: a malformed rest still goes to the UTS verifier', () => {
     const header = compact({ alg: 'EdDSA', typ: 'at+jwt' }).split('.')[0];
     expect(kiloApiBearerFamily(`${header}.`)).toBe('uts');
+  });
+
+  test('a delimiter-less access token is UTS, so no dual mode falls back to legacy', () => {
+    const header = compact({ alg: 'EdDSA', typ: 'at+jwt' }).split('.')[0];
+    expect(kiloApiBearerFamily(header)).toBe('uts');
   });
 
   test.each([

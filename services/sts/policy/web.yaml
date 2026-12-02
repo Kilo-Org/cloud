@@ -43,9 +43,9 @@ scopes:
 # /internal/* routes of Security Auto Analysis, Model Eval Ingest, Webhook Agent Ingest, Session
 # Sync and the Notifications Worker (one internal.call scope each), its Auto Routing admin reads
 # and writes (auto-routing), its Auto Routing Benchmark admin reads, writes and routing-table reads
-# (auto-routing-benchmark), and its posts into a user's bot conversation at Kilo Chat
-# (kilo-chat:messages.post-as-user) are a production grant, like every phase 2 C1 grant; another
-# environment gets them by adding its key.
+# (auto-routing-benchmark), its posts into a user's bot conversation at Kilo Chat
+# (kilo-chat:messages.post-as-user), and its Cloud Agent Next calls (cloud-agent-next) are
+# production grants. Only the Code Review Worker holds the session.update scope.
 # D151: production grants the uts audience exactly two scopes, the one explicitly approved admin
 # account import (uts:accounts.import, POST /internal/accounts/import) and its existence read
 # (uts:accounts.read, POST /internal/accounts/check). They are a production grant only: preview and
@@ -102,6 +102,7 @@ environmentGrants:
       - auto-routing
       - auto-routing-benchmark
       - kilo-chat
+      - cloud-agent-next
       - uts
       - uts-feed
     scopes:
@@ -128,6 +129,17 @@ environmentGrants:
       - auto-routing-benchmark:admin.write
       - auto-routing-benchmark:routing-tables.read
       - kilo-chat:messages.post-as-user
+      - cloud-agent-next:session.prepare
+      - cloud-agent-next:session.cleanup
+      - cloud-agent-next:balance.bypass
+      - cloud-agent-next:code-review-billing.read
+      - cloud-agent-next:container-billing.read
+      - cloud-agent-next:byoc-enrollment.read
+      - cloud-agent-next:byoc-runtime-identity.read
+      - cloud-agent-next:byoc-snapshot-build.start
+      - cloud-agent-next:byoc-snapshot-build.cleanup
+      - cloud-agent-next:streams.close
+      - cloud-agent-next:widget-approval-key.read
       - uts:accounts.import
       - uts:accounts.read
       - uts-feed:revocation.read

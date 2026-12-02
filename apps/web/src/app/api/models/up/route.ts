@@ -7,6 +7,7 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
 
@@ -20,21 +21,6 @@ type ModelHealthMetrics = {
   absoluteDrop: number;
   uniqueUsersCurrent: number;
   uniqueUsersBaseline: number;
-};
-
-type HealthResponseMetadata = {
-  timestamp: string;
-  queryExecutionTimeMs: number;
-};
-
-type HealthResponse = {
-  healthy: boolean;
-  models: Record<string, ModelHealthMetrics>;
-  metadata: HealthResponseMetadata;
-};
-
-type HealthResponseError = {
-  healthy: boolean;
 };
 
 const HIGH_BASELINE = 300;
@@ -160,14 +146,20 @@ function evaluateModelHealth(stats: ModelStats): ModelHealthMetrics {
   };
 }
 
-export async function GET(
-  request: Request
-): Promise<NextResponse<HealthResponse | HealthResponseError>> {
-  const token = extractBearerToken(request.headers.get('authorization'));
-  const secret = token ? await readServerSecret('MODELS_HEALTH_SECRET').catch(() => '') : '';
-  if (!token || !secret || !timingSafeEqual(token, secret)) {
-    return NextResponse.json({ healthy: false }, { status: 401, headers: NO_STORE_HEADERS });
-  }
+export async function GET(request: Request): Promise<Response> {
+  const auth = await authorizeInternalServiceRequest(
+    request,
+    'models_health',
+    'models_health',
+    async () => {
+      const token = extractBearerToken(request.headers.get('authorization'));
+      const secret = token ? await readServerSecret('MODELS_HEALTH_SECRET').catch(() => '') : '';
+      return token && secret && timingSafeEqual(token, secret)
+        ? null
+        : NextResponse.json({ healthy: false }, { status: 401, headers: NO_STORE_HEADERS });
+    }
+  );
+  if (auth instanceof Response) return auth;
 
   const { searchParams } = new URL(request.url);
   // Optional `at` parameter: ISO 8601 timestamp to anchor the query window.

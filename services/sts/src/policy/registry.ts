@@ -54,6 +54,7 @@ export const POLICY_FILES = [
   'kiloclaw-billing.yaml',
   'kiloclaw-inbound-email.yaml',
   'model-eval-ingest.yaml',
+  'models-health-check.yaml',
   'pages-dev.yaml',
   'security-auto-analysis.yaml',
   'session-ingest.yaml',

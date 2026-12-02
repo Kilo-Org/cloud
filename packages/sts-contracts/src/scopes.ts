@@ -714,6 +714,11 @@ export const STS_WEB_MCP_CATALOG_TOKEN_MINT = {
   scope: 'web:mcp-catalog-token.mint',
 } as const;
 
+export const STS_WEB_MODELS_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:models-health.read',
+} as const;
+
 /** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
 export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
   audience: 'web',
@@ -822,6 +827,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+      STS_WEB_MODELS_HEALTH_READ.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
       STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
     ],

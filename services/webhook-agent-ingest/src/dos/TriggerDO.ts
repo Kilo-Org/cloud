@@ -861,8 +861,18 @@ export class TriggerDO extends DurableObject<Env> {
       process_status: 'success' | 'failed';
       completed_at: string;
       error_message?: string;
+    },
+    sts = false
+  ): Promise<'settled' | 'already-completed' | 'missing' | 'session-mismatch' | 'wrong-target'> {
+    // Existing-chat triggers cannot change type without deleting their requests. Only their
+    // deliveries and new Cloud Agent executions store a Cloud Agent session ID on the request.
+    if (
+      sts &&
+      this.db.select({ type: triggerConfigTable.target_type }).from(triggerConfigTable).get()
+        ?.type === 'cloud_agent_chat'
+    ) {
+      return 'wrong-target';
     }
-  ): Promise<'settled' | 'already-completed' | 'missing' | 'session-mismatch'> {
     const id = eq(requestsTable.id, requestId);
     const updated = this.db
       .update(requestsTable)

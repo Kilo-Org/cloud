@@ -300,6 +300,8 @@ After the sender switch, record the following for the exact serving versions of 
 
 Any STS refusal, credential miss, or STS callback that does not settle its request means rolling back: set the sender back to `legacy` (or unset it) first, while the receiver still accepts both; then, only if needed and only after no STS callback delivery or redelivery is still pending, redeploy the receiver with `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` unset. This change does not stop issuing the legacy HMAC or authorize retiring legacy acceptance.
 
+An unread claim can resume through native queue redelivery; if the native retry budget is exhausted, there is no automatic redrive.
+
 For the service-binding rollout, use `legacy-and-binding` then
 `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=binding`; this is an alternative to the STS rollout, not
 a way to switch directly from an active STS sender. Drain any target lacking a live capability,

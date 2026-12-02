@@ -123,14 +123,16 @@ function triggerFor() {
   return env.TRIGGER_DO.getByName(`${namespace}/${triggerId}`);
 }
 
-async function capture() {
-  const trigger = triggerFor();
-  await trigger.configure(namespace, triggerId, {
+async function capture(
+  config: Parameters<TriggerDO['configure']>[2] = {
     githubRepo: 'fixture/repo',
     mode: 'code',
     model: 'openai/gpt-4.1',
     promptTemplate: 'fixture',
-  });
+  }
+) {
+  const trigger = triggerFor();
+  await trigger.configure(namespace, triggerId, config);
   const captured = await trigger.captureRequest({
     method: 'POST',
     path: '/inbound',
@@ -202,7 +204,7 @@ async function dispatch(
   requestId: string,
   options: {
     attempts?: number;
-    initiate?: () => Promise<Response>;
+    initiate?: (request: Request) => Promise<Response>;
     prior?: Prepared;
     expectRetry?: boolean;
     readFailure?: 'getRequest' | 'getConfig';
@@ -262,7 +264,7 @@ async function dispatch(
                 result: { data: { cloudAgentSessionId: prepared.sessionId } },
               });
             case '/trpc/initiateFromKilocodeSessionV2':
-              if (options.initiate) return options.initiate();
+              if (options.initiate) return options.initiate(request);
               return Response.json({ result: { data: { executionId: 'fixture-execution' } } });
             default:
               throw new Error('Unexpected Agent service request');
@@ -620,16 +622,29 @@ it.each([402, 503])(
 );
 
 it.each(['getRequest', 'getConfig'] as const)(
-  'does not fail a claimed or settled request after a final-attempt %s failure',
+  'redelivers after a final-attempt %s failure and resumes the claimed session without preparing again',
   async readFailure => {
     const request = await capture();
     const prepared = await dispatch(request.requestId);
     await countSettlementWrites(request.trigger);
-    const retry = () => dispatch(request.requestId, { attempts: 3, prior: prepared, readFailure });
+    const retry = () =>
+      dispatch(request.requestId, {
+        attempts: 3,
+        prior: prepared,
+        expectRetry: true,
+        readFailure,
+      });
     const claimed = await rawRow(request);
     await retry();
     expect(await rawRow(request)).toEqual(claimed);
     expect(await writeCount(request)).toBe(0);
+    const initiate = vi.fn(async (outgoing: Request) => {
+      expect(await outgoing.json()).toEqual({ cloudAgentSessionId: prepared.sessionId });
+      return new Response(null, { status: 200 });
+    });
+    await dispatch(request.requestId, { attempts: 4, prior: prepared, initiate });
+    expect(initiate).toHaveBeenCalledOnce();
+    expect(await rawRow(request)).toEqual(claimed);
     await completeThroughSts(request, prepared);
     const settled = await rawRow(request);
     await retry();
@@ -638,3 +653,39 @@ it.each(['getRequest', 'getConfig'] as const)(
   },
   20_000
 );
+
+it('refuses scoped STS settlement of an existing-chat row with the matching session', async () => {
+  const sessionId = `workspace_${crypto.randomUUID()}`;
+  const request = await capture({
+    targetType: 'cloud_agent_chat',
+    cloudAgentSessionId: sessionId,
+    promptTemplate: 'fixture',
+  });
+  // Existing-chat delivery stores the existing session, not a newly dispatched execution.
+  await request.trigger.updateRequest(request.requestId, {
+    process_status: 'inprogress',
+    cloud_agent_session_id: sessionId,
+    started_at: new Date().toISOString(),
+  });
+  await countSettlementWrites(request.trigger);
+  const before = await rawRow(request);
+  const response = await SELF.fetch(`http://localhost${callbackPath}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${await signCallback()}`,
+      'x-webhook-namespace': namespace,
+      'x-webhook-trigger-id': triggerId,
+      'x-webhook-request-id': request.requestId,
+    },
+    body: JSON.stringify({
+      sessionId,
+      cloudAgentSessionId: sessionId,
+      executionId: 'fixture',
+      status: 'completed',
+    }),
+  });
+  expect(response.status).toBe(403);
+  expect(await rawRow(request)).toEqual(before);
+  expect(await writeCount(request)).toBe(0);
+});

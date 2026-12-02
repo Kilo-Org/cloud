@@ -101,7 +101,7 @@ async function capabilityCheck(
 async function authenticate(
   c: Context<HonoContext>,
   resource: CallbackResource
-): Promise<Response | null> {
+): Promise<Response | 'sts' | null> {
   const acceptance = callbackCredentialAcceptance(c.env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT);
   if (acceptance === null) return callbackAuthMisconfigured('accept_mode');
   if (acceptance.binding && callbackBindingCaller.safeParse(serviceBindingProps(c)).success) {
@@ -121,11 +121,12 @@ async function authenticate(
   if (authorization !== null && c.req.header(CALLBACK_TOKEN_HEADER) !== undefined) {
     return mixedCredentials(c.env);
   }
-  return executionCallbackStsCheck({
+  const refusal = await executionCallbackStsCheck({
     env: c.env,
     authorization,
     waitUntil: promise => c.executionCtx.waitUntil(promise),
   });
+  return refusal ?? 'sts';
 }
 
 const callbacks = new Hono<HonoContext>();
@@ -155,8 +156,8 @@ callbacks.post('/execution', async c => {
     return c.json(resError('Missing webhook identification headers'), 400);
   }
 
-  const refusal = await authenticate(c, { namespace, triggerId, requestId });
-  if (refusal !== null) return refusal;
+  const auth = await authenticate(c, { namespace, triggerId, requestId });
+  if (auth !== null && auth !== 'sts') return auth;
 
   let payload: z.infer<typeof ExecutionCallbackPayloadSchema>;
   try {
@@ -173,13 +174,20 @@ callbacks.post('/execution', async c => {
   const outcome = await withDORetry(
     () => stub,
     doStub =>
-      doStub.settleExecutionCallback(requestId, payload.cloudAgentSessionId, {
-        process_status: payload.status === 'completed' ? 'success' : 'failed',
-        completed_at: new Date().toISOString(),
-        error_message: payload.failure?.message ?? payload.errorMessage,
-      }),
+      doStub.settleExecutionCallback(
+        requestId,
+        payload.cloudAgentSessionId,
+        {
+          process_status: payload.status === 'completed' ? 'success' : 'failed',
+          completed_at: new Date().toISOString(),
+          error_message: payload.failure?.message ?? payload.errorMessage,
+        },
+        auth === 'sts'
+      ),
     'settleExecutionCallback'
   );
+
+  if (outcome === 'wrong-target') return c.json(resError('Forbidden'), 403);
 
   if (outcome === 'missing') {
     logger.warn('Callback for non-existent request', { requestId, namespace, triggerId });

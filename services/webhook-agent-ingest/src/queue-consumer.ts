@@ -92,8 +92,8 @@ async function failUnclaimed(
   requestId: string,
   message: string,
   dispatch: { cloudAgentSessionId: string; capabilityHash: string } | null = null
-): Promise<void> {
-  await withDORetry(
+): Promise<{ failed: boolean }> {
+  return withDORetry(
     () => stub,
     doStub =>
       doStub.failUnclaimedRequest(
@@ -322,6 +322,7 @@ async function processWebhookMessage(
   // An unread request may already belong to another delivery. Use the conditional failure
   // write until this delivery knows its path or has confirmed its own session claim.
   let awaitingClaim = true;
+  let requestRead = false;
   // The session id and capability hash this delivery is claiming the request with, once prepared.
   let claimingDispatch: { cloudAgentSessionId: string; capabilityHash: string } | null = null;
   let isExistingChatDelivery = false;
@@ -349,6 +350,7 @@ async function processWebhookMessage(
         'getConfig'
       ),
     ]);
+    requestRead = true;
 
     if (!request) {
       logger.error('Request evicted before processing - data loss', {
@@ -758,6 +760,7 @@ async function processWebhookMessage(
     }
 
     // Close an abandoned delivery without changing a claimed request that has already settled.
+    let needsRedelivery = !requestRead;
     try {
       const doKey = `${webhook.namespace}/${webhook.triggerId}`;
       const doId = env.TRIGGER_DO.idFromName(doKey);
@@ -766,7 +769,13 @@ async function processWebhookMessage(
       if (awaitingClaim) {
         // This delivery's claim did not confirm: fail the request only if it is still captured or
         // holds this delivery's own claim, never a dispatch another delivery claimed.
-        await failUnclaimed(stub, webhook.requestId, errorMessage, claimingDispatch);
+        const { failed } = await failUnclaimed(
+          stub,
+          webhook.requestId,
+          errorMessage,
+          claimingDispatch
+        );
+        if (failed) needsRedelivery = false;
       } else if (cloudAgentSessionId !== null) {
         await failClaimed(stub, webhook.requestId, cloudAgentSessionId, errorMessage);
       } else {
@@ -777,6 +786,10 @@ async function processWebhookMessage(
         requestId: webhook.requestId,
         error: updateError instanceof Error ? updateError.message : String(updateError),
       });
+    }
+    if (needsRedelivery) {
+      message.retry();
+      return;
     }
 
     message.ack();

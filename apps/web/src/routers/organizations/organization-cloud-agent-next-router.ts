@@ -1754,7 +1754,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId,
         ctx.user.id,
         input.forceRefresh,
-        mint
+        ...(mint === undefined ? [] : ([mint] as const))
       );
       if (result.status !== 'available') {
         return result;

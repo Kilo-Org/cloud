@@ -61,8 +61,8 @@ test('runBulk gives Wrangler a 0600 file and no secret in its environment', () =
     },
   });
   assert.deepEqual(names, SECRET_NAMES);
-  assert.equal(captured.command, 'pnpm');
-  assert.deepEqual(captured.args.slice(0, 4), ['exec', 'wrangler', 'secret', 'bulk']);
+  assert.equal(captured.command, '/tmp/node_modules/.bin/wrangler');
+  assert.deepEqual(captured.args.slice(0, 2), ['secret', 'bulk']);
   assert.equal(captured.mode, 0o600);
   assert.deepEqual(captured.stored, values);
   for (const name of SECRET_NAMES) assert.equal(captured.env[name], undefined);

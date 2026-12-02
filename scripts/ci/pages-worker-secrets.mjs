@@ -47,17 +47,19 @@ export function verifyBulk(secrets, path) {
 }
 
 /**
- * Runs `wrangler secret bulk` from `cwd` with the values reachable only through the 0600 file.
- * `spawnImpl` is for tests; the secret names are removed from the child environment.
+ * Runs the Worker's installed `wrangler secret bulk` from `cwd` with the values reachable only
+ * through the 0600 file. `spawnImpl` is for tests; the secret names are removed from the child
+ * environment. The local binary is used directly so pnpm cannot reconcile the workspace first.
  */
 export function runBulk(secrets, { spawnImpl = spawnSync, cwd = process.cwd() } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'pages-worker-secrets-'));
   const file = join(directory, 'bulk.json');
+  const wrangler = join(cwd, 'node_modules', '.bin', 'wrangler');
   try {
     writeBulk(secrets, file);
     const childEnv = { ...process.env };
     for (const name of SECRET_NAMES) delete childEnv[name];
-    const result = spawnImpl('pnpm', ['exec', 'wrangler', 'secret', 'bulk', file], {
+    const result = spawnImpl(wrangler, ['secret', 'bulk', file], {
       cwd,
       stdio: 'inherit',
       env: childEnv,

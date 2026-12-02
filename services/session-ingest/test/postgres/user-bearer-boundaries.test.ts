@@ -12,13 +12,14 @@ import { z } from 'zod';
 import { app } from '../../src/app';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
+import { applyMetadataChanges } from '../../src/ingest/metadata';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {},
   WorkerEntrypoint: class WorkerEntrypoint {},
 }));
 
-const { cache, getAccess, putValidated, consumeTicket, ingest } = vi.hoisted(() => {
+const { cache, getAccess, putValidated, consumeTicket, ingest, ingestScoped } = vi.hoisted(() => {
   type CacheEntry = {
     sessionId: string;
     organizationId: string | null;
@@ -33,6 +34,7 @@ const { cache, getAccess, putValidated, consumeTicket, ingest } = vi.hoisted(() 
     }),
     consumeTicket: vi.fn(),
     ingest: vi.fn(() => ({ accepted: true, changes: [] })),
+    ingestScoped: vi.fn(() => ({ accepted: true, changes: [] })),
   };
 });
 
@@ -50,6 +52,7 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
       captureShareInfo: () => Date.now(),
       deleteShareInfo: () => undefined,
       ingest,
+      ingestScoped,
     };
   },
 }));
@@ -199,14 +202,15 @@ function upload(
   id: string,
   bearer: string,
   ingestMode: string | null = 'legacy-and-uts',
-  items: unknown[] = [diffItem]
+  items: unknown[] = [diffItem],
+  userBearerMode = 'legacy-and-uts'
 ) {
   const body = JSON.stringify({ data: items });
   return request(
     `/api/session/${id}/ingest`,
     bearer,
     { method: 'POST', body, headers: { 'Content-Length': String(body.length) } },
-    makeEnv({ SESSION_INGEST_UTS_INGEST: ingestMode ?? undefined })
+    makeEnv({ USER_BEARER_ACCEPT: userBearerMode, SESSION_INGEST_UTS_INGEST: ingestMode ?? undefined })
   );
 }
 
@@ -257,7 +261,7 @@ describe('Session Ingest user bearer boundaries', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ success: true });
-    expect(ingest).toHaveBeenCalledWith([diffItem], userId, id, 0, expect.any(Number));
+    expect(ingestScoped).toHaveBeenCalledWith([diffItem], userId, id, 0, expect.any(Number), null);
   });
 
   it('refuses a read bearer, a revoked grant and a different owner before ingest', async () => {
@@ -268,7 +272,7 @@ describe('Session Ingest user bearer boundaries', () => {
     expect((await upload(own, readBearer)).status).toBe(403);
     expect((await upload(own, revoked)).status).toBe(401);
     expect((await upload(peer, writeBearer)).status).toBe(404);
-    expect(ingest).not.toHaveBeenCalled();
+    expect(ingestScoped).not.toHaveBeenCalled();
   });
 
   it('requires the verified tenant to match even when the owner has access to both organizations', async () => {
@@ -280,9 +284,16 @@ describe('Session Ingest user bearer boundaries', () => {
     expect((await upload(personal, orgBearer)).status).toBe(404);
     expect((await upload(otherOrg, orgBearer)).status).toBe(404);
     expect((await upload(sameOrg, writeBearer)).status).toBe(404);
-    expect(ingest).not.toHaveBeenCalled();
+    expect(ingestScoped).not.toHaveBeenCalled();
     expect((await upload(sameOrg, orgBearer)).status).toBe(200);
-    expect(ingest).toHaveBeenCalledWith([diffItem], userId, sameOrg, 0, expect.any(Number));
+    expect(ingestScoped).toHaveBeenCalledWith(
+      [diffItem],
+      userId,
+      sameOrg,
+      0,
+      expect.any(Number),
+      orgId
+    );
   });
 
   it('refuses a matching organization bearer after the owner loses membership', async () => {
@@ -293,9 +304,9 @@ describe('Session Ingest user bearer boundaries', () => {
       DELETE FROM organization_memberships WHERE organization_id = ${otherOrgId} AND kilo_user_id = ${userId}
     `);
     try {
-      ingest.mockClear();
+      ingestScoped.mockClear();
       expect((await upload(id, bearer)).status).toBe(404);
-      expect(ingest).not.toHaveBeenCalled();
+      expect(ingestScoped).not.toHaveBeenCalled();
     } finally {
       await client.db.execute(sql`
         INSERT INTO organization_memberships (organization_id, kilo_user_id, role)
@@ -308,35 +319,66 @@ describe('Session Ingest user bearer boundaries', () => {
     const id = await seedSession();
     expect((await upload(id, legacyBearer)).status).toBe(200);
     await reclassify(id);
-    ingest.mockClear();
+    ingestScoped.mockClear();
 
     expect((await upload(id, writeBearer)).status).toBe(404);
-    expect(ingest).not.toHaveBeenCalled();
+    expect(ingestScoped).not.toHaveBeenCalled();
   });
 
-  it('keeps organization writes out of a scoped upload but leaves legacy input unchanged', async () => {
+  it('keeps organization and parent writes out of scoped uploads without changing legacy input', async () => {
     const id = await seedSession();
     const metadata = { type: 'kilo_meta', data: { platform: 'cli', orgId } };
-    const items = [metadata, diffItem];
+    const otherTenantParent = await seedSession(null, userId, orgId);
+    const session = { type: 'session', data: { title: 'Fixture', parentID: otherTenantParent } };
+    const items = [metadata, session, diffItem];
 
     const scoped = await upload(id, writeBearer, 'legacy-and-uts', items);
     const legacyOff = await upload(id, legacyBearer, null, items);
-    const legacyDual = await upload(id, legacyBearer, 'legacy-and-uts', items);
+    const legacyDual = await upload(id, legacyBearer, 'legacy-and-uts', items, 'uts-only');
     expect(scoped.status).toBe(200);
     expect(legacyOff.status).toBe(200);
     expect(legacyDual.status).toBe(200);
     expect(await legacyDual.text()).toBe(await legacyOff.text());
-    expect(ingest.mock.calls).toEqual([
+    expect(ingestScoped).toHaveBeenCalledWith(
       [
-        [{ type: 'kilo_meta', data: { platform: 'cli' } }, diffItem],
-        userId,
-        id,
-        0,
-        expect.any(Number),
+        { type: 'kilo_meta', data: { platform: 'cli' } },
+        { type: 'session', data: { title: 'Fixture' } },
+        diffItem,
       ],
+      userId,
+      id,
+      0,
+      expect.any(Number),
+      null
+    );
+    expect(ingest.mock.calls).toEqual([
       [items, userId, id, 0, expect.any(Number)],
       [items, userId, id, 0, expect.any(Number)],
     ]);
+  });
+
+  it('keeps the legacy oversized bearer refusal when scoped uploads are enabled', async () => {
+    const id = await seedSession();
+    const oversizedLegacyBearer = `not-a-jwt.${'a'.repeat(9000)}.invalid`;
+    const legacy = await upload(id, oversizedLegacyBearer, null);
+    const optedIn = await upload(id, oversizedLegacyBearer, 'legacy-and-uts');
+
+    expect(optedIn.status).toBe(legacy.status);
+    expect([...optedIn.headers]).toEqual([...legacy.headers]);
+    expect(await optedIn.text()).toBe(await legacy.text());
+  });
+
+  it('does not project delayed personal metadata into an organization session', async () => {
+    const id = await seedSession();
+    const changes = new Map([['title', 'Delayed title']]);
+    await reclassify(id);
+    await applyMetadataChanges(makeEnv(), userId, id, changes, undefined, undefined, undefined, null);
+
+    const [row] = await client.db
+      .select({ title: cli_sessions_v2.title })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, id));
+    expect(row?.title).toBeNull();
   });
 
   it('refuses UTS before internal auth or consuming a valid web ticket', async () => {

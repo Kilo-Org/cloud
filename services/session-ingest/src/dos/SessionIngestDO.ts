@@ -33,6 +33,7 @@ import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
 import type { IngestBatch } from '../types/session-sync';
+import { lockScopedUploadAccess } from '../ingest/scoped-upload';
 import type { SessionDataItem } from '../types/session-sync';
 import {
   getItemIdentity,
@@ -142,6 +143,7 @@ type IngestMetaKey =
   | 'liveSummaryState'
   | 'lastLiveSummaryPersisted'
   | 'lastBriefingExcerptPersisted'
+  | 'scopedUploadOrganizationId'
   | NumericMetaKey
   | ShareInfoMetaKey;
 
@@ -382,8 +384,9 @@ export async function persistLiveSessionColumns(
     lastActivityAtIso?: string;
     liveSummary?: { summary: SessionLiveSummary; atIso: string };
     briefingExcerpt?: { excerpt: BriefingExcerpt; receivedAtIso: string };
-  }
-): Promise<void> {
+  },
+  expectedOrganizationId?: string | null
+): Promise<boolean> {
   const set: {
     total_cost_microdollars?: SQL;
     last_activity_at?: SQL;
@@ -416,14 +419,27 @@ export async function persistLiveSessionColumns(
     set.briefing_excerpt = briefingExcerptUpdate(excerpt, receivedAtIso);
   }
 
-  if (Object.keys(set).length === 0) return;
+  if (Object.keys(set).length === 0) return true;
 
-  await getWorkerDb(connectionString)
-    .update(cli_sessions_v2)
-    .set(set)
-    .where(
-      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
-    );
+  const db = getWorkerDb(connectionString);
+  const update = (writer: Pick<typeof db, 'update'>) =>
+    writer
+      .update(cli_sessions_v2)
+      .set(set)
+      .where(
+        and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
+      );
+  if (expectedOrganizationId === undefined) {
+    await update(db);
+    return true;
+  }
+  return db.transaction(async tx => {
+    if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
+      return false;
+    }
+    await update(tx);
+    return true;
+  });
 }
 
 const INGEST_META_EXTRACTORS: Array<{
@@ -445,7 +461,7 @@ type Changes = Array<{ name: ExtractableMetaKey; value: string | null }>;
 
 export type IngestResult =
   | { accepted: true; changes: Changes; attentionSignals: AttentionSignal[] }
-  | { accepted: false; reason: 'deleted'; changes: never[] };
+  | { accepted: false; reason: 'deleted' | 'scope_changed'; changes: never[] };
 /** How many of the newest message rows to inspect when pairing an idle transition with the assistant turn that just finished. */
 const COMPLETED_MESSAGE_SCAN_LIMIT = 50;
 
@@ -661,6 +677,39 @@ export class SessionIngestDO extends DurableObject<Env> {
     });
   }
 
+  async ingestScoped(
+    payload: IngestBatch,
+    kiloUserId: string,
+    sessionId: string,
+    ingestVersion: number,
+    ingestedAt: number,
+    expectedOrganizationId: string | null,
+    r2References?: Record<string, string>
+  ): Promise<IngestResult> {
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    const result = await db.transaction(async (tx): Promise<IngestResult> => {
+      if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
+        return { accepted: false, reason: 'scope_changed', changes: [] };
+      }
+      const result = await this.ingestBatch(
+        payload,
+        kiloUserId,
+        sessionId,
+        ingestVersion,
+        ingestedAt,
+        r2References,
+        expectedOrganizationId
+      );
+      // Hold authority through the local durable commit, not just the synchronous calls.
+      await this.ctx.storage.sync();
+      return result;
+    });
+    if (!result.accepted && r2References) {
+      await this.env.SESSION_INGEST_R2.delete(Object.values(r2References));
+    }
+    return result;
+  }
+
   async ingest(
     payload: IngestBatch,
     kiloUserId: string,
@@ -669,6 +718,18 @@ export class SessionIngestDO extends DurableObject<Env> {
     ingestedAt?: number,
     r2References?: Record<string, string>
   ): Promise<IngestResult> {
+    return this.ingestBatch(payload, kiloUserId, sessionId, ingestVersion, ingestedAt, r2References);
+  }
+
+  private async ingestBatch(
+    payload: IngestBatch,
+    kiloUserId: string,
+    sessionId: string,
+    ingestVersion: number,
+    ingestedAt?: number,
+    r2References?: Record<string, string>,
+    expectedOrganizationId?: string | null
+  ): Promise<IngestResult> {
     const deletedRow = this.db
       .select({ value: ingestMeta.value })
       .from(ingestMeta)
@@ -676,7 +737,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       .get();
     if (deletedRow?.value === 'true') {
       // Clean up any R2 blobs the caller uploaded for this now-deleted session
-      if (r2References) {
+      if (r2References && expectedOrganizationId === undefined) {
         const keys = Object.values(r2References);
         if (keys.length > 0) {
           await this.env.SESSION_INGEST_R2.delete(keys);
@@ -732,6 +793,12 @@ export class SessionIngestDO extends DurableObject<Env> {
     // storing rows must not leave their contributions missing from the total: a retried batch
     // replaces identical rows, so it moves nothing, and a total that exists is never re-seeded.
     this.ctx.storage.transactionSync(() => {
+      if (expectedOrganizationId !== undefined) {
+        writeIngestMetaIfChanged(this.db, {
+          key: 'scopedUploadOrganizationId',
+          incomingValue: expectedOrganizationId ?? '',
+        });
+      }
       for (const item of payload) {
         const { item_id, item_type } = getItemIdentity(item);
 
@@ -925,6 +992,11 @@ export class SessionIngestDO extends DurableObject<Env> {
             }
           );
         for (const extractor of INGEST_META_EXTRACTORS) {
+          if (
+            expectedOrganizationId !== undefined &&
+            (extractor.key === 'parentId' || extractor.key === 'orgId')
+          )
+            continue;
           if (
             olderThanIncomingStatus &&
             (extractor.key === 'status' ||
@@ -1227,7 +1299,17 @@ export class SessionIngestDO extends DurableObject<Env> {
         (async () => {
           try {
             if (this.isDeleted()) return;
-            await persistLiveSessionColumns(connectionString, kiloUserId, sessionId, columns);
+            const persisted = await persistLiveSessionColumns(
+              connectionString,
+              kiloUserId,
+              sessionId,
+              columns,
+              expectedOrganizationId
+            );
+            if (!persisted) {
+              if (excerptInFlight !== undefined) this.releaseBriefingExcerptInFlight(excerptInFlight);
+              return;
+            }
             if (this.isDeleted()) return;
             if (excerptInFlight !== undefined) {
               // Max-merge, so a slower batch that carried an older excerpt cannot replace the
@@ -1955,6 +2037,9 @@ export class SessionIngestDO extends DurableObject<Env> {
       }
     }
 
+    const scopedOrganization = readIngestMetaValue(this.db, 'scopedUploadOrganizationId');
+    const expectedOrganizationId = scopedOrganization === null ? undefined : scopedOrganization || null;
+
     // Best-effort persist the per-session total cost to Postgres so the session
     // list can surface it. Runs before the O11Y RPC so an analytics failure cannot
     // skip it. Failures are logged and swallowed — must never break metrics emission.
@@ -1962,14 +2047,17 @@ export class SessionIngestDO extends DurableObject<Env> {
     try {
       if (Number.isFinite(metrics.totalCost)) {
         const totalCostMicrodollars = Math.max(0, Math.round(metrics.totalCost * 1_000_000));
-        await persistLiveSessionColumns(
+        const persisted = await persistLiveSessionColumns(
           this.env.HYPERDRIVE.connectionString,
           kiloUserId,
           sessionId,
-          { costMicrodollars: totalCostMicrodollars }
+          { costMicrodollars: totalCostMicrodollars },
+          expectedOrganizationId
         );
+        if (!persisted) return false;
       }
     } catch (error) {
+      if (expectedOrganizationId !== undefined) throw error;
       console.error('SessionIngestDO failed to persist session total cost', {
         errorClass: errorClass(error),
       });
@@ -1982,6 +2070,9 @@ export class SessionIngestDO extends DurableObject<Env> {
       ingestVersion,
       model,
       ...metrics,
+      ...(expectedOrganizationId !== undefined && {
+        organizationId: expectedOrganizationId ?? undefined,
+      }),
     });
 
     if (this.isDeleted()) return false;

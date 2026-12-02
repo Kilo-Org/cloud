@@ -162,7 +162,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
   let token = extractBearerToken(c.req.header('Authorization'));
   const route = c.get('utsRoute');
-  if (route !== undefined) {
+  if (route !== undefined && (route !== 'ingest' || (token && isUtsFamily(token)))) {
     const ctx = requestContext(c);
     const decision = await userGate.decide(token, userBearerEnv(c.env), route, promise =>
       ctx?.waitUntil(promise)

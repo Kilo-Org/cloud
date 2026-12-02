@@ -23,15 +23,8 @@ import {
   isEligibleForRemoteSessionAttention,
 } from './remote-session-notifications';
 import { resolveAccessibleKiloSession } from './services/session-access';
-
-export interface IngestQueueMessage {
-  r2Key: string;
-  kiloUserId: string;
-  sessionId: string;
-  expectedOrganizationId?: string | null;
-  ingestVersion: number;
-  ingestedAt: number;
-}
+import { decodeIngestQueueMessage, type IngestQueueMessage } from './ingest/queue-message';
+import { stripScopedUploadMutations } from './ingest/scoped-upload';
 
 export const QUEUE_RETRY_DELAY_SECONDS = 5 * 60;
 
@@ -71,7 +64,19 @@ async function processMessage(
       mergedAttentionSignals
     );
     if (accepted) {
-      await applyMetadataChanges(env, msg.kiloUserId, msg.sessionId, mergedChanges, ctx);
+      await applyMetadataChanges(
+        env,
+        msg.kiloUserId,
+        msg.sessionId,
+        mergedChanges,
+        ctx,
+        ...(msg.expectedOrganizationId === undefined
+          ? ([] as const)
+          : ([undefined, undefined, msg.expectedOrganizationId] as const))
+      );
+    } else if (msg.expectedOrganizationId !== undefined) {
+      await env.SESSION_INGEST_R2.delete(msg.r2Key);
+      return;
     }
   } catch (err) {
     // An earlier chunk may have committed to the DO before a later chunk (or the
@@ -331,7 +336,17 @@ function createIngestChunker(
     const ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, IngestResult>(
       () => getSessionIngestDO(env, { kiloUserId, sessionId }),
       async stub =>
-        stub.ingest(items, kiloUserId, sessionId, ingestVersion, ingestedAt, r2References),
+        msg.expectedOrganizationId === undefined
+          ? stub.ingest(items, kiloUserId, sessionId, ingestVersion, ingestedAt, r2References)
+          : stub.ingestScoped(
+              items,
+              kiloUserId,
+              sessionId,
+              ingestVersion,
+              ingestedAt,
+              msg.expectedOrganizationId,
+              r2References
+            ),
       'SessionIngestDO.ingest'
     );
     if (ingestResult.accepted === false) {
@@ -357,9 +372,7 @@ function createIngestChunker(
     }
 
     const item = parsed.data;
-    if (msg.expectedOrganizationId !== undefined && item.type === 'kilo_meta') {
-      delete item.data.orgId;
-    }
+    if (msg.expectedOrganizationId !== undefined) stripScopedUploadMutations(item);
     const { item_id } = getItemIdentity(item);
 
     const itemDataJson = JSON.stringify(item.data);
@@ -413,7 +426,8 @@ function createIngestChunker(
     }
 
     if (offloadToR2) {
-      const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${ingestedAt}`;
+      const retrySuffix = msg.expectedOrganizationId === undefined ? '' : `/${crypto.randomUUID()}`;
+      const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${ingestedAt}${retrySuffix}`;
       const staged = await withDORetry(
         () => getSessionIngestDO(env, { kiloUserId, sessionId }),
         async stub => {
@@ -631,25 +645,31 @@ async function dispatchRemoteSessionAttentionSignals(
 }
 
 export async function queue(
-  batch: MessageBatch<IngestQueueMessage>,
+  batch: MessageBatch<unknown>,
   env: Env,
   ctx: ExecutionContext
 ): Promise<void> {
   for (const msg of batch.messages) {
+    const message = decodeIngestQueueMessage(msg.body);
+    if (message === null) {
+      console.error('Invalid session ingest queue message');
+      msg.ack();
+      continue;
+    }
     try {
-      await processMessage(env, msg.body, ctx);
+      await processMessage(env, message, ctx);
       msg.ack();
     } catch (err) {
       if (err instanceof MalformedIngestPayloadError) {
         console.error(
           'Staged ingest object is not parseable JSON; object removed and message acknowledged',
           {
-            r2Key: msg.body.r2Key,
-            sessionId: msg.body.sessionId,
+            r2Key: message.r2Key,
+            sessionId: message.sessionId,
             error: err.message,
           }
         );
-        await deleteStagedObject(env, msg.body.r2Key);
+        await deleteStagedObject(env, message.r2Key);
         msg.ack();
         continue;
       }
@@ -660,8 +680,8 @@ export async function queue(
       // The staging bucket's lifecycle policy bounds how long an abandoned
       // object stays.
       console.error('Queue message processing failed, will retry', {
-        r2Key: msg.body.r2Key,
-        sessionId: msg.body.sessionId,
+        r2Key: message.r2Key,
+        sessionId: message.sessionId,
         attempts: msg.attempts,
         error: err instanceof Error ? err.message : String(err),
       });

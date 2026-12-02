@@ -20,6 +20,7 @@ import {
 import { readBoundedStream } from './bounded-stream-reader';
 import { parseDirectIngestConfig, selectDirectIngestUser } from './direct-ingest-rollout';
 import { applyMetadataChanges } from './metadata';
+import { stripScopedUploadMutations } from './scoped-upload';
 import {
   StageAndEnqueueError,
   stageAndEnqueue,
@@ -307,7 +308,7 @@ export async function handleDirectIngestRequest(
 
   if (request.expectedOrganizationId !== undefined) {
     for (const item of validation.items) {
-      if (item.type === 'kilo_meta') delete item.data.orgId;
+      stripScopedUploadMutations(item);
     }
   }
 
@@ -320,13 +321,22 @@ export async function handleDirectIngestRequest(
           sessionId: request.sessionId,
         }),
       async stub =>
-        stub.ingest(
-          validation.items,
-          request.kiloUserId,
-          request.sessionId,
-          request.ingestVersion,
-          request.ingestedAt
-        ),
+        request.expectedOrganizationId === undefined
+          ? stub.ingest(
+              validation.items,
+              request.kiloUserId,
+              request.sessionId,
+              request.ingestVersion,
+              request.ingestedAt
+            )
+          : stub.ingestScoped(
+              validation.items,
+              request.kiloUserId,
+              request.sessionId,
+              request.ingestVersion,
+              request.ingestedAt,
+              request.expectedOrganizationId
+            ),
       'SessionIngestDO.ingest.direct',
       { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
     );
@@ -462,7 +472,10 @@ async function runMetadataProjection(
     request.kiloUserId,
     request.sessionId,
     new Map(changes.map(change => [change.name, change.value])),
-    request.executionContext
+    request.executionContext,
+    ...(request.expectedOrganizationId === undefined
+      ? ([] as const)
+      : ([undefined, undefined, request.expectedOrganizationId] as const))
   ).catch(error => {
     console.error({
       event: 'direct_ingest_metadata_error',

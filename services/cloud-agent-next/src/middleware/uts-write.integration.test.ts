@@ -1,4 +1,7 @@
 import { trpcServer } from '@hono/trpc-server';
+import type * as DbClientModule from '@kilocode/db/client';
+import type * as UserTokenAuthModule from '@kilocode/worker-utils/kilo-token-auth';
+import type * as SessionAccessModule from '@kilocode/worker-utils/cloud-agent-session-access';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +11,9 @@ import type { HonoContext } from '../hono-context.js';
 import { router } from '../router/auth.js';
 import { createSessionExecutionV2Handlers } from '../router/handlers/session-execution.js';
 import { createSessionQuestionHandlers } from '../router/handlers/session-questions.js';
+import type * as QueueMessageModule from '../session/queue-message.js';
+import type * as ModelPreflightModule from '../session/model-preflight.js';
+import type * as SessionMetadataModule from '../session/metadata.js';
 import type { Env } from '../types.js';
 
 const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -23,15 +29,15 @@ const { enqueue, initiate, answer } = vi.hoisted(() => ({
 }));
 
 vi.mock('@kilocode/db/client', async importOriginal => ({
-  ...(await importOriginal<typeof import('@kilocode/db/client')>()),
+  ...(await importOriginal<typeof DbClientModule>()),
   getWorkerDb: vi.fn(),
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
-  ...(await importOriginal<typeof import('@kilocode/worker-utils/kilo-token-auth')>()),
+  ...(await importOriginal<typeof UserTokenAuthModule>()),
   findKiloUserPepper: vi.fn(async () => ({ pepper: null, blocked: false })),
 }));
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOriginal => ({
-  ...(await importOriginal<typeof import('@kilocode/worker-utils/cloud-agent-session-access')>()),
+  ...(await importOriginal<typeof SessionAccessModule>()),
   queryAccessibleCloudAgentSession: vi.fn(async (_db, input) => {
     if (input.kiloUserId !== USER) return null;
     if (input.cloudAgentSessionId === SESSION_A)
@@ -42,7 +48,7 @@ vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOrigina
   }),
 }));
 vi.mock('../session/queue-message.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('../session/queue-message.js')>()),
+  ...(await importOriginal<typeof QueueMessageModule>()),
   preflightAndQueuePromptMessage: enqueue,
   preflightRuntimeAuthorizationRecovery: vi.fn(),
 }));
@@ -51,11 +57,11 @@ vi.mock('../session/prepared-session-admission.js', () => ({
   admitPreparedInitialMessage: initiate,
 }));
 vi.mock('../session/model-preflight.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('../session/model-preflight.js')>()),
+  ...(await importOriginal<typeof ModelPreflightModule>()),
   preflightPreparedInitialPromptModel: vi.fn(),
 }));
 vi.mock('../session/metadata.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('../session/metadata.js')>()),
+  ...(await importOriginal<typeof SessionMetadataModule>()),
   fetchSessionMetadata: vi.fn(async () => ({})),
 }));
 vi.mock('../session/answer-admission.js', () => ({ answerWithAdmission: answer }));

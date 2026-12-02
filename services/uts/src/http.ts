@@ -204,12 +204,21 @@ export async function handleRequest(
   }
   const secrets = requestSecrets(env, config, ctx);
   const oauth = oauthService(env, ctx, config, mint, secrets);
-  if (pathname === UTS_KILOCLAW_ACCESS_ISSUE_PATH || pathname === UTS_KILOCLAW_ACCESS_CONSUME_PATH) {
+  if (
+    pathname === UTS_KILOCLAW_ACCESS_ISSUE_PATH ||
+    pathname === UTS_KILOCLAW_ACCESS_CONSUME_PATH
+  ) {
     if (env.UTS_KILOCLAW_ACCESS_TICKETS !== 'on') return jsonResponse({ error: 'not_found' }, 404);
     const binding = identityStoreBinding(env);
     if (binding.kind !== 'ready') return temporarilyUnavailable();
     if (pathname === UTS_KILOCLAW_ACCESS_CONSUME_PATH) {
-      return consumeKiloClawAccessTicket(request, config.environment, mint.serviceTokens, binding.connectionString, ctx);
+      return consumeKiloClawAccessTicket(
+        request,
+        config.environment,
+        mint.serviceTokens,
+        binding.connectionString,
+        ctx
+      );
     }
     if (oauth.kind !== 'ready') return webClientUnavailable();
     return issueKiloClawAccessTicket(request, oauth.deps.web, binding.connectionString, ctx);

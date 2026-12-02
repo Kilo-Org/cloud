@@ -6,10 +6,16 @@ export const UTS_KILOCLAW_ACCESS_CONSUME_SCOPE = 'uts:kiloclaw-access.consume';
 export const UTS_KILOCLAW_ACCESS_TTL_SECONDS = 60;
 
 const ticket = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
-const gatewayHost = z.string().max(253).refine(host => {
-  if (!URL.canParse(`http://${host}`)) return false;
-  return new URL(`http://${host}`).host === host;
-});
+const gatewayHost = z
+  .string()
+  .max(253)
+  .refine(host => {
+    try {
+      return new URL(`http://${host}`).host === host;
+    } catch {
+      return false;
+    }
+  });
 
 export const KiloClawAccessTargetSchema = z.strictObject({
   instance_id: z.uuid(),

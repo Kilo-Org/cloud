@@ -11,7 +11,10 @@ import { SignJWT, generateKeyPair } from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { TestDatabase, insertAccount, insertBrowserSession } from './harness';
-import { consumeKiloClawAccessTicket, issueKiloClawAccessTicket } from '../../src/tickets/kiloclaw-access';
+import {
+  consumeKiloClawAccessTicket,
+  issueKiloClawAccessTicket,
+} from '../../src/tickets/kiloclaw-access';
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -59,7 +62,6 @@ async function fixture(org: string | null = null): Promise<TicketFixture> {
     environment: 'development',
   };
 }
-
 
 async function issue(t: TicketFixture) {
   const { rows } = await app.query<{ outcome: string }>(
@@ -131,8 +133,9 @@ it('refuses expired and ended-session tickets and deletes expired storage', asyn
     [expired.hash]
   );
   expect(await consume(expired)).toBe(false);
-  expect((await app.query('SELECT * FROM uts.maintain_kiloclaw_access_tickets()')).rows)
-    .toMatchObject([{ kind: 'kiloclaw_access_tickets', deleted: 1 }]);
+  expect(
+    (await app.query('SELECT * FROM uts.maintain_kiloclaw_access_tickets()')).rows
+  ).toMatchObject([{ kind: 'kiloclaw_access_tickets', deleted: 1 }]);
   await owner.query('DELETE FROM uts.browser_sessions WHERE id = $1', [t.session]);
   expect(await consume(t)).toBe(false);
 });
@@ -151,22 +154,39 @@ it('issues through a signed assertion and consumes only under the exact gateway 
   const wait: Promise<unknown>[] = [];
   const context = { waitUntil: (work: Promise<unknown>) => void wait.push(work) };
   const connection = db.url('uts_app_a');
-  const deps = { keys: async () => ({ status: 'ready' as const, keys }), config, now: Date.now, windows: new Map() };
+  const deps = {
+    keys: async () => ({ status: 'ready' as const, keys }),
+    config,
+    now: Date.now,
+    windows: new Map(),
+  };
   async function mint(audience: string) {
     const now = Math.floor(Date.now() / 1000);
-    const assertion = await new SignJWT({ iss: 'kilo-web', sub: 'kilo-web', aud: audience, iat: now, exp: now+60, jti: randomUUID() })
+    const assertion = await new SignJWT({
+      iss: 'kilo-web',
+      sub: 'kilo-web',
+      aud: audience,
+      iat: now,
+      exp: now + 60,
+      jti: randomUUID(),
+    })
       .setProtectedHeader({ alg: 'EdDSA', kid: 'fixture' })
       .sign(privateKey);
-    return issueKiloClawAccessTicket(new Request(issueUrl, {
-      method: 'POST',
-      body: new URLSearchParams({
-        client_assertion: assertion,
-        client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
-        session_handle: handle,
-        instance_id: t.instance,
-        host: t.host,
+    return issueKiloClawAccessTicket(
+      new Request(issueUrl, {
+        method: 'POST',
+        body: new URLSearchParams({
+          client_assertion: assertion,
+          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+          session_handle: handle,
+          instance_id: t.instance,
+          host: t.host,
+        }),
       }),
-    }), deps, connection, context);
+      deps,
+      connection,
+      context
+    );
   }
 
   expect((await mint(`${config.endpoints.issuer}/token`)).status).toBe(401);
@@ -177,12 +197,24 @@ it('issues through a signed assertion and consumes only under the exact gateway 
   function redeem(workload: string) {
     const request = new Request(`${config.endpoints.issuer}${UTS_KILOCLAW_ACCESS_CONSUME_PATH}`, {
       method: 'POST',
-      body: JSON.stringify({ ticket, instance_id: t.instance, host: t.host, org: null, user_id: t.account }),
+      body: JSON.stringify({
+        ticket,
+        instance_id: t.instance,
+        host: t.host,
+        org: null,
+        user_id: t.account,
+      }),
     });
-    return consumeKiloClawAccessTicket(request, config.environment, async (_auth, scope) => {
-      expect(scope).toBe(UTS_KILOCLAW_ACCESS_CONSUME_SCOPE);
-      return { status: 'verified', workload };
-    }, connection, context);
+    return consumeKiloClawAccessTicket(
+      request,
+      config.environment,
+      async (_auth, scope) => {
+        expect(scope).toBe(UTS_KILOCLAW_ACCESS_CONSUME_SCOPE);
+        return { status: 'verified', workload };
+      },
+      connection,
+      context
+    );
   }
   expect((await redeem('web')).status).toBe(403);
   expect((await redeem('kiloclaw')).status).toBe(204);

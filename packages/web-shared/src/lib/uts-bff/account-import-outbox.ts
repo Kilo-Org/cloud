@@ -201,7 +201,9 @@ export async function claimUtsImport(
 
 type Status = typeof outbox.$inferSelect.status;
 type RemoteRefusal = Extract<AccountImportAnswer, { outcome: 'refused' }>['error'];
-export type UtsImportConflict = Exclude<RemoteRefusal, 'stale' | 'deleted'>;
+export type UtsImportConflict =
+  | Exclude<RemoteRefusal, 'stale' | 'deleted'>
+  | `needs_reconciliation:${string}`;
 export type UtsImportSettlement =
   | { status: 'completed'; reason: 'imported' | 'already_imported'; sourceVersion?: number }
   | { status: 'deleted'; reason: 'deleted' | 'account_missing' | 'account_deleted' }

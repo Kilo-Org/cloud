@@ -5,6 +5,7 @@ import {
   UTS_AUTHORITY_ENROLLMENT_PATH,
   UTS_AUTHORITY_IMPORT_ADMISSION_PATH,
   UTS_AUTHORITY_IMPORT_FINALIZATION_PATH,
+  UTS_AUTHORITY_IMPORT_RECEIPT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_TOKEN_PATH,
   UTS_PAT_PROBE_PATH,
@@ -268,7 +269,8 @@ export async function handleRequest(
         : null,
     importEnrollment:
       pathname === UTS_AUTHORITY_IMPORT_ADMISSION_PATH ||
-      pathname === UTS_AUTHORITY_IMPORT_FINALIZATION_PATH
+      pathname === UTS_AUTHORITY_IMPORT_FINALIZATION_PATH ||
+      pathname === UTS_AUTHORITY_IMPORT_RECEIPT_PATH
         ? enrollmentImportHandler(env, ctx, config)
         : null,
     bulkRequested: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',

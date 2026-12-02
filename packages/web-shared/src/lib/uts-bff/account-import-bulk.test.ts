@@ -995,6 +995,43 @@ it('shares the temporary SSO classification with the drain', () => {
   expect(isDeferredUtsImportSource('sso_policy_misconfigured')).toBe(true);
 });
 
+it('parks an unresolved receipt for reconciliation after bounded retries', async () => {
+  const restore = enableAdmission();
+  try {
+    await db.insert(authorityVersions).values({
+      stream: 'user',
+      subject: ids[0],
+      source_version: 7,
+      hold_required: true,
+      enrolled_epoch: randomUUID(),
+    });
+    const subjects = await keyUtsImportSubjects([ids[0]]);
+    await db.transaction(tx => admitUtsImportPage(tx, subjects));
+    await db.update(outbox).set({ attempts: 3 }).where(eq(outbox.user_id, ids[0]));
+    await setUtsBulkImportMode({ ...live, startsPerSecond: 500 });
+    const send: UtsBulkSend = async ({ accounts }, beforeStart, signal) => {
+      if ((await beforeStart(signal)) === null) return { kind: 'not_started' };
+      return {
+        kind: 'answered',
+        retryAfterMs: 0,
+        answer: {
+          results: accounts.map(({ app_user_id }) => ({
+            app_user_id,
+            outcome: 'refused',
+            error: 'enrollment_not_admitted',
+          })),
+        },
+      };
+    };
+    expect(await runUtsBulkImport(live, send, deadline())).toMatchObject({ conflict_count: 1 });
+    const [row] = await db.select().from(outbox).where(eq(outbox.user_id, ids[0]));
+    expect(row.status).toBe('conflict');
+    expect(row.last_outcome).toMatch(/^needs_reconciliation:[a-f0-9]{64}$/);
+  } finally {
+    restore.restore();
+  }
+});
+
 it('keeps a committed import queued when its Web source advances in flight', async () => {
   const restore = jest.replaceProperty(process, 'env', {
     ...process.env,

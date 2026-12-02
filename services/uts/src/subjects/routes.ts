@@ -30,6 +30,7 @@ import {
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
   UTS_AUTHORITY_IMPORT_ADMISSION_PATH,
   UTS_AUTHORITY_IMPORT_FINALIZATION_PATH,
+  UTS_AUTHORITY_IMPORT_RECEIPT_PATH,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_WORKLOADS,
@@ -125,7 +126,7 @@ type Route =
   | { kind: 'organization_hold' }
   | { kind: 'enrollment' }
   | { kind: 'bootstrap' }
-  | { kind: 'import_enrollment'; action: 'admission' | 'finalization' }
+  | { kind: 'import_enrollment'; action: 'admission' | 'finalization' | 'receipt' }
   | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
@@ -143,6 +144,8 @@ function routeOf(pathname: string): Route | null {
     return { kind: 'import_enrollment', action: 'admission' };
   if (pathname === UTS_AUTHORITY_IMPORT_FINALIZATION_PATH)
     return { kind: 'import_enrollment', action: 'finalization' };
+  if (pathname === UTS_AUTHORITY_IMPORT_RECEIPT_PATH)
+    return { kind: 'import_enrollment', action: 'receipt' };
   if (pathname === BULK_HEARTBEAT_PATH || pathname === BULK_READINESS_PATH) {
     return { kind: 'readiness', heartbeat: pathname === BULK_HEARTBEAT_PATH };
   }

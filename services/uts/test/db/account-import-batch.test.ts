@@ -11,6 +11,7 @@ import {
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_IMPORT_ADMISSION_PATH,
+  UTS_AUTHORITY_IMPORT_RECEIPT_PATH,
   UTS_AUTHORITY_SCOPE,
   UTS_ENDPOINTS,
   validateAccountImportBatchAnswer,
@@ -326,6 +327,47 @@ it('requires a scoped Web signature, current mailbox/heartbeat qualification and
     },
   });
   expect(await present([item])).toEqual([]);
+});
+
+it('serves an import receipt to the Web caller only', async () => {
+  const item = snapshot();
+  await admitted([item]);
+  const body = JSON.stringify({ subject: item.app_user_id });
+  const receiptDeps = {
+    ...deps,
+    importEnrollment: enrollmentImportHandler(env, context, config),
+  };
+  expect(
+    (
+      await route(
+        await signedBody(UTS_AUTHORITY_IMPORT_RECEIPT_PATH, body, UTS_ACCOUNT_IMPORT_SCOPE, {
+          caller: 'o11y',
+        }),
+        receiptDeps
+      )
+    ).status
+  ).toBe(403);
+  expect(
+    await route(
+      await signedBody(UTS_AUTHORITY_IMPORT_RECEIPT_PATH, body, UTS_ACCOUNT_IMPORT_SCOPE),
+      receiptDeps
+    )
+  ).toMatchObject({
+    status: 200,
+    body: { subject: item.app_user_id, applied: false },
+  });
+  expect(
+    (
+      await route(
+        await signedBody(
+          UTS_AUTHORITY_IMPORT_RECEIPT_PATH,
+          JSON.stringify({ subject: randomUUID() }),
+          UTS_ACCOUNT_IMPORT_SCOPE
+        ),
+        receiptDeps
+      )
+    ).status
+  ).toBe(404);
 });
 
 it('refuses an unadmitted single import while Gate 3 is on', async () => {

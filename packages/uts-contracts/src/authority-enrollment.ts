@@ -137,6 +137,20 @@ export type AuthorityEnrollmentRefusal = z.infer<typeof AuthorityEnrollmentRefus
 
 export const UTS_AUTHORITY_IMPORT_ADMISSION_PATH = `${UTS_AUTHORITY_PATH_PREFIX}enrollment/import-admission`;
 export const UTS_AUTHORITY_IMPORT_FINALIZATION_PATH = `${UTS_AUTHORITY_PATH_PREFIX}enrollment/import-finalization`;
+export const UTS_AUTHORITY_IMPORT_RECEIPT_PATH = `${UTS_AUTHORITY_PATH_PREFIX}enrollment/import-receipt`;
+export const AuthorityImportReceiptRequestSchema = z.strictObject({
+  subject: AuthorityEnrollmentSubjectSchema,
+});
+export const AuthorityImportReceiptSchema = z.strictObject({
+  subject: AuthorityEnrollmentSubjectSchema,
+  epoch: z.uuid(),
+  sourceVersion: SourceVersionSchema,
+  snapshotDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .nullable(),
+  applied: z.boolean(),
+});
 
 const ImportAdmissionReference = z.strictObject({
   epoch: z.uuid(),

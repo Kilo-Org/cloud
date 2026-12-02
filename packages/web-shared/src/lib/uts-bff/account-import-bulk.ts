@@ -321,7 +321,7 @@ export async function runUtsBulkImport(
       }
       if (delivery.kind === 'answered') {
         const answers = new Map(delivery.answer.results.map(row => [row.app_user_id, row]));
-        for (const { claim, version } of chunk) {
+        for (const { claim, version, admission } of chunk) {
           const answer = answers.get(claim.userId);
           if (!answer) throw new Error('Incomplete Web UTS bulk receipt');
           let settlement: UtsImportSettlement;
@@ -341,11 +341,16 @@ export async function runUtsBulkImport(
               const { error } = answer;
               settlement =
                 error === 'enrollment_not_admitted'
-                  ? {
-                      status: 'pending',
-                      reason: 'authority_work_pending',
-                      retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
-                    }
+                  ? admission && claim.attempts >= 3
+                    ? {
+                        status: 'conflict',
+                        reason: `needs_reconciliation:${admission.snapshotDigest}`,
+                      }
+                    : {
+                        status: 'pending',
+                        reason: 'authority_work_pending',
+                        retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
+                      }
                   : error === 'stale'
                     ? {
                         status: 'pending',

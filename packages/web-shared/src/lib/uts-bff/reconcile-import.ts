@@ -19,11 +19,12 @@ export async function reconcileUtsBulkImport(subject: string) {
     .from(outbox)
     .where(parked);
   if (!row?.record) return { outcome: 'not_parked' } as const;
+  const { record } = row;
 
   const answer = await readUtsImportReceipt(subject).catch(() => null);
   if (answer === null) return { outcome: 'unavailable' } as const;
   const receipt = answer.kind === 'present' ? answer.receipt : null;
-  if (receipt?.applied && encodeUtsBulkDispatch(receipt) !== row.record) {
+  if (receipt?.applied && encodeUtsBulkDispatch(receipt) !== record) {
     return { outcome: 'mismatch' } as const;
   }
 
@@ -49,7 +50,7 @@ export async function reconcileUtsBulkImport(subject: string) {
         and(
           parked,
           eq(outbox.subject_key, row.key),
-          eq(outbox.last_outcome, row.record),
+          eq(outbox.last_outcome, record),
           eq(outbox.attempts, row.attempts)
         )
       );

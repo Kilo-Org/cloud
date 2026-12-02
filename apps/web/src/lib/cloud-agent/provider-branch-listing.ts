@@ -698,7 +698,9 @@ async function getGitHubBranchHead(
     let ipAllowListDenied = false;
     for (const integration of candidates) {
       try {
-        return await call(integration);
+        const head = await call(integration);
+        if (ipAllowListDenied && 'missing' in head) break;
+        return head;
       } catch (error) {
         if (isGitHubRateLimitError(error)) {
           rateLimitError ??= error;

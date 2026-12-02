@@ -907,6 +907,53 @@ describe('getProviderBranchHead (organization github installations)', () => {
     ).resolves.toEqual({ sha: 'b'.repeat(40) });
   });
 
+  it('reports the IP allow-list denial when the fallback installation gets a 404', async () => {
+    mockFetchGitHubBranchHead
+      .mockRejectedValueOnce(githubRefusal(403, githubIpAllowListResponse))
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      getProviderBranchHead({
+        platform: 'github',
+        userId: 'user_1',
+        organizationId: 'org_1',
+        repositoryFullName: 'octocat/hello',
+        branch: 'feat',
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'The GitHub organization IP allow list blocks Kilo from reading this branch. Ask a GitHub organization administrator to review the allow list.',
+    });
+    expect(mockFetchGitHubBranchHead).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ installationId: 'install_first' })
+    );
+    expect(mockFetchGitHubBranchHead).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ installationId: 'install_second' })
+    );
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['{"event":"cloud_agent.github_branch_head_denied","reason":"github_ip_allow_list"}'],
+    ]);
+  });
+
+  it('reports a missing branch without an IP allow-list denial', async () => {
+    mockFetchGitHubBranchHead.mockResolvedValueOnce(null);
+
+    await expect(
+      getProviderBranchHead({
+        platform: 'github',
+        userId: 'user_1',
+        organizationId: 'org_1',
+        repositoryFullName: 'octocat/hello',
+        branch: 'feat',
+      })
+    ).resolves.toEqual({ missing: true });
+    expect(mockFetchGitHubBranchHead).toHaveBeenCalledTimes(1);
+    expect(mockLogExceptInTest).not.toHaveBeenCalled();
+  });
+
   it('reports an IP allow-list denial when no installation can read the repository', async () => {
     mockFetchGitHubBranchHead
       .mockRejectedValueOnce(githubRefusal(403, githubIpAllowListResponse))

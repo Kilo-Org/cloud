@@ -46,12 +46,12 @@ export async function warmStsVerifier(): Promise<void> {
   await hono.request(
     'https://bench.example.com/admin/runs',
     { headers: { authorization: `Bearer ${await stsBearer('GET', '/admin/runs')}` } },
-    STS_ENV as unknown as Env,
+    STS_ENV,
     {
       waitUntil() {},
       passThroughOnException() {},
       props: {},
-    } as unknown as ExecutionContext
+    }
   );
 }
 

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { User } from '@kilocode/db/schema';
-import type { CustomLlmCredentials, CustomLlmDefinition } from '@kilocode/db/schema-types';
+import type { StoredCustomLlmCredentials, CustomLlmDefinition } from '@kilocode/db/schema-types';
 import { getProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
 import { onlyRoute } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
@@ -28,11 +28,11 @@ const definition: CustomLlmDefinition = {
   organization_ids: [ORG_ID],
 };
 
-async function insertCustomLlm(credentials: CustomLlmCredentials) {
+async function insertCustomLlm(credentials: StoredCustomLlmCredentials) {
   await insertCustomLlmForTest(
     PUBLIC_ID,
     definition,
-    testCustomLlmCredentialsEnvelope(credentials)
+    testCustomLlmCredentialsEnvelope(JSON.stringify(credentials))
   );
 }
 

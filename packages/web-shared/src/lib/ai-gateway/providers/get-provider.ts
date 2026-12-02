@@ -81,7 +81,7 @@ import { getSupportedReasoningEfforts } from '@kilocode/web-shared/lib/ai-gatewa
 import {
   ReasoningDetailsTransform,
   ReasoningEffortSchema,
-  type CustomLlmCredentials,
+  type StoredCustomLlmCredentials,
   type CustomPricingTiers,
 } from '@kilocode/db/schema-types';
 import {
@@ -357,7 +357,7 @@ async function isEligibleForCustomLlm(
 }
 
 async function resolveCustomLlmAuth(
-  credentials: CustomLlmCredentials
+  credentials: StoredCustomLlmCredentials
 ): Promise<DirectUpstreamAuth> {
   switch (credentials.type) {
     case 'api_key':

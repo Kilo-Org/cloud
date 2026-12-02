@@ -1,7 +1,7 @@
 import { AdmitExportSchema, DownloadRequestSchema } from './contracts';
 import type { ExportEnv } from './worker';
 import type { ExportQueueMessage } from './contracts';
-import type { StateDb } from './databases';
+import { dispatchExport } from './dispatch';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { createR2Client } from '@kilocode/worker-utils/r2-client';
 import { verifyKiloToken } from '@kilocode/worker-utils/kilo-token';
@@ -92,7 +92,7 @@ function downloadExpiration(objectExpiresAt: string, now: number = Date.now()) {
  * the feed is down, or 500 for an unknown mode.
  */
 type Authentication =
-  | { status: 'authenticated'; userId: string; personalDispatchOnly?: true }
+  | { status: 'authenticated'; userId: string; utsDispatchJti?: string }
   | { status: 'unauthorized' }
   | { status: 'unavailable' }
   | { status: 'refused'; response: Response };
@@ -219,7 +219,7 @@ async function authenticatedUserId(
     }
   }
   return decision.kind === 'uts' && route === 'dispatch'
-    ? { status: 'authenticated', userId, personalDispatchOnly: true }
+    ? { status: 'authenticated', userId, utsDispatchJti: decision.claims.jti }
     : { status: 'authenticated', userId };
 }
 
@@ -233,7 +233,8 @@ async function admitDispatchTarget(
   env: ExportEnv,
   ctx: SecretsExecutionContext | undefined,
   message: ExportQueueMessage,
-  kiloUserId: string
+  kiloUserId: string,
+  utsJti: string
 ): Promise<'match' | 'mismatch' | 'unavailable'> {
   let secret: string;
   try {
@@ -245,38 +246,11 @@ async function admitDispatchTarget(
     token: request.headers.get(EXPORT_DISPATCH_TARGET_HEADER),
     secret,
     kiloUserId,
+    utsJti,
     exportId: message.exportId,
     generation: message.generation,
   });
   return matched ? 'match' : 'mismatch';
-}
-
-async function dispatchExport(
-  message: ExportQueueMessage,
-  caller: { kind: 'user'; kiloUserId: string; personalOnly?: true } | { kind: 'service' },
-  state: Pick<StateDb, 'claimOutboxGeneration' | 'releaseOutboxClaim'>,
-  queue: Pick<Queue<ExportQueueMessage>, 'send'>
-): Promise<'accepted' | 'not_found' | 'unavailable'> {
-  // One atomic claim carries the owner, the subject kind, the exact generation and the pending
-  // status. A claim that loses to a concurrent request, a stale generation or another account
-  // never reaches the queue, so the check and the send are one decision.
-  if (
-    !(await state.claimOutboxGeneration({
-      exportId: message.exportId,
-      generation: message.generation,
-      operation: 'generate',
-      caller,
-    }))
-  )
-    return 'not_found';
-  try {
-    await queue.send(message);
-  } catch {
-    // The send never left: put the row back so the scheduled sender retries it.
-    await state.releaseOutboxClaim(message.exportId, message.generation);
-    return 'unavailable';
-  }
-  return 'accepted';
 }
 
 async function readJson(request: Request): Promise<unknown> {
@@ -356,13 +330,13 @@ export default {
           });
           return Response.json({ error: 'Invalid export dispatch' }, { status: 400 });
         }
+        const utsJti = authentication.utsDispatchJti;
         const target =
-          authentication.personalDispatchOnly === true
-            ? await admitDispatchTarget(request, env, ctx, parsed.data, kiloUserId)
-            : 'match';
+          utsJti === undefined
+            ? 'match'
+            : await admitDispatchTarget(request, env, ctx, parsed.data, kiloUserId, utsJti);
         if (target !== 'match') {
-          // A user proof names its owner only; the target binding is what makes it authorize one
-          // export and generation. Refuse before any state is read.
+          // A target is valid only for this bearer and body. Refuse before reading state.
           logExportEvent('warn', 'export_dispatch_target_refused', {
             exportId: parsed.data.exportId,
             generation: parsed.data.generation,
@@ -379,9 +353,9 @@ export default {
         const state = createStateDb(env.PRIMARY_STATE_DB);
         const dispatched = await dispatchExport(
           parsed.data,
-          authentication.personalDispatchOnly === true
-            ? { kind: 'user', kiloUserId, personalOnly: true }
-            : { kind: 'user', kiloUserId },
+          utsJti === undefined
+            ? { kind: 'user', kiloUserId }
+            : { kind: 'user', kiloUserId, personalOnly: true },
           state,
           env.EXPORT_QUEUE
         );
@@ -518,4 +492,4 @@ export default {
   },
 } satisfies ExportedHandler<ExportEnv>;
 
-export const __test__ = { downloadExpiration, readJson, authenticatedUserId, dispatchExport };
+export const __test__ = { downloadExpiration, readJson, authenticatedUserId };

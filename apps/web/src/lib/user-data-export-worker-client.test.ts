@@ -269,6 +269,7 @@ describe('personal export download from a UTS browser session', () => {
       expect(jwt.decode(targetHeader ?? '')).toMatchObject({
         aud: EXPORT_DISPATCH_TARGET_AUDIENCE,
         kiloUserId: userId,
+        utsJti: jti,
         exportId,
         generation: 7,
       });

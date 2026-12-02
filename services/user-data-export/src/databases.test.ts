@@ -14,10 +14,11 @@ beforeEach(() => execute.mockReset());
 
 it('claims one generation with the owner, subject kind and pending status in the same statement', async () => {
   const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
+  const claim = { id: 'outbox-id', version: 'fixture-version' };
   execute
     .mockResolvedValueOnce({ rows: [] })
-    .mockResolvedValueOnce({ rows: [{ id: 'outbox-id' }] })
-    .mockResolvedValueOnce({ rows: [{ id: 'outbox-id' }] })
+    .mockResolvedValueOnce({ rows: [claim] })
+    .mockResolvedValueOnce({ rows: [claim] })
     .mockResolvedValueOnce({ rows: [] });
 
   await expect(
@@ -27,7 +28,7 @@ it('claims one generation with the owner, subject kind and pending status in the
       operation: 'generate',
       caller: { kind: 'user', kiloUserId: 'owner-id', personalOnly: true },
     })
-  ).resolves.toBe(false);
+  ).resolves.toBeNull();
   await expect(
     state.claimOutboxGeneration({
       exportId: 'export-id',
@@ -35,7 +36,7 @@ it('claims one generation with the owner, subject kind and pending status in the
       operation: 'generate',
       caller: { kind: 'user', kiloUserId: 'owner-id', personalOnly: true },
     })
-  ).resolves.toBe(true);
+  ).resolves.toEqual(claim);
   await expect(
     state.claimOutboxGeneration({
       exportId: 'export-id',
@@ -43,7 +44,7 @@ it('claims one generation with the owner, subject kind and pending status in the
       operation: 'generate',
       caller: { kind: 'service' },
     })
-  ).resolves.toBe(true);
+  ).resolves.toEqual(claim);
   await expect(
     state.claimOutboxGeneration({
       exportId: 'export-id',
@@ -51,7 +52,7 @@ it('claims one generation with the owner, subject kind and pending status in the
       operation: 'generate',
       caller: { kind: 'user', kiloUserId: 'owner-id' },
     })
-  ).resolves.toBe(false);
+  ).resolves.toBeNull();
 
   const dialect = new PgDialect();
   const [personal, service, organizer] = [0, 2, 3].map(index =>
@@ -81,12 +82,11 @@ it('claims one generation with the owner, subject kind and pending status in the
 it('releases a claim with a bounded backoff rather than dropping the dispatch', async () => {
   const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
   execute.mockResolvedValueOnce({ rows: [] });
-  await state.releaseOutboxClaim('export-id', 8);
+  await state.releaseOutboxClaim({ id: 'outbox-id', version: 'fixture-version' });
   const query = new PgDialect().sqlToQuery(execute.mock.calls[0]?.[0] as SQL);
-  expect(query.sql).toContain('SET sent_at = NULL');
   expect(query.sql).toContain('attempt_count = attempt_count + 1');
-  expect(query.sql).toContain("operation = 'generate'");
-  expect(query.params).toEqual(['export-id', 8]);
+  expect(query.sql).toContain('outbox.updated_at = $2');
+  expect(query.params).toEqual(['outbox-id', 'fixture-version']);
 });
 
 describe('replica database lifecycle', () => {

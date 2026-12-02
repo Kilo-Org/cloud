@@ -7,6 +7,21 @@ import type { ReplicaQuery } from './source-adapters';
 export type HyperdriveBinding = { connectionString: string };
 export type StateDb = ReturnType<typeof createStateDb>;
 
+export type DispatchCaller =
+  | { kind: 'user'; kiloUserId: string; personalOnly?: true }
+  | { kind: 'service' };
+
+export type OutboxClaim = { id: string; version: string };
+
+// available_at is the retry time or the current dispatch lease deadline. Keep updated_at
+// monotonic across every update so its exact PostgreSQL value fences older producers.
+const nextOutboxVersion = sql`GREATEST(clock_timestamp(), outbox.updated_at + interval '1 microsecond')`;
+
+function liveOutboxClaim(claim: OutboxClaim) {
+  return sql`outbox.id = ${claim.id} AND outbox.updated_at = ${claim.version}
+    AND outbox.sent_at IS NULL AND outbox.available_at > clock_timestamp()`;
+}
+
 export type ExportJob = {
   id: string;
   /** The requester, for both subject types. Not necessarily whose data this contains. */
@@ -238,31 +253,22 @@ export function createStateDb(binding: HyperdriveBinding) {
       `);
       return rows.rows;
     },
-    /**
-     * One atomic claim of the outbox row for this export generation, and the one admission every
-     * dispatch path shares: the row must still be unsent, its generation must still be the export's
-     * dispatch generation, the export must still be pending, and for a user caller the export must
-     * still be theirs (and, for a scoped user proof, a personal export).
-     *
-     * Claiming before sending is what makes the check and the send one decision: a second caller,
-     * a stale generation or a concurrent request cannot both pass the check and enqueue. The claim
-     * is recoverable — `releaseOutboxClaim` puts the row back with a backoff when the send fails.
-     */
+    /** Leases one eligible generation without marking it sent. An abandoned lease becomes due again. */
     async claimOutboxGeneration(input: {
       exportId: string;
       generation: number;
       operation: 'generate';
-      caller: { kind: 'user'; kiloUserId: string; personalOnly?: true } | { kind: 'service' };
-    }): Promise<boolean> {
+      caller: DispatchCaller;
+    }): Promise<OutboxClaim | null> {
       const owner =
         input.caller.kind === 'service'
           ? sql`TRUE`
           : input.caller.personalOnly === true
             ? sql`user_data_exports.subject_type = 'user' AND user_data_exports.kilo_user_id = ${input.caller.kiloUserId}`
             : callerMayAccess(input.caller.kiloUserId);
-      const rows = await db.execute<{ id: string }>(sql`
+      const rows = await db.execute<OutboxClaim>(sql`
         UPDATE user_data_export_outbox outbox
-        SET sent_at = now(), updated_at = now()
+        SET available_at = clock_timestamp() + interval '2 minutes', updated_at = ${nextOutboxVersion}
         FROM user_data_exports
         WHERE user_data_exports.id = outbox.export_id
           AND user_data_exports.dispatch_generation = outbox.generation
@@ -273,21 +279,27 @@ export function createStateDb(binding: HyperdriveBinding) {
           AND outbox.sent_at IS NULL
           AND outbox.available_at <= now()
           AND ${owner}
-        RETURNING outbox.id
+        RETURNING outbox.id, outbox.updated_at::text AS version
       `);
-      return rows.rows.length === 1;
+      return rows.rows[0] ?? null;
     },
-    /** Puts a claimed row back after a failed send, with the same backoff the sender had. */
-    async releaseOutboxClaim(exportId: string, generation: number): Promise<void> {
+    async completeOutboxClaim(claim: OutboxClaim): Promise<void> {
       await db.execute(sql`
-        UPDATE user_data_export_outbox
-        SET sent_at = NULL,
+        UPDATE user_data_export_outbox outbox
+        SET sent_at = clock_timestamp(), updated_at = ${nextOutboxVersion}
+        WHERE ${liveOutboxClaim(claim)}
+      `);
+    },
+    async releaseOutboxClaim(claim: OutboxClaim): Promise<void> {
+      await db.execute(sql`
+        UPDATE user_data_export_outbox outbox
+        SET
           attempt_count = attempt_count + 1,
           available_at = now() + make_interval(
             secs => LEAST(3600, 30 * power(2, LEAST(attempt_count, 7)))::integer
           ),
-          updated_at = now()
-        WHERE export_id = ${exportId} AND generation = ${generation} AND operation = 'generate'
+          updated_at = ${nextOutboxVersion}
+        WHERE ${liveOutboxClaim(claim)}
       `);
     },
     async readyObject(exportId: string, kiloUserId: string): Promise<ReadyExportObject | null> {
@@ -327,11 +339,12 @@ export function createStateDb(binding: HyperdriveBinding) {
           RETURNING id, dispatch_generation
         )
         UPDATE user_data_export_outbox AS outbox
-        SET sent_at = NULL, available_at = now(), updated_at = now()
+        SET sent_at = NULL, available_at = now(), updated_at = ${nextOutboxVersion}
         FROM stale
         WHERE outbox.export_id = stale.id
           AND outbox.generation = stale.dispatch_generation
           AND outbox.operation = 'generate'
+          AND outbox.sent_at IS NOT NULL
       `);
     },
     async expiredObjects(): Promise<StoredObject[]> {

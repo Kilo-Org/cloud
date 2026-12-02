@@ -27,6 +27,7 @@ const DOWNLOAD_SCOPE = USER_DATA_EXPORT_UTS_ROUTES.download.scope;
 const WEB_CLIENT = 'kilo-web';
 /** The CLI: a real first-party client the shipped registry does not allow on these routes. */
 const CLI_CLIENT = 'kilo-cli';
+const UTS_JTI = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
 
 function exportEnv(fixture: UtsFixture, mode: string | undefined): ExportEnv {
   return {
@@ -157,10 +158,12 @@ describe('user-data-export authentication', () => {
       [DISPATCH, DISPATCH_SCOPE],
       [DOWNLOAD, DOWNLOAD_SCOPE],
     ] as const) {
-      await expect(authenticate(request(path, await mint({ scope })))).resolves.toEqual({
+      await expect(
+        authenticate(request(path, await mint({ scope, jti: UTS_JTI })))
+      ).resolves.toEqual({
         status: 'authenticated',
         userId: 'uts-user',
-        ...(path === DISPATCH ? { personalDispatchOnly: true } : {}),
+        ...(path === DISPATCH ? { utsDispatchJti: UTS_JTI } : {}),
       });
       expectRefused(
         await authenticate(request(path, await mint({ scope, client_id: CLI_CLIENT }))),
@@ -176,10 +179,10 @@ describe('user-data-export authentication', () => {
 
   it('admits a UTS token for the route scope and keeps the legacy assertion', async () => {
     const { mint, authenticate } = await setup('legacy-and-uts');
-    await expect(authenticate(request(DISPATCH, await mint()))).resolves.toEqual({
+    await expect(authenticate(request(DISPATCH, await mint({ jti: UTS_JTI })))).resolves.toEqual({
       status: 'authenticated',
       userId: 'uts-user',
-      personalDispatchOnly: true,
+      utsDispatchJti: UTS_JTI,
     });
     await expect(authenticate(request(DISPATCH, await legacyAssertion()))).resolves.toEqual({
       status: 'authenticated',

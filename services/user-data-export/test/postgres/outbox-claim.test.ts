@@ -1,6 +1,7 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { pg } from '@kilocode/db/client';
-import { createStateDb } from '../../src/databases';
+import { createStateDb, type OutboxClaim } from '../../src/databases';
+import { processScheduledExportWork } from '../../src/worker';
 
 const suffix = crypto.randomUUID().replaceAll('-', '');
 const kiloUserId = `oauth/export-claim-${suffix}`;
@@ -57,7 +58,7 @@ it('gives one claim to two competing connections and restores the row on release
   const scheduler = createStateDb({ connectionString });
   const target = { exportId, generation: 0, operation: 'generate' } as const;
   const blocker = await pool.connect();
-  let claims: Promise<PromiseSettledResult<boolean>[]> | undefined;
+  let claims: Promise<PromiseSettledResult<OutboxClaim | null>[]> | undefined;
   try {
     await blocker.query('BEGIN');
     await blocker.query('SELECT id FROM user_data_export_outbox WHERE export_id = $1 FOR UPDATE', [
@@ -84,14 +85,17 @@ it('gives one claim to two competing connections and restores the row on release
     await blocker.query('ROLLBACK').finally(() => blocker.release());
     await claims;
   }
-  expect(await claims).toEqual(
+  const results = await claims;
+  expect(results).toEqual(
     expect.arrayContaining([
-      { status: 'fulfilled', value: true },
-      { status: 'fulfilled', value: false },
+      { status: 'fulfilled', value: expect.objectContaining({ id: expect.any(String) }) },
+      { status: 'fulfilled', value: null },
     ])
   );
+  const winner = results.find(result => result.status === 'fulfilled' && result.value !== null);
+  if (winner?.status !== 'fulfilled' || winner.value === null) throw new Error('Missing claim');
 
-  await browser.releaseOutboxClaim(exportId, 0);
+  await browser.releaseOutboxClaim(winner.value);
   const { rows } = await pool.query(
     `SELECT sent_at, attempt_count, available_at > now() AS backed_off
      FROM user_data_export_outbox WHERE export_id = $1 AND generation = 0`,
@@ -100,14 +104,14 @@ it('gives one claim to two competing connections and restores the row on release
   expect(rows).toEqual([{ sent_at: null, attempt_count: 1, backed_off: true }]);
   await expect(
     scheduler.claimOutboxGeneration({ ...target, caller: { kind: 'service' } })
-  ).resolves.toBe(false);
+  ).resolves.toBeNull();
 
   await pool.query('UPDATE user_data_export_outbox SET available_at = now() WHERE export_id = $1', [
     exportId,
   ]);
   await expect(
     browser.claimOutboxGeneration({ ...target, caller: { kind: 'user', kiloUserId } })
-  ).resolves.toBe(true);
+  ).resolves.toEqual(expect.objectContaining({ id: winner.value.id }));
 });
 
 it('rejects a generation that advanced since the scheduler read its outbox row', async () => {
@@ -123,6 +127,55 @@ it('rejects a generation that advanced since the scheduler read its outbox row',
   ]);
 
   const input = { exportId, operation: 'generate', caller: { kind: 'service' } } as const;
-  await expect(state.claimOutboxGeneration({ ...input, generation: 0 })).resolves.toBe(false);
-  await expect(state.claimOutboxGeneration({ ...input, generation: 1 })).resolves.toBe(true);
+  await expect(state.claimOutboxGeneration({ ...input, generation: 0 })).resolves.toBeNull();
+  await expect(state.claimOutboxGeneration({ ...input, generation: 1 })).resolves.toEqual(
+    expect.objectContaining({ id: expect.any(String) })
+  );
+});
+
+it('redispatches an abandoned lease and prevents the old producer from settling the new lease', async () => {
+  const state = createStateDb({ connectionString });
+  const abandoned = await state.claimOutboxGeneration({
+    exportId,
+    generation: 0,
+    operation: 'generate',
+    caller: { kind: 'user', kiloUserId, personalOnly: true },
+  });
+  if (abandoned === null) throw new Error('Missing initial claim');
+
+  const send = vi.fn(async () => {
+    await state.completeOutboxClaim(abandoned);
+    await state.releaseOutboxClaim(abandoned);
+    const { rows } = await pool.query(
+      'SELECT sent_at, attempt_count FROM user_data_export_outbox WHERE id = $1',
+      [abandoned.id]
+    );
+    expect(rows).toEqual([{ sent_at: null, attempt_count: 0 }]);
+  });
+  const env = {
+    EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
+    EXPORT_QUEUE: { send },
+  };
+  await processScheduledExportWork(env, state);
+  expect(send).not.toHaveBeenCalled();
+
+  await pool.query(
+    "UPDATE user_data_export_outbox SET available_at = now() - interval '1 second' WHERE id = $1",
+    [abandoned.id]
+  );
+  await processScheduledExportWork(env, state);
+  expect(send).toHaveBeenCalledExactlyOnceWith({
+    version: 1,
+    operation: 'generate',
+    exportId,
+    generation: 0,
+  });
+
+  const { rows } = await pool.query(
+    'SELECT sent_at, attempt_count FROM user_data_export_outbox WHERE id = $1',
+    [abandoned.id]
+  );
+  expect(rows).toEqual([{ sent_at: expect.any(Date), attempt_count: 0 }]);
+  await processScheduledExportWork(env, state);
+  expect(send).toHaveBeenCalledTimes(1);
 });

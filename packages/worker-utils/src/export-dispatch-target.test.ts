@@ -9,6 +9,7 @@ import {
 
 const target = {
   kiloUserId: 'fixture-user',
+  utsJti: 'fixture-bearer',
   exportId: 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c',
   generation: 7,
 };
@@ -32,6 +33,7 @@ describe('export dispatch target', () => {
     await expect(verifyExportDispatchTarget(input)).resolves.toBe(true);
     for (const mismatch of [
       { kiloUserId: 'different-fixture-user' },
+      { utsJti: 'different-fixture-bearer' },
       { exportId: '3f5f42d0-92e2-4c1e-a9a3-6b7e2adf1b77' },
       { generation: target.generation + 1 },
       { nowSeconds: exp },

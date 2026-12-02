@@ -2,10 +2,9 @@ import { SignJWT, jwtVerify } from 'jose';
 import { z } from 'zod';
 
 /**
- * The header that carries the signed target binding of one export dispatch. The dispatch call
- * signs the exact export id and generation next to the caller's own proof, so a proof minted for
- * one dispatch cannot authorize another: the receiver rejects a body that disagrees before it
- * reads the export row.
+ * The header carries a signed binding of the exact export and generation to the UTS bearer
+ * minted for that dispatch. The receiver checks the target and the verified bearer's jti before
+ * it reads any export state.
  */
 export const EXPORT_DISPATCH_TARGET_HEADER = 'x-kilo-export-target';
 
@@ -15,14 +14,10 @@ export const EXPORT_DISPATCH_TARGET_AUDIENCE = 'user-data-export:dispatch-target
 /** The longest lifetime of a target binding: the assertion it accompanies lives five minutes. */
 export const EXPORT_DISPATCH_TARGET_TTL_SECONDS = 300;
 
-/**
- * The claims of one target binding, exactly. `kiloUserId` is the account the sending server
- * signed for; the receiver requires it to equal the subject of the caller's own proof, which is
- * what stops a binding from one account travelling with another account's token.
- */
 export const ExportDispatchTargetClaimsSchema = z.strictObject({
   aud: z.literal(EXPORT_DISPATCH_TARGET_AUDIENCE),
   kiloUserId: z.string().min(1),
+  utsJti: z.string().min(1),
   exportId: z.uuid(),
   generation: z.number().int().nonnegative(),
   iat: z.number().int().nonnegative(),
@@ -34,16 +29,20 @@ export type ExportDispatchTargetClaims = z.infer<typeof ExportDispatchTargetClai
 /** The legacy assertion's clock limit: `iat` at most 30 s ahead. */
 const MAX_FUTURE_IAT_SECONDS = 30;
 
-type DispatchTarget = Pick<ExportDispatchTargetClaims, 'kiloUserId' | 'exportId' | 'generation'>;
+type DispatchTarget = Pick<
+  ExportDispatchTargetClaims,
+  'kiloUserId' | 'utsJti' | 'exportId' | 'generation'
+>;
 
 export function mintExportDispatchTarget({
   kiloUserId,
+  utsJti,
   exportId,
   generation,
   secret,
   nowSeconds = Math.floor(Date.now() / 1000),
 }: DispatchTarget & { secret: string; nowSeconds?: number }): Promise<string> {
-  return new SignJWT({ kiloUserId, exportId, generation })
+  return new SignJWT({ kiloUserId, utsJti, exportId, generation })
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
     .setAudience(EXPORT_DISPATCH_TARGET_AUDIENCE)
     .setIssuedAt(nowSeconds)
@@ -51,14 +50,7 @@ export function mintExportDispatchTarget({
     .sign(new TextEncoder().encode(secret));
 }
 
-/**
- * Whether the signed target binding authorizes this caller for this exact export generation.
- *
- * A caller's own proof names only the account it was minted for, so on its own it authorizes
- * every export that account owns. The binding is what narrows it to one export and one
- * generation: the sending server signs the target next to the proof, and a request whose body
- * names another export or generation is refused before any export state is read.
- */
+/** Whether this binding names the verified bearer and the exact requested export generation. */
 export async function verifyExportDispatchTarget(
   input: DispatchTarget & { token: string | null; secret: string; nowSeconds?: number }
 ): Promise<boolean> {
@@ -81,6 +73,7 @@ export async function verifyExportDispatchTarget(
     }
     return (
       claims.kiloUserId === input.kiloUserId &&
+      claims.utsJti === input.utsJti &&
       claims.exportId === input.exportId &&
       claims.generation === input.generation
     );

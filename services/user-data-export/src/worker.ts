@@ -14,6 +14,7 @@ import {
   type StateDb,
 } from './databases';
 import { SourceReadError, TerminalExportError } from './errors';
+import { dispatchExport } from './dispatch';
 import {
   STS_WEB_USER_DATA_EXPORT_READY,
   webInternalCredential,
@@ -902,6 +903,7 @@ export async function processScheduledExportWork(
     | 'clearMultipartUpload'
     | 'pendingOutbox'
     | 'claimOutboxGeneration'
+    | 'completeOutboxClaim'
     | 'releaseOutboxClaim'
   >
 ): Promise<void> {
@@ -939,36 +941,17 @@ export async function processScheduledExportWork(
     }
   }
   for (const item of await state.pendingOutbox()) {
-    // The same claim the immediate dispatch uses: the row is sent only while its generation is
-    // still the export's and the export is still pending, and a lost race skips it here.
     const message = {
       version: 1,
       operation: 'generate',
       exportId: item.export_id,
       generation: item.generation,
     } as const;
-    if (
-      !(await state.claimOutboxGeneration({
-        exportId: item.export_id,
-        generation: item.generation,
-        operation: 'generate',
-        caller: { kind: 'service' },
-      }))
-    ) {
-      continue;
-    }
-    try {
-      await env.EXPORT_QUEUE.send(message);
+    const result = await dispatchExport(message, { kind: 'service' }, state, env.EXPORT_QUEUE);
+    if (result === 'accepted') {
       logExportEvent('info', 'export_outbox_dispatched', {
         exportId: item.export_id,
         generation: item.generation,
-      });
-    } catch (error) {
-      await state.releaseOutboxClaim(item.export_id, item.generation);
-      logExportEvent('warn', 'export_outbox_dispatch_failed', {
-        exportId: item.export_id,
-        generation: item.generation,
-        ...safeError(error),
       });
     }
   }

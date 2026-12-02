@@ -12,17 +12,28 @@ import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { ExportEnv } from './worker';
 import worker, { __test__ } from './index';
+import { dispatchExport } from './dispatch';
 import { USER_DATA_EXPORT_UTS_ROUTES } from './uts-route';
 import { EXPORT_DISPATCH_TARGET_HEADER, mintExportDispatchTarget } from '@kilocode/worker-utils';
 
-const { claimOutboxGeneration, releaseOutboxClaim, readyObject } = vi.hoisted(() => ({
-  claimOutboxGeneration: vi.fn(),
-  releaseOutboxClaim: vi.fn(),
-  readyObject: vi.fn(),
-}));
+const { claimOutboxGeneration, completeOutboxClaim, releaseOutboxClaim, readyObject } = vi.hoisted(
+  () => ({
+    claimOutboxGeneration: vi.fn(),
+    completeOutboxClaim: vi.fn(),
+    releaseOutboxClaim: vi.fn(),
+    readyObject: vi.fn(),
+  })
+);
 vi.mock('./databases', () => ({
-  createStateDb: () => ({ claimOutboxGeneration, releaseOutboxClaim, readyObject }),
+  createStateDb: () => ({
+    claimOutboxGeneration,
+    completeOutboxClaim,
+    releaseOutboxClaim,
+    readyObject,
+  }),
 }));
+
+const claim = { id: 'outbox-id', version: 'fixture-version' };
 
 function unexpectedBindingCall(): never {
   throw new Error('unexpected platform binding call');
@@ -125,13 +136,14 @@ describe('dispatch authorization', () => {
 
   it("does not enqueue or acknowledge another user's export", async () => {
     const state = {
-      claimOutboxGeneration: vi.fn().mockResolvedValue(false),
+      claimOutboxGeneration: vi.fn().mockResolvedValue(null),
+      completeOutboxClaim: vi.fn(),
       releaseOutboxClaim: vi.fn(),
     };
     const queue = { send: vi.fn() };
 
     await expect(
-      __test__.dispatchExport(message, { kind: 'user', kiloUserId: 'other-user' }, state, queue)
+      dispatchExport(message, { kind: 'user', kiloUserId: 'other-user' }, state, queue)
     ).resolves.toBe('not_found');
     expect(state.claimOutboxGeneration).toHaveBeenCalledWith({
       exportId: message.exportId,
@@ -144,13 +156,14 @@ describe('dispatch authorization', () => {
 
   it('enqueues an owned export without putting the assertion in the message', async () => {
     const state = {
-      claimOutboxGeneration: vi.fn().mockResolvedValue(true),
+      claimOutboxGeneration: vi.fn().mockResolvedValue(claim),
+      completeOutboxClaim: vi.fn(),
       releaseOutboxClaim: vi.fn(),
     };
     const queue = { send: vi.fn() };
 
     await expect(
-      __test__.dispatchExport(
+      dispatchExport(
         message,
         { kind: 'user', kiloUserId: 'owner-user', personalOnly: true },
         state,
@@ -158,6 +171,7 @@ describe('dispatch authorization', () => {
       )
     ).resolves.toBe('accepted');
     expect(queue.send).toHaveBeenCalledWith(message);
+    expect(state.completeOutboxClaim).toHaveBeenCalledExactlyOnceWith(claim);
     expect(state.claimOutboxGeneration).toHaveBeenCalledWith({
       exportId: message.exportId,
       generation: message.generation,
@@ -168,15 +182,17 @@ describe('dispatch authorization', () => {
 
   it('releases the claim when the queue refuses the send', async () => {
     const state = {
-      claimOutboxGeneration: vi.fn().mockResolvedValue(true),
+      claimOutboxGeneration: vi.fn().mockResolvedValue(claim),
+      completeOutboxClaim: vi.fn(),
       releaseOutboxClaim: vi.fn(),
     };
     const queue = { send: vi.fn().mockRejectedValue(new Error('synthetic queue outage')) };
 
-    await expect(__test__.dispatchExport(message, { kind: 'service' }, state, queue)).resolves.toBe(
+    await expect(dispatchExport(message, { kind: 'service' }, state, queue)).resolves.toBe(
       'unavailable'
     );
-    expect(state.releaseOutboxClaim).toHaveBeenCalledWith(message.exportId, message.generation);
+    expect(state.releaseOutboxClaim).toHaveBeenCalledExactlyOnceWith(claim);
+    expect(state.completeOutboxClaim).not.toHaveBeenCalled();
   });
 });
 
@@ -189,6 +205,7 @@ describe('export service and user credentials', () => {
 
   afterEach(() => {
     claimOutboxGeneration.mockReset();
+    completeOutboxClaim.mockReset();
     releaseOutboxClaim.mockReset();
     readyObject.mockReset();
     vi.restoreAllMocks();
@@ -228,8 +245,12 @@ describe('export service and user credentials', () => {
       });
       return token;
     }
-    const dispatchTarget = (kiloUserId: string, exportId: string, generation: number) =>
-      mintExportDispatchTarget({ kiloUserId, exportId, generation, secret: nextAuth });
+    const dispatchTarget = (
+      kiloUserId: string,
+      utsJti: string,
+      exportId: string,
+      generation: number
+    ) => mintExportDispatchTarget({ kiloUserId, utsJti, exportId, generation, secret: nextAuth });
     const sharedKey = 'synthetic-shared-key';
     const legacyRead = vi.fn().mockResolvedValue(sharedKey);
     const env = exportEnv({
@@ -362,13 +383,14 @@ describe('export service and user credentials', () => {
     const message = { version: 1, operation: 'generate', exportId, generation: 0 };
     const enqueue = vi.fn().mockResolvedValue(undefined);
     releaseOutboxClaim.mockResolvedValue(undefined);
-    claimOutboxGeneration.mockImplementation(
-      async ({ exportId: id, generation, caller }) =>
-        caller.kind === 'user' &&
-        caller.personalOnly !== true &&
-        id === exportId &&
-        generation === 0 &&
-        caller.kiloUserId === 'owner'
+    claimOutboxGeneration.mockImplementation(async ({ exportId: id, generation, caller }) =>
+      caller.kind === 'user' &&
+      caller.personalOnly !== true &&
+      id === exportId &&
+      generation === 0 &&
+      caller.kiloUserId === 'owner'
+        ? claim
+        : null
     );
     const options = {
       body: message,
@@ -415,13 +437,14 @@ describe('export service and user credentials', () => {
     const message = { version: 1, operation: 'generate', exportId, generation: 0 };
     const enqueue = vi.fn().mockResolvedValue(undefined);
     releaseOutboxClaim.mockResolvedValue(undefined);
-    claimOutboxGeneration.mockImplementation(
-      async ({ exportId: id, generation, caller }) =>
-        caller.kind === 'user' &&
-        caller.personalOnly === true &&
-        id === exportId &&
-        generation === 0 &&
-        caller.kiloUserId === 'uts-owner'
+    claimOutboxGeneration.mockImplementation(async ({ exportId: id, generation, caller }) =>
+      caller.kind === 'user' &&
+      caller.personalOnly === true &&
+      id === exportId &&
+      generation === 0 &&
+      caller.kiloUserId === 'uts-owner'
+        ? claim
+        : null
     );
     const options = {
       body: message,
@@ -433,19 +456,23 @@ describe('export service and user credentials', () => {
       },
     };
     const now = Math.floor(Date.now() / 1000);
-    const token = (sub: string) =>
+    const token = (sub: string, jti: string) =>
       uts.mint({
         aud: USER_DATA_EXPORT_AUDIENCE,
         scope: USER_DATA_EXPORT_UTS_ROUTES.dispatch.scope,
         sub,
+        jti,
         client_id: 'kilo-web',
         iat: now,
         exp: now + 300,
       });
 
-    const wrong = await send('dispatch', 'sts-only', webDispatch, await token('other'), {
+    const otherJti = crypto.randomUUID();
+    const wrong = await send('dispatch', 'sts-only', webDispatch, await token('other', otherJti), {
       ...options,
-      headers: { [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget('other', exportId, 0) },
+      headers: {
+        [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget('other', otherJti, exportId, 0),
+      },
     });
     expect(wrong.status).toBe(404);
     expect(claimOutboxGeneration).toHaveBeenLastCalledWith({
@@ -456,10 +483,19 @@ describe('export service and user credentials', () => {
     });
     expect(enqueue).not.toHaveBeenCalled();
 
-    const right = await send('dispatch', 'sts-only', webDispatch, await token('uts-owner'), {
-      ...options,
-      headers: { [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget('uts-owner', exportId, 0) },
-    });
+    const ownerJti = crypto.randomUUID();
+    const right = await send(
+      'dispatch',
+      'sts-only',
+      webDispatch,
+      await token('uts-owner', ownerJti),
+      {
+        ...options,
+        headers: {
+          [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget('uts-owner', ownerJti, exportId, 0),
+        },
+      }
+    );
     expect(right.status).toBe(202);
     expect(claimOutboxGeneration).toHaveBeenLastCalledWith({
       exportId,
@@ -471,35 +507,34 @@ describe('export service and user credentials', () => {
     expect(legacyRead).not.toHaveBeenCalled();
   });
 
-  it('refuses a UTS dispatch whose signed target names another generation before any state read', async () => {
+  it('refuses a signed target presented with another body or the same user’s other bearer', async () => {
     const { send, webDispatch, dispatchTarget } = await fixture();
     const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
     const now = Math.floor(Date.now() / 1000);
-    const bearer = await uts.mint({
+    const claims = {
       aud: USER_DATA_EXPORT_AUDIENCE,
       scope: USER_DATA_EXPORT_UTS_ROUTES.dispatch.scope,
       sub: 'uts-owner',
       client_id: 'kilo-web',
       iat: now,
       exp: now + 300,
-    });
-    // One signed proof, kept fixed while the request body names other targets.
-    const fixed = await dispatchTarget('uts-owner', exportId, 4);
+    };
+    const jti = crypto.randomUUID();
+    const bearer = await uts.mint({ ...claims, jti });
+    const otherBearer = await uts.mint(claims);
+    const fixed = await dispatchTarget('uts-owner', jti, exportId, 4);
+    const requestBody = { version: 1, operation: 'generate', exportId, generation: 4 };
     const env = {
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
     };
-    for (const body of [
-      { version: 1, operation: 'generate', exportId, generation: 5 },
-      {
-        version: 1,
-        operation: 'generate',
-        exportId: '3f5f42d0-92e2-4c1e-a9a3-6b7e2adf1b77',
-        generation: 4,
-      },
-    ]) {
-      const response = await send('dispatch', 'sts-only', webDispatch, bearer, {
+    for (const [proof, body] of [
+      [bearer, { ...requestBody, generation: 5 }],
+      [bearer, { ...requestBody, exportId: '3f5f42d0-92e2-4c1e-a9a3-6b7e2adf1b77' }],
+      [otherBearer, requestBody],
+    ] as const) {
+      const response = await send('dispatch', 'sts-only', webDispatch, proof, {
         body,
         env,
         headers: { [EXPORT_DISPATCH_TARGET_HEADER]: fixed },
@@ -509,10 +544,9 @@ describe('export service and user credentials', () => {
     }
     expect(claimOutboxGeneration).not.toHaveBeenCalled();
 
-    // The same proof for the generation it names is admitted, so the refusal is the target.
-    claimOutboxGeneration.mockResolvedValue(false);
+    claimOutboxGeneration.mockResolvedValue(null);
     const matched = await send('dispatch', 'sts-only', webDispatch, bearer, {
-      body: { version: 1, operation: 'generate', exportId, generation: 4 },
+      body: requestBody,
       env,
       headers: { [EXPORT_DISPATCH_TARGET_HEADER]: fixed },
     });

@@ -82,7 +82,7 @@ async function mintBrowserExportAssertion(
   userId: string,
   session: ExportBrowserSession,
   scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE
-): Promise<string | null> {
+): Promise<{ token: string; jti: string } | null> {
   if (
     session.scopedUtsBrowserSession !== true ||
     session.webSessionId === undefined ||
@@ -150,24 +150,22 @@ async function mintBrowserExportAssertion(
     ) {
       return null;
     }
-    return mint.value;
+    return { token: mint.value, jti: claims.jti };
   } catch {
     return null;
   }
 }
 
-/**
- * The signed target of one dispatch: the exact export and generation this request may move. The
- * user proof names only its owner, so without this binding a proof minted for one dispatch would
- * authorize any other export of the same account inside its five minutes.
- */
+/** Signs the requested export generation for one specific UTS bearer. */
 async function mintDispatchTarget(
   kiloUserId: string,
+  utsJti: string,
   target: { exportId: string; generation: number }
 ): Promise<string | null> {
   try {
     return await mintExportDispatchTarget({
       kiloUserId,
+      utsJti,
       ...target,
       secret: await readNextAuthSecret(),
     });
@@ -216,23 +214,27 @@ async function postExportWorker(
     browserSession !== undefined &&
     browserSession.scopedUtsBrowserSession === true &&
     utsIssuer === 'uts';
-  const userAssertion = useUts
+  const utsAssertion = useUts
     ? await mintBrowserExportAssertion(
         url,
         kiloUserId,
         browserSession,
         dispatch ? USER_DATA_EXPORT_DISPATCH_SCOPE : USER_DATA_EXPORT_DOWNLOAD_SCOPE
       ).catch(() => null)
-    : await generateBoundedInternalServiceToken(kiloUserId, {
-        expiresIn: USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
-        audience: USER_DATA_EXPORT_AUDIENCE,
-      });
+    : null;
+  if (useUts && utsAssertion === null) return null;
+  const userAssertion =
+    utsAssertion?.token ??
+    (await generateBoundedInternalServiceToken(kiloUserId, {
+      expiresIn: USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
+      audience: USER_DATA_EXPORT_AUDIENCE,
+    }));
   if (userAssertion === null) return null;
   // Only a selected UTS dispatch names its target in the signed call; the legacy arm keeps its
   // body-only shape, and a refused target never falls back to an unbound request.
   let dispatchTarget: string | null = null;
-  if (useUts && dispatch && target !== undefined) {
-    dispatchTarget = await mintDispatchTarget(kiloUserId, target);
+  if (utsAssertion !== null && dispatch && target !== undefined) {
+    dispatchTarget = await mintDispatchTarget(kiloUserId, utsAssertion.jti, target);
     if (dispatchTarget === null) return null;
   }
   try {

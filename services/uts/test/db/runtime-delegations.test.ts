@@ -302,9 +302,13 @@ describe('Cloud Agent runtime delegation', () => {
     await invalidGrant(await act(id));
   });
 
-  it('fences an isolate that still holds the old pepper as fresh after rotation', async () => {
+  it('retries a valid delegation on a mismatched isolate before and after activation', async () => {
     const { id } = await issue();
     expect((await act(id, { bundle: cachedBundle })).status).toBe(200);
+    const early = await act(id, { bundle: rotatedBundle });
+    expect(early.status).toBe(503);
+    expect(early.headers.get('Retry-After')).toBe('2');
+    expect(await early.json()).toEqual({ error: 'temporarily_unavailable' });
     try {
       const advance = 'SELECT uts.advance_runtime_delegation_pepper($1, 1) AS generation';
       expect((await owner.query(advance, [environment])).rows).toEqual([{ generation: 2 }]);
@@ -312,6 +316,10 @@ describe('Cloud Agent runtime delegation', () => {
       await invalidGrant(await act(id, { bundle: cachedBundle }));
       await invalidGrant(await act(id, { bundle: rotatedBundle }));
       const fresh = await issue(undefined, kid, rotatedBundle);
+      const late = await act(fresh.id, { bundle: cachedBundle });
+      expect(late.status).toBe(503);
+      expect(late.headers.get('Retry-After')).toBe('2');
+      expect(await late.json()).toEqual({ error: 'temporarily_unavailable' });
       expect((await act(fresh.id, { bundle: rotatedBundle })).status).toBe(200);
     } finally {
       await owner.query(

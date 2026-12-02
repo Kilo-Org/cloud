@@ -67,7 +67,7 @@ export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparat
  * current canonical parent authorization, and the target child's lineage before
  * the handler runs.
  */
-function managedProcedure(utsPath?: 'getSession') {
+function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (ctx.cloudAgentAuthority) {
       await assertCloudAgentManagementRequest({
@@ -93,6 +93,8 @@ function managedProcedure(utsPath?: 'getSession') {
 
 export const cloudAgentManagedProcedure = managedProcedure();
 export const cloudAgentSessionReadProcedure = managedProcedure('getSession');
+export const cloudAgentPendingInteractionsReadProcedure =
+  managedProcedure('getPendingInteractions');
 
 export const cloudAgentAuthorityProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {

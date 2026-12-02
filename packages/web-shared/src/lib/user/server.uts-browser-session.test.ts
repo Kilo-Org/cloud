@@ -220,7 +220,12 @@ describe('one session family per browser', () => {
     legacySession(legacyUser);
 
     const state = await getBrowserSessionState();
-    expect(state).toEqual({ status: 'signed_in', family: 'uts', expires: expect.any(String) });
+    expect(state).toEqual({
+      status: 'signed_in',
+      family: 'uts',
+      expires: expect.any(String),
+      isNewUser: false,
+    });
     const serialized = JSON.stringify(state);
     expect(serialized).not.toContain(user.id);
     expect(serialized).not.toContain(user.google_user_email);
@@ -342,52 +347,39 @@ describe('outage', () => {
     }
   );
 
-  test('loads the exact selected signer for a chunked NextAuth credential', async () => {
+  test('a bare chunked NextAuth credential loads no signer and signs nobody in', async () => {
     const user = await insertTestUser();
     requestWith(
       '__Secure-next-auth.session-token.0=first; __Secure-next-auth.session-token.1=last'
     );
     legacySession(user);
     const priorRead = globalThis.__kilocodeServerSecretRead;
-    const selected = ' selected Web session signer fixture ';
-    const read = jest.fn<Promise<string>, [string, string]>(async (name, env) =>
-      name === 'NEXTAUTH_SECRET' ? selected : env
-    );
-    installServerSecretRead(
-      Object.assign(read, { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' })
-    );
+    const read = jest.fn<Promise<string>, [string, string]>(async (name, env) => env);
+    installServerSecretRead(read);
     try {
-      expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(user.id);
-      expect(mockGetServerSession).toHaveBeenCalledWith({
-        ...sessionAuthOptions,
-        secret: selected,
-      });
-      expect(read.mock.calls.filter(([name]) => name === 'NEXTAUTH_SECRET')).toEqual([
-        ['NEXTAUTH_SECRET', ''],
-      ]);
+      expect((await getUserFromAuth({ adminOnly: false })).user).toBeNull();
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+      expect(read.mock.calls.filter(([name]) => name === 'NEXTAUTH_SECRET')).toEqual([]);
     } finally {
       globalThis.__kilocodeServerSecretRead = priorRead;
     }
   });
 
-  test('a signer rejection is unavailable, not a credential rejection or a sign-in redirect', async () => {
+  test('the retired cookie never reaches the signer', async () => {
     requestWith('next-auth.session-token=legacy-cookie');
     const priorRead = globalThis.__kilocodeServerSecretRead;
+    const read = jest.fn<Promise<string>, [string, string]>(async (name, env) => {
+      if (name === 'NEXTAUTH_SECRET') throw new Error('synthetic signer supplier failure');
+      return env;
+    });
+    installServerSecretRead(read);
     try {
-      installServerSecretRead(async (name, env) => {
-        if (name === 'NEXTAUTH_SECRET') throw new Error('synthetic signer supplier failure');
-        return env;
-      });
-
       const result = await getUserFromAuth({ adminOnly: false });
       expect(result.user).toBeNull();
-      expect(result.authFailedResponse?.status).toBe(503);
-      expect(result.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 60 });
+      expect(result.authFailedResponse?.status).toBe(401);
+      expect(result.sessionCheckUnavailable).toBeUndefined();
       expect(result.credentialsRejected).toBe(false);
-      await expect(getUserFromAuthOrRedirect()).rejects.toBeInstanceOf(
-        SessionCheckUnavailableError
-      );
-      expect(mockRedirect).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
       expect(mockGetServerSession).not.toHaveBeenCalled();
     } finally {
       globalThis.__kilocodeServerSecretRead = priorRead;

@@ -19,6 +19,27 @@ jest.mock('next/headers', () => ({
     getAll: () => [...cookieStore.values()],
   }),
 }));
+// The suites below exercise the legacy callback wiring; a bare NextAuth cookie is the retired
+// browser credential and no longer resolves a session itself. This stands in for the retired
+// reader with the account the cookie names, so each suite keeps testing its own subject.
+let mockCredentialSession: { id: string; claims: Record<string, unknown> } | null = null;
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/server');
+  return {
+    ...actual,
+    getUserFromSessionForCredentialIssuance: jest.fn(async () =>
+      mockCredentialSession === null
+        ? { user: null }
+        : {
+            user: { id: mockCredentialSession.id },
+            credential: 'session',
+            browserSessionFamily: 'nextauth',
+            webSessionId: mockCredentialSession.claims.webSessionId,
+            webSessionPepper: mockCredentialSession.claims.webSessionPepper,
+          }
+    ),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...(jest.requireActual('@kilocode/web-shared/lib/constants') as object),
   allow_fake_login: true,
@@ -110,6 +131,7 @@ function setValidTurnstileCookie() {
 
 /** Signs in the request as `userId` with a real NextAuth session cookie. */
 async function setSessionCookie(userId: string, claims: Partial<JWT> = {}) {
+  mockCredentialSession = { id: userId, claims: claims as Record<string, unknown> };
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({
@@ -168,6 +190,7 @@ function openAiLinkCallback(email: string, subject: string): SignInParams {
 // address arrives in the forwarded header, and no platform label rewrites it.
 const originalEnv = process.env;
 beforeEach(() => {
+  mockCredentialSession = null;
   process.env = { ...originalEnv };
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;

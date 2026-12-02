@@ -253,7 +253,12 @@ describe('UTS browser session routes', () => {
     expect(response.status).toBe(200);
     expect(response.headers.getSetCookie()).toEqual([]);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body).toEqual({ status: 'signed_in', family: 'uts', expires: expect.any(String) });
+    expect(body).toEqual({
+      status: 'signed_in',
+      family: 'uts',
+      expires: expect.any(String),
+      isNewUser: false,
+    });
     const serialized = JSON.stringify(body);
     expect(serialized).not.toContain(user.id);
     expect(serialized).not.toContain(user.google_user_email);

@@ -327,11 +327,16 @@ afterEach(() => {
   process.env = originalEnv;
 });
 
-async function start(body: URLSearchParams, query = '', origin = app) {
+async function start(
+  body: URLSearchParams,
+  query = '',
+  origin = app,
+  headers: Record<string, string> = {}
+) {
   const response = await startRoute(
     new NextRequest(`${app}/api/auth/signin/openai${query}`, {
       method: 'POST',
-      headers: { origin },
+      headers: { origin, ...headers },
       body,
     }),
     signInContext
@@ -365,7 +370,7 @@ function assertNoConnectionEffects() {
   expect(connections.markOpenAiChatGptNotEligible).not.toHaveBeenCalled();
 }
 
-test('same-origin CSRF uses the verified legacy session for a signed-in bootstrap only', async () => {
+test('an unscoped CSRF request sets no browser binding and reads no session', async () => {
   browser.readBrowserAuthority.mockResolvedValue({ kind: 'unbound' });
   browser.createBrowserBinding.mockResolvedValue('anonymous-test=1; Path=/');
   browser.createLegacyBrowserBinding.mockResolvedValue('legacy-test=1; Path=/');
@@ -378,20 +383,14 @@ test('same-origin CSRF uses the verified legacy session for a signed-in bootstra
       { params: Promise.resolve({ nextauth: ['csrf'] }) }
     );
 
-  const anonymous = await csrf(undefined);
-  expect(anonymous.headers.getSetCookie()).toEqual(['anonymous-test=1; Path=/']);
+  // Sign-in is UTS; a bare NextAuth cookie can no longer bootstrap a browser binding here.
+  for (const cookie of [undefined, '__Secure-next-auth.session-token.0=fixture-cookie-chunk']) {
+    const response = await csrf(cookie);
+    expect(response.headers.getSetCookie()).toEqual([]);
+  }
   expect(sessions.getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
   expect(browser.createLegacyBrowserBinding).not.toHaveBeenCalled();
-
-  const signedIn = await csrf('__Secure-next-auth.session-token.0=fixture-cookie-chunk');
-  expect(signedIn.headers.getSetCookie()).toEqual(['legacy-test=1; Path=/']);
-  expect(sessions.getUserFromSessionForCredentialIssuance).toHaveBeenCalledTimes(1);
-  expect(browser.createBrowserBinding).toHaveBeenCalledTimes(1);
-  expect(browser.createLegacyBrowserBinding).toHaveBeenCalledWith(true, {
-    userId: user.id,
-    webSessionId,
-    webSessionPepper: null,
-  });
+  expect(browser.createBrowserBinding).not.toHaveBeenCalled();
 });
 
 async function authorizeLink(intent: 'link' | 'connect', organizationId?: string) {
@@ -418,9 +417,12 @@ test.each([null, user.id])(
         expiresIn: '5m',
       })
     );
+    browser.readBrowserAuthority.mockResolvedValue({ kind: 'current', authority, credential: 'x' });
     const started = await start(
       new URLSearchParams({ callbackUrl: '/users/after-sign-in?callbackPath=%2Fprofile' }),
-      '?openAiIntent=connect&scope=offline_access&force_reconsent=true&redirect_uri=https://other.test/receive&state=other-state'
+      '?openAiIntent=connect&scope=offline_access&force_reconsent=true&redirect_uri=https://other.test/receive&state=other-state',
+      app,
+      { cookie: 'kilo-web-authority-fixture=value' }
     );
     expect(started.status).toBe(200);
     const target = new URL((await started.json()).url);

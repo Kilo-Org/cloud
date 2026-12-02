@@ -35,6 +35,29 @@ jest.mock('@/lib/account-linking-session', () => ({
   createAccountLinkingSession: jest.fn(),
 }));
 
+// The procedures below bind a change to the live browser session. A bare NextAuth cookie is the
+// retired browser credential and no longer resolves a session itself, so this suite stands in for
+// the retired reader with the account and claims the cookie carries; the procedures it tests are
+// unchanged.
+let mockCredentialSession: { user: User; claims: Partial<JWT> } | null = null;
+jest.mock('@kilocode/web-shared/lib/user/server', () => {
+  const actual = jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/server');
+  return {
+    ...actual,
+    getUserFromSessionForCredentialIssuance: jest.fn(async () =>
+      mockCredentialSession === null
+        ? { user: null }
+        : {
+            user: mockCredentialSession.user,
+            credential: 'session',
+            browserSessionFamily: 'nextauth',
+            webSessionId: mockCredentialSession.claims.webSessionId,
+            webSessionPepper: mockCredentialSession.claims.webSessionPepper,
+          }
+    ),
+  };
+});
+
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/email'),
   sendNewSignInMethodEmail: jest.fn(async () => ({ sent: true })),
@@ -105,6 +128,7 @@ type SessionCaller = Awaited<ReturnType<typeof createSessionCallerForUser>>;
 
 /** Puts a real NextAuth session cookie for `user` on the request. */
 async function setSessionCookie(user: User, claims: Partial<JWT> = {}) {
+  mockCredentialSession = { user, claims };
   cookieStore.set('next-auth.session-token', {
     name: 'next-auth.session-token',
     value: await encode({
@@ -213,6 +237,7 @@ async function passTime(user: User, seconds: number) {
 
 beforeEach(() => {
   cookieStore.clear();
+  mockCredentialSession = null;
   mockCreateLinkingSession.mockReset();
   mockSendCode.mockReset();
   mockSendCode.mockResolvedValue({ sent: true });

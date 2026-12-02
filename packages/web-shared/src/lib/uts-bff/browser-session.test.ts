@@ -186,6 +186,7 @@ describe('startBrowserSignIn', () => {
       response_type: 'code',
       client_id: 'kilo-web',
       redirect_uri: REDIRECT_URI,
+      dev_handoff: 'signin',
       scope: 'uts:browser-session.read',
       resource: 'http://localhost:8800',
       state: pending.state,

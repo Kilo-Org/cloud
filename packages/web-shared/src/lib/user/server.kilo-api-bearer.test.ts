@@ -659,19 +659,15 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
     expect(result.authFailedResponse?.status).toBe(401);
   });
 
-  test('a browser session on an opted-in route reads the session as before', async () => {
-    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+  test('a browser that holds only the retired NextAuth cookie is not signed in', async () => {
+    await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
     mockHeaders.mockResolvedValue(new Headers({ Cookie: 'next-auth.session-token=session' }));
-    mockGetServerSession.mockResolvedValue({
-      kiloUserId: user.id,
-      webSessionPepper: 'current-web-session-pepper',
-      isNewUser: false,
-    });
 
     const result = await getUserFromAuth(ROUTE);
 
-    expect(result.user?.id).toBe(user.id);
-    expect(result.credential).toBe('session');
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
     expect(mockVerifierState).not.toHaveBeenCalled();
   });
 

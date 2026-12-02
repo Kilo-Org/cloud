@@ -166,7 +166,6 @@ export async function PUT(
         branch: isBaseBranch ? undefined : gitBranch,
       });
 
-
       let batch: ChunkWithMetadata[] = [];
 
       const userId = validationResult.data.organizationId ? null : ctx.user.id;
@@ -179,7 +178,6 @@ export async function PUT(
         for await (const { chunk, text } of streamIndexedChunks(file.stream(), metadata)) {
           // Process AI attribution stats for this chunk
           aiAttributionTracker.processChunk(chunk);
-
 
           batch.push({
             text,

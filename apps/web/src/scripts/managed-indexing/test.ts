@@ -39,12 +39,7 @@ type UploadResult =
  * enough searchable text.
  */
 export async function fixtureProbe(bytes: Uint8Array): Promise<string | null> {
-  const stream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(bytes);
-      controller.close();
-    },
-  });
+  const stream = new Blob([new Uint8Array(bytes)]).stream();
   for await (const { text } of streamIndexedChunks(stream, {
     filePath: 'probe',
     organizationId: 'probe',

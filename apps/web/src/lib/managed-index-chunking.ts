@@ -286,7 +286,7 @@ export type IndexedChunk = { chunk: ManagedCodeChunk; text: string };
  * chunks, and each chunk's stored text truncated to the chunk size limit.
  */
 export async function* streamIndexedChunks(
-  stream: ReadableStream<Uint8Array>,
+  stream: ReadableStream<Uint8Array<ArrayBuffer>>,
   metadata: ChunkMetadata
 ): AsyncGenerator<IndexedChunk, void, unknown> {
   const textStream = stream.pipeThrough(new TextDecoderStream());

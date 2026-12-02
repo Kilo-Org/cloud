@@ -26,7 +26,7 @@ const installation = { platform: 'slack' as const, integrationId, organizationId
 const ownerProof = { ...installation, subject: owner, grantId: ownerGrant };
 const memberProof = { ...installation, subject: member, grantId: memberGrant };
 
-beforeAll(async () => {
+beforeEach(async () => {
   await db.insert(kilocode_users).values(
     [owner, member].map(id => ({
       id,
@@ -66,7 +66,7 @@ beforeAll(async () => {
   );
 });
 
-afterAll(async () => {
+afterEach(async () => {
   await db
     .delete(platform_bot_grants)
     .where(eq(platform_bot_grants.platform_integration_id, integrationId));

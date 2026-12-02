@@ -185,10 +185,9 @@ export async function POST(request: NextRequest) {
         organizationId: selectedOrganizationId,
       }))
     ) {
-      return NextResponse.json(
-        failureResult('Access denied (not a member of the organization)'),
-        { status: 403 }
-      );
+      return NextResponse.json(failureResult('Access denied (not a member of the organization)'), {
+        status: 403,
+      });
     }
     organizationId = selectedOrganizationId;
   }

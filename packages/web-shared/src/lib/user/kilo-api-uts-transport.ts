@@ -1,10 +1,5 @@
 import 'server-only';
-import {
-  createVerifier,
-  type Verifier,
-  type VerifyResult,
-  type WaitUntil,
-} from '@kilocode/verify';
+import { createVerifier, type Verifier, type VerifyResult, type WaitUntil } from '@kilocode/verify';
 import { resourceOriginOf, UTS_FEED_HTTPS_WORKLOADS } from '@kilocode/uts-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';

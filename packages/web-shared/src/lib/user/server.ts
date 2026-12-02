@@ -1403,11 +1403,7 @@ async function resolveKiloApiBearer(
   // Loaded here, not statically: the verifier, key-set, feed and STS client code stay out of
   // every route that imports this module until a mode admits UTS, so the default mode pays none.
   const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
-  if (
-    authorization === null ||
-    token === null ||
-    kiloApiBearerFamily(token) === 'legacy'
-  ) {
+  if (authorization === null || token === null || kiloApiBearerFamily(token) === 'legacy') {
     if (acceptance.legacy)
       return acceptance.singleLegacyAudience ? 'legacy-and-uts' : 'legacy-only';
     const state = transport.kiloApiUserVerifier();

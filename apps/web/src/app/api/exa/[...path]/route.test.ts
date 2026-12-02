@@ -64,7 +64,9 @@ const config = jest.requireMock<{
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/exa-usage');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage');
-jest.mock('@kilocode/worker-utils/organization-membership');
+jest.mock('@kilocode/worker-utils/organization-membership', () => ({
+  hasEffectiveOrganizationAccess: jest.fn(),
+}));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);

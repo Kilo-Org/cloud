@@ -122,10 +122,7 @@ async function expectRefusedBeforeExa(token: string, status: number): Promise<vo
 
 describe('/api/exa/search with a UTS bearer under the registered scope policy', () => {
   test('refuses a token for another scope', async () => {
-    await expectRefusedBeforeExa(
-      await exaToken({ scope: KILO_API_UTS_SCOPES.profileRead }),
-      403
-    );
+    await expectRefusedBeforeExa(await exaToken({ scope: KILO_API_UTS_SCOPES.profileRead }), 403);
   });
 
   test('refuses a token for another audience', async () => {

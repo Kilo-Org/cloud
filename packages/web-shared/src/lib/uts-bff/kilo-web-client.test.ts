@@ -80,35 +80,32 @@ describe.each([
   'session-ingest:sessions.read',
   'session-ingest:sessions.share',
   'session-ingest:sessions.delete-personal',
-] as const)(
-  'Session Ingest target %s',
-  scope => {
-    it.each([
-      ['production', 'https://ingest.kilosessions.ai'],
-      ['development', 'http://localhost:8821'],
-    ] as const)('mints only for the canonical %s resource', async (environment, origin) => {
-      const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
-        const form = init.body;
-        if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
-        expect(form.get('scope')).toBe(scope);
-        expect(form.get('resource')).toBe(origin);
-        expect(form.has('org')).toBe(false);
-        return answer(scope);
-      });
-      await expect(
-        clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
-      ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+] as const)('Session Ingest target %s', scope => {
+  it.each([
+    ['production', 'https://ingest.kilosessions.ai'],
+    ['development', 'http://localhost:8821'],
+  ] as const)('mints only for the canonical %s resource', async (environment, origin) => {
+    const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+      const form = init.body;
+      if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
+      expect(form.get('scope')).toBe(scope);
+      expect(form.get('resource')).toBe(origin);
+      expect(form.has('org')).toBe(false);
+      return answer(scope);
     });
+    await expect(
+      clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+  });
 
-    it('refuses before calling the issuer where no resource is registered', async () => {
-      const fetchImpl = jest.fn();
-      await expect(
-        clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
-      ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
-      expect(fetchImpl).not.toHaveBeenCalled();
-    });
-  }
-);
+  it('refuses before calling the issuer where no resource is registered', async () => {
+    const fetchImpl = jest.fn();
+    await expect(
+      clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
+    ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
 
 it.each([
   ['production', 'https://user-data-export.kilosessions.ai'],

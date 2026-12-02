@@ -13,10 +13,7 @@ export async function sessionRowExists(
     .select({ sessionId: cli_sessions_v2.session_id })
     .from(cli_sessions_v2)
     .where(
-      and(
-        eq(cli_sessions_v2.session_id, sessionId),
-        eq(cli_sessions_v2.kilo_user_id, kiloUserId)
-      )
+      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
     )
     .limit(1);
   return row !== undefined;

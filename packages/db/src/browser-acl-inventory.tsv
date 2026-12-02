@@ -594,7 +594,7 @@ apps/web/src/lib/security-agent/db/security-audit-report.test.ts	2e000137edd6b6c
 apps/web/src/lib/security-agent/router/audit-report-staff-guard.test.ts	29a53a5b538a176289ced22d0e0f14f1662f4abe42c89ec6cac8ba20d540fc49	none
 apps/web/src/lib/security-agent/router/shared-handlers.ts	a3a3fc56f30b4fed383d17bd72aa74c459e8838f6cc672c83721252b20c470e8	none
 apps/web/src/lib/security-agent/services/audit-log-service.ts	62eabbb52205fb3af00a9172df96f8ae4079279a43cc62aac6c3f4a5cb176a06	none
-apps/web/src/lib/session-ingest-client.ts	4f54da9ef68e5b9d564ed47c9a8b0c271c8948b1aa15385e0f0d36f0c21d7a2f	none
+apps/web/src/lib/session-ingest-client.ts	89a67fbef1794547f393a22c555d0c68129ae752147cf6b35350cef5f5b8bde2	none
 apps/web/src/lib/signup-source.test.ts	3a2b4b3206985ecd85716d2dcc8d79e2a51f9217ad7dcfbe539c07e337d890a4	none
 apps/web/src/lib/signup-source.ts	932299bb2ae98c6bda64f38def8053a20f54f9ef923beb92d7c2ae0e17301068	none
 apps/web/src/lib/slack-bot/model-allow-list.test.ts	f47eccb19269c6e7de7fe2d2a0c38bbe013fc9c546a80442e1468590be1e9265	none

@@ -214,12 +214,7 @@ function retryAfterSecondsOf(response: Response): number | null {
   return Number.isInteger(seconds) && seconds >= 0 ? seconds : null;
 }
 
-type SessionIngestFailureEndpoint =
-  | 'export'
-  | 'messagesPage'
-  | 'share'
-  | 'unshare'
-  | 'delete';
+type SessionIngestFailureEndpoint = 'export' | 'messagesPage' | 'share' | 'unshare' | 'delete';
 
 /**
  * The error one refused Session Ingest answer becomes.

@@ -10,7 +10,6 @@ import {
 import {
   desc,
   eq,
-  ne,
   notInArray,
   gt,
   gte,
@@ -2357,9 +2356,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   private clearPendingDelete(): void {
     this.db
       .delete(ingestMeta)
-      .where(
-        inArray(ingestMeta.key, ['pendingDelete', 'pendingDeleteGeneration', 'pendingErase'])
-      )
+      .where(inArray(ingestMeta.key, ['pendingDelete', 'pendingDeleteGeneration', 'pendingErase']))
       .run();
   }
 

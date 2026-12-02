@@ -408,9 +408,14 @@ BEGIN
   WHERE g.id = p_grant AND s.target = p_target
     AND (
       (p_actor <> 'web' AND g.requesting_workload = p_actor)
-      OR (p_actor = 'web' AND s.kind = 'root' AND (
-        (g.requesting_workload = 'security-auto-analysis' AND g.purpose = 'security-auto-analysis')
-        OR (g.requesting_workload = 'kilo-code-review-worker' AND g.purpose = 'code-review')
+      OR (p_actor = 'web' AND (
+        (s.kind = 'root' AND (
+          (g.requesting_workload = 'security-auto-analysis' AND g.purpose = 'security-auto-analysis')
+          OR (g.requesting_workload = 'kilo-code-review-worker' AND g.purpose = 'code-review')
+        ))
+        OR (s.kind = 'installation' AND g.requesting_workload = 'web' AND s.parent_grant_id IS NULL
+          AND g.purpose IN ('slack-bot', 'github-bot', 'discord-bot')
+          AND p_target ~ '^installation:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
       ))
     )
     AND s.environment = p_environment

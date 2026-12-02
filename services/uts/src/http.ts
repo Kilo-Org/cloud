@@ -450,7 +450,7 @@ export async function handleRequest(
       callers: mint.serviceTokens,
       store: workSources(binding.connectionString, ctx),
       publish: feedPublisher(env, config, ctx),
-      validateRootRevocation: workGrantLinkValidator(env.STS, config, ctx),
+      validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx),
     });
   }
   if (account !== null) {

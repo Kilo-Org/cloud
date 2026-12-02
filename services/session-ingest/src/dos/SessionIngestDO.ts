@@ -718,7 +718,14 @@ export class SessionIngestDO extends DurableObject<Env> {
     ingestedAt?: number,
     r2References?: Record<string, string>
   ): Promise<IngestResult> {
-    return this.ingestBatch(payload, kiloUserId, sessionId, ingestVersion, ingestedAt, r2References);
+    return this.ingestBatch(
+      payload,
+      kiloUserId,
+      sessionId,
+      ingestVersion,
+      ingestedAt,
+      r2References
+    );
   }
 
   private async ingestBatch(
@@ -1307,7 +1314,8 @@ export class SessionIngestDO extends DurableObject<Env> {
               expectedOrganizationId
             );
             if (!persisted) {
-              if (excerptInFlight !== undefined) this.releaseBriefingExcerptInFlight(excerptInFlight);
+              if (excerptInFlight !== undefined)
+                this.releaseBriefingExcerptInFlight(excerptInFlight);
               return;
             }
             if (this.isDeleted()) return;
@@ -2038,7 +2046,8 @@ export class SessionIngestDO extends DurableObject<Env> {
     }
 
     const scopedOrganization = readIngestMetaValue(this.db, 'scopedUploadOrganizationId');
-    const expectedOrganizationId = scopedOrganization === null ? undefined : scopedOrganization || null;
+    const expectedOrganizationId =
+      scopedOrganization === null ? undefined : scopedOrganization || null;
 
     // Best-effort persist the per-session total cost to Postgres so the session
     // list can surface it. Runs before the O11Y RPC so an analytics failure cannot

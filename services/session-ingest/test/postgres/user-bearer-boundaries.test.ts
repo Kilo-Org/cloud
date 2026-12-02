@@ -210,7 +210,10 @@ function upload(
     `/api/session/${id}/ingest`,
     bearer,
     { method: 'POST', body, headers: { 'Content-Length': String(body.length) } },
-    makeEnv({ USER_BEARER_ACCEPT: userBearerMode, SESSION_INGEST_UTS_INGEST: ingestMode ?? undefined })
+    makeEnv({
+      USER_BEARER_ACCEPT: userBearerMode,
+      SESSION_INGEST_UTS_INGEST: ingestMode ?? undefined,
+    })
   );
 }
 
@@ -372,7 +375,16 @@ describe('Session Ingest user bearer boundaries', () => {
     const id = await seedSession();
     const changes = new Map([['title', 'Delayed title']]);
     await reclassify(id);
-    await applyMetadataChanges(makeEnv(), userId, id, changes, undefined, undefined, undefined, null);
+    await applyMetadataChanges(
+      makeEnv(),
+      userId,
+      id,
+      changes,
+      undefined,
+      undefined,
+      undefined,
+      null
+    );
 
     const [row] = await client.db
       .select({ title: cli_sessions_v2.title })

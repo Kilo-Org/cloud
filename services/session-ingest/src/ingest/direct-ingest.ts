@@ -467,16 +467,18 @@ async function runMetadataProjection(
   changes: Array<{ name: string; value: string | null }>
 ): Promise<void> {
   if (changes.length === 0) return;
-  await applyMetadataChanges(
+  const args = [
     request.env,
     request.kiloUserId,
     request.sessionId,
-    new Map(changes.map(change => [change.name, change.value])),
+    new Map<string, string | null>(changes.map(change => [change.name, change.value])),
     request.executionContext,
-    ...(request.expectedOrganizationId === undefined
-      ? ([] as const)
-      : ([undefined, undefined, request.expectedOrganizationId] as const))
-  ).catch(error => {
+  ] as const;
+  const projection =
+    request.expectedOrganizationId === undefined
+      ? applyMetadataChanges(...args)
+      : applyMetadataChanges(...args, undefined, undefined, request.expectedOrganizationId);
+  await projection.catch(error => {
     console.error({
       event: 'direct_ingest_metadata_error',
       ingestRequestId: request.ingestRequestId,

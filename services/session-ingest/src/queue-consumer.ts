@@ -64,16 +64,12 @@ async function processMessage(
       mergedAttentionSignals
     );
     if (accepted) {
-      await applyMetadataChanges(
-        env,
-        msg.kiloUserId,
-        msg.sessionId,
-        mergedChanges,
-        ctx,
-        ...(msg.expectedOrganizationId === undefined
-          ? ([] as const)
-          : ([undefined, undefined, msg.expectedOrganizationId] as const))
-      );
+      const args = [env, msg.kiloUserId, msg.sessionId, mergedChanges, ctx] as const;
+      if (msg.expectedOrganizationId === undefined) {
+        await applyMetadataChanges(...args);
+      } else {
+        await applyMetadataChanges(...args, undefined, undefined, msg.expectedOrganizationId);
+      }
     } else if (msg.expectedOrganizationId !== undefined) {
       await env.SESSION_INGEST_R2.delete(msg.r2Key);
       return;

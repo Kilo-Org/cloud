@@ -162,7 +162,10 @@ describe('Cloud Agent Next Web sender', () => {
     expect(request.headers.get(actionHeader)).toBe('Bearer cloud-agent-next:session.prepare');
     expect(request.headers.get('x-internal-api-key')).toBeNull();
     expect(mintFrom.mock.calls).toEqual([
-      ['http://localhost:8790', { audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
+      [
+        'http://localhost:8790',
+        { audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' },
+      ],
     ]);
     expect(mint).not.toHaveBeenCalled();
     expect(legacyRead).not.toHaveBeenCalled();

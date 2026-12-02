@@ -389,11 +389,7 @@ describe('processDiscordBotMessage session start authorization', () => {
   });
 
   async function makeOrganizationOwned() {
-    const organization = await createTestOrganization(
-      'Discord workspace',
-      installationOwner.id,
-      0
-    );
+    const organization = await createTestOrganization('Discord workspace', installationOwner.id, 0);
     await db
       .update(platform_integrations)
       .set({ owned_by_user_id: null, owned_by_organization_id: organization.id })

@@ -65,7 +65,11 @@ export async function platformApiAuthorization(c: Context<AppEnv>, next: Next) {
     return c.json({ error: 'invalid_request' }, 400);
   }
 
-  const result = await verifier.verify(c.req.raw, { issuer: 'sts', scope: match.grant.scope });
+  const result = await verifier.verify(
+    c.req.raw,
+    { issuer: 'sts', scope: match.grant.scope },
+    { waitUntil: promise => c.executionCtx.waitUntil(promise) }
+  );
   if (!result.ok) return failureResponse(result);
   if (result.caller.kind !== 'service' || result.caller.workload !== 'web') {
     return c.json({ error: 'insufficient_scope' }, 403);
@@ -74,7 +78,7 @@ export async function platformApiAuthorization(c: Context<AppEnv>, next: Next) {
   return next();
 }
 
-export function webReadResourceMetadata(c: Context<AppEnv>): Response {
+export function webReadResourceMetadata(c: Context<AppEnv>): Response | Promise<Response> {
   const mode = c.env.KILOCLAW_WEB_READ_RECEIVER_AUTH;
   if (c.env.WORKER_ENV !== 'production' || (mode !== 'dual' && mode !== 'sts')) return c.notFound();
   return c.json({

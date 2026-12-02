@@ -4,19 +4,24 @@
 // keeps each suite under the max-lines budget (same pattern as
 // fixed-part-row.mounted.test-helpers.tsx).
 
-import { createElement } from 'react';
+import { createElement, Fragment } from 'react';
+import { type SessionStatusIndicator as StatusIndicator } from '@kilocode/cloud-agent-sdk';
 import { vi } from 'vitest';
 
 import { act, TestRenderer } from '@/test/renderer';
 
 import { ChatComposerInputRow } from './chat-composer-input-row';
+import { SessionStatusIndicator } from './session-status-indicator';
 
 type RenderProps = {
   canSend?: boolean;
+  canRetryStop?: boolean;
+  disabled?: boolean;
   hasSendableContent?: boolean;
   inputEditable: boolean;
   inputEmpty?: boolean;
   isStreaming?: boolean;
+  onStop?: () => void;
   onSubmit?: () => void;
   placeholder?: string;
   returnSendsMessage?: boolean;
@@ -84,11 +89,21 @@ export function findByAccessibilityLabel(
   return matches[0] ?? null;
 }
 
-export async function renderRow(props: RenderProps): Promise<TestRenderer.ReactTestRenderer> {
+export async function renderRow(
+  props: RenderProps,
+  indicator?: StatusIndicator
+): Promise<TestRenderer.ReactTestRenderer> {
   const holder: { current?: TestRenderer.ReactTestRenderer } = {};
   await act(async () => {
     await Promise.resolve();
-    holder.current = TestRenderer.create(createElement(ChatComposerInputRow, makeProps(props)));
+    holder.current = TestRenderer.create(
+      createElement(
+        Fragment,
+        null,
+        indicator ? createElement(SessionStatusIndicator, { indicator }) : null,
+        createElement(ChatComposerInputRow, makeProps(props))
+      )
+    );
   });
   const renderer = holder.current;
   if (!renderer) {

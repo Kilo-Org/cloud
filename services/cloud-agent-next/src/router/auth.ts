@@ -19,6 +19,7 @@ import {
   logStsRefusal,
   verifyServiceToken,
 } from '../internal-service-auth.js';
+import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 
 export const t = initTRPC.context<TRPCContext>().create({
   errorFormatter({ shape, error }) {
@@ -40,7 +41,11 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions';
+type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' | 'deleteWorktree';
+
+function utsIdentityFor(path: string, customerPath?: string): boolean {
+  return customerPath === path || kiloApiWriteSessionKey(path) !== undefined;
+}
 
 function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(({ ctx, next, path }) => {
@@ -52,10 +57,14 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
     }
     const scopedUserId =
       path === utsPath
-        ? utsPath === 'getSandboxSelectionOptions'
-          ? ctx.utsAllocationOffersUserId
-          : ctx.utsSessionReaderUserId
-        : undefined;
+        ? utsPath === 'deleteWorktree'
+          ? ctx.utsSoleWorktreeDeleteUserId
+          : utsPath === 'getSandboxSelectionOptions'
+            ? ctx.utsAllocationOffersUserId
+            : ctx.utsSessionReaderUserId
+        : utsIdentityFor(path, utsPath)
+          ? ctx.utsSessionReaderUserId
+          : undefined;
     if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
@@ -68,6 +77,7 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
 
 export const protectedProcedure = customerProcedure();
 export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
+export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
 export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
   'getSandboxSelectionOptions'
 );
@@ -90,7 +100,7 @@ function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
         rawInput: await getRawInput(),
       });
     } else if (
-      !(path === utsPath && ctx.utsSessionReaderUserId) &&
+      !(utsIdentityFor(path, utsPath) && ctx.utsSessionReaderUserId) &&
       (!ctx.userId || !ctx.authToken)
     ) {
       throw new TRPCError({

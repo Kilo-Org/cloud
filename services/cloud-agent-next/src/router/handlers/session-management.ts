@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import * as z from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
@@ -308,8 +309,11 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
+          let interruptResult: Awaited<ReturnType<typeof interruptControlSession>>;
           try {
             const notFoundResult: InterruptResult = {
               success: false,
@@ -322,34 +326,11 @@ export function createSessionManagementHandlers() {
               logger.info('Session not found');
               return notFoundResult;
             }
-            const interruptResult = await interruptControlSession({
+            interruptResult = await interruptControlSession({
               env,
               ownerId: userId,
               sessionId,
             });
-
-            const success = interruptResult !== undefined && interruptResult.state !== 'rejected';
-            const message =
-              interruptResult === undefined
-                ? 'No session work to interrupt'
-                : interruptResult.message;
-
-            if (!success) {
-              logger
-                .withFields({
-                  reason: message ?? 'No accepted current messages or pending queued messages',
-                })
-                .info('No accepted current messages or pending queued messages to interrupt');
-            }
-
-            logger.info('Session interruption completed');
-            return {
-              success,
-              message: success
-                ? 'Session interruption accepted'
-                : (message ?? 'No session work to interrupt'),
-              processesFound: false,
-            };
           } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error);
             logger.withFields({ error: errorMsg }).error('Session interruption failed');
@@ -359,6 +340,33 @@ export function createSessionManagementHandlers() {
               message: `Failed to interrupt session: ${errorMsg}`,
             });
           }
+
+          if (interruptResult?.state === 'workspace-stop-retry') {
+            throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_STOP_RETRY_MESSAGE });
+          }
+
+          const success = interruptResult !== undefined && interruptResult.state !== 'rejected';
+          const message =
+            interruptResult === undefined
+              ? 'No session work to interrupt'
+              : interruptResult.message;
+
+          if (!success) {
+            logger
+              .withFields({
+                reason: message ?? 'No accepted current messages or pending queued messages',
+              })
+              .info('No accepted current messages or pending queued messages to interrupt');
+          }
+
+          logger.info('Session interruption completed');
+          return {
+            success,
+            message: success
+              ? 'Session interruption accepted'
+              : (message ?? 'No session work to interrupt'),
+            processesFound: false,
+          };
         });
       }),
 
@@ -435,7 +443,7 @@ export function createSessionManagementHandlers() {
             ...(cloudAgentAuthority
               ? { expectedOrganizationId: cloudAgentAuthority.organizationId }
               : utsUserId !== undefined
-                ? { expectedOrganizationId: null }
+                ? { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }
                 : {}),
           });
 
@@ -813,7 +821,9 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
+            ...(utsSessionReaderUserId === undefined
+              ? {}
+              : { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }),
           });
           const attempts: PreparationAttempt[] = await withDORetry(
             () => getSandboxSessionStub(env, userId, sessionId),

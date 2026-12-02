@@ -3649,6 +3649,25 @@ importers:
         specifier: 'catalog:'
         version: 4.135.0(@cloudflare/workers-types@4.20260605.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)
 
+  services/models-health-check:
+    dependencies:
+      '@kilocode/service-token-client':
+        specifier: workspace:*
+        version: link:../../packages/service-token-client
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/sts-contracts
+    devDependencies:
+      '@cloudflare/workers-types':
+        specifier: 'catalog:'
+        version: 4.20260605.1
+      '@typescript/native-preview':
+        specifier: 'catalog:'
+        version: 7.0.0-dev.20260707.2
+      wrangler:
+        specifier: 'catalog:'
+        version: 4.135.0(@cloudflare/workers-types@4.20260605.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)
+
   services/notifications:
     dependencies:
       '@kilocode/app-shared':
@@ -4020,6 +4039,9 @@ importers:
       '@kilocode/sts-contracts':
         specifier: workspace:*
         version: link:../../packages/sts-contracts
+      '@kilocode/uts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/uts-contracts
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils

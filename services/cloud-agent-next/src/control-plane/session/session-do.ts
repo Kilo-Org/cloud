@@ -129,7 +129,7 @@ import {
   controlPlaneOutcomeSchema,
   controlPlanePromptPayloadSchema,
   controlPlaneRegistrationRouteSpecSchema,
-  controlPlaneRouteUpdateSchema,
+  controlPlaneRouteNotificationSchema,
   controlPlaneRouteViewSchema,
   controlPlaneSetupEventSchema,
   controlPlaneWorkspaceStoppedPayloadSchema,
@@ -151,6 +151,7 @@ import {
   type ControlPlanePreparationStep,
   type ControlPlanePromptPayload,
   type ControlPlaneRouteUpdate,
+  type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
   type ControlPlaneSessionRefPayload,
   type ControlPlaneReleasePayload,
@@ -2148,7 +2149,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return 'ok';
   }
 
-  async stop(): Promise<{ interrupted: boolean }> {
+  async stop(): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
     await this.initialized;
     if (this.registration === null) return { interrupted: false };
     return this.enqueue(async () => {
@@ -2190,7 +2191,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             this.sandboxRpcConfig(this.transportPass())
           );
         } catch {
-          throw new Error('Could not stop workspace preparation. Try Stop again.');
+          return { state: 'workspace-stop-retry' };
         }
         await this.settleWorkspaceStop(
           result.stopEpoch,
@@ -2653,13 +2654,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
-  async onRoute(update: ControlPlaneRouteUpdate): Promise<void> {
+  async onRoute(update: ControlPlaneRouteNotification): Promise<void> {
     await this.initialized;
     if (this.registration === null) return;
-    const parsed = controlPlaneRouteUpdateSchema.parse(update);
+    const parsed = controlPlaneRouteNotificationSchema.parse(update);
     await this.enqueue(async () => {
       // A delete queued ahead of this notification wiped the session.
       if (this.registration === null) return;
+      if (parsed.state === 'workspace-preparation-settled') {
+        this.emitSynthetic(
+          'cloud.workspace.preparation.settled',
+          {},
+          'workspace-preparation-settled'
+        );
+        return;
+      }
       // Retired attempts must not revive a route that is now `unknown`.
       if (parsed.state !== 'unknown' && this.workspaceStop.attempts.includes(parsed.attemptId)) {
         return;

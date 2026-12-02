@@ -1,4 +1,4 @@
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
@@ -29,14 +29,14 @@ import type { ServiceTokenVerifier } from './subjects/service-tokens';
 
 /**
  * The STS workloads each environment admits as callers of the mint Worker (design 6.1). Production
- * admits none through this list until its callers are reviewed; a verified token from any other
- * workload is refused. Its two identity-import scopes admit the web app through the narrow
- * per-scope list below.
+ * admits only the broker (Kilo MCP) on the exchange scope and no `/internal/` workload; a verified
+ * token from any other workload is refused. Its two identity-import scopes admit the web app
+ * through the narrow per-scope list below.
  */
 export const STS_CALLER_WORKLOADS: Readonly<
   Record<UtsEnvironment, { exchange: readonly string[]; internal: readonly string[] }>
 > = {
-  production: { exchange: [], internal: [] },
+  production: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [] },
   staging: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
   development: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
 };
@@ -44,7 +44,7 @@ export const STS_CALLER_WORKLOADS: Readonly<
 /**
  * The one workload production admits on a scope of its empty internal allow-list: the web app,
  * and only on the identity import and the read-only account check. Every other `/internal/` route
- * stays closed there, and production offers no exchange.
+ * stays closed there; the broker exchange is the only other way in.
  */
 const PRODUCTION_WEB_WORKLOAD = 'web';
 const PRODUCTION_WEB_SCOPES: ReadonlySet<string> = new Set([
@@ -86,10 +86,7 @@ function internalAdmission(
   );
 }
 
-/**
- * The STS environment a UTS environment verifies and admits STS tokens for: a local development
- * deployment reads staging's STS, so it shares staging's issuer, key set and `env` claims.
- */
+// Local STS uses the staging token format, but has a separate loopback issuer and key set.
 function stsEnvironmentOf(environment: UtsEnvironment): StsEnvironment {
   return environment === 'development' ? 'staging' : environment;
 }
@@ -121,7 +118,7 @@ let held: { key: string; verifier: Verifier<false> } | null = null;
 
 function verifierFor(config: UtsConfig, jwks: (issuer: string) => JwksSource): Verifier<false> {
   const environment = stsEnvironmentOf(config.environment);
-  const issuer = STS_ISSUERS[environment];
+  const issuer = config.environment === 'development' ? LOCAL_STS_ISSUER : STS_ISSUERS[environment];
   const key = `${environment}|${issuer}`;
   if (held?.key !== key) {
     held = {

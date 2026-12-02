@@ -73,6 +73,7 @@ const namedPolicyDraftFields = {
   id: z.uuid(),
   name: z.string().min(1).max(80),
   document: z.unknown(),
+  restrictToOrganization: z.boolean().optional(),
 };
 
 export const NamedPolicyDraftSchema = z.discriminatedUnion('type', [

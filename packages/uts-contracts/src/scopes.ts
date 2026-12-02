@@ -329,6 +329,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // The Web receivers forward these to the Cloud Agent Worker, which admits exactly one of them
+  // per operation. They belong to the Web resource, not to the Worker's own audience.
+  'kilo-api:cloud-agent.sessions.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
+    requiresSession: true,
+  }),
+  'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
+    requiresSession: true,
+  }),
   // One control scope per Cloud Agent operation. A request that names no organization mints a
   // personal token; one that names its organization mints an organization-bound token, which the
   // mint validates as a membership and the Worker route checks against the request.

@@ -274,6 +274,8 @@ describe('the UTS scope registry', () => {
     ['cloud-agent-next:sessions.preview', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.delete', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:pending-interactions.read', ['kilo-web'], true, 600, false],
+    ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile'], true, 600, false],
+    ['kilo-api:cloud-agent.sessions.write', ['kilo-extension'], true, 600, false],
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
     ['user-data-export:exports.download', ['kilo-web'], true, 300, false],
     ['git-token-service:github-user-authorizations.disconnect', ['kilo-web'], true, 300, false],

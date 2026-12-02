@@ -319,6 +319,8 @@ export function UtsApp({
         }
         if (intent.mode === 'isolate') {
           await isolateAccountStorage(storage, intent.label ?? intent.grant ?? 'unknown');
+          /* The credential is never isolated; once the data is safe it is retired. */
+          await retireLegacy();
         } else {
           await clearAccountScopedState(queryClient);
         }
@@ -346,7 +348,7 @@ export function UtsApp({
       update(next ?? { kind: 'signedOut' });
       return true;
     },
-    [queryClient, target, update]
+    [queryClient, retireLegacy, target, update]
   );
 
   /* Retry is single-flight: the operation latch refuses a second attempt while one runs. */
@@ -431,7 +433,6 @@ export function UtsApp({
           if (!isolated) {
             return;
           }
-          await retireLegacy();
           return;
         }
         await claimGrant(storage, grant);

@@ -254,9 +254,8 @@ describe('UTS panel account lifecycle', () => {
     state.session = undefined;
     renderApp();
 
-    expect(await screen.findByRole('heading', { name: 'Signing out of Kilo' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
     expect(screen.queryByText('signed in as synthetic@example.test')).toBeNull();
-    await screen.findByRole('button', { name: 'Sign in' });
     expect(state.storageValues.has('local:kiloAccountCleanup')).toBe(false);
     const revocations = state.signOutUts.mock.calls.length;
     expect(revocations).toBe(1);

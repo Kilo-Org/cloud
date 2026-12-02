@@ -16,7 +16,7 @@ export interface CleanupIntent {
   /** The grant that started the transition; `null` when no grant was established for it. */
   readonly grant: string | null;
   /** The subject whose data is being isolated; only read for `isolate`. */
-  readonly label?: string;
+  readonly label?: string | undefined;
   readonly mode: 'clear' | 'isolate';
   readonly reason: CleanupReason;
 }
@@ -78,7 +78,13 @@ export const readOwner = async (storage: MarkerStorageArea): Promise<AccountGran
   if (!stored.success) {
     throw new Error('The account owner marker cannot be read.');
   }
-  const parsed = grantSchema.safeParse(JSON.parse(stored.data));
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(stored.data);
+  } catch {
+    throw new Error('The account owner marker is not a grant.');
+  }
+  const parsed = grantSchema.safeParse(decoded);
   if (!parsed.success) {
     throw new Error('The account owner marker is not a grant.');
   }
@@ -106,7 +112,13 @@ export const readPendingCleanup = async (
   if (!stored.success) {
     throw new Error('The cleanup marker cannot be read.');
   }
-  const parsed = cleanupIntentSchema.safeParse(JSON.parse(stored.data));
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(stored.data);
+  } catch {
+    throw new Error('The cleanup marker is not an intent.');
+  }
+  const parsed = cleanupIntentSchema.safeParse(decoded);
   if (!parsed.success) {
     throw new Error('The cleanup marker is not an intent.');
   }

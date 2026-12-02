@@ -51,6 +51,11 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
 const USER_GATEWAY_TEST_MODEL = 'vendor/user-gateway-test-model';
 const USER_GATEWAY_TEST_ORDER = ['google-vertex', 'amazon-bedrock'];
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config'),
+  getCustomPricingConfig: jest.fn(async () => ({ models: [] })),
+}));
+
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(async () => ({
     rules: [

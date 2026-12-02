@@ -8,6 +8,7 @@ jest.mock('./gateway-models-cache', () => ({
   ...jest.requireActual('./gateway-models-cache'),
   getOpenRouterModelsMetadataFromDatabase: jest.fn(),
   getOpenRouterChatModelIdsFromDatabase: jest.fn(),
+  getVercelModelsMetadataFromDatabase: jest.fn(),
   isValidOpenRouterModelId: jest.fn(),
 }));
 jest.mock('./openrouter', () => ({
@@ -17,6 +18,10 @@ jest.mock('./openrouter', () => ({
 jest.mock('./vercel', () => ({
   ...jest.requireActual('./vercel'),
   isValidVercelModelId: jest.fn(),
+}));
+jest.mock('./vercel/mapModelIdToVercel', () => ({
+  ...jest.requireActual('./vercel/mapModelIdToVercel'),
+  getVercelModelIdOverrides: jest.fn(),
 }));
 jest.mock('./preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(),
@@ -46,11 +51,13 @@ import { applyProviderSpecificLogic } from './apply-provider-specific-logic';
 import {
   getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterModelsMetadataFromDatabase,
+  getVercelModelsMetadataFromDatabase,
   isValidOpenRouterModelId,
 } from './gateway-models-cache';
 import { getRawOpenRouterModels } from './openrouter';
 import { getPreferredProviderOrderConfig } from './preferred-provider-order-config';
 import { isValidVercelModelId } from './vercel';
+import { getVercelModelIdOverrides } from './vercel/mapModelIdToVercel';
 import { upstreamRequest } from './upstream-request';
 import { sendUpstreamAttempt } from './upstream-attempt';
 
@@ -90,6 +97,8 @@ describe('bounded spending provider enforcement', () => {
     jest.mocked(isValidVercelModelId).mockResolvedValue(true);
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({ [model.id]: model });
     jest.mocked(getOpenRouterChatModelIdsFromDatabase).mockResolvedValue(new Set([model.id]));
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValue({});
+    jest.mocked(getVercelModelIdOverrides).mockResolvedValue(new Map());
     jest.mocked(getRawOpenRouterModels).mockResolvedValue({ data: [catalogEntry] });
     jest.mocked(getPreferredProviderOrderConfig).mockResolvedValue({
       rules: [{ includes: ['test/'], providers: ['preferred-route'] }],

@@ -5314,7 +5314,7 @@ export const github_review_repository_assignments = pgTable(
     github_installation_id: uuid()
       .notNull()
       .references(() => github_app_installations.id, { onDelete: 'cascade' }),
-    repository_id: integer().notNull(),
+    repository_id: bigint({ mode: 'number' }).notNull(),
     organization_id: uuid()
       .notNull()
       .references(() => organizations.id, { onDelete: 'cascade' }),

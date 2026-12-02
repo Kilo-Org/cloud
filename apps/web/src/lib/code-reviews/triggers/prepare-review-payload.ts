@@ -451,9 +451,7 @@ export async function prepareReviewPayload(
           installationId,
           appType,
           integration.id,
-          ...(integration.github_connection_role === 'agent_only'
-            ? (['code_review'] as const)
-            : [])
+          ...(integration.github_connection_role === 'agent_only' ? (['code_review'] as const) : [])
         );
         const installationToken = tokenData.token;
         githubToken = installationToken;

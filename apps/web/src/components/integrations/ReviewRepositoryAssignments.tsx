@@ -42,8 +42,7 @@ export function ReviewRepositoryAssignments({
         toast.success('Code review repository assigned');
         await invalidate();
       },
-      onError: error =>
-        toast.error('Could not assign repository', { description: error.message }),
+      onError: error => toast.error('Could not assign repository', { description: error.message }),
     })
   );
   const unassign = useMutation(
@@ -58,7 +57,9 @@ export function ReviewRepositoryAssignments({
   );
 
   if (query.isLoading) {
-    return <p className="rounded-lg border p-4 text-sm text-muted-foreground">Loading repositories…</p>;
+    return (
+      <p className="rounded-lg border p-4 text-sm text-muted-foreground">Loading repositories…</p>
+    );
   }
   if (query.isError) {
     return (
@@ -89,8 +90,7 @@ export function ReviewRepositoryAssignments({
       </div>
       <ul className="divide-border divide-y">
         {data.repositories.map(repository => {
-          const assignedOrganizationId =
-            assignmentByRepository.get(repository.id) ?? UNASSIGNED;
+          const assignedOrganizationId = assignmentByRepository.get(repository.id) ?? UNASSIGNED;
           return (
             <li
               key={repository.id}

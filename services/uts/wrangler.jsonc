@@ -42,9 +42,7 @@
     // WebAuthn related origin that the app host lists (design 5.14).
     "WEBAUTHN_RP_ID": "app.kilo.ai",
     "WEBAUTHN_ORIGINS": "https://uts.kiloapps.io",
-    // The identity-store login rotation (src/rotation/config.ts) ships off; turning it on here
-    // belongs to the later rotation phase, after STS delivers UTS_HYPERDRIVE_SWITCH_TOKEN, the login
-    // seeds sit in /db-switch/uts and the origins are pinned (README, "Login rotation").
+    // Login rotation remains off until its STS bundle is provisioned and the origins are pinned.
     "LOGIN_ROTATION": "off",
     // The authority gate of the single-account canary: until it is on, the import and authority
     // routes answer 503 (src/subjects/routes.ts). The import stays pinned to the separate
@@ -104,15 +102,19 @@
   // services/audit-relay consumes; only UTS produces to it, so the consumer accepts only UTS
   // streams from it (design 8.1).
   "queues": { "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-uts" }] },
-  // The STS secrets broker as caller `uts` (policy services/sts/policy/uts.yaml): the UTS bundle
-  // from /workloads/uts, the only source of the runtime secrets and of the rotation job's switch
-  // token (README, "Runtime secrets" and "Login rotation").
+  // Runtime secrets and the login rotation job use separate STS callers and bundles.
   "services": [
     {
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
       "props": { "caller": "uts" },
+    },
+    {
+      "binding": "STS_ROTATION",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "uts-login-rotation" },
     },
   ],
   // Every minute: keep the 8 audit shard relays running, maintain audit partitions, OAuth rows and

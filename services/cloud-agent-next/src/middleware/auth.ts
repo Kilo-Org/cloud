@@ -1,5 +1,6 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
+import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
@@ -48,6 +49,71 @@ const cloudAgentOperationGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: cloudAgentOperationRoutes,
 });
+
+/**
+ * The Web receivers forward the caller's `kilo-api` grant, not a Worker token. These are the only
+ * two `kilo-api` scopes the Worker admits, and only on the Cloud Agent procedures they name; every
+ * other route stays on the `cloud-agent-next` gate.
+ */
+const kiloApiOperationRoutes = {
+  'sessions.read': operationRoute('kilo-api:cloud-agent.sessions.read', 'forbidden'),
+  'sessions.write': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+  'sessions.read.org': operationRoute('kilo-api:cloud-agent.sessions.read', 'required'),
+  'sessions.write.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
+} as const satisfies Record<string, UtsUserRoute>;
+
+const kiloApiOperationGate = createUtsUserGate({
+  audience: 'kilo-api',
+  routes: kiloApiOperationRoutes,
+});
+
+/** The write procedures a forwarded `kilo-api` grant may run. */
+const KILO_API_WRITE_PROCEDURES: ReadonlySet<string> = new Set([
+  'initiateFromPreparedSession',
+  'sendMessageV2',
+  'answerQuestion',
+  'answerPermission',
+  'interruptSession',
+  'rejectQuestion',
+]);
+
+const utsAudienceClaims = z.object({ aud: z.union([z.string(), z.array(z.string())]).optional() });
+
+/** The (unverified) audience that selects the gate; verification stays in the gate. */
+function utsTokenAudience(token: string): string | undefined {
+  try {
+    const parsed = utsAudienceClaims.safeParse(decodeJwt(token));
+    if (!parsed.success) return undefined;
+    const { aud } = parsed.data;
+    return typeof aud === 'string' ? aud : aud?.length === 1 ? aud[0] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const utsScopeClaims = z.object({ scope: z.string() });
+
+/** The scope a `kilo-api` grant names; the gate verifies it, this only selects the route. */
+function utsTokenScope(token: string): string | undefined {
+  try {
+    const parsed = utsScopeClaims.safeParse(decodeJwt(token));
+    return parsed.success ? parsed.data.scope : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const utsOrganizationClaims = z.object({ org: z.uuid().optional() });
+
+/** The signed organization a `kilo-api` grant names, or undefined for a personal one. */
+function utsTokenOrganization(token: string): string | undefined {
+  try {
+    const parsed = utsOrganizationClaims.safeParse(decodeJwt(token));
+    return parsed.success ? parsed.data.org : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 const pendingInteractionsRead = {
   scope: 'cloud-agent-next:pending-interactions.read',
@@ -170,34 +236,84 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const offersRead =
         pathname === '/trpc/getSandboxSelectionOptions' &&
         c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
+      const audience = family === 'uts' && token !== null ? utsTokenAudience(token) : undefined;
+      const signedOrg =
+        family === 'uts' && token !== null ? utsTokenOrganization(token) : undefined;
+      // A forwarded `kilo-api` grant names its organization, or is personal and follows the
+      // request's organization through the handler's membership and ownership checks.
+      const kiloApiReadOperation =
+        c.req.method === 'GET' && readRoute !== null ? 'sessions.read' : null;
+      const kiloApiWriteOperation =
+        c.req.method === 'POST' &&
+        procedureName !== null &&
+        KILO_API_WRITE_PROCEDURES.has(procedureName)
+          ? 'sessions.write'
+          : null;
+      const kiloApiOperation =
+        audience === 'kilo-api' ? (kiloApiWriteOperation ?? kiloApiReadOperation) : null;
+      // A write grant may read the session it wrote to. The handler's ownership check limits the
+      // read to that caller's session, and the grant widens to no other operation.
+      const kiloApiScopeRoute =
+        kiloApiOperation === 'sessions.read' &&
+        token !== null &&
+        utsTokenScope(token) === 'kilo-api:cloud-agent.sessions.write'
+          ? 'sessions.write'
+          : kiloApiOperation;
+      if (audience === 'kilo-api' && kiloApiScopeRoute !== null && signedOrg !== undefined) {
+        if (requestOrg !== undefined && requestOrg !== signedOrg) {
+          return buildTrpcErrorResponse(
+            403,
+            'Organization does not match the credential',
+            procedureName ?? undefined
+          );
+        }
+      }
+      const kiloApiRoute =
+        kiloApiScopeRoute === null
+          ? null
+          : signedOrg === undefined
+            ? kiloApiScopeRoute
+            : `${kiloApiScopeRoute}.org`;
+      const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;
+      const utsOrganization = signedOrg ?? requestOrg ?? undefined;
       if (
         (acceptance === null || acceptance.uts) &&
-        c.req.method === 'GET' &&
-        (readRoute !== null || pendingInteractionsReadRoute || offersRead)
+        (kiloApiRoute !== null ||
+          (c.req.method === 'GET' &&
+            (readRoute !== null || pendingInteractionsReadRoute || offersRead)))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
-        const decision = offersRead
-          ? await allocationOffersReaderGate.decide(
-              token,
-              env,
-              'getSandboxSelectionOptions',
-              waitUntil
-            )
-          : readRoute !== null
-            ? await cloudAgentOperationGate.decide(
+        const decision =
+          kiloApiRoute !== null
+            ? await kiloApiOperationGate.decide(
                 token,
                 env,
-                readRoute.route,
+                kiloApiRoute,
                 waitUntil,
-                readRoute.requestOrg
+                kiloApiRequestOrg
               )
-            : await pendingInteractionsReaderGate.decide(
-                token,
-                env,
-                'getPendingInteractions',
-                waitUntil
-              );
+            : offersRead
+              ? await allocationOffersReaderGate.decide(
+                  token,
+                  env,
+                  'getSandboxSelectionOptions',
+                  waitUntil
+                )
+              : readRoute !== null
+                ? await cloudAgentOperationGate.decide(
+                    token,
+                    env,
+                    readRoute.route,
+                    waitUntil,
+                    readRoute.requestOrg
+                  )
+                : await pendingInteractionsReaderGate.decide(
+                    token,
+                    env,
+                    'getPendingInteractions',
+                    waitUntil
+                  );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
@@ -226,8 +342,13 @@ export const authMiddleware = createMiddleware<HonoContext>(
             c.set('utsAllocationOffersUserId', userId);
             c.set('utsAllocationOffersOrganizationId', org);
           } else {
+            // The handlers act for this user. The UTS token is never ctx.authToken: it is not a
+            // Kilo credential, and code that verifies one must not receive it.
+            c.set('userId', userId);
             c.set('utsSessionReaderUserId', userId);
-            if (org !== null) c.set('utsSessionReaderOrganizationId', org);
+            if (utsOrganization !== undefined) {
+              c.set('utsSessionReaderOrganizationId', utsOrganization);
+            }
           }
           return next();
         }

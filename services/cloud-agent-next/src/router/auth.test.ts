@@ -347,6 +347,20 @@ describe('scoped customer-procedure admission', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
+  it('admits a dispatched kilo-api write identity only on the write procedures', async () => {
+    const writes = t.router({
+      sendMessageV2: protectedProcedure.query(() => 'ok'),
+      answerPermission: protectedProcedure.query(() => 'ok'),
+      getMessageResult: cloudAgentManagedProcedure.query(() => 'ok'),
+      updateSession: protectedProcedure.query(() => 'ok'),
+    });
+    const caller = writes.createCaller({ ...anonymous, utsSessionReaderUserId: 'owner' });
+    await expect(caller.sendMessageV2()).resolves.toBe('ok');
+    await expect(caller.answerPermission()).resolves.toBe('ok');
+    await expect(caller.getMessageResult()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(caller.updateSession()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
   it('keeps the offers identity out of every other procedure', async () => {
     await expect(
       router.createCaller({ ...anonymous, utsAllocationOffersUserId: 'owner' }).other()

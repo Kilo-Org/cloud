@@ -309,7 +309,6 @@ describe('UTS session-reader admission', () => {
   });
 
   it.each<[string, Partial<FixtureClaims>, number]>([
-    ['audience', { aud: 'kilo-api' }, 403],
     ['scope', { scope: 'cloud-agent-next:sessions.write' }, 403],
     ['issuer', { iss: 'https://sts.fixture.test' }, 401],
     ['environment', { env: 'production' }, 401],
@@ -515,5 +514,158 @@ describe('UTS session-reader admission', () => {
     }
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+});
+
+describe('UTS kilo-api forwarded-grant admission', () => {
+  const fixture = createUtsFixture();
+  const readClaims = {
+    aud: 'kilo-api',
+    scope: 'kilo-api:cloud-agent.sessions.read',
+    sub: 'extension-user',
+    client_id: 'kilo-extension',
+  };
+  const writeClaims = { ...readClaims, scope: 'kilo-api:cloud-agent.sessions.write' };
+  const mint = async (overrides: Partial<FixtureClaims> = {}) =>
+    (await fixture).mint({ ...readClaims, ...overrides });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  async function request(
+    token: string,
+    {
+      path = '/trpc/getSession',
+      method = 'GET',
+      headers = {},
+    }: { path?: string; method?: string; headers?: Record<string, string> } = {}
+  ) {
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c =>
+      c.json({
+        scoped: c.get('utsSessionReaderUserId'),
+        userId: c.get('userId'),
+        organization: c.get('utsSessionReaderOrganizationId'),
+        hasToken: c.get('authToken') !== undefined,
+      })
+    );
+    const pending: Promise<unknown>[] = [];
+    const response = await app.request(
+      path,
+      { method, headers: { authorization: `Bearer ${token}`, ...headers } },
+      {
+        NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+        HYPERDRIVE: { connectionString: 'postgres://fixture' },
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+      } as Env,
+      {
+        waitUntil: promise => void pending.push(promise),
+        props: {},
+        passThroughOnException() {},
+      }
+    );
+    await Promise.allSettled(pending);
+    return response;
+  }
+
+  it('admits a read grant on the session read and never a legacy token', async () => {
+    const response = await request(await mint());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      scoped: readClaims.sub,
+      userId: readClaims.sub,
+      hasToken: false,
+    });
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it('admits a write grant on each write procedure and a read grant on none', async () => {
+    const write = await mint(writeClaims);
+    for (const path of [
+      'initiateFromPreparedSession',
+      'sendMessageV2',
+      'answerQuestion',
+      'answerPermission',
+      'interruptSession',
+      'rejectQuestion',
+    ]) {
+      expect((await request(write, { path: `/trpc/${path}`, method: 'POST' })).status, path).toBe(
+        200
+      );
+    }
+    const read = await mint();
+    for (const path of [
+      'initiateFromPreparedSession',
+      'sendMessageV2',
+      'answerQuestion',
+      'answerPermission',
+      'interruptSession',
+      'rejectQuestion',
+    ]) {
+      expect((await request(read, { path: `/trpc/${path}`, method: 'POST' })).status, path).toBe(
+        403
+      );
+    }
+  });
+
+  it('lets a write grant read the session it wrote and nothing else', async () => {
+    const write = await mint(writeClaims);
+    expect((await request(write, { path: '/trpc/getSession' })).status).toBe(200);
+    // The read does not widen to another read procedure.
+    expect((await request(write, { path: '/trpc/getPreparationAttempts' })).status).toBe(401);
+    expect((await request(write, { path: '/trpc/listWorkspaceArtifacts' })).status).toBe(401);
+  });
+
+  it('keeps the audiences isolated', async () => {
+    const cloudAgentNext = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.write',
+      client_id: 'kilo-web',
+    });
+    expect(
+      (await request(cloudAgentNext, { path: '/trpc/sendMessageV2', method: 'POST' })).status
+    ).toBe(403);
+    const kiloApiOnUndispatched = await mint();
+    expect(
+      (await request(kiloApiOnUndispatched, { path: '/trpc/listWorkspaceArtifacts' })).status
+    ).toBe(401);
+  });
+
+  it('carries a personal grant to the header organization and refuses a mismatched signed one', async () => {
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const personal = await request(await mint(), {
+      headers: { 'x-kilocode-organizationid': organization },
+    });
+    expect(personal.status).toBe(200);
+    expect(await personal.json()).toEqual({
+      scoped: readClaims.sub,
+      userId: readClaims.sub,
+      organization,
+      hasToken: false,
+    });
+
+    const other = '33333333-3333-4333-8333-333333333333';
+    const signed = await mint({ org: organization });
+    expect(
+      (
+        await request(signed, {
+          headers: { 'x-kilocode-organizationid': other },
+        })
+      ).status
+    ).toBe(403);
+    const noHeader = await request(signed);
+    expect(noHeader.status).toBe(200);
+    expect(await noHeader.json()).toMatchObject({ organization });
+  });
+
+  it('refuses a blocked account after the gate', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: true });
+    expect((await request(await mint())).status).toBe(401);
   });
 });

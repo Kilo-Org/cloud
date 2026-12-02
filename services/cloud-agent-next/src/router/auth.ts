@@ -42,6 +42,23 @@ export const publicProcedure = t.procedure.use(opts => {
 
 type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions';
 
+/**
+ * The procedures the Worker's `kilo-api` dispatch admits. The middleware sets the verified UTS
+ * identity only for these, so the guards admit that identity for exactly these paths.
+ */
+const UTS_WRITE_PATHS: ReadonlySet<string> = new Set([
+  'initiateFromPreparedSession',
+  'sendMessageV2',
+  'answerQuestion',
+  'answerPermission',
+  'interruptSession',
+  'rejectQuestion',
+]);
+
+function utsIdentityFor(path: string, customerPath?: UtsCustomerPath): boolean {
+  return customerPath === path || UTS_WRITE_PATHS.has(path);
+}
+
 function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(({ ctx, next, path }) => {
     if (ctx.cloudAgentAuthority) {
@@ -55,7 +72,9 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
         ? utsPath === 'getSandboxSelectionOptions'
           ? ctx.utsAllocationOffersUserId
           : ctx.utsSessionReaderUserId
-        : undefined;
+        : utsIdentityFor(path, utsPath)
+          ? ctx.utsSessionReaderUserId
+          : undefined;
     if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
@@ -90,7 +109,7 @@ function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
         rawInput: await getRawInput(),
       });
     } else if (
-      !(path === utsPath && ctx.utsSessionReaderUserId) &&
+      !(utsIdentityFor(path, utsPath) && ctx.utsSessionReaderUserId) &&
       (!ctx.userId || !ctx.authToken)
     ) {
       throw new TRPCError({

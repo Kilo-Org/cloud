@@ -76,10 +76,7 @@ vi.mock('../../src/dos/SessionAccessCacheDO', () => ({
 }));
 
 vi.mock('../../src/dos/SessionIngestDO', () => ({
-  getSessionIngestDO: (
-    _env: unknown,
-    params: { kiloUserId: string; sessionId: string }
-  ) => {
+  getSessionIngestDO: (_env: unknown, params: { kiloUserId: string; sessionId: string }) => {
     const stream = () => new Response('{}').body;
     return {
       getAllStream: stream,

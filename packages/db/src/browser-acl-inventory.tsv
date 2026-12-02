@@ -610,8 +610,8 @@ apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d302473d311ebee60fd993a9fda6a6c7f6fb055ce5f3fad47dd0ad5504	none
 apps/web/src/lib/user/index.test.ts	ea83eb4f7ac45d476eacfbbd409d40577ed3f8f3aa7d3c59c85124045bcc0ac4	none
 apps/web/src/lib/user/index.ts	023a93300cf74cd4adc6be2764b1826f68c037683c4983332f8dfc799d8d4181	none
-apps/web/src/lib/user/web-authority-hold-http.test.ts	c4ecc824117ca8db52b2b1755047c99fd156d8d8d5e918bb0effa58fe41f3e48	none
-apps/web/src/lib/user/web-authority-hold.test.ts	92ca584f5ccbf7148ea43b40b9e0bfca5eba41ec1307cf5761d8b90d800d0928	none
+apps/web/src/lib/user/web-authority-hold-http.test.ts	c726165c22a7185e7c8b91dbabaf57ab2f0c002db802c7dd29eb7c2656d08bdc	none
+apps/web/src/lib/user/web-authority-hold.test.ts	aafa5ff4e27108d0fc5e9fcaec8989762094553da1aa50b56e4584360a66c84e	none
 apps/web/src/lib/user/next-auth-options.test.ts	3a96b2767f628c9b5cd267147bc91b6fac1f492f2f0dd292f1d0e8d287aaf04f	none
 apps/web/src/lib/user/next-auth-options.ts	51678049493b1218b8e3f8e4ad51a38c58eafa17ee06eac914e47dbf2c71a5cc	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none
@@ -664,7 +664,7 @@ apps/web/src/routers/kiloclaw-billing-router.status.test.ts	052af03a6569cadf16e5
 apps/web/src/routers/kiloclaw-router.test.ts	09c70b806579bbcf5c688f00a721c1446a7b7ae75d2422445a11b16a177efa15	none
 apps/web/src/routers/kiloclaw-router.ts	0b6d427a4dfe8d65f85e9321e38c1237445513a40f05c48434546d510699401f	none
 apps/web/src/routers/kiloclaw-start-kilo-cli-run.test.ts	24e5108eeab62ceacfd73a5ab4fe827ac274a0bdaf3697c86806f76022fe67b9	none
-apps/web/src/routers/organizations/organization-admin-router.test.ts	d13f492dbbe8cd0d09e36ccd2bd211420a8026d762c0a5ed1d937c6239190d34	none
+apps/web/src/routers/organizations/organization-admin-router.test.ts	be242ec972403f4b3614583d4c2c76e8e2d7e8d7dd14e01429cd5e959d351ae9	none
 apps/web/src/routers/organizations/organization-admin-router.ts	1c128096b4c813763787ab188998f09e7ca656db240a7f63bbf98a069b85acce	none
 apps/web/src/routers/organizations/organization-audit-log-router.test.ts	7c5e033b7a3a1ab74e4d884b8bb771cf0501ecdc982a204c2b8f02b4bbecf61d	none
 apps/web/src/routers/organizations/organization-cloud-agent-next-router.test.ts	558bb724d44d39fd493a09b28c9c022fb58e5bb31b7961dbd2e4a9c34c289e9a	none

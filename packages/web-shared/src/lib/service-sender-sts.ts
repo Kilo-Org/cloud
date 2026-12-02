@@ -32,7 +32,11 @@ export async function serviceSenderToken(
     if (environment === 'production') {
       return { kind: 'token', token: await stsServiceToken('production', request) };
     }
-    if (process.env.STS_URL !== LOCAL_STS_ISSUER) {
+    if (
+      process.env.NODE_ENV !== 'development' ||
+      process.env.VERCEL === '1' ||
+      process.env.STS_URL !== LOCAL_STS_ISSUER
+    ) {
       throw new Error('Local service tokens require the loopback STS issuer');
     }
     return { kind: 'token', token: await stsServiceTokenFrom(LOCAL_STS_ISSUER, request) };

@@ -597,4 +597,28 @@ describe('durable Web authority hold', () => {
     const { rows: closed } = await db.execute<{ open: boolean }>(windowOpen);
     expect(closed).toEqual([]);
   });
+
+  it('keeps an ambiguous attempt window when another attempt arms and aborts', async () => {
+    const ambiguous = await armWebAuthoritySenderFence(Date.now() + 5000);
+    const aborted = await armWebAuthoritySenderFence(Date.now() + 3000);
+    await db.transaction(tx => clearWebAuthoritySenderFence(tx, aborted));
+    const { rows } = await db.execute<{ renewal_id: string; open: boolean }>(sql`
+      SELECT renewal_id, held_until > clock_timestamp() AS open
+      FROM web_uts_authority.uts_web_authority_sender_fences
+    `);
+    expect(rows).toEqual([{ renewal_id: ambiguous, open: true }]);
+  });
+
+  it('keeps a paused attempt window while a later renewal sends and clears its own', async () => {
+    const paused = await armWebAuthoritySenderFence(Date.now() + 5000);
+    const heartbeat = jest.fn(async () => 'accepted' as const);
+    await expect(
+      renewWebAuthorityReadiness(AbortSignal.timeout(5000), async () => undefined, heartbeat)
+    ).resolves.toBe(true);
+    const { rows } = await db.execute<{ renewal_id: string; open: boolean }>(sql`
+      SELECT renewal_id, held_until > clock_timestamp() AS open
+      FROM web_uts_authority.uts_web_authority_sender_fences
+    `);
+    expect(rows).toEqual([{ renewal_id: paused, open: true }]);
+  });
 });

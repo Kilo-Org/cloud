@@ -91,26 +91,29 @@ export async function acquireWebAuthoritySenderFence(tx: DrizzleTransaction): Pr
   );
   // A renewal publishes a durable window before it can leave this process, so a
   // writer still honors the acceptance window when the renewing process died
-  // mid-request. The wait is bounded by the window itself.
+  // mid-request. Every outstanding attempt keeps its own row; the latest
+  // unexpired cutoff bounds the wait.
   await tx.execute(sql`
-    SELECT pg_sleep(greatest(0, least(16, extract(epoch FROM held_until - clock_timestamp()))))
+    SELECT pg_sleep(coalesce(least(16,
+      greatest(0, extract(epoch FROM max(held_until) - clock_timestamp()))), 0))
     FROM web_uts_authority.uts_web_authority_sender_fences
-    WHERE id AND held_until > clock_timestamp()
+    WHERE held_until > clock_timestamp()
   `);
 }
 
 /**
  * Publishes the acceptance window before the heartbeat request can leave, and
- * returns the renewal that owns it. A later arm replaces the owner; an earlier
- * renewal's clear therefore cannot erase the window a later one published.
+ * returns the renewal that owns its own durable row. Clearing one attempt never
+ * removes another's window.
  */
 export async function armWebAuthoritySenderFence(untilMs: number): Promise<string> {
+  await db.execute(sql`
+    DELETE FROM web_uts_authority.uts_web_authority_sender_fences
+    WHERE held_until <= clock_timestamp()
+  `);
   const { rows } = await db.execute<{ renewal_id: string }>(sql`
-    INSERT INTO web_uts_authority.uts_web_authority_sender_fences (id, held_until, renewal_id)
-    VALUES (true, to_timestamp(${untilMs} / 1000.0), gen_random_uuid())
-    ON CONFLICT (id) DO UPDATE
-    SET held_until = greatest(uts_web_authority_sender_fences.held_until, EXCLUDED.held_until),
-        renewal_id = EXCLUDED.renewal_id
+    INSERT INTO web_uts_authority.uts_web_authority_sender_fences (renewal_id, held_until)
+    VALUES (gen_random_uuid(), to_timestamp(${untilMs} / 1000.0))
     RETURNING renewal_id
   `);
   const renewalId = rows[0]?.renewal_id;
@@ -118,14 +121,14 @@ export async function armWebAuthoritySenderFence(untilMs: number): Promise<strin
   return renewalId;
 }
 
-/** Closes the window inside the renewal transaction, only when this renewal still owns it. */
+/** Closes the window inside the renewal transaction, only for the renewal that published it. */
 export async function clearWebAuthoritySenderFence(
   tx: DrizzleTransaction,
   renewalId: string
 ): Promise<void> {
   await tx.execute(sql`
     DELETE FROM web_uts_authority.uts_web_authority_sender_fences
-    WHERE id AND renewal_id = ${renewalId}
+    WHERE renewal_id = ${renewalId}
   `);
 }
 

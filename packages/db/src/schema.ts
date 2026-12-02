@@ -695,11 +695,9 @@ export const uts_web_authority_outbox = web_uts_authority_schema.table(
 export const uts_web_authority_sender_fences = web_uts_authority_schema.table(
   'uts_web_authority_sender_fences',
   {
-    id: boolean().primaryKey(),
+    renewal_id: uuid().primaryKey(),
     held_until: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-    renewal_id: uuid().notNull(),
-  },
-  table => [check('uts_web_authority_sender_fences_single_row', sql`${table.id}`)]
+  }
 );
 
 export const uts_web_authority_intents = web_uts_authority_schema.table(

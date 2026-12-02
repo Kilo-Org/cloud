@@ -549,23 +549,11 @@ BEGIN
 END
 $$;
 
-CREATE FUNCTION uts.clear_deleted_web_import_admission() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp
-AS $$
-BEGIN
-  DELETE FROM uts.web_authority_import_admissions WHERE subject = NEW.subject;
-  RETURN NULL;
-END
-$$;
-CREATE TRIGGER subject_tombstones_clear_web_import_admission
-AFTER INSERT ON uts.subject_tombstones FOR EACH ROW WHEN (NEW.reason = 'account_deleted')
-EXECUTE FUNCTION uts.clear_deleted_web_import_admission();
+-- The subject_tombstones deletion trigger moves to 0046: a migration must not
+-- take that relation's lock while this one holds readiness. The
+-- subject_operations receipt column and its function move to 0044. See the
+-- note in 0045 for the lock order.
 
--- The subject_operations receipt column and its function move to 0044: a
--- migration must not hold that relation's exclusive lock while this one holds
--- readiness. See the note in 0045 for the lock order.
-
-REVOKE ALL ON FUNCTION uts.clear_deleted_web_import_admission() FROM PUBLIC, uts_app;
 REVOKE ALL ON FUNCTION uts.finalize_enrolled_bulk_import(text, text, text, uuid, bigint, uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION uts.finalize_enrolled_bulk_import(text, text, text, uuid, bigint, uuid, text) TO uts_app;
 REVOKE ALL ON FUNCTION uts.reserve_enrolled_bulk_import(text, text, text, uuid, bigint, text),

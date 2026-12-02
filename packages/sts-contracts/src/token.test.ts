@@ -276,6 +276,9 @@ describe('STS scope registry', () => {
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
       o11y: { scopes: ['o11y:api-metrics.write', 'o11y:alerting.read', 'o11y:alerting.write'] },
+      'ai-attribution': {
+        scopes: ['ai-attribution:admin.read', 'ai-attribution:admin.write'],
+      },
       'security-sync': {
         scopes: ['security-sync:manual-sync.enqueue', 'security-sync:dismiss-finding.enqueue'],
       },

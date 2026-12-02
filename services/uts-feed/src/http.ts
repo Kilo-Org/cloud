@@ -21,6 +21,7 @@ import {
   FEED_RETRY_AFTER_SECONDS,
   serveHead,
   serveList,
+  type FeedUnavailable,
 } from './revocation';
 
 function errorResponse(
@@ -71,11 +72,11 @@ async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
 }
 
 /** The answer for a feed read that failed: 503 to retry after a backfill, 500 for a deploy error. */
-function feedFailure(status: 'unavailable' | 'misconfigured'): Response {
-  return status === 'misconfigured'
+function feedFailure(read: FeedUnavailable | { status: 'misconfigured' }): Response {
+  return read.status === 'misconfigured'
     ? errorResponse('server_error', 500)
     : errorResponse('temporarily_unavailable', 503, {
-        'Retry-After': String(FEED_RETRY_AFTER_SECONDS),
+        'Retry-After': String(read.retryAfterSeconds ?? FEED_RETRY_AFTER_SECONDS),
       });
 }
 
@@ -105,6 +106,7 @@ function feedRoute(pathname: string): FeedRoute | null {
 const NO_STORE = { 'Cache-Control': 'no-store' };
 const HEAD_CACHE = { 'Cache-Control': 'private, no-cache' };
 const LIST_CACHE = { 'Cache-Control': `private, max-age=${FEED_LIST_CACHE_SECONDS}, immutable` };
+const HTTPS_FEED_RETRY_HEADERS = { 'Retry-After': '10' };
 
 /**
  * Whether `If-None-Match` names `etag`, by the weak comparison RFC 9110 section 13.1.2 prescribes
@@ -129,10 +131,11 @@ async function revocationFeed(
   config: FeedConfig,
   ctx: ExecutionContext
 ): Promise<Response> {
+  const https = { limiter: env.HTTPS_FEED_UPSTREAM_LIMITER };
   switch (route.kind) {
     case 'head': {
-      const read = await serveHead(env.UTS_FEED_READS, config, ctx);
-      if (read.status !== 'ok') return feedFailure(read.status);
+      const read = await serveHead(env.UTS_FEED_READS, config, ctx, https);
+      if (read.status !== 'ok') return feedFailure(read);
       const etag = `W/"${read.issuedAt}-${read.listHash}"`;
       const headers = {
         ETag: etag,
@@ -150,16 +153,16 @@ async function revocationFeed(
       if (FeedListHashSchema.safeParse(route.hash).success && noneMatch(request, etag)) {
         return new Response(null, { status: 304, headers: { ETag: etag, ...LIST_CACHE } });
       }
-      const read = await serveList(env.UTS_FEED_READS, config, route.hash, ctx);
+      const read = await serveList(env.UTS_FEED_READS, config, route.hash, ctx, https);
       if (read.status === 'not_found') return errorResponse('not_found', 404);
-      if (read.status !== 'ok') return feedFailure(read.status);
+      if (read.status !== 'ok') return feedFailure(read);
       return new Response(read.bytes, {
         headers: { 'Content-Type': 'application/json', ETag: etag, ...LIST_CACHE },
       });
     }
     case 'bootstrap': {
-      const read = await serveBootstrap(env, config, ctx);
-      if (read.status !== 'ok') return feedFailure(read.status);
+      const read = await serveBootstrap(env, config, ctx, https);
+      if (read.status !== 'ok') return feedFailure(read);
       const body: UtsBootstrapWire = {
         jwks: read.jwks,
         key_ages: read.keyAges,
@@ -197,5 +200,17 @@ export async function handleRequest(
   const config = readConfig(env);
   const admission = await admitFeedRequest(request, config, ctx);
   if (admission.status !== 'admitted') return admission.response;
+  if (config.environment === 'production') {
+    try {
+      const limiter = env.HTTPS_FEED_LIMITER;
+      if (limiter === undefined) throw new Error('missing HTTPS feed limiter');
+      if (!(await limiter.limit({ key: admission.workload })).success) {
+        return errorResponse('rate_limited', 429, HTTPS_FEED_RETRY_HEADERS);
+      }
+    } catch {
+      console.error(JSON.stringify({ event: 'uts_feed.https.limiter_unavailable' }));
+      return errorResponse('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
+    }
+  }
   return await revocationFeed(route, request, env, config, ctx);
 }

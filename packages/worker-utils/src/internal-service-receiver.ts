@@ -1,6 +1,14 @@
 import { STS_ISSUERS, StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
-import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
+import {
+  createVerifier,
+  failureResponse,
+  httpJwksSource,
+  type BearerInspection,
+  type Verifier,
+} from '@kilocode/verify';
 import { observeInternalAuth, type InternalAuthSink } from './internal-auth-observation';
+
+export { inspectBearerScope, type BearerInspection } from '@kilocode/verify';
 
 /**
  * The receiving side of a web -> Worker internal route (design 6.5, decision D59): the shared
@@ -97,6 +105,9 @@ export type AdmitOptions = {
   waitUntil: (promise: Promise<unknown>) => void;
   /** A Worker without Logpush passes its Analytics Engine sink, as its legacy counter does. */
   sink?: InternalAuthSink;
+  bearerInspection?: BearerInspection;
+  /** A caller with further authorization requirements records acceptance after those checks. */
+  onStsVerified?: (workload: string) => void;
 };
 
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -227,7 +238,8 @@ export function createInternalServiceReceiver(
     const result = await verifierFor(sts).verify(
       request.headers.get(authorizationHeader),
       { issuer: 'sts', scope: route.scope },
-      { waitUntil: options.waitUntil }
+      { waitUntil: options.waitUntil },
+      options.bearerInspection
     );
     if (!result.ok) {
       refused(route, result.status, result.reason);
@@ -247,7 +259,11 @@ export function createInternalServiceReceiver(
         }
       );
     }
-    observeInternalAuth(config.receiver, route.label, 'sts', workload, options.sink);
+    if (options.onStsVerified === undefined) {
+      observeInternalAuth(config.receiver, route.label, 'sts', workload, options.sink);
+    } else {
+      options.onStsVerified(workload);
+    }
     return null;
   }
 

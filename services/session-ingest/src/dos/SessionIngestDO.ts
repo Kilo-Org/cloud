@@ -1208,6 +1208,13 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
     if (ingestVersion >= 1) {
       // v1 clients send explicit open/close pairs. Only those events drive alarms.
+      if (
+        lifecycleEvents.length === 0 &&
+        expectedOrganizationId !== undefined &&
+        hasIngestMeta(this.db, 'metricsAlarmAt')
+      ) {
+        this.attributeMetricsTurn(expectedOrganizationId);
+      }
       for (const event of lifecycleEvents) {
         if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
         if (event.type === 'session_open') {
@@ -1216,7 +1223,11 @@ export class SessionIngestDO extends DurableObject<Env> {
             .delete(ingestMeta)
             .where(inArray(ingestMeta.key, ['metricsEmitted', 'closeReason']))
             .run();
-          await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS, expectedOrganizationId, true);
+          await this.scheduleAlarm(
+            Date.now() + INACTIVITY_TIMEOUT_MS,
+            expectedOrganizationId,
+            true
+          );
         } else {
           writeIngestMetaIfChanged(this.db, {
             key: 'closeReason',
@@ -2298,23 +2309,25 @@ export class SessionIngestDO extends DurableObject<Env> {
     return true;
   }
 
+  private attributeMetricsTurn(organizationId: string | null, startsTurn = false): void {
+    if (startsTurn || !hasIngestMeta(this.db, 'metricsOrganizationId')) {
+      writeIngestMetaIfChanged(this.db, {
+        key: 'metricsOrganizationId',
+        incomingValue: organizationId ?? '',
+      });
+    }
+  }
+
   private async scheduleAlarm(
     metricsAlarmAt?: number,
     expectedOrganizationId?: string | null,
     startsTurn = false
   ): Promise<void> {
     if (metricsAlarmAt !== undefined) {
-      // Explicit opens start a turn; close-only and v0 batches start one only if none is pending.
       if (startsTurn && expectedOrganizationId === undefined) {
         this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'metricsOrganizationId')).run();
-      } else if (
-        expectedOrganizationId !== undefined &&
-        (startsTurn || !hasIngestMeta(this.db, 'metricsAlarmAt'))
-      ) {
-        writeIngestMetaIfChanged(this.db, {
-          key: 'metricsOrganizationId',
-          incomingValue: expectedOrganizationId ?? '',
-        });
+      } else if (expectedOrganizationId !== undefined) {
+        this.attributeMetricsTurn(expectedOrganizationId, startsTurn);
       }
       writeIngestMetaNumber(this.db, 'metricsAlarmAt', metricsAlarmAt);
     }

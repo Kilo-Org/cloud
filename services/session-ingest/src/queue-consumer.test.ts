@@ -1289,7 +1289,15 @@ describe('queue session_pr_link', () => {
 
     await executePrLinkQueue(setup);
 
-    expect(setup.ingest).toHaveBeenCalledWith([item], 'usr_prlink', 'ses_prlink', 1, 1, undefined);
+    expect(setup.ingest).toHaveBeenCalledWith(
+      [item],
+      'usr_prlink',
+      'ses_prlink',
+      1,
+      1,
+      undefined,
+      undefined
+    );
     expect(setup.transaction).toHaveBeenCalledTimes(1);
     expect(setup.deleteObject).toHaveBeenCalledWith('staging/prlink');
     expect(setup.ack).toHaveBeenCalledTimes(1);
@@ -1312,7 +1320,15 @@ describe('queue session_pr_link', () => {
 
     await executePrLinkQueue(setup);
 
-    expect(setup.ingest).toHaveBeenCalledWith([item], 'usr_prlink', 'ses_prlink', 1, 1, undefined);
+    expect(setup.ingest).toHaveBeenCalledWith(
+      [item],
+      'usr_prlink',
+      'ses_prlink',
+      1,
+      1,
+      undefined,
+      undefined
+    );
     expect(setup.transaction).toHaveBeenCalledTimes(1);
     expect(setup.deleteObject).toHaveBeenCalledWith('staging/prlink');
     expect(setup.ack).toHaveBeenCalledTimes(1);

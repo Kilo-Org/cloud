@@ -11,6 +11,7 @@ import { resError, resSuccess } from '@kilocode/worker-utils';
 import { authMiddleware, identityMiddleware } from './util/auth';
 import { attributionRateLimitMiddleware } from './util/rate-limit';
 import { adminAuthMiddleware } from './util/admin-auth';
+import { adminReceiver, adminReceiverEnv, type AdminCredentialEnv } from './util/admin-credential';
 import {
   AdminAttributionsQueryParams,
   AdminDeleteAttributionParams,
@@ -22,7 +23,7 @@ import {
 export { AttributionTrackerDO };
 
 export type HonoContext = {
-  Bindings: Env;
+  Bindings: Env & AdminCredentialEnv;
   Variables: {
     user_id: string;
     token: string;
@@ -143,6 +144,14 @@ async function trackAttribution(
 }
 
 app.use('/admin/*', adminAuthMiddleware);
+
+// RFC 9728 protected-resource metadata, named by every STS challenge. Served only while the
+// receiver admits STS and its STS settings are valid; otherwise the Worker's 404.
+app.get(adminReceiver.metadataPath, c => {
+  const metadata = adminReceiver.protectedResourceMetadata(adminReceiverEnv(c.env));
+  if (metadata === null) return c.json({ success: false, error: 'Not found' }, 404);
+  return metadata;
+});
 
 app.get('/admin/health', c => {
   return c.json(

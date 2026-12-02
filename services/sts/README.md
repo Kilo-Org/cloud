@@ -670,8 +670,8 @@ workload check, so a grant alone opens no route to another caller.
 for production and its custom staging target. Only production holds `uts-feed:revocation.read`,
 `bouncer:decide` and `bouncer:usage.write`. The gateway sends no signup call.
 
-`web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle only when the deployment's
-`SECRETS_SOURCE` is `sts` (`packages/web-shared/src/lib/sts-secret-reader.ts`), from
+`web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle
+(`packages/web-shared/src/lib/sts-secret-reader.ts`), from
 `/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The grant
 applies to each project's production and custom staging targets.
 
@@ -679,8 +679,8 @@ applies to each project's production and custom staging targets.
 primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,
 `POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read replicas of
 `packages/web-shared/src/lib/read-replicas.ts` that `packages/web-shared/src/lib/drizzle.ts`
-connects with. Production and each project's custom staging target grant them for reads under
-`SECRETS_SOURCE=sts`. A granted name that comes back `missing` is a configuration error for the
+connects with. Production and each project's custom staging target grant them for reads. A
+granted name that comes back `missing` is a configuration error for the
 reader to report: a missing EU replica never routes EU reads to the primary. No other workload
 holds them: Workers reach the database through their Hyperdrive bindings.
 

@@ -120,7 +120,6 @@ function deniedModels(authorization?: string, body = '{}'): Promise<Response> {
 beforeEach(() => {
   jest.clearAllMocks();
   process.env = { ...originalEnv, INTERNAL_API_SECRET: ENV_SECRET };
-  delete process.env.SECRETS_SOURCE;
   delete process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT;
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
@@ -132,12 +131,11 @@ afterEach(() => {
 });
 
 describe.each([
-  ['nothing installed and an unrelated SECRETS_SOURCE', false, ENV_SECRET, DELIVERED],
+  ['nothing installed', false, ENV_SECRET, DELIVERED],
   ['the installed read', true, DELIVERED, ENV_SECRET],
 ])('with %s', (_name, installed, accepted, refused) => {
   beforeEach(() => {
     if (installed) installServerSecretRead(installedRead);
-    else process.env.SECRETS_SOURCE = 'sts';
   });
 
   it('denied-models accepts only the selected bearer', async () => {

@@ -22,8 +22,7 @@ import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-
  * The key is the `UTS_KILO_WEB_CLIENT_KEY` field of the web workload's STS bundle: one private JWK,
  * `kid` = `kilo-web-` plus its RFC 7638 thumbprint. During a rotation `UTS_KILO_WEB_CLIENT_KEY_NEXT`
  * stages the next key until its public half reaches UTS; this module never reads it. Production and
- * staging read the bundle only. Local development reads the same name from its environment, unless
- * `SECRETS_SOURCE=sts`.
+ * staging read the bundle only. Local development reads the same name from its environment.
  */
 export const KILO_WEB_CLIENT_KEY_SECRET = 'UTS_KILO_WEB_CLIENT_KEY';
 
@@ -173,11 +172,7 @@ export function kiloWebSigningKeyProvider(
 ): KiloWebSigningKeyProvider {
   return async () => {
     // Only a process outside Vercel reads its own environment; a Vercel runtime never does.
-    if (
-      environment === 'development' &&
-      runtime.VERCEL === undefined &&
-      runtime.SECRETS_SOURCE !== 'sts'
-    ) {
+    if (environment === 'development' && runtime.VERCEL === undefined) {
       const value = runtime[KILO_WEB_CLIENT_KEY_SECRET];
       return value ? await importKiloWebSigningKey(value) : { status: 'invalid' };
     }

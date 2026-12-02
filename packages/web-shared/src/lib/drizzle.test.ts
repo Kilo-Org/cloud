@@ -256,7 +256,8 @@ describe('drizzle', () => {
     function stsEnv(overrides: Record<string, string> = {}): void {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        SECRETS_SOURCE: 'sts',
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
         NEXT_PHASE: '',
         VERCEL_REGION: 'fra1',
         USE_PRODUCTION_DB: 'false',
@@ -298,7 +299,7 @@ describe('drizzle', () => {
       const testDatabaseUrl = process.env.POSTGRES_URL;
       stsEnv({ POSTGRES_URL: testDatabaseUrl ?? '' });
       // A read enrolling none of the database names (the original allowlist): `fromSts` is
-      // false for them, so the selector alone must not take the pools off the environment.
+      // false for them, so the installed read must not take the pools off the environment.
       const read = jest.fn(async (_name: string, envValue: string) => envValue);
       const fake: ServerSecretRead = Object.assign(read, { fromSts: () => false });
       installServerSecretRead(fake);

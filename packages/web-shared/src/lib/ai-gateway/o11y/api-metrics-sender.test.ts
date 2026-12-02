@@ -3,8 +3,8 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilo
 import { resolveApiMetricsSender } from './api-metrics-sender';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
-  createSelectedSecretRead,
-  installSelectedSecretRead,
+  createStsSecretRead,
+  installStsSecretRead,
 } from '@kilocode/web-shared/lib/sts-secret-reader';
 import type { ApiMetricsParams } from './api-metrics.server';
 
@@ -64,7 +64,6 @@ const params: ApiMetricsParams = {
 const runtimeNames = [
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
-  'SECRETS_SOURCE',
   'O11Y_KILO_GATEWAY_CLIENT_SECRET',
 ] as const;
 type Runtime = Partial<Record<(typeof runtimeNames)[number], string>>;
@@ -238,27 +237,12 @@ describe('api metrics sender, legacy', () => {
     }
   );
 
-  test.each([undefined, 'env'])(
-    'stays off with an empty environment key and source %j',
-    async source => {
-      const { sender } = await loadSender({
-        secret: '',
-        runtime: { ...PRODUCTION, SECRETS_SOURCE: source },
-      });
-      installSelectedSecretRead(['O11Y_KILO_GATEWAY_CLIENT_SECRET']);
-      sender.emitGatewayApiMetrics(params);
-      sender.emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
-      expect(mockAfter).not.toHaveBeenCalled();
-      expect(mockFetch).not.toHaveBeenCalled();
-    }
-  );
-
-  test('stays off in STS mode when this project has not enrolled the metrics key', async () => {
+  test('stays off with an empty environment key when the deployment has not enrolled the metrics key', async () => {
     const { sender } = await loadSender({
       secret: '',
-      runtime: { ...PRODUCTION, SECRETS_SOURCE: 'sts' },
+      runtime: PRODUCTION,
     });
-    installSelectedSecretRead();
+    installStsSecretRead();
     sender.emitGatewayApiMetrics(params);
     sender.emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
     expect(mockAfter).not.toHaveBeenCalled();
@@ -269,8 +253,7 @@ describe('api metrics sender, legacy', () => {
     const { sender } = await loadSender({ secret: '' });
     const read = jest.fn<Promise<string>, [string]>().mockResolvedValue(TOKEN);
     installServerSecretRead(
-      createSelectedSecretRead({
-        source: () => 'sts',
+      createStsSecretRead({
         names: new Set(['O11Y_KILO_GATEWAY_CLIENT_SECRET']),
         readSts: read,
       })

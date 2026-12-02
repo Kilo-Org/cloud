@@ -16,10 +16,11 @@ function isConfirmedVercelProduction(env: DeploymentEnvironment): boolean {
   return env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production';
 }
 
-// Config can load before instrumentation registers the secret reader.
+// Config can load before instrumentation registers the secret reader. A confirmed production
+// Gateway reads every enrolled name from the bundle at request time, so its module-scope
+// fallbacks stay empty.
 const gatewayUsesStsSecrets =
   process.env.KILO_STS_WORKLOAD === 'ai-gateway' &&
-  process.env.SECRETS_SOURCE === 'sts' &&
   isConfirmedVercelProduction(deploymentEnvironment);
 
 function gatewaySecretEnvFallback(name: (typeof GATEWAY_PRODUCTION_SECRET_NAMES)[number]): string {

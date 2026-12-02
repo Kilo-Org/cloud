@@ -8,7 +8,7 @@ import {
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
 
-/**
+/*
  * The credential switch of the `/admin/*` routes (design 6.5, the pattern of o11y's
  * `ADMIN_CREDENTIAL_ACCEPT`). It is a dedicated production-only selector, not the shared
  * `INTERNAL_CREDENTIAL_ACCEPT`: the deployment sets `AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT`, and
@@ -20,8 +20,6 @@ import {
  * - `disabled`: every request is refused.
  * A refused STS token is never retried as the legacy secret.
  */
-export const ADMIN_CREDENTIAL_ACCEPT_SELECTOR = 'AI_ATTRIBUTION_ADMIN_CREDENTIAL_ACCEPT' as const;
-
 /** The STS audience of this Worker; both admin scopes belong to it. */
 export const AI_ATTRIBUTION_STS_AUDIENCE = STS_AI_ATTRIBUTION_ADMIN_READ.audience;
 

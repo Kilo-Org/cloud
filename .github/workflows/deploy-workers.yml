@@ -347,7 +347,10 @@ jobs:
         if: inputs.target_environment == 'production'
         env:
           WORKER_DIR: ${{ inputs.worker }}
-        run: node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+        run: |
+          if [ -f scripts/ci/worker-receiver-cohort.json ] || [ -f scripts/ci/prepare-worker-receivers.mjs ]; then
+            node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+          fi
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
@@ -601,7 +604,7 @@ jobs:
           for dir in "${DEPLOYABLE[@]}"; do
             if [ "$TARGET_ENVIRONMENT" != "production" ] && ! has_named_environment "$dir/wrangler.jsonc"; then
               echo "Skipping $dir: wrangler.jsonc does not define env.$TARGET_ENVIRONMENT"
-            elif grep -Fxq "$dir" <<< "$RECEIVER_CHANGES"; then
+            elif [ -n "$RECEIVER_CHANGES" ] && grep -Fxq "$dir" <<< "$RECEIVER_CHANGES"; then
               CHANGED+=("$dir")
             elif ! git diff --quiet "$BASE_SHA" HEAD -- "$dir/"; then
               CHANGED+=("$dir")
@@ -756,7 +759,10 @@ jobs:
         if: inputs.target_environment == 'production'
         env:
           WORKER_DIR: ${{ matrix.worker }}
-        run: node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+        run: |
+          if [ -f scripts/ci/worker-receiver-cohort.json ] || [ -f scripts/ci/prepare-worker-receivers.mjs ]; then
+            node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+          fi
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
@@ -942,7 +948,10 @@ jobs:
 
       - name: Prepare production receiver cohort
         if: inputs.target_environment == 'production'
-        run: node scripts/ci/prepare-worker-receivers.mjs services/session-ingest production
+        run: |
+          if [ -f scripts/ci/worker-receiver-cohort.json ] || [ -f scripts/ci/prepare-worker-receivers.mjs ]; then
+            node scripts/ci/prepare-worker-receivers.mjs services/session-ingest production
+          fi
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
@@ -1072,7 +1081,10 @@ jobs:
 
       - name: Prepare production receiver cohort
         if: inputs.target_environment == 'production'
-        run: node scripts/ci/prepare-worker-receivers.mjs services/cloud-agent-next production
+        run: |
+          if [ -f scripts/ci/worker-receiver-cohort.json ] || [ -f scripts/ci/prepare-worker-receivers.mjs ]; then
+            node scripts/ci/prepare-worker-receivers.mjs services/cloud-agent-next production
+          fi
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
@@ -1554,7 +1566,10 @@ jobs:
         if: inputs.target_environment == 'production'
         env:
           WORKER_DIR: ${{ inputs.worker }}
-        run: node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+        run: |
+          if [ -f scripts/ci/worker-receiver-cohort.json ] || [ -f scripts/ci/prepare-worker-receivers.mjs ]; then
+            node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+          fi
 
       - name: Get a deploy token from STS
         id: sts
@@ -1856,7 +1871,10 @@ jobs:
         if: inputs.target_environment == 'production'
         env:
           WORKER_DIR: ${{ matrix.worker }}
-        run: node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+        run: |
+          if [ -f scripts/ci/worker-receiver-cohort.json ] || [ -f scripts/ci/prepare-worker-receivers.mjs ]; then
+            node scripts/ci/prepare-worker-receivers.mjs "$WORKER_DIR" production
+          fi
 
       - name: Get a deploy token from STS
         id: sts
@@ -2079,7 +2097,10 @@ jobs:
 
       - name: Prepare production receiver cohort
         if: inputs.target_environment == 'production'
-        run: node scripts/ci/prepare-worker-receivers.mjs services/session-ingest production
+        run: |
+          if [ -f scripts/ci/worker-receiver-cohort.json ] || [ -f scripts/ci/prepare-worker-receivers.mjs ]; then
+            node scripts/ci/prepare-worker-receivers.mjs services/session-ingest production
+          fi
 
       # Masks the token and hands it on only as a step output. A refusal fails the job: it never
       # falls back to the secret; rolling back means setting the environment's
@@ -2296,7 +2317,10 @@ jobs:
 
       - name: Prepare production receiver cohort
         if: inputs.target_environment == 'production'
-        run: node scripts/ci/prepare-worker-receivers.mjs services/cloud-agent-next production
+        run: |
+          if [ -f scripts/ci/worker-receiver-cohort.json ] || [ -f scripts/ci/prepare-worker-receivers.mjs ]; then
+            node scripts/ci/prepare-worker-receivers.mjs services/cloud-agent-next production
+          fi
 
       - name: Get a deploy token from STS
         id: sts

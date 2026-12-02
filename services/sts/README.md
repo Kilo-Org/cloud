@@ -629,10 +629,12 @@ app runs in Frankfurt only), and STS refuses the `web` workload its own audience
 audience are a separate registry.
 
 Production Worker dual acceptance is selected by `scripts/ci/worker-receiver-cohort.json`. A
-rollout may add up to five Workers. Move a Worker to `retained` only after its deployment and
-health check pass. The deployment compares membership with the last complete production release
-and selects added and removed Workers for deployment, except for Workers with automatic deployment
-disabled. This does not switch any sender.
+rollout may add up to five automatically deployed Workers. Move a Worker to `retained` only
+after its deployment and health check pass and the complete production release is recorded.
+If a failed release may have enabled a Worker that is no longer in the roster, complete a
+production release that adds no Workers before starting a replacement cohort. That cleanup
+release redeploys omitted Workers with legacy acceptance, even when the roster matches the last
+complete release again. This does not switch any sender.
 
 The AI gateway also calls the Notifications Worker's `/internal/*` routes, for organization
 low-balance pushes (`POST /internal/v1/dispatch` with kind `low_balance`: `dispatchLowBalancePush`,

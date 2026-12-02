@@ -133,8 +133,9 @@ jobs:
             fi
           fi
 
+          empty_tree=$(git hash-object -t tree /dev/null)
           if [ -z "$base_sha" ]; then
-            base_sha=$(git hash-object -t tree /dev/null)
+            base_sha=$empty_tree
           elif ! git merge-base --is-ancestor "$base_sha" "$target_sha"; then
             if git merge-base --is-ancestor "$target_sha" "$base_sha"; then
               echo "::notice::The most recent successful CI candidate is already deployed"
@@ -148,7 +149,7 @@ jobs:
 
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           echo "CI-green candidate: \`$target_sha\`" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$base_sha" = "$(git hash-object -t tree /dev/null)" ]; then
+          if [ "$base_sha" = "$empty_tree" ]; then
             echo "No prior completed release was found." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "Last completed release: \`$base_sha\`" >> "$GITHUB_STEP_SUMMARY"
@@ -178,7 +179,6 @@ jobs:
           # pin and build flags, the decision workflow, and the selector scripts.
           # A change to one of them reaches the admission even when nothing else
           # changed, so a new pin or flag is not deployed by an older pipeline.
-          # Worker receiver roster changes are deploy inputs only for production.
           if git diff --no-renames --quiet "$base_sha" "$target_sha" -- . \
             ':(exclude)apps/mobile' \
             ':(exclude)apps/extension' \
@@ -204,15 +204,23 @@ jobs:
             .github/workflows/decide-vercel-apps.yml \
             scripts/vercel-live-commit.mjs \
             scripts/vercel-app-decision.mjs \
-            scripts/affected-workspaces.mjs \
-            && {
-              [ "$WORKFLOW_FILE" != deploy-production.yml ] ||
-                git diff --no-renames --quiet "$base_sha" "$target_sha" -- \
-                  scripts/ci/worker-receiver-cohort.json
-            }; then
-            echo "No deployment needed: only files outside the deploy inputs changed." >> "$GITHUB_STEP_SUMMARY"
-            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            scripts/affected-workspaces.mjs; then
+            roster_change=""
+            # A partially applied roster may need cleanup even when the target
+            # has restored the exact last completed roster. Staging ignores it.
+            if [ "$WORKFLOW_FILE" = deploy-production.yml ]; then
+              roster_range="$base_sha..$target_sha"
+              if [ "$base_sha" = "$empty_tree" ]; then
+                roster_range="$target_sha"
+              fi
+              roster_change=$(git log -1 --first-parent --format=%H "$roster_range" -- \
+                scripts/ci/worker-receiver-cohort.json)
+            fi
+            if [ -z "$roster_change" ]; then
+              echo "No deployment needed: only files outside the deploy inputs changed." >> "$GITHUB_STEP_SUMMARY"
+              echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
 
           echo "Deploying candidate \`$target_sha\`." >> "$GITHUB_STEP_SUMMARY"

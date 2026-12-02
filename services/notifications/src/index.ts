@@ -87,7 +87,12 @@ export { NotificationChannelDO } from './dos/NotificationChannelDO';
 
 const ALLOWED_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://localhost:3000'];
 
-const app = new Hono<{ Bindings: Env; Variables: AuthContext }>();
+// The production overlay supplies these optional settings. Session Ingest tests
+// also compile this Worker with their own ambient Env, without the overlay.
+type NotificationsReceiverEnv = Env &
+  InternalReceiverEnv & { LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT?: string };
+
+const app = new Hono<{ Bindings: NotificationsReceiverEnv; Variables: AuthContext }>();
 
 // ── Structured logging context ──────────────────────────────────────────
 // Establishes AsyncLocalStorage context so all downstream logs (including
@@ -241,7 +246,7 @@ const combinedDiscovery = createInternalServiceReceiver({
 
 // Only the exact Gateway overlay enables its contract. The Web mode still governs requests
 // without that scope hint, including legacy dispatch and all glanceable refreshes.
-function gatewayReceiverEnv(env: Env): InternalReceiverEnv | null {
+function gatewayReceiverEnv(env: NotificationsReceiverEnv): InternalReceiverEnv | null {
   const mode = env.LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT;
   if (mode !== 'legacy-and-sts') return null;
   return {
@@ -254,7 +259,7 @@ function gatewayReceiverEnv(env: Env): InternalReceiverEnv | null {
 async function internalAdmission(
   c: {
     req: { raw: Request; header(name: string): string | undefined };
-    env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
+    env: NotificationsReceiverEnv & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
     executionCtx: SecretsExecutionContext;
   },
   route: (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES] | typeof LOW_BALANCE_DISPATCH_ROUTE,

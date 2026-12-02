@@ -2972,10 +2972,15 @@ test('deployment gate only deploys changes since the last complete run', () => {
     commit('wiring suite');
     assert.equal(runGate(deployedSha).should_deploy, 'false');
 
-    const beforeRoster = git('rev-parse', 'HEAD');
+    const preFeature = git('rev-parse', 'HEAD');
     const staging = { workflowFile: 'deploy-staging.yml' };
     mkdirSync(join(directory, 'scripts', 'ci'));
     const receiverRoster = join(directory, 'scripts', 'ci', 'worker-receiver-cohort.json');
+    writeFileSync(receiverRoster, '{"retained":[],"cohort":[]}\n');
+    commit('introduce an empty Worker receiver roster');
+    assert.equal(runGate(preFeature).should_deploy, 'true');
+    assert.equal(runGate(preFeature, undefined, undefined, staging).should_deploy, 'false');
+    const beforeRoster = git('rev-parse', 'HEAD');
     writeFileSync(receiverRoster, '{"retained":[],"cohort":["services/o11y"]}\n');
     commit('update only the Worker receiver roster');
     assert.equal(runGate(beforeRoster).should_deploy, 'true');
@@ -2985,6 +2990,10 @@ test('deployment gate only deploys changes since the last complete run', () => {
     commit('remove a Worker from only the receiver roster');
     assert.equal(runGate(afterRoster).should_deploy, 'true');
     assert.equal(runGate(afterRoster, undefined, undefined, staging).should_deploy, 'false');
+    // The intervening roster could have been partially deployed even though
+    // the candidate and the last complete release now have identical rosters.
+    assert.equal(runGate(beforeRoster).should_deploy, 'true');
+    assert.equal(runGate(beforeRoster, undefined, undefined, staging).should_deploy, 'false');
 
     const originalPin = git('rev-parse', 'HEAD');
     writeFileSync(installer, 'VERCEL_VERSION: 59.5.1\n');
@@ -4895,14 +4904,53 @@ const WORKER_DEPLOY_JOBS = [
   'deploy-uts-feed-after-uts',
 ].flatMap(id => [id, `${id}-sts`]);
 
-test('production Worker receiver config is prepared before any bundle or upload', () => {
+test('production Worker receiver config is prepared before any bundle or upload', t => {
+  const scripts = new Set();
   for (const id of WORKER_DEPLOY_JOBS.filter(id => !id.startsWith('deploy-uts'))) {
     const { steps } = workers.jobs[id];
     const prepare = steps.findIndex(step => step.name === 'Prepare production receiver cohort');
     assert.ok(prepare >= 0 && prepare < steps.findIndex(step => step.id === 'bundle'), id);
     assert.equal(steps[prepare].if, "inputs.target_environment == 'production'", id);
     assert.equal(steps[prepare]['continue-on-error'], undefined, id);
-    assert.match(steps[prepare].run, /prepare-worker-receivers\.mjs .+ production$/, id);
+    scripts.add(steps[prepare].run);
+  }
+
+  const directory = mkdtempSync(join(tmpdir(), 'receiver-prepare-workflow-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const manifest = 'scripts/ci/worker-receiver-cohort.json';
+  const preparer = 'scripts/ci/prepare-worker-receivers.mjs';
+  const write = (path, contents) => {
+    mkdirSync(join(directory, path, '..'), { recursive: true });
+    writeFileSync(join(directory, path), contents);
+  };
+  write('scripts/jsonc.mjs', readFileSync(new URL('./jsonc.mjs', import.meta.url)));
+  for (const worker of ['services/session-ingest', 'services/cloud-agent-next']) {
+    write(`${worker}/wrangler.jsonc`, '{}');
+  }
+  for (const script of scripts) {
+    const run = () =>
+      spawnSync('bash', ['-e', '-c', script], {
+        cwd: directory,
+        encoding: 'utf8',
+        env: { ...process.env, WORKER_DIR: 'services/session-ingest' },
+      });
+
+    const preFeature = run();
+    assert.equal(preFeature.status, 0, preFeature.stderr);
+    write(manifest, '{"retained":[],"cohort":[]}');
+    const manifestOnly = run();
+    assert.equal(manifestOnly.status, 1);
+    assert.match(manifestOnly.stderr, /Cannot find module .*prepare-worker-receivers\.mjs/);
+    rmSync(join(directory, manifest));
+    write(preparer, readFileSync(new URL(`../${preparer}`, import.meta.url)));
+    const preparerOnly = run();
+    assert.equal(preparerOnly.status, 1);
+    assert.match(preparerOnly.stderr, /ENOENT.*worker-receiver-cohort\.json/);
+    write(manifest, '{"retained":[],"cohort":[]}');
+    const complete = run();
+    assert.equal(complete.status, 0, complete.stderr);
+    rmSync(join(directory, manifest));
+    rmSync(join(directory, preparer));
   }
 });
 
@@ -5079,6 +5127,7 @@ test('production Worker receiver roster changes validate against the last comple
           `DEPLOYABLE=(${[added, removed, retained, ...other].join(' ')})`,
           'NARROW=false',
           'has_named_environment() { return 0; }',
+          'grep() { if [ -z "$RECEIVER_CHANGES" ]; then echo "unexpected empty roster lookup" >&2; fi; command grep "$@"; }',
           detect,
           'printf "%s\\n" "${CHANGED[@]}"',
         ].join('\n'),
@@ -5087,18 +5136,58 @@ test('production Worker receiver roster changes validate against the last comple
     );
   const expectMatrix = (result, expected) => {
     assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
     assert.equal(result.stdout.trim(), expected.join('\n'));
   };
 
   roster();
   commit('empty initial receiver cohort');
   expectMatrix(detected(historical), []);
+  expectMatrix(detected(git('hash-object', '-t', 'tree', '/dev/null')), [
+    added,
+    removed,
+    retained,
+    ...other,
+  ]);
   roster([removed, retained]);
   const prior = commit('last complete production cohort');
   roster([added], [retained]);
-  commit('replace one cohort member and retain the other');
+  const complete = commit('replace one cohort member and retain the other');
   expectMatrix(detected(prior), [added, removed]);
   expectMatrix(detected(prior, 'staging'), []);
+
+  const [partial, replacement] = other;
+  const main = git('branch', '--show-current');
+  git('switch', '-qc', 'side');
+  roster([replacement], [added, retained]);
+  commit('try a roster on a branch never selected by production');
+  roster([partial], [added, retained]);
+  commit('select only the partial worker in the merged source');
+  git('switch', '-q', main);
+  git(
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.com',
+    'merge',
+    '--no-ff',
+    '-qm',
+    'start partial rollout',
+    'side'
+  );
+  expectMatrix(detected(complete), [partial]);
+  roster([added], [retained]);
+  const cleanup = commit('restore the last complete roster');
+  expectMatrix(detected(complete), [partial]);
+  roster([replacement], [added, retained]);
+  commit('try to replace the potentially applied receiver before cleanup completes');
+  const blocked = detected(complete);
+  assert.equal(blocked.status, 1);
+  assert.match(
+    blocked.stderr,
+    /Possible partial receiver rollout.*cleanup-only production release/
+  );
+  expectMatrix(detected(cleanup), [replacement]);
 
   roster([], [added]);
   commit('reject retained name absent from the deployed baseline');

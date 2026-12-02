@@ -98,18 +98,52 @@ const rolloutPath = 'scripts/ci/worker-receiver-cohort.json';
 
 function* changedReceivers(base, rollout) {
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8' });
-  const previous = git('ls-tree', '--name-only', base, '--', rolloutPath)
-    ? selection(JSON.parse(git('show', `${base}:${rolloutPath}`)))
-    : new Set();
   const active = selection(rollout);
+  const noRelease = base === git('hash-object', '-t', 'tree', '/dev/null').trim();
+  const atRevision = revision => selection(JSON.parse(git('show', `${revision}:${rolloutPath}`)));
+  const previous =
+    !noRelease && git('ls-tree', '--name-only', base, '--', rolloutPath)
+      ? atRevision(base)
+      : new Set();
   for (const member of rollout.retained) {
     if (!previous.has(member)) {
       throw new Error(`Retained Worker was not in the last complete production rollout: ${member}`);
     }
   }
-  // Only members in the capped cohort can be newly active. Removals also require deployment.
-  for (const member of active) if (!previous.has(member)) yield member;
-  for (const member of previous) if (!active.has(member)) yield member;
+
+  // A failed release can still have deployed an individual Worker. Only the
+  // complete baseline authorizes retention, but every newer main roster can
+  // leave a receiver active. Ignore side-branch commits that were not on main.
+  const possiblyApplied = new Set(previous);
+  const revisions = git(
+    'log',
+    '--first-parent',
+    '--diff-merges=first-parent',
+    '--no-renames',
+    '--diff-filter=AM',
+    '--no-patch',
+    '--format=%H',
+    noRelease ? 'HEAD' : `${base}..HEAD`,
+    '--',
+    rolloutPath
+  ).trim();
+  if (revisions) {
+    for (const revision of revisions.split('\n')) {
+      for (const member of atRevision(revision)) possiblyApplied.add(member);
+    }
+  }
+
+  const added = active.difference(previous);
+  const removed = possiblyApplied.difference(active);
+  for (const member of removed) {
+    if (added.size > 0 && !previous.has(member)) {
+      throw new Error(
+        `Possible partial receiver rollout for ${member}; complete a cleanup-only production release before adding Workers`
+      );
+    }
+  }
+  yield* added;
+  yield* removed;
 }
 
 if (import.meta.main) {

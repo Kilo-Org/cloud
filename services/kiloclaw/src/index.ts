@@ -17,6 +17,7 @@ import { Hono } from 'hono';
 import { getCookie, deleteCookie } from 'hono/cookie';
 import type { z } from 'zod';
 import { sandboxIdSchema, type chatWebhookSchema } from '@kilocode/kilo-chat';
+import { timingSafeEqual } from '@kilocode/encryption';
 
 import type { AppEnv, KiloClawEnv, ChatWebhookPayload } from './types';
 import type { SnapshotRestoreMessage } from './schemas/snapshot-restore';
@@ -437,18 +438,27 @@ app.use('*', async (c, next) => {
       scope
     );
     if (!routing) return deny();
-    const requestHeaders = new Headers(request.headers);
-    requestHeaders.delete('cookie');
-    requestHeaders.delete('authorization');
+    const forwardHeaders = await buildForwardHeaders({
+      requestHeaders: request.headers,
+      sandboxId: row.sandboxId,
+      gatewayTokenSecret: secret,
+      providerHeaders: routing.headers,
+    });
+    forwardHeaders.delete('cookie');
+    const authorization = forwardHeaders.get('authorization');
+    const proxyToken = forwardHeaders.get('x-kiloclaw-proxy-token');
+    if (
+      authorization &&
+      (!proxyToken ||
+        authorization.slice(0, 7).toLowerCase() !== 'bearer ' ||
+        !timingSafeEqual(authorization.slice(7), proxyToken))
+    ) {
+      forwardHeaders.delete('authorization');
+    }
     return proxyThroughTarget({
       request,
       targetUrl: routingTargetUrl(routing, url.pathname, url.search),
-      forwardHeaders: await buildForwardHeaders({
-        requestHeaders,
-        sandboxId: row.sandboxId,
-        gatewayTokenSecret: secret,
-        providerHeaders: routing.headers,
-      }),
+      forwardHeaders,
       logTag: '[PROXY gateway session]',
     });
   } catch {

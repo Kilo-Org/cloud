@@ -173,7 +173,9 @@ describe('access ticket and scoped gateway route', () => {
     expect(setCookie).toContain('Secure');
     expect(setCookie).toContain('SameSite=Lax');
     expect(setCookie).not.toContain('Domain');
-    expect(accepted.headers.get('location')).toMatch(/^\/#token=/);
+    const location = accepted.headers.get('location') ?? '';
+    expect(location).toMatch(/^\/#token=/);
+    const authorization = `Bearer ${location.slice('/#token='.length)}`;
     expect(accepted.headers.get('cache-control')).toBe('no-store');
     const cookie = setCookie.split(';')[0] ?? '';
     const session = cookie.slice(GATEWAY_SESSION_COOKIE.length + 1);
@@ -188,11 +190,15 @@ describe('access ticket and scoped gateway route', () => {
       async (_url: string, _init: RequestInit) => new Response('synthetic sandbox')
     );
     vi.stubGlobal('fetch', upstream);
-    const http = await app.request(`${root}/chat`, { headers: { cookie } }, env);
+    const http = await app.request(
+      `${root}/_kilo/config/read`,
+      { headers: { cookie, authorization } },
+      env
+    );
     expect(await http.text()).toBe('synthetic sandbox');
     const websocket = await app.request(
       `${root}/`,
-      { headers: { cookie, upgrade: 'websocket' } },
+      { headers: { cookie, upgrade: 'websocket', authorization: `Bearer ${workloadCredential}` } },
       env
     );
     expect(websocket.status).toBe(502);
@@ -203,7 +209,10 @@ describe('access ticket and scoped gateway route', () => {
       expect(headers.get('fly-force-instance-id')).toBe('machine-fixture');
       expect(headers.has('cookie')).toBe(false);
     }
-    expect(new Headers(upstream.mock.calls[1]?.[1].headers).get('upgrade')).toBe('websocket');
+    expect(new Headers(upstream.mock.calls[0]?.[1].headers).get('authorization')).toBe(authorization);
+    const upgradeHeaders = new Headers(upstream.mock.calls[1]?.[1].headers);
+    expect(upgradeHeaders.get('upgrade')).toBe('websocket');
+    expect(upgradeHeaders.has('authorization')).toBe(false);
     for (const url of [
       `${root}/api/kiloclaw/test`,
       `${root}/i/${instanceId}/`,

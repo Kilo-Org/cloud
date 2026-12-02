@@ -24,6 +24,11 @@ afterAll(async () => {
   await database.drop();
 });
 
+let heartbeatGeneration = 0;
+function heartbeat() {
+  return { accept_by: Date.now() + 15_000, generation: ++heartbeatGeneration };
+}
+
 it('only admits bulk with live scoped authority and rejects unqualified snapshots before any write', async () => {
   const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
   const owner = await database.connectAsOwner();
@@ -138,7 +143,9 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   };
 
   expect(await post(importPath, ordinary, importScope)).toEqual(notReady);
-  expect(await post(BULK_HEARTBEAT_PATH, {}, syncScope, { configured: null })).toEqual(notReady);
+  expect(await post(BULK_HEARTBEAT_PATH, heartbeat(), syncScope, { configured: null })).toEqual(
+    notReady
+  );
   expect((await post(BULK_HEARTBEAT_PATH, {}, syncScope, { serviceTokens: refuse })).status).toBe(
     403
   );
@@ -148,9 +155,10 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect(await post(BULK_READINESS_PATH, {}, syncScope)).toEqual(notReady);
   await assertNoWrites();
 
-  expect(await post(BULK_HEARTBEAT_PATH, {}, syncScope)).toEqual({
+  const firstHeartbeat = heartbeat();
+  expect(await post(BULK_HEARTBEAT_PATH, firstHeartbeat, syncScope)).toEqual({
     status: 200,
-    body: { outcome: 'ready' },
+    body: { ready: true, ...firstHeartbeat },
   });
   expect(await post(BULK_READINESS_PATH, {}, syncScope)).toEqual({
     status: 200,
@@ -240,9 +248,10 @@ it('only admits bulk with live scoped authority and rejects unqualified snapshot
   expect(membership.rows).toEqual([{ org_id: org, role: 'member' }]);
 
   for (const lockType of ['advisory', 'transactionid'] as const) {
-    expect(await post(BULK_HEARTBEAT_PATH, {}, syncScope)).toEqual({
+    const refreshHeartbeat = heartbeat();
+    expect(await post(BULK_HEARTBEAT_PATH, refreshHeartbeat, syncScope)).toEqual({
       status: 200,
-      body: { outcome: 'ready' },
+      body: { ready: true, ...refreshHeartbeat },
     });
     const contender = fixture(`${lockType}@example.test`);
     const lock = await database.connectAsOwner();
@@ -360,7 +369,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
   ) {
     const bulk = bulkReadinessDeps(env, config, context, reader);
     if (bulk === null) throw new Error('bulk receiver was not admitted');
-    expect(await bulk.ready(true)).toBe(true);
+    expect(await bulk.ready(heartbeat())).toBe(true);
     const email = `bulk-continuity-${id}@example.test`;
     return await bulk.subjects.subjects(store =>
       store.importAccount({
@@ -455,7 +464,7 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
   async function importGitlab(qualified: boolean, gitlabSubject = String(randomUUID().length)) {
     const bulk = bulkReadinessDeps(env(qualified), config, context, continuity(qualified));
     if (bulk === null) throw new Error('bulk receiver was not admitted');
-    expect(await bulk.ready(true)).toBe(true);
+    expect(await bulk.ready(heartbeat())).toBe(true);
     const id = randomUUID();
     const email = `bulk-gitlab-${id}@example.test`;
     return await bulk.subjects.subjects(store =>
@@ -596,7 +605,7 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
     return result;
   };
 
-  expect(await bulk.ready(true)).toBe(true);
+  expect(await bulk.ready(heartbeat())).toBe(true);
   expect({ result: await importTagged(), secretReads }).toEqual({
     result: { outcome: 'refused', error: 'unsupported_provider' },
     secretReads: 0,

@@ -1,8 +1,10 @@
+import type { WebAuthorityHeartbeatRequest } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { subjectDeps } from './deps';
+import { enrollmentCohort } from './enrollment-checkpoint';
 import type { ImportContinuity } from './import-continuity';
 import type { SubjectDeps } from './operations';
 
@@ -23,7 +25,7 @@ const ProviderList = z.array(AdditionalProvider).max(6);
 
 export type BulkImportDeps = {
   subjects: SubjectDeps;
-  ready: (heartbeat: boolean) => Promise<boolean>;
+  ready: (heartbeat: false | WebAuthorityHeartbeatRequest) => Promise<boolean | null>;
 };
 
 export function bulkReadinessDeps(
@@ -51,21 +53,27 @@ export function bulkReadinessDeps(
   const subjects = subjectDeps(env, context, config, importContinuity, providers.data);
   if (subjects === null) return null;
   return {
-    subjects,
+    subjects: { ...subjects, importEnrollmentCohort: enrollmentCohort(env) ?? undefined },
     async ready(heartbeat) {
       try {
         const row = await withIdentityStore(binding.connectionString, context, store =>
           store.maybeOne(
             {
-              text: 'SELECT uts.bulk_import_ready($1, $2) AS ready',
-              values: [config.environment, heartbeat],
+              text:
+                heartbeat === false
+                  ? 'SELECT uts.bulk_import_ready($1, false) AS ready'
+                  : 'SELECT uts.renew_web_authority_readiness($1,$2,$3) AS ready',
+              values:
+                heartbeat === false
+                  ? [config.environment]
+                  : [config.environment, heartbeat.accept_by, heartbeat.generation],
             },
             ReadyRow
           )
         );
         return row?.ready === true;
       } catch {
-        return false;
+        return null;
       }
     },
   };

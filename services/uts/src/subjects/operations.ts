@@ -1,10 +1,16 @@
 import {
   type AccountImportAnswer,
+  type AccountImportEnrollment,
+  accountImportSnapshotDigest,
   type AccountImportRequest,
   type AppUserCreatedEvent,
   type AuthorityAnswer,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
+  type AuthorityHoldCancelAnswer,
+  AuthorityHoldCancelRequestSchema,
+  type AuthorityHoldChunkAnswer,
+  AuthorityHoldChunkRequestSchema,
   AuthorityHoldPrepareSchema,
   AuthorityHoldReferenceSchema,
   type AuthorityKind,
@@ -37,6 +43,7 @@ export type SubjectDeps = {
   rpId: string;
   subjects: SubjectAccess;
   publish: FeedPublish;
+  importEnrollmentCohort?: { epoch: string; subjects: ReadonlySet<string> };
 };
 
 /** Seconds a caller waits after a store failure or a publish no feed object vouched for. */
@@ -134,9 +141,28 @@ export async function runAccountImport(
   {
     enforceSsoPolicy = false,
     replayMode,
-  }: { enforceSsoPolicy?: boolean; replayMode?: ImportReplayMode } = {}
+    enrollment,
+    requireEnrollment = false,
+  }: {
+    enforceSsoPolicy?: boolean;
+    replayMode?: ImportReplayMode;
+    enrollment?: AccountImportEnrollment;
+    requireEnrollment?: boolean;
+  } = {}
 ): Promise<ImportResult> {
   try {
+    if (requireEnrollment || enrollment !== undefined) {
+      const cohort = deps.importEnrollmentCohort;
+      if (
+        !enrollment ||
+        !cohort ||
+        cohort.epoch !== enrollment.epoch ||
+        !cohort.subjects.has(request.app_user_id) ||
+        enrollment.snapshotDigest !== (await accountImportSnapshotDigest(request))
+      ) {
+        return { outcome: 'refused', error: 'enrollment_not_admitted' };
+      }
+    }
     const row = await deps.subjects(store =>
       store.importAccount({
         environment: deps.environment,
@@ -145,6 +171,7 @@ export async function runAccountImport(
         rpId: deps.rpId,
         enforceSsoPolicy,
         replayMode,
+        enrollment,
       })
     );
     switch (row.outcome) {
@@ -317,21 +344,38 @@ export async function runAuthoritySync(
     operation_id: operationId,
     ...(row.mailboxAction === undefined ? {} : { mailbox_action: row.mailboxAction }),
     ...(row.mailboxMove === undefined ? {} : { mailbox_move: row.mailboxMove }),
+    ...(row.exact === true ? { exact: true } : {}),
   };
 }
 
 export async function runAuthorityHold(
   deps: SubjectDeps,
-  action: AuthorityHoldAction,
+  action: AuthorityHoldAction | 'cancel' | 'prepare-chunk',
   body: unknown,
   workload: string
 ): Promise<
   | AuthorityHoldAnswer
+  | AuthorityHoldCancelAnswer
+  | AuthorityHoldChunkAnswer
   | { outcome: 'invalid_request' }
   | { outcome: 'unavailable'; retryAfterSeconds: number }
 > {
   const caller = { environment: deps.environment, workload };
   try {
+    if (action === 'cancel') {
+      const parsed = AuthorityHoldCancelRequestSchema.safeParse(body);
+      if (!parsed.success) return { outcome: 'invalid_request' };
+      return await deps.subjects(store =>
+        store.authorityHold({ ...caller, action, request: parsed.data })
+      );
+    }
+    if (action === 'prepare-chunk') {
+      const parsed = AuthorityHoldChunkRequestSchema.safeParse(body);
+      if (!parsed.success) return { outcome: 'invalid_request' };
+      return await deps.subjects(store =>
+        store.authorityHold({ ...caller, action, request: parsed.data })
+      );
+    }
     if (action === 'prepare') {
       const parsed = AuthorityHoldPrepareSchema.safeParse(body);
       if (!parsed.success) return { outcome: 'invalid_request' };

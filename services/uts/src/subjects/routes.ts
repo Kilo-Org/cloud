@@ -3,6 +3,7 @@ import {
   AccountImportRequestSchema,
   AppEventsAckRequestSchema,
   AppEventsReadRequestSchema,
+  AUTHORITY_HOLD_CHUNK_MAX_BYTES,
   type AuthorityHoldAction,
   AuthorityHoldActionSchema,
   AuthorityKindSchema,
@@ -12,6 +13,9 @@ import {
   SubjectOperationSchema,
   OrganizationAuthorityHoldRequestSchema,
   type OrganizationAuthorityHoldAnswer,
+  OrganizationAuthorityHoldCancelRequestSchema,
+  type OrganizationAuthorityHoldCancelAnswer,
+  type OrganizationAuthorityHoldCancelRequest,
   type OrganizationAuthorityHoldRequest,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
@@ -23,6 +27,8 @@ import {
   UTS_AUTHORITY_BOOTSTRAP_SCOPE,
   UTS_AUTHORITY_ENROLLMENT_PATH,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
+  UTS_AUTHORITY_IMPORT_ADMISSION_PATH,
+  UTS_AUTHORITY_IMPORT_FINALIZATION_PATH,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
   UTS_INTERNAL_WORKLOADS,
@@ -34,7 +40,9 @@ import {
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
   UTS_UNCONFIRMED_MAILBOX_PATH,
+  WebAuthorityHeartbeatRequestSchema,
 } from '@kilocode/uts-contracts';
+import { z } from 'zod';
 import {
   type AccountCanary,
   accountCanaryAdmits,
@@ -50,12 +58,14 @@ import {
 } from './bulk-readiness';
 import {
   type EnrollmentCheckpointRead,
+  readEnrollmentBody,
   enrollmentCheckpointResponse,
 } from './enrollment-checkpoint';
 import {
   type EnrollmentBootstrapRecord,
   enrollmentBootstrapResponse,
 } from './enrollment-bootstrap';
+import type { EnrollmentImportHandler } from './enrollment-import';
 import {
   type AppEventsResult,
   type AuthorityResult,
@@ -85,12 +95,13 @@ export type InternalDeps = {
   authorityHoldEnabled?: boolean;
   enrollment?: EnrollmentCheckpointRead | null;
   bootstrap?: EnrollmentBootstrapRecord | null;
+  importEnrollment?: EnrollmentImportHandler | null;
   bulkRequested: boolean;
   readinessRequested?: boolean;
   organizationHold?: (
-    request: OrganizationAuthorityHoldRequest,
+    request: OrganizationAuthorityHoldRequest | OrganizationAuthorityHoldCancelRequest,
     workload: string
-  ) => Promise<OrganizationAuthorityHoldAnswer>;
+  ) => Promise<OrganizationAuthorityHoldAnswer | OrganizationAuthorityHoldCancelAnswer>;
   bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
   guidedReplayEnabled?: boolean;
@@ -107,27 +118,36 @@ type Route =
   | { kind: 'import' }
   | { kind: 'import_continuity' }
   | { kind: 'authority'; authority: AuthoritySyncKind }
-  | { kind: 'hold'; action: AuthorityHoldAction }
+  | { kind: 'hold'; action: AuthorityHoldAction | 'cancel' | 'prepare-chunk' }
   | { kind: 'organization_hold' }
   | { kind: 'enrollment' }
   | { kind: 'bootstrap' }
+  | { kind: 'import_enrollment'; action: 'admission' | 'finalization' }
   | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
 
 const AUTHORITY_SYNC_PAUSED_RETRY_SECONDS = 60;
+const OrganizationHoldCommand = z.union([
+  OrganizationAuthorityHoldRequestSchema,
+  OrganizationAuthorityHoldCancelRequestSchema,
+]);
 
 function routeOf(pathname: string): Route | null {
   if (pathname === UTS_AUTHORITY_ENROLLMENT_PATH) return { kind: 'enrollment' };
   if (pathname === UTS_AUTHORITY_BOOTSTRAP_PATH) return { kind: 'bootstrap' };
+  if (pathname === UTS_AUTHORITY_IMPORT_ADMISSION_PATH)
+    return { kind: 'import_enrollment', action: 'admission' };
+  if (pathname === UTS_AUTHORITY_IMPORT_FINALIZATION_PATH)
+    return { kind: 'import_enrollment', action: 'finalization' };
   if (pathname === BULK_HEARTBEAT_PATH || pathname === BULK_READINESS_PATH) {
     return { kind: 'readiness', heartbeat: pathname === BULK_HEARTBEAT_PATH };
   }
   if (pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH) return { kind: 'organization_hold' };
   if (pathname.startsWith(UTS_AUTHORITY_HOLD_PATH_PREFIX)) {
-    const action = AuthorityHoldActionSchema.safeParse(
-      pathname.slice(UTS_AUTHORITY_HOLD_PATH_PREFIX.length)
-    );
+    const name = pathname.slice(UTS_AUTHORITY_HOLD_PATH_PREFIX.length);
+    if (name === 'cancel' || name === 'prepare-chunk') return { kind: 'hold', action: name };
+    const action = AuthorityHoldActionSchema.safeParse(name);
     return action.success ? { kind: 'hold', action: action.data } : null;
   }
   if (pathname.startsWith(UTS_SUBJECT_OPERATIONS_PATH_PREFIX)) {
@@ -156,6 +176,7 @@ function scopeOf(route: Route): string {
       return UTS_SUBJECT_OPERATIONS[route.operation].scope;
     case 'import':
     case 'import_continuity':
+    case 'import_enrollment':
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
     case 'hold':
@@ -269,6 +290,7 @@ type RoutedRoute = Exclude<
     kind:
       | 'import'
       | 'import_continuity'
+      | 'import_enrollment'
       | 'readiness'
       | 'organization_hold'
       | 'enrollment'
@@ -374,9 +396,15 @@ export async function handleInternalRequest(
   if (route.kind === 'bootstrap') {
     return deps.bootstrap ? enrollmentBootstrapResponse(request, deps.bootstrap) : null;
   }
-  const body: unknown = await request.json().catch(() => undefined);
+  if (route.kind === 'import_enrollment') {
+    return deps.importEnrollment?.(request, route.action, check.workload) ?? null;
+  }
+  const body: unknown =
+    route.kind === 'hold' && route.action === 'prepare-chunk'
+      ? await readEnrollmentBody(request, 2 * AUTHORITY_HOLD_CHUNK_MAX_BYTES + 4096)
+      : await request.json().catch(() => undefined);
   if (route.kind === 'organization_hold') {
-    const parsed = OrganizationAuthorityHoldRequestSchema.safeParse(body);
+    const parsed = OrganizationHoldCommand.safeParse(body);
     if (!parsed.success) return invalidRequest();
     if (!deps.organizationHold) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
     try {
@@ -401,8 +429,19 @@ export async function handleInternalRequest(
     return jsonResponse(await deps.readImportContinuity(), 200, { 'Cache-Control': 'no-store' });
   }
   if (route.kind === 'readiness') {
+    if (route.heartbeat) {
+      const parsed = WebAuthorityHeartbeatRequestSchema.safeParse(body);
+      if (!parsed.success) return invalidRequest();
+      if (!deps.bulk) return bulkNotReady();
+      const ready = await deps.bulk.ready(parsed.data);
+      if (ready === null) return bulkNotReady();
+      const headers = { 'Cache-Control': 'no-store' };
+      return ready && Date.now() < parsed.data.accept_by
+        ? jsonResponse({ ready: true, ...parsed.data }, 200, headers)
+        : jsonResponse({ ready: false }, 409, headers);
+    }
     if (!BulkReadinessRequestSchema.safeParse(body).success) return invalidRequest();
-    return (await deps.bulk?.ready(route.heartbeat))
+    return (await deps.bulk?.ready(false))
       ? jsonResponse({ outcome: 'ready' }, 200, { 'Cache-Control': 'no-store' })
       : bulkNotReady();
   }

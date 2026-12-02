@@ -49,7 +49,13 @@ const {
     consumeTicket: vi.fn(),
     ingest: vi.fn(() => ({ accepted: true, changes: [] })),
     ingestScoped: vi.fn(() => ({ accepted: true, changes: [] })),
-    notifyPersonalSessionRenamed: vi.fn(async () => ({ delivered: true })),
+    notifyPersonalSessionRenamed: vi.fn<
+      (
+        kiloUserId: string,
+        sessionId: string,
+        title: string
+      ) => Promise<{ delivered: boolean } | null>
+    >(async () => ({ delivered: true })),
   };
 });
 
@@ -275,8 +281,9 @@ const renameEnv = () => makeEnv({ SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-
 
 describe('Session Ingest personal rename relay', () => {
   it('advertises and admits the rename scope only while its receiver selector is enabled', async () => {
+    const scopesSupported = z.object({ scopes_supported: z.array(z.string()) });
     const off = await request('/.well-known/oauth-protected-resource', null);
-    expect((await off.json()).scopes_supported).not.toContain(
+    expect(scopesSupported.parse(await off.json()).scopes_supported).not.toContain(
       'session-ingest:sessions.rename-notify'
     );
 
@@ -286,7 +293,9 @@ describe('Session Ingest personal rename relay', () => {
       {},
       makeEnv({ SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts' })
     );
-    expect((await on.json()).scopes_supported).toContain('session-ingest:sessions.rename-notify');
+    expect(scopesSupported.parse(await on.json()).scopes_supported).toContain(
+      'session-ingest:sessions.rename-notify'
+    );
 
     const id = await seedSession();
     const renameBearer = await mutationBearer('session-ingest:sessions.rename-notify');

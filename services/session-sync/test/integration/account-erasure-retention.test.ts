@@ -423,5 +423,11 @@ describe('internal erasure under legacy-and-sts', () => {
       ok: true,
       value: { deleted: false },
     });
+    // A fresh session for the same user still registers: the refusal committed no erasure fence.
+    const fresh = await register(principal);
+    expect(await fresh.stub.getState({ principal, sessionID: fresh.sessionID })).toMatchObject({
+      ok: true,
+      value: { deleted: false },
+    });
   });
 });

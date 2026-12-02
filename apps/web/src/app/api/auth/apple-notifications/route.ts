@@ -142,6 +142,16 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
         ? ((await runHeldWebAuthorityMutation({
             subject: candidate.id,
             async plan(tx) {
+              // Account recovery locks the user row before the provider rows.
+              // Take the same order here: the source transaction later updates
+              // the user, so provider-first could deadlock against it before
+              // either reservation rejects the other.
+              const [account] = await tx
+                .select({ id: kilocode_users.id })
+                .from(kilocode_users)
+                .where(eq(kilocode_users.id, candidate.id))
+                .for('update');
+              if (!account) return null;
               const [current] = await tx
                 .select({
                   id: user_auth_provider.kilo_user_id,

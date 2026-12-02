@@ -589,7 +589,12 @@ export async function updateUserRoleInOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
   role: OrganizationRole,
-  options?: { tx?: DrizzleTransaction; afterUpdate?: (tx: DrizzleTransaction) => Promise<void> }
+  options?: {
+    tx?: DrizzleTransaction;
+    afterUpdate?: (tx: DrizzleTransaction) => Promise<void>;
+    /** Rechecked against the role read under the plan's row lock. */
+    authorize?: (lockedRole: OrganizationRole) => Promise<void>;
+  }
 ): Promise<{
   success: boolean;
   updated: 'membership' | 'invitation' | 'none';
@@ -674,6 +679,10 @@ export async function updateUserRoleInOrganization(
         .from(organization_memberships)
         .where(memberWhere)
         .for('update');
+      // The authorization decision was made against a role read before the
+      // prepare round trip. Recheck it against the locked row, in the same
+      // transaction that applies the change.
+      if (member && options?.authorize) await options.authorize(member.role);
       return member
         ? { mutation: ['membership-role', organizationId, member.role, role], effects: [effect] }
         : null;

@@ -8,7 +8,11 @@ import { readCodeReviewInfraSecret } from '../../../code-review-infra/src/secret
 import { readKiloclawBillingSecret } from '../../../kiloclaw-billing/src/secrets';
 import { readScimSyncSecret } from '../../../scim-sync/src/secrets';
 import { readSessionSyncSecret } from '../../../session-sync/src/secrets';
-import { readUserDataExportSecret } from '../../../user-data-export/src/secrets';
+import {
+  BINDINGS as exportBindings,
+  readUserDataExportSecret,
+} from '../../../user-data-export/src/secrets';
+import { testSts as exportSts } from '../../../user-data-export/src/sts-test-fixture';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
 import { repoRoot, SHARED_SECRET_NAMES, shippedPolicyDocuments } from './repo';
 import { parseWorkerConfig } from './worker-configs';
@@ -191,7 +195,11 @@ describe('the secrets copier table for the Workers that read STS', () => {
           'R2_ACCESS_KEY_ID',
           'R2_SECRET_ACCESS_KEY',
         ],
-        read: readUserDataExportSecret,
+        read: async (env, name) => {
+          const value = env[exportBindings[name]];
+          if (value === undefined) throw new Error('No matching manifest binding');
+          return readUserDataExportSecret({ STS: exportSts({ [name]: value }) }, name);
+        },
       })),
       ...(await proveWorker({
         workload: 'kilo-code-review-worker',

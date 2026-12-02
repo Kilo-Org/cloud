@@ -98,14 +98,6 @@ const EXPECTED: Expected[] = [
     events: ['schedule', 'workflow_dispatch'],
     secrets: ['KILOCODE_SECURITY_ALERTS_SLACK_WEBHOOK', 'KILOCODE_V2_SYNC_SLACK_WEBHOOK'],
   },
-  {
-    workload: 'ci-kilocode-opencode-watch',
-    environment: 'automation',
-    ref: MAIN,
-    workflows: ['watch-opencode-releases.yml'],
-    events: ['schedule', 'workflow_dispatch'],
-    secrets: ['KILOCODE_OPENCODE_WATCH_SLACK_WEBHOOK'],
-  },
 ];
 
 const pinned = (file: string, ref = MAIN) => `${WORKFLOWS}/${file}@${ref}`;

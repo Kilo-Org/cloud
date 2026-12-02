@@ -510,6 +510,9 @@ export type Env = {
   /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
   UTS_PREPARATION_READ_ACCEPT?: string;
   UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
+  /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
+  UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
+  UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
    * Where every runtime secret read goes: `secrets-store` (the bindings below) or `sts` (the
@@ -717,6 +720,11 @@ export type TRPCContext = {
   utsSessionReaderUserId?: string;
   /** The scoped browser-session actor of a personal environment-build read. */
   utsEnvironmentBuildReadUserId?: string;
+  /** Set only by the opted-in organization-scoped allocation-offers read. */
+  utsAllocationOffersUserId?: string;
+  /** The organization that scope names; `null` never reaches this procedure. */
+  utsAllocationOffersOrganizationId?: string;
+  utsSoleWorktreeDeleteUserId?: string;
   env: Env;
   /**
    * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`

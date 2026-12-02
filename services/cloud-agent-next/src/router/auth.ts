@@ -41,7 +41,13 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-function customerProcedure(utsPath?: 'getPreparationAttempts' | 'environment-build') {
+type UtsCustomerPath =
+  | 'getPreparationAttempts'
+  | 'getSandboxSelectionOptions'
+  | 'deleteWorktree'
+  | 'environment-build';
+
+function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(({ ctx, next, path }) => {
     if (ctx.cloudAgentAuthority) {
       throw new TRPCError({
@@ -49,12 +55,18 @@ function customerProcedure(utsPath?: 'getPreparationAttempts' | 'environment-bui
         message: 'Cloud Agent authority only permits preparation',
       });
     }
-    const scopedRead =
-      utsPath === 'environment-build'
-        ? ctx.utsEnvironmentBuildReadUserId &&
-          PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] === true
-        : path === utsPath && ctx.utsSessionReaderUserId;
-    if (!scopedRead && (!ctx.userId || !ctx.authToken)) {
+    const scopedUserId =
+      path === utsPath
+        ? utsPath === 'deleteWorktree'
+          ? ctx.utsSoleWorktreeDeleteUserId
+          : utsPath === 'getSandboxSelectionOptions'
+            ? ctx.utsAllocationOffersUserId
+            : utsPath === 'environment-build'
+              ? ctx.utsEnvironmentBuildReadUserId &&
+                PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURES[path] === true
+              : ctx.utsSessionReaderUserId
+        : undefined;
+    if (!scopedUserId && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'Authentication required',
@@ -67,6 +79,10 @@ function customerProcedure(utsPath?: 'getPreparationAttempts' | 'environment-bui
 export const protectedProcedure = customerProcedure();
 export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
 export const personalEnvironmentBuildReadProcedure = customerProcedure('environment-build');
+export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
+export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
+  'getSandboxSelectionOptions'
+);
 
 /**
  * Protected procedure that additionally accepts a Cloud Agent parent authority

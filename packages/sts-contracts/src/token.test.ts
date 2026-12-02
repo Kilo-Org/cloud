@@ -30,6 +30,7 @@ import {
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
@@ -47,7 +48,9 @@ import {
   STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
+  STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
@@ -285,7 +288,11 @@ describe('STS scope registry', () => {
         scopes: ['security-sync:manual-sync.enqueue', 'security-sync:dismiss-finding.enqueue'],
       },
       'github-relay': {
-        scopes: ['github-relay:migration-proxy.read', 'github-relay:migration-proxy.mint-proof'],
+        scopes: [
+          'github-relay:migration-proxy.read',
+          'github-relay:migration-proxy.mint',
+          'github-relay:migration-proxy.mint-proof',
+        ],
       },
       bouncer: {
         scopes: [
@@ -316,7 +323,13 @@ describe('STS scope registry', () => {
       'user-data-export': {
         scopes: ['user-data-export:internal.dispatch', 'user-data-export:internal.download'],
       },
-      'session-ingest': { scopes: ['session-ingest:session-access.invalidate'] },
+      'session-ingest': {
+        scopes: [
+          'session-ingest:session-access.invalidate',
+          'session-ingest:active-sessions.read',
+          'session-ingest:session-rename.notify',
+        ],
+      },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
       'session-sync': { scopes: ['session-sync:internal.call'] },
       notifications: {
@@ -414,6 +427,7 @@ describe('STS scope registry', () => {
     ['security-sync:dismiss-finding.enqueue', 'security-sync', STS_SECURITY_SYNC_DISMISS_FINDING],
     ['web:security-notifications.dispatch', 'web', STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH],
     ['github-relay:migration-proxy.read', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_READ],
+    ['github-relay:migration-proxy.mint', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_MINT],
     [
       'github-relay:migration-proxy.mint-proof',
       'github-relay',
@@ -475,6 +489,16 @@ describe('STS scope registry', () => {
       'session-ingest:session-access.invalidate',
       'session-ingest',
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+    ],
+    [
+      'session-ingest:active-sessions.read',
+      'session-ingest',
+      STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
+    ],
+    [
+      'session-ingest:session-rename.notify',
+      'session-ingest',
+      STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
     ],
     [
       'security-auto-analysis:internal.call',

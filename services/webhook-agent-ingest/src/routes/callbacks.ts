@@ -69,7 +69,7 @@ async function legacyCheck(
 }
 
 /**
- * The per-request check for STS and binding callbacks. The capability must be live for this exact
+ * The per-request check for binding callbacks. The capability must be live for this exact
  * request, namespace and trigger; it never admits on its own.
  */
 async function capabilityCheck(
@@ -98,11 +98,10 @@ async function capabilityCheck(
   return c.json(resError('Forbidden'), 403);
 }
 
-// Binding and STS callers must also prove the capability of the request they name.
 async function authenticate(
   c: Context<HonoContext>,
   resource: CallbackResource
-): Promise<Response | null> {
+): Promise<Response | 'sts' | null> {
   const acceptance = callbackCredentialAcceptance(c.env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT);
   if (acceptance === null) return callbackAuthMisconfigured('accept_mode');
   if (acceptance.binding && callbackBindingCaller.safeParse(serviceBindingProps(c)).success) {
@@ -122,12 +121,12 @@ async function authenticate(
   if (authorization !== null && c.req.header(CALLBACK_TOKEN_HEADER) !== undefined) {
     return mixedCredentials(c.env);
   }
-  const stsRefusal = await executionCallbackStsCheck({
+  const refusal = await executionCallbackStsCheck({
     env: c.env,
     authorization,
     waitUntil: promise => c.executionCtx.waitUntil(promise),
   });
-  return stsRefusal ?? capabilityCheck(c, resource);
+  return refusal ?? 'sts';
 }
 
 const callbacks = new Hono<HonoContext>();
@@ -157,8 +156,8 @@ callbacks.post('/execution', async c => {
     return c.json(resError('Missing webhook identification headers'), 400);
   }
 
-  const refusal = await authenticate(c, { namespace, triggerId, requestId });
-  if (refusal !== null) return refusal;
+  const auth = await authenticate(c, { namespace, triggerId, requestId });
+  if (auth !== null && auth !== 'sts') return auth;
 
   let payload: z.infer<typeof ExecutionCallbackPayloadSchema>;
   try {
@@ -172,44 +171,39 @@ callbacks.post('/execution', async c => {
   const doId = c.env.TRIGGER_DO.idFromName(doKey);
   const stub = c.env.TRIGGER_DO.get(doId);
 
-  const request = await withDORetry(
+  const outcome = await withDORetry(
     () => stub,
-    doStub => doStub.getRequest(requestId),
-    'getRequest'
+    doStub =>
+      doStub.settleExecutionCallback(
+        requestId,
+        payload.cloudAgentSessionId,
+        {
+          process_status: payload.status === 'completed' ? 'success' : 'failed',
+          completed_at: new Date().toISOString(),
+          error_message: payload.failure?.message ?? payload.errorMessage,
+        },
+        auth === 'sts'
+      ),
+    'settleExecutionCallback'
   );
 
-  if (!request) {
+  if (outcome === 'wrong-target') return c.json(resError('Forbidden'), 403);
+
+  if (outcome === 'missing') {
     logger.warn('Callback for non-existent request', { requestId, namespace, triggerId });
     return c.json(resError('Request not found'), 404);
   }
-
-  if (request.processStatus !== 'inprogress') {
-    logger.warn('Callback for request not in progress', {
-      requestId,
-      currentStatus: request.processStatus,
-    });
+  if (outcome === 'already-completed') {
+    logger.warn('Callback for request not in progress', { requestId });
     return c.json(resSuccess({ message: 'Request already completed' }));
   }
-
-  if (request.cloudAgentSessionId !== payload.cloudAgentSessionId) {
+  if (outcome === 'session-mismatch') {
     logger.warn('Callback cloudAgentSessionId mismatch', {
       requestId,
-      expectedSessionId: request.cloudAgentSessionId,
       receivedSessionId: payload.cloudAgentSessionId,
     });
     return c.json(resError('Session ID mismatch'), 403);
   }
-
-  await withDORetry(
-    () => stub,
-    doStub =>
-      doStub.updateRequest(requestId, {
-        process_status: payload.status === 'completed' ? 'success' : 'failed',
-        completed_at: new Date().toISOString(),
-        error_message: payload.failure?.message ?? payload.errorMessage,
-      }),
-    'updateRequest'
-  );
 
   logger.info('Callback processed successfully', {
     requestId,

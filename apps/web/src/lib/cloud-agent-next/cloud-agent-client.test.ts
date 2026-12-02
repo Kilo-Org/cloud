@@ -120,6 +120,27 @@ const realCloudAgentClientModule =
 const { CloudAgentNextClient, createSkippedBalanceCheckCloudAgentNextClient } =
   realCloudAgentClientModule;
 
+describe('CloudAgentNextClient interruptSession', () => {
+  it.each([
+    ['CONFLICT', 'Could not stop workspace preparation. Try Stop again.', 0],
+    ['CONFLICT', 'Unexpected conflict', 1],
+    ['INTERNAL_SERVER_ERROR', 'Stop failed', 1],
+  ] as const)('captures %s (%s) in Sentry %i times', async (code, message, captures) => {
+    const error = Object.assign(new TRPCClientError(message), { data: { code } });
+    const mutate = jest.fn<() => Promise<never>>().mockRejectedValueOnce(error);
+    mockCreateTRPCClient.mockReturnValueOnce({ interruptSession: { mutate } });
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const client = new CloudAgentNextClient('control-token');
+      await expect(client.interruptSession('workspace-test')).rejects.toBe(error);
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      expect(captureException).toHaveBeenCalledTimes(captures);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+});
+
 describe('CloudAgentNextClient DO session history', () => {
   const input = {
     sessionId: 'workspace_12345678-1234-4234-9234-123456789abc',

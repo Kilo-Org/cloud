@@ -58,6 +58,10 @@ export const organizationAIAdoptionRedisKey = (input: {
     `organization:ai-adoption:v1:${input.organizationId}:${input.startDate}:${input.endDate}`
   );
 
+/** Whether a user made a successful autocomplete request in November 2026; see `notifications.ts`. */
+export const autocompleteUsedNovember2026RedisKey = (userId: string) =>
+  redisKey(`notification:autocomplete-used-nov-2026:v1:${userId}`);
+
 export const botIdentityRedisKey = (platform: string, teamId: string, userId: string) =>
   redisKey(`identity:${platform}:${teamId}:${userId}`);
 

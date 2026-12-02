@@ -255,7 +255,9 @@ describe('refresh with KMS envelopes against a real database', () => {
     const before = await readRow();
     kms.fail('/data-key');
 
-    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({ kind: 'failed' });
+    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({
+      kind: 'kms_unavailable',
+    });
 
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(readRow()).resolves.toEqual(before);
@@ -266,7 +268,9 @@ describe('refresh with KMS envelopes against a real database', () => {
     const before = await readRow();
     kms.fail('/decrypt');
 
-    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({ kind: 'failed' });
+    await expect(resolveOpenAiChatGptAccessToken(owner)).resolves.toEqual({
+      kind: 'kms_unavailable',
+    });
 
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(readRow()).resolves.toEqual(before);

@@ -912,9 +912,8 @@ export const usageAnalyticsRouter = createTRPCRouter({
         ])
       );
 
-      // An alias can map to a different account. Self-only lookups must use the canonical ID.
       const legacyLookups = allowedIds
-        .filter(id => canSeeAllMembers && !usersById.has(id))
+        .filter(id => !usersById.has(id))
         .map(id => ({ id, parsed: parseLegacyOAuthUserId(id) }))
         .filter((lookup): lookup is { id: string; parsed: NonNullable<typeof lookup.parsed> } =>
           Boolean(lookup.parsed)

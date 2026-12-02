@@ -22,7 +22,7 @@ import {
   OrganizationPlanSchema,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { CompanyDomainSchema } from '@kilocode/web-shared/lib/organizations/company-domain';
-import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import { hasOrganizationParentAccess } from '@kilocode/app-shared/organizations';
 import {
   createOrganization,
   getOrganizationById,
@@ -179,7 +179,7 @@ export const organizationsRouter = createTRPCRouter({
     const { user } = opts.ctx;
     const directOrganizations = await getUserOrganizationsWithSeats(user.id);
     const eligibleParents = directOrganizations.filter(org =>
-      canManageOrganizationBilling(org.role)
+      hasOrganizationParentAccess(org.role)
     );
     const eligibleParentIds = eligibleParents.map(org => org.organizationId);
 

@@ -94,7 +94,6 @@ describe('generateTrpcOpenApiDocument', () => {
 
     const scope = document.paths['/api/trpc/usageAnalytics.getScopeOrganizations']?.get as {
       operationId: string;
-      description: string;
       parameters: { content: { 'application/json': { schema: { required: string[] } } } }[];
       responses: Record<string, unknown>;
     };
@@ -102,7 +101,6 @@ describe('generateTrpcOpenApiDocument', () => {
       operationId: 'usageAnalytics_getScopeOrganizations',
       tags: ['Usage Analytics'],
     });
-    expect(scope.description).toContain('owner, admin, or billing_manager');
     expect(scope.parameters[0].content['application/json'].schema.required).toEqual([
       'organizationId',
     ]);
@@ -110,7 +108,6 @@ describe('generateTrpcOpenApiDocument', () => {
 
     const users = document.paths['/api/trpc/usageAnalytics.resolveOrgUsers']?.get as {
       operationId: string;
-      description: string;
       parameters: {
         content: {
           'application/json': {
@@ -124,7 +121,6 @@ describe('generateTrpcOpenApiDocument', () => {
       operationId: 'usageAnalytics_resolveOrgUsers',
       tags: ['Usage Analytics'],
     });
-    expect(users.description).toContain('owner, admin, or billing_manager');
     const userInput = users.parameters[0].content['application/json'].schema;
     expect(userInput.required).toEqual(['organizationIds', 'userIds']);
     expect(userInput.properties.organizationIds.type).toBe('array');

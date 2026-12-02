@@ -22,7 +22,7 @@ import { resolveAnsweredRaises } from './attention-rows';
 import { createGlanceablePublisher } from './create-publisher';
 import { getGlanceableFixtureReleases, subscribeGlanceableFixtureReleases } from './fixture-hold';
 import { setGlanceableFixtureScope } from './fixture-harness';
-import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-data';
+import { subscribeHomeWidgetData } from './home-widget-data';
 import { clearHomeWidgetRefresh, restoreNativeHomeWidgetData } from './home-widget-refresh';
 import { persistGlanceableSink, restorePersistedGlanceable } from './persist';
 import { type GlanceablePublisher } from './publisher';

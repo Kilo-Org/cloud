@@ -11,11 +11,10 @@ import {
 import { requireOptionalNativeModule } from 'expo';
 import { z } from 'zod';
 
-import {
-  type HomeWidgetRefreshModule,
-} from '../../../modules/home-widget-refresh/bridge';
-import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
-import { trpcClient } from '@/lib/trpc';
+import { type HomeWidgetRefreshModule } from '../../../modules/home-widget-refresh/bridge';
+import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/live-update';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
 
 import {
   getTerminalBlankEpoch,

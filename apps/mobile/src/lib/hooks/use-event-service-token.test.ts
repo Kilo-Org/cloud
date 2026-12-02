@@ -3,7 +3,7 @@ import { useEventServiceTokenGetter } from './use-event-service-token';
 
 const mocks = vi.hoisted(() => ({
   mobileAccessToken: vi.fn(
-    async (scope: string, origin: string, epoch: number) => `${scope}|${origin}|${epoch}`
+    (scope: string, origin: string, epoch: number) => `${scope}|${origin}|${epoch}`
   ),
 }));
 

@@ -1710,12 +1710,12 @@ async function resolveUserFromSession(
   discoveryCookieHeader?: string | null
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   try {
-    const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
-    if (scoped !== null) return scoped.auth;
-    // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
-    const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb, cookieHeader);
-    if (utsBrowserSession !== null) {
-      const { auth, expires } = utsBrowserSession;
+    // A selected browser authority is final; a raw UTS cookie can answer only without one.
+    const resolved =
+      (await resolveScopedBrowserSession(opts, fromDb, cookieHeader)) ??
+      (await resolveUtsBrowserSession(opts, fromDb, cookieHeader));
+    if (resolved !== null) {
+      const { auth, expires } = resolved;
       return includeVerifiedExpiry && auth.user && expires !== null
         ? { ...auth, verifiedExpiresAt: expires }
         : auth;

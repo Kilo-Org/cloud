@@ -3,7 +3,7 @@ import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/c
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { scopedNextAuthSessionCookie } from '@/tests/helpers/scoped-nextauth-session.helper';
+import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
 import { GET, POST } from './route';
 
@@ -54,7 +54,7 @@ function secretsRead() {
 }
 
 test('GET /api/auth/session reads an existing scoped session without the GitHub secret', async () => {
-  const cookie = await scopedNextAuthSessionCookie(await insertTestUser());
+  const cookie = await scopedWebSessionCookie(await insertTestUser());
   readSecret.mockClear();
 
   const response = await request(['session'], { headers: { cookie } });
@@ -119,7 +119,7 @@ test('GET /api/auth/csrf does not select a provider even with a provider-like pa
 
 test('a scoped GitHub link fails closed when its provider secret is missing', async () => {
   const user = await insertTestUser();
-  const session = await scopedNextAuthSessionCookie(user);
+  const session = await scopedWebSessionCookie(user);
   mockRequest = new NextRequest(origin, { headers: { cookie: session } });
   const { webSessionId } = await getUserFromSessionForCredentialIssuance();
   if (webSessionId === undefined) throw new Error('Expected an admitted scoped session');

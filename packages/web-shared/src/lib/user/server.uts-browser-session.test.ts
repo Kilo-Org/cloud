@@ -53,12 +53,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { contextAuthRefusal, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
-import {
-  getBrowserSessionState,
-  getUserFromAuth,
-  getUserFromAuthOrRedirect,
-  sessionAuthOptions,
-} from './server';
+import { getBrowserSessionState, getUserFromAuth, getUserFromAuthOrRedirect } from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
 const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;

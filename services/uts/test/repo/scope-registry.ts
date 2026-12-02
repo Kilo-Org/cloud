@@ -34,6 +34,8 @@ const PRIVILEGED_MAX_LIFETIME_SECONDS = 300;
  * - a privileged, step-up, staff-only or credential-changing scope is never delegable;
  * - a scope that only the broker exchange mints (`issuance: 'token_exchange'`) is delegable, not
  *   PAT-eligible, delegates to nothing, and is the `delegatesTo` target of exactly one scope;
+ * - a bot-mint-only scope requires an organization, allows no OAuth clients or delegation, and
+ *   cannot be carried by a PAT or require a session;
  * - a `delegatesTo` source is a grant scope that is not delegable itself, and each target is a
  *   registered exchange scope;
  * - a scope has a consent line exactly when a third-party client can ask for it at `/authorize`
@@ -55,7 +57,21 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
     ) {
       problem(`max lifetime must be 1 to ${maxLifetime} seconds`);
     }
-    if (entry.allowedClients.length === 0) problem('allows no client');
+    if (entry.issuance === 'bot_mint') {
+      if (
+        !entry.requiresOrgClaim ||
+        entry.allowedClients.length > 0 ||
+        entry.delegable ||
+        entry.patEligible ||
+        entry.requiresSession ||
+        entry.stepUp ||
+        entry.privileged
+      ) {
+        problem('bot mint scope is not restricted to organization-bound bot mint');
+      }
+    } else if (entry.allowedClients.length === 0) {
+      problem('allows no client');
+    }
     if (new Set(entry.allowedClients).size !== entry.allowedClients.length) {
       problem('lists a client twice');
     }

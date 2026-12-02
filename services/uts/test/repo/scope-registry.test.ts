@@ -1,4 +1,6 @@
 import {
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -157,6 +159,22 @@ describe('the UTS scope registry', () => {
     });
   });
 
+  it.each([KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE, KILO_API_BENCHMARK_CATALOG_SCOPE])(
+    'reserves %s for the organization-bound bot mint',
+    scope => {
+      expect(utsScopeEntry(scope)).toMatchObject({
+        issuance: 'bot_mint',
+        allowedClients: [],
+        requiresOrgClaim: true,
+        subjects: { kind: 'org_member', roles: ['owner', 'member'] },
+      });
+      expect(
+        clientScopeRefusal([scope], { kind: 'first_party', clientId: 'kilo-cli' }, utsScopeEntry)
+      ).toBe(scope);
+      expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
+    }
+  );
+
   it('lists the one AI gateway scope for the CLI and the mobile app, 10 minutes, PAT-eligible', () => {
     expect(KILO_GATEWAY_INFERENCE_SCOPE).toBe('kilo-gateway:inference');
     const entry = utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE);
@@ -178,7 +196,7 @@ describe('the UTS scope registry', () => {
     });
     expect(
       Object.entries(UTS_SCOPE_REGISTRY)
-        .filter(([, scopeEntry]) => scopeEntry.audience === 'kilo-gateway')
+        .filter(([, entry]) => entry.audience === 'kilo-gateway' && entry.issuance === 'grant')
         .map(([scope]) => scope)
     ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
     for (const clientId of ['kilo-cli', 'kilo-mobile']) {
@@ -247,6 +265,7 @@ describe('the UTS scope registry', () => {
     ['session-ingest:live.connect', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:sessions.share', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:pending-interactions.read', ['kilo-web'], true, 600, false],
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
     ['user-data-export:exports.download', ['kilo-web'], true, 300, false],
     ['git-token-service:github-user-authorizations.disconnect', ['kilo-web'], true, 300, false],
@@ -347,6 +366,7 @@ describe('the UTS scope registry', () => {
     ).toEqual([
       'kilo-api:auto-routing.read',
       'kilo-api:auto-routing.write',
+      KILO_API_BENCHMARK_CATALOG_SCOPE,
       'kilo-api:credits.redeem',
       'kilo-api:feedback.write',
       'kilo-api:home-widget.use',
@@ -524,7 +544,10 @@ describe('the UTS scope registry', () => {
 
 describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
-    'cloud-agent-next': ['cloud-agent-next:sessions.read'],
+    'cloud-agent-next': [
+      'cloud-agent-next:pending-interactions.read',
+      'cloud-agent-next:sessions.read',
+    ],
     'event-service': ['event-service:events.subscribe'],
     'kilo-chat': ['kilo-chat:chat.use'],
     'session-ingest': [

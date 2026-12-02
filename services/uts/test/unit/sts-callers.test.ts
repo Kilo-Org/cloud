@@ -287,10 +287,12 @@ describe('the PAT lookup HTTP boundary', () => {
   });
 
   it.each([
-    ['web', KILO_API_AUDIENCE, KILO_API_PROFILE_READ_SCOPE],
-    ['ai-gateway', KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE],
-  ] as const)('serves %s only its own live PATs and checks before returning records', async (workload, audience, scope) => {
-    const token = await stsToken(workload, UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
+    ['production', 'web', KILO_API_AUDIENCE, KILO_API_PROFILE_READ_SCOPE],
+    ['production', 'ai-gateway', KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE],
+    ['staging', 'web', KILO_API_AUDIENCE, KILO_API_PROFILE_READ_SCOPE],
+    ['staging', 'ai-gateway', KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE],
+  ] as const)('serves %s %s only its own live PATs', async (environment, workload, audience, scope) => {
+    const token = await stsToken(workload, UTS_PAT_LOOKUP_SCOPE, { environment });
     const row: PatRow = {
       patId: crypto.randomUUID(),
       accountId: 'oauth/test-subject',
@@ -306,7 +308,8 @@ describe('the PAT lookup HTTP boundary', () => {
       [expired]: { ...row, expiresAt: new Date(0) },
     };
     const find = (value: string) => handlePatLookup(request(token, JSON.stringify({ hash: value })), {
-      ...productionLookup(),
+      environment,
+      callers: callers(environment).patLookupCallers,
       lookup: key => lookupPatHash(key, async bytes => rows[hexOfHash(bytes)] ?? null, 3),
     });
     const response = await find(hash);
@@ -340,7 +343,7 @@ describe('the PAT lookup HTTP boundary', () => {
     const queries = [
       [null, 401],
       [await stsToken('web', UTS_PAT_LOOKUP_SCOPE), 401],
-      [await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { ...production, audience: 'uts-feed' }), 401],
+      [await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { ...production, audience: 'uts-feed' }), 403],
       [await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { ...production, foreignKey: true }), 401],
       [await stsToken('web', UTS_ACCOUNT_CHECK_SCOPE, production), 403],
       [await stsToken('web-preview', UTS_PAT_LOOKUP_SCOPE, production), 403],
@@ -351,6 +354,18 @@ describe('the PAT lookup HTTP boundary', () => {
       expect(response.status).toBe(status);
       expect(response.headers.get('cache-control')).toBe('no-store');
     }
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('does not let a staging workload look up a PAT in development', async () => {
+    const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE);
+    const lookup = vi.fn(async () => ({ status: 'not_found' as const }));
+    const response = await handlePatLookup(request(token), {
+      environment: 'development',
+      callers: callers('development').patLookupCallers,
+      lookup,
+    });
+    expect(response.status).toBe(403);
     expect(lookup).not.toHaveBeenCalled();
   });
 

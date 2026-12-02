@@ -62,8 +62,8 @@ async function serve(
       return lookupResponse(caller);
   }
   const targets = TARGETS[deps.environment];
-  const target = targets[caller.workload];
-  if (!Object.hasOwn(targets, caller.workload) || target === undefined) {
+  const target = Object.hasOwn(targets, caller.workload) ? targets[caller.workload] : undefined;
+  if (target === undefined) {
     return jsonResponse({ error: 'access_denied' }, 403);
   }
 

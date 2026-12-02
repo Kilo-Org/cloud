@@ -46,20 +46,27 @@ export async function provePersonalDiffUpload(
   items: IngestBatch
 ): Promise<true | undefined> {
   if (userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts !== true) return undefined;
-  let personalMetadata = false;
-  let diffScope: string | null | undefined;
-  let hasDiff = false;
+  let lastDiffIsPersonal = false;
   for (const item of items) {
-    if (item.type === 'kilo_meta') {
-      if (item.data.orgId !== undefined) return undefined;
-      personalMetadata = true;
-    } else if (item.type === 'session_diff') {
-      hasDiff = true;
-      if (item.orgId != null) return undefined;
-      diffScope = item.orgId;
-    }
+    if (hasDiffOrganizationHint(item)) return undefined;
+    if (item.type === 'session_diff') lastDiffIsPersonal = item.orgId === null;
   }
-  if (!hasDiff || (diffScope !== null && !personalMetadata)) return undefined;
+  if (!lastDiffIsPersonal) return undefined;
+  return confirmPersonalDiffUpload(env, kiloUserId, kiloSessionId);
+}
+
+export function hasDiffOrganizationHint(item: IngestBatch[number]) {
+  return (
+    (item.type === 'kilo_meta' && item.data.orgId !== undefined) ||
+    (item.type === 'session_diff' && item.orgId != null)
+  );
+}
+
+export async function confirmPersonalDiffUpload(
+  env: Env,
+  kiloUserId: string,
+  kiloSessionId: string
+): Promise<true | undefined> {
   try {
     return (await isPersonalDiffSession(env, kiloUserId, kiloSessionId)) ? true : undefined;
   } catch {

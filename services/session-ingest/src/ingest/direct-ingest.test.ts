@@ -210,14 +210,14 @@ describe('agent_notification direct ingest', () => {
     expect(markAgentNotificationDispatched).toHaveBeenCalledWith('note_1');
   });
 
-  it('only proves direct diffs with complete personal session metadata', async () => {
+  it('proves only explicitly personal direct diffs when managed reads are enabled', async () => {
     const diff = { type: 'session_diff', data: [] };
     const meta = { type: 'kilo_meta', data: { platform: 'cli' } };
     for (const { items, managedDiffs, proven } of [
-      { items: [meta, diff], managedDiffs: true, proven: true },
+      { items: [meta, diff], managedDiffs: true, proven: false },
       { items: [diff], managedDiffs: true, proven: false },
       { items: [{ ...diff, orgId: null }], managedDiffs: true, proven: true },
-      { items: [meta, diff], managedDiffs: false, proven: false },
+      { items: [{ ...diff, orgId: null }], managedDiffs: false, proven: false },
     ]) {
       const { request, ingest } = makeRequest({
         items,

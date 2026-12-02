@@ -11,7 +11,7 @@ import {
   MAX_INGEST_ITEM_BYTES,
 } from './util/ingest-limits';
 import { getSessionIngestDO, type IngestResult } from './dos/SessionIngestDO';
-import { provePersonalDiffUpload } from './services/session-access';
+import { confirmPersonalDiffUpload, hasDiffOrganizationHint } from './services/session-access';
 import { withDORetry } from '@kilocode/worker-utils';
 import { userBearerAcceptance } from '@kilocode/worker-uts-auth';
 import { applyMetadataChanges, flushPartialMetadataChanges } from './ingest/metadata';
@@ -150,11 +150,18 @@ async function ingestStagedSessionItems(
   mergedChanges: Map<string, string | null>,
   mergedAttentionSignals: AttentionSignal[]
 ): Promise<boolean> {
-  const chunker = createIngestChunker(env, msg, mergedChanges, mergedAttentionSignals);
+  const observeStructure = userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true;
+  const chunker = createIngestChunker(
+    env,
+    msg,
+    mergedChanges,
+    mergedAttentionSignals,
+    observeStructure
+  );
   const { parseError, complete } = await streamSessionItems(
     msg.r2Key,
     body,
-    userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true,
+    observeStructure,
     rawItem => chunker.stage(rawItem)
   );
 
@@ -163,7 +170,8 @@ async function ingestStagedSessionItems(
   }
 
   // Handle any remaining items not flushed yet.
-  await chunker.flushChunkToSessionDO(complete);
+  await chunker.flushChunkToSessionDO();
+  if (complete) await chunker.publishPersonalDiff();
   return chunker.wasAccepted();
 }
 
@@ -304,7 +312,8 @@ function createIngestChunker(
   env: Env,
   msg: IngestQueueMessage,
   mergedChanges: Map<string, string | null>,
-  mergedAttentionSignals: AttentionSignal[]
+  mergedAttentionSignals: AttentionSignal[],
+  observeStructure: boolean
 ) {
   const { r2Key, kiloUserId, sessionId, ingestVersion, ingestedAt } = msg;
   const encoder = new TextEncoder();
@@ -313,22 +322,18 @@ function createIngestChunker(
   let chunkR2References: Record<string, string> = {};
   let chunkBytes = 0;
   let accepted = true;
-  let completeUpload = true;
+  let eligible = observeStructure;
+  let candidate: { receipt: string; version: string } | undefined;
+  let itemIndex = 0;
 
-  const flushChunkToSessionDO = async (endOfUpload = false): Promise<void> => {
+  const flushChunkToSessionDO = async (): Promise<void> => {
     if (chunk.length === 0) return;
     const items = chunk.splice(0);
     const r2References = Object.keys(chunkR2References).length > 0 ? chunkR2References : undefined;
     chunkItemIds.clear();
     chunkR2References = {};
     chunkBytes = 0;
-
-    // Earlier chunks cannot attest that a later chunk will not name an organization.
-    const personalUpload =
-      endOfUpload && completeUpload
-        ? await provePersonalDiffUpload(env, kiloUserId, sessionId, items)
-        : undefined;
-    completeUpload = false;
+    const diff = eligible ? items.find(item => item.type === 'session_diff') : undefined;
 
     const ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, IngestResult>(
       () => getSessionIngestDO(env, { kiloUserId, sessionId }),
@@ -340,7 +345,7 @@ function createIngestChunker(
           ingestVersion,
           ingestedAt,
           r2References,
-          personalUpload
+          diff?.orgId === null ? 'pending' : undefined
         ),
       'SessionIngestDO.ingest'
     );
@@ -348,6 +353,7 @@ function createIngestChunker(
       accepted = false;
       return;
     }
+    if (diff) candidate = ingestResult.personalDiff;
     for (const change of ingestResult.changes) {
       mergedChanges.set(change.name, change.value);
     }
@@ -356,9 +362,10 @@ function createIngestChunker(
 
   const stage = async (rawItem: Record<string, unknown>): Promise<boolean> => {
     if (!accepted) return false;
+    const index = itemIndex++;
     const parsed = SessionItemSchema.safeParse(rawItem);
     if (!parsed.success) {
-      completeUpload = false;
+      eligible = false;
       console.warn('Skipping invalid item in queue consumer', {
         r2Key,
         type: rawItem['type'],
@@ -368,10 +375,12 @@ function createIngestChunker(
     }
 
     const item = parsed.data;
+    if (eligible && hasDiffOrganizationHint(item)) eligible = false;
     const { item_id } = getItemIdentity(item);
 
     const itemDataJson = JSON.stringify(item.data);
-    const itemDataBytes = encoder.encode(itemDataJson).byteLength;
+    const itemBytes = encoder.encode(itemDataJson);
+    const itemDataBytes = itemBytes.byteLength;
 
     if (chunkItemIds.has(item_id)) {
       await flushChunkToSessionDO();
@@ -384,7 +393,7 @@ function createIngestChunker(
     const offloadToR2 = itemDataBytes > MAX_INGEST_ITEM_BYTES;
     const itemForRpc = offloadToR2 ? slimItemForR2Reference(item) : item;
     if (itemForRpc === null) {
-      completeUpload = false;
+      eligible = false;
       // Fail closed: the item has no projection within MAX_PROJECTED_ITEM_BYTES, so
       // skipping it is the only way to keep the RPC bounded. Log the kind only.
       console.warn('Skipping item without a bounded RPC projection', {
@@ -408,7 +417,7 @@ function createIngestChunker(
     // A single item that cannot fit one chunk would overrun the RPC budget on its own.
     // Never send it; the other items in the payload still ingest.
     if (itemRpcBytes + CHUNK_ARRAY_FRAMING_BYTES > INGEST_CHUNK_MAX_BYTES) {
-      completeUpload = false;
+      eligible = false;
       console.warn('Skipping item larger than one ingest RPC', { r2Key, type: item.type });
       return true;
     }
@@ -423,18 +432,19 @@ function createIngestChunker(
     }
 
     if (offloadToR2) {
-      const version =
-        item.type === 'session_diff' ? `${ingestedAt}-${crypto.randomUUID()}` : ingestedAt;
+      const digest =
+        item.type === 'session_diff' ? await crypto.subtle.digest('SHA-256', itemBytes) : undefined;
+      const version = digest
+        ? `${ingestedAt}-${r2Key.slice(r2Key.lastIndexOf('/') + 1)}-${index}-${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`
+        : ingestedAt;
       const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${version}`;
       const staged = await withDORetry(
         () => getSessionIngestDO(env, { kiloUserId, sessionId }),
-        async stub => {
-          const itemBytes = encoder.encode(itemDataJson);
-          return stub.stageR2Object(
+        async stub =>
+          stub.stageR2Object(
             { kiloUserId, sessionId, key: itemR2Key },
             await toRpcBody(itemBytes, itemBytes.byteLength)
-          );
-        },
+          ),
         'SessionIngestDO.stageR2Object'
       );
       if (!staged) {
@@ -455,7 +465,23 @@ function createIngestChunker(
     return accepted;
   };
 
-  return { stage, flushChunkToSessionDO, wasAccepted: () => accepted };
+  const publishPersonalDiff = async () => {
+    const stored = candidate;
+    if (
+      !accepted ||
+      !eligible ||
+      !stored ||
+      !(await confirmPersonalDiffUpload(env, kiloUserId, sessionId))
+    )
+      return;
+    await withDORetry(
+      () => getSessionIngestDO(env, { kiloUserId, sessionId }),
+      stub => stub.publishPersonalDiff(stored.receipt, stored.version),
+      'SessionIngestDO.publishPersonalDiff'
+    );
+  };
+
+  return { stage, flushChunkToSessionDO, publishPersonalDiff, wasAccepted: () => accepted };
 }
 
 /**

@@ -62,11 +62,15 @@ import { INGEST_CHUNK_MAX_BYTES } from './util/ingest-limits';
 
 const encoder = new TextEncoder();
 
-function mockIngestWithR2(ingest: ReturnType<typeof vi.fn>) {
+function mockIngestWithR2(
+  ingest: ReturnType<typeof vi.fn>,
+  publishPersonalDiff?: ReturnType<typeof vi.fn>
+) {
   vi.mocked(getSessionIngestDO).mockImplementation(
     env =>
       ({
         ingest,
+        publishPersonalDiff,
         stageR2Object: async (
           params: { key: string },
           body: ReadableStream<Uint8Array> | Uint8Array
@@ -227,8 +231,13 @@ describe('queue', () => {
   it.each(['personal', 'offloaded', 'late-org', 'truncated', 'extractor-skip'] as const)(
     'proves only a complete personal envelope (%s)',
     async variant => {
-      const ingest = vi.fn(async (..._args: unknown[]) => ({ changes: [] }));
-      mockIngestWithR2(ingest);
+      const receipt = { receipt: 'stored-write', version: 'stored-version' };
+      const ingest = vi.fn(async (...args: unknown[]) => ({
+        changes: [],
+        ...(args[6] === 'pending' && { personalDiff: receipt }),
+      }));
+      const publishPersonalDiff = vi.fn(async () => {});
+      mockIngestWithR2(ingest, publishPersonalDiff);
       const limit = vi.fn(async () => [{ session_id: 'ses_queued_diff' }]);
       const where = vi.fn(() => ({ limit }));
       const from = vi.fn(() => ({ where }));
@@ -285,11 +294,14 @@ describe('queue', () => {
       expect(ingest.mock.calls[0]?.[0]).toContainEqual(
         variant === 'offloaded' ? { ...diff, data: [] } : diff
       );
-      expect(ingest.mock.calls.map(args => args[6])).toEqual(
-        variant === 'late-org'
-          ? [undefined, undefined]
-          : [variant === 'personal' || variant === 'offloaded' ? true : undefined]
-      );
+      if (variant === 'personal' || variant === 'offloaded') {
+        expect(publishPersonalDiff).toHaveBeenCalledExactlyOnceWith(
+          receipt.receipt,
+          receipt.version
+        );
+      } else {
+        expect(publishPersonalDiff).not.toHaveBeenCalled();
+      }
     }
   );
 

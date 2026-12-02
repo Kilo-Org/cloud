@@ -2,42 +2,109 @@ import { env } from 'cloudflare:test';
 import { expect, it, vi } from 'vitest';
 import type { Env } from '../../src/env';
 import { handleDirectIngestRequest } from '../../src/ingest/direct-ingest';
+import { queue } from '../../src/queue-consumer';
+import { INGEST_CHUNK_MAX_ITEMS, MAX_INGEST_ITEM_BYTES } from '../../src/util/ingest-limits';
 
-const sessionId = 'ses_personal_diff_io_00000001';
+const sessionId = (variant: string) => `ses_${variant.padEnd(26, '0')}`;
 const kiloUserId = 'fixture-personal-diff-owner';
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: () => ({
     select: () => ({
-      from: () => ({ where: () => ({ limit: async () => [{ sessionId }] }) }),
+      from: () => ({ where: () => ({ limit: async () => [{ sessionId: sessionId('fixture') }] }) }),
     }),
+    update: () => ({ set: () => ({ where: async () => {} }) }),
   }),
 }));
 
-it('writes a live personal edit and returns that version from the guarded reader', async () => {
-  const bindings: Env = {
-    ...env,
-    USER_BEARER_ACCEPT: 'legacy-and-uts',
-    DIRECT_INGEST_PERCENT: '100',
-    DIRECT_INGEST_MAX_BYTES: '4194304',
-  };
-  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${sessionId}`);
-  const file = { file: 'personal.ts', patch: '+export {}', additions: 1, deletions: 0 };
-  const bytes = new TextEncoder().encode(
-    JSON.stringify({ data: [{ type: 'session_diff', data: [file], orgId: null }] })
+const bindings: Env = {
+  ...env,
+  USER_BEARER_ACCEPT: 'legacy-and-uts',
+  DIRECT_INGEST_PERCENT: '100',
+  DIRECT_INGEST_MAX_BYTES: '4194304',
+};
+
+const file = { file: 'personal.ts', patch: '+export {}', additions: 1, deletions: 0 };
+
+it.each([null, undefined])(
+  'stores a live edit and requires an explicit personal binding (%s)',
+  async orgId => {
+    const id = sessionId(orgId === null ? 'marked' : 'unmarked');
+    const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({
+        data: [
+          { type: 'kilo_meta', data: { platform: 'cli' } },
+          { type: 'session_diff', data: [file], orgId },
+        ],
+      })
+    );
+    const body = new Response(bytes).body;
+    if (body === null) throw new Error('missing fixture body');
+    const received = await handleDirectIngestRequest({
+      env: bindings,
+      body,
+      contentLength: String(bytes.byteLength),
+      kiloUserId,
+      sessionId: id,
+      ingestVersion: 1,
+      ingestedAt: 1000,
+      ingestRequestId: crypto.randomUUID(),
+    });
+    expect(received.status).toBe(200);
+    expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [file] });
+    expect(await stub.readPersonalSessionDiff()).toEqual(
+      orgId === null ? { kind: 'value', files: [file] } : null
+    );
+  }
+);
+
+async function deliverQueued(id: string, upload: string) {
+  const r2Key = `ingest/${kiloUserId}/${id}/fixture`;
+  await env.SESSION_INGEST_R2.put(r2Key, upload);
+  const ack = vi.fn();
+  const retry = vi.fn();
+  await queue(
+    {
+      messages: [
+        {
+          body: { r2Key, kiloUserId, sessionId: id, ingestVersion: 1, ingestedAt: 1000 },
+          attempts: 1,
+          ack,
+          retry,
+        },
+      ],
+    } as never,
+    bindings,
+    { waitUntil: vi.fn() } as never
   );
-  const body = new Response(bytes).body;
-  if (body === null) throw new Error('missing fixture body');
-  const received = await handleDirectIngestRequest({
-    env: bindings,
-    body,
-    contentLength: String(bytes.byteLength),
-    kiloUserId,
-    sessionId,
-    ingestVersion: 1,
-    ingestedAt: 1000,
-    ingestRequestId: crypto.randomUUID(),
-  });
-  expect(received.status).toBe(200);
+  expect(retry).not.toHaveBeenCalled();
+  expect(ack).toHaveBeenCalledOnce();
+}
+
+it('publishes a diff from an earlier chunk only after the complete upload', async () => {
+  const id = sessionId('complete');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const fillers = Array.from({ length: INGEST_CHUNK_MAX_ITEMS }, (_, i) => ({
+    type: 'message',
+    data: { id: `msg_${i}` },
+  }));
+  await deliverQueued(
+    id,
+    JSON.stringify({ data: [{ type: 'session_diff', data: [file], orgId: null }, ...fillers] })
+  );
   expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
+});
+
+it('reuses the same offloaded diff object on redelivery', async () => {
+  const id = sessionId('redelivery');
+  const prefix = `items/${kiloUserId}/${id}/session_diff/`;
+  const large = { ...file, patch: 'x'.repeat(MAX_INGEST_ITEM_BYTES) };
+  const upload = JSON.stringify({ data: [{ type: 'session_diff', data: [large], orgId: null }] });
+  await deliverQueued(id, upload);
+  const keys = (await env.SESSION_INGEST_R2.list({ prefix })).objects.map(object => object.key);
+  expect(keys).toHaveLength(1);
+  await deliverQueued(id, upload);
+  const current = (await env.SESSION_INGEST_R2.list({ prefix })).objects.map(object => object.key);
+  expect(current).toEqual(keys);
 });

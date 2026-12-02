@@ -1331,7 +1331,7 @@ describe('SessionIngestDO integration', () => {
       await stub.ingest(
         [
           { type: 'kilo_meta', data: { platform: 'cli' } },
-          { type: 'session_diff', data: [] },
+          { type: 'session_diff', orgId: null, data: [] },
         ],
         kiloUserId,
         sessionId,
@@ -1371,13 +1371,80 @@ describe('SessionIngestDO integration', () => {
       expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [] });
     });
 
+    it('returns a retryable result when another proven personal diff wins during a read', async () => {
+      const sessionId = 'ses_diff_read_replaced_000001';
+      const stub = getStub(kiloUserId, sessionId);
+      await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        undefined,
+        true
+      );
+
+      await runInDurableObject(stub, async instance => {
+        const digest = crypto.subtle.digest.bind(crypto.subtle);
+        const delayedRead = vi
+          .spyOn(crypto.subtle, 'digest')
+          .mockImplementationOnce(async (...args) => {
+            await instance.ingest(
+              [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
+              kiloUserId,
+              sessionId,
+              1,
+              1001,
+              undefined,
+              true
+            );
+            return digest(...args);
+          });
+        try {
+          expect(await instance.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
+        } finally {
+          delayedRead.mockRestore();
+        }
+      });
+      expect(await stub.readPersonalSessionDiff()).toEqual({
+        kind: 'value',
+        files: [modifiedFile],
+      });
+    });
+
+    it('cannot publish a receipt after an equal-timestamp unmarked write of identical bytes', async () => {
+      const sessionId = 'ses_diff_read_receipt_0000001';
+      const stub = getStub(kiloUserId, sessionId);
+      const stored = await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1000,
+        undefined,
+        'pending'
+      );
+      if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+      await stub.ingest(
+        [{ type: 'session_diff', data: [modifiedFile] }],
+        kiloUserId,
+        sessionId,
+        1,
+        1000
+      );
+      await stub.publishPersonalDiff(stored.personalDiff.receipt, stored.personalDiff.version);
+      expect(await stub.readPersonalSessionDiff()).toBeNull();
+      expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [modifiedFile] });
+    });
+
     it('never serves an unproven diff committed before a later chunk reports the organization', async () => {
       const sessionId = 'ses_diff_read_org_later_000001';
       const stub = getStub(kiloUserId, sessionId);
       await stub.ingest(
         [
           { type: 'kilo_meta', data: { platform: 'cli' } },
-          { type: 'session_diff', data: [] },
+          { type: 'session_diff', orgId: null, data: [] },
         ],
         kiloUserId,
         sessionId,

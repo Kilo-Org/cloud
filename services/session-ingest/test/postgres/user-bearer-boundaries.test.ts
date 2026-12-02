@@ -244,6 +244,21 @@ it('serves the signed mobile bearer only on the authorized personal diff route',
   expect((await request(`${path}/diff`, legacyBearer, {}, legacyOnly)).status).toBe(200);
 });
 
+it('preserves the retryable diff result for an admitted personal reader', async () => {
+  const id = await seedSession();
+  const signed = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  const diff = { kind: 'retryable_failure' };
+  readPersonalDiff.mockResolvedValue(diff);
+  const result = await request(`/api/session/${id}/diff`, signed);
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual({ success: true, kiloSessionId: id, diff });
+});
+
 it.each([
   { cloud_agent_session_scope_id: 'hosted-parent' },
   { cloud_agent_worktree_id: 'hosted-worktree' },

@@ -141,6 +141,7 @@ type IngestMetaKey =
   | 'metricsEmitted'
   | 'deleted'
   | 'personalDiffOrganizationFence'
+  | 'pendingPersonalDiffReceipt'
   | 'provenPersonalDiffVersion'
   | 'sessionReadyNotified'
   | 'liveSummaryState'
@@ -448,7 +449,12 @@ const INGEST_META_EXTRACTORS: Array<{
 type Changes = Array<{ name: ExtractableMetaKey; value: string | null }>;
 
 export type IngestResult =
-  | { accepted: true; changes: Changes; attentionSignals: AttentionSignal[] }
+  | {
+      accepted: true;
+      changes: Changes;
+      attentionSignals: AttentionSignal[];
+      personalDiff?: { receipt: string; version: string };
+    }
   | { accepted: false; reason: 'deleted'; changes: never[] };
 /** How many of the newest message rows to inspect when pairing an idle transition with the assistant turn that just finished. */
 const COMPLETED_MESSAGE_SCAN_LIMIT = 50;
@@ -672,7 +678,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     ingestVersion = 0,
     ingestedAt?: number,
     r2References?: Record<string, string>,
-    personalUpload?: true
+    personalUpload?: true | 'pending'
   ): Promise<IngestResult> {
     const diffCandidate =
       personalUpload && ingestedAt !== undefined
@@ -682,9 +688,10 @@ export class SessionIngestDO extends DurableObject<Env> {
     const candidateBody =
       diffCandidate && !candidateR2Key ? JSON.stringify(diffCandidate.data) : undefined;
     const provenVersion =
-      diffCandidate && ingestedAt !== undefined
+      diffCandidate?.orgId === null && ingestedAt !== undefined
         ? await personalDiffVersion(ingestedAt, candidateBody ?? '{}', candidateR2Key)
         : null;
+    let personalDiff: { receipt: string; version: string } | undefined;
     const deletedRow = this.db
       .select({ value: ingestMeta.value })
       .from(ingestMeta)
@@ -990,18 +997,19 @@ export class SessionIngestDO extends DurableObject<Env> {
           provenVersion &&
           diffCandidate &&
           storedItems.includes(diffCandidate) &&
-          (diffCandidate.orgId === null ||
-            (diffCandidate.orgId === undefined &&
-              storedItems.some(
-                item => item.type === 'kilo_meta' && item.data.orgId === undefined
-              ))) &&
-          !hasIngestMeta(this.db, 'orgId') &&
-          !hasIngestMeta(this.db, 'personalDiffOrganizationFence')
+          this.isPersonalDiffSession()
             ? provenVersion
             : null;
+        if (personalUpload === 'pending' && version !== null) {
+          personalDiff = { receipt: crypto.randomUUID(), version };
+        }
+        writeIngestMetaIfChanged(this.db, {
+          key: 'pendingPersonalDiffReceipt',
+          incomingValue: personalDiff?.receipt ?? null,
+        });
         writeIngestMetaIfChanged(this.db, {
           key: 'provenPersonalDiffVersion',
-          incomingValue: version,
+          incomingValue: personalUpload === true ? version : null,
         });
       }
 
@@ -1396,6 +1404,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       accepted: true,
       changes,
       attentionSignals,
+      ...(personalDiff && { personalDiff }),
     };
   }
 
@@ -1676,18 +1685,35 @@ export class SessionIngestDO extends DurableObject<Env> {
     return readSessionDiff(this.db, this.env.SESSION_INGEST_R2);
   }
 
-  async readPersonalSessionDiff(): Promise<SessionDiffRead | null> {
-    const isPersonal = () =>
+  private isPersonalDiffSession() {
+    return (
       !this.isDeleted() &&
       !hasIngestMeta(this.db, 'orgId') &&
-      !hasIngestMeta(this.db, 'personalDiffOrganizationFence');
-    if (!isPersonal()) return null;
+      !hasIngestMeta(this.db, 'personalDiffOrganizationFence')
+    );
+  }
+
+  async publishPersonalDiff(receipt: string, version: string): Promise<void> {
+    if (
+      this.isPersonalDiffSession() &&
+      readIngestMetaValue(this.db, 'pendingPersonalDiffReceipt') === receipt
+    ) {
+      writeIngestMetaIfChanged(this.db, {
+        key: 'provenPersonalDiffVersion',
+        incomingValue: version,
+      });
+    }
+  }
+
+  async readPersonalSessionDiff(): Promise<SessionDiffRead | null> {
+    if (!this.isPersonalDiffSession()) return null;
     const version = readIngestMetaValue(this.db, 'provenPersonalDiffVersion');
     if (version === null) return null;
     const diff = await readProvenPersonalDiff(this.db, this.env.SESSION_INGEST_R2, version);
-    return isPersonal() && readIngestMetaValue(this.db, 'provenPersonalDiffVersion') === version
-      ? diff
-      : null;
+    if (!this.isPersonalDiffSession()) return null;
+    const current = readIngestMetaValue(this.db, 'provenPersonalDiffVersion');
+    if (current === null) return null;
+    return current === version ? diff : { kind: 'retryable_failure' };
   }
 
   /**

@@ -261,19 +261,30 @@ export async function handleCiTokenExchange(
   }
   const { claims } = checked;
 
-  // 4. The policy. The loader admits one policy per repository, GitHub environment and workflow
-  // file, so at most one policy passes the selection.
-  const workflowRef = claims.job_workflow_ref ?? claims.workflow_ref;
-  if (workflowRef === undefined) return invalidGrant();
-  const policy = ci.policies.find(
-    candidate =>
+  // 4. The policy. A job selects with `job_workflow_ref`; only the reserved Gateway policies also
+  // accept the direct `workflow_ref`, so no other policy matches without its job claim. The loader
+  // admits one policy per repository, GitHub environment and workflow file, so at most one passes.
+  const policy = ci.policies.find(candidate => {
+    const selector = isGatewayCiClientId(candidate.name)
+      ? (claims.job_workflow_ref ?? claims.workflow_ref)
+      : claims.job_workflow_ref;
+    return (
       candidate.repositoryId === claims.repository_id &&
       candidate.repositoryOwnerId === claims.repository_owner_id &&
       candidate.environment === claims.environment &&
-      candidate.jobWorkflowRefs.includes(workflowRef)
-  );
+      selector !== undefined &&
+      candidate.jobWorkflowRefs.includes(selector)
+    );
+  });
   if (policy === undefined) {
-    refused('no_policy', null);
+    // A token without the job claim is the malformed-token refusal, not a policy miss, and writes
+    // no denied row, exactly as the required-claim schema refused it before.
+    refused(claims.job_workflow_ref === undefined ? 'token_invalid' : 'no_policy', null);
+    return invalidGrant();
+  }
+  const workflowRef = claims.job_workflow_ref ?? claims.workflow_ref;
+  if (workflowRef === undefined) {
+    refused('token_invalid', null);
     return invalidGrant();
   }
   const input: CiExchangeInput = {

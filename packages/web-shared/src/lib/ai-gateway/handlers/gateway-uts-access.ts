@@ -31,6 +31,12 @@ function parseCiPayer(raw: string | undefined) {
   }
 }
 
+/** A UUID in one spelling, so the configured payer and a request header compare equal. */
+function canonicalUuid(value: string): string | null {
+  const parsed = z.uuid().safeParse(value);
+  return parsed.success ? parsed.data.toLowerCase() : null;
+}
+
 function insufficientScope(reason: string) {
   return {
     kind: 'refused',
@@ -68,7 +74,8 @@ export async function verifyGatewayUtsAccess(
   }
   if (isGatewayCiClientId(clientId)) {
     const payer = parseCiPayer(ci?.payer);
-    if (!ci || !payer || payer.subjects[clientId] !== subject) {
+    const payerOrganizationId = payer === null ? null : canonicalUuid(payer.organizationId);
+    if (!ci || !payer || payerOrganizationId === null || payer.subjects[clientId] !== subject) {
       return insufficientScope('ci_not_allowed');
     }
     if (claims.sid !== undefined || claims.auth_time !== undefined || claims.amr !== undefined) {
@@ -80,13 +87,11 @@ export async function verifyGatewayUtsAccess(
     if (claims.exp * 1000 <= Date.now()) {
       return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
     }
-    if (
-      org !== null ||
-      (ci.requestedOrganizationId !== null && ci.requestedOrganizationId !== payer.organizationId)
-    ) {
+    const requested = ci.requestedOrganizationId;
+    if (org !== null || (requested !== null && canonicalUuid(requested) !== payerOrganizationId)) {
       return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'ci_payer' } as const;
     }
-    return { kind: 'uts-ci', subject, organizationId: payer.organizationId } as const;
+    return { kind: 'uts-ci', subject, organizationId: payerOrganizationId } as const;
   }
   if (!scopeEntry?.allowedClients.includes(clientId))
     return insufficientScope('client_not_allowed');

@@ -692,12 +692,23 @@ describe('Gateway CI inference', () => {
         reason: 'ci_not_allowed',
       },
       { ci: { payer, requestedOrganizationId: crypto.randomUUID() }, reason: 'ci_payer' },
+      { ci: { payer, requestedOrganizationId: 'not-a-uuid' }, reason: 'ci_payer' },
     ];
     for (const test of cases) {
       expect(await verify(access_token, test.ci)).toMatchObject({
         kind: 'refused',
         reason: test.reason,
       });
+    }
+    // The payer UUID and the request header compare in one spelling, both ways.
+    const uppercaseOrganization = organizationId.toUpperCase();
+    for (const [upperPayer, header] of [
+      [payer, uppercaseOrganization],
+      [JSON.stringify({ organizationId: uppercaseOrganization, subjects }), organizationId],
+    ] as const) {
+      expect(
+        await verify(access_token, { payer: upperPayer, requestedOrganizationId: header })
+      ).toEqual({ kind: 'uts-ci', subject: subjects[docs], organizationId });
     }
     const profileResponse = await call(ciRequest(await githubToken()));
     const profile = CiTokenResponseSchema.parse(await profileResponse.json());
@@ -731,6 +742,71 @@ describe('Gateway CI inference', () => {
       kind: 'refused',
       reason: 'expired',
     });
+  });
+});
+
+describe('CI policies outside the Gateway allowlist', () => {
+  const reusable = {
+    name: 'ci-example-reusable',
+    repository: 'Example-Org/example',
+    repositoryId: '333333',
+    repositoryOwnerId: '444444',
+    environment: 'smoke-test',
+    refs: ['refs/heads/main'],
+    jobWorkflowRefs: ['Example-Org/example/.github/workflows/reusable.yml@refs/heads/main'],
+    events: ['push', 'workflow_dispatch'],
+    subject: 'ci/example-bot',
+    scopes: ['kilo-api:profile.read'],
+    lifetimeSeconds: 3600,
+  };
+  const loaded = ciPolicies(
+    { CI_TOKEN_POLICIES: JSON.stringify([reusable]) },
+    config.environment,
+    utsScopeEntry
+  );
+  const caller =
+    'Example-Org/example/.github/workflows/a-long-caller-workflow-name-for-fixtures.yml@refs/heads/main';
+
+  function oidc(overrides: GithubClaims = {}) {
+    return githubToken(keyA, {
+      repository: reusable.repository,
+      repository_id: reusable.repositoryId,
+      repository_owner: 'Example-Org',
+      repository_owner_id: reusable.repositoryOwnerId,
+      environment: reusable.environment,
+      sub: ciSubject(CiPolicySchema.parse(reusable)),
+      ...overrides,
+    });
+  }
+
+  it('keeps the job workflow claim for a reusable-workflow policy with a long caller ref', async () => {
+    if (loaded.status !== 'on') throw new Error('invalid CI policies');
+    const store = recordingStore();
+    const ci = ciService({ policies: loaded.policies, store: store.access });
+    const issued = await call(
+      ciRequest(
+        await oidc({
+          job_workflow_ref: reusable.jobWorkflowRefs[0],
+          workflow_ref: caller,
+        })
+      ),
+      ci
+    );
+    expect(issued.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]?.run.jobWorkflowRef).toBe(reusable.jobWorkflowRefs[0]);
+  });
+
+  it('does not let a reusable-workflow policy use the direct caller ref', async () => {
+    if (loaded.status !== 'on') throw new Error('invalid CI policies');
+    const store = recordingStore();
+    const ci = ciService({ policies: loaded.policies, store: store.access });
+    const direct = await call(
+      ciRequest(await oidc({ job_workflow_ref: undefined, workflow_ref: caller })),
+      ci
+    );
+    expect(await errorOf(direct)).toBe('invalid_grant');
+    expect(store.calls).toHaveLength(0);
   });
 });
 

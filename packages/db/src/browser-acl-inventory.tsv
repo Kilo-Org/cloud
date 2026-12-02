@@ -838,7 +838,7 @@ packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/settings.ts	469daa63de5
 packages/web-shared/src/lib/ai-gateway/handlers/embedding-models.test.ts	b97782b620adcdd40b4006fba15966fab1c837fa6e7327654fe95157f401b435	none
 packages/web-shared/src/lib/ai-gateway/handlers/embeddings.test.ts	f66dcdf6653d3a52e3a4c5adad35b06662848c1dd03dd5b617758e94b01bd5c6	none
 packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts	65c892f0bcb7310689438e82a57b5fd9e8477117d836efcb5d62332c58d5f1b8	none
-packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	a72f40b047e5828f953481805c031939ec98737d0b5f3932bb30e6cb302ec565	none
+packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	0dba1873bb72f7c52592413b47bcf6dee4b4f1a81ba1bd77e7d4d7049b00e6c3	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider-catalog-cache.test.ts	ab064c1c8b4ef8fdc676ce1f475f11bec8d1b8159429077b8d1a9938678d0684	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.test.ts	e4025b9205d85dadefdf69fc8e7a2efac77047e1453a42f45a9f35c70d1d07ec	none
 packages/web-shared/src/lib/ai-gateway/llm-proxy-helpers.ts	57fcecb69c1389903d885ad65fd54d34eaf75a50aa3d2c8b198a72605531094c	none
@@ -1455,7 +1455,7 @@ services/user-data-export/src/source-adapters.test.ts	676fcc35dd8c1ae26c130a6f08
 services/user-data-export/src/source-adapters.ts	243a2989e80b9d7fe4a47f533e8ecca4df71d17ab844f554c539f29f66ad05f0	none
 services/user-data-export/wrangler.jsonc	c83b8daa136b80280d8937a5a008d1c5ae85a9e486372d04afcc3384bdafce79	none
 services/uts-feed/README.md	d93cf68c1692bbf77949bfb240f15d9afeb8105e0a9b7c8449c82ce524440518	none
-services/uts/README.md	6a4b518a6dbc938c1eae78231b9a0514825ec287d3d7d0b94186f970561555a3	none
+services/uts/README.md	de2bb0b44714e7c1bee7632993ca7646125f0e40b8c14c36a23c082413fc02c7	none
 services/uts/migrations/0000_roles.sql	33779ebbb67568b5e341bb3d5081fe0958b7995a042f7472b61fa04ca9550e00	none
 services/uts/migrations/0001_identity.sql	b9e630159e5bbd66c718cf6527f361b445cce6a4945853a7924b3031d1e810bb	none
 services/uts/migrations/0003_access.sql	a8425c3ed0f216629cb27b911466cc31c40a3d0cb155e995270a7ce047a8fe47	uts_reader
@@ -1515,7 +1515,7 @@ services/uts/src/bff/store.ts	6b561b362ecf75fb8b3706c4ee162452939aed36861871109c
 services/uts/src/bff/token.ts	966ddec38c4f961876e4131fbaafe9c6726a93d7388cb67b32d5156689f13ac7	none
 services/uts/src/bot-token/policy.ts	6a1a34d154d607d0080caef5c6d2e86447984dd536d6e2bfe32362aa4cdb25a4	none
 services/uts/src/bot-token/route.ts	310e5c805e7febc453da9da293d1f135fc06f0c5c2ef5ad3d71d6f9b0d5db5e6	none
-services/uts/src/ci/exchange.ts	40e7a31eaa2a4ab6eccfed65d8d318d3257259cdbc98e8000e02c49c3ac4371a	none
+services/uts/src/ci/exchange.ts	53a84e65b3c7e9499c9f63387cc94e098fd1497c9dfb6ae07c4f497e9e6c5fa6	none
 services/uts/src/ci/policy.ts	0017b5b4cd891e482674ed32b32c74eeec203864e2df3460eda4fe175096b0d9	none
 services/uts/src/ci/store.ts	9079bc47c2c455a7ebfc31f50fdbad2ead75f829dd05fc4502442c2d40cf8484	none
 services/uts/src/db/enums.ts	5065b21599f7a42cca9955a927544057e506b47a274fa0ab6dc88bd3896b47f9	none
@@ -1600,7 +1600,7 @@ services/uts/test/repo/worker-configs.test.ts	69387b183e292be19d881ee017989af33a
 services/uts/test/repo/worker-configs.ts	9a76181367976fa59dea785e95690a7b48208de877ad61dd63cb7f0a8be4c899	none
 services/uts/test/runtime/account.test.ts	89f992189adbb96b66b1aeb28b440ebf40f98382640a08d2010826ead165bf9e	none
 services/uts/test/runtime/attestation.test.ts	b1663f1c61730500b39dd2e3feef039c9c6679dfc1dfec0612a08beb491dda30	none
-services/uts/test/runtime/ci-token.test.ts	58f93663c58358fffbe4cd2998de4ca722b2720cd68fc2b6dcf4214ce25e1e7c	none
+services/uts/test/runtime/ci-token.test.ts	9696803164a05bb7e2c880258f597628be2bb0fea5faa2b2bfd21d00536e6de1	none
 services/uts/test/runtime/exchange.test.ts	4c71dd0fb583da8f20167b2339c69a3494c0a7af79f9cbcf65f556738c5429b2	none
 services/uts/test/runtime/feed.test.ts	1b5aad174dff1a14de19bc05aae035b7794707f6d1f1e621e60fed4da5759fa4	none
 services/uts/test/runtime/home-widget.test.ts	29bd3879d0f063def108fec21bdc5a298e607370d60b63b82b7fda4916ddf853	none
@@ -1637,4 +1637,5 @@ tools/i18n/check-catalogs.mjs	f7ad0c354eb750f241c85dd8133a9eeedd0ab3940fba65992e
 tools/oxlint/anti-slop/LICENSE	10ed33bf340d6d63dc0633dfc917a346b369b6aa41fe20734aefc6a3fb75ba17	none
 packages/web-shared/src/lib/uts-bff/web-authority-drain.ts	96e95434b698c934bc596c04b7519b9536194f2810941debc7d8fef21ccc148f	none
 apps/web/src/lib/user/web-authority-mailbox-http.test.ts	3dfaf890412f9b2f587f2745c62bf2413771875be09fa7f4b161e60e9c78650a	none
-packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts	3cfdce5f5e6e335a8b86761776cd4530b8a8fdce48eabe7752314565de60b644	none
+packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access.ts	f0c414e6a8868a6bbe548c38cc44cf16a76040656d87b21c98018a107b243501	none
+apps/ai-gateway/src/app/api/v1/audience-auth.integration.test.ts	5deba2116cbbf814aa5e7d78ad1c2ac0a3fb73c18a5967398b233e476fe8c065	none

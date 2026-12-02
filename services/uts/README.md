@@ -711,10 +711,13 @@ credential held by an already-running agent. The broker must stop when the job e
 Activation is separate: verify the current payer and provision the dedicated subjects in UTS and
 Web with access to that same organization; deploy the environment's authenticated feed and
 Gateway configuration first, then the matching mint policies, then the reviewed client transport.
-To stop acceptance, remove the Gateway CI mapping first and remove the mint policies to prevent
-further issuance. Use the existing UTS subject block for an emergency stop via the revocation
-feed. Remove the old mapping and drain or revoke outstanding tokens before changing the payer;
-use new dedicated subject IDs for the new binding.
+To stop acceptance, remove the Gateway CI mapping and deploy and promote a Gateway build without
+it, then retire every older deployment that still takes traffic; a running deployment keeps the
+mapping it started with. Remove the mint policies to stop further issuance. The emergency stop for
+already-issued tokens is the existing UTS subject block (subject operation `revoke`, reason
+`access_block`), which the revocation feed publishes to every Gateway. Remove the old mapping and
+drain or revoke outstanding tokens before changing the payer; use new dedicated subject IDs for
+the new binding.
 
 ## Bot-token mint
 

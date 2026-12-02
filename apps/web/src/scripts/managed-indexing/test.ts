@@ -88,7 +88,8 @@ function fixtureToken(variable: string, scope: string, organizationId: string | 
 
 function getAuthConfig(target: string): AuthConfig {
   const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://127.0.0.1:3000';
-  if (!isLocalOrigin(baseUrl)) throw new Error('Managed indexing smoke requires a local Web origin');
+  if (!isLocalOrigin(baseUrl))
+    throw new Error('Managed indexing smoke requires a local Web origin');
   const organizationId = target === 'personal' ? null : z.uuid().parse(target).toLowerCase();
   const enabled = fixtureToken(
     'INDEXING_FIXTURE_ENABLED_TOKEN',
@@ -263,9 +264,7 @@ async function deleteFiles(
   }
   const deletedFiles =
     typeof body === 'object' && body !== null && 'deletedFiles' in body ? body.deletedFiles : 0;
-  console.log(
-    `✅ Delete accepted: ${typeof deletedFiles === 'number' ? deletedFiles : 0} files`
-  );
+  console.log(`✅ Delete accepted: ${typeof deletedFiles === 'number' ? deletedFiles : 0} files`);
 }
 
 async function fetchManifest(
@@ -525,7 +524,13 @@ async function indexFiles(
   console.log('📋 Fetching final manifest...');
   try {
     const startTime = Date.now();
-    const manifest = await fetchManifest(organizationId, projectId, gitBranch, baseUrl, tokens.manifest);
+    const manifest = await fetchManifest(
+      organizationId,
+      projectId,
+      gitBranch,
+      baseUrl,
+      tokens.manifest
+    );
     const elapsedTime = Date.now() - startTime;
 
     const distinctFilesCount = Object.keys(manifest.files).length;

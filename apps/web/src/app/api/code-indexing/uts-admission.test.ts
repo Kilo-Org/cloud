@@ -308,7 +308,12 @@ describe('code-indexing UTS admission', () => {
     const response = await deletePost(
       jsonRequest(
         'http://localhost:3000/api/code-indexing/delete',
-        { organizationId: organization.id, projectId: 'project-1', gitBranch: 'main', filePaths: ['src/a.ts'] },
+        {
+          organizationId: organization.id,
+          projectId: 'project-1',
+          gitBranch: 'main',
+          filePaths: ['src/a.ts'],
+        },
         await token('kilo-api:indexing.delete', organization.id),
         { 'x-pathname': '/api/code-indexing/delete' }
       )
@@ -330,7 +335,12 @@ describe('code-indexing UTS admission', () => {
     const response = await deletePost(
       jsonRequest(
         'http://localhost:3000/api/code-indexing/delete',
-        { organizationId: randomUUID(), projectId: 'project-1', gitBranch: 'main', filePaths: ['src/a.ts'] },
+        {
+          organizationId: randomUUID(),
+          projectId: 'project-1',
+          gitBranch: 'main',
+          filePaths: ['src/a.ts'],
+        },
         await token('kilo-api:indexing.delete', organization.id),
         { 'x-pathname': '/api/code-indexing/delete' }
       )

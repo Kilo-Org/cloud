@@ -1076,6 +1076,8 @@ app.use(
       cloudAgentAuthority: c.get('cloudAgentAuthority'),
       utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
       utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
+      utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
+      utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
       botId: c.get('botId'),
       validatedSessionAccess: c.get('validatedSessionAccess'),
       request: c.req.raw,

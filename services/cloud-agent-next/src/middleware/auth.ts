@@ -49,6 +49,18 @@ const cloudAgentOperationGate = createUtsUserGate({
   routes: cloudAgentOperationRoutes,
 });
 
+const pendingInteractionsRead = {
+  scope: 'cloud-agent-next:pending-interactions.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
+const allocationOffersRead = {
+  scope: 'cloud-agent-next:allocation-offers.read',
+  requiresSession: true,
+  org: 'required',
+} as const;
+
 /**
  * The read route a verified UTS identity may take today, and the organization the request names.
  * A named organization selects the organization-bound route, so the token's `org` must equal it.
@@ -76,36 +88,36 @@ function canonicalOrganizationId(value: string): string | null {
 
 const pendingInteractionsReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
-  routes: {
-    getPendingInteractions: {
-      scope: 'cloud-agent-next:pending-interactions.read',
-      requiresSession: true,
-      org: 'forbidden',
-    },
-  },
+  routes: { getPendingInteractions: pendingInteractionsRead },
 });
+
+const allocationOffersReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getSandboxSelectionOptions: allocationOffersRead },
+});
+
+/** The scopes this deployment dispatches, so the metadata advertises only what a token can use. */
+function readerMetadataGate(env: HonoContext['Bindings']) {
+  const routes: Record<string, UtsUserRoute> = {
+    'sessions.read': cloudAgentOperationRoutes['sessions.read'],
+    'sessions.read.org': cloudAgentOperationRoutes['sessions.read.org'],
+  };
+  if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
+    routes.getPendingInteractions = pendingInteractionsRead;
+  }
+  if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
+    routes.getSandboxSelectionOptions = allocationOffersRead;
+  }
+  return createUtsUserGate({ audience: 'cloud-agent-next', routes });
+}
 
 function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
   return { mode: env.USER_BEARER_ACCEPT, environment: env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
-export async function sessionReaderResourceMetadata(c: Context<HonoContext>) {
-  const enabledScopes = new Set(['cloud-agent-next:sessions.read']);
-  if (c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
-    enabledScopes.add('cloud-agent-next:pending-interactions.read');
-  }
-  const response = cloudAgentOperationGate.metadata(sessionReaderEnv(c.env));
-  if (response.status === 404) return c.notFound();
-  const body = (await response.json()) as { scopes_supported?: unknown };
-  const scopes = Array.isArray(body.scopes_supported)
-    ? body.scopes_supported.filter(
-        (scope): scope is string => typeof scope === 'string' && enabledScopes.has(scope)
-      )
-    : [];
-  return Response.json(
-    { ...body, scopes_supported: scopes },
-    { status: 200, headers: { 'cache-control': 'public, max-age=300' } }
-  );
+export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
+  const response = readerMetadataGate(c.env).metadata(sessionReaderEnv(c.env));
+  return response.status === 404 ? c.notFound() : response;
 }
 
 function sessionReaderRefusal(refusal: Response, procedure: string | undefined): Response {
@@ -149,18 +161,27 @@ export const authMiddleware = createMiddleware<HonoContext>(
         return buildTrpcErrorResponse(400, 'Invalid organization id', procedureName ?? undefined);
       }
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
-      const pendingInteractionsRead =
+      const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+      const offersRead =
+        pathname === '/trpc/getSandboxSelectionOptions' &&
+        c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
       if (
         (acceptance === null || acceptance.uts) &&
         c.req.method === 'GET' &&
-        (readRoute !== null || pendingInteractionsRead)
+        (readRoute !== null || pendingInteractionsReadRoute || offersRead)
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
-        const decision =
-          readRoute !== null
+        const decision = offersRead
+          ? await allocationOffersReaderGate.decide(
+              token,
+              env,
+              'getSandboxSelectionOptions',
+              waitUntil
+            )
+          : readRoute !== null
             ? await cloudAgentOperationGate.decide(
                 token,
                 env,
@@ -174,22 +195,29 @@ export const authMiddleware = createMiddleware<HonoContext>(
                 'getPendingInteractions',
                 waitUntil
               );
-        const refusedProcedure = procedureName ?? undefined;
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
             .warn('Session reader authentication refused');
-          return sessionReaderRefusal(decision.response, refusedProcedure);
+          return sessionReaderRefusal(decision.response, procedureName ?? undefined);
         }
         if (decision.kind === 'uts') {
           // Keep the current app account check even while a block propagates to the UTS feed.
           const { userId, org } = decision.caller;
           const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
           if (!account || account.blocked) {
-            return buildTrpcErrorResponse(401, 'Invalid or expired token', refusedProcedure);
+            return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
           }
-          c.set('utsSessionReaderUserId', userId);
-          if (org !== null) c.set('utsSessionReaderOrganizationId', org);
+          if (offersRead) {
+            if (org === null) {
+              return buildTrpcErrorResponse(403, 'Offers access denied', procedureName ?? undefined);
+            }
+            c.set('utsAllocationOffersUserId', userId);
+            c.set('utsAllocationOffersOrganizationId', org);
+          } else {
+            c.set('utsSessionReaderUserId', userId);
+            if (org !== null) c.set('utsSessionReaderOrganizationId', org);
+          }
           return next();
         }
       }

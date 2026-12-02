@@ -214,6 +214,21 @@ describe('Cloud Agent Next Web sender', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('refuses the local STS path on Vercel (VERCEL=1) even with both env labels absent', async () => {
+    const { mint, mintFrom, legacyRead, fetch, CloudAgentNextClient } = harness({
+      VERCEL: '1',
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+      STS_URL: 'http://localhost:8825',
+      CLOUD_AGENT_NEXT_API_URL: 'http://localhost:8794',
+    });
+    await expect(new CloudAgentNextClient(userBearer).health()).rejects.toThrow();
+    expect(mint).not.toHaveBeenCalled();
+    expect(mintFrom).not.toHaveBeenCalled();
+    expect(legacyRead).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('keeps tRPC legacy independently of the HTTP switch', async () => {
     const { mint, fetch, CloudAgentNextClient } = harness({
       CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH: undefined,

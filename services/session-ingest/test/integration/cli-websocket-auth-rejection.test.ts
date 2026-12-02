@@ -105,6 +105,23 @@ describe('CLI websocket authentication rejection', () => {
     await expect(receivedClose(response)).resolves.toEqual({ code: 4401, reason: 'unauthorized' });
   });
 
+  it('does not close a UTS CLI websocket permanently when the feed binding is missing', async () => {
+    const fixture = await createUtsFixture();
+    const token = await fixture.mint({
+      aud: SESSION_INGEST_AUDIENCE,
+      scope: 'session-ingest:dev-connections.manage',
+    });
+    const response = await app.fetch(
+      new Request(CLI_URL, {
+        headers: { Authorization: `Bearer ${token}`, Upgrade: 'websocket' },
+      }),
+      { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts', WORKER_ENV: 'development' }
+    );
+
+    expect(response.status).toBe(500);
+    expect(response.webSocket).toBeNull();
+  });
+
   it('closes a CLI websocket whose token has the wrong signature with 4401', async () => {
     const token = await signClaims(
       { version: 3, kiloUserId: 'usr_4401', apiTokenPepper: 'pepper', env: 'production' },

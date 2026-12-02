@@ -196,7 +196,11 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         : await userGate.decide(token, bearerEnv, route, waitUntil);
     if (decision.kind === 'refused') {
       console.warn({ event: 'session_ingest_user_bearer_refused', route, reason: decision.reason });
-      if (websocketUpgrade && c.req.path === CLI_WEBSOCKET_PATH) {
+      if (
+        websocketUpgrade &&
+        c.req.path === CLI_WEBSOCKET_PATH &&
+        (decision.response.status === 401 || decision.response.status === 403)
+      ) {
         return rejectCliWebsocket('invalid-token');
       }
       return decision.response;

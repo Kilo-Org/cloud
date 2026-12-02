@@ -74,6 +74,9 @@ beforeAll(async () => {
       cloud_agent_session_id text,
       cloud_agent_session_scope_id text,
       cloud_agent_worktree_id text,
+      git_url text,
+      git_branch text,
+      created_on_platform text,
       PRIMARY KEY (session_id, kilo_user_id),
       CONSTRAINT cli_sessions_v2_parent_session_id_kilo_user_id_fk
         FOREIGN KEY (parent_session_id, kilo_user_id)

@@ -554,10 +554,12 @@ function worktreeMembershipCondition(userId: string, organizationId: string | nu
 const sessionIdField = z.string().min(1);
 const cloudAgentSessionIdField = z.string().min(1).max(255);
 
-/**
- * Verify the user owns the session and still has access to its organization.
- */
-async function getSessionWithAccessCheck(
+function sessionNotFound() {
+  return new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+}
+
+/** Verify the user owns the session and still has access to its organization. */
+async function findSessionWithAccessCheck(
   sessionId: string,
   ctx: Parameters<typeof ensureOrganizationAccess>[0]
 ) {
@@ -569,17 +571,19 @@ async function getSessionWithAccessCheck(
     )
     .limit(1);
 
-  if (!session) {
-    throw new TRPCError({
-      code: 'NOT_FOUND',
-      message: 'Session not found',
-    });
-  }
-
-  if (session.organization_id) {
+  if (session?.organization_id) {
     await ensureOrganizationAccess(ctx, session.organization_id);
   }
 
+  return session;
+}
+
+async function getSessionWithAccessCheck(
+  sessionId: string,
+  ctx: Parameters<typeof ensureOrganizationAccess>[0]
+) {
+  const session = await findSessionWithAccessCheck(sessionId, ctx);
+  if (!session) throw sessionNotFound();
   return session;
 }
 
@@ -2939,17 +2943,18 @@ export const cliSessionsV2Router = createTRPCRouter({
 
   delete: baseProcedure.input(DeleteSessionInputSchema).mutation(async ({ ctx, input }) => {
     const { session_id } = input;
-    const session = await getSessionWithAccessCheck(session_id, ctx);
+    const session = await findSessionWithAccessCheck(session_id, ctx);
     let cleanup: 'complete' | 'pending' = 'complete';
 
     const hostedCloudSessionId =
+      session &&
       session.cloud_agent_session_id !== null &&
       SESSION_ID_RE.test(session.cloud_agent_session_id) &&
       session.cloud_agent_worktree_id !== null &&
       session.parent_session_id === null
         ? session.cloud_agent_session_id
         : null;
-    if (hostedCloudSessionId !== null) {
+    if (session && hostedCloudSessionId !== null) {
       const authToken = (
         await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
           headers: ctx.headersList,
@@ -3002,7 +3007,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         }
       }
     } else if (
-      session.cloud_agent_session_id &&
+      session?.cloud_agent_session_id &&
       SESSION_ID_RE.test(session.cloud_agent_session_id)
     ) {
       const authToken = (
@@ -3061,11 +3066,14 @@ export const cliSessionsV2Router = createTRPCRouter({
       // Cloud Agent keeps responsibility for its managed sessions, so only a plain
       // personal row is eligible for the scoped browser bearer.
       const credential =
-        session.cloud_agent_session_id !== null ||
-        session.cloud_agent_session_scope_id !== null ||
-        session.cloud_agent_worktree_id !== null
+        session &&
+        (session.cloud_agent_session_id !== null ||
+          session.cloud_agent_session_scope_id !== null ||
+          session.cloud_agent_worktree_id !== null)
           ? ctx.user.id
-          : await sessionIngestUserCredential(ctx, session.organization_id, 'delete');
+          : await sessionIngestUserCredential(ctx, session?.organization_id ?? null, 'delete');
+      // Only the owner-bound scoped receiver can resume a committed delete.
+      if (!session && typeof credential === 'string') throw sessionNotFound();
       await deleteSessionIngest(session_id, credential);
     } catch (err) {
       // `deleteSession` raises its own `TRPCError` for the worker's workspace

@@ -1,11 +1,9 @@
 import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 
-const rowState = vi.hoisted(() => ({ exists: true }));
+const lookup = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
 
-vi.mock('../../src/services/session-row', () => ({
-  sessionRowExists: vi.fn(async () => rowState.exists),
-}));
+vi.mock('../../src/services/session-row', () => ({ sessionRowExists: lookup }));
 
 function getStub(kiloUserId: string, sessionId: string) {
   const id = env.SESSION_INGEST_DO.idFromName(`${kiloUserId}/${sessionId}`);
@@ -21,7 +19,7 @@ describe('SessionIngestDO pending delete fence', () => {
     const sessionId = `ses_${suffix.slice(0, 26)}`;
     const stub = getStub(kiloUserId, sessionId);
     await stub.seal('gen-rolled-back');
-    rowState.exists = true;
+    lookup.mockResolvedValue(true);
 
     await expect(stub.isRetired(kiloUserId, sessionId)).resolves.toBe(false);
     await expect(stub.ingest([item], kiloUserId, sessionId, 1, 1)).resolves.toMatchObject({
@@ -35,7 +33,7 @@ describe('SessionIngestDO pending delete fence', () => {
     const sessionId = `ses_${suffix.slice(0, 26)}`;
     const stub = getStub(kiloUserId, sessionId);
     await stub.seal('gen-committed');
-    rowState.exists = false;
+    lookup.mockResolvedValue(false);
 
     await expect(stub.isRetired(kiloUserId, sessionId)).resolves.toBe(true);
     expect(await stub.isDeleted()).toBe(true);
@@ -43,5 +41,27 @@ describe('SessionIngestDO pending delete fence', () => {
       accepted: false,
       reason: 'deleted',
     });
+  });
+
+  it('does not clear a newer seal with a stale positive retirement probe', async () => {
+    const kiloUserId = 'usr_pending_new_generation';
+    const sessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const stub = getStub(kiloUserId, sessionId);
+    const started = Promise.withResolvers<void>();
+    const firstLookup = Promise.withResolvers<boolean>();
+    lookup.mockResolvedValue(false).mockImplementationOnce(() => {
+      started.resolve();
+      return firstLookup.promise;
+    });
+
+    await stub.seal('rolled-back');
+    const probe = stub.isRetired(kiloUserId, sessionId);
+    await started.promise;
+    await stub.seal('committed', [{ sessionId, generation: 'committed' }]);
+    firstLookup.resolve(true);
+
+    expect(await probe).toBe(true);
+    expect(await stub.pendingErase()).toEqual([{ sessionId, generation: 'committed' }]);
+    expect(await stub.retire('committed')).toBe(true);
   });
 });

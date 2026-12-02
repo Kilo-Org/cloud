@@ -67,6 +67,7 @@ let claimsOverrides: Record<string, unknown>;
 let issuerStatus: number;
 let workerStatus: number;
 let workerRetryAfter: string | null;
+let failDeleteCleanupOnce: boolean;
 const issuerScopes: string[] = [];
 const workerCalls: {
   method: string;
@@ -105,6 +106,7 @@ beforeEach(async () => {
   issuerStatus = 200;
   workerStatus = 200;
   workerRetryAfter = null;
+  failDeleteCleanupOnce = false;
   owner = await insertTestUser();
   const other = await insertTestUser();
   const org = randomUUID();
@@ -207,6 +209,15 @@ beforeEach(async () => {
       scope: claims.scope,
       redirect: init?.redirect,
     });
+    if (failDeleteCleanupOnce && init?.method === 'DELETE') {
+      failDeleteCleanupOnce = false;
+      await db
+        .delete(cli_sessions_v2)
+        .where(
+          and(eq(cli_sessions_v2.kilo_user_id, owner.id), eq(cli_sessions_v2.session_id, personal))
+        );
+      return Response.json({ success: false, error: 'session_delete_retry' }, { status: 409 });
+    }
     if (workerStatus !== 200)
       return Response.json(
         { success: false },
@@ -467,10 +478,36 @@ it('opts personal delete in independently without changing the cleanup response'
       redirect: 'error',
     },
   ]);
+  workerStatus = 404;
   expect((await send('delete', foreign)).status).toBe(404);
+  workerStatus = 200;
   expect((await send('delete', organization)).status).toBe(200);
-  expect(issuerScopes).toHaveLength(1);
+  expect(issuerScopes).toHaveLength(2);
   expect(workerCalls.at(-1)?.scope).toBeUndefined();
+});
+
+it('retries committed personal deletion with the scoped bearer when the row is gone', async () => {
+  process.env[deleteFlag] = 'uts';
+  failDeleteCleanupOnce = true;
+  const first = await send('delete');
+  expect(first.status).toBe(503);
+  const retry = await send('delete');
+  expect(retry.status).toBe(200);
+  expect(await retry.json()).toEqual({
+    result: { data: { success: true, session_id: personal, cleanup: 'complete' } },
+  });
+  expect(workerCalls).toEqual(
+    Array.from({ length: 2 }, () => ({
+      method: 'DELETE',
+      path: `/api/session/${personal}`,
+      scope: 'session-ingest:sessions.delete-personal',
+      redirect: 'error',
+    }))
+  );
+
+  delete process.env[deleteFlag];
+  expect((await send('delete')).status).toBe(404);
+  expect(workerCalls).toHaveLength(2);
 });
 
 it('keeps a managed delete and a fixed-cookie session on the legacy sender', async () => {

@@ -898,8 +898,9 @@ export async function deleteSession(
   });
 
   if (response.status === 404) {
-    // Session already deleted or was never ingested — treat as success (idempotent delete).
-    return;
+    if (typeof credential === 'string') return; // Legacy idempotent delete.
+    void response.body?.cancel().catch(() => undefined);
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
 
   if (response.status === 409) {

@@ -1,5 +1,9 @@
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import { cli_sessions_v2, kilocode_users, organizations } from '@kilocode/db/schema';
+import {
+  cloudAgentSessionScopeHeaders,
+  cloudAgentSessionScopeV2Headers,
+} from '@kilocode/session-ingest-contracts';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { SESSION_INGEST_DELETE_SCOPE } from '@kilocode/uts-contracts';
@@ -9,6 +13,7 @@ import { z } from 'zod';
 import { app } from '../../src/app';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
+import { sessionRowExists } from '../../src/services/session-row';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {},
@@ -44,6 +49,8 @@ const {
   const generations = new Map<string, string>();
   const manifests = new Map<string, { sessionId: string; generation: string }[]>();
   const ingestState = {
+    beforeSeal: new Map<string, () => Promise<void>>(),
+    afterSeal: new Map<string, () => Promise<void>>(),
     failRetireFor: new Set<string>(),
     failSealFor: new Set<string>(),
     stalledRetireFor: new Map<string, Promise<void>>(),
@@ -67,9 +74,11 @@ const {
         generation: string,
         entries?: readonly { sessionId: string; generation: string }[]
       ) => {
+        await ingestState.beforeSeal.get(sessionId)?.();
         if (ingestState.failSealFor.delete(sessionId)) throw new Error('seal failed');
         generations.set(sessionId, generation);
         if (entries !== undefined) manifests.set(sessionId, [...entries]);
+        await ingestState.afterSeal.get(sessionId)?.();
       }
     ),
     ownsGeneration: vi.fn(
@@ -212,6 +221,8 @@ beforeEach(() => {
   clearSecretCacheForTest();
   vi.clearAllMocks();
   cache.clear();
+  ingestState.beforeSeal.clear();
+  ingestState.afterSeal.clear();
   ingestState.failRetireFor.clear();
   ingestState.failSealFor.clear();
   ingestState.stalledRetireFor.clear();
@@ -293,6 +304,37 @@ function mutationBearer(scope: string, overrides = {}) {
 }
 
 const deletion = { method: 'DELETE' };
+
+function taggedConnection(name: string) {
+  const url = new URL(connectionString);
+  url.searchParams.set('application_name', name);
+  return url.toString();
+}
+
+function deletionEnvFor(name: string) {
+  const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+  return {
+    ...env,
+    HYPERDRIVE: { ...env.HYPERDRIVE, connectionString: taggedConnection(name) },
+  };
+}
+
+async function waitsForDelete(candidate: string, deleter: string, operation: Promise<unknown>) {
+  let finished = false;
+  function markFinished() {
+    finished = true;
+  }
+  void operation.then(markFinished, markFinished);
+  for (let attempt = 0; attempt < 2000 && !finished; attempt += 1) {
+    const waiting = await client.db.execute(sql`
+      SELECT 1 FROM pg_stat_activity AS waiter
+      JOIN pg_stat_activity AS holder ON holder.pid = ANY(pg_blocking_pids(waiter.pid))
+      WHERE waiter.application_name = ${candidate} AND holder.application_name = ${deleter}
+    `);
+    if (waiting.rows.length > 0) return true;
+  }
+  return false;
+}
 
 describe('Session Ingest personal browser deletion', () => {
   it('enables and advertises the deletion permission independently', async () => {
@@ -489,6 +531,93 @@ describe('Session Ingest personal browser deletion', () => {
     expect(remaining).toEqual([{ owner: otherUserId }]);
     expect(clearSession.mock.calls).toEqual([[id]]);
   });
+
+  it.each(['commit', 'rollback'])(
+    'waits for the sealed SQL delete to %s before resolving retirement',
+    async outcome => {
+      const id = await seedSession();
+      const deleter = `delete-${id}`;
+      const reader = `read-${id}`;
+      const sealed = Promise.withResolvers<boolean>();
+      const finish = Promise.withResolvers<void>();
+      ingestState.afterSeal.set(id, async () => {
+        sealed.resolve(true);
+        await finish.promise;
+        if (outcome === 'rollback') throw new Error('roll back the sealed delete');
+      });
+      const deleting = request(`/api/session/${id}`, deleteBearer, deletion, deletionEnvFor(deleter));
+      expect(await Promise.race([sealed.promise, deleting.then(() => false)])).toBe(true);
+      const lookup = sessionRowExists(taggedConnection(reader), userId, id);
+      try {
+        expect(await waitsForDelete(reader, deleter, lookup)).toBe(true);
+      } finally {
+        finish.resolve();
+        await deleting;
+      }
+      expect((await deleting).status).toBe(outcome === 'commit' ? 200 : 500);
+      expect(await lookup).toBe(outcome === 'rollback');
+    }
+  );
+
+  it.each(['v1', 'v2'])(
+    'refuses %s scoped creation queued behind the personal delete of the same ID',
+    async version => {
+      const id = await seedSession();
+      const scopeId = `agent-${id}`;
+      const worktreeId = `worktree_${crypto.randomUUID()}`;
+      const memberRoot = await seedSession(null, {
+        cloud_agent_session_id: scopeId,
+        cloud_agent_session_scope_id: scopeId,
+        ...(version === 'v2' ? { cloud_agent_worktree_id: worktreeId } : {}),
+      });
+      const deleter = `delete-${id}`;
+      const creator = `create-${id}`;
+      const deletingRow = Promise.withResolvers<boolean>();
+      const finish = Promise.withResolvers<void>();
+      ingestState.beforeSeal.set(id, async () => {
+        deletingRow.resolve(true);
+        await finish.promise;
+      });
+      const deleting = request(`/api/session/${id}`, deleteBearer, deletion, deletionEnvFor(deleter));
+      expect(await Promise.race([deletingRow.promise, deleting.then(() => false)])).toBe(true);
+      const creation = request(
+        '/internal/cloud-agent/v1/session',
+        legacyBearer,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-internal-secret': internalSecret,
+            ...(version === 'v1'
+              ? {
+                  [cloudAgentSessionScopeHeaders.protocolVersion]: '1',
+                  [cloudAgentSessionScopeHeaders.cloudAgentSessionId]: scopeId,
+                  [cloudAgentSessionScopeHeaders.rootKiloSessionId]: memberRoot,
+                }
+              : {
+                  [cloudAgentSessionScopeHeaders.protocolVersion]: '2',
+                  [cloudAgentSessionScopeV2Headers.worktreeId]: worktreeId,
+                  [cloudAgentSessionScopeV2Headers.expectedOrganization]: 'personal',
+                  [cloudAgentSessionScopeV2Headers.memberRootKiloSessionIds]: memberRoot,
+                }),
+          },
+          body: JSON.stringify({ sessionId: id, parentSessionId: memberRoot }),
+        },
+        deletionEnvFor(creator)
+      );
+      try {
+        expect(await waitsForDelete(creator, deleter, creation)).toBe(true);
+      } finally {
+        finish.resolve();
+        await deleting;
+      }
+      expect((await deleting).status).toBe(200);
+      const response = await creation;
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ success: false, error: 'session_deleted' });
+      expect(await publicIdOf(id)).toBeUndefined();
+    }
+  );
 
   it('refuses recreation of a tombstoned personal session', async () => {
     const id = await seedSession();

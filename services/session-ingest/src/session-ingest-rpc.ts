@@ -116,6 +116,7 @@ import {
 import { app } from './app';
 import { mapSessionEventRow, notifyUserSessionEvent } from './session-events';
 import { cloneSessionIntoDestination } from './clone/session-clone';
+import { sessionRetiredForCreation } from './services/session-creation-fence';
 import {
   canCreateCliSessionForUser,
   USER_SESSION_ADMISSION_ERROR,
@@ -403,27 +404,13 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
 
     const inputGitUrl = parsed.gitUrl === undefined ? undefined : normalizeGitUrl(parsed.gitUrl);
 
-    // Require available ingest storage before any clone or row write, so the
-    // caller learns the destination cannot accept data instead of receiving a
-    // ready result it cannot use. A probe error keeps create available.
-    let destinationRetired = false;
-    try {
-      destinationRetired = await withDORetry(
-        () =>
-          getSessionIngestDO(this.env, {
-            kiloUserId: parsed.kiloUserId,
-            sessionId: parsed.sessionId,
-          }),
-        stub => stub.isDeleted(),
-        'SessionIngestDO.isDeleted'
-      );
-    } catch (error) {
-      console.error('Failed to probe destination availability before Cloud Agent session create', {
-        kiloUserId: parsed.kiloUserId,
-        sessionId: parsed.sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    // Reject a retired destination before touching clone storage. The insert
+    // transaction checks again under the same fence as personal deletion.
+    const destinationRetired = await withDORetry(
+      () => getSessionIngestDO(this.env, parsed),
+      stub => stub.isRetired(parsed.kiloUserId, parsed.sessionId),
+      'SessionIngestDO.isRetired'
+    );
     if (destinationRetired) {
       return { status: 'rejected', code: 'session_retired' };
     }
@@ -470,6 +457,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
     let persistedRow: CliSessionsV2Row | undefined;
     try {
       const inserted = await this.#insertCloudAgentRootSession(parsed, inputGitUrl);
+      if (!inserted) return { status: 'rejected', code: 'session_retired' };
       existingRow = inserted.existingRow;
       persistedRow = inserted.persistedRow;
     } catch (error) {
@@ -565,21 +553,19 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
   /**
    * Insert (or idempotently claim) the cli_sessions_v2 root row for a Cloud
    * Agent session. Runs the admission check and the identity-conflict check in
-   * one short transaction. No Durable Object or R2 work runs inside it.
+   * one short transaction.
    */
   async #insertCloudAgentRootSession(
     parsed: CreateSessionForCloudAgentParams,
     inputGitUrl: string | undefined
-  ): Promise<{
-    existingRow: CliSessionsV2Row | undefined;
-    persistedRow: CliSessionsV2Row | undefined;
-  }> {
+  ) {
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
 
     return db.transaction(async tx => {
       if (!(await canCreateCliSessionForUser(tx, parsed.kiloUserId))) {
         throw new Error(USER_SESSION_ADMISSION_ERROR);
       }
+      if (await sessionRetiredForCreation(tx, this.env, parsed)) return undefined;
       await registerCloudAgentWorktree(tx, parsed);
 
       const [created] = await tx

@@ -58,6 +58,7 @@ import {
 import { signSessionShareToken } from '../services/session-share-token';
 import { requestContext } from '../request-context';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
+import { sessionRetiredForCreation } from '../services/session-creation-fence';
 import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
 import { clearSessionLocalState } from '../services/session-local-state';
 import {
@@ -65,6 +66,7 @@ import {
   SessionDeleteRaceError,
   type SessionDeleteTransaction,
 } from '../services/session-delete-serialization';
+import { lockSessionRetirement, sessionRowExists } from '../services/session-row';
 import {
   lockAndAssertWorkspaceRootSurvives,
   HostedWorkspaceSessionDeleteError,
@@ -238,6 +240,7 @@ async function loadPersonalSessionTree(
     return { kind: 'not_found' };
   }
   const ids = tree.rows.map(row => row.session_id);
+  await lockSessionRetirement(tx, kiloUserId, ids);
   const rows = await tx
     .select({
       session_id: cli_sessions_v2.session_id,
@@ -354,17 +357,10 @@ async function resumePersonalSessionErase(
   kiloUserId: string,
   sessionId: string
 ) {
-  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
-  const [existing] = await db
-    .select({ sessionId: cli_sessions_v2.session_id })
-    .from(cli_sessions_v2)
-    .where(
-      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
-    )
-    .limit(1);
-  if (existing) return c.json({ success: false, error: 'session_not_found' }, 404);
-
   try {
+    if (await sessionRowExists(c.env.HYPERDRIVE.connectionString, kiloUserId, sessionId)) {
+      return c.json({ success: false, error: 'session_not_found' }, 404);
+    }
     const tombstone = await withDORetry(
       () => getSessionIngestDO(c.env, { kiloUserId, sessionId }),
       async stub => ({
@@ -614,29 +610,6 @@ const ingestVersionSchema = z.coerce.number().int().nonnegative().catch(0);
 api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   const body = c.req.valid('json');
 
-  // Reject known retired ids before inserting. If this initial probe fails,
-  // the required post-insert tombstone check must still confirm availability.
-  try {
-    const retired = await withDORetry(
-      () =>
-        getSessionIngestDO(c.env, {
-          kiloUserId: c.get('user_id'),
-          sessionId: body.sessionId,
-        }),
-      stub => stub.isRetired(c.get('user_id'), body.sessionId),
-      'SessionIngestDO.isRetired'
-    );
-    if (retired) {
-      return c.json({ success: false, error: 'session_retired' }, 409);
-    }
-  } catch (error) {
-    console.error('Failed to probe session availability before create', {
-      kiloUserId: c.get('user_id'),
-      sessionId: body.sessionId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-
   // Persist a placeholder session row.
   // This is intentionally minimal; we only need a working Hyperdrive -> Postgres path.
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
@@ -646,6 +619,9 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   const result = await db.transaction(async tx => {
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
       return { status: 'not_admitted' } as const;
+    }
+    if (await sessionRetiredForCreation(tx, c.env, { kiloUserId, sessionId: body.sessionId })) {
+      return { status: 'session_retired' } as const;
     }
 
     const [createdRow] = await tx
@@ -677,6 +653,9 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
     return { status: 'admitted', createdRow } as const;
   });
 
+  if (result.status === 'session_retired') {
+    return c.json({ success: false, error: 'session_retired' }, 409);
+  }
   if (result.status === 'not_admitted') {
     return c.json({ success: false, error: 'User account not found' }, 403);
   }

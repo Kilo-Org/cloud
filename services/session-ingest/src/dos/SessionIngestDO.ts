@@ -2371,14 +2371,22 @@ export class SessionIngestDO extends DurableObject<Env> {
    * the writer accepts.
    */
   async isRetired(kiloUserId: string, sessionId: string): Promise<boolean> {
-    if (this.isDeleted()) return true;
-    if (!this.isDeletePending()) return false;
-    if (await sessionRowExists(this.env.HYPERDRIVE.connectionString, kiloUserId, sessionId)) {
-      this.clearPendingDelete();
-      return false;
+    for (;;) {
+      if (this.isDeleted()) return true;
+      const generation = this.pendingDeleteGeneration();
+      if (generation === null) return false;
+      const survives = await sessionRowExists(
+        this.env.HYPERDRIVE.connectionString,
+        kiloUserId,
+        sessionId
+      );
+      // The DO can receive another seal (or finish cleanup) during the lookup.
+      if (this.isDeleted()) return true;
+      if (this.pendingDeleteGeneration() !== generation) continue;
+      if (survives) this.clearPendingDelete();
+      else this.markDeleted();
+      return !survives;
     }
-    this.markDeleted();
-    return true;
   }
 
   /** Whether this DO still retires exactly `generation`. */

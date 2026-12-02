@@ -300,6 +300,16 @@ describe('deleteSession', () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
+  it('propagates a scoped 404 instead of reporting an idempotent delete', async () => {
+    mockFetch.mockResolvedValue(
+      Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+    );
+    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     'workspace_requires_root_session',
     'workspace_deleting',

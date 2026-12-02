@@ -6,6 +6,7 @@ import {
   runSessionDeleteTransaction,
   SessionDeleteRaceError,
 } from '../../src/services/session-delete-serialization';
+import { sessionRowExists } from '../../src/services/session-row';
 
 const nonce = crypto.randomUUID();
 const userId = `oauth/13h-race-${nonce}`;
@@ -51,6 +52,32 @@ async function conflictUpdate(sessionId: string, title: string): Promise<void> {
     .set({ title })
     .where(eq(cli_sessions_v2.session_id, sessionId));
 }
+
+it('reports a database-side retirement lookup deadline instead of treating the row as absent', async () => {
+  const id = await seedSession();
+  const locked = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const holder = client.db.transaction(async tx => {
+    await tx
+      .select({ id: cli_sessions_v2.session_id })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, id))
+      .for('update');
+    locked.resolve();
+    await finish.promise;
+  });
+  await locked.promise;
+  try {
+    // 57014 is PostgreSQL's statement cancellation, not the 55P03 lock timeout.
+    await expect(sessionRowExists(connectionString, userId, id)).rejects.toMatchObject({
+      cause: { code: '57014' },
+    });
+  } finally {
+    finish.resolve();
+    await holder;
+  }
+  expect(await sessionRowExists(connectionString, userId, id)).toBe(true);
+});
 
 describe('personal delete serialization', () => {
   it('retries once in a fresh transaction after a write-write race', async () => {

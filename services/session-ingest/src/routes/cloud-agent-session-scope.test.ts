@@ -143,6 +143,7 @@ function makeDb(selectResults: unknown[][], insertResult: unknown[], updateResul
     returning: vi.fn(async () => insertResult),
   };
   const tx = {
+    execute: vi.fn(),
     select: vi.fn(() => select),
     update: vi.fn(() => update),
     insert: vi.fn(() => insert),

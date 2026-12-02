@@ -6,6 +6,7 @@ import pLimit from 'p-limit';
 import { decodeJwt } from 'jose';
 import { KILO_API_INDEXING_SCOPES, UtsAccessTokenClaimsSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { streamChunks } from '../../lib/managed-index-chunking';
 
 type ManifestResponse = {
   organizationId: string | null;
@@ -31,13 +32,30 @@ type UploadResult =
   | { success: false; error: string };
 
 /**
- * A search probe built from an uploaded chunk's own words, so the required search hit proves
- * the fixture's code is findable rather than depending on sample queries. Null when the chunk
- * carries too little searchable text.
+ * A search probe built from an actual chunk's own words, chunked with the server's own
+ * `streamChunks`, so the required search hit proves the fixture's code is findable rather
+ * than depending on sample queries. Null when no chunk the server would index — lines over
+ * its size limit are skipped there, so they are skipped here too — carries enough text.
  */
-export function fixtureProbe(content: string): string | null {
-  const words = content.match(/[A-Za-z][A-Za-z0-9_]{2,}/g) ?? [];
-  return words.length >= 4 ? words.slice(0, 12).join(' ') : null;
+export async function fixtureProbe(content: string): Promise<string | null> {
+  const stream = new ReadableStream<string>({
+    start(controller) {
+      controller.enqueue(content);
+      controller.close();
+    },
+  });
+  for await (const chunk of streamChunks(stream, {
+    filePath: 'probe',
+    organizationId: 'probe',
+    projectId: 'probe',
+    gitBranch: 'probe',
+    isBaseBranch: true,
+  })) {
+    if (chunk.codeChunk.length === 0) continue;
+    const words = chunk.codeChunk.match(/[A-Za-z][A-Za-z0-9_]{2,}/g) ?? [];
+    if (words.length >= 4) return words.slice(0, 12).join(' ');
+  }
+  return null;
 }
 
 type AuthConfig = {
@@ -261,7 +279,7 @@ async function uploadFile(
       success: true,
       chunksProcessed: data.chunksProcessed,
       fileHash,
-      probe: fixtureProbe(fileContent.toString('utf8')),
+      probe: await fixtureProbe(fileContent.toString('utf8')),
     };
   } catch (error) {
     return {
@@ -558,7 +576,8 @@ async function indexFiles(
     if (!result.success) continue;
     // The hash of the bytes this upload sent; nothing here reads the file again.
     uploaded.push({ fileHash: result.fileHash, filePath: relPath });
-    if (probeSource === null && result.probe !== null) {
+    // Only an upload the server actually chunked can be found again by its probe.
+    if (probeSource === null && result.probe !== null && (result.chunksProcessed ?? 0) > 0) {
       probeSource = { query: result.probe, fileHash: result.fileHash };
     }
   }

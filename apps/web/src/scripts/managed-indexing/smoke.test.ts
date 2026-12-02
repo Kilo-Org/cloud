@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { KILO_API_INDEXING_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { streamChunks } from '../../lib/managed-index-chunking';
 import { fixtureTargets, requireTypeScriptFiles, run } from './test';
 
 const organizationId = randomUUID();
@@ -119,7 +120,27 @@ function mockIndexServer(search: (index: MockIndex) => Response, onUpload?: () =
       index.manifestFiles[fileHash] = filePath;
       index.uploadedPaths.push(filePath);
       onUpload?.();
-      return jsonResponse(200, { success: true, chunksProcessed: 1 });
+      // Counted with the server's own chunker, so a file it would skip reports zero.
+      const uploadedFile = init.body.get('file');
+      let chunksProcessed = 0;
+      if (uploadedFile instanceof File) {
+        const stream = new ReadableStream<string>({
+          start: async controller => {
+            controller.enqueue(await uploadedFile.text());
+            controller.close();
+          },
+        });
+        for await (const chunk of streamChunks(stream, {
+          filePath,
+          organizationId,
+          projectId: 'fixture',
+          gitBranch,
+          isBaseBranch: true,
+        })) {
+          if (chunk.codeChunk.length > 0) chunksProcessed++;
+        }
+      }
+      return jsonResponse(200, { success: true, chunksProcessed });
     }
     if (url.pathname.endsWith('/search')) {
       index.searchBodies.push(
@@ -269,4 +290,23 @@ describe('managed-indexing smoke fixture', () => {
 
     expect(index.deleteFilePaths).toHaveLength(1);
   });
+  test('a file the server skips for an over-long line never supplies the probe', async () => {
+    writeFileSync(
+      join(fixtureDir, 'generated.ts'),
+      `export const generatedWords = '${'generatedWord '.repeat(800)}';\n`
+    );
+    writeFileSync(
+      join(fixtureDir, 'real.ts'),
+      'export const fixtureValue = computeFixtureValue();\n'
+    );
+    const index = mockIndexServer(knownMatch);
+
+    await run(organizationId, 'fixture-project', fixtureDir);
+
+    expect(index.searchBodies[0]?.query).toContain('computeFixtureValue');
+    expect(index.searchBodies[0]?.query).not.toContain('generatedWord');
+    expect(index.deleteFilePaths).toHaveLength(1);
+    expect(index.deleteFilePaths[0]).toHaveLength(2);
+  });
+
 });

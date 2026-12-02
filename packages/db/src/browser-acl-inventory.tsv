@@ -972,7 +972,7 @@ services/cloud-agent-next/docs/runtime-rollout.md	5d9d2bee4fd50ca1c9ba61607ca10e
 services/cloud-agent-next/scripts/runtime-compatibility.ts	68e7282deb931e28ed27dea5ed561223d7da0e03b5195d3d5a4cc0774e2e420c	none
 services/cloud-agent-next/src/byoc/vercel-provider.test.ts	f4d1cbbb4339383fcb05b0c055da9941ddcf40e1eaeee708e7667eefeca0b27f	none
 services/cloud-agent-next/src/byoc/vercel-provider.ts	77b3f9248aa1fc19562fe331fa46866a111996ad7af71b14c92b5826c5f8fe88	none
-services/cloud-agent-next/src/callbacks/callback-auth.ts	20adea5e0b806c455af665a7b95ee431a0b11cf6d4ef34d46fe32f7d9fa57b66	none
+services/cloud-agent-next/src/callbacks/callback-auth.ts	9a0001014e4c8922a6449be306b480aa62e9b12a2c636222075814daf4ed0de6	none
 services/cloud-agent-next/src/callbacks/delivery.ts	4584fa28986d7f75bfc3df0743b7c913e9a654340f803c928871dce96435552f	none
 services/cloud-agent-next/src/cloud-agent-authority.test.ts	b920aeb6860c18ace92a080420e2a9a1e3cc18a54e4819c8664fee9df1fd3346	none
 services/cloud-agent-next/src/cloud-agent-authority.ts	18dc515ba81e77b530fba87274f8e84a82476d522caed8f1c178f36e545b32a6	none
@@ -1629,9 +1629,9 @@ services/uts/test/unit/security-view.test.ts	4b4af10cc4b20f920524b5f587974fe1b42
 services/uts/test/unit/signer-choice.test.ts	2a1ccb670f76880994b2d14940905fa7719249b1c265f15b464c4cf76a992d5f	none
 services/uts/test/unit/signin-providers.test.ts	426a12c4f0122c43bd96c12d20f94217980dfee5ac64e3251265ffc5dc299c80	none
 services/uts/test/unit/subject-routes.test.ts	9aea51fb3f257f8ae6a10842ea6473e54df1e7e785b2c1dded0076bd21c608b5	none
-services/webhook-agent-ingest/README.md	7527592cb5a0b99e83e69a132e586b4869baff60f4bc969a3a797c9165f51f71	none
-services/webhook-agent-ingest/src/queue-consumer.test.ts	fc909eea7d02eaed87f3532b8c4081bf4099ebfefdee4e9e2556fe845a3c88b4	none
-services/webhook-agent-ingest/src/routes/callbacks.test.ts	2e26e03b8780f8b1d729f2a560408eed823378b53038eb08740348a24e34afde	none
+services/webhook-agent-ingest/README.md	4e61f352eb4d8e57767e3d9b543bbe56f103b670ee2efd1a17c4403d69a862f7	none
+services/webhook-agent-ingest/src/queue-consumer.test.ts	c14de4a73e0b75086c7524a48f6ba7498feb7d9b9f2f309ff78079f5ee221c47	none
+services/webhook-agent-ingest/src/routes/callbacks.test.ts	706273355fd7ccb93e6bed6cf753fd7b8523e4687e01f89337b70ba1d8cfd0df	none
 services/webhook-agent-ingest/src/secrets.test.ts	0f61f11b4e722562fec2fa057dc4da7d6adbbb8b99f6d724fd892253d2bcf3c5	none
 services/webhook-agent-ingest/src/secrets.ts	eba89fe108d124415336115bd28784ae35a8e6d6378848596f4438a16dda111b	none
 services/webhook-agent-ingest/src/util/auth.test.ts	ec2bbc138f752614073b1cef51a1a3adc3f9de7ea7c8d7638970f9ea97e44f9c	none

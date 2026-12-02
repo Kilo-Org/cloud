@@ -64,6 +64,24 @@ async function failRequest(
   );
 }
 
+async function failClaimed(
+  stub: DurableObjectStub<TriggerDO>,
+  requestId: string,
+  sessionId: string,
+  message: string
+): Promise<void> {
+  await withDORetry(
+    () => stub,
+    doStub =>
+      doStub.settleExecutionCallback(requestId, sessionId, {
+        process_status: 'failed',
+        completed_at: new Date().toISOString(),
+        error_message: message,
+      }),
+    'settleExecutionCallback'
+  );
+}
+
 /**
  * Fails a request this delivery has not claimed (TriggerDO.failUnclaimedRequest): only while it is
  * still `captured`, or holds `dispatch`, this delivery's own claim whose answer was lost. A request
@@ -74,8 +92,8 @@ async function failUnclaimed(
   requestId: string,
   message: string,
   dispatch: { cloudAgentSessionId: string; capabilityHash: string } | null = null
-): Promise<void> {
-  await withDORetry(
+): Promise<{ failed: boolean }> {
+  return withDORetry(
     () => stub,
     doStub =>
       doStub.failUnclaimedRequest(
@@ -301,10 +319,10 @@ async function processWebhookMessage(
   let sessionCreated = false;
   let canRetryInitiate = false;
   let cloudAgentSessionId: string | null = null;
-  // True from when a captured request enters the Cloud Agent path until this delivery's claim
-  // (TriggerDO.claimDispatch) confirms. Until then any failure write may only fail a row that is
-  // still `captured` or holds this delivery's own claim, never one another delivery claimed.
-  let awaitingClaim = false;
+  // An unread request may already belong to another delivery. Use the conditional failure
+  // write until this delivery knows its path or has confirmed its own session claim.
+  let awaitingClaim = true;
+  let requestRead = false;
   // The session id and capability hash this delivery is claiming the request with, once prepared.
   let claimingDispatch: { cloudAgentSessionId: string; capabilityHash: string } | null = null;
   let isExistingChatDelivery = false;
@@ -332,6 +350,7 @@ async function processWebhookMessage(
         'getConfig'
       ),
     ]);
+    requestRead = true;
 
     if (!request) {
       logger.error('Request evicted before processing - data loss', {
@@ -352,15 +371,22 @@ async function processWebhookMessage(
       });
       const configMissing = 'Trigger configuration not found - trigger may have been deleted';
       // A request read as `captured` may since have been claimed by another delivery.
-      await (request.processStatus === 'captured'
-        ? failUnclaimed(stub, webhook.requestId, configMissing)
-        : failRequest(stub, webhook.requestId, configMissing));
+      if (request.processStatus === 'captured') {
+        await failUnclaimed(stub, webhook.requestId, configMissing);
+      } else if (request.processStatus === 'inprogress') {
+        if (request.cloudAgentSessionId) {
+          await failClaimed(stub, webhook.requestId, request.cloudAgentSessionId, configMissing);
+        } else {
+          await failRequest(stub, webhook.requestId, configMissing);
+        }
+      }
       message.ack();
       return;
     }
 
     if (triggerConfig.targetType === 'cloud_agent_chat') {
       isExistingChatDelivery = true;
+      awaitingClaim = false;
       if (request.processStatus === 'captured' || request.processStatus === 'inprogress') {
         await deliverExistingChatMessage(
           env,
@@ -387,6 +413,7 @@ async function processWebhookMessage(
     }
 
     if (triggerConfig.targetType === 'kiloclaw_chat') {
+      awaitingClaim = false;
       if (triggerConfig.executionUserId != null) {
         throw new CreatorExecutionAuthorizationError(
           'Creator execution is not supported for KiloClaw triggers'
@@ -411,21 +438,38 @@ async function processWebhookMessage(
     } = triggerConfig;
     if (!triggerMode || !triggerModel || !triggerGithubRepo) {
       const missingFields = 'Cloud Agent trigger missing required fields (mode, model, githubRepo)';
-      await (awaitingClaim
+      await (cloudAgentSessionId === null
         ? failUnclaimed(stub, webhook.requestId, missingFields)
-        : failRequest(stub, webhook.requestId, missingFields));
+        : failClaimed(stub, webhook.requestId, cloudAgentSessionId, missingFields));
       message.ack();
       return;
     }
 
     const { token } = await getOrMintToken(env, triggerConfig);
 
-    const [internalApiSecret, callbackTokenSecret] = await Promise.all([
-      readSecret(env, 'INTERNAL_API_SECRET'),
-      readSecret(env, 'CALLBACK_TOKEN_SECRET'),
-    ]);
-
-    if (!cloudAgentSessionId) {
+    const internalSecret = readSecret(env, 'INTERNAL_API_SECRET');
+    if (cloudAgentSessionId === null) {
+      const [internalApiSecret, callbackTokenSecret] = await Promise.all([
+        internalSecret,
+        readSecret(env, 'CALLBACK_TOKEN_SECRET'),
+      ]);
+      const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;
+      const callbackToken = await deriveCallbackToken({
+        secret: callbackTokenSecret,
+        scope: 'webhook-execution-callback',
+        resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
+      });
+      const callbackCapability = await issueCallbackCapability();
+      const callbackTarget = {
+        url: callbackUrl,
+        headers: {
+          'X-Callback-Token': callbackToken,
+          [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
+          'x-webhook-namespace': webhook.namespace,
+          'x-webhook-trigger-id': webhook.triggerId,
+          'x-webhook-request-id': webhook.requestId,
+        },
+      };
       const renderedPrompt = renderPromptTemplate(triggerConfig.promptTemplate, {
         body: request.body,
         method: request.method,
@@ -440,28 +484,6 @@ async function processWebhookMessage(
         requestId: webhook.requestId,
         promptLength: renderedPrompt.length,
       });
-
-      const callbackUrl = `${env.WEBHOOK_AGENT_URL}/api/callbacks/execution`;
-      const callbackToken = await deriveCallbackToken({
-        secret: callbackTokenSecret,
-        scope: 'webhook-execution-callback',
-        resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-      });
-      // Binds an STS callback to this one request (src/util/callback-capability.ts), on every
-      // dispatch whatever the accept mode, so a request in flight across a switch change can still
-      // complete. Only this dispatch knows the value until its claim below stores the hash beside
-      // the session id prepared with it.
-      const callbackCapability = await issueCallbackCapability();
-      const callbackTarget = {
-        url: callbackUrl,
-        headers: {
-          'X-Callback-Token': callbackToken,
-          [CALLBACK_CAPABILITY_HEADER]: callbackCapability.value,
-          'x-webhook-namespace': webhook.namespace,
-          'x-webhook-trigger-id': webhook.triggerId,
-          'x-webhook-request-id': webhook.requestId,
-        },
-      };
 
       // Profile resolution (repo binding + default + explicit override) happens
       // inside cloud-agent-next. Omit the explicit override to use those defaults.
@@ -631,6 +653,8 @@ async function processWebhookMessage(
       awaitingClaim = false;
     }
 
+    const internalApiSecret = await internalSecret;
+
     let initiateResponse: Response;
     try {
       initiateResponse = await env.CLOUD_AGENT.fetch(
@@ -663,7 +687,7 @@ async function processWebhookMessage(
         if (initiateResponse.ok) {
           logger.info('Session initiated successfully', {
             requestId: webhook.requestId,
-            cloudAgentSessionId: cloudAgentSessionId ?? 'unknown',
+            cloudAgentSessionId,
           });
         } else {
           logger.info('Initiate response treated as idempotent success', {
@@ -682,15 +706,11 @@ async function processWebhookMessage(
           status: initiateResponse.status,
           error: initiateAction.errorMessage,
         });
-        await withDORetry(
-          () => stub,
-          doStub =>
-            doStub.updateRequest(webhook.requestId, {
-              process_status: 'failed',
-              completed_at: new Date().toISOString(),
-              error_message: initiateAction.errorMessage,
-            }),
-          'updateRequest'
+        await failClaimed(
+          stub,
+          webhook.requestId,
+          cloudAgentSessionId,
+          initiateAction.errorMessage
         );
         message.ack();
         return;
@@ -739,9 +759,8 @@ async function processWebhookMessage(
       return;
     }
 
-    // Always mark request as failed after max retries, regardless of whether session was created.
-    // This prevents requests from getting stuck in 'captured' state when failures happen
-    // before session creation (e.g., token minting errors).
+    // Close an abandoned delivery without changing a claimed request that has already settled.
+    let needsRedelivery = !requestRead;
     try {
       const doKey = `${webhook.namespace}/${webhook.triggerId}`;
       const doId = env.TRIGGER_DO.idFromName(doKey);
@@ -750,7 +769,15 @@ async function processWebhookMessage(
       if (awaitingClaim) {
         // This delivery's claim did not confirm: fail the request only if it is still captured or
         // holds this delivery's own claim, never a dispatch another delivery claimed.
-        await failUnclaimed(stub, webhook.requestId, errorMessage, claimingDispatch);
+        const { failed } = await failUnclaimed(
+          stub,
+          webhook.requestId,
+          errorMessage,
+          claimingDispatch
+        );
+        if (failed) needsRedelivery = false;
+      } else if (cloudAgentSessionId !== null) {
+        await failClaimed(stub, webhook.requestId, cloudAgentSessionId, errorMessage);
       } else {
         await failRequest(stub, webhook.requestId, errorMessage);
       }
@@ -759,6 +786,10 @@ async function processWebhookMessage(
         requestId: webhook.requestId,
         error: updateError instanceof Error ? updateError.message : String(updateError),
       });
+    }
+    if (needsRedelivery) {
+      message.retry();
+      return;
     }
 
     message.ack();

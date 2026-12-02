@@ -156,14 +156,6 @@ BEGIN
   THEN
     RETURN;
   END IF;
-  IF active_generation IS DISTINCT FROM p_pepper_generation THEN
-    outcome := 'pepper_unavailable';
-    RETURN NEXT;
-    RETURN;
-  END IF;
-  IF delegation.pepper_tag IS DISTINCT FROM p_pepper_tag THEN
-    RETURN;
-  END IF;
 
   lifetime_seconds := least(
     p_max_lifetime_seconds, floor(extract(epoch FROM delegation.deadline - p_issued_at))
@@ -171,6 +163,32 @@ BEGIN
   IF lifetime_seconds < 1 THEN
     RETURN;
   END IF;
+  IF active_generation IS DISTINCT FROM p_pepper_generation THEN
+    -- Check the exchange's first-party grant eligibility without writing a mint audit event.
+    IF EXISTS (
+      SELECT 1
+      FROM uts.refresh_grants AS grant_row
+      JOIN uts.device_sessions AS session ON session.id = grant_row.device_session_id
+      JOIN uts.accounts AS account ON account.id = grant_row.account_id
+      WHERE grant_row.id = delegation.grant_id
+        AND grant_row.account_id = delegation.account_id
+        AND grant_row.client_id = delegation.client_id
+        AND grant_row.org_id IS NOT DISTINCT FROM delegation.org_id
+        AND grant_row.status = 'active' AND grant_row.expires_at > now()
+        AND grant_row.idle_expires_at > now() AND session.status = 'active'
+        AND account.status = 'active'
+        AND grant_row.allowed_scopes @> ARRAY[delegation.subject_scope]
+        AND delegation.scope = ANY (uts.delegated_scopes(delegation.subject_scope))
+    ) THEN
+      outcome := 'pepper_unavailable';
+      RETURN NEXT;
+    END IF;
+    RETURN;
+  END IF;
+  IF delegation.pepper_tag IS DISTINCT FROM p_pepper_tag THEN
+    RETURN;
+  END IF;
+
   SELECT * INTO STRICT issuance FROM uts.exchange_delegated_token(
     p_environment, 'first_party', delegation.account_id, delegation.client_id, delegation.grant_id,
     delegation.org_id, delegation.subject_scope, delegation.subject_issued_at,

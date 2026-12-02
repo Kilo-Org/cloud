@@ -329,6 +329,17 @@ describe('Cloud Agent runtime delegation', () => {
     }
   });
 
+  it('does not retry a revoked parent grant on a mismatched isolate', async () => {
+    const { accountId, grantId, id } = await issue();
+    await owner.query("SELECT uts.end_grant('first_party', $1, 'user_revoke')", [grantId]);
+    await invalidGrant(await act(id, { bundle: rotatedBundle }));
+    const audit = await owner.query(
+      "SELECT id FROM uts.audit_events WHERE account_id = $1 AND event_type = 'ai.kilo.uts.token.exchanged'",
+      [accountId]
+    );
+    expect(audit.rowCount).toBe(1);
+  });
+
   it.each(['delegation', 'caller'] as const)(
     'bounds %s attempts before database work',
     async limit => {

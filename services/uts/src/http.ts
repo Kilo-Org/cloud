@@ -197,14 +197,14 @@ export async function handleRequest(
     return await handlePatLookup(request, {
       environment: config.environment,
       callers: deployedStsCallers(config, ctx).patLookupCallers,
-      lookup: async hash => {
+      lookup: async (hash, target) => {
         const binding = patStoreBinding(env);
         if (binding.kind === 'unprovisioned') {
           return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
         }
         return await lookupPatHash(
           hash,
-          identityStorePatLookup(binding.connectionString, ctx),
+          identityStorePatLookup(binding.connectionString, ctx, target),
           patLookupsInFlight(env)
         );
       },

@@ -5,6 +5,7 @@ import {
   STS_SCOPE_REGISTRY,
   STS_UTS_ACCOUNTS_IMPORT,
   STS_UTS_ACCOUNTS_READ,
+  STS_UTS_PAT_LOOKUP,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -1592,6 +1593,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   const CLOUD_AGENT_NEXT_UNGRANTED =
     'registered for C1 rows 36/47; the web and kilo-code-review-worker grants land with the cloud-agent-next receiver (p4) and senders (p2); binding callers stay under held row 34';
   const UNGRANTED: Readonly<Record<string, string>> = {
+    [STS_UTS_PAT_LOOKUP.scope]: 'UTS PAT lookup; grant requires rollout approval',
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'ai-attribution:admin.read': 'receiver contract only; the Web grant is separate',
     'ai-attribution:admin.write': 'receiver contract only; the Web grant is separate',

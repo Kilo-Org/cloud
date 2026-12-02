@@ -274,6 +274,7 @@ describe('STS scope registry', () => {
           'uts:accounts.guided.start',
           'uts:accounts.guided.claim',
           'uts:accounts.guided.resume',
+          'uts:pats.lookup',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },

@@ -1,4 +1,4 @@
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, STS_UTS_PAT_LOOKUP, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ACCOUNT_AUDIENCE,
   UTS_ACCOUNT_CHECK_SCOPE,
@@ -10,7 +10,6 @@ import {
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
-  UTS_PAT_LOOKUP_SCOPE,
   UTS_SUBJECT_OPERATIONS,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
@@ -108,7 +107,7 @@ const UTS_STS_SCOPES = [
     UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
-    UTS_PAT_LOOKUP_SCOPE,
+    STS_UTS_PAT_LOOKUP.scope,
   ]),
 ];
 

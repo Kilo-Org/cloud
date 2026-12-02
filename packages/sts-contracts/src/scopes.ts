@@ -750,6 +750,9 @@ export const STS_UTS_ACCOUNTS_GUIDED_RESUME = {
   scope: 'uts:accounts.guided.resume',
 } as const;
 
+/** Hash-only PAT lookup on the UTS issuer; workload grants are separate. */
+export const STS_UTS_PAT_LOOKUP = { audience: 'uts', scope: 'uts:pats.lookup' } as const;
+
 /**
  * The pilot pair (decision D6c): usage-ingest's canary calls the web app and the web app calls
  * usage-ingest back, each with a token of the other's canary scope. `canary` holds only the
@@ -824,6 +827,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_UTS_ACCOUNTS_GUIDED_START.scope,
       STS_UTS_ACCOUNTS_GUIDED_CLAIM.scope,
       STS_UTS_ACCOUNTS_GUIDED_RESUME.scope,
+      STS_UTS_PAT_LOOKUP.scope,
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },

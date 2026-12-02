@@ -138,7 +138,6 @@ export const UTS_PAT_LOOKUP_ENTRYPOINT = 'PatLookup';
 
 /** HTTPS lookup for verifiers that cannot use the Worker binding. */
 export const UTS_PAT_LOOKUP_PATH = '/internal/pats/lookup';
-export const UTS_PAT_LOOKUP_SCOPE = 'uts:pats.lookup';
 
 export const PatHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
 

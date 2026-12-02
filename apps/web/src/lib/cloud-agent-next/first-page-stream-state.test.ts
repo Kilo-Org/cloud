@@ -47,6 +47,15 @@ const ctx = {
   headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),
 };
 const scope = 'cloud-agent-next:sessions.read';
+const session = {
+  sessionId,
+  kiloSessionId: 'ses_native',
+  userId: user.id,
+  execution: null,
+  timestamp: 123,
+  version: 1,
+  latestEventId: 42,
+};
 const attempts = [
   {
     id: 'attempt',
@@ -119,7 +128,7 @@ it('sends one scope mint and exactly two unbatched GETs without legacy or intern
       `Bearer ${(await mockMint.mock.results[0].value).value}`
     );
     return Response.json({
-      result: { data: url.pathname === '/trpc/getSession' ? { latestEventId: 42 } : attempts },
+      result: { data: url.pathname === '/trpc/getSession' ? session : attempts },
     });
   });
   await expect(readFirstPageStreamState(ctx, null, sessionId)).resolves.toEqual(result);
@@ -188,7 +197,7 @@ it('does not downgrade an authorized source whose browser session ended', async 
 it('refuses the full opted-in read if the preparation receiver denies it', async () => {
   jest.spyOn(globalThis, 'fetch').mockImplementation(async input =>
     new URL(String(input)).pathname === '/trpc/getSession'
-      ? Response.json({ result: { data: { latestEventId: 42 } } })
+      ? Response.json({ result: { data: session } })
       : Response.json(
           {
             error: {
@@ -202,6 +211,20 @@ it('refuses the full opted-in read if the preparation receiver denies it', async
   );
   await expect(readFirstPageStreamState(ctx, null, sessionId)).rejects.toMatchObject({
     code: 'FORBIDDEN',
+  });
+  expect(mockLegacyMint).not.toHaveBeenCalled();
+});
+
+it('rejects malformed preparation attempt rows without a legacy retry', async () => {
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async input =>
+    Response.json({
+      result: {
+        data: new URL(String(input)).pathname === '/trpc/getSession' ? session : [null],
+      },
+    })
+  );
+  await expect(readFirstPageStreamState(ctx, null, sessionId)).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
   });
   expect(mockLegacyMint).not.toHaveBeenCalled();
 });

@@ -1,5 +1,5 @@
 import 'server-only';
-import { createTRPCUntypedClient, httpLink } from '@trpc/client';
+import { createTRPCUntypedClient, httpLink, TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
 import {
@@ -16,14 +16,16 @@ import {
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 
 type BrowserReadContext = Pick<
   TRPCContext,
   'user' | 'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
 >;
-type BrowserReadScope =
-  | 'cloud-agent-next:sessions.read'
-  | 'cloud-agent-next:pending-interactions.read';
+type BrowserReadProcedures = {
+  'cloud-agent-next:sessions.read': 'getSession' | 'getPreparationAttempts';
+  'cloud-agent-next:pending-interactions.read': 'getPendingInteractions';
+};
 
 function staleSession(): TRPCError {
   return new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' });
@@ -37,11 +39,16 @@ function readClaims(token: string) {
   }
 }
 
-export async function createScopedCloudAgentBrowserClient(
+async function createScopedBrowserQuery<Scope extends keyof BrowserReadProcedures>(
   ctx: BrowserReadContext,
-  scope: BrowserReadScope,
-  unavailable: () => TRPCError
+  scope: Scope,
+  cloudAgentSessionId: string,
+  unavailable: () => TRPCError,
+  outerSignal?: AbortSignal
 ) {
+  const timeout = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+  const signal = outerSignal === undefined ? timeout : AbortSignal.any([outerSignal, timeout]);
+  if (signal.aborted) throw unavailable();
   const { headersList, webSessionId, webSessionPepper } = ctx;
   if (
     ctx.scopedUtsBrowserSession !== true ||
@@ -60,6 +67,7 @@ export async function createScopedCloudAgentBrowserClient(
     headersList.get('cookie'),
     NEXTAUTH_URL.startsWith('https://')
   );
+  if (signal.aborted) throw unavailable();
   if (authority.kind === 'unavailable') throw unavailable();
   if (
     authority.kind !== 'current' ||
@@ -73,6 +81,7 @@ export async function createScopedCloudAgentBrowserClient(
     throw staleSession();
   }
   const minted = await setup.client.mintAccountToken(credential.handle, { scope });
+  if (signal.aborted) throw unavailable();
   if (minted.kind === 'invalid_session') throw staleSession();
   if (minted.kind !== 'ok') throw unavailable();
 
@@ -92,13 +101,62 @@ export async function createScopedCloudAgentBrowserClient(
   ) {
     throw unavailable();
   }
-  return createTRPCUntypedClient({
+  const client = createTRPCUntypedClient({
     links: [
       httpLink({
         url: `${origin}/trpc`,
         headers: { authorization: `Bearer ${minted.value}` },
-        fetch: (url, init) => fetch(url, { ...init, redirect: 'error', cache: 'no-store' }),
+        fetch: (url, init) => {
+          signal.throwIfAborted();
+          return fetch(url, { ...init, redirect: 'error', cache: 'no-store' });
+        },
       }),
     ],
   });
+  return async (procedure: BrowserReadProcedures[Scope]): Promise<unknown> => {
+    try {
+      return await client.query(procedure, { cloudAgentSessionId }, { signal });
+    } catch (error) {
+      if (error instanceof TRPCClientError) {
+        if (error.data?.code === 'UNAUTHORIZED') throw staleSession();
+        if (error.data?.code === 'FORBIDDEN') {
+          throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' });
+        }
+      }
+      throw error;
+    }
+  };
+}
+
+export async function createScopedSessionQueries(
+  ctx: BrowserReadContext,
+  cloudAgentSessionId: string,
+  unavailable: () => TRPCError,
+  signal?: AbortSignal
+) {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    'cloud-agent-next:sessions.read',
+    cloudAgentSessionId,
+    unavailable,
+    signal
+  );
+  return {
+    getSession: () => query('getSession'),
+    getPreparationAttempts: () => query('getPreparationAttempts'),
+  };
+}
+
+export async function queryScopedPendingInteractions(
+  ctx: BrowserReadContext,
+  cloudAgentSessionId: string,
+  unavailable: () => TRPCError
+) {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    'cloud-agent-next:pending-interactions.read',
+    cloudAgentSessionId,
+    unavailable
+  );
+  return query('getPendingInteractions');
 }

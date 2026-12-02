@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
 import { SignJWT } from 'jose';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -13,9 +14,11 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { TRPCClientError } from '@trpc/client';
+import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { createCallerForUser as createCallerForUserType } from './test-utils';
 import type * as trpcInit from '@kilocode/web-shared/lib/trpc/init';
+import type * as resourceDelegation from '@/lib/auth/resource-delegation';
 import type * as rootModule from './root-router';
 
 const UUID = '12345678-1234-4234-9234-123456789abc';
@@ -33,6 +36,8 @@ const PARENT_WORKTREE_ID = `worktree_${PARENT_UUID}`;
 const INITIAL_TIME = '2026-08-26T00:00:00.000Z';
 
 const mockGetSession = jest.fn<(sessionId: string) => Promise<Record<string, unknown>>>();
+const mockGetPendingInteractions =
+  jest.fn<(sessionId: string) => Promise<{ questions: unknown[]; permissions: unknown[] }>>();
 const mockBrowserSetup = jest.fn<(...args: unknown[]) => unknown>();
 const mockReadBrowserAuthority = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 type FixtureMint = { kind: 'ok'; value: string } | { kind: 'invalid_session' };
@@ -53,7 +58,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 }));
 
 jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
-  createCloudAgentNextClient: jest.fn(() => ({ getSession: mockGetSession })),
+  createCloudAgentNextClient: jest.fn(() => ({
+    getSession: mockGetSession,
+    getPendingInteractions: mockGetPendingInteractions,
+  })),
   rethrowCloudAgentError: jest.fn(),
   InsufficientCreditsError: class InsufficientCreditsError extends Error {},
 }));
@@ -427,10 +435,14 @@ describe('cliSessionsV2.worktreeParent', () => {
 describe('Cloud Agent personal runtime reads with a live UTS browser session', () => {
   const flag = 'CLOUD_AGENT_RUNTIME_READ_TOKEN_ISSUER';
   const originalFlag = process.env[flag];
+  const pendingFlag = 'CLOUD_AGENT_PENDING_INTERACTIONS_TOKEN_ISSUER';
+  const originalPendingFlag = process.env[pendingFlag];
   const sid = randomUUID();
   const handle = 'A'.repeat(43);
   const issuer = 'http://127.0.0.1:8800';
   const scope = 'cloud-agent-next:sessions.read';
+  const pendingScope = 'cloud-agent-next:pending-interactions.read';
+  const pending = { questions: [{ id: 'question' }], permissions: [] };
   const payload = {
     sessionId: ANCHOR_SESSION_ID,
     userId: USER_ID,
@@ -450,6 +462,7 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
       worktreeParent: cliSessionsV2.worktreeParent,
       getWithRuntimeState: cliSessionsV2.getWithRuntimeState,
       getSession: cloudAgentNext.getSession,
+      getPendingInteractions: cloudAgentNext.getPendingInteractions,
     };
   }
 
@@ -465,13 +478,12 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     };
   }
 
-  beforeEach(async () => {
-    process.env[flag] = 'uts';
+  function tokenFor(tokenScope: string) {
     const now = Math.floor(Date.now() / 1000);
-    const token = await new SignJWT({
+    return new SignJWT({
       iss: issuer,
       aud: 'cloud-agent-next',
-      scope,
+      scope: tokenScope,
       env: 'development',
       client_id: 'kilo-web',
       sub: USER_ID,
@@ -482,6 +494,24 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
     })
       .setProtectedHeader({ alg: 'HS256' })
       .sign(new Uint8Array(32));
+  }
+
+  function workerDenial() {
+    return Response.json(
+      {
+        error: {
+          message: 'upstream details',
+          code: TRPC_ERROR_CODES_BY_KEY.FORBIDDEN,
+          data: { code: 'FORBIDDEN', httpStatus: 403 },
+        },
+      },
+      { status: 403 }
+    );
+  }
+
+  beforeEach(async () => {
+    process.env[flag] = 'uts';
+    delete process.env[pendingFlag];
     mockBrowserSetup.mockReturnValue({
       issuer,
       environment: 'development',
@@ -492,14 +522,17 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
       authority: { family: 'uts', user_id: USER_ID },
       credential: `${handle}.none`,
     });
-    mockMint.mockResolvedValue({ kind: 'ok', value: token });
+    mockMint.mockResolvedValue({ kind: 'ok', value: await tokenFor(scope) });
     mockGetSession.mockResolvedValue(payload);
+    mockGetPendingInteractions.mockResolvedValue(pending);
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
     if (originalFlag === undefined) delete process.env[flag];
     else process.env[flag] = originalFlag;
+    if (originalPendingFlag === undefined) delete process.env[pendingFlag];
+    else process.env[pendingFlag] = originalPendingFlag;
   });
 
   it('sends one exact unbatched getSession GET per router operation and returns the same data', async () => {
@@ -639,6 +672,166 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
       createCaller(browser()).worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
     ).resolves.toBeNull();
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it('resolves scoped ancestry for a Worker session with a historical Kilo session ID', async () => {
+    await insertAnchor();
+    await insertParent();
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json({ result: { data: { ...payload, kiloSessionId: 'ses_native' } } })
+      );
+
+    await expect(
+      createCaller(browser()).worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).resolves.toMatchObject({ session_id: PARENT_KILO_SESSION_ID });
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it('propagates a legacy mint denial instead of treating it as a missing parent', async () => {
+    await insertAnchor();
+    delete process.env[flag];
+    const { TypedResourceDelegationError } = jest.requireActual<typeof resourceDelegation>(
+      '@/lib/auth/resource-delegation'
+    );
+    const denied = new TypedResourceDelegationError(403, 'FORBIDDEN', 'Legacy mint denied');
+    mockLegacyMint.mockRejectedValueOnce(denied);
+
+    await expect(
+      createCaller(browser()).worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).rejects.toBe(denied);
+    expect(mockGetSession).not.toHaveBeenCalled();
+    expect(mockBrowserSetup).not.toHaveBeenCalled();
+  });
+
+  it('keeps Worker FORBIDDEN on both session routes and returns null for ancestry', async () => {
+    await insertAnchor();
+    await insertParent();
+    const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => workerDenial());
+    const caller = createCaller(browser());
+    const denied = { code: 'FORBIDDEN', message: 'Cloud Agent session access denied' };
+
+    await expect(
+      caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+    ).rejects.toMatchObject(denied);
+    await expect(
+      caller.getWithRuntimeState({ session_id: ANCHOR_KILO_SESSION_ID })
+    ).rejects.toMatchObject(denied);
+    await expect(
+      caller.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).resolves.toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed Worker lineage before ancestry can use it', async () => {
+    await insertAnchor();
+    await insertParent();
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json({ result: { data: { ...payload, parentCloudAgentSessionId: 42 } } })
+      );
+    const caller = createCaller(browser());
+
+    await expect(
+      caller.worktreeParent({ worktreeId: WORKTREE_ID, organizationId: null })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it('does not fetch session state after a pending mint outlasts the read deadline', async () => {
+    await insertAnchor();
+    const token = await tokenFor(scope);
+    const started = Promise.withResolvers<void>();
+    const minted = Promise.withResolvers<FixtureMint>();
+    mockMint.mockImplementationOnce(() => {
+      started.resolve();
+      return minted.promise;
+    });
+    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+    const caller = createCaller(browser({ controlPlaneStartedAt: performance.now() - 7_000 }));
+    const response = caller.getSession({ cloudAgentSessionId: ANCHOR_SESSION_ID });
+    const unavailable = expect(response).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    try {
+      await Promise.race([
+        started.promise,
+        unavailable.then(() => {
+          throw new Error('The read settled before minting started');
+        }),
+      ]);
+      await unavailable;
+    } finally {
+      minted.resolve({ kind: 'ok', value: token });
+    }
+    await setImmediate();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it.each(['unset', 'nonexact selector', 'legacy browser', 'fixed UTS cookie', 'bearer'] as const)(
+    'keeps pending interactions on legacy issuance for %s',
+    async cohort => {
+      await insertAnchor();
+      if (cohort !== 'unset')
+        process.env[pendingFlag] = cohort === 'nonexact selector' ? 'UTS' : 'uts';
+      const ctx =
+        cohort === 'legacy browser'
+          ? { user, headersList: new Headers({ cookie: 'legacy' }) }
+          : cohort === 'fixed UTS cookie'
+            ? browser({ scopedUtsBrowserSession: undefined })
+            : cohort === 'bearer'
+              ? { user, headersList: new Headers({ authorization: 'Bearer synthetic' }) }
+              : browser();
+
+      await expect(
+        createCaller(ctx).getPendingInteractions({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+      ).resolves.toEqual(pending);
+      expect(mockLegacyMint).toHaveBeenCalledTimes(1);
+      expect(mockGetPendingInteractions.mock.calls).toEqual([[ANCHOR_SESSION_ID]]);
+      expect(mockBrowserSetup).not.toHaveBeenCalled();
+    }
+  );
+
+  it('selects a separate pending-interactions scope and does not downgrade on denial', async () => {
+    await insertAnchor();
+    delete process.env[flag];
+    process.env[pendingFlag] = 'uts';
+    mockMint.mockResolvedValue({ kind: 'ok', value: await tokenFor(pendingScope) });
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ result: { data: pending } }))
+      .mockResolvedValueOnce(workerDenial());
+    const caller = createCaller(browser());
+
+    await expect(
+      caller.getPendingInteractions({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+    ).resolves.toEqual(pending);
+    await expect(
+      caller.getPendingInteractions({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' });
+    expect(mockMint.mock.calls).toEqual([
+      [handle, { scope: pendingScope }],
+      [handle, { scope: pendingScope }],
+    ]);
+    expect(
+      fetch.mock.calls.map(([url, init]) => [new URL(String(url)).pathname, init?.method])
+    ).toEqual([
+      ['/trpc/getPendingInteractions', 'GET'],
+      ['/trpc/getPendingInteractions', 'GET'],
+    ]);
+    expect(mockLegacyMint).not.toHaveBeenCalled();
+  });
+
+  it('checks pending-interactions ownership before opening either credential path', async () => {
+    await insertAnchor({ kilo_user_id: OTHER_USER_ID });
+    process.env[pendingFlag] = 'uts';
+    await expect(
+      createCaller(browser()).getPendingInteractions({ cloudAgentSessionId: ANCHOR_SESSION_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockBrowserSetup).not.toHaveBeenCalled();
     expect(mockLegacyMint).not.toHaveBeenCalled();
   });
 

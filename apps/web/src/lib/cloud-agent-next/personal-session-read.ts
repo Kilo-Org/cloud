@@ -1,18 +1,17 @@
 import 'server-only';
-import type { PreparationAttempt } from '@kilocode/cloud-agent-sdk';
-import { TRPCClientError } from '@trpc/client';
+import { preparationAttemptPageSchema } from '@kilocode/cloud-agent-sdk/cloud-conversation-schemas';
 import { TRPCError } from '@trpc/server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
-import type { GetSessionOutput } from './cloud-agent-client';
-import { createScopedCloudAgentBrowserClient } from './scoped-browser-read';
+import * as z from 'zod';
+import { baseGetSessionNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
+import { createScopedSessionQueries } from './scoped-browser-read';
 
-const SESSION_READ_SCOPE = 'cloud-agent-next:sessions.read';
-
-type BrowserReadContext = Pick<
-  TRPCContext,
-  'user' | 'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
->;
+type BrowserReadContext = Parameters<typeof createScopedSessionQueries>[0];
+const preparationAttemptsSchema = z.array(preparationAttemptPageSchema);
+const sessionParentSchema = baseGetSessionNextOutputSchema.pick({
+  parentCloudAgentSessionId: true,
+});
+const sessionWatermarkSchema = baseGetSessionNextOutputSchema.pick({ latestEventId: true });
 
 export function usesPersonalUtsRuntimeRead(
   ctx: Pick<TRPCContext, 'scopedUtsBrowserSession'>,
@@ -25,10 +24,6 @@ export function usesPersonalUtsRuntimeRead(
   );
 }
 
-function staleSession(): TRPCError {
-  return new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' });
-}
-
 function unavailable(): TRPCError {
   return new TRPCError({
     code: 'SERVICE_UNAVAILABLE',
@@ -36,52 +31,46 @@ function unavailable(): TRPCError {
   });
 }
 
-async function personalSessionQuery(ctx: BrowserReadContext, cloudAgentSessionId: string) {
-  const client = await createScopedCloudAgentBrowserClient(ctx, SESSION_READ_SCOPE, unavailable);
-  const input = { cloudAgentSessionId };
-  const options = { signal: AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS) };
-  return (procedure: 'getSession' | 'getPreparationAttempts') =>
-    client.query(procedure, input, options);
+function parseResult<T>(schema: z.ZodType<T>, result: unknown): T {
+  const parsed = schema.safeParse(result);
+  if (!parsed.success) throw unavailable();
+  return parsed.data;
 }
 
-export async function readPersonalUtsSession(ctx: BrowserReadContext, cloudAgentSessionId: string) {
-  const query = await personalSessionQuery(ctx, cloudAgentSessionId);
-  try {
-    return (await query('getSession')) as GetSessionOutput;
-  } catch (error) {
-    if (error instanceof TRPCClientError && error.data?.code === 'UNAUTHORIZED') {
-      throw staleSession();
-    }
-    throw error;
-  }
+export async function readPersonalUtsSession(
+  ctx: BrowserReadContext,
+  cloudAgentSessionId: string,
+  signal?: AbortSignal
+) {
+  const read = await createScopedSessionQueries(ctx, cloudAgentSessionId, unavailable, signal);
+  return parseResult(baseGetSessionNextOutputSchema, await read.getSession());
+}
+
+export async function readPersonalUtsSessionParent(
+  ctx: BrowserReadContext,
+  cloudAgentSessionId: string
+) {
+  const read = await createScopedSessionQueries(ctx, cloudAgentSessionId, unavailable);
+  return parseResult(sessionParentSchema, await read.getSession()).parentCloudAgentSessionId;
 }
 
 export async function readUtsFirstPageStreamState(
   ctx: BrowserReadContext,
   cloudAgentSessionId: string
 ) {
-  const query = await personalSessionQuery(ctx, cloudAgentSessionId);
+  const read = await createScopedSessionQueries(ctx, cloudAgentSessionId, unavailable);
   try {
     const [session, attempts] = await Promise.all([
-      query('getSession'),
-      query('getPreparationAttempts'),
+      read.getSession().then(result => parseResult(sessionWatermarkSchema, result)),
+      read.getPreparationAttempts(),
     ]);
-    if (typeof session !== 'object' || session === null || !Array.isArray(attempts)) {
-      throw unavailable();
-    }
-    const latest = 'latestEventId' in session ? session.latestEventId : undefined;
-    if (latest != null && typeof latest !== 'number') throw unavailable();
+    const preparationAttempts = parseResult(preparationAttemptsSchema, attempts);
     return {
-      watermarkEventId: latest ?? null,
-      preparationAttempts: attempts as PreparationAttempt[],
+      watermarkEventId: session.latestEventId ?? null,
+      preparationAttempts,
     };
   } catch (error) {
-    if (error instanceof TRPCClientError) {
-      if (error.data?.code === 'UNAUTHORIZED') throw staleSession();
-      if (error.data?.code === 'FORBIDDEN') {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent session access denied' });
-      }
-    }
+    if (error instanceof TRPCError) throw error;
     throw unavailable();
   }
 }

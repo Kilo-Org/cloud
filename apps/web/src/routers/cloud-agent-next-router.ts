@@ -999,10 +999,10 @@ export const cloudAgentNextRouter = createTRPCRouter({
     .output(baseGetSessionNextOutputSchema)
     .query(async ({ ctx, input }) => {
       const ownership = assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId);
-      let read: () => Promise<GetSessionOutput>;
+      let read: (signal: AbortSignal) => Promise<GetSessionOutput>;
       if (usesPersonalUtsRuntimeRead(ctx, null)) {
         await ownership;
-        read = () => readPersonalUtsSession(ctx, input.cloudAgentSessionId);
+        read = signal => readPersonalUtsSession(ctx, input.cloudAgentSessionId, signal);
       } else {
         const [, authToken] = await Promise.all([
           ownership,

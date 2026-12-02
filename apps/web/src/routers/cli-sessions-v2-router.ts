@@ -46,6 +46,7 @@ import {
 } from '@/lib/cloud-agent-next/first-page-stream-state';
 import {
   readPersonalUtsSession,
+  readPersonalUtsSessionParent,
   usesPersonalUtsRuntimeRead,
 } from '@/lib/cloud-agent-next/personal-session-read';
 import {
@@ -1108,14 +1109,21 @@ export const cliSessionsV2Router = createTRPCRouter({
 
     if (!anchor) return null;
 
+    const useUts = usesPersonalUtsRuntimeRead(ctx, input.organizationId);
+
     let parentCloudAgentSessionId: string | undefined;
     try {
-      const anchorMetadata = usesPersonalUtsRuntimeRead(ctx, input.organizationId)
-        ? await readPersonalUtsSession(ctx, anchorSessionId)
-        : await readLegacyRuntimeSession(ctx, input.organizationId, anchorSessionId);
-      parentCloudAgentSessionId = anchorMetadata.parentCloudAgentSessionId;
+      parentCloudAgentSessionId = useUts
+        ? await readPersonalUtsSessionParent(ctx, anchorSessionId)
+        : (await readLegacyRuntimeSession(ctx, input.organizationId, anchorSessionId))
+            .parentCloudAgentSessionId;
     } catch (error) {
-      if (isParentLookupUnavailableError(error)) return null;
+      if (
+        (useUts && error instanceof TRPCError && error.code === 'FORBIDDEN') ||
+        isParentLookupUnavailableError(error)
+      ) {
+        return null;
+      }
       throw error;
     }
 

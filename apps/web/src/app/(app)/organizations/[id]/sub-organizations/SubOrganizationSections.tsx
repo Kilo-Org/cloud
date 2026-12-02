@@ -864,8 +864,8 @@ export function PermissionsSection({ data }: { data: Permissions }) {
         <CardHeader>
           <CardTitle>Inherited parent access</CardTitle>
           <CardDescription>
-            These parent owners and billing managers can read every direct child without becoming
-            child members.
+            These parent owners, admins, and billing managers inherit their parent role on every
+            direct child without becoming child members.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">

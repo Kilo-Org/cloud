@@ -2,15 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import {
-  KILOCLAW_INSTANCE_URL_TEMPLATE,
-  KILOCLAW_LEGACY_WORKER_URL,
-} from '@kilocode/web-shared/lib/config.server';
+import { KILOCLAW_INSTANCE_URL_TEMPLATE } from '@kilocode/web-shared/lib/config.server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
+  browserSessionHandle,
   browserSessionSetup,
   isAppOriginSubmission,
-  readBrowserSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import {
@@ -50,9 +47,8 @@ export async function POST(request: Request) {
       : await getActiveInstance(auth.user.id);
     if (!instance) return failure('No active KiloClaw instance found', 404);
 
-    const session = await readBrowserSession(setup, request.headers.get('cookie'));
-    if (session.status === 'unavailable') return failure('KiloClaw sign-in unavailable', 503);
-    if (session.status !== 'active') return failure('Browser sign-in required', 401);
+    const handle = browserSessionHandle(setup, request.headers.get('cookie'));
+    if (handle === null) return failure('Browser sign-in required', 401);
 
     const status = await new KiloClawInternalClient().getStatus(
       auth.user.id,
@@ -62,9 +58,10 @@ export async function POST(request: Request) {
       sandboxId: status.sandboxId,
       controllerCapabilitiesVersion: status.controllerCapabilitiesVersion,
       template: KILOCLAW_INSTANCE_URL_TEMPLATE,
-      fallback: KILOCLAW_LEGACY_WORKER_URL || null,
+      fallback: null,
     });
-    if (!workerUrl || status.status !== 'running') return failure('KiloClaw gateway unavailable', 503);
+    if (status.status !== 'running') return failure('KiloClaw gateway unavailable', 503);
+    if (!workerUrl) return failure('Restart your instance to open KiloClaw securely', 409);
     const action = new URL('/kilo-access-gateway', workerUrl);
     if (
       action.username ||
@@ -75,7 +72,7 @@ export async function POST(request: Request) {
       return failure('KiloClaw gateway unavailable', 503);
     }
 
-    const result = await setup.client.issueKiloClawAccessTicket(session.handle, {
+    const result = await setup.client.issueKiloClawAccessTicket(handle, {
       instanceId: instance.id,
       host: action.host,
       organizationId,

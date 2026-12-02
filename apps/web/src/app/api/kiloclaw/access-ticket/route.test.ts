@@ -1,3 +1,4 @@
+import { sandboxIdFromInstanceId } from '@kilocode/worker-utils/sandbox-id';
 import { TRPCError } from '@trpc/server';
 import { POST } from './route';
 
@@ -10,8 +11,7 @@ const mockMembership = jest.fn();
 const mockStatus = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  KILOCLAW_INSTANCE_URL_TEMPLATE: '',
-  KILOCLAW_LEGACY_WORKER_URL: 'https://gateway.example.test',
+  KILOCLAW_INSTANCE_URL_TEMPLATE: 'https://{label}.gateway.example.test',
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: (...args: unknown[]) => mockAuth(...args),
@@ -23,7 +23,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   }),
   isAppOriginSubmission: (_: unknown, request: Request) =>
     request.headers.get('origin') === 'http://localhost:3000',
-  readBrowserSession: (...args: unknown[]) => mockRead(...args),
+  browserSessionHandle: (...args: unknown[]) => mockRead(...args),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: (...args: unknown[]) => mockMembership(...args),
@@ -42,6 +42,7 @@ jest.mock('@/lib/kiloclaw/kiloclaw-internal-client', () => ({
 const app = 'http://localhost:3000';
 const org = '11111111-1111-4111-8111-111111111111';
 const instance = { id: '22222222-2222-4222-8222-222222222222' };
+const host = 'i-22222222222242228222222222222222.gateway.example.test';
 const ticket = 'a'.repeat(43);
 const user = { id: 'fixture-user' };
 
@@ -58,10 +59,14 @@ function submit(body = new URLSearchParams(), origin = app) {
 beforeEach(() => {
   jest.resetAllMocks();
   mockAuth.mockResolvedValue({ user, authFailedResponse: null, browserSessionFamily: 'uts' });
-  mockRead.mockResolvedValue({ status: 'active', handle: 'fixture-handle' });
+  mockRead.mockReturnValue('fixture-handle');
   mockPersonal.mockResolvedValue(instance);
   mockOrganization.mockResolvedValue(instance);
-  mockStatus.mockResolvedValue({ status: 'running' });
+  mockStatus.mockResolvedValue({
+    status: 'running',
+    sandboxId: sandboxIdFromInstanceId(instance.id),
+    controllerCapabilitiesVersion: 2,
+  });
   mockIssue.mockResolvedValue({ kind: 'ok', value: { ticket } });
 });
 
@@ -69,19 +74,17 @@ it('POSTs an organization ticket only to the server-resolved gateway', async () 
   const response = await submit(new URLSearchParams({ organizationId: org }));
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toBe('no-store');
-  expect(response.headers.get('content-security-policy')).toContain(
-    'form-action https://gateway.example.test;'
-  );
+  expect(response.headers.get('content-security-policy')).toContain(`form-action https://${host};`);
   expect(mockMembership).toHaveBeenCalledWith(user, org);
   expect(mockOrganization).toHaveBeenCalledWith(user.id, org);
   expect(mockPersonal).not.toHaveBeenCalled();
   expect(mockIssue).toHaveBeenCalledWith('fixture-handle', {
     instanceId: instance.id,
-    host: 'gateway.example.test',
+    host,
     organizationId: org,
   });
   const html = await response.text();
-  expect(html).toContain('method="post" action="https://gateway.example.test/kilo-access-gateway"');
+  expect(html).toContain(`method="post" action="https://${host}/kilo-access-gateway"`);
   expect(html).toContain(`name="instanceId" value="${instance.id}"`);
   expect(html).toContain(`name="ticket" value="${ticket}"`);
 });
@@ -109,7 +112,18 @@ it('does not fall back when the issuer is unavailable', async () => {
   expect(response.headers.get('location')).toBeNull();
   expect(mockIssue).toHaveBeenCalledWith('fixture-handle', {
     instanceId: instance.id,
-    host: 'gateway.example.test',
+    host,
     organizationId: undefined,
   });
+});
+
+it('requires a restart for a running instance without per-instance gateway support', async () => {
+  mockStatus.mockResolvedValue({
+    status: 'running',
+    sandboxId: sandboxIdFromInstanceId(instance.id),
+    controllerCapabilitiesVersion: 1,
+  });
+  const response = await submit();
+  expect(response.status).toBe(409);
+  expect(mockIssue).not.toHaveBeenCalled();
 });

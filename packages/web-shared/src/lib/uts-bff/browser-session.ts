@@ -311,6 +311,15 @@ function requestSessionCookies(
   };
 }
 
+/** Extracts the handle after app auth has admitted the UTS browser session; this does not authorize it. */
+export function browserSessionHandle(
+  setup: BrowserSessionSetup,
+  cookieHeader: string | null
+): string | null {
+  const stored = requestSessionCookies(setup, cookieHeader);
+  return stored.status === 'one' ? stored.cookie.handle : null;
+}
+
 function randomValue(): string {
   return Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
 }

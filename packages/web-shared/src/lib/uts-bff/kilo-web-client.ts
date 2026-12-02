@@ -99,8 +99,14 @@ type AccountTokenTarget =
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
-  | { scope: 'cloud-agent-next:sessions.read'; org?: never }
-  | { scope: 'session-ingest:sessions.read' | 'session-ingest:sessions.share'; org?: never };
+  | {
+      scope:
+        | 'cloud-agent-next:sessions.read'
+        | 'cloud-agent-next:pending-interactions.read'
+        | 'session-ingest:sessions.read'
+        | 'session-ingest:sessions.share';
+      org?: never;
+    };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -396,6 +402,7 @@ export function createKiloWebClient(config: {
             resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
             break;
           case 'cloud-agent-next:sessions.read':
+          case 'cloud-agent-next:pending-interactions.read':
             resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
             break;
           case 'session-ingest:sessions.read':

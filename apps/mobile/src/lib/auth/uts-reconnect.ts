@@ -149,8 +149,8 @@ export async function verifyReconnectAccount(
           const { activity: versions } = await withDeadline(
             CONTROL_PLANE_DEADLINE_MS,
             async readSignal => {
-              const versions = await readDeliveryVersions(tokens, readSignal);
-              return versions;
+              const snapshot = await readDeliveryVersions(tokens, readSignal);
+              return snapshot;
             },
             signal
           );

@@ -258,7 +258,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         }
         // The managed store proved no grant. A stored legacy credential is read
         // only as the reconnect marker; it is never restored as a session.
-        let stored = await readStoredValueWithRetry(AUTH_TOKEN_KEY);
+        const stored = await readStoredValueWithRetry(AUTH_TOKEN_KEY);
         if (
           sequence !== restoreSequence.current ||
           !isCurrentAuthEpoch(epoch) ||

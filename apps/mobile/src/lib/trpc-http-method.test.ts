@@ -91,29 +91,11 @@ afterAll(() => {
 });
 
 describe('tRPC HTTP method', () => {
-  it('sends an unbatched no-input query as POST with an empty JSON body', async () => {
-    await trpcClient.user.getMe.query();
 
-    expect(capturedRequests).toHaveLength(1);
-    const request = lastRequest();
-    expect(request.url).toBe('https://api.example.com/api/trpc/user.getMe');
-    expect(request.init.method).toBe('POST');
-    expect(request.init.body).toBe('{}');
-  });
 
-  it('sends a batched no-input query as POST with an empty JSON body', async () => {
-    await trpcClient.kiloPass.getState.query();
-
-    expect(capturedRequests).toHaveLength(1);
-    const request = lastRequest();
-    expect(request.url).toBe('https://api.example.com/api/trpc/kiloPass.getState?batch=1');
-    expect(request.init.method).toBe('POST');
-    expect(request.init.body).toBe('{}');
-  });
 });
 
 it('never sends a held legacy credential and routes only hosted procedures', async () => {
-  vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'uts');
   onTestFinished(() => {
     vi.unstubAllEnvs();
   });

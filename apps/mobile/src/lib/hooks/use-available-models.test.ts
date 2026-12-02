@@ -20,9 +20,8 @@ vi.mock('@/lib/storage-keys', () => ({
   AUTH_TOKEN_KEY: 'mock-token',
   ORGANIZATION_STORAGE_KEY: 'organization',
 }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: () => Promise.resolve(null),
-}));
+const gatewayFetch = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/auth/uts-gateway', () => ({ fetchPersonalGatewayModels: gatewayFetch }));
 
 describe('toModelOptions', () => {
   it('passes pricing through to the ModelOption', () => {
@@ -158,15 +157,8 @@ describe('OrganizationDefaultsResponseSchema', () => {
   });
 });
 
-const fetchMock = vi.fn();
-
 beforeEach(() => {
-  fetchMock.mockReset();
-  vi.stubGlobal('fetch', fetchMock);
-});
-
-afterEach(() => {
-  vi.unstubAllGlobals();
+  gatewayFetch.mockReset();
 });
 
 function refusal(status: number, statusText: string): Response {
@@ -188,18 +180,16 @@ async function rejectionOf(read: () => Promise<unknown>): Promise<Error> {
 
 describe('model-catalog read failures', () => {
   it('keeps a successful models read unchanged', async () => {
-    fetchMock.mockResolvedValueOnce(Response.json({ data: [{ id: 'a', name: 'A' }] }));
+    gatewayFetch.mockResolvedValueOnce(Response.json({ data: [{ id: 'a', name: 'A' }] }));
 
-    await expect(fetchModels('org_1', 'member')).resolves.toEqual({
+    await expect(fetchModels(undefined, 'member')).resolves.toEqual({
       data: [{ id: 'a', name: 'A' }],
     });
-    expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      'https://api.example.com/api/organizations/org_1/models'
-    );
+    expect(gatewayFetch).toHaveBeenCalledTimes(1);
   });
 
   it('files an expected 401 models answer as a warning, not an app error', async () => {
-    fetchMock.mockResolvedValueOnce(refusal(401, 'Unauthorized'));
+    gatewayFetch.mockResolvedValueOnce(refusal(401, 'Unauthorized'));
 
     const error = await rejectionOf(() => fetchModels(undefined, 'member'));
 
@@ -218,7 +208,7 @@ describe('model-catalog read failures', () => {
   });
 
   it('files a 500 models answer as an error under the same stable fingerprint', async () => {
-    fetchMock.mockResolvedValueOnce(refusal(500, 'Internal Server Error'));
+    gatewayFetch.mockResolvedValueOnce(refusal(500, 'Internal Server Error'));
 
     const error = await rejectionOf(() => fetchModels(undefined, 'member'));
 
@@ -236,37 +226,19 @@ describe('model-catalog read failures', () => {
   });
 
   it('keeps the audience in the models fingerprint', async () => {
-    fetchMock.mockResolvedValueOnce(refusal(500, 'Internal Server Error'));
+    gatewayFetch.mockResolvedValueOnce(refusal(500, 'Internal Server Error'));
 
-    const error = await rejectionOf(() => fetchModels('org_1', 'shared_services'));
+    const error = await rejectionOf(() => fetchModels(undefined, 'shared_services'));
 
     expect(declaredTelemetry(error)).toMatchObject({
       fingerprint: ['models-fetch', 'models', 'http.500', 'shared_services'],
     });
   });
 
-  it('treats an edge-refusal 403 on the org defaults as expected and a 503 as a defect', async () => {
-    fetchMock.mockResolvedValueOnce(refusal(403, 'Forbidden'));
-    const expected = await rejectionOf(() => fetchOrgDefaults('org_1'));
+  it('refuses an organization default read that has no hosted route', async () => {
+    const error = await rejectionOf(() => fetchOrgDefaults('org_1'));
 
-    expect(expected.message).toBe('Failed to fetch org defaults: 403 Forbidden');
-    expect(declaredTelemetry(expected)).toEqual({
-      level: 'warning',
-      report: 'none',
-      fingerprint: ['models-fetch', 'org-defaults', 'http.403'],
-      tags: {
-        'error.subsystem': 'model-catalog',
-        'error.operation': 'org-defaults',
-        'http.status': 403,
-      },
-    });
-
-    fetchMock.mockResolvedValueOnce(refusal(503, 'Service Unavailable'));
-    const defect = await rejectionOf(() => fetchOrgDefaults('org_1'));
-
-    expect(declaredTelemetry(defect)).toMatchObject({
-      level: 'error',
-      fingerprint: ['models-fetch', 'org-defaults', 'http.503'],
-    });
+    expect(error).toMatchObject({ code: 'route_not_available' });
+    expect(gatewayFetch).not.toHaveBeenCalled();
   });
 });

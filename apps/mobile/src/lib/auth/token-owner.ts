@@ -104,6 +104,6 @@ export function hasReconnectLegacyOwner(): boolean {
  * tokens from the UTS transport. Kept as the single read for the modules that
  * still build an explicit header map.
  */
-export async function getAuthTokenForRequest(): Promise<string | null> {
-  return null;
+export function getAuthTokenForRequest(): Promise<string | null> {
+  return Promise.resolve(null);
 }

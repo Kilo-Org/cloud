@@ -11,7 +11,6 @@ import {
   RetryPolicy,
   TokenError,
   TokenSource,
-  type TokenSourceService,
   ToolRegistry,
 } from '@kilocode/harness-sdk';
 import { layerExpoStore } from '@kilocode/harness-sdk/plugins/store/expo';

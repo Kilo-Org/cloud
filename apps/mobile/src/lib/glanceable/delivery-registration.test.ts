@@ -415,34 +415,8 @@ describe('delivery registerTokens', () => {
     });
   });
 
-  it('sends no unregister while signed out, then sends each kept token once', async () => {
-    const rows = trackRemoteTokens();
-    getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
-    await vi.waitFor(() => {
-      expect(rows.has('token-1')).toBe(true);
-    });
 
-    // Sign-in teardown: the epoch moved and no token can authorize a delete.
-    setSignOutTeardownActive(true);
-    bumpAuthEpoch();
-    writeSignedOutSnapshotAndEnd();
-    expect(await getGlanceableDelivery().unregisterTokens()).toEqual({
-      ok: false,
-      tokens: ['token-1'],
-    });
-    await getGlanceableDelivery().unregisterTokens('activity');
-    expect(trpcMock.unregisterActivityToken.mutate).not.toHaveBeenCalled();
-
-    // The next session publishes its token: the kept token unregisters once.
-    setSignOutTeardownActive(false);
-    setActiveToken('access-2', null);
-    expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledWith({ token: 'token-1' });
-    expect(rows.size).toBe(0);
-  });
-
-  it('does not retry an unregister after the server refused the session with 401', async () => {
+  it('retries the unregister after the managed link refuses a credential', async () => {
     const rows = trackRemoteTokens();
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');
     await vi.waitFor(() => {
@@ -458,12 +432,8 @@ describe('delivery registerTokens', () => {
       ok: false,
       tokens: ['token-1'],
     });
-    await getGlanceableDelivery().unregisterTokens();
-    await getGlanceableDelivery().unregisterTokens('activity');
-    expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(1);
-
-    // A refresh publishes a new access token: the kept token unregisters with it.
-    setActiveToken('access-2', null);
+    // The token stays recorded, and the next call retries through the link,
+    // which resolves a fresh scoped credential instead of a refused bearer.
     expect(await getGlanceableDelivery().unregisterTokens()).toEqual({ ok: true, tokens: [] });
     expect(trpcMock.unregisterActivityToken.mutate).toHaveBeenCalledTimes(2);
     expect(rows.size).toBe(0);

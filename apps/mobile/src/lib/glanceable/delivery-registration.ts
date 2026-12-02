@@ -53,7 +53,6 @@ import {
 import {
   _resetUnregisterSessionForTests,
   deleteActivityTokens,
-  readUnregisterAuthToken,
   unionTokens,
 } from './unregister-session';
 import { canRegisterActivityTokenKind } from './live-activity-switch';
@@ -313,12 +312,7 @@ const delivery: GlanceableDelivery = {
         await retireReconnectActivityTokens(tokens, recovery.attempt, recovery.dispatched);
         return { ok: true, tokens: [] };
       }
-      // Without a session the delete can only answer 401: keep the tokens for an authorized cleanup.
-      const authToken = tokens.length > 0 ? await readUnregisterAuthToken() : null;
-      if (authToken === null) {
-        return { ok: tokens.length === 0, tokens };
-      }
-      const failed = await deleteActivityTokens(tokens, authToken, records);
+      const failed = await deleteActivityTokens(tokens, records);
       if (retiringAccount !== null) {
         /* Retire only the identities whose rows this delete removed; one whose
            token failed still names a row the next cleanup has to delete. */

@@ -14,7 +14,7 @@ const accounts = z
   );
 
 export const AccountImportBatchRequestSchema = z.strictObject({
-  accounts: z.preprocess((value, ctx) => {
+  accounts: z.preprocess((value, ctx): unknown => {
     if (
       !Array.isArray(value) ||
       value.length === 0 ||

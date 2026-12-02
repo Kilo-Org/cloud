@@ -10,6 +10,7 @@ import {
   UTS_ACCOUNT_IMPORT_BATCH_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
+  UTS_AUTHORITY_IMPORT_ADMISSION_PATH,
   UTS_AUTHORITY_SCOPE,
   UTS_ENDPOINTS,
   validateAccountImportBatchAnswer,
@@ -21,6 +22,7 @@ import { IdentityStore } from '../../src/db/client';
 import type { Env, UtsConfig } from '../../src/env';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { BULK_HEARTBEAT_PATH, bulkReadinessDeps } from '../../src/subjects/bulk-readiness';
+import { enrollmentImportHandler } from '../../src/subjects/enrollment-import';
 import { importContinuityFor, type ImportContinuity } from '../../src/subjects/import-continuity';
 import { handleInternalRequest, type InternalDeps } from '../../src/subjects/routes';
 import { identityStoreSubjects } from '../../src/subjects/store';
@@ -215,19 +217,18 @@ async function admitted(accounts: AccountImportRequest[]) {
   return enrolled;
 }
 
+function cohortEnvironment(accounts: AccountImportRequest[]): Env {
+  return {
+    ...env,
+    UTS_AUTHORITY_ENROLLMENT_COHORT: JSON.stringify({
+      epoch,
+      subjects: accounts.map(account => account.app_user_id),
+    }),
+  };
+}
+
 async function batch(accounts: BatchFixtureAccount[], signal?: AbortSignal) {
-  const bulk = bulkReadinessDeps(
-    {
-      ...env,
-      UTS_AUTHORITY_ENROLLMENT_COHORT: JSON.stringify({
-        epoch,
-        subjects: accounts.map(account => account.app_user_id),
-      }),
-    },
-    config,
-    context,
-    continuity
-  );
+  const bulk = bulkReadinessDeps(cohortEnvironment(accounts), config, context, continuity);
   return route(
     await signedBody(path, JSON.stringify({ accounts }), UTS_ACCOUNT_IMPORT_SCOPE, { signal }),
     { ...deps, bulk }
@@ -353,6 +354,32 @@ it('refuses absent, expired, wrong-epoch, wrong-version and tampered reservation
     { ...tampered, primary_email: 'different@batch.fixture.invalid' },
     fresh,
   ];
+  const references = [accounts[0], fresh].map(account => ({
+    ...account.enrollment,
+    subject: account.app_user_id,
+    sourceVersion: account.source_version,
+  }));
+  expect(
+    await route(
+      await signedBody(
+        UTS_AUTHORITY_IMPORT_ADMISSION_PATH,
+        JSON.stringify({ admissions: references }),
+        UTS_ACCOUNT_IMPORT_SCOPE
+      ),
+      {
+        ...deps,
+        importEnrollment: enrollmentImportHandler(cohortEnvironment(accounts), context, config),
+      }
+    )
+  ).toMatchObject({
+    status: 200,
+    body: {
+      results: [
+        { ...references[0], outcome: 'refused' },
+        { ...references[1], outcome: 'admitted' },
+      ],
+    },
+  });
   const reply = await batch(accounts);
   expect(reply.status).toBe(200);
   expect(validateAccountImportBatchAnswer(accounts, reply.body)?.results).toEqual([
@@ -654,8 +681,9 @@ it.each(['heartbeat', 'abort'] as const)(
 
 it('commits four concurrent full batches with exact receipts and replays each only by its own ids', async () => {
   await pulse();
-  const groups = await Promise.all(
-    Array.from({ length: 4 }, () => admitted(Array.from({ length: 50 }, () => snapshot())))
+  const accounts = await admitted(Array.from({ length: 200 }, () => snapshot()));
+  const groups = Array.from({ length: 4 }, (_, group) =>
+    accounts.slice(group * 50, (group + 1) * 50)
   );
   const responses = await Promise.all(groups.map(accounts => batch(accounts)));
   for (const [index, accounts] of groups.entries()) {
@@ -668,7 +696,7 @@ it('commits four concurrent full batches with exact receipts and replays each on
       validateAccountImportBatchAnswer(accounts, replay.body)?.results.map(row => row.outcome)
     ).toEqual(accounts.map(() => 'already_imported'));
   }
-  expect(await present(groups.flat())).toHaveLength(200);
+  expect(await present(accounts)).toHaveLength(200);
 });
 
 it('times out a stalled body, cancels its reader and never reaches a store', async () => {

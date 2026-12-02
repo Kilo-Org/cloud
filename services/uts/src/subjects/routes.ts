@@ -438,7 +438,7 @@ export async function handleInternalRequest(
     return deps.bootstrap ? enrollmentBootstrapResponse(request, deps.bootstrap) : null;
   }
   if (route.kind === 'import_enrollment') {
-    return deps.importEnrollment?.(request, route.action, check.workload) ?? null;
+    return deps.importEnrollment?.(request, route.action, workload) ?? null;
   }
   const body: unknown =
     route.kind === 'hold' && route.action === 'prepare-chunk'

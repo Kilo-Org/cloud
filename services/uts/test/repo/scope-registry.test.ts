@@ -1,4 +1,7 @@
 import {
+  BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  BFF_ORG_RESOURCE_SCOPES,
+  BFF_PERSONAL_RESOURCE_SCOPES,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_API_MCP_READ_SCOPE,
@@ -219,13 +222,13 @@ describe('the UTS scope registry', () => {
     }
   );
 
-  it('lists the one AI gateway scope for the CLI, the mobile app and the browser extension, 10 minutes, PAT-eligible', () => {
+  it('allows first-party inference and PATs for the AI gateway scope', () => {
     expect(KILO_GATEWAY_INFERENCE_SCOPE).toBe('kilo-gateway:inference');
     const entry = utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE);
     expect(entry).toEqual({
       audience: 'kilo-gateway',
       maxLifetimeSeconds: 600,
-      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension'],
+      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web'],
       subjects: { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
@@ -243,7 +246,7 @@ describe('the UTS scope registry', () => {
         .filter(([, entry]) => entry.audience === 'kilo-gateway' && entry.issuance === 'grant')
         .map(([scope]) => scope)
     ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
-    for (const clientId of ['kilo-cli', 'kilo-mobile', 'kilo-extension']) {
+    for (const clientId of ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web']) {
       expect(
         clientScopeRefusal(
           [KILO_GATEWAY_INFERENCE_SCOPE],
@@ -252,14 +255,13 @@ describe('the UTS scope registry', () => {
         )
       ).toBeNull();
     }
-    for (const client of [
-      { kind: 'first_party', clientId: 'kilo-web' },
-      { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
-    ] as const) {
-      expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], client, utsScopeEntry)).toBe(
-        KILO_GATEWAY_INFERENCE_SCOPE
-      );
-    }
+    expect(
+      clientScopeRefusal(
+        [KILO_GATEWAY_INFERENCE_SCOPE],
+        { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
+        utsScopeEntry
+      )
+    ).toBe(KILO_GATEWAY_INFERENCE_SCOPE);
     // No organization is needed or added: a personal grant and an org-bound one both mint it, and
     // a PAT or an org bot key may carry it.
     expect(orgScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], null, null, utsScopeEntry)).toBeNull();
@@ -267,6 +269,17 @@ describe('the UTS scope registry', () => {
     expect(credentialScopeCheck(KILO_GATEWAY_INFERENCE_SCOPE, 'org-1')).toEqual({
       status: 'allowed',
     });
+  });
+
+  it('lets the web BFF mint every scope the resource-token routes advertise', () => {
+    const bff = { kind: 'confidential_web', clientId: 'kilo-web' } as const;
+    for (const scope of [
+      ...BFF_ORG_RESOURCE_SCOPES,
+      ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
+      ...BFF_PERSONAL_RESOURCE_SCOPES,
+    ]) {
+      expect(clientScopeRefusal([scope], bff, utsScopeEntry)).toBeNull();
+    }
   });
 
   it('knows no scope it does not list, including object property names', () => {
@@ -343,8 +356,8 @@ describe('the UTS scope registry', () => {
   );
 
   it.each([
-    ['ai-attribution:identity.read', ['kilo-cli'], ['owner', 'member']],
-    ['ai-attribution:attributions.write', ['kilo-cli'], ['owner', 'member']],
+    ['ai-attribution:identity.read', ['kilo-cli', 'kilo-web'], ['owner', 'member']],
+    ['ai-attribution:attributions.write', ['kilo-cli', 'kilo-web'], ['owner', 'member']],
     ['session-sync:grants.exchange', ['kilo-cli', 'kilo-mobile'], null],
     ['notifications:badges.read', ['kilo-mobile'], null],
     ['notifications:badges.write', ['kilo-mobile'], null],
@@ -392,8 +405,8 @@ describe('the UTS scope registry', () => {
         maxLifetimeSeconds: 600,
         allowedClients:
           scope === 'kilo-api:organizations.read'
-            ? ['kilo-cli', 'kilo-mobile', 'kilo-extension']
-            : ['kilo-cli'],
+            ? ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-web']
+            : ['kilo-cli', 'kilo-web'],
         subjects: orgMembers ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
         thirdPartySafe: false,
         stepUp: false,

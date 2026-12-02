@@ -949,11 +949,12 @@ organization a request names against the subject itself.
   returns that session and an opaque handle (migration 0013), and the BFF then calls
   `POST /account/browser-sessions/{read,token,end,end-all}` and `/account/devices/revoke`
   (`@kilocode/uts-contracts` `browser-sessions.ts`). `token` takes an optional `org` (design 5.8):
-  `uts.mint_web_session_token` (migration 0025) reads the subject's membership and the
-  organization's SSO policy in the minting statement and binds the token only for an active member
-  in a role the scope allows whose handle sign-in meets the SSO rule, else 403 `access_denied`; a
-  scope that needs the `org` claim needs `org`. A member removal refuses the next mint; a token
-  minted before it is not revoked and ends at its expiry, 10 minutes at most. The legacy bridge
+  `uts.mint_web_session_token` checks the live browser handle, organization SSO policy, and the
+  scope's role restrictions. The Web BFF can send `inherited_membership` for an organization
+  resource scope after checking effective membership and the parent-inclusive SSO policy live.
+  The token names the child organization, and the issuance audit records the inherited source.
+  Other org mints still require a direct membership. Removal refuses the next mint; a token
+  already minted lasts until expiry, at most 10 minutes. The legacy bridge
   (RFC 8693, subject token
   `typ` `kilo-legacy-session+jwt`) is a high-risk switch: its subject token vouches for a legacy
   session of any app user. It runs only where `LEGACY_BRIDGE_ENABLED` is `true`, and verifies the

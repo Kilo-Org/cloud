@@ -17,6 +17,15 @@ import {
   PAGES_DEV_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  BFF_ORG_RESOURCE_SCOPES,
+  BFF_PERSONAL_RESOURCE_SCOPES,
+  bffAttributionResourceScopes,
+  resourceOriginOf,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
+import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
   verifyKiloTokenForPolicy,
@@ -50,6 +59,47 @@ const PAGES_TOKEN_MAX_SECONDS = 5 * 60;
 export function isPagesResource(resource: DelegableResource): resource is PagesResource {
   return resource === 'pages' || resource === 'pages-dev';
 }
+
+/** The exact organization scopes the organization resource-token route mints (G4-07a). */
+export const ORG_RESOURCE_SCOPES = BFF_ORG_RESOURCE_SCOPES;
+export type OrgResourceScope =
+  | (typeof BFF_ORG_RESOURCE_SCOPES)[number]
+  | (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number];
+
+/**
+ * The attribution scopes join the route only when its receiver accepts UTS tokens for them; the
+ * readiness switch is off by default, so staging never advertises them (it registers no origin).
+ */
+export function orgResourceScopes(
+  runtime: Readonly<Record<string, string | undefined>> = process.env,
+  environment: UtsEnvironment | null = browserSessionSetup(undefined, undefined, 'existing')
+    ?.environment ?? null
+): readonly OrgResourceScope[] {
+  const attribution = bffAttributionResourceScopes(
+    runtime,
+    environment !== null && resourceOriginOf(environment, 'ai-attribution') !== null
+  );
+  return attribution.length === 0
+    ? BFF_ORG_RESOURCE_SCOPES
+    : [...BFF_ORG_RESOURCE_SCOPES, ...BFF_ATTRIBUTION_RESOURCE_SCOPES];
+}
+
+export function isOrgResourceScope(value: unknown): value is OrgResourceScope {
+  return typeof value === 'string' && orgResourceScopes().some(scope => scope === value);
+}
+
+/**
+ * A literal set, so a registry addition cannot silently widen what the personal route issues. The
+ * list lives in the contracts package so the issuer's policy test can read the same one.
+ */
+export const PERSONAL_RESOURCE_SCOPES = BFF_PERSONAL_RESOURCE_SCOPES;
+export type PersonalResourceScope = (typeof BFF_PERSONAL_RESOURCE_SCOPES)[number];
+const PERSONAL_RESOURCE_SCOPE_SET: ReadonlySet<string> = new Set(BFF_PERSONAL_RESOURCE_SCOPES);
+
+export function isPersonalResourceScope(value: unknown): value is PersonalResourceScope {
+  return typeof value === 'string' && PERSONAL_RESOURCE_SCOPE_SET.has(value);
+}
+
 export type ControlResource = 'cloud-agent-next';
 type Resource = DelegableResource | ControlResource;
 type CredentialKind = 'human-api' | 'device-access';

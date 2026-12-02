@@ -1,5 +1,11 @@
 import {
+  BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  BFF_ORG_RESOURCE_SCOPES,
+  BrowserInheritedMembershipSchema,
+  type BrowserInheritedMembership,
   SessionHandleSchema,
+  UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM,
+  UTS_BROWSER_SESSION_DEADLINE_PARAM,
   UTS_BROWSER_SESSION_END_ALL_PATH,
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
@@ -38,8 +44,8 @@ import type { HandleInput } from './store';
  * which also records the assertion's `jti`. A handle is counted against its per-isolate allowance
  * before the statement (src/bff/limits.ts). The revoking calls answer 200 only once a feed object
  * that vouches for its list took the entries, else 503 with `Retry-After`; a repeat returns the
- * entries still in the feed, so the retry publishes them. `token` binds its token to the `org` it
- * names only when the minting statement finds the subject an active member there (design 5.8).
+ * entries still in the feed, so the retry publishes them. An org-bound `token` needs a live
+ * direct membership or an effective membership vouched for by the authenticated BFF.
  */
 
 const BROWSER_SESSION_PATHS = [
@@ -71,6 +77,22 @@ async function afterPublish(
 const SidSchema = z.uuid();
 const OrgSchema = z.uuid();
 
+const InheritedMembershipSchema = z
+  .string()
+  .transform((value, context): unknown => {
+    try {
+      return JSON.parse(value);
+    } catch {
+      context.addIssue({ code: 'custom', message: 'invalid inherited membership' });
+      return z.NEVER;
+    }
+  })
+  .pipe(BrowserInheritedMembershipSchema);
+const inheritedMembershipScopes = new Set<string>([
+  ...BFF_ORG_RESOURCE_SCOPES,
+  ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
+]);
+
 /** The answer to a statement that refused the call. */
 function refusal(
   outcome: 'assertion_replay' | 'invalid_session' | 'org_denied' | 'step_up_required'
@@ -90,6 +112,13 @@ async function mintSessionToken(
   const resourceParam = params.one('resource');
   if (scopeParam.status !== 'present' || resourceParam.status !== 'present') {
     return oauthError('invalid_request', 400, 'scope and resource are required once');
+  }
+  const deadlineParam = params.one(UTS_BROWSER_SESSION_DEADLINE_PARAM);
+  if (
+    deadlineParam.status === 'repeated' ||
+    (deadlineParam.status === 'present' && deadlineParam.value !== 'true')
+  ) {
+    return oauthError('invalid_request', 400, 'include_session_deadline must be true once');
   }
   const orgParam = params.one('org');
   const org = orgParam.status === 'present' ? OrgSchema.safeParse(orgParam.value) : null;
@@ -118,18 +147,47 @@ async function mintSessionToken(
   ) {
     return oauthError('invalid_target', 400, "resource must be the scope's service origin");
   }
+  let inheritedMembership: BrowserInheritedMembership | undefined;
+  const membershipParam = params.one(UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM);
+  if (membershipParam.status !== 'absent') {
+    const parsed =
+      membershipParam.status === 'present'
+        ? InheritedMembershipSchema.safeParse(membershipParam.value)
+        : null;
+    if (!parsed?.success || orgId === null || !inheritedMembershipScopes.has(scope.data)) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'inherited membership needs an organization resource scope'
+      );
+    }
+    inheritedMembership = parsed.data;
+  }
   const result = await deps.sessions(sessions =>
-    sessions.mint({ ...input, scope: scope.data, stepUp: entry.stepUp, orgId })
+    sessions.mint({
+      ...input,
+      scope: scope.data,
+      stepUp: entry.stepUp,
+      orgId,
+      ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
+    })
   );
   if (result.outcome !== 'issued') return refusal(result.outcome);
-  const signed = await signMinted(deps, client, result.sessionId, result);
+  const deadlineSeconds = Math.floor(result.sessionDeadline.getTime() / 1000);
+  const signed = await signMinted(deps, client, result.sessionId, result, {
+    now: deps.now,
+    issuedAtSeconds: Math.floor(result.mintTime.getTime() / 1000),
+    deadlineSeconds,
+    ended: invalidSession,
+  });
   if (signed instanceof Response) return signed;
   const [claims] = signed.claims;
   return jsonResponse(
     {
       access_token: signed.tokens[0],
       token_type: 'Bearer',
-      expires_in: claims.exp - claims.iat,
+      expires_in: claims.exp - Math.ceil(signed.nowMs / 1000),
+      ...(deadlineParam.status === 'present' ? { session_deadline: deadlineSeconds } : {}),
       scope: claims.scope,
     },
     200,

@@ -20,7 +20,13 @@ function clientWith(environment: 'production' | 'development' | 'staging', fetch
 
 function answer(scope: string) {
   return Response.json(
-    { access_token: 'minted-token', token_type: 'Bearer', expires_in: 600, scope },
+    {
+      access_token: 'minted-token',
+      token_type: 'Bearer',
+      expires_in: 600,
+      session_deadline: 2_000_000_000,
+      scope,
+    },
     { headers: { 'Cache-Control': 'no-store' } }
   );
 }
@@ -37,7 +43,30 @@ it('names the canonical Kilo Chat origin for its one chat target in production',
   });
   expect(outcome).toEqual({ kind: 'ok', value: 'minted-token' });
   expect(sent?.get('scope')).toBe(KILO_CHAT_USE_SCOPE);
+  expect(sent?.get('include_session_deadline')).toBe('true');
   expect(sent?.get('resource')).toBe('https://chat.kiloapps.io');
+});
+
+it('opts in when touching a session and accepts a response from the previous issuer', async () => {
+  const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
+    expect(body).toBeInstanceOf(URLSearchParams);
+    if (body instanceof URLSearchParams) {
+      expect(body.get('include_session_deadline')).toBe('true');
+    }
+    return Response.json(
+      {
+        access_token: 'minted-token',
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope: 'uts:browser-session.read',
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  });
+  await expect(clientWith('development', fetchImpl).touchSession(HANDLE)).resolves.toEqual({
+    kind: 'ok',
+    value: null,
+  });
 });
 
 it('names the local Kilo Chat origin in development', async () => {
@@ -173,4 +202,55 @@ it.each([
     clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
   ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
   expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it('asks for the session deadline and parses it', async () => {
+  const sent: URLSearchParams[] = [];
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent.push(new URLSearchParams(init.body instanceof URLSearchParams ? init.body : undefined));
+    return Response.json(
+      {
+        access_token: 'minted-token',
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope: KILO_CHAT_USE_SCOPE,
+        session_deadline: 1_800_000_000,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  });
+  const client = clientWith('production', fetchImpl);
+
+  await expect(
+    client.mintAccountTokenWithDeadline(HANDLE, { scope: KILO_CHAT_USE_SCOPE })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 1_800_000_000 },
+  });
+  await expect(client.mintAccountToken(HANDLE, { scope: KILO_CHAT_USE_SCOPE })).resolves.toEqual({
+    kind: 'ok',
+    value: 'minted-token',
+  });
+
+  expect(sent[0]?.get('include_session_deadline')).toBe('true');
+  expect(sent[1]?.get('include_session_deadline')).toBe('true');
+});
+
+it('reports a mint without a session deadline as null', async () => {
+  const fetchImpl = jest.fn(async () =>
+    Response.json(
+      {
+        access_token: 'minted-token',
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope: KILO_CHAT_USE_SCOPE,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
+  );
+  await expect(
+    clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
+      scope: KILO_CHAT_USE_SCOPE,
+    })
+  ).resolves.toEqual({ kind: 'ok', value: { token: 'minted-token', sessionDeadline: null } });
 });

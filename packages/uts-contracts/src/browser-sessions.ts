@@ -28,6 +28,15 @@ export const UTS_BROWSER_SESSION_READ_PATH = '/account/browser-sessions/read';
  * `access_denied`. The token's `sub` is always the session's subject.
  */
 export const UTS_BROWSER_SESSION_TOKEN_PATH = '/account/browser-sessions/token';
+export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
+
+/** An effective membership in the organization named by the form's `org` field. */
+export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
+export const BrowserInheritedMembershipSchema = z.strictObject({
+  source: z.literal('inherited'),
+  role: z.enum(['owner', 'admin']),
+});
+export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembershipSchema>;
 
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
@@ -192,11 +201,12 @@ export const BrowserSessionReadSchema = z
   .refine(ssoOnlyWithSso, SSO_RULE);
 export type BrowserSessionRead = z.infer<typeof BrowserSessionReadSchema>;
 
-/** `token` (200): one access token for one scope, no refresh members. */
+/** `token` (200) when `include_session_deadline=true`: the effective deadline is in Unix seconds. */
 export const BrowserSessionTokenSchema = z.strictObject({
   access_token: z.string().min(1),
   token_type: z.literal('Bearer'),
   expires_in: z.number().int().positive(),
+  session_deadline: EpochSeconds,
   scope: UtsScopeSchema,
 });
 export type BrowserSessionToken = z.infer<typeof BrowserSessionTokenSchema>;

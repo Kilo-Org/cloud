@@ -182,6 +182,59 @@ describe('kilo-api bearer acceptance: legacy-only (default)', () => {
   });
 });
 
+describe('kilo-api bearer acceptance: legacy-and-uts-additive', () => {
+  test.each<{ name: string; route: RequiredPermissions }>([
+    { name: 'opted-in route', route: ROUTE },
+    { name: 'mixed scopes', route: { adminOnly: false, uts: KILO_API_UTS_MIXED_SCOPES } },
+    { name: 'non-opted-in route', route: { adminOnly: false } },
+  ])('preserves legacy authentication on $name', async ({ route }) => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    for (const claims of [
+      { label: 'no audience', value: {} },
+      { label: 'the kilo-api audience', value: { aud: 'kilo-api' } },
+      { label: 'a one-element array', value: { aud: ['kilo-api'] } },
+      { label: 'two audiences', value: { aud: ['kilo-api', 'kilo-gateway'] } },
+    ]) {
+      bearer(legacyTokenWithClaims(user, claims.value));
+      setMode('legacy-only');
+      const legacy = await getUserFromAuth(route);
+      expect({ label: claims.label, user: legacy.user?.id }).toEqual({
+        label: claims.label,
+        user: user.id,
+      });
+
+      setMode('legacy-and-uts-additive');
+      expect(await getUserFromAuth(route)).toEqual(legacy);
+    }
+    expect(mockVerifierState).not.toHaveBeenCalled();
+
+    bearer(legacyTokenWithClaims(user, { aud: ['kilo-api', 'kilo-gateway'] }));
+    setMode('legacy-and-uts');
+    const strict = await getUserFromAuth(route);
+    expect(strict.utsRefusal).toEqual(route.uts ? { error: 'invalid_token' } : undefined);
+  });
+
+  test('accepts a recognized UTS bearer but refuses a malformed one without fallback', async () => {
+    setMode('legacy-and-uts-additive');
+    const user = await insertTestUser();
+    const token = await utsToken({ sub: user.id });
+    bearer(token);
+    expect(await getUserFromAuth(ROUTE)).toMatchObject({
+      user: { id: user.id },
+      userBearerFamily: 'uts',
+    });
+
+    for (const truncated of [`${token.split('.')[0]}.`, token.split('.')[0]]) {
+      bearer(truncated, { cookie: 'next-auth.session-token=fixture' });
+      const refused = await getUserFromAuth(ROUTE);
+      expect({ truncated, user: refused.user }).toEqual({ truncated, user: null });
+      expect(refused.authFailedResponse?.status).toBe(401);
+      expect(refused.utsRefusal).toEqual({ error: 'invalid_token' });
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe('kilo-api bearer acceptance: legacy-and-uts', () => {
   beforeEach(() => setMode('legacy-and-uts'));
 

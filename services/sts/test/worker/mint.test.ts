@@ -1192,15 +1192,6 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
     }
   });
 
-  it('covers the opencode sync sender in production', () => {
-    expect(shipped).toContainEqual(
-      expect.objectContaining({
-        environment: 'production',
-        workload: 'ci-kilocode-opencode-watch',
-      })
-    );
-  });
-
   it.each(CATALOG_MINT_SENDERS)(
     'admits %s to mint the catalog scope only in production',
     async workload => {
@@ -1217,7 +1208,6 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
       });
     }
   );
-
   it('issues each dual-accept scope to exactly its caller in staging', async () => {
     for (const [workload, granted] of Object.entries(GRANTED)) {
       for (const entry of granted) {

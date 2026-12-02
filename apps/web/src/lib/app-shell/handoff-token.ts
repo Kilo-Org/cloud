@@ -86,12 +86,15 @@ function availableHandoff(token: string) {
   );
 }
 
-export async function findAppShellHandoff(token: string) {
-  const [row] = await db
+export async function findAppShellHandoff(
+  token: string
+): Promise<{ utsSessionId: string | null } | null> {
+  const rows = await db
     .select({ utsSessionId: app_shell_handoff_tokens.uts_session_id })
     .from(app_shell_handoff_tokens)
-    .where(availableHandoff(token));
-  return row ?? null;
+    .where(availableHandoff(token))
+    .limit(1);
+  return rows[0] ?? null;
 }
 
 /**

@@ -125,11 +125,6 @@ app.get(RESOURCE_METADATA_PATH, async (c, next) => {
 
   const legacy = resourceMetadataSchema.parse(await sts.clone().json());
   const user = resourceMetadataSchema.parse(await uts.clone().json());
-  // Different local resources each serve their own RFC 9728 document. Neither
-  // document derives its resource from the request URL.
-  if (legacy.resource !== user.resource) {
-    return new URL(c.req.url).origin === user.resource ? uts : sts;
-  }
   return c.json(
     {
       ...legacy,

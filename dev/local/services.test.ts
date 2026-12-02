@@ -381,7 +381,7 @@ test('starts the session-ingest worker whenever the web app starts', () => {
   const worker = getService('cloudflare-session-ingest');
   assert.equal(worker.type, 'worker');
   assert.equal(worker.dir, 'services/session-ingest');
-  assert.equal(worker.port, 8800 + portOffset);
+  assert.equal(worker.port, 8821 + portOffset);
 });
 
 test('registers native session sync as an optional local service with an isolated database target', () => {

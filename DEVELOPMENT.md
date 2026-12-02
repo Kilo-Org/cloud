@@ -213,6 +213,7 @@ When the Stripe CLI is installed, the command also starts the Stripe webhook for
 
 The local STS broker, UTS issuer and revocation feed listen on `localhost:8825`,
 `localhost:8800` and `localhost:8801`. The synthetic manager listens on port `8826`.
+Session Ingest uses `localhost:8821` so it can run alongside the UTS issuer.
 These identity ports are fixed, even when the application and its service ports
 use an offset. Stop another local identity stack before starting a different
 worktree. Do not point a local client at a hosted issuer to resolve a port conflict.

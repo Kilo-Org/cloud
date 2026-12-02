@@ -66,7 +66,7 @@ describe('e2e port resolution', () => {
       LOCAL_BACKEND_ORIGIN: 'http://localhost:3000',
       VITE_CLOUD_AGENT_WS_URL: 'ws://localhost:8794',
       VITE_KILO_API_BASE_URL: 'http://localhost:3000',
-      VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8800',
+      VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8821',
     });
   });
 
@@ -76,7 +76,7 @@ describe('e2e port resolution', () => {
         VITE_CLOUD_AGENT_WS_URL: 'wss://example.test',
         VITE_KILO_API_BASE_URL: 'https://example.test',
       })
-    ).toStrictEqual({ VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8800' });
+    ).toStrictEqual({ VITE_SESSION_INGEST_WS_URL: 'ws://localhost:8821' });
   });
 });
 

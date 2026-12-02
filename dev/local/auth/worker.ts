@@ -151,6 +151,14 @@ export function renderLocalWorker(directory: string, portOffset: number, service
     else if (host === 'git-token-service.kilosessions.ai') vars[key] = servicePort('git-token-service');
     else delete vars[key];
   }
+  if (service === 'kilo-mcp') vars.WEB_BASE_URL = web;
+  if (service === 'security-sync') vars.BACKEND_API_URL = web;
+  if (service === 'security-auto-analysis') {
+    vars.KILOCODE_BACKEND_BASE_URL = web;
+    vars.SESSION_INGEST_WORKER_URL = servicePort('session-ingest');
+    vars.SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL = web;
+    vars.SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL = origin;
+  }
   if (service === 'uts') {
     const { d: _private, ...publicKey } = localWebJwk();
     vars.KILO_WEB_CLIENT_JWKS = JSON.stringify({ keys: [publicKey] });

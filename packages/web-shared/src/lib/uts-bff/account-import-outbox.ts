@@ -233,7 +233,11 @@ export type UtsImportConflict =
   | Exclude<RemoteRefusal, 'stale' | 'deleted'>
   | 'needs_reconciliation';
 export type UtsImportSettlement =
-  | { status: 'completed'; reason: 'imported' | 'already_imported'; sourceVersion?: number }
+  | {
+      status: 'completed';
+      reason: 'imported' | 'already_imported' | 'authority_reconciliation_required';
+      sourceVersion?: number;
+    }
   | { status: 'deleted'; reason: 'deleted' | 'account_missing' | 'account_deleted' }
   | { status: 'conflict'; reason: UtsImportConflict }
   | { status: 'refused'; reason: SourceRefusal }
@@ -250,16 +254,14 @@ export type UtsImportSettlement =
         | 'work_budget'
         | 'throttled'
         | 'unexpected_reply'
-        | 'authority_version_advanced'
         | 'sender_unavailable';
       retryMs: number;
     };
 
-export const reconcileUtsImport: UtsImportSettlement = {
-  status: 'pending',
-  reason: 'authority_version_advanced',
-  retryMs: 30_000,
-};
+export const importAuthorityGap = {
+  status: 'completed',
+  reason: 'authority_reconciliation_required',
+} as const satisfies UtsImportSettlement;
 
 function afterMs(ms: number) {
   return sql`${clock} + (${ms} * interval '1 millisecond')`;
@@ -289,7 +291,7 @@ export async function settleUtsImport(
     if (decision.status === 'completed' && decision.sourceVersion !== undefined) {
       const versions = await readLockedImportVersions(tx, [claim.userId]);
       if ((versions.get(claim.userId) ?? 0) > decision.sourceVersion)
-        settlement = reconcileUtsImport;
+        settlement = importAuthorityGap;
     }
 
     const readmit = settlement.status === 'refused' ? outbox.signaled_during_claim : sql`false`;

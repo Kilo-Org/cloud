@@ -51,7 +51,7 @@ export type UtsBulkSend = (
     admitted?: readonly number[]
   ) => Promise<number | null | 'fence'>,
   deadline: AbortSignal,
-  canReserve?: () => Promise<boolean>
+  canReserve?: () => Promise<boolean | 'fence'>
 ) => Promise<UtsBulkDelivery>;
 
 function retryAfterMs(value: string | null): number {
@@ -154,7 +154,9 @@ export function createUtsBulkImportTransport({
     if (budget.aborted || performance.now() >= preparedUntil) return { kind: 'not_started' };
     let admitted: number[] | undefined;
     if (admissions?.length) {
-      if (canReserve && !(await canReserve())) return { kind: 'not_started' };
+      const reservation = await canReserve?.();
+      if (reservation === 'fence') return { kind: 'fenced' };
+      if (reservation === false) return { kind: 'not_started' };
       if (budget.aborted || performance.now() >= preparedUntil) return { kind: 'not_started' };
       const signal = AbortSignal.any([budget, AbortSignal.timeout(HTTP_BUDGET_MS)]);
       try {

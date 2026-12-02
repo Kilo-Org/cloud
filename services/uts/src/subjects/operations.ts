@@ -129,7 +129,11 @@ export type ImportResult =
   | AccountImportAnswer
   | { outcome: 'invalid_request' }
   | { outcome: 'not_ready' }
-  | { outcome: 'unavailable'; retryAfterSeconds: number; rolledBack?: boolean };
+  | {
+      outcome: 'unavailable';
+      retryAfterSeconds: number;
+      writeState?: 'not_started' | 'rolled_back';
+    };
 
 /** Seconds an import waits for the SSO sync it needs. */
 export const SSO_SYNC_RETRY_SECONDS = 60;
@@ -175,8 +179,12 @@ export async function runAccountImport(
       })
     );
     switch (row.outcome) {
-      case 'unavailable':
-        return { outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS };
+      case 'write_not_started':
+        return {
+          outcome: 'unavailable',
+          retryAfterSeconds: RETRY_AFTER_SECONDS,
+          writeState: 'not_started',
+        };
       case 'imported':
       case 'already_imported':
         return { outcome: row.outcome, account_id: request.app_user_id };
@@ -223,12 +231,14 @@ export async function runAccountImport(
       : {
           outcome: 'unavailable',
           retryAfterSeconds: failure.retryAfterSeconds,
-          rolledBack:
+          writeState:
             error instanceof IdentityStoreError &&
             (error.sqlState === '40001' ||
               error.sqlState === '40P01' ||
               error.sqlState === '55P03' ||
-              error.sqlState === '57014'),
+              error.sqlState === '57014')
+              ? 'rolled_back'
+              : undefined,
         };
   }
 }

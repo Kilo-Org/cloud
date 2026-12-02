@@ -212,9 +212,9 @@ it('reconciles parked work only through an authenticated operator and reports co
           .values({ stream: 'user', subject: userId, source_version: receipt.sourceVersion + 1 });
         return Response.json({ kind: 'present', receipt });
       });
-      await expect(reconcile()).resolves.toEqual({ outcome: 'requeued' });
+      await expect(reconcile()).resolves.toEqual({ outcome: 'authority_reconciliation_required' });
       expect(await db.select().from(outbox).where(subject)).toMatchObject([
-        { status: 'pending', last_outcome: 'authority_version_advanced' },
+        { status: 'completed', last_outcome: 'authority_reconciliation_required' },
       ]);
 
       await db

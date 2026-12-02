@@ -14,7 +14,7 @@ import type { UtsBulkImportRun } from './account-import-config';
 import {
   encodeUtsBulkDispatch,
   hasUtsBulkDispatch,
-  reconcileUtsImport,
+  importAuthorityGap,
   type UtsImportSettlement,
 } from './account-import-outbox';
 import type { UtsBulkAdmission } from './account-import-bulk-transport';
@@ -288,7 +288,7 @@ export async function reserveUtsBulkDispatch(
   run: UtsBulkRunFence,
   claims: readonly UtsBulkClaim[],
   authorityVersions?: readonly (ImportAuthorityFence | undefined)[],
-  admissions: readonly UtsBulkAdmission[] = []
+  admissions: readonly UtsBulkAdmission[] | null = []
 ): Promise<UtsBulkPermit> {
   if (
     run.mode !== 'all' ||
@@ -301,9 +301,10 @@ export async function reserveUtsBulkDispatch(
     if (!(await lockUtsBulkOwner(tx, owner))) return { kind: 'stopped' };
     if (
       webAuthorityAdmissionEnabled() &&
-      (!authorityVersions?.every(
-        (item, index): item is ImportAuthorityFence => item?.subject === claims[index].userId
-      ) ||
+      (authorityVersions?.length !== claims.length ||
+        !authorityVersions.every(
+          (item, index): item is ImportAuthorityFence => item?.subject === claims[index].userId
+        ) ||
         !(await holdsMatchImportVersions(tx, authorityVersions)))
     )
       return { kind: 'fence' };
@@ -326,6 +327,8 @@ export async function reserveUtsBulkDispatch(
       ORDER BY q.subject_key FOR NO KEY UPDATE OF q SKIP LOCKED
     `);
     if (rows.length !== claims.length) return { kind: 'stopped' };
+    // A reservation changes receiver state but must not charge the credential-start permit.
+    if (admissions === null) return { kind: 'granted' };
     const [ready] = await tx
       .select({
         wait: sql<number>`GREATEST(0, CEIL(EXTRACT(epoch FROM
@@ -392,7 +395,7 @@ export async function settleUtsBulkAccounts(
           decision.status === 'completed' &&
           decision.sourceVersion !== undefined &&
           (current?.get(claim.userId) ?? 0) > decision.sourceVersion
-            ? reconcileUtsImport
+            ? importAuthorityGap
             : decision;
         return sql`(
       ${claim.subjectKey}::text, ${claim.userId}::text, ${claim.claimId}::uuid, ${claim.attempts}::integer,

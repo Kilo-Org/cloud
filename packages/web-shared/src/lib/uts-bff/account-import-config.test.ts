@@ -65,10 +65,7 @@ it('keeps dry-run send-free and never widens a canary with an all sender', () =>
     scan: { mode: 'canary', scan: 'initial', userId: 'fixture' },
     drain: null,
   });
-  expect(utsAccountImportConfig({ ...env, UTS_ACCOUNT_IMPORT_DRAIN: 'canary' })).toEqual({
-    scan: null,
-    drain: { mode: 'canary', userId: 'fixture' },
-  });
+  expect(utsAccountImportConfig({ ...env, UTS_ACCOUNT_IMPORT_DRAIN: 'canary' })).toEqual(off);
 });
 
 it('requires active deletion scrubbing for live scan or dispatch but not dry-run', () => {
@@ -102,6 +99,6 @@ it('requires the independent batch selector and does not fall back on partial al
   });
   expect(utsAccountImportConfig({ ...env, UTS_ACCOUNT_IMPORT_BATCH_WEB: 'off' })).toEqual({
     scan: { mode: 'all', scan: 'fixture' },
-    drain: { mode: 'all' },
+    drain: null,
   });
 });

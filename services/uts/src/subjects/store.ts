@@ -21,7 +21,7 @@ import {
   UTS_EXACT_MAILBOX_REPLAY,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import type { IdentityStore } from '../db/client';
+import { IdentityStoreError, type IdentityStore } from '../db/client';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 
@@ -76,7 +76,7 @@ export type ImportRow =
         | 'replayed_mailbox';
     }
   | { outcome: 'retry_later'; error: 'sso_connection_unknown' }
-  | { outcome: 'unavailable' }
+  | { outcome: 'write_not_started' }
   | { outcome: 'not_ready' }
   | {
       outcome: 'refused';
@@ -324,59 +324,65 @@ export function identityStoreSubjects(
       replayMode,
       enrollment,
     }) {
-      // The bulk import statement admits only its baseline providers plus the configured
-      // additions (`0032_bulk_import_readiness.sql`). Decide that before continuity probing, so a
-      // tagged provider outside the allowlist never reads sign-in secrets; the mutating importer
-      // runs only when this list agrees with the statement's own allowlist.
-      if (
-        additionalBulkProviders !== undefined &&
-        request.verified_identities.some(
-          identity =>
-            !Object.hasOwn(BULK_BASE_PROVIDERS, identity.provider) &&
-            !additionalBulkProviders.includes(identity.provider)
-        )
-      ) {
-        const readiness = await one(
-          'SELECT uts.bulk_import_ready($1, false) AS ready',
-          [environment],
-          ReadinessRowSchema
-        );
-        return readiness.ready
-          ? { outcome: 'refused', error: 'unsupported_provider' }
-          : { outcome: 'not_ready' };
-      }
-      // The enrollment reservation permits the import. Check it before provider
-      // continuity I/O, so an unreserved or expired batch item is refused without
-      // reading sign-in secrets; the import transaction rechecks it.
-      if (enrollment !== undefined) {
-        const permit =
-          additionalBulkProviders === undefined
-            ? undefined
-            : await one(
-                'SELECT uts.web_authority_import_permit($1, $2, $3, $4, $5) AS admitted',
-                [
-                  environment,
-                  request.app_user_id,
-                  enrollment.epoch,
-                  request.source_version,
-                  enrollment.snapshotDigest,
-                ],
-                PermitRowSchema
-              );
-        if (permit?.admitted !== true)
-          return { outcome: 'refused', error: 'enrollment_not_admitted' };
-      }
-      // Only the route-validated exact mailbox replay may omit a provider mailbox here; SQL 0035
-      // still attests the inbox and strongest evidence. Any other replay keeps the ordinary proof.
-      const admission = continuity
-        ? await continuity.admits(
-            request,
-            replayMode === UTS_EXACT_MAILBOX_REPLAY ? { exactMailboxReplay: true } : undefined
+      try {
+        // The bulk import statement admits only its baseline providers plus the configured
+        // additions (`0032_bulk_import_readiness.sql`). Decide that before continuity probing, so a
+        // tagged provider outside the allowlist never reads sign-in secrets; the mutating importer
+        // runs only when this list agrees with the statement's own allowlist.
+        if (
+          additionalBulkProviders !== undefined &&
+          request.verified_identities.some(
+            identity =>
+              !Object.hasOwn(BULK_BASE_PROVIDERS, identity.provider) &&
+              !additionalBulkProviders.includes(identity.provider)
           )
-        : 'admitted';
-      if (admission === 'unavailable') return { outcome: 'unavailable' };
-      if (admission === 'refused')
-        return { outcome: 'refused', error: 'provider_continuity_mismatch' };
+        ) {
+          const readiness = await one(
+            'SELECT uts.bulk_import_ready($1, false) AS ready',
+            [environment],
+            ReadinessRowSchema
+          );
+          return readiness.ready
+            ? { outcome: 'refused', error: 'unsupported_provider' }
+            : { outcome: 'not_ready' };
+        }
+        // The enrollment reservation permits the import. Check it before provider
+        // continuity I/O, so an unreserved or expired batch item is refused without
+        // reading sign-in secrets; the import transaction rechecks it.
+        if (enrollment !== undefined) {
+          const permit =
+            additionalBulkProviders === undefined
+              ? undefined
+              : await one(
+                  'SELECT uts.web_authority_import_permit($1, $2, $3, $4, $5) AS admitted',
+                  [
+                    environment,
+                    request.app_user_id,
+                    enrollment.epoch,
+                    request.source_version,
+                    enrollment.snapshotDigest,
+                  ],
+                  PermitRowSchema
+                );
+          if (permit?.admitted !== true)
+            return { outcome: 'refused', error: 'enrollment_not_admitted' };
+        }
+        // Only the route-validated exact mailbox replay may omit a provider mailbox here; SQL 0035
+        // still attests the inbox and strongest evidence. Any other replay keeps the ordinary proof.
+        const admission = continuity
+          ? await continuity.admits(
+              request,
+              replayMode === UTS_EXACT_MAILBOX_REPLAY ? { exactMailboxReplay: true } : undefined
+            )
+          : 'admitted';
+        if (admission === 'unavailable') return { outcome: 'write_not_started' };
+        if (admission === 'refused')
+          return { outcome: 'refused', error: 'provider_continuity_mismatch' };
+      } catch (error) {
+        if (error instanceof IdentityStoreError && error.failure === 'retryable')
+          return { outcome: 'write_not_started' };
+        throw error;
+      }
       const values: unknown[] = [
         environment,
         workload,

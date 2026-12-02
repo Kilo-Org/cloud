@@ -369,6 +369,34 @@ it('reports an unknown outcome when the connection fails after the import commit
   expect(await present([account])).toEqual([account.app_user_id]);
 });
 
+it('reports an unstarted import during a provider continuity outage and accepts the same retry after recovery', async () => {
+  await pulse();
+  const [account] = await admitted([snapshot()]);
+  const bulk = bulkReadinessDeps(cohortEnvironment([account]), config, context, {
+    ...continuity,
+    admits: async () => 'unavailable',
+  });
+  expect(
+    await route(
+      await signedBody(path, JSON.stringify({ accounts: [account] }), UTS_ACCOUNT_IMPORT_SCOPE),
+      { ...deps, bulk }
+    )
+  ).toMatchObject({
+    status: 200,
+    body: {
+      results: [
+        { app_user_id: account.app_user_id, outcome: 'retry_later', error: 'item_not_started' },
+      ],
+    },
+  });
+  expect(await present([account])).toEqual([]);
+  expect(await batch([account])).toMatchObject({
+    status: 200,
+    body: { results: [{ app_user_id: account.app_user_id, outcome: 'imported' }] },
+  });
+  expect(await present([account])).toEqual([account.app_user_id]);
+});
+
 it('serves a full-width import receipt to Web and distinguishes a missing record from a disabled route', async () => {
   const item = { ...snapshot(), source_version: 1_790_000_000_001 };
   const [enrolled] = await admitted([item]);

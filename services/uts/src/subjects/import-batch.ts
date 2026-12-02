@@ -85,7 +85,12 @@ export async function handleAccountImportBatch(
           results.push({
             app_user_id: account.app_user_id,
             outcome: 'retry_later',
-            error: result.rolledBack ? 'item_rolled_back' : 'item_unavailable',
+            error:
+              result.writeState === 'not_started'
+                ? 'item_not_started'
+                : result.writeState === 'rolled_back'
+                  ? 'item_rolled_back'
+                  : 'item_unavailable',
           });
           continue;
         }

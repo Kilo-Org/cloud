@@ -3,7 +3,11 @@ import { and, eq, sql } from 'drizzle-orm';
 import { uts_account_import_outbox as outbox } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readUtsImportReceipt } from './account-operator';
-import { encodeUtsBulkDispatch, hasUtsBulkDispatch } from './account-import-outbox';
+import {
+  encodeUtsBulkDispatch,
+  hasUtsBulkDispatch,
+  importAuthorityGap,
+} from './account-import-outbox';
 import { readLockedImportVersions } from './web-authority-admission';
 
 export async function reconcileUtsBulkImport(subject: string) {
@@ -32,15 +36,14 @@ export async function reconcileUtsBulkImport(subject: string) {
     const advanced =
       receipt?.applied &&
       ((await readLockedImportVersions(tx, [subject])).get(subject) ?? 0) > receipt.sourceVersion;
-    const completed = receipt?.applied && !advanced;
     const { rowCount } = await tx
       .update(outbox)
       .set({
-        status: completed ? 'completed' : 'pending',
-        last_outcome: completed
-          ? 'reconciled'
-          : advanced
-            ? 'authority_version_advanced'
+        status: receipt?.applied ? 'completed' : 'pending',
+        last_outcome: advanced
+          ? importAuthorityGap.reason
+          : receipt?.applied
+            ? 'reconciled'
             : 'reconciled_retry',
         available_at: sql`clock_timestamp()`,
         claim_id: null,
@@ -54,6 +57,9 @@ export async function reconcileUtsBulkImport(subject: string) {
           eq(outbox.attempts, row.attempts)
         )
       );
-    return { outcome: rowCount !== 1 ? 'changed' : completed ? 'completed' : 'requeued' } as const;
+    if (rowCount !== 1) return { outcome: 'changed' } as const;
+    return {
+      outcome: advanced ? importAuthorityGap.reason : receipt?.applied ? 'completed' : 'requeued',
+    } as const;
   });
 }

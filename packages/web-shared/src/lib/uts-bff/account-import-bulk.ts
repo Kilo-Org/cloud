@@ -10,7 +10,11 @@ import type { UtsBulkImportRun } from './account-import-config';
 import { loadUtsAccountSnapshots } from './account-snapshot';
 import { isDeferredUtsImportSource } from './account-import-source';
 import { createUtsImportContinuityReader } from './account-import-provider-registration';
-import { oldestUtsImportSeconds, type UtsImportSettlement } from './account-import-outbox';
+import {
+  importAuthorityGap,
+  oldestUtsImportSeconds,
+  type UtsImportSettlement,
+} from './account-import-outbox';
 import { readUtsBulkProgress, scanUtsBulkPartitionPage } from './account-import-bulk-scan';
 import {
   acquireUtsBulkPartition,
@@ -56,6 +60,7 @@ export async function runUtsBulkImport(
   const counts = {
     claimed_count: 0,
     completed_count: 0,
+    authority_reconciliation_count: 0,
     retry_count: 0,
     throttled_count: 0,
     sender_failure_count: 0,
@@ -127,8 +132,10 @@ export async function runUtsBulkImport(
     const settled = await settleUtsBulkAccounts(owner, decisions);
     counts.cleared_claim_count += decisions.length - settled.length;
     for (const row of settled) {
-      if (row.status === 'completed') counts.completed_count++;
-      else if (row.status === 'pending') {
+      if (row.status === 'completed') {
+        counts.completed_count++;
+        if (row.reason === importAuthorityGap.reason) counts.authority_reconciliation_count++;
+      } else if (row.status === 'pending') {
         if (row.readmitted) counts.readmitted_count++;
         else if (row.reason !== 'work_budget') counts.retry_count++;
       } else if (row.status === 'conflict') counts.conflict_count++;
@@ -253,7 +260,16 @@ export async function runUtsBulkImport(
           );
         },
         deadline,
-        async () => (await readUtsBulkRun(run))?.generation === run.generation
+        async () => {
+          const result = await reserveUtsBulkDispatch(
+            owner,
+            run,
+            chunk.map(item => item.claim),
+            chunk.map(item => item.fence),
+            null
+          );
+          return result.kind === 'fence' ? 'fence' : result.kind === 'granted';
+        }
       );
       if (delivery.kind === 'admission_refused') selected = [];
       // A fence miss on a multi-account chunk retries it one account at a time, so only the
@@ -338,7 +354,9 @@ export async function runUtsBulkImport(
                   : {
                       status: 'pending',
                       reason:
-                        answer.error === 'item_rolled_back' ? 'item_unavailable' : answer.error,
+                        answer.error === 'item_rolled_back' || answer.error === 'item_not_started'
+                          ? 'item_unavailable'
+                          : answer.error,
                       retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
                     };
               break;

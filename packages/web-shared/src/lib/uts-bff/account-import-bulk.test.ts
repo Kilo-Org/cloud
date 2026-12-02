@@ -1242,7 +1242,7 @@ it.each(['lost_reply', 'stale', 'item_unavailable'] as const)(
   }
 );
 
-it.each(['mint', 'admission', 'definitive_refusal'] as const)(
+it.each(['mint', 'admission', 'definitive_refusal', 'provider_outage'] as const)(
   'does not park previous non-dispatching claims on %s',
   async stage => {
     const restore = enableAdmission();
@@ -1261,7 +1261,11 @@ it.each(['mint', 'admission', 'definitive_refusal'] as const)(
           });
         }
         return Response.json({
-          results: [{ app_user_id: ids[0], outcome: 'refused', error: 'enrollment_not_admitted' }],
+          results: [
+            stage === 'provider_outage'
+              ? { app_user_id: ids[0], outcome: 'retry_later', error: 'item_not_started' }
+              : { app_user_id: ids[0], outcome: 'refused', error: 'enrollment_not_admitted' },
+          ],
         });
       });
       const send = createUtsBulkImportTransport({
@@ -1272,7 +1276,7 @@ it.each(['mint', 'admission', 'definitive_refusal'] as const)(
         },
         fetchImpl,
       });
-      const credentialCount = stage === 'definitive_refusal' ? 1 : 0;
+      const credentialCount = stage === 'definitive_refusal' || stage === 'provider_outage' ? 1 : 0;
       expect(await runUtsBulkImport(live, send, deadline())).toMatchObject({
         conflict_count: 0,
         dispatch_request_count: credentialCount,
@@ -1283,6 +1287,46 @@ it.each(['mint', 'admission', 'definitive_refusal'] as const)(
       expect(row.last_outcome).not.toMatch(/^dispatch:/);
     } finally {
       restore.restore();
+    }
+  }
+);
+
+it.each(['passkey', 'claim'])(
+  'does not write a UTS reservation after the %s changes during mint',
+  async changed => {
+    const restore = enableAdmission();
+    try {
+      await prepareEnrolledBulk();
+      await db.insert(passkeyCredentials).values({
+        kilo_user_id: ids[0],
+        credential_id: `fixture-${randomUUID()}`,
+        public_key: 'fixture-key',
+        sign_count: 0,
+        device_type: 'singleDevice',
+      });
+      const fetchImpl = jest.fn();
+      const send = createUtsBulkImportTransport({
+        issuer: 'http://127.0.0.1:1',
+        mint: async () => {
+          if (changed === 'passkey') {
+            await db
+              .update(passkeyCredentials)
+              .set({ sign_count: 1 })
+              .where(eq(passkeyCredentials.kilo_user_id, ids[0]));
+          } else {
+            await db.transaction(tx => scrubUtsAccountImport(tx, ids[0]));
+          }
+          return 'fixture';
+        },
+        fetchImpl,
+      });
+      expect(await runUtsBulkImport(live, send, deadline())).toMatchObject({
+        dispatch_request_count: 0,
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      restore.restore();
+      await db.delete(passkeyCredentials).where(eq(passkeyCredentials.kilo_user_id, ids[0]));
     }
   }
 );
@@ -1353,7 +1397,7 @@ it.each(['direct', 'parent'] as const)(
   }
 );
 
-it('keeps a committed import queued when its Web source advances in flight', async () => {
+it('records creation and hands off authority when the Web source advances in flight', async () => {
   const restore = jest.replaceProperty(process, 'env', {
     ...process.env,
     UTS_WEB_AUTHORITY_SCRUB: 'on',
@@ -1386,16 +1430,17 @@ it('keeps a committed import queued when its Web source advances in flight', asy
     expect(
       await runUtsBulkImport(live, send, AbortSignal.any([stop.signal, deadline()]))
     ).toMatchObject({
-      completed_count: 0,
-      retry_count: 1,
-      drainRefusals: { authority_version_advanced: 1 },
+      completed_count: 1,
+      retry_count: 0,
+      authority_reconciliation_count: 1,
     });
     const [row] = await db.select().from(outbox).where(eq(outbox.user_id, ids[0]));
     expect(row).toMatchObject({
-      status: 'pending',
-      last_outcome: 'authority_version_advanced',
+      status: 'completed',
+      last_outcome: 'authority_reconciliation_required',
       claim_id: null,
     });
+    expect(await db.transaction(tx => admitUtsImportPage(tx, subjects))).toBe(0);
   } finally {
     restore.restore();
   }

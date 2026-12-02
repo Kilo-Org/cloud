@@ -9,7 +9,7 @@ This revision does not register a Vercel schedule. Add the `GET /api/cron/uts-ac
 | Control | Off by default | Enabled behavior |
 |---|---|---|
 | `UTS_ACCOUNT_IMPORT_BACKFILL` | Unset or `off` | `dry-run` reads and classifies without queueing or sending; `canary` considers the single pinned account; `all` scans bounded pages in indexed Web numeric account order. |
-| `UTS_ACCOUNT_IMPORT_DRAIN` | Unset or `off` | `canary` dispatches only the pinned account. `all` can dispatch only after UTS gives a positive authority readiness response for that cycle. Dry-run suppresses dispatch; a canary backfill never opens an `all` sender. |
+| `UTS_ACCOUNT_IMPORT_DRAIN` | Unset or `off` | `all` selects batch dispatch only when `UTS_ACCOUNT_IMPORT_BATCH_WEB=on`, the backfill is `all`, and UTS gives a positive authority readiness response for that cycle. `canary` does not enable cron dispatch. |
 | `UTS_ACCOUNT_IMPORT_RECORD_PROOF` | Unset or `off` | `on` records sanitized observations after the response for legacy OAuth sign-ins and links. It does not enqueue. |
 | `UTS_ACCOUNT_IMPORT_LAZY` | Unset or `off` | `on` adds accepted legacy Web sign-ins and links to the durable queue, only with `UTS_ACCOUNT_IMPORT_SCRUB=on`. Leave the scrub gate on after first admission, including when lazy admission is paused. |
 | `UTS_ACCOUNT_IMPORT_CANARY_ID` | No cohort | Set the one approved account in secure runtime configuration; a missing or invalid pin disables the cron's canary configuration. Never log or commit the pin. |
@@ -21,7 +21,9 @@ Pause dispatch first, then pause the scan or other producers. An in-flight send 
 
 When Web authority holds are enabled, the cron's single-account drain is disabled. The batch sender sends credentials only for accounts the receiver admits. A checkpoint for an account already in UTS is not permission to create it again; new-account import requires a finalized bootstrap.
 
-For `needs_reconciliation`, use the Web superadmin procedure `admin.utsAccount.reconcileBulkImport` with the account ID after its claim window expires. A matching applied receipt completes the import unless the Web authority version advanced, in which case the procedure requeues it. A different applied receipt or an unavailable receiver leaves the work parked. Do not replace or send the snapshot manually.
+For `needs_reconciliation`, use the Web superadmin procedure `admin.utsAccount.reconcileBulkImport` with the account ID after its claim window expires. A matching applied receipt completes creation. A different applied receipt or an unavailable receiver leaves the work parked. Do not replace or send the snapshot manually.
+
+Treat `authority_reconciliation_required` on a completed import as an authority issue, not a pending creation. Review the subject’s Web authority outbox and held intents; settle those through the authority drain and verify the current UTS checkpoint. If the checkpoint still disagrees, investigate the missing authority change without reopening the creation row. The bulk sender counts these handoffs separately in `authority_reconciliation_count`.
 
 An unresolved provider receipt defers export from the primary. If its observation deadline passes without a usable assertion, import cannot reuse that method’s older mailbox proof. When receipts overlap within the bounded provider window, a withdrawal wins over an affirmative assertion; a later unambiguous observation can restore eligibility. Neither action removes the sign-in method. Enable proof recording or lazy import only after paired mailbox correction is qualified for a previous proof that already reached UTS.
 

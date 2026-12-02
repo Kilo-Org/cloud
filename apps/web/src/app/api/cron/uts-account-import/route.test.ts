@@ -1,6 +1,9 @@
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createUtsAccountImportCron } from '@/lib/uts-account-import-cron';
-import type { UtsImportConfig } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import {
+  utsAccountImportConfig,
+  type UtsImportConfig,
+} from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { scanUtsAccountPages } from '@kilocode/web-shared/lib/uts-bff/account-import-scan';
 import { drainUtsAccounts } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
 import { runUtsBulkImport } from '@kilocode/web-shared/lib/uts-bff/account-import-bulk';
@@ -82,6 +85,35 @@ it('short-circuits when off, including before secret access or telemetry', async
     log.mockRestore();
   }
 });
+
+it.each(['all', 'canary'])(
+  'does not renew readiness for a disabled single %s drain',
+  async drain => {
+    const get = createUtsAccountImportCron({
+      config: () =>
+        utsAccountImportConfig({
+          NODE_ENV: 'production',
+          VERCEL: '1',
+          VERCEL_ENV: 'production',
+          VERCEL_TARGET_ENV: 'production',
+          UTS_ACCOUNT_IMPORT_SCRUB: 'on',
+          UTS_WEB_AUTHORITY_SCRUB: 'on',
+          UTS_WEB_AUTHORITY_OUTBOX: 'on',
+          UTS_WEB_AUTHORITY_HOLD: 'on',
+          UTS_WEB_ORGANIZATION_AUTHORITY_HOLD: 'on',
+          UTS_WEB_AUTHORITY_HEARTBEAT: 'on',
+          UTS_ACCOUNT_IMPORT_DRAIN: drain,
+          UTS_ACCOUNT_IMPORT_CANARY_ID: 'fixture',
+        }),
+      authorityReady,
+      send: jest.fn(),
+      sendBulk,
+    });
+    expect((await get(request(validAuthorization))).status).toBe(204);
+    expect(authorityReady).not.toHaveBeenCalled();
+    expect(drainUtsAccounts).not.toHaveBeenCalled();
+  }
+);
 
 it('does not claim any broad drain work while receiver readiness is absent', async () => {
   config.mockReturnValue({ scan: null, drain: { mode: 'all' } });

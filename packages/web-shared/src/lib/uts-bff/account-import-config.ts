@@ -60,7 +60,7 @@ export function utsAccountImportConfig(
     cohort.success && !cohort.data.app_user_id.startsWith('uts_')
       ? { mode: 'canary' as const, userId: cohort.data.app_user_id }
       : null;
-  if (canary === null && (backfill === 'canary' || sender === 'canary')) return off;
+  if (canary === null && backfill === 'canary') return off;
 
   const scan: UtsImportScan | null =
     backfill === 'off'
@@ -68,14 +68,5 @@ export function utsAccountImportConfig(
       : backfill === 'canary'
         ? canary && { ...canary, scan: scanName }
         : { mode: backfill, scan: scanName };
-  // Dry-run never sends. A canary scan must not accidentally drain the wider shared queue.
-  const drain =
-    backfill === 'dry-run' || sender === 'off'
-      ? null
-      : sender === 'canary'
-        ? canary
-        : backfill === 'canary'
-          ? null
-          : { mode: 'all' as const };
-  return { scan, drain };
+  return { ...off, scan };
 }

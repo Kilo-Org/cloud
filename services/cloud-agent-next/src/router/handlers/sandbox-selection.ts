@@ -39,8 +39,14 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
       });
     }
     const userId = scopedUserId ?? ctx.userId;
-    if (input.kilocodeOrganizationId) {
-      await assertOrganizationMembership(getPgDb(ctx.env), userId, input.kilocodeOrganizationId);
+    // A scoped read uses the verified canonical tenant everywhere; owner lookups match it
+    // case-sensitively. Legacy callers keep their input unchanged.
+    const organizationId =
+      scopedUserId === undefined
+        ? input.kilocodeOrganizationId
+        : ctx.utsAllocationOffersOrganizationId;
+    if (organizationId) {
+      await assertOrganizationMembership(getPgDb(ctx.env), userId, organizationId);
     }
     const owner = { userId, orgId: organizationId };
     const readiness = await resolveVercelSelectionReadiness(

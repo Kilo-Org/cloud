@@ -20,6 +20,7 @@ export const BOT_LAUNCH_CONSUMED_KEY = 'bot_launch_consumed';
 const RESERVATION = 'bot_runtime_reservation';
 const LEASE = 'bot_runtime_lease';
 const STOP = 'bot_runtime_stop';
+const LOCAL_STOP = 'bot_local_stop';
 const RENEWAL_WINDOW_SECONDS = 60;
 
 export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessionId: string) {
@@ -42,15 +43,23 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     return { reservation: binding.data, lease: delegation.data };
   }
 
-  async function stop(cancelLocalWork: () => Promise<void>): Promise<boolean> {
-    const [saved, status] = await Promise.all([
+  async function stop(
+    cancelLocalWork: (workspaceCancellationPending: boolean) => Promise<boolean>
+  ): Promise<boolean> {
+    const [saved, status, localStatus] = await Promise.all([
       ctx.storage.get(RESERVATION),
       ctx.storage.get(STOP),
+      ctx.storage.get(LOCAL_STOP),
     ]);
-    if (saved === undefined || status === 'revoked') return true;
+    if (saved === undefined) return true;
     const reservation = botReservationSchema.parse(saved);
     if (status === undefined) await ctx.storage.put(STOP, 'pending');
-    await cancelLocalWork();
+    let localStopped = localStatus === 'confirmed';
+    if (!localStopped) {
+      localStopped = await cancelLocalWork(localStatus === 'workspace-pending');
+      if (localStopped) await ctx.storage.put(LOCAL_STOP, 'confirmed');
+    }
+    if (status === 'revoked') return localStopped;
     try {
       await revokeBotRuntime(env, ctx, reservation.sessionId);
     } catch (error) {
@@ -59,7 +68,11 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     }
     await ctx.storage.delete(LEASE);
     await ctx.storage.put(STOP, 'revoked');
-    return true;
+    return localStopped;
+  }
+
+  async function recordPendingWorkspaceCancellation(): Promise<void> {
+    await ctx.storage.put(LOCAL_STOP, 'workspace-pending');
   }
 
   async function reserve(
@@ -197,5 +210,14 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     return (await ctx.storage.get(RESERVATION)) !== undefined;
   }
 
-  return { read, reserve, getToken, matches, stop, isStopped, hasReservation };
+  return {
+    read,
+    reserve,
+    getToken,
+    matches,
+    stop,
+    isStopped,
+    hasReservation,
+    recordPendingWorkspaceCancellation,
+  };
 }

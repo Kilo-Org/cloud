@@ -356,6 +356,7 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
 
     const cancelLocalWork = vi.fn(async () => {
       expect(await runtime.isStopped()).toBe(true);
+      return true;
     });
     active.revokeStatus = 503;
     await expect(runtime.stop(cancelLocalWork)).resolves.toBe(false);
@@ -369,7 +370,7 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     await expect(runtime.stop(cancelLocalWork)).resolves.toBe(true);
     await expect(runtime.stop(cancelLocalWork)).resolves.toBe(true);
     expect(active.revokes).toBe(2);
-    expect(cancelLocalWork).toHaveBeenCalledTimes(2);
+    expect(cancelLocalWork).toHaveBeenCalledTimes(1);
     expect((await request('prepareSession', token, prepareBody)).status).toBe(403);
   });
 

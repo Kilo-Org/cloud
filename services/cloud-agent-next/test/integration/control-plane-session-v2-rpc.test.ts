@@ -1389,7 +1389,9 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     });
   });
 
-  it.each([false, true])('requires a durable bot Stop receipt (issued=%s)', async issued => {
+  const botStopPhases = ['reserved', 'accepted', 'preparing'];
+  it.each(botStopPhases)('requires a durable bot Stop receipt (%s)', async phase => {
+    const issued = phase !== 'reserved';
     const sessionId = newSessionId();
     const delegationId = sessionId.slice('workspace_'.length);
     const stub = sessions.getByName(sessionId);
@@ -1427,7 +1429,8 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       expect(init?.body).toBe(JSON.stringify({ delegation_id: delegationId }));
       return new Response(null, { status: 204 });
     });
-    stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    if (phase !== 'preparing')
+      stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
     await runInDurableObject(stub, async (instance, state) => {
       const { STS, ENVIRONMENT, SESSION_INGEST } = instance.env;
       const rows = new Set(issued ? [] : [ownership.sessionId]);
@@ -1512,10 +1515,31 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           return;
         }
         const peer = new FakeSandboxPeer();
-        peer.prepareView = peer.view('ready');
+        peer.prepareView = peer.view(phase === 'preparing' ? 'preparing' : 'ready');
         instance.sandboxPeerFor = () => peer;
         const live = promptPayload(messageId());
         await expect(instance.send(live)).resolves.toEqual({ type: 'ok' });
+        if (phase === 'preparing') {
+          peer.cancelWorkspaceError = new Error('Sandbox cancellation unavailable');
+          await expect(instance.stop()).resolves.toEqual({ state: 'workspace-stop-retry' });
+          expect(await instance.getSession()).toMatchObject({
+            messages: [{ messageId: live.messageId, state: 'cancelled' }],
+          });
+          expect(stopRequest).toHaveBeenCalledTimes(1);
+          const attempts = peer.cancelWorkspaceCalls.length;
+          expect(attempts).toBeGreaterThan(0);
+          peer.stopEpoch = 1;
+          peer.stopAt = Date.now();
+          peer.workspacePreparing = false;
+          peer.prepareView = { state: 'unknown' };
+          peer.cancelWorkspaceError = null;
+          await expect(instance.stop()).resolves.toEqual({ interrupted: false });
+          expect(peer.cancelWorkspaceCalls).toHaveLength(attempts + 1);
+          await expect(instance.stop()).resolves.toEqual({ interrupted: false });
+          expect(peer.cancelWorkspaceCalls).toHaveLength(attempts + 1);
+          expect(stopRequest).toHaveBeenCalledTimes(1);
+          return;
+        }
         expect(await instance.getSession()).toMatchObject({
           messages: [{ messageId: live.messageId, state: 'accepted' }],
         });

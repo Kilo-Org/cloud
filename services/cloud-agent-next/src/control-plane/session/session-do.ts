@@ -2300,16 +2300,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     { interrupted: boolean } | { state: 'workspace-stop-retry' }
   > {
     let interrupted = false;
-    const revoked = await this.botRuntime.stop(async () => {
-      const result = await this.stopRegisteredWork(true);
-      interrupted = 'interrupted' in result && result.interrupted;
+    const stopped = await this.botRuntime.stop(async workspaceCancellationPending => {
+      const result = await this.stopRegisteredWork({ workspaceCancellationPending });
+      if ('state' in result) return false;
+      interrupted = result.interrupted;
+      return true;
     });
-    return revoked ? { interrupted } : { state: 'workspace-stop-retry' };
+    return stopped ? { interrupted } : { state: 'workspace-stop-retry' };
   }
 
-  private async stopRegisteredWork(
-    bot = false
-  ): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
+  private async stopRegisteredWork(bot?: {
+    workspaceCancellationPending: boolean;
+  }): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
     if (this.registration === null) return { interrupted: false };
     const open = openMessages(this.messages).map(m => m.messageId);
     this.worktreeChanges.markInterrupted();
@@ -2332,11 +2334,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.route.state === 'preparing' ||
         status.workspacePreparing ||
         openMessages(this.messages).some(message => message.createdAt > status.workspaceStopAt);
-      if (!newerWork) return { interrupted: open.length > 0 };
+      if (!newerWork && !bot?.workspaceCancellationPending) {
+        return { interrupted: open.length > 0 };
+      }
     }
     const workspacePreparing =
-      this.route.state === 'preparing' || status?.workspacePreparing === true;
+      bot?.workspaceCancellationPending ||
+      this.route.state === 'preparing' ||
+      status?.workspacePreparing === true;
     if (workspacePreparing) {
+      if (bot && !bot.workspaceCancellationPending) {
+        // The Sandbox may publish a Stop epoch before physical cancellation is confirmed.
+        await this.botRuntime.recordPendingWorkspaceCancellation();
+      }
       const requestedAt = Math.max(Date.now(), this.workspaceStop.at + 1);
       const current = openMessages(this.messages).map(message => message.messageId);
       let result: ControlPlaneCancelWorkspaceResult;
@@ -2349,11 +2359,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           this.sandboxRpcConfig(this.transportPass())
         );
       } catch {
-        if (!bot) return { state: 'workspace-stop-retry' };
-        logger
-          .withFields({ sessionId: this.sessionId })
-          .warn('Sandbox preparation cancellation could not be confirmed after bot Stop');
-        return { interrupted: open.length > 0 };
+        return { state: 'workspace-stop-retry' };
       }
       await this.settleWorkspaceStop(
         result.stopEpoch,

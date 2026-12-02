@@ -535,6 +535,7 @@ const LEGACY_CHILD_REGISTRY_EXPORT_LIMIT = 1_000;
 export type ControlPlaneSendResult =
   | { type: 'ok' }
   | { type: 'session-not-found' }
+  | { type: 'bot-runtime-stopped' }
   | { type: 'queue-full' };
 
 export type RuntimeTokenPreflightOutcome = string | null | { type: 'revoked' };
@@ -1452,7 +1453,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // message; a refusal is a transport error the caller retries, not a create
     // failure code.
     if (sent.type === 'queue-full') throw new Error('Pending message queue is full');
-    if (sent.type === 'session-not-found') {
+    if (sent.type !== 'ok') {
       return createFailure('INTERNAL', 'Session registration failed');
     }
     return this.admissionAck(message.messageId);
@@ -2207,6 +2208,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // A delete queued ahead of this task made the session not-found; do not
       // persist a queued row against wiped storage.
       if (this.registration === null) return { type: 'session-not-found' };
+      if (this.metadata?.auth.botRuntime && (await this.botRuntime.isStopped())) {
+        return { type: 'bot-runtime-stopped' };
+      }
       const admitted = await this.admitMessage(await this.withSessionCallbackContext(parsed));
       return admitted === 'queue-full' ? { type: 'queue-full' } : { type: 'ok' };
     });
@@ -2514,6 +2518,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration === null) return 'not_connected';
     const parsed = controlPlaneAdmitAnswerPayloadSchema.parse(payload);
     return this.enqueue(async () => {
+      if (this.metadata?.auth.botRuntime && (await this.botRuntime.isStopped())) {
+        return 'not_connected';
+      }
       const target = pendingInteractionTarget(parsed.reply);
       const pending = this.hasPendingInteraction(target.collection, target.id);
       const existing = this.messages.find(message => message.messageId === parsed.intent.messageId);
@@ -3769,12 +3776,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * second call finds no registration and does nothing. `release` is retried and
    * a persistent failure aborts before the wipe, so deletion stays retryable.
    */
-  async deleteSession(): Promise<void> {
+  async deleteSession(): Promise<'deleted' | 'revocation-pending'> {
     await this.initialized;
-    await this.enqueue(async () => {
-      if (this.registration === null) return;
+    return this.enqueue(async () => {
+      if (this.registration === null) return 'deleted';
       if (this.metadata?.auth.botRuntime && !(await this.botRuntime.stop())) {
-        throw new Error('Bot runtime revocation unavailable');
+        return 'revocation-pending';
       }
       const peer = this.sandboxPeer();
       if (peer !== null) {
@@ -3793,6 +3800,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       }
       await this.settleWorkspaceAuthorityBeforeDelete();
       await this.tearDownSession();
+      return 'deleted';
     });
   }
 

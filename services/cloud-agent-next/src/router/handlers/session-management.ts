@@ -215,9 +215,16 @@ async function deleteSessionResources(
     }
 
     try {
-      await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      const result = await withDORetry(getStub, stub => stub.deleteSession(), 'deleteSession');
+      if (result === 'revocation-pending') {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'bot_runtime_revocation_pending',
+        });
+      }
       logger.info('Session metadata destroyed');
     } catch (error) {
+      if (error instanceof TRPCError) throw error;
       logger
         .withFields({ error: error instanceof Error ? error.message : String(error) })
         .error('Failed to destroy session metadata');

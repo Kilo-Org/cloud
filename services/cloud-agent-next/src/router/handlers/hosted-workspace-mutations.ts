@@ -399,11 +399,15 @@ async function teardownHostedWorkspaceSession(input: {
   sessionId: HostedWorkspaceSessionId;
 }): Promise<'complete' | 'pending'> {
   try {
-    await withDORetry(
+    const result = await withDORetry(
       () => getSandboxSessionStub(input.env, input.userId, input.sessionId),
       stub => stub.deleteSession(),
       'deleteSession'
     );
+    if (result === 'revocation-pending') {
+      await markReconcilePending(input.db, { rowId: input.rowId });
+      return 'pending';
+    }
     return 'complete';
   } catch (error) {
     const failure = hardTeardownFailure(error);

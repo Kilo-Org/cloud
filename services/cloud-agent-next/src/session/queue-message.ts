@@ -346,6 +346,9 @@ async function queueControlPlaneMessage(
   if (result.type === 'queue-full') {
     throwAdmissionError(pendingQueueFullAdmissionFailure());
   }
+  if (result.type === 'bot-runtime-stopped') {
+    throwAdmissionError({ success: false, code: 'FORBIDDEN', error: 'Bot runtime stopped' });
+  }
   return {
     cloudAgentSessionId: sessionId,
     status: 'started',

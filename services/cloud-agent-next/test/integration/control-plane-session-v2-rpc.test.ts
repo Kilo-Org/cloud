@@ -1486,21 +1486,34 @@ describe('SandboxSessionV2 worker RPC surface', () => {
             success: true,
           });
         }
+        const lateMessage = promptPayload(messageId());
+        const releaseSend = Promise.withResolvers<void>();
+        const delayedSend = issued
+          ? releaseSend.promise.then(() => instance.send(lateMessage))
+          : null;
         await expect(instance.stop()).resolves.toEqual({ state: 'workspace-stop-retry' });
         if (issued) {
           await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({
             state: 'revoked',
           });
           stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
-          await expect(instance.deleteSession()).rejects.toThrow(
-            'Bot runtime revocation unavailable'
-          );
+          await expect(instance.deleteSession()).resolves.toBe('revocation-pending');
+          await expect(instance.send(lateMessage)).resolves.toEqual({
+            type: 'bot-runtime-stopped',
+          });
           expect((await instance.getMetadata())?.identity.sessionId).toBe(sessionId);
           expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
           expect(await state.storage.get('bot_launch_consumed')).toBeUndefined();
         }
         await expect(instance.stop()).resolves.toEqual({ interrupted: false });
         await expect(instance.stop()).resolves.toEqual({ interrupted: false });
+        if (delayedSend !== null) {
+          releaseSend.resolve();
+          await expect(delayedSend).resolves.toEqual({ type: 'bot-runtime-stopped' });
+          await expect(instance.getMessageResult(lateMessage.messageId)).resolves.toEqual({
+            type: 'message-not-found',
+          });
+        }
         await expect(instance.registerSessionFromMetadata(input, ownership)).resolves.toMatchObject(
           {
             success: false,

@@ -66,6 +66,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
   });
   const stub = {
     stop: vi.fn(),
+    deleteSession: vi.fn(),
     kiloRequest: vi.fn().mockResolvedValue({
       ok: true,
       result: {
@@ -121,6 +122,17 @@ beforeEach(() => {
   vi.clearAllMocks();
   access.mockResolvedValue({ kiloSessionId, organizationId: null });
   getPgDb.mockReturnValue(database().db);
+});
+
+it('returns a retryable deletion error while bot runtime revocation is pending', async () => {
+  const { caller, stub } = setup();
+  stub.deleteSession.mockResolvedValueOnce('revocation-pending').mockResolvedValueOnce('deleted');
+
+  await expect(caller.deleteSession({ sessionId })).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'bot_runtime_revocation_pending',
+  });
+  await expect(caller.deleteSession({ sessionId })).resolves.toEqual({ success: true });
 });
 
 describe('interruptSession', () => {

@@ -812,7 +812,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         const r2Key = r2References?.[item_id];
         let itemDataJson = '{}';
         if (!r2Key) itemDataJson = JSON.stringify(item.data);
-        else if (item.type === 'part') {
+        else if (item.type === 'part' && typeof item.data.type === 'string') {
           itemDataJson = item.data.type === 'text' ? '{"type":"text"}' : '{"type":"other"}';
         }
         const itemDataR2Key = r2Key ?? null;

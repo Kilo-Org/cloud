@@ -99,6 +99,7 @@ securityAnalysisResultApi.post('/internal/security-analysis/result', async c => 
       and(
         eq(security_findings.id, findingId),
         eq(security_findings.analysis_status, 'running'),
+        sql`${security_findings.analysis}->>'resultReadAuth' = 'sts'`,
         eq(security_analysis_queue.queue_status, 'running'),
         eq(security_findings.session_id, cloudAgentSessionId),
         eq(security_findings.cli_session_id, kiloSessionId),

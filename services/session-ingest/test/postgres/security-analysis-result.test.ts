@@ -40,12 +40,13 @@ function target(): FixtureTarget {
 }
 const personal = target();
 const organization = target();
+const beforeActivation = target();
 const issuer = STS_ISSUERS.production;
 let client: DrizzleClient | undefined;
 let connectionString: string;
 let bearer: string;
 
-async function seed(fixture: FixtureTarget, org: string | null) {
+async function seed(fixture: FixtureTarget, org: string | null, resultReadAuth?: 'sts') {
   if (!client) throw new Error('Fixture database not ready');
   const owner = { owned_by_organization_id: org, owned_by_user_id: org ? null : actor };
   await client.db.insert(security_findings).values({
@@ -61,7 +62,7 @@ async function seed(fixture: FixtureTarget, org: string | null) {
     analysis_status: 'running',
     session_id: fixture.cloudAgentSessionId,
     cli_session_id: fixture.kiloSessionId,
-    analysis: { triggeredByUserId: actor, analyzedAt: new Date().toISOString() },
+    analysis: { triggeredByUserId: actor, analyzedAt: new Date().toISOString(), resultReadAuth },
   });
   await client.db.insert(security_analysis_queue).values({
     ...owner,
@@ -103,8 +104,9 @@ beforeAll(async () => {
     kilo_user_id: actor,
     role: 'member',
   });
-  await seed(personal, null);
-  await seed(organization, organizationId);
+  await seed(personal, null, 'sts');
+  await seed(organization, organizationId, 'sts');
+  await seed(beforeActivation, null);
   const signer = await testSigner();
   bearer = await signToken(
     signer,
@@ -142,6 +144,12 @@ function request(fixture: FixtureTarget) {
     { STS_ENVIRONMENT: 'production', HYPERDRIVE: { connectionString } }
   );
 }
+
+it('does not open a transcript for an attempt created before scoped reads were enabled', async () => {
+  readResult.mockClear();
+  expect((await request(beforeActivation)).status).toBe(404);
+  expect(readResult).not.toHaveBeenCalled();
+});
 
 it('rechecks a personal actor immediately after they are blocked', async () => {
   if (!client) throw new Error('Fixture database not ready');

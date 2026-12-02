@@ -162,6 +162,35 @@ describe('SessionIngestDO integration', () => {
       }
     });
 
+    it('recovers offloaded text whose kind was omitted by an earlier writer', async () => {
+      const sessionId = 'ses_assistant_result_fixture04';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_text';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      await env.SESSION_INGEST_R2.put(key, JSON.stringify({ type: 'text', text: 'Final result' }));
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_older', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' } },
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_text', messageID: 'msg_result' } },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+          kind: 'value',
+          text: 'Final result',
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
     it('refuses an over-limit UTF-8 result rather than returning a partial or older turn', async () => {
       const stub = getStub(kiloUserId, 'ses_assistant_result_fixture02');
       await stub.ingest(

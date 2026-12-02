@@ -493,9 +493,11 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
         )
       );
 
-    await expect(
-      startSecurityAnalysis(createParams(true, cloudAgentFetch as never))
-    ).resolves.toEqual({
+    const params = createParams(true, cloudAgentFetch as never);
+    params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH = 'sts';
+    params.lifecycleClaim.claimToken = crypto.randomUUID();
+
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
       started: true,
       triageOnly: false,
     });
@@ -508,6 +510,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       finding.id,
       expect.objectContaining({
         triage: existingTriage,
+        resultReadAuth: 'sts',
         findingDataSnapshot: expect.objectContaining({
           schemaVersion: 1,
           source: 'dependabot',
@@ -520,7 +523,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},
       expect.objectContaining({
-        claim: expect.objectContaining({ source: 'manual', claimToken: 'manual-claim-token' }),
+        claim: expect.objectContaining({ source: 'manual', claimToken: params.lifecycleClaim.claimToken }),
         outcome: {
           type: 'sandbox-running',
           cloudAgentSessionId: 'agent-session',

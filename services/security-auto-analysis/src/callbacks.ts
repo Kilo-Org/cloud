@@ -9,6 +9,7 @@ import {
   getActiveAnalysisAttemptToken,
   getAnalysisActorById,
   getSecurityFindingById,
+  type SecurityFindingRecord,
 } from './db/queries.js';
 import { transitionAnalysisCallbackLifecycle } from './analysis-start-lifecycle.js';
 import { analysisAttemptState } from './callback-attempt.js';
@@ -223,6 +224,7 @@ export async function finalizeCompletedAnalysisCallback(params: {
   fetchLatestAssistantText?: (params: {
     kiloSessionId: string;
     claim: string;
+    analysis: SecurityFindingRecord['analysis'];
   }) => Promise<AnalysisResultRead>;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<{
@@ -280,7 +282,9 @@ export async function finalizeCompletedAnalysisCallback(params: {
   const rawMarkdown = await resolveCompletedCallbackMarkdown({
     payload: params.payload,
     fetchLatestAssistantText:
-      readResult && (({ kiloSessionId }) => readResult({ kiloSessionId, claim: attemptToken })),
+      readResult &&
+      (({ kiloSessionId }) =>
+        readResult({ kiloSessionId, claim: attemptToken, analysis: finding.analysis })),
     sleep: params.sleep,
   });
   if (typeof rawMarkdown !== 'string') {
@@ -486,7 +490,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
     findingId: params.findingId,
     attemptToken: params.attemptToken,
     payload: params.payload,
-    fetchLatestAssistantText: ({ kiloSessionId, claim }) =>
+    fetchLatestAssistantText: ({ kiloSessionId, claim, analysis }) =>
       fetchAnalysisResult(
         params.env,
         {
@@ -495,9 +499,9 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
           kiloSessionId,
           claim,
         },
+        analysis?.resultReadAuth === 'sts',
         async () => {
-          const finding = await getSecurityFindingById(db, params.findingId);
-          const userId = finding?.analysis?.triggeredByUserId;
+          const userId = analysis?.triggeredByUserId;
           if (!userId) return null;
           const nextAuthSecret = await readSecurityAutoAnalysisSecret(
             params.env,

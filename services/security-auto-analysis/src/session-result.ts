@@ -88,12 +88,13 @@ export type AnalysisResultRead = string | null | { kind: 'too_large' };
 export async function fetchAnalysisResult(
   env: AnalysisResultEnv,
   target: AnalysisResultTarget,
+  useScopedResult: boolean,
   fetchLegacy: () => Promise<string | null>
 ): Promise<AnalysisResultRead> {
   const mode = env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
   if (mode === undefined || mode === '' || mode === 'legacy') return fetchLegacy();
   if (mode !== 'sts') throw new Error('Security analysis result credential mode is invalid');
-  if (isLegacyRestartProof(target.claim)) return fetchLegacy();
+  if (!useScopedResult || isLegacyRestartProof(target.claim)) return fetchLegacy();
   if (!z.uuidv4().safeParse(target.claim).success) {
     throw new Error('Security analysis result requires a private attempt proof');
   }

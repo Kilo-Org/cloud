@@ -42,12 +42,23 @@ function fixture(response: Response) {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('keeps an existing private claim on its selected legacy reader after activation', async () => {
+  const { env, readLegacy, fetchStub, mintTokens } = fixture(
+    Response.json({ text: 'Scoped result' })
+  );
+  await expect(fetchAnalysisResult(env, target, false, readLegacy)).resolves.toBe(
+    'Historical result'
+  );
+  expect(mintTokens).not.toHaveBeenCalled();
+  expect(fetchStub).not.toHaveBeenCalled();
+});
+
 it('keeps a command-derived restart on the historical path without minting STS', async () => {
   const { env, readLegacy, fetchStub, mintTokens } = fixture(
     Response.json({ text: 'Scoped result' })
   );
   await expect(
-    fetchAnalysisResult(env, { ...target, claim: `manual-restart:${target.claim}` }, readLegacy)
+    fetchAnalysisResult(env, { ...target, claim: `manual-restart:${target.claim}` }, true, readLegacy)
   ).resolves.toBe('Historical result');
   expect(mintTokens).not.toHaveBeenCalled();
   expect(fetchStub).not.toHaveBeenCalled();
@@ -57,7 +68,7 @@ it('reads just the scoped result using the private proof at the registered recei
   const { env, readLegacy, fetchStub, mintTokens } = fixture(
     Response.json({ text: 'Scoped result' })
   );
-  await expect(fetchAnalysisResult(env, target, readLegacy)).resolves.toBe('Scoped result');
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).resolves.toBe('Scoped result');
   expect(mintTokens).toHaveBeenCalledWith({ tokens: [scope] });
   expect(fetchStub).toHaveBeenCalledWith(
     `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
@@ -68,13 +79,13 @@ it('reads just the scoped result using the private proof at the registered recei
 
 it('does not fall back when the scoped receiver rejects a private attempt', async () => {
   const { env, readLegacy } = fixture(new Response(null, { status: 403 }));
-  await expect(fetchAnalysisResult(env, target, readLegacy)).rejects.toThrow('403');
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toThrow('403');
   expect(readLegacy).not.toHaveBeenCalled();
 });
 
 it('reports the deterministic result bound without falling back', async () => {
   const { env, readLegacy } = fixture(new Response(null, { status: 413 }));
-  await expect(fetchAnalysisResult(env, target, readLegacy)).resolves.toEqual({
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).resolves.toEqual({
     kind: 'too_large',
   });
   expect(readLegacy).not.toHaveBeenCalled();

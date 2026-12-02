@@ -9,6 +9,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   preferRetryableFailure,
+  type ByokKmsFailure,
   type ByokKmsResult,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import { createByokRouteRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
@@ -149,15 +150,12 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
         if (credentials.length > 0) {
           return { ok: true, value: { provider: VERCEL_AI_GATEWAY, userByok: credentials } };
         }
-        const [firstUnopened, ...laterUnopened] = results.flatMap(result =>
-          result.status === 'fulfilled' && !result.value.ok ? [result.value.failure] : []
-        );
-        if (firstUnopened) {
-          return {
-            ok: false,
-            failure: laterUnopened.reduce(preferRetryableFailure, firstUnopened),
-          };
-        }
+        const kmsFailure = results
+          .flatMap(result =>
+            result.status === 'fulfilled' && !result.value.ok ? [result.value.failure] : []
+          )
+          .reduce<ByokKmsFailure | undefined>(preferRetryableFailure, undefined);
+        if (kmsFailure) return { ok: false, failure: kmsFailure };
         const [failure] = results;
         throw failure?.status === 'rejected' ? failure.reason : new Error('No provider key');
       }

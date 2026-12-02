@@ -18,7 +18,6 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { randomBytes } from 'crypto';
 import {
   createByokDataKey,
-  decryptByokEnvelope,
   encryptByokForStorage,
   encryptByokWithDataKey,
   KMS_MAX_ATTEMPTS,
@@ -51,6 +50,14 @@ const context: ByokKmsContext = {
   provider_id: 'anthropic',
 };
 const actorUserId = 'user-1';
+
+/** A failed result whose underlying error message contains `message`. */
+function failedWith(message: string) {
+  return {
+    ok: false,
+    failure: { error: expect.objectContaining({ message: expect.stringContaining(message) }) },
+  };
+}
 
 type Call = { url: URL; init: RequestInit };
 
@@ -229,7 +236,10 @@ describe('byok kms client', () => {
     const envelope = encryptByokWithDataKey('sk-later', dataKey);
     expect(calls).toHaveLength(1);
     expect(envelope.wrapped_dek).toBe(dataKey.wrapped_dek);
-    await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-later');
+    await expect(openByokEnvelope(envelope, context)).resolves.toEqual({
+      ok: true,
+      value: 'sk-later',
+    });
   });
 
   test('does not create a data key when the service is not configured', async () => {
@@ -256,7 +266,10 @@ describe('byok kms client', () => {
       actorUserId,
     });
 
-    await expect(decryptByokEnvelope(envelope, orgContext)).resolves.toBe('sk-secret');
+    await expect(openByokEnvelope(envelope, orgContext)).resolves.toEqual({
+      ok: true,
+      value: 'sk-secret',
+    });
 
     expect(calls[1].url.href).toBe('http://kms.test/decrypt');
     expect(calls[1].url.search).toBe('');
@@ -276,7 +289,7 @@ describe('byok kms client', () => {
   test('never sends the BYOK key or its envelope ciphertext to the service', async () => {
     const { calls } = installFakeKms();
     const envelope = await encryptByokForStorage({ apiKey: 'sk-secret', context, actorUserId });
-    await decryptByokEnvelope(envelope, context);
+    await openByokEnvelope(envelope, context);
 
     for (const call of calls) {
       const sent = `${call.url.href}${readBodyText(call.init.body ?? '')}`;
@@ -290,17 +303,17 @@ describe('byok kms client', () => {
     const envelope = await encryptByokForStorage({ apiKey: 'sk-secret', context, actorUserId });
 
     await expect(
-      decryptByokEnvelope(envelope, { ...context, provider_id: 'openai' })
-    ).rejects.toThrow('status 400');
+      openByokEnvelope(envelope, { ...context, provider_id: 'openai' })
+    ).resolves.toMatchObject(failedWith('status 400'));
   });
 
   test('fails to decrypt when the key id differs from the one the data key was created for', async () => {
     installFakeKms();
     const envelope = await encryptByokForStorage({ apiKey: 'sk-secret', context, actorUserId });
 
-    await expect(decryptByokEnvelope(envelope, { ...context, key_id: 'key-9' })).rejects.toThrow(
-      'status 400'
-    );
+    await expect(
+      openByokEnvelope(envelope, { ...context, key_id: 'key-9' })
+    ).resolves.toMatchObject(failedWith('status 400'));
   });
 
   test('rejects a malformed create response', async () => {
@@ -538,7 +551,9 @@ describe('byok kms client', () => {
     const envelope = await encryptByokForStorage({ apiKey: 'sk-secret', context, actorUserId });
     delete process.env.BYOK_KMS_SERVICE_URL;
 
-    await expect(decryptByokEnvelope(envelope, context)).rejects.toThrow('BYOK_KMS_SERVICE_URL');
+    await expect(openByokEnvelope(envelope, context)).resolves.toMatchObject(
+      failedWith('BYOK_KMS_SERVICE_URL')
+    );
   });
 
   test('stored envelope is decryptable with the data key returned by the service', async () => {
@@ -717,11 +732,17 @@ describe('byok data key cache', () => {
     const { calls, fakeFetch } = installFakeKms();
     const envelope = await storedEnvelope();
 
-    await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-secret');
+    await expect(openByokEnvelope(envelope, context)).resolves.toEqual({
+      ok: true,
+      value: 'sk-secret',
+    });
     await settle();
     fakeFetch.mockImplementation(() => new Promise<Response>(() => {}));
 
-    await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-secret');
+    await expect(openByokEnvelope(envelope, context)).resolves.toEqual({
+      ok: true,
+      value: 'sk-secret',
+    });
     // data-key, the first decrypt, and the decrypt sent alongside the cache hit.
     expect(fakeFetch).toHaveBeenCalledTimes(3);
     expect(decryptCalls(calls)).toHaveLength(1);
@@ -730,7 +751,7 @@ describe('byok data key cache', () => {
   test('still sends the service request on a cache hit and ignores its failure', async () => {
     const { calls, fakeFetch } = installFakeKms();
     const envelope = await storedEnvelope();
-    await decryptByokEnvelope(envelope, context);
+    await openByokEnvelope(envelope, context);
     await settle();
     const decryptsBefore = decryptCalls(calls).length;
     fakeFetch.mockImplementation(async () => new Response('{}', { status: 500 }));
@@ -738,7 +759,10 @@ describe('byok data key cache', () => {
     process.on('unhandledRejection', unhandled);
 
     try {
-      await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-secret');
+      await expect(openByokEnvelope(envelope, context)).resolves.toEqual({
+        ok: true,
+        value: 'sk-secret',
+      });
       await new Promise(resolve => setTimeout(resolve, 50));
       expect(fakeFetch.mock.calls.length).toBeGreaterThan(decryptsBefore + 1);
       expect(unhandled).not.toHaveBeenCalled();
@@ -750,11 +774,11 @@ describe('byok data key cache', () => {
   test('does not rewrite the cache entry on a hit', async () => {
     installFakeKms();
     const envelope = await storedEnvelope();
-    await decryptByokEnvelope(envelope, context);
+    await openByokEnvelope(envelope, context);
     await settle();
     mockRedis.set.mockClear();
 
-    await decryptByokEnvelope(envelope, context);
+    await openByokEnvelope(envelope, context);
     await settle();
 
     expect(mockRedis.set).not.toHaveBeenCalled();
@@ -763,7 +787,7 @@ describe('byok data key cache', () => {
   test('caches only the data key, for the ttl', async () => {
     installFakeKms();
     const envelope = await storedEnvelope();
-    await decryptByokEnvelope(envelope, context);
+    await openByokEnvelope(envelope, context);
     await settle();
 
     expect(mockRedis.set).toHaveBeenCalledTimes(1);
@@ -783,23 +807,26 @@ describe('byok data key cache', () => {
   test('does not serve a cached key to a different context', async () => {
     const { calls } = installFakeKms();
     const envelope = await storedEnvelope();
-    await decryptByokEnvelope(envelope, context);
+    await openByokEnvelope(envelope, context);
     await settle();
 
-    await expect(decryptByokEnvelope(envelope, { ...context, owner_id: 'user-2' })).rejects.toThrow(
-      'status 400'
-    );
+    await expect(
+      openByokEnvelope(envelope, { ...context, owner_id: 'user-2' })
+    ).resolves.toMatchObject(failedWith('status 400'));
     expect(decryptCalls(calls)).toHaveLength(2);
   });
 
   test('does not serve a cached key to a replaced envelope', async () => {
     const { calls } = installFakeKms();
     const first = await storedEnvelope('sk-first');
-    await decryptByokEnvelope(first, context);
+    await openByokEnvelope(first, context);
     await settle();
     const second = await storedEnvelope('sk-second');
 
-    await expect(decryptByokEnvelope(second, context)).resolves.toBe('sk-second');
+    await expect(openByokEnvelope(second, context)).resolves.toEqual({
+      ok: true,
+      value: 'sk-second',
+    });
     expect(decryptCalls(calls)).toHaveLength(2);
   });
 
@@ -812,7 +839,7 @@ describe('byok data key cache', () => {
       Response.json({ data_key: randomBytes(32).toString('base64') })
     ) as unknown as typeof fetch;
 
-    await expect(decryptByokEnvelope(envelope, context)).rejects.toThrow();
+    await expect(openByokEnvelope(envelope, context)).resolves.toMatchObject({ ok: false });
     await settle();
 
     expect(mockRedis.set).not.toHaveBeenCalled();
@@ -821,19 +848,25 @@ describe('byok data key cache', () => {
   test('evicts a damaged entry and falls back to the service', async () => {
     const { calls } = installFakeKms();
     const envelope = await storedEnvelope();
-    await decryptByokEnvelope(envelope, context);
+    await openByokEnvelope(envelope, context);
     await settle();
     const [key] = mockRedis.set.mock.calls[0];
     mockRedis.store.set(key, randomBytes(32).toString('base64'));
 
-    await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-secret');
+    await expect(openByokEnvelope(envelope, context)).resolves.toEqual({
+      ok: true,
+      value: 'sk-secret',
+    });
     await settle();
 
     expect(mockRedis.del).toHaveBeenCalledWith(key);
     // The first decrypt, then the damaged hit, which used the response already in flight.
     expect(decryptCalls(calls)).toHaveLength(2);
     // The refreshed entry is the real data key again.
-    await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-secret');
+    await expect(openByokEnvelope(envelope, context)).resolves.toEqual({
+      ok: true,
+      value: 'sk-secret',
+    });
     expect(decryptCalls(calls)).toHaveLength(3);
   });
 
@@ -845,7 +878,10 @@ describe('byok data key cache', () => {
     mockRedis.set.mockRejectedValueOnce(new Error('redis://secret@host unreachable'));
 
     try {
-      await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-secret');
+      await expect(openByokEnvelope(envelope, context)).resolves.toEqual({
+        ok: true,
+        value: 'sk-secret',
+      });
       await settle();
 
       expect(decryptCalls(calls)).toHaveLength(1);
@@ -860,7 +896,9 @@ describe('byok data key cache', () => {
     const envelope = await storedEnvelope();
     delete process.env.BYOK_KMS_SERVICE_URL;
 
-    await expect(decryptByokEnvelope(envelope, context)).rejects.toThrow('BYOK_KMS_SERVICE_URL');
+    await expect(openByokEnvelope(envelope, context)).resolves.toMatchObject(
+      failedWith('BYOK_KMS_SERVICE_URL')
+    );
     expect(mockRedis.get).not.toHaveBeenCalled();
   });
 });

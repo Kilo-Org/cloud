@@ -7,8 +7,8 @@ import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/km
 import {
   encryptByokForStorage,
   openByokEnvelope,
-  type ByokKmsResult,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
+import type { ByokKmsResult } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 
 /** The `provider_id` custom LLM data keys are bound to in the KMS encryption context. */
@@ -56,13 +56,4 @@ export async function readCustomLlmCredentials(
     return { ok: true, value: null };
   }
   return { ok: true, value: CustomLlmCredentialsSchema.safeParse(parsedJson).data ?? null };
-}
-
-/** `readCustomLlmCredentials`, throwing a KMS failure. */
-export async function decryptCustomLlmCredentials(
-  envelope: CustomLlmCredentialsEnvelope
-): Promise<CustomLlmCredentials | null> {
-  const result = await readCustomLlmCredentials(envelope);
-  if (!result.ok) throw result.failure.error;
-  return result.value;
 }

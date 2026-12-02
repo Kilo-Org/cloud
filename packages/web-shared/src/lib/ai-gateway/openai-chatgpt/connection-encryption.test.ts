@@ -5,11 +5,12 @@ import {
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { sealedOpenAiChatGptConnectionColumns } from '@kilocode/web-shared/tests/helpers/openai-chatgpt-connection.helper';
 import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
+import { unwrapByokKmsResult } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import {
-  createOpenAiChatGptSealingKey,
   openAiChatGptKmsOwnerFor,
   openAiChatGptKmsOwnerOfRow,
   openOpenAiChatGptConnection,
+  requestOpenAiChatGptSealingKey,
   sealOpenAiChatGptConnection,
   type OpenAiChatGptConnectionOwnerColumns,
   type OpenAiChatGptKmsOwner,
@@ -17,6 +18,9 @@ import {
 import type { OpenAiChatGptConnection } from './types';
 
 const USER_ID = 'user-1';
+
+const createSealingKey = async (owner: OpenAiChatGptKmsOwner, actorUserId: string) =>
+  unwrapByokKmsResult(await requestOpenAiChatGptSealingKey(owner, actorUserId));
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 
 const personalRow: OpenAiChatGptConnectionOwnerColumns = {
@@ -92,14 +96,14 @@ describe('openAiChatGptKmsOwnerOfRow', () => {
   });
 });
 
-describe('createOpenAiChatGptSealingKey', () => {
+describe('requestOpenAiChatGptSealingKey', () => {
   it('requests a data key bound to the owner, the provider and a new key id, for the actor', async () => {
     const owner: OpenAiChatGptKmsOwner = openAiChatGptKmsOwnerFor({
       kind: 'shared_services',
       organizationId: ORG_ID,
     });
 
-    const sealingKey = await createOpenAiChatGptSealingKey(owner, 'actor-user');
+    const sealingKey = await createSealingKey(owner, 'actor-user');
 
     expect(kms.requests).toEqual([
       {
@@ -122,8 +126,8 @@ describe('createOpenAiChatGptSealingKey', () => {
       organizationId: null,
     });
 
-    const first = await createOpenAiChatGptSealingKey(owner, 'actor');
-    const second = await createOpenAiChatGptSealingKey(owner, 'actor');
+    const first = await createSealingKey(owner, 'actor');
+    const second = await createSealingKey(owner, 'actor');
 
     expect(first.keyId).not.toBe(second.keyId);
     expect(first.keyId).toMatch(/^[0-9a-f-]{36}$/);
@@ -132,7 +136,7 @@ describe('createOpenAiChatGptSealingKey', () => {
 
 describe('sealOpenAiChatGptConnection', () => {
   it('stores the sealing key id in the envelope and nothing else', async () => {
-    const sealingKey = await createOpenAiChatGptSealingKey(
+    const sealingKey = await createSealingKey(
       openAiChatGptKmsOwnerFor({ kind: 'member', kiloUserId: USER_ID, organizationId: null }),
       'actor'
     );
@@ -303,7 +307,7 @@ describe('organization id spelling', () => {
   });
 
   it('decrypts a connection sealed for an uppercase organization id with the same context', async () => {
-    const sealingKey = await createOpenAiChatGptSealingKey(
+    const sealingKey = await createSealingKey(
       openAiChatGptKmsOwnerFor({
         kind: 'member',
         kiloUserId: USER_ID,
@@ -325,15 +329,15 @@ describe('organization id spelling', () => {
   });
 });
 
-describe('createOpenAiChatGptSealingKey with an unusable data key', () => {
-  it('throws before returning, so nothing is consumed that could not be stored', async () => {
+describe('requestOpenAiChatGptSealingKey with an unusable data key', () => {
+  it('fails before returning, so nothing is consumed that could not be stored', async () => {
     kms.issueDataKey(Buffer.alloc(8, 1).toString('base64'));
 
     await expect(
-      createOpenAiChatGptSealingKey(
+      requestOpenAiChatGptSealingKey(
         openAiChatGptKmsOwnerFor({ kind: 'member', kiloUserId: USER_ID, organizationId: null }),
         USER_ID
       )
-    ).rejects.toThrow();
+    ).resolves.toMatchObject({ ok: false, failure: { retryable: false } });
   });
 });

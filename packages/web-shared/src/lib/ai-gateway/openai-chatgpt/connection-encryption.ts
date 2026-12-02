@@ -10,8 +10,11 @@ import {
   encryptByokWithDataKey,
   requestByokDataKey,
   type ByokDataKey,
-  type ByokKmsResult,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
+import {
+  unwrapByokKmsResult,
+  type ByokKmsResult,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import { OpenAiChatGptConnectionSchema, type OpenAiChatGptConnection } from './types';
 
@@ -118,16 +121,6 @@ export async function requestOpenAiChatGptSealingKey(
   return { ok: true, value: { keyId, dataKey: sealable.value } };
 }
 
-/** `requestOpenAiChatGptSealingKey`, throwing the failure. */
-export async function createOpenAiChatGptSealingKey(
-  owner: OpenAiChatGptKmsOwner,
-  actorUserId: string
-): Promise<OpenAiChatGptSealingKey> {
-  const sealingKey = await requestOpenAiChatGptSealingKey(owner, actorUserId);
-  if (!sealingKey.ok) throw sealingKey.failure.error;
-  return sealingKey.value;
-}
-
 /** The payload column of a connection write. */
 export function sealOpenAiChatGptConnection(
   connection: OpenAiChatGptConnection,
@@ -169,11 +162,15 @@ export async function readOpenAiChatGptConnection(
   return { ok: true, value: plaintext.value === null ? null : parseConnection(plaintext.value) };
 }
 
-/** `readOpenAiChatGptConnection`, throwing a KMS failure as a `CredentialKmsError`. */
+/**
+ * `readOpenAiChatGptConnection` for callers that handle a KMS failure as a thrown
+ * `CredentialKmsError`, distinct from a database or parse failure.
+ */
 export async function openOpenAiChatGptConnection(
   row: OpenAiChatGptEncryptedConnectionColumns
 ): Promise<OpenAiChatGptConnection | null> {
-  const connection = await readOpenAiChatGptConnection(row);
-  if (!connection.ok) throw new CredentialKmsError(connection.failure.error);
-  return connection.value;
+  return unwrapByokKmsResult(
+    await readOpenAiChatGptConnection(row),
+    failure => new CredentialKmsError(failure.error)
+  );
 }

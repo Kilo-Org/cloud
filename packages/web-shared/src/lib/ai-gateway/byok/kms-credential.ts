@@ -1,11 +1,14 @@
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
 import {
-  byokKmsFailureName,
   encryptByokWithDataKey,
   openByokEnvelope,
   type ByokDataKey,
-  type ByokKmsResult,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
+import {
+  byokKmsFailureName,
+  unwrapByokKmsResult,
+  type ByokKmsResult,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 
 /**
@@ -62,7 +65,8 @@ export async function openKmsCredential<Envelope extends BYOKApiKeyEnvelope>(
   envelope: Envelope | null,
   contextFor: (envelope: Envelope) => ByokKmsContext
 ): Promise<string | null> {
-  const result = await readKmsCredential(envelope, contextFor);
-  if (!result.ok) throw new CredentialKmsError(result.failure.error);
-  return result.value;
+  return unwrapByokKmsResult(
+    await readKmsCredential(envelope, contextFor),
+    failure => new CredentialKmsError(failure.error)
+  );
 }

@@ -39,7 +39,8 @@ import {
   resolveOpenAiChatGptAccessToken,
   type OpenAiChatGptAccessTokenOutcome,
 } from './refresh';
-import { decryptOpenAiChatGptConnection, type OpenAiChatGptOwner } from './store';
+import { openOpenAiChatGptConnection } from './connection-encryption';
+import type { OpenAiChatGptOwner } from './store';
 import { OpenAiChatGptConnectionSchema, type OpenAiChatGptConnection } from './types';
 
 type MockDb = {
@@ -793,7 +794,7 @@ describe('resolveOpenAiChatGptAccessToken', () => {
   });
 
   describe('with KMS envelopes', () => {
-    const connectionOf = (row: StoredRow) => decryptOpenAiChatGptConnection(row);
+    const connectionOf = (row: StoredRow) => openOpenAiChatGptConnection(row);
 
     /**
      * Resolves a refresh the KMS service stops, which must report the unreadable credential rather

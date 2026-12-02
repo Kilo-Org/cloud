@@ -634,7 +634,7 @@ apps/web/src/routers/admin/contributor-champions-router.test.ts	3306b7e517fb65e6
 apps/web/src/routers/admin/contributor-champions-router.ts	9bcbf45768b10d3f7dfb538f9463a5942afdcbd8d26e23c9aeb5415e52b43858	none
 apps/web/src/routers/admin/credit-campaigns-router.test.ts	0bd3785f95b9cb2d38c356777af2a016b364979c8c0c1daddb4d01f05e05a966	none
 apps/web/src/routers/admin/credit-campaigns-router.ts	ec499a5b275ba78b0f29c684d91e6824f7367fffd315913bc6c8b0a369843a82	none
-apps/web/src/routers/admin/custom-llm-router.test.ts	3eac3dc1c06e128dbf360ad73de5f7db7693c399461b27712a889e464fdb086c	none
+apps/web/src/routers/admin/custom-llm-router.test.ts	9e26d4ad5a51c3f5d5eb7f01885a753e1292a97da310f026fd9dd551c14d56e2	none
 apps/web/src/routers/admin/extend-claw-trial-router.test.ts	9817a9bae7e78169cb21ab0d09c66d773e6b5760959f9df10e7915043339a7d5	none
 apps/web/src/routers/admin/extend-claw-trial-router.ts	352ab16a02e04224f1beecd1ced926d733797bb9ada22030cc75b4c6fd771e4f	none
 apps/web/src/routers/admin/impact-referrals-router.test.ts	7341165ab10725155a1e118088a7f3ba9365e5eaf99f372fd5e1ce792bbcf6d7	none
@@ -846,7 +846,7 @@ packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider-catalog-cache
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.test.ts	e4025b9205d85dadefdf69fc8e7a2efac77047e1453a42f45a9f35c70d1d07ec	none
 packages/web-shared/src/lib/ai-gateway/llm-proxy-helpers.ts	7174ea18aaf2ab79712b9dea9ff397fd3ae7928e7664ded428a91fc92144d76c	none
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh-terminal-race.test.ts	e0ff18f4ef1022eae743e3d2fca9bf93b0a07cabe6059aa0748cf806bbb0abe3	none
-packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.test.ts	9e6f773b9c40199280d7b1d91f75cb7c1ff4ceaa7baa28d8e987308a26a8f5bc	none
+packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.test.ts	cf511e2a475b67c151e1c0ed821b46a8704af7df9d66ac5bf33e07b5aa994497	none
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts	3150e770b6534cfdd202ab87a5fff6ab74a18bb35a89a6fa53c04ef7a9ab944a	none
 packages/web-shared/src/lib/ai-gateway/providers/get-provider.public-custom-llm.test.ts	d4581bc33f1bcd2ec21889a7ea53469a364a8bb7e6e7223bad82a19c8c5891c7	none
 packages/web-shared/src/lib/ai-gateway/providers/secure-proxy-sender.ts	da7ab0e4a6b4b57e54883a1fa4ca3a0811fc24dee9ba7c679fd3531d4621ee02	none

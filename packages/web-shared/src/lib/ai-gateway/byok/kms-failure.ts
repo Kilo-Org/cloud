@@ -14,6 +14,18 @@ export function byokKmsFailureName(failure: ByokKmsFailure): string {
 }
 
 /**
+ * Unwraps a result for the callers that handle a KMS failure as a thrown error: `failure.error`,
+ * or what `wrap` makes of the failure.
+ */
+export function unwrapByokKmsResult<T>(
+  result: ByokKmsResult<T>,
+  wrap?: (failure: ByokKmsFailure) => unknown
+): T {
+  if (!result.ok) throw wrap ? wrap(result.failure) : result.failure.error;
+  return result.value;
+}
+
+/**
  * The failure to report when several of one payer's credentials failed: a retryable one wins, since
  * a retry can clear it and the client should be told to retry.
  */

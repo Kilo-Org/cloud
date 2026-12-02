@@ -6,7 +6,7 @@ import { createSessionCallerForUser } from '@/routers/test-utils';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
-import { decryptCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
+import { readCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
 import {
   TEST_BYOK_DATA_KEY,
   useFakeByokKms,
@@ -103,9 +103,9 @@ describe('adminCustomLlmRouter', () => {
       expect((row.definition as Record<string, unknown>).api_key).toBeUndefined();
       const decrypted = decryptStoredCredentials(row.encrypted_api_key!);
       expect(decrypted.api_key).toBe('sk-test-secret-key-123');
-      await expect(decryptCustomLlmCredentials(row.encrypted_api_key!)).resolves.toEqual({
-        type: 'api_key',
-        api_key: 'sk-test-secret-key-123',
+      await expect(readCustomLlmCredentials(row.encrypted_api_key!)).resolves.toEqual({
+        ok: true,
+        value: { type: 'api_key', api_key: 'sk-test-secret-key-123' },
       });
     });
 

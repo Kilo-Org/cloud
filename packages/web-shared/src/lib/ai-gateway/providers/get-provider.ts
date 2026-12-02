@@ -821,6 +821,20 @@ async function selectProvider(
     decision.step({ step: 'direct-byok-model', outcome: 'skipped', reason: 'no-match' });
   }
 
+  /** A ChatGPT or Claude link that serves other APIs only refuses the request, never bills Kilo. */
+  const rejectUnsupportedDelegatedApi = (
+    step: 'chatgpt' | 'claude-billing',
+    refusal: { message: string; supportedApiKinds: readonly GatewayChatApiKind[] }
+  ): GetProviderResult => {
+    decision.step({
+      step,
+      outcome: 'rejected',
+      reason: 'unsupported-api-kind',
+      supported_api_kinds: [...refusal.supportedApiKinds],
+    });
+    return { kind: 'delegated-billing-unsupported-api-kind', message: refusal.message };
+  };
+
   const claudeBilling = await checkClaudeBilling({
     request,
     requestedModel,
@@ -832,13 +846,7 @@ async function selectProvider(
     return { kind: 'claude-billing-reconnect', message: claudeBilling.message };
   }
   if (claudeBilling?.kind === 'unsupported-api-kind') {
-    decision.step({
-      step: 'claude-billing',
-      outcome: 'rejected',
-      reason: 'unsupported-api-kind',
-      supported_api_kinds: [...claudeBilling.supportedApiKinds],
-    });
-    return { kind: 'delegated-billing-unsupported-api-kind', message: claudeBilling.message };
+    return rejectUnsupportedDelegatedApi('claude-billing', claudeBilling);
   }
   if (claudeBilling?.kind === 'unavailable') {
     decision.step({ step: 'claude-billing', outcome: 'rejected', reason: 'unavailable' });
@@ -1078,16 +1086,7 @@ async function selectProvider(
           return rejectUnreadableChatGpt(chatGptUnsupported.failure);
         }
         if (chatGptUnsupported) {
-          decision.step({
-            step: 'chatgpt',
-            outcome: 'rejected',
-            reason: 'unsupported-api-kind',
-            supported_api_kinds: [...chatGptUnsupported.supportedApiKinds],
-          });
-          return {
-            kind: 'delegated-billing-unsupported-api-kind',
-            message: chatGptUnsupported.message,
-          };
+          return rejectUnsupportedDelegatedApi('chatgpt', chatGptUnsupported);
         }
         const {
           kiloIgnoredProviders = [],

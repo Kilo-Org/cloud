@@ -1,7 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import type { CustomLlmCredentials } from '@kilocode/db/schema-types';
 import {
-  decryptCustomLlmCredentials,
   encryptCustomLlmCredentials,
   readCustomLlmCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
@@ -19,7 +18,10 @@ describe('custom LLM credentials encryption', () => {
     const envelope = await encryptCustomLlmCredentials({ credentials, actorUserId });
 
     expect(JSON.stringify(envelope)).not.toContain('sk-upstream-secret');
-    await expect(decryptCustomLlmCredentials(envelope)).resolves.toEqual(credentials);
+    await expect(readCustomLlmCredentials(envelope)).resolves.toEqual({
+      ok: true,
+      value: credentials,
+    });
   });
 
   test('binds the data key to the Kilo organization and the envelope key id', async () => {
@@ -34,7 +36,7 @@ describe('custom LLM credentials encryption', () => {
     expect(kms.requests.map(request => request.path)).toEqual(['/data-key']);
     expect(kms.requests[0].body).toEqual({ ...context, actor_user_id: actorUserId });
 
-    await decryptCustomLlmCredentials(envelope);
+    await readCustomLlmCredentials(envelope);
 
     const decryptRequests = kms.requests.filter(request => request.path === '/decrypt');
     expect(decryptRequests).toHaveLength(1);
@@ -50,17 +52,17 @@ describe('custom LLM credentials encryption', () => {
 
   test('returns null when the decrypted payload is not JSON', async () => {
     await expect(
-      decryptCustomLlmCredentials(testCustomLlmCredentialsEnvelope('not json'))
-    ).resolves.toBeNull();
+      readCustomLlmCredentials(testCustomLlmCredentialsEnvelope('not json'))
+    ).resolves.toEqual({ ok: true, value: null });
   });
 
   test('returns null when the decrypted JSON is not valid credentials', async () => {
     await expect(
-      decryptCustomLlmCredentials(testCustomLlmCredentialsEnvelope('{"type":"api_key"}'))
-    ).resolves.toBeNull();
+      readCustomLlmCredentials(testCustomLlmCredentialsEnvelope('{"type":"api_key"}'))
+    ).resolves.toEqual({ ok: true, value: null });
     await expect(
-      decryptCustomLlmCredentials(testCustomLlmCredentialsEnvelope('{"type":"unknown"}'))
-    ).resolves.toBeNull();
+      readCustomLlmCredentials(testCustomLlmCredentialsEnvelope('{"type":"unknown"}'))
+    ).resolves.toEqual({ ok: true, value: null });
   });
 
   describe('readCustomLlmCredentials', () => {
@@ -79,8 +81,10 @@ describe('custom LLM credentials encryption', () => {
       kms.fail('/decrypt', 503);
       const failed = await readCustomLlmCredentials(uncached);
 
-      expect(failed).toMatchObject({ ok: false, failure: { retryable: true } });
-      await expect(decryptCustomLlmCredentials(uncached)).rejects.toThrow();
+      expect(failed).toMatchObject({
+        ok: false,
+        failure: { error: expect.any(Error), retryable: true },
+      });
     });
   });
 });

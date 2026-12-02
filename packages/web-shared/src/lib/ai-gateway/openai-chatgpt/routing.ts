@@ -30,7 +30,6 @@ import {
   openAiChatGptSharedServicesOwner,
   readOpenAiChatGptStoredConnection,
   type OpenAiChatGptOwner,
-  type OpenAiChatGptStoredConnection,
 } from './store';
 import { isOpenAiModelServed } from './served-models';
 import { OPENAI_CHATGPT_PROVIDER_ID } from './provider-id';
@@ -258,7 +257,7 @@ function logSharedConnectorGone(organizationId: string, connectorId: string): vo
  * routing must fail the request rather than move it to another billing path.
  */
 type ServableConnection =
-  | { kind: 'servable'; stored: OpenAiChatGptStoredConnection }
+  | { kind: 'servable' }
   | { kind: 'unusable' }
   | { kind: 'unreadable'; failure: ByokKmsFailure };
 
@@ -299,29 +298,7 @@ async function readServableStoredConnection(
     );
     return { kind: 'unreadable', failure: read.failure };
   }
-  return { kind: 'servable', stored: read.stored };
-}
-
-type OwnerEligibility =
-  | { kind: 'eligible'; upstreamModel: string }
-  | { kind: 'ineligible' }
-  | { kind: 'unreadable'; failure: ByokKmsFailure };
-
-/** Whether one specific owner's connection would serve the request, and with which upstream model. */
-async function eligibilityForOwner(
-  input: OpenAiChatGptRoutingInput,
-  owner: OpenAiChatGptOwner
-): Promise<OwnerEligibility> {
-  const upstreamModel = await getOpenAiChatGptCandidateModel(
-    input.request.kind,
-    input.requestedModel
-  );
-  if (!upstreamModel || !(await isOpenAiModelServed(upstreamModel))) return { kind: 'ineligible' };
-
-  const connection = await readServableStoredConnection(owner, logSharedConnectorGone);
-  if (connection.kind === 'unusable') return { kind: 'ineligible' };
-  if (connection.kind === 'unreadable') return connection;
-  return { kind: 'eligible', upstreamModel };
+  return { kind: 'servable' };
 }
 
 /**
@@ -647,17 +624,22 @@ export async function checkOpenAiChatGptByok(
   // refreshing the stored connection.
   if (apiKey === null) return null;
 
-  const candidates = openAiChatGptOwnerCandidates(input);
+  const owners = openAiChatGptOwnerCandidates(input);
+  if (owners.length === 0) return null;
+  const upstreamModel = await getOpenAiChatGptCandidateModel(
+    input.request.kind,
+    input.requestedModel
+  );
+  if (!upstreamModel || !(await isOpenAiModelServed(upstreamModel))) return null;
 
-  for (const owner of candidates) {
-    const eligibility = await eligibilityForOwner(input, owner);
-    if (eligibility.kind === 'ineligible') continue;
+  for (const owner of owners) {
+    const connection = await readServableStoredConnection(owner, logSharedConnectorGone);
+    if (connection.kind === 'unusable') continue;
     // An unreadable shared-services connection is not skipped for the caller's own one: that is
     // a different payer, and the shared connection may well serve once the service answers.
-    if (eligibility.kind === 'unreadable') {
-      return { kind: 'credential-unavailable', failure: eligibility.failure };
+    if (connection.kind === 'unreadable') {
+      return { kind: 'credential-unavailable', failure: connection.failure };
     }
-    const { upstreamModel } = eligibility;
 
     const outcome = await resolveOpenAiChatGptAccessToken(owner);
 

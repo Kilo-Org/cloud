@@ -12,12 +12,13 @@ import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
+import { openByokEnvelope } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import {
-  openByokEnvelope,
+  preferRetryableFailure,
+  unwrapByokKmsResult,
   type ByokKmsFailure,
   type ByokKmsResult,
-} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
-import { preferRetryableFailure } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
+} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import {
   GatewayUserByokProviderIdSchema,
@@ -639,9 +640,7 @@ export async function readByokRow(
 
 /** `readByokRow`, throwing a KMS failure, for callers that handle it as an error. */
 export async function decryptByokRow(row: ByokKeyRow) {
-  const result = await readByokRow(row);
-  if (!result.ok) throw result.failure.error;
-  return result.value;
+  return unwrapByokKmsResult(await readByokRow(row));
 }
 
 export type ByokCredential = BYOKResult & { serveCatalogModels: boolean };
@@ -708,10 +707,11 @@ export async function getByokCredentials(
   }
 
   // Fail closed when no key could be decrypted so the request never falls back to Kilo-paid routing.
-  const [firstKmsFailure, ...laterKmsFailures] = kmsFailures;
-  if (credentials.length === 0 && firstKmsFailure) {
-    return { ok: false, failure: laterKmsFailures.reduce(preferRetryableFailure, firstKmsFailure) };
-  }
+  const kmsFailure = kmsFailures.reduce<ByokKmsFailure | undefined>(
+    preferRetryableFailure,
+    undefined
+  );
+  if (credentials.length === 0 && kmsFailure) return { ok: false, failure: kmsFailure };
   if (credentials.length === 0 && thrown.length > 0) throw thrown[0];
   return { ok: true, value: credentials };
 }

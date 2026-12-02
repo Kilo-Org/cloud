@@ -16,13 +16,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import type {
-  ByokKmsFailure,
-  ByokKmsResult,
-} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
-
-export {
-  byokKmsFailureName,
+import {
+  unwrapByokKmsResult,
   type ByokKmsFailure,
   type ByokKmsResult,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
@@ -45,12 +40,6 @@ type ByokKmsClientConfig = {
 
 function kmsFailure(error: unknown, retryable = false): { ok: false; failure: ByokKmsFailure } {
   return { ok: false, failure: { error, retryable } };
-}
-
-/** Unwraps a result for the callers that still handle a KMS failure as a thrown error. */
-function valueOrThrow<T>(result: ByokKmsResult<T>): T {
-  if (!result.ok) throw result.failure.error;
-  return result.value;
 }
 
 const CreatedDataKeySchema = z.object({
@@ -234,7 +223,7 @@ export async function createByokDataKey(params: {
   context: ByokKmsContext;
   actorUserId: string;
 }): Promise<ByokDataKey> {
-  return valueOrThrow(await requestByokDataKey(params));
+  return unwrapByokKmsResult(await requestByokDataKey(params));
 }
 
 export function encryptByokWithDataKey(apiKey: string, dataKey: ByokDataKey): BYOKApiKeyEnvelope {
@@ -309,12 +298,4 @@ export async function openByokEnvelope(
   // the request that already has its key.
   if (opened.ok) void cacheByokDataKey(envelope, context, data_key);
   return opened;
-}
-
-/** `openByokEnvelope`, throwing the failure. */
-export async function decryptByokEnvelope(
-  envelope: BYOKApiKeyEnvelope,
-  context: ByokKmsContext
-): Promise<string> {
-  return valueOrThrow(await openByokEnvelope(envelope, context));
 }

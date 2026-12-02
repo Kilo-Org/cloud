@@ -6,18 +6,17 @@ import { openai_chatgpt_connections } from '@kilocode/db/schema';
 import { db, readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   byokKmsFailureName,
+  unwrapByokKmsResult,
   type ByokKmsFailure,
   type ByokKmsResult,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import {
-  createOpenAiChatGptSealingKey,
   OPENAI_CHATGPT_ELIGIBILITY_KMS_ACTOR,
   openAiChatGptKmsOwnerFor,
   openOpenAiChatGptConnection,
   readOpenAiChatGptConnection,
   requestOpenAiChatGptSealingKey,
   sealOpenAiChatGptConnection,
-  type OpenAiChatGptEncryptedConnectionColumns,
   type OpenAiChatGptKmsOwner,
   type OpenAiChatGptSealingKey,
 } from './connection-encryption';
@@ -186,16 +185,8 @@ export function openAiChatGptKmsOwner(owner: OpenAiChatGptOwner): OpenAiChatGptK
 /**
  * A data key for one write of the owner's connection. It carries no plaintext, so a writer
  * creates it before taking the row lock, and a KMS failure stops the write before anything
- * is sent upstream.
+ * is sent upstream. The failure is returned, not thrown.
  */
-export async function createOpenAiChatGptConnectionSealingKey(
-  owner: OpenAiChatGptOwner,
-  actorUserId: string
-): Promise<OpenAiChatGptSealingKey> {
-  return await createOpenAiChatGptSealingKey(openAiChatGptKmsOwner(owner), actorUserId);
-}
-
-/** `createOpenAiChatGptConnectionSealingKey`, returning a KMS failure instead of throwing it. */
 export async function requestOpenAiChatGptConnectionSealingKey(
   owner: OpenAiChatGptOwner,
   actorUserId: string
@@ -249,17 +240,6 @@ export async function readOpenAiChatGptConnectionRow(
 }
 
 /**
- * Decrypts and parses a stored payload. A row without an envelope or a payload written by
- * an older shape returns null instead of throwing, so a corrupt row can never take down the
- * sign-in or a request. A KMS failure throws; `openOpenAiChatGptConnection` explains why.
- */
-export async function decryptOpenAiChatGptConnection(
-  row: OpenAiChatGptEncryptedConnectionColumns
-): Promise<OpenAiChatGptConnection | null> {
-  return await openOpenAiChatGptConnection(row);
-}
-
-/**
  * The payload a save and a successful refresh both write: connected, with the
  * previous error cleared.
  */
@@ -287,7 +267,7 @@ function connectionWriteColumns(
 /**
  * The stored payload alone, without the row's `is_enabled`. The status and
  * reconnect-message path reads it: a disabled row must still report the stored
- * status. Routing must use `getOpenAiChatGptStoredConnection` instead, because
+ * status. Routing uses `readOpenAiChatGptStoredConnection` instead, because
  * the ordinary BYOK toggle can disable the row without rewriting the payload.
  *
  * A missing row and a payload that does not parse both read as null, so the
@@ -319,9 +299,11 @@ export type OpenAiChatGptRecordedUsageLimit = {
 };
 
 /**
- * Routing must use this: a person can disable the row through the ordinary BYOK
- * toggle, and the payload keeps saying `connected` because the toggle does not
- * rewrite it. The status router deliberately keeps using
+ * Routing uses `readOpenAiChatGptStoredConnection` for this; this throwing reader
+ * remains for callers that handle a KMS failure as an error, such as the balance
+ * check. A person can disable the row through the ordinary BYOK toggle, and the
+ * payload keeps saying `connected` because the toggle does not rewrite it. The
+ * status router deliberately keeps using
  * `getOpenAiChatGptConnection`, so a terminal refresh failure still surfaces its
  * reconnect message.
  *
@@ -354,7 +336,7 @@ async function getStoredConnection(
 ): Promise<OpenAiChatGptStoredConnection | null> {
   const row = await readOpenAiChatGptConnectionRow(fromDb, owner);
   if (!row) return null;
-  const connection = await decryptOpenAiChatGptConnection(row);
+  const connection = await openOpenAiChatGptConnection(row);
   return connection ? { connection, isEnabled: row.is_enabled, createdBy: row.created_by } : null;
 }
 
@@ -420,7 +402,9 @@ export async function saveOpenAiChatGptConnection(
   connection: OpenAiChatGptConnection,
   createdBy: string
 ): Promise<{ credentialKeyId: string }> {
-  const sealingKey = await createOpenAiChatGptConnectionSealingKey(owner, createdBy);
+  const sealingKey = unwrapByokKmsResult(
+    await requestOpenAiChatGptConnectionSealingKey(owner, createdBy)
+  );
   const columns = connectionWriteColumns(connection, sealingKey);
   const shape = openAiChatGptOwnerShape(owner);
   // The shared-services row records the connecting person in `created_by`; its

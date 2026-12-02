@@ -634,7 +634,9 @@ describe('Cloud Agent personal runtime reads with a live UTS browser session', (
       const numLegacyReads = org === null ? 3 : 2;
       expect(mockBrowserSetup).not.toHaveBeenCalled();
       expect(mockGetSession.mock.calls).toEqual(
-        Array.from({ length: numLegacyReads }, () => [ANCHOR_SESSION_ID])
+        Array.from({ length: numLegacyReads }, () =>
+          org === null ? [ANCHOR_SESSION_ID] : [ANCHOR_SESSION_ID, org]
+        )
       );
       expect(mockLegacyMint.mock.calls).toEqual(
         Array.from({ length: numLegacyReads }, () => [

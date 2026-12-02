@@ -4,7 +4,13 @@ set -euo pipefail
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd -- "$here/../../../.." && pwd)
 migrations=packages/db/src/migrations
-tags=$(jq -er '.entries[].tag' "$root/$migrations/meta/_journal.json")
+upgrade_tag=0392_restrict_web_browser_readers
+tags=$(jq -er --arg upgrade "$upgrade_tag" '
+  [.entries[].tag] as $tags
+  | if ($tags | map(select(. == $upgrade)) | length) != 1
+    then error("upgrade anchor \($upgrade) must occur exactly once in the journal")
+    else $tags[] end
+' "$root/$migrations/meta/_journal.json")
 
 unset DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 docker_local() { docker --host unix:///var/run/docker.sock "$@"; }
@@ -58,11 +64,11 @@ SQL
   {
     echo 'BEGIN;'
     while IFS= read -r tag; do
-      if [[ "$tag" == 0392_restrict_web_browser_readers ]]; then
+      if [[ "$tag" == "$upgrade_tag" ]]; then
         printf '\\i %s/browser-acl-upgrade.sql\n' "$lease_dir"
       fi
       printf '\\i /migrations/%s.sql\n' "$tag"
-      if [[ "$tag" == 0392_restrict_web_browser_readers ]]; then
+      if [[ "$tag" == "$upgrade_tag" ]]; then
         echo 'DO $$ BEGIN PERFORM pg_temp.assert_browser_acl_upgrade(false); END $$;'
         echo 'DROP TABLE public.browser_acl_upgrade_control;'
         printf '\\echo PASS 0392 upgrade (%s): seeded grants removed, unrelated access retained\n' "$order"

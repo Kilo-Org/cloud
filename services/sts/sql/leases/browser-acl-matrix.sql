@@ -73,18 +73,19 @@ BEGIN
 
   SELECT r.rolname, format('%I.%I', n.nspname, c.relname) AS view_name
   INTO violation
-  FROM pg_class c
+  FROM pg_temp.browser_protected_views v
+  JOIN pg_class c ON c.oid = v.oid
   JOIN pg_namespace n ON n.oid = c.relnamespace
-  JOIN pg_temp.browser_acl_roles r ON has_any_column_privilege(r.oid, c.oid, 'SELECT')
-  WHERE c.relkind IN ('v', 'm') AND n.nspname <> 'information_schema' AND NOT starts_with(n.nspname::text, 'pg_')
-    AND EXISTS (
-      SELECT FROM unnest(protected_tables) AS protected(oid)
-      WHERE has_any_column_privilege(c.relowner, protected.oid, 'SELECT')
-    )
+  JOIN (
+    SELECT oid, rolname FROM pg_temp.browser_acl_roles
+    UNION
+    SELECT oid, rolname FROM pg_roles
+    WHERE pg_has_role('kilo_lease_replica_read'::regrole, oid, 'SET')
+  ) r ON has_any_column_privilege(r.oid, c.oid, 'SELECT')
   ORDER BY r.rolname, view_name
   LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION 'role % has SELECT on view % whose owner can read protected browser data', violation.rolname, violation.view_name;
+    RAISE EXCEPTION 'role % has SELECT on view % that reaches protected browser data', violation.rolname, violation.view_name;
   END IF;
 END
 $$;

@@ -67,6 +67,7 @@ BEGIN
         SELECT FROM pg_temp.browser_protected_relations p
         WHERE (p.schema_name, p.relation_name) = (n.nspname, c.relname)
       )
+      AND NOT EXISTS (SELECT FROM pg_temp.browser_protected_views v WHERE v.oid = c.oid)
   LOOP
     EXECUTE pg_catalog.format('GRANT SELECT ON TABLE %I.%I TO kilo_lease_replica_read',
       relation.nspname, relation.relname);

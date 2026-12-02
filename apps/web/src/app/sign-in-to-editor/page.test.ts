@@ -120,3 +120,73 @@ describe('RedirectPage', () => {
     });
   });
 });
+
+describe('RedirectPage with EDITOR_DEEPLINK_TOKEN_ISSUER=uts', () => {
+  beforeEach(() => {
+    process.env.EDITOR_DEEPLINK_TOKEN_ISSUER = 'uts';
+    jest.clearAllMocks();
+    mockGetExtensionUrl.mockReturnValue({
+      extensionUrl: 'kilo://open',
+      ideName: 'VS Code',
+      urlScheme: 'kilo',
+      logoSrc: '/vscode.svg',
+    });
+    mockGenerateApiToken.mockResolvedValue('minted-token');
+  });
+
+  afterEach(() => {
+    delete process.env.EDITOR_DEEPLINK_TOKEN_ISSUER;
+  });
+
+  it('hands the editor an enrollment marker and mints no key', async () => {
+    mockGetUserForCredentialIssuance.mockResolvedValue({ has_validation_stytch: true });
+    const { default: RedirectPage } = await import('./page');
+
+    const page = await RedirectPage({ searchParams: Promise.resolve({}) });
+    const props = findElementProps(page, mockOpenIdeAutomatically);
+
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+    expect(props).toMatchObject({
+      url: 'kilo://open?handoff=ide-enrollment',
+      ideName: 'VS Code',
+      logoSrc: '/vscode.svg',
+      kiloToken: undefined,
+    });
+    const url = String(props?.url);
+    expect(url).not.toContain('token=');
+    expect(url).not.toContain('eyJ');
+    expect(url).not.toContain('access_token');
+    expect(findElementProps(page, mockManualSetupSteps)).toBeNull();
+  });
+
+  it('keeps the manual web page key for the existing cohort', async () => {
+    mockGetExtensionUrl.mockReturnValue({
+      extensionUrl: 'https://app.kilo.ai',
+      ideName: 'Web',
+      urlScheme: 'web',
+      logoSrc: undefined,
+    });
+    mockGetUserForCredentialIssuance.mockResolvedValue({ has_validation_stytch: true });
+    const { default: RedirectPage } = await import('./page');
+
+    const page = await RedirectPage({ searchParams: Promise.resolve({}) });
+
+    expect(mockGenerateApiToken).toHaveBeenCalledWith({ has_validation_stytch: true }, undefined, {
+      expiresIn: 2_592_000,
+    });
+    expect(findElementProps(page, mockManualSetupSteps)).toMatchObject({
+      kiloToken: 'minted-token',
+    });
+    expect(findElementProps(page, mockOpenIdeAutomatically)).toBeNull();
+  });
+
+  it('does not mint a key when the session guard redirects', async () => {
+    mockGetUserForCredentialIssuance.mockRejectedValue(new Error('NEXT_REDIRECT'));
+    const { default: RedirectPage } = await import('./page');
+
+    await expect(RedirectPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
+      'NEXT_REDIRECT'
+    );
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+  });
+});

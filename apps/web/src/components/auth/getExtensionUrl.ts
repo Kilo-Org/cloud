@@ -1,6 +1,12 @@
 import { EDITOR_OPTIONS, DEFAULT_EDITOR } from '@/lib/editorOptions';
 import { EDITOR_SOURCE_COOKIE_NAME } from '@/lib/editorSource.client';
 
+/**
+ * Marker passed to a managed editor instead of an API key. The client starts
+ * its own sign-in flow when it receives it.
+ */
+export const IDE_ENROLLMENT_HANDOFF = 'ide-enrollment';
+
 type Cookies = {
   get: (name: string) => { value: string } | undefined;
 };

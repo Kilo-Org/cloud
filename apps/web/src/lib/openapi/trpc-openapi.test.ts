@@ -89,6 +89,48 @@ describe('generateTrpcOpenApiDocument', () => {
     }
   });
 
+  it('documents the usage scope and user label endpoints', () => {
+    const document = generateTrpcOpenApiDocument();
+
+    const scope = document.paths['/api/trpc/usageAnalytics.getScopeOrganizations']?.get as {
+      operationId: string;
+      description: string;
+      parameters: { content: { 'application/json': { schema: { required: string[] } } } }[];
+      responses: Record<string, unknown>;
+    };
+    expect(scope).toMatchObject({
+      operationId: 'usageAnalytics_getScopeOrganizations',
+      tags: ['Usage Analytics'],
+    });
+    expect(scope.description).toContain('owner, admin, or billing_manager');
+    expect(scope.parameters[0].content['application/json'].schema.required).toEqual([
+      'organizationId',
+    ]);
+    expect(scope.responses).toHaveProperty('200');
+
+    const users = document.paths['/api/trpc/usageAnalytics.resolveOrgUsers']?.get as {
+      operationId: string;
+      description: string;
+      parameters: {
+        content: {
+          'application/json': {
+            schema: { required: string[]; properties: Record<string, { type?: string }> };
+          };
+        };
+      }[];
+      responses: Record<string, unknown>;
+    };
+    expect(users).toMatchObject({
+      operationId: 'usageAnalytics_resolveOrgUsers',
+      tags: ['Usage Analytics'],
+    });
+    expect(users.description).toContain('owner, admin, or billing_manager');
+    const userInput = users.parameters[0].content['application/json'].schema;
+    expect(userInput.required).toEqual(['organizationIds', 'userIds']);
+    expect(userInput.properties.organizationIds.type).toBe('array');
+    expect(users.responses).toHaveProperty('200');
+  });
+
   it('generates the tRPC organization members endpoint', () => {
     const document = generateTrpcOpenApiDocument();
     const operation = document.paths['/api/trpc/organizations.members.listPublic']?.get as {
@@ -203,6 +245,7 @@ describe('generateTrpcOpenApiDocument', () => {
                         'project',
                         'autoModel',
                         'inferenceProvider',
+                        'organization',
                       ],
                     },
                   },

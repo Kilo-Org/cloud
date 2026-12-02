@@ -9,7 +9,9 @@ export type CostSource = 'cost' | 'market';
 
 export type OrganizationUsageView = 'overview' | 'feature-adoption' | 'ai-usage';
 
-export type Dimension = 'feature' | 'model' | 'mode' | 'user' | 'provider' | 'project';
+export type FilterDimension = 'feature' | 'model' | 'mode' | 'user' | 'provider' | 'project';
+
+export type Dimension = FilterDimension | 'organization';
 
 export type MetricKey =
   | 'cost'
@@ -28,7 +30,7 @@ export type MetricKey =
 export type FilterDirection = 'include' | 'exclude';
 
 export type DimensionFilter = {
-  dimension: Dimension;
+  dimension: FilterDimension;
   direction: FilterDirection;
   value: string;
 };
@@ -62,6 +64,7 @@ export const DIMENSION_LABELS: Record<Dimension, string> = {
   user: 'User',
   provider: 'Provider',
   project: 'Project',
+  organization: 'Organization',
 };
 
 export const GRANULARITY_LABELS: Record<Granularity, string> = {

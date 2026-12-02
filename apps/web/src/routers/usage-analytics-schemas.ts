@@ -35,6 +35,9 @@ export const MAX_BENCHMARK_POOLS = 100;
 /** Concrete models listed per pool before the rest are folded into one row. */
 export const MAX_BENCHMARK_MODELS_PER_POOL = 20;
 
+/** Upper bound on the user ids one label lookup may resolve. */
+export const MAX_USER_LABEL_LOOKUP_IDS = 1_000;
+
 export const GranularitySchema = z.enum(['hour', 'day', 'week', 'month']);
 export type Granularity = z.infer<typeof GranularitySchema>;
 
@@ -88,7 +91,8 @@ const FiltersShape = {
    * Aggregate usage across multiple organizations (a parent org plus its
    * children). When set and non-empty, this takes precedence over
    * `organizationId` and is always treated as an org-wide view. The caller must
-   * have owner/billing_manager access to every listed org.
+   * have billing-management access (owner, admin, or billing_manager) to every
+   * listed org.
    */
   organizationIds: z.array(z.uuid()).max(MAX_SCOPE_ORGANIZATION_IDS).optional(),
   personalScope: z.enum(['personal-only', 'include-orgs']).default('personal-only'),
@@ -185,7 +189,7 @@ export type SummaryOutput = z.infer<typeof SummaryOutputSchema>;
 
 export const TimeseriesInputSchema = UsageAnalyticsFiltersSchema.extend({
   metric: MetricSchema,
-  splitBy: DimensionSchema.optional(),
+  splitBy: BreakdownDimensionSchema.optional(),
 });
 
 const TimeseriesPointSchema = z.object({
@@ -222,7 +226,7 @@ export const BreakdownOutputSchema = z.object({
 });
 
 export const TableInputSchema = UsageAnalyticsFiltersSchema.extend({
-  groupBy: z.array(DimensionSchema).max(3),
+  groupBy: z.array(BreakdownDimensionSchema).max(3),
   limit: z.number().int().min(1).max(10_000).default(1000),
 });
 
@@ -328,3 +332,34 @@ export const BenchmarkChargesOutputSchema = z.object({
   hasMorePools: z.boolean(),
 });
 export type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
+
+export const ScopeOrganizationsInputSchema = z.object({
+  organizationId: z.uuid(),
+});
+
+export const ScopeOrganizationSchema = z.object({
+  organizationId: z.string(),
+  organizationName: z.string(),
+});
+
+export const ScopeOrganizationsOutputSchema = z.object({
+  organizationId: z.string(),
+  organizationName: z.string(),
+  /** Direct child organizations, sorted by name. Empty when not a parent org. */
+  children: z.array(ScopeOrganizationSchema),
+});
+
+export const UserListInputSchema = z.object({
+  organizationIds: z.array(z.uuid()).min(1).max(MAX_SCOPE_ORGANIZATION_IDS),
+  userIds: z.array(z.string()).max(MAX_USER_LABEL_LOOKUP_IDS),
+});
+
+export const UserListOutputSchema = z.object({
+  users: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string().nullable(),
+      email: z.string().nullable(),
+    })
+  ),
+});

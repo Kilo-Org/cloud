@@ -667,6 +667,11 @@ describe('organizations trpc router', () => {
         google_user_name: 'List Parent Billing Manager',
         is_admin: false,
       });
+      const parentAdmin = await insertTestUser({
+        google_user_email: 'list-parent-admin@example.com',
+        google_user_name: 'List Parent Admin',
+        is_admin: false,
+      });
       const parentMember = await insertTestUser({
         google_user_email: 'list-parent-member@example.com',
         google_user_name: 'List Parent Member',
@@ -689,6 +694,7 @@ describe('organizations trpc router', () => {
       });
       const parentOrganization = await createOrganization('List Parent', parentOwner.id);
       await addUserToOrganization(parentOrganization.id, billingManager.id, 'billing_manager');
+      await addUserToOrganization(parentOrganization.id, parentAdmin.id, 'admin');
       await addUserToOrganization(parentOrganization.id, parentMember.id, 'member');
 
       const inheritedChild = await createOrganization('Alpha Inherited Child', childOwner.id);
@@ -751,6 +757,22 @@ describe('organizations trpc router', () => {
             organizationId: directChild.id,
             organizationName: 'Beta Direct Child',
             role: 'billing_manager',
+          },
+        ]);
+
+        const adminCaller = await createCallerForUser(parentAdmin.id);
+        const adminOrganizations = await adminCaller.organizations.list();
+        expect(adminOrganizations).toHaveLength(1);
+        expect(adminOrganizations[0].inheritedChildren).toEqual([
+          {
+            organizationId: inheritedChild.id,
+            organizationName: 'Alpha Inherited Child',
+            role: 'admin',
+          },
+          {
+            organizationId: directChild.id,
+            organizationName: 'Beta Direct Child',
+            role: 'admin',
           },
         ]);
 

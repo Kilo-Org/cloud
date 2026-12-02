@@ -60,6 +60,22 @@ describe('exportUsageTableToCsv', () => {
     );
   });
 
+  it('labels organization groupings with the resolved sub-org name', () => {
+    exportUsageTableToCsv({
+      rows: [{ ...rows[0], dimensions: { organization: 'org-1' } }],
+      groupBy: ['organization'],
+      granularity: 'day',
+      period: 'today',
+      costSource: 'cost',
+      labelForDimensionValue: (dimension, value) =>
+        dimension === 'organization' ? 'Sub Org' : value,
+    });
+
+    const csv = jest.mocked(downloadCsv).mock.calls[0][0];
+    expect(csv).toContain('Organization');
+    expect(csv).toContain('Sub Org');
+  });
+
   it('labels market cost exports as estimated market cost', () => {
     exportUsageTableToCsv({
       rows,

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 
 import {
   organization_membership_removals,
@@ -1075,6 +1075,21 @@ describe('scopes', () => {
     });
   });
 
+  test('table groups by organization', async () => {
+    const { rows } = await callerFor().getTable({
+      ...baseInput,
+      organizationIds: [orgA.id, orgB.id],
+      groupBy: ['organization'],
+    });
+
+    expect(
+      Object.fromEntries(rows.map(row => [row.dimensions.organization, row.requestCount]))
+    ).toEqual({
+      [orgA.id]: 10,
+      [orgB.id]: 4,
+    });
+  });
+
   describe('authorization', () => {
     const procedures = {
       getSummary: (input: Record<string, unknown>, as: TestUser = user) =>
@@ -1137,6 +1152,44 @@ describe('scopes', () => {
     test('allows the caller own id in the personal scope', async () => {
       await expect(summaryRequests({ userIds: [user.id] })).resolves.toBe(1);
     });
+  });
+});
+
+describe('getScopeOrganizations', () => {
+  test('returns the page organization and its live direct children to a parent admin', async () => {
+    const parent = await createTestOrganization('Parent', other.id, 0);
+    const child = await createTestOrganization('Child', other.id, 0);
+    const deletedChild = await createTestOrganization('Deleted child', other.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [child.id, deletedChild.id]));
+    await db
+      .update(organizations)
+      .set({ deleted_at: NOW })
+      .where(eq(organizations.id, deletedChild.id));
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: parent.id, kilo_user_id: user.id, role: 'admin' });
+
+    await expect(callerFor().getScopeOrganizations({ organizationId: parent.id })).resolves.toEqual(
+      {
+        organizationId: parent.id,
+        organizationName: 'Parent',
+        children: [{ organizationId: child.id, organizationName: 'Child' }],
+      }
+    );
+  });
+
+  test('rejects a member of the page organization', async () => {
+    const parent = await createTestOrganization('Parent', other.id, 0);
+    await db
+      .insert(organization_memberships)
+      .values({ organization_id: parent.id, kilo_user_id: user.id, role: 'member' });
+
+    await expect(
+      callerFor().getScopeOrganizations({ organizationId: parent.id })
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 });
 
@@ -1260,7 +1313,7 @@ describe('resolveOrgUsers', () => {
   });
 
   test.each(['admin', 'member'] as const)(
-    'returns only the caller when they are an owner in one org but %s in another',
+    'resolves members for a caller who is an owner in one org and %s in another',
     async role => {
       const parent = await createTestOrganization('Parent', user.id, 0);
       const child = await createChildOrganization('Selected child', parent.id);
@@ -1276,12 +1329,22 @@ describe('resolveOrgUsers', () => {
         previous_role: 'member',
       });
 
+      const expectedUsers =
+        role === 'admin'
+          ? [
+              resolvedUser(user),
+              resolvedUser(other),
+              resolvedUser(formerMember),
+              resolvedUser(formerMember, legacyId(formerMember)),
+            ]
+          : [resolvedUser(user)];
+
       await expect(
         callerFor().resolveOrgUsers({
           organizationIds: [child.id, anotherOrg.id],
           userIds: [user.id, other.id, formerMember.id, legacyId(formerMember)],
         })
-      ).resolves.toEqual({ users: [resolvedUser(user)] });
+      ).resolves.toEqual({ users: expectedUsers });
     }
   );
 
@@ -1297,7 +1360,7 @@ describe('resolveOrgUsers', () => {
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
-  test('does not use legacy aliases for self-only lookups', async () => {
+  test("resolves the caller's own legacy alias when they can manage billing", async () => {
     const parent = await createTestOrganization('Parent', user.id, 0);
     const child = await createChildOrganization('Selected child', parent.id);
     const formerMember = await insertTestUserAndGoogleAuth();
@@ -1314,7 +1377,7 @@ describe('resolveOrgUsers', () => {
 
     await expect(
       callerFor(viewer).resolveOrgUsers({ organizationIds: [child.id], userIds: [viewer.id] })
-    ).resolves.toEqual({ users: [] });
+    ).resolves.toEqual({ users: [resolvedUser(formerMember, viewer.id)] });
   });
 });
 
@@ -1436,16 +1499,16 @@ describe('input validation', () => {
     ).toBe(false);
   });
 
-  test('allows organization only as a breakdown dimension', () => {
+  test('allows organization as a breakdown, split-by and group-by dimension', () => {
     const breakdown = { ...baseInput, dimension: 'organization', metric: 'cost' };
 
     expect(BreakdownInputSchema.safeParse(breakdown).success).toBe(true);
     expect(
       TimeseriesInputSchema.safeParse({ ...baseInput, metric: 'cost', splitBy: 'organization' })
         .success
-    ).toBe(false);
+    ).toBe(true);
     expect(TableInputSchema.safeParse({ ...baseInput, groupBy: ['organization'] }).success).toBe(
-      false
+      true
     );
   });
 

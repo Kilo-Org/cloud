@@ -21,7 +21,13 @@ import {
 } from '@/components/ui/select';
 import { Check, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { DIMENSION_LABELS, type CostSource, type Dimension, type FilterDirection } from './types';
+import {
+  DIMENSION_LABELS,
+  type CostSource,
+  type Dimension,
+  type FilterDimension,
+  type FilterDirection,
+} from './types';
 import { useResolveOrgUsers, type DateRange, type PersonalScope, type UsageFilters } from './hooks';
 import type { Granularity } from './types';
 
@@ -35,7 +41,8 @@ type FilterGeneratorPopoverProps = {
   /**
    * Include the `user` dimension in the field selector. Should be true only
    * when the caller may legitimately see multiple users' usage (org context
-   * with owner/billing_manager role viewing the entire org).
+   * with a billing-management role (owner, admin, billing_manager) viewing the
+   * entire org).
    */
   canFilterByUser: boolean;
   /**
@@ -46,7 +53,7 @@ type FilterGeneratorPopoverProps = {
   viewAs: 'self' | 'org-wide';
   /** Active filters — disables re-adding an already-active value. */
   activeFilters: UsageFilters;
-  onAdd: (dimension: Dimension, direction: FilterDirection, value: string) => void;
+  onAdd: (dimension: FilterDimension, direction: FilterDirection, value: string) => void;
   /** Resolves IDs (e.g. user UUIDs) to display labels for suggestions. */
   labelForDimensionValue?: (dim: Dimension, value: string) => string;
   /** Metric used to rank breakdown suggestions (defaults to 'cost'). */
@@ -56,8 +63,15 @@ type FilterGeneratorPopoverProps = {
   granularity?: Granularity;
 };
 
-const DIMENSIONS_PERSONAL: Dimension[] = ['feature', 'model', 'mode', 'provider', 'project'];
-const DIMENSIONS_ORG: Dimension[] = ['feature', 'model', 'mode', 'user', 'provider', 'project'];
+const DIMENSIONS_PERSONAL: FilterDimension[] = ['feature', 'model', 'mode', 'provider', 'project'];
+const DIMENSIONS_ORG: FilterDimension[] = [
+  'feature',
+  'model',
+  'mode',
+  'user',
+  'provider',
+  'project',
+];
 
 export function FilterGeneratorPopover({
   organizationId,
@@ -74,7 +88,7 @@ export function FilterGeneratorPopover({
   granularity = 'day',
 }: FilterGeneratorPopoverProps) {
   const [open, setOpen] = useState(false);
-  const [dimension, setDimension] = useState<Dimension>('feature');
+  const [dimension, setDimension] = useState<FilterDimension>('feature');
   const [direction, setDirection] = useState<FilterDirection>('include');
 
   const dimensionOptions = canFilterByUser ? DIMENSIONS_ORG : DIMENSIONS_PERSONAL;
@@ -140,7 +154,7 @@ export function FilterGeneratorPopover({
   );
 
   const activeSet = useMemo(() => {
-    const keyFor = (d: Dimension, dir: FilterDirection): keyof UsageFilters => {
+    const keyFor = (d: FilterDimension, dir: FilterDirection): keyof UsageFilters => {
       switch (d) {
         case 'feature':
           return dir === 'include' ? 'features' : 'excludedFeatures';
@@ -175,7 +189,7 @@ export function FilterGeneratorPopover({
         <div className="flex flex-col gap-2 border-b p-3">
           <div className="flex items-center gap-2">
             <span className="text-muted-foreground text-xs">Field</span>
-            <Select value={dimension} onValueChange={v => setDimension(v as Dimension)}>
+            <Select value={dimension} onValueChange={v => setDimension(v as FilterDimension)}>
               <SelectTrigger className="h-8 flex-1">
                 <SelectValue />
               </SelectTrigger>

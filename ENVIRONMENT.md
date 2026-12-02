@@ -16,7 +16,7 @@ This document lists all environment variables used in the Kilo Code cloud monore
 
 ## App (apps/web)
 
-Secrets live in Infisical under the service's workload folder and are read through STS; non-secret configuration may still be set on the `kilocode-app` and `kilocode-ai-gateway` Vercel projects. See [DEVELOPMENT.md](DEVELOPMENT.md#c-add-or-rotate-a-production-secret).
+Secrets live in Infisical under the service's workload folder and are read through STS; non-secret configuration may still be set on the `kilocode-app` and `kilocode-ai-gateway` Vercel projects. See [DEVELOPMENT.md](DEVELOPMENT.md#b-add-or-rotate-a-production-secret).
 
 ### Personal access tokens and organization bot keys
 
@@ -620,7 +620,7 @@ When `VERCEL_TARGET_ENV` is absent in local development or a script process, tra
 
 ## AI Gateway Secure Proxy (apps/ai-gateway-secure-proxy)
 
-Secret values here live in Infisical under `/workloads/ai-gateway-secure-proxy` (else `/shared`) and are read through STS with the workload grant; non-secret configuration is set on the `kilocode-ai-gateway-secure-proxy` Vercel project. See [DEVELOPMENT.md](DEVELOPMENT.md#c-add-or-rotate-a-production-secret).
+Secret values here live in Infisical under `/workloads/ai-gateway-secure-proxy` (else `/shared`) and are read through STS with the workload grant; non-secret configuration is set on the `kilocode-ai-gateway-secure-proxy` Vercel project. See [DEVELOPMENT.md](DEVELOPMENT.md#b-add-or-rotate-a-production-secret).
 
 - `KILO_AI_GATEWAY_SECURE_PROXY_SECRET` - Dedicated legacy shared secret the gateway sends as `Authorization: Bearer <secret>`; read in `apps/ai-gateway-secure-proxy/src/lib/secure-proxy.ts` only in the `legacy-only` and `legacy-and-sts` modes of `KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT`. Admins store the same value as `proxy_secret` in `secure_proxy` custom LLM credentials. When unset in those modes, the proxy rejects every request with 500. `[SECRET]`
 - `KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT` - Which credentials the proxy accepts; read in `apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts`. Closed set: `legacy-only` (the shared secret only), `legacy-and-sts` (the shared secret, otherwise an STS service token), `sts-only` (an STS service token only; the shared secret is never read) and `disabled` (every request refused with 401). Unset or empty means `legacy-only`. Any other value refuses every request with 500. Rollback is a redeploy with the previous value. `[SERVER]`

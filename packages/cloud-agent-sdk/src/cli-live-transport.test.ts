@@ -4414,7 +4414,10 @@ describe('CliLiveTransport page-seam + reconnect', () => {
           part: expect.objectContaining({ id: part.id }),
         })
       );
-      expect(chatEvents.at(-1)).toMatchObject({ type: 'message.removed', messageId: part.messageID });
+      expect(chatEvents.at(-1)).toMatchObject({
+        type: 'message.removed',
+        messageId: part.messageID,
+      });
       held.resolve(makeLivePage({ id: child }));
       transport.destroy();
     } finally {

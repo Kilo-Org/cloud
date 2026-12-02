@@ -1059,7 +1059,12 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 const child = kiloSessionIdSchema.safeParse(msg.sessionId).data;
                 if (child) pendingRefreshes.delete(child);
                 for (const event of rejoiningChild) {
-                  handleEventMessage(event.sessionId, event.parentSessionId, event.event, event.data);
+                  handleEventMessage(
+                    event.sessionId,
+                    event.parentSessionId,
+                    event.event,
+                    event.data
+                  );
                 }
               } else {
                 // A full buffer ends the read so the live stream can continue.

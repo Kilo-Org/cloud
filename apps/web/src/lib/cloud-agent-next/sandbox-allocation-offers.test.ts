@@ -36,6 +36,7 @@ const sid = randomUUID();
 const handle = 'A'.repeat(43);
 const organizationId = '11111111-1111-4111-8111-111111111111';
 const scope = 'cloud-agent-next:allocation-offers.read';
+let ctx: Parameters<typeof loadSandboxCapabilities>[0];
 const capabilities = {
   enabled: true,
   defaultDestination: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
@@ -43,13 +44,6 @@ const capabilities = {
     { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
     { allocation: getSandboxAllocationRequest('vercel-small') },
   ],
-};
-const ctx = {
-  user,
-  scopedUtsBrowserSession: true as const,
-  webSessionId: sid,
-  webSessionPepper: null,
-  headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),
 };
 
 async function tokenWith(overrides: Record<string, unknown> = {}) {
@@ -75,6 +69,14 @@ async function tokenWith(overrides: Record<string, unknown> = {}) {
 beforeEach(async () => {
   jest.resetAllMocks();
   process.env[flag] = 'uts';
+  // A fresh Headers object per test stands in for a fresh request, so the request memo starts empty.
+  ctx = {
+    user,
+    scopedUtsBrowserSession: true,
+    webSessionId: sid,
+    webSessionPepper: null,
+    headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),
+  };
   mockSetup.mockReturnValue({
     issuer,
     environment: 'development',

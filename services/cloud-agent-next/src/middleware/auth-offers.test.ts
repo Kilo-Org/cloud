@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import type * as KiloTokenAuthModule from '@kilocode/worker-utils/kilo-token-auth';
 import {
   createUtsFixture,
   FIXTURE_BLOCKED_SUBJECT,
@@ -18,7 +19,10 @@ vi.mock('../validate-kilo-token.js', async () => {
   };
 });
 
-vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
+vi.mock('@kilocode/worker-utils/kilo-token-auth', async importActual => {
+  const actual = await importActual<typeof KiloTokenAuthModule>();
+  return { ...actual, findKiloUserPepper: vi.fn() };
+});
 
 vi.mock('../logger.js', () => {
   const logger = {

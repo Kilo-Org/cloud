@@ -513,7 +513,7 @@ async function resolveScopedBrowserSession(
     if (result === null || (result.auth.user && result.auth.user.id !== current.user_id))
       return ended();
     return {
-      auth: result.auth,
+      auth: result.auth.user ? { ...result.auth, scopedUtsBrowserSession: true } : result.auth,
       family: 'uts',
       expires: result.expires,
       ended: result.ended,
@@ -737,6 +737,7 @@ type GetAuthResponse =
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
+      scopedUtsBrowserSession?: undefined;
       /**
        * The selected bearer gate's final answer, with the code a client may act on; never
        * interpret it as a missing session.
@@ -791,6 +792,8 @@ type GetAuthResponse =
       sessionCheckUnavailable?: undefined;
       /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
       browserSessionFamily?: 'uts';
+      /** Set only when the current scoped authority supplied the authenticated UTS credential. */
+      scopedUtsBrowserSession?: true;
       utsRefusal?: undefined;
       utsDiscoveryChallenge?: undefined;
       utsBrowserRefusal?: undefined;

@@ -151,6 +151,7 @@ it('redispatches an abandoned lease and prevents the old producer from settling 
       [abandoned.id]
     );
     expect(rows).toEqual([{ sent_at: null, attempt_count: 0 }]);
+    return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
   });
   const env = {
     EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },

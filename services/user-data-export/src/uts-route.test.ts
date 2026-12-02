@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { decodeJwt } from 'jose';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { createUtsUserGate, type UtsUserGate } from '@kilocode/worker-uts-auth';
 import {
@@ -27,7 +28,6 @@ const DOWNLOAD_SCOPE = USER_DATA_EXPORT_UTS_ROUTES.download.scope;
 const WEB_CLIENT = 'kilo-web';
 /** The CLI: a real first-party client the shipped registry does not allow on these routes. */
 const CLI_CLIENT = 'kilo-cli';
-const UTS_JTI = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
 
 function exportEnv(fixture: UtsFixture, mode: string | undefined): ExportEnv {
   return {
@@ -158,12 +158,11 @@ describe('user-data-export authentication', () => {
       [DISPATCH, DISPATCH_SCOPE],
       [DOWNLOAD, DOWNLOAD_SCOPE],
     ] as const) {
-      await expect(
-        authenticate(request(path, await mint({ scope, jti: UTS_JTI })))
-      ).resolves.toEqual({
+      const token = await mint({ scope });
+      await expect(authenticate(request(path, token))).resolves.toEqual({
         status: 'authenticated',
         userId: 'uts-user',
-        ...(path === DISPATCH ? { utsDispatchJti: UTS_JTI } : {}),
+        ...(path === DISPATCH ? { utsDispatchJti: decodeJwt(token).jti } : {}),
       });
       expectRefused(
         await authenticate(request(path, await mint({ scope, client_id: CLI_CLIENT }))),
@@ -179,10 +178,11 @@ describe('user-data-export authentication', () => {
 
   it('admits a UTS token for the route scope and keeps the legacy assertion', async () => {
     const { mint, authenticate } = await setup('legacy-and-uts');
-    await expect(authenticate(request(DISPATCH, await mint({ jti: UTS_JTI })))).resolves.toEqual({
+    const token = await mint();
+    await expect(authenticate(request(DISPATCH, token))).resolves.toEqual({
       status: 'authenticated',
       userId: 'uts-user',
-      utsDispatchJti: UTS_JTI,
+      utsDispatchJti: decodeJwt(token).jti,
     });
     await expect(authenticate(request(DISPATCH, await legacyAssertion()))).resolves.toEqual({
       status: 'authenticated',

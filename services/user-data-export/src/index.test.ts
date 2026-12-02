@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import {
   STS_ISSUERS,
   STS_USER_DATA_EXPORT_DISPATCH,
@@ -245,12 +245,17 @@ describe('export service and user credentials', () => {
       });
       return token;
     }
-    const dispatchTarget = (
-      kiloUserId: string,
-      utsJti: string,
-      exportId: string,
-      generation: number
-    ) => mintExportDispatchTarget({ kiloUserId, utsJti, exportId, generation, secret: nextAuth });
+    const dispatchTarget = (bearer: string, exportId: string, generation: number) => {
+      const { sub: kiloUserId, jti: utsJti } = decodeJwt(bearer);
+      if (!kiloUserId || !utsJti) throw new Error('Fixture bearer is missing its subject or jti');
+      return mintExportDispatchTarget({
+        kiloUserId,
+        utsJti,
+        exportId,
+        generation,
+        secret: nextAuth,
+      });
+    };
     const sharedKey = 'synthetic-shared-key';
     const legacyRead = vi.fn().mockResolvedValue(sharedKey);
     const env = exportEnv({
@@ -456,22 +461,21 @@ describe('export service and user credentials', () => {
       },
     };
     const now = Math.floor(Date.now() / 1000);
-    const token = (sub: string, jti: string) =>
+    const token = (sub: string) =>
       uts.mint({
         aud: USER_DATA_EXPORT_AUDIENCE,
         scope: USER_DATA_EXPORT_UTS_ROUTES.dispatch.scope,
         sub,
-        jti,
         client_id: 'kilo-web',
         iat: now,
         exp: now + 300,
       });
 
-    const otherJti = crypto.randomUUID();
-    const wrong = await send('dispatch', 'sts-only', webDispatch, await token('other', otherJti), {
+    const otherBearer = await token('other');
+    const wrong = await send('dispatch', 'sts-only', webDispatch, otherBearer, {
       ...options,
       headers: {
-        [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget('other', otherJti, exportId, 0),
+        [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget(otherBearer, exportId, 0),
       },
     });
     expect(wrong.status).toBe(404);
@@ -483,19 +487,13 @@ describe('export service and user credentials', () => {
     });
     expect(enqueue).not.toHaveBeenCalled();
 
-    const ownerJti = crypto.randomUUID();
-    const right = await send(
-      'dispatch',
-      'sts-only',
-      webDispatch,
-      await token('uts-owner', ownerJti),
-      {
-        ...options,
-        headers: {
-          [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget('uts-owner', ownerJti, exportId, 0),
-        },
-      }
-    );
+    const ownerBearer = await token('uts-owner');
+    const right = await send('dispatch', 'sts-only', webDispatch, ownerBearer, {
+      ...options,
+      headers: {
+        [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget(ownerBearer, exportId, 0),
+      },
+    });
     expect(right.status).toBe(202);
     expect(claimOutboxGeneration).toHaveBeenLastCalledWith({
       exportId,
@@ -519,10 +517,9 @@ describe('export service and user credentials', () => {
       iat: now,
       exp: now + 300,
     };
-    const jti = crypto.randomUUID();
-    const bearer = await uts.mint({ ...claims, jti });
+    const bearer = await uts.mint(claims);
     const otherBearer = await uts.mint(claims);
-    const fixed = await dispatchTarget('uts-owner', jti, exportId, 4);
+    const fixed = await dispatchTarget(bearer, exportId, 4);
     const requestBody = { version: 1, operation: 'generate', exportId, generation: 4 };
     const env = {
       USER_BEARER_ACCEPT: 'legacy-and-uts',

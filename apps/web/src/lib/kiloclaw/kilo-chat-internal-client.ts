@@ -1,10 +1,12 @@
 import 'server-only';
-import {
-  postMessageAsUserResultSchema,
-  type PostMessageAsUserParams,
-  type PostMessageAsUserResult,
-} from '@kilocode/kilo-chat';
+import { postMessageAsUserResultSchema, type PostMessageAsUserParams, type PostMessageAsUserResult } from '@kilocode/kilo-chat';
+import { STS_KILO_CHAT_MESSAGES_POST_AS_USER } from '@kilocode/sts-contracts';
+import { KILO_CHAT_SENDER_AUTH } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+} from '@kilocode/web-shared/lib/service-sender-auth';
 
 // 5s is well above kilo-chat's expected p99 for postMessageAsUser
 // (~ a single DO RPC + a sendMessage) and well below Vercel's outer
@@ -88,21 +90,39 @@ function getKiloChatBaseUrl(): string {
 export async function postMessageAsUser(
   params: PostMessageAsUserParams
 ): Promise<PostMessageAsUserResult> {
-  const internalApiSecret = await readInternalApiSecret();
-  if (!internalApiSecret) {
-    throw new Error(
-      'INTERNAL_API_SECRET is not configured — cannot authenticate to kilo-chat internal routes'
-    );
-  }
-
   const url = `${getKiloChatBaseUrl()}/internal/v1/post-message-as-user`;
+  // `KILO_CHAT_SENDER_AUTH` (`service-sender-auth.ts`): absent, empty or `legacy` presents the
+  // internal API secret in `x-internal-api-key`, as before; `sts` presents only a
+  // `kilo-chat:messages.post-as-user` STS token, sent to an https origin (loopback in local
+  // development) and never along a redirect.
+  const sender = resolveServiceSenderAuth({
+    auth: KILO_CHAT_SENDER_AUTH,
+    url,
+    runtime: process.env,
+  });
+  const headers = await serviceSenderHeaders({
+    sender,
+    variable: 'KILO_CHAT_SENDER_AUTH',
+    label: 'kilo-chat internal client',
+    request: STS_KILO_CHAT_MESSAGES_POST_AS_USER,
+    legacyHeaders: async () => {
+      const internalApiSecret = await readInternalApiSecret();
+      if (!internalApiSecret) {
+        throw new Error(
+          'INTERNAL_API_SECRET is not configured — cannot authenticate to kilo-chat internal routes'
+        );
+      }
+      return { 'x-internal-api-key': internalApiSecret };
+    },
+  });
+
   let res: Response;
   try {
     res = await fetch(url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-internal-api-key': internalApiSecret,
+        ...headers,
       },
       body: JSON.stringify(params),
       // Internal-only call between services; no caching.

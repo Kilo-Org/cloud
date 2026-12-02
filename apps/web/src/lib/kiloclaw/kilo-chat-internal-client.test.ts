@@ -230,3 +230,68 @@ describe('postMessageAsUser (cloud → kilo-chat internal HTTP)', () => {
     }
   });
 });
+
+describe('postMessageAsUser under KILO_CHAT_SENDER_AUTH=sts', () => {
+  const originalEnv = { ...process.env };
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    jest.dontMock('@kilocode/web-shared/lib/service-sender-sts');
+    jest.restoreAllMocks();
+  });
+
+  it('presents only the post-as-user STS token', async () => {
+    jest.resetModules();
+    jest.doMock('@kilocode/web-shared/lib/service-sender-sts', () => ({
+      serviceSenderToken: jest.fn(async () => ({ kind: 'token', token: 'chat-token' })),
+    }));
+    process.env.KILO_CHAT_SENDER_AUTH = 'sts';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
+
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      jsonResponse({
+        ok: true,
+        conversationId: 'conv-1',
+        messageId: 'msg-1',
+        conversationCreated: false,
+      })
+    );
+
+    await expect(send(VALID_PARAMS)).resolves.toMatchObject({ ok: true });
+
+    const [, init] = fetchSpy.mock.calls[0]!;
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.Authorization).toBe('Bearer chat-token');
+    expect(headers['x-internal-api-key']).toBeUndefined();
+    expect(init?.redirect).toBe('error');
+  });
+
+  it('does not mint a token while the switch is legacy', async () => {
+    jest.resetModules();
+    const mint = jest.fn(async () => ({ kind: 'token' as const, token: 'unused' }));
+    jest.doMock('@kilocode/web-shared/lib/service-sender-sts', () => ({
+      serviceSenderToken: mint,
+    }));
+    delete process.env.KILO_CHAT_SENDER_AUTH;
+    const { postMessageAsUser: send } = await import('./kilo-chat-internal-client');
+
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      jsonResponse({
+        ok: true,
+        conversationId: 'conv-1',
+        messageId: 'msg-1',
+        conversationCreated: false,
+      })
+    );
+
+    await expect(send(VALID_PARAMS)).resolves.toMatchObject({ ok: true });
+
+    expect(mint).not.toHaveBeenCalled();
+    const [, init] = fetchSpy.mock.calls[0]!;
+    const headers = init?.headers as Record<string, string>;
+    expect(headers['x-internal-api-key']).toBe('test-internal-secret');
+    expect(headers.Authorization).toBeUndefined();
+  });
+});

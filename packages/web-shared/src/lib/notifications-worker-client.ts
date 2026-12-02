@@ -12,8 +12,10 @@ import {
   type InternalDispatchSecurityLifecycleRequest,
   type InternalDispatchSpendAlertRequest,
 } from '@kilocode/notifications/schemas';
-import { STS_NOTIFICATIONS_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import type { ServiceTokenRequest } from '@kilocode/service-token-client';
+import { STS_NOTIFICATIONS_INTERNAL_CALL, STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH } from '@kilocode/sts-contracts';
 import {
+  NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
   NOTIFICATIONS_SENDER_AUTH,
   NOTIFICATIONS_WORKER_URL,
 } from '@kilocode/web-shared/lib/config.server';
@@ -65,6 +67,8 @@ type InternalWorkerEndpoint = {
   failureLabel: string;
   /** What the credential read left of the spec's timeout, for the first attempt. */
   firstAttemptTimeoutMs: number;
+  /** Whether the credential is an STS token, which a redirect must never carry on. */
+  credentialIsSts: boolean;
 };
 
 const resolvedNotificationsSender = resolveServiceSenderAuth({
@@ -77,13 +81,62 @@ const resolvedNotificationsSender = resolveServiceSenderAuth({
  * `NOTIFICATIONS_SENDER_AUTH` (`service-sender-auth.ts`), the credential of both internal routes:
  * `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also when unset);
  * explicit `sts` sends only a `notifications:internal.call` STS token, never following a redirect.
- * The Worker admits only the `web` workload, so an ai-gateway build (its low-balance pushes come
- * through here; `next.config.mjs` inlines `KILO_STS_WORKLOAD`) refuses `sts` and sends nothing.
+ * The Worker admits only the `web` workload, so an ai-gateway build (`next.config.mjs` inlines
+ * `KILO_STS_WORKLOAD`) refuses `sts` here and sends nothing: the gateway's low-balance push uses
+ * its own edge below, and its other kinds under this variable stay `legacy`.
  */
 const notificationsSender: ServiceSenderAuth =
   resolvedNotificationsSender.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined
     ? { kind: 'refused', reason: 'not_web_workload' }
     : resolvedNotificationsSender;
+
+/**
+ * `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH`, the AI gateway's own edge to the same dispatch route:
+ * its organization low-balance push carries `notifications:low-balance.dispatch`, a scope STS
+ * grants only to `ai-gateway`. The web build sends nothing while this switch asks for a token;
+ * the gateway's other dispatch kinds stay on `NOTIFICATIONS_SENDER_AUTH`.
+ */
+const lowBalanceSender: ServiceSenderAuth =
+  (() => {
+    const resolved = resolveServiceSenderAuth({
+      auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
+      url: NOTIFICATIONS_WORKER_URL,
+      runtime: process.env,
+    });
+    return resolved.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== 'ai-gateway'
+      ? ({ kind: 'refused', reason: 'not_ai_gateway_workload' } as const)
+      : resolved;
+  })();
+
+/** One dispatch edge: its switch, the variable that names it in logs, and its scope. */
+type DispatchEdge = {
+  sender: ServiceSenderAuth;
+  variable: string;
+  request: ServiceTokenRequest;
+};
+
+const WEB_DISPATCH_EDGE: DispatchEdge = {
+  sender: notificationsSender,
+  variable: 'NOTIFICATIONS_SENDER_AUTH',
+  request: STS_NOTIFICATIONS_INTERNAL_CALL,
+};
+
+const LOW_BALANCE_DISPATCH_EDGE: DispatchEdge = {
+  sender: lowBalanceSender,
+  variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+  request: STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
+};
+
+/**
+ * The edge one dispatch uses. Only the AI gateway sends the `low_balance` kind under its own
+ * scope; every other dispatch kind keeps the web edge, so a gateway build still sends its other
+ * kinds under `NOTIFICATIONS_SENDER_AUTH` exactly as before.
+ */
+function dispatchEdgeFor(body: InternalDispatchRequest): DispatchEdge {
+  return body.kind === 'low_balance' && process.env.KILO_STS_WORKLOAD === 'ai-gateway'
+    ? LOW_BALANCE_DISPATCH_EDGE
+    : WEB_DISPATCH_EDGE;
+}
 
 type InternalPostResult =
   | { ok: true; response: Response }
@@ -98,7 +151,8 @@ type InternalPostResult =
  * token), so the caller only has to return its never-rejects value.
  */
 async function resolveInternalWorkerEndpoint(
-  spec: InternalWorkerEndpointSpec
+  spec: InternalWorkerEndpointSpec,
+  edge: DispatchEdge
 ): Promise<InternalWorkerEndpoint | null> {
   if (!NOTIFICATIONS_WORKER_URL) {
     console.error(
@@ -125,10 +179,10 @@ async function resolveInternalWorkerEndpoint(
   try {
     credential = await Promise.race([
       serviceSenderHeaders({
-        sender: notificationsSender,
-        variable: 'NOTIFICATIONS_SENDER_AUTH',
+        sender: edge.sender,
+        variable: edge.variable,
         label: 'notifications worker client',
-        request: STS_NOTIFICATIONS_INTERNAL_CALL,
+        request: edge.request,
         legacyHeaders: async () => ({ 'X-Internal-Secret': await readInternalApiSecret() }),
       }),
       expired.promise,
@@ -153,6 +207,7 @@ async function resolveInternalWorkerEndpoint(
     credential,
     failureLabel: spec.failureLabel,
     firstAttemptTimeoutMs: Math.max(1, spec.timeoutMs - (Date.now() - startedAt)),
+    credentialIsSts: edge.sender.kind === 'sts',
   };
 }
 
@@ -177,7 +232,7 @@ async function postInternal(
     signal: AbortSignal.timeout(timeoutMs),
   };
   // An STS token is for this origin only; a redirect never carries it on.
-  if (notificationsSender.kind === 'sts') init.redirect = 'error';
+  if (endpoint.credentialIsSts) init.redirect = 'error';
   const response = await fetch(endpoint.url.toString(), init);
 
   if (response.ok) {
@@ -223,7 +278,7 @@ function sleep(ms: number): Promise<void> {
  * structured warning, never an alert.
  */
 async function dispatchInternal(body: InternalDispatchRequest): Promise<boolean> {
-  const endpoint = await resolveInternalWorkerEndpoint(DISPATCH_ENDPOINT);
+  const endpoint = await resolveInternalWorkerEndpoint(DISPATCH_ENDPOINT, dispatchEdgeFor(body));
   if (!endpoint) {
     return false;
   }
@@ -414,7 +469,7 @@ export async function dispatchAccountSecurityPush(
  * card.
  */
 export async function refreshGlanceableScope(input: GlanceableScopeRefreshRequest): Promise<void> {
-  const endpoint = await resolveInternalWorkerEndpoint(GLANCEABLE_REFRESH_ENDPOINT);
+  const endpoint = await resolveInternalWorkerEndpoint(GLANCEABLE_REFRESH_ENDPOINT, WEB_DISPATCH_EDGE);
   if (!endpoint) {
     return;
   }

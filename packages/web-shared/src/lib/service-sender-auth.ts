@@ -46,7 +46,8 @@ export type ServiceSenderRefusal =
   | 'invalid_auth'
   | 'sts_production_only'
   | 'insecure_url'
-  | 'not_web_workload';
+  | 'not_web_workload'
+  | 'not_ai_gateway_workload';
 
 export type ServiceSenderAuth =
   | { kind: 'legacy' }
@@ -97,6 +98,8 @@ export function serviceSenderRefusalMessage(
       return `${variable}=sts needs an https receiver URL (loopback in local development)`;
     case 'not_web_workload':
       return `${variable}=sts is for the web app only; STS grants its scopes only to web`;
+    case 'not_ai_gateway_workload':
+      return `${variable}=sts is for the AI gateway only; STS grants its scope only to ai-gateway`;
   }
 }
 

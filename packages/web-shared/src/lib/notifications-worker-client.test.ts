@@ -523,3 +523,82 @@ describe('notifications-worker-client endpoint transport', () => {
     errorSpy.mockRestore();
   });
 });
+
+describe('notifications-worker-client AI gateway low-balance edge', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.dontMock('@kilocode/web-shared/lib/config.server');
+    jest.dontMock('./service-sender-sts');
+    delete process.env.KILO_STS_WORKLOAD;
+    process.env = { ...originalEnv };
+  });
+
+  it('sends the registered low-balance scope as a bearer in the ai-gateway build', async () => {
+    jest.resetModules();
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      NOTIFICATIONS_WORKER_URL: 'https://notifications.test',
+      NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH: 'sts',
+    }));
+    jest.doMock('./service-sender-sts', () => ({
+      serviceSenderToken: jest.fn(async () => ({ kind: 'token', token: 'low-balance-token' })),
+    }));
+    process.env = {
+      ...originalEnv,
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      KILO_STS_WORKLOAD: 'ai-gateway',
+    };
+    const client = await import('./notifications-worker-client');
+
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(okResponse());
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(
+      client.dispatchLowBalancePush({
+        recipientUserIds: ['user-1'],
+        organizationId: 'org-1',
+        thresholdUsd: 5,
+        dedupeKey: 'org:org-1:threshold:push:2026-01-01T00:00:00.000Z:armed',
+      })
+    ).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, options] = fetchMock.mock.calls[0];
+    expect(options.headers).toMatchObject({ Authorization: 'Bearer low-balance-token' });
+    expect(options.headers['X-Internal-Secret']).toBeUndefined();
+    expect(options.redirect).toBe('error');
+  });
+
+  it('keeps the shared secret for the same push while its switch is legacy', async () => {
+    jest.resetModules();
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      NOTIFICATIONS_WORKER_URL: 'https://notifications.test',
+      NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH: undefined,
+    }));
+    process.env = {
+      ...originalEnv,
+      INTERNAL_API_SECRET: 'internal-secret',
+      KILO_STS_WORKLOAD: 'ai-gateway',
+    };
+    const client = await import('./notifications-worker-client');
+
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(okResponse());
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    await expect(
+      client.dispatchLowBalancePush({
+        recipientUserIds: ['user-1'],
+        organizationId: 'org-1',
+        thresholdUsd: 5,
+        dedupeKey: 'org:org-1:threshold:push:2026-01-01T00:00:00.000Z:armed',
+      })
+    ).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, options] = fetchMock.mock.calls[0];
+    expect(options.headers).toMatchObject({ 'X-Internal-Secret': 'internal-secret' });
+    expect(options.headers.Authorization).toBeUndefined();
+  });
+});

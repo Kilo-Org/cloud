@@ -1443,7 +1443,7 @@ services/sts/test/worker/identity.test.ts	331cb33f91b4615489a2341951fca751f6da54
 services/sts/test/worker/landing-policies.test.ts	eaef3d35260378301d3a201450fa20ed3f0bc4ece641e0a67b0f8ae1d93150ab	none
 services/sts/test/worker/lease.test.ts	d4a9c2f391bf828f48eb688dc6df0a12a807a24ab58296569383a8ebee793cf5	none
 services/sts/test/worker/migration-policy.test.ts	b8a784a207eb84b15a241486cfbbb030a6ef65a825156625518a3f69e9cb4231	none
-services/sts/test/worker/mint.test.ts	a611d9b400f2a2b978aa443ef1c7d8ff827bfe293d1e0b2caa160ab56f7be81f	none
+services/sts/test/worker/mint.test.ts	a4db1c522d16a832c3bd6bea2b3279d53d61073b94cdfa3e3c96fdedb03ac1c7	none
 services/sts/test/worker/policy.test.ts	a0fd90c00518687c976e6bd811ca69f8901ad941da18bb394b7ce392f9c5a081	none
 services/sts/test/worker/refresher.test.ts	ebca7a1e0add9b75ca36d86034b313ed650a76a99d55518c71788ebd79153e29	none
 services/sts/test/worker/replica-sweep.test.ts	f53205845bc33a89cae3ac7bf1bab3a40ff549e49021df18a315154328ad4d40	none

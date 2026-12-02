@@ -704,7 +704,7 @@ describe('UTS grants of the shipped web policy', () => {
     claims: { provider: 'vercel' },
   };
 
-  it.each(UTS_GRANTS)('issues the feed in staging and denies $scope in production', async entry => {
+  it.each(UTS_GRANTS)('allows only the feed among these Web requests for $scope', async entry => {
     const request = { tokens: [entry] };
     const staging = await serveMint(env, config, {
       caller: web,
@@ -723,23 +723,19 @@ describe('UTS grants of the shipped web policy', () => {
         tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
       });
     }
-    const denied = await serveMint(
-      env,
-      { ...config, environment: 'production' },
-      { caller: web, request, waitUntil, authority: defaultMintAuthority }
-    );
-    expect(denied).toEqual({
-      status: 'ok',
-      tokens: [
-        {
-          status: 'denied',
-          ...entry,
-          // Production holds the uts audience for the D151 account scopes alone, so these are
-          // refused as scopes rather than as an audience.
-          reason: entry.audience === 'uts' ? 'scope_not_allowed' : 'audience_not_allowed',
-        },
-      ],
-    });
+    const production = await mintAsShipped('production', 'web', entry);
+    if (entry.audience === 'uts-feed') {
+      expect(production).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
+    } else {
+      // Production holds the uts audience for account scopes, not for revocation writes.
+      expect(production).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
+      });
+    }
   });
 
   it('issues a custom-staging web function the UTS feed over HTTP', async () => {
@@ -971,18 +967,16 @@ describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {
     expect(await issuedRows()).toEqual([]);
   });
 
-  it.each(['ai-gateway', 'web'])(
-    'allows the production %s feed request to reach the signer',
-    async workload => {
-      // The local signer belongs to staging and refuses production after policy admits the request.
-      expect(await mintAsShipped('production', workload, FEED)).toEqual({
-        status: 'unavailable',
-        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
-      });
-      expect(await issuedRows()).toEqual([]);
-      expect(await flushedDenials()).toEqual([]);
-    }
-  );
+  it('allows the production ai-gateway feed request to reach the signer', async () => {
+    // The fixture's signer belongs to staging. A production request that passes policy reaches
+    // that signer and returns unavailable, while the staging policy rejects the scope above.
+    expect(await mintAsShipped('production', 'ai-gateway', FEED)).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+    expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
+  });
 
   it.each([
     ['a kilocode-app preview function', WEB_PROJECT_ID, undefined],

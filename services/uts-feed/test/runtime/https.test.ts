@@ -519,7 +519,7 @@ describe('the production feed as deployed', () => {
     const denied = await get(
       '/revocation/head',
       env,
-      await bearer({ ...options, workload: 'web' })
+      await bearer({ ...options, workload: 'o11y' })
     );
     expect(denied.status).toBe(403);
     expect(limit).not.toHaveBeenCalled();

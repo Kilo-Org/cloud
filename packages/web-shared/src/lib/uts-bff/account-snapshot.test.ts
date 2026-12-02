@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organizations,
   passkey_credentials,
   user_auth_provider,
   uts_auth_import_handoffs,
@@ -11,11 +12,19 @@ import { AccountImportRequestSchema } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  defineTestUserInsert,
   insertTestUser,
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { utsAccountOperator } from './account-operator';
-import { isUtsAccountCanary, loadUtsAccountSnapshot } from './account-snapshot';
+import {
+  isUtsAccountCanary,
+  loadUtsAccountSnapshot,
+  loadUtsAccountSnapshots,
+  readUtsAccountSnapshotPage,
+  readUtsAccountSnapshotsByIds,
+  UTS_ACCOUNT_SNAPSHOT_PAGE_SIZE,
+} from './account-snapshot';
 
 jest.mock('./account-operator', () => ({
   utsAccountOperator: { readImportContinuity: jest.fn() },
@@ -37,6 +46,200 @@ it('only enables the configured user on the production deployment and target', (
       VERCEL_TARGET_ENV: 'production',
     })
   ).toBe(false);
+});
+
+const pageTransaction = { isolationLevel: 'repeatable read', accessMode: 'read only' } as const;
+
+it('keysets by the exact app ID and keeps per-account caps, missing IDs and SSO refusal reasons', async () => {
+  const [before, atCap, overIdentities, overPasskeys, required, ambiguous, upper] = [
+    '00',
+    '10',
+    '20',
+    '30',
+    '40',
+    '50',
+    '60',
+  ].map(suffix => `oauth/snapshot-page/${suffix}`);
+  const ids = [before, atCap, overIdentities, overPasskeys, required, ambiguous, upper];
+  const users = ids.map((id, i) =>
+    defineTestUserInsert({
+      id,
+      google_user_email: `page-${i}@${id === required ? 'sso-required' : id === ambiguous ? 'sso-ambiguous' : 'snapshot-page'}.example.test`,
+    })
+  );
+  const names = [
+    'Snapshot required',
+    'Snapshot ambiguous 1',
+    'Snapshot ambiguous 2',
+    'Snapshot deleted claim',
+  ];
+  try {
+    await db.insert(kilocode_users).values(users);
+    await db.insert(organizations).values([
+      { name: names[0], sso_domain: 'SSO-REQUIRED.example.test' },
+      { name: names[1], sso_domain: 'SSO-AMBIGUOUS.example.test' },
+      { name: names[2], sso_domain: 'sso-ambiguous.example.test' },
+      {
+        name: names[3],
+        sso_domain: 'snapshot-page.example.test',
+        deleted_at: new Date().toISOString(),
+      },
+    ]);
+    await db.insert(user_auth_provider).values([
+      ...users.map(user => ({
+        kilo_user_id: user.id,
+        provider: 'email' as const,
+        provider_account_id: user.google_user_email,
+        email: user.google_user_email,
+        avatar_url: '',
+      })),
+      ...[atCap, overIdentities].flatMap(id =>
+        Array.from({ length: id === atCap ? 31 : 80 }, (_, i) => ({
+          kilo_user_id: id,
+          provider: 'github' as const,
+          provider_account_id: `${id}/${i}`,
+          email: 'not-evidence@example.test',
+          avatar_url: '',
+        }))
+      ),
+    ]);
+    await db.insert(passkey_credentials).values(
+      [atCap, overPasskeys].flatMap(id =>
+        Array.from({ length: id === atCap ? 16 : 50 }, (_, i) => ({
+          kilo_user_id: id,
+          credential_id: Buffer.from(`${id}/${i}`).toString('base64url'),
+          public_key: 'a2V5',
+          device_type: 'singleDevice',
+        }))
+      )
+    );
+
+    const [first, second] = await db.transaction(async tx => {
+      const bounds = { lowerInclusive: atCap, upperExclusive: upper, limit: 3 };
+      return [
+        await readUtsAccountSnapshotPage(tx, { ...bounds, cursor: before }),
+        await readUtsAccountSnapshotPage(tx, { ...bounds, cursor: overPasskeys }),
+      ];
+    }, pageTransaction);
+    if (first.phase !== 'ready' || second.phase !== 'ready')
+      throw new Error('Unexpected registration requirement');
+    expect(first.entries).toMatchObject([
+      { id: atCap, source: { outcome: 'snapshot', snapshot: { app_user_id: atCap } } },
+      { id: overIdentities, source: { reason: 'too_many_identities' } },
+      { id: overPasskeys, source: { reason: 'too_many_passkeys' } },
+    ]);
+    expect(second.entries).toMatchObject([
+      { id: required, source: { reason: 'sso_domain_required' } },
+      { id: ambiguous, source: { reason: 'sso_policy_misconfigured' } },
+    ]);
+    const [cap] = first.entries;
+    if (cap.source.outcome !== 'snapshot') throw new Error('Expected the exact-cap snapshot');
+    expect(cap.source.snapshot.verified_identities).toHaveLength(32);
+    expect(cap.source.snapshot.passkeys).toHaveLength(16);
+    expect(AccountImportRequestSchema.safeParse(cap.source.snapshot).success).toBe(true);
+
+    const missing = 'oauth/snapshot-page/missing';
+    const batch = await db.transaction(
+      tx => readUtsAccountSnapshotsByIds(tx, [overPasskeys, missing, atCap, overPasskeys]),
+      pageTransaction
+    );
+    if (batch.phase !== 'ready') throw new Error('Unexpected registration requirement');
+    expect(batch.entries.map(entry => entry.id)).toEqual([overPasskeys, missing, atCap]);
+    expect(batch.entries[1].source).toEqual({
+      outcome: 'no_available_account',
+      reason: 'account_missing',
+    });
+    expect(batch.entries[2].source).toEqual(cap.source);
+  } finally {
+    await db.delete(organizations).where(inArray(organizations.name, names));
+    await db.delete(passkey_credentials).where(inArray(passkey_credentials.kilo_user_id, ids));
+    await db.delete(user_auth_provider).where(inArray(user_auth_provider.kilo_user_id, ids));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, ids));
+  }
+});
+
+it('uses the same repeatable-read view for candidate IDs, authority, methods and passkeys', async () => {
+  const id = 'oauth/snapshot-rr/01';
+  const nextId = 'oauth/snapshot-rr/02';
+  const domain = 'snapshot-rr.example.test';
+  const name = 'Snapshot repeatable-read SSO';
+  const user = await insertTestUserAndGoogleAuth({
+    id,
+    google_user_email: `before@${domain}`,
+    hosted_domain: domain,
+  });
+  const credentialId = randomBytes(32).toString('base64url');
+  const bounds = {
+    lowerInclusive: id,
+    upperExclusive: 'oauth/snapshot-rr/03',
+    cursor: null,
+    limit: 500,
+  };
+  try {
+    const before = await db.transaction(async tx => {
+      // Establish the snapshot before a separate primary writer commits all four changes.
+      await tx.execute(sql`select 1 from ${kilocode_users} where ${kilocode_users.id} = ${id}`);
+      await db.transaction(async writer => {
+        await writer.insert(kilocode_users).values(defineTestUserInsert({ id: nextId }));
+        await writer.insert(organizations).values({ name, sso_domain: domain });
+        await writer.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, id));
+        await writer.insert(passkey_credentials).values({
+          kilo_user_id: id,
+          credential_id: credentialId,
+          public_key: 'a2V5',
+          device_type: 'singleDevice',
+        });
+      });
+      return readUtsAccountSnapshotPage(tx, bounds);
+    }, pageTransaction);
+    if (before.phase !== 'ready') throw new Error('Unexpected registration requirement');
+    expect(before.entries).toMatchObject([
+      {
+        id,
+        source: {
+          outcome: 'snapshot',
+          snapshot: {
+            source_version: Date.parse(user.updated_at),
+            passkeys: [],
+            verified_identities: [{ provider: 'google' }],
+          },
+        },
+      },
+    ]);
+
+    const after = await db.transaction(
+      tx => readUtsAccountSnapshotPage(tx, bounds),
+      pageTransaction
+    );
+    if (after.phase !== 'ready') throw new Error('Unexpected registration requirement');
+    expect(after.entries).toMatchObject([
+      { id, source: { reason: 'sso_domain_required' } },
+      { id: nextId, source: { reason: 'unverified_primary_email' } },
+    ]);
+  } finally {
+    await db.delete(organizations).where(eq(organizations.name, name));
+    await db.delete(passkey_credentials).where(eq(passkey_credentials.credential_id, credentialId));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, id));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, [id, nextId]));
+  }
+});
+
+it('rejects oversized candidate arrays and invalid page limits', async () => {
+  await expect(
+    loadUtsAccountSnapshots(Array(UTS_ACCOUNT_SNAPSHOT_PAGE_SIZE + 1).fill('never-read'))
+  ).rejects.toThrow(RangeError);
+  await db.transaction(async tx => {
+    for (const limit of [0, 1.5, UTS_ACCOUNT_SNAPSHOT_PAGE_SIZE + 1]) {
+      await expect(
+        readUtsAccountSnapshotPage(tx, {
+          lowerInclusive: null,
+          upperExclusive: null,
+          cursor: null,
+          limit,
+        })
+      ).rejects.toThrow(RangeError);
+    }
+  }, pageTransaction);
 });
 
 it('reads one snapshot from Web and preserves mailbox spelling, verified subjects and passkey fields', async () => {

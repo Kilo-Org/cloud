@@ -11,7 +11,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { AccountImportAnswer } from '@kilocode/uts-contracts';
 import { isUtsAccountImportScrubEnabled, type UtsImportScope } from './account-import-config';
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
-import type { SourceRefusal } from './account-import-source';
+import type { DeferredUtsImportSource, SourceRefusal } from './account-import-source';
 
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;
@@ -210,12 +210,12 @@ export type UtsImportSettlement =
       status: 'pending';
       reason:
         | 'stale'
-        | 'account_deletion_requested'
+        | DeferredUtsImportSource
         | 'account_deletion_in_progress'
+        | 'authority_not_enrolled'
+        | 'authority_work_pending'
         | 'sso_connection_unknown'
         | 'sso_policy_misconfigured'
-        | 'mailbox_proof_pending'
-        | 'mailbox_proof_correction_pending'
         | 'uts_registration_unavailable'
         | 'work_budget'
         | 'throttled'

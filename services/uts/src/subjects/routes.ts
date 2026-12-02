@@ -13,6 +13,7 @@ import {
   OrganizationAuthorityHoldRequestSchema,
   type OrganizationAuthorityHoldAnswer,
   type OrganizationAuthorityHoldRequest,
+  UTS_ACCOUNT_IMPORT_BATCH_PATH,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -48,6 +49,7 @@ import {
   BulkReadinessRequestSchema,
   type BulkImportDeps,
 } from './bulk-readiness';
+import { BATCH_RETRY_SECONDS, handleAccountImportBatch } from './import-batch';
 import {
   type EnrollmentCheckpointRead,
   enrollmentCheckpointResponse,
@@ -91,6 +93,7 @@ export type InternalDeps = {
     request: OrganizationAuthorityHoldRequest,
     workload: string
   ) => Promise<OrganizationAuthorityHoldAnswer>;
+  batchRequested?: boolean;
   bulk?: BulkImportDeps | null;
   importSsoPolicyEnabled?: boolean;
   guidedReplayEnabled?: boolean;
@@ -318,12 +321,68 @@ function workloadRefused(scope: string, workload: string | null): Response {
   return jsonResponse({ error: 'insufficient_scope' }, 403);
 }
 
+async function authorizeInternal(
+  request: Request,
+  verifier: ServiceTokenVerifier,
+  scope: string,
+  fixedRetrySeconds?: number
+): Promise<Response | string> {
+  const check = await verifier(request.headers.get('Authorization'), scope);
+  switch (check.status) {
+    case 'missing':
+    case 'invalid':
+      return jsonResponse({ error: 'invalid_token' }, 401, {
+        'WWW-Authenticate': 'Bearer error="invalid_token"',
+      });
+    case 'insufficient_scope':
+      return jsonResponse({ error: 'insufficient_scope' }, 403, {
+        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${scope}"`,
+      });
+    case 'unavailable':
+      return unavailable(fixedRetrySeconds ?? check.retryAfterSeconds);
+    case 'workload_refused':
+      return workloadRefused(scope, check.workload);
+    case 'verified': {
+      const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
+      return workloads.includes(check.workload)
+        ? check.workload
+        : workloadRefused(scope, check.workload);
+    }
+  }
+}
+
 /** Answers an `/internal/` route, or null for any other path. */
 export async function handleInternalRequest(
   request: Request,
   pathname: string,
   deps: InternalDeps
 ): Promise<Response | null> {
+  if (pathname === UTS_ACCOUNT_IMPORT_BATCH_PATH) {
+    if (request.method !== 'POST') {
+      return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+    }
+    const qualified =
+      deps.batchRequested &&
+      deps.bulkRequested &&
+      deps.authoritySyncEnabled &&
+      deps.credentialRemovalEnabled &&
+      deps.authorityHoldEnabled;
+    return handleAccountImportBatch(
+      request,
+      async () => {
+        const workload = await authorizeInternal(
+          request,
+          deps.serviceTokens,
+          UTS_ACCOUNT_IMPORT_SCOPE,
+          BATCH_RETRY_SECONDS
+        );
+        return typeof workload === 'string' && workload !== 'web'
+          ? workloadRefused(UTS_ACCOUNT_IMPORT_SCOPE, workload)
+          : workload;
+      },
+      qualified ? deps.bulk : null
+    );
+  }
   const route = routeOf(pathname);
   if (
     route === null ||
@@ -348,26 +407,8 @@ export async function handleInternalRequest(
     return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
   }
   const scope = scopeOf(route);
-  const check = await deps.serviceTokens(request.headers.get('Authorization'), scope);
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${scope}"`,
-      });
-    case 'unavailable':
-      return unavailable(check.retryAfterSeconds);
-    case 'workload_refused':
-      return workloadRefused(scope, check.workload);
-    case 'verified':
-      break;
-  }
-  const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
-  if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
+  const workload = await authorizeInternal(request, deps.serviceTokens, scope);
+  if (typeof workload !== 'string') return workload;
   if (route.kind === 'enrollment') {
     return deps.enrollment ? enrollmentCheckpointResponse(request, deps.enrollment) : null;
   }
@@ -380,7 +421,7 @@ export async function handleInternalRequest(
     if (!parsed.success) return invalidRequest();
     if (!deps.organizationHold) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
     try {
-      const result = await deps.organizationHold(parsed.data, check.workload);
+      const result = await deps.organizationHold(parsed.data, workload);
       return jsonResponse(result, result.outcome === 'refused' ? 409 : 200, {
         'Cache-Control': 'no-store',
       });
@@ -439,7 +480,7 @@ export async function handleInternalRequest(
     if (deps.bulkRequested && (!pinned || deps.canary.environment !== 'production')) {
       if (!deps.bulk) return bulkNotReady();
       return importResponse(
-        await runAccountImport(deps.bulk.subjects, parsed.data, check.workload, { replayMode })
+        await runAccountImport(deps.bulk.subjects, parsed.data, workload, { replayMode })
       );
     }
     if (!pinned) {
@@ -447,7 +488,7 @@ export async function handleInternalRequest(
       return accountCanaryRefused();
     }
     return importResponse(
-      await runAccountImport(deps.subjects, parsed.data, check.workload, {
+      await runAccountImport(deps.subjects, parsed.data, workload, {
         enforceSsoPolicy: deps.importSsoPolicyEnabled,
         replayMode,
       })
@@ -457,7 +498,7 @@ export async function handleInternalRequest(
     route,
     body,
     deps.subjects,
-    check.workload,
+    workload,
     deps.credentialRemovalEnabled === true
   );
 }

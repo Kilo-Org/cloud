@@ -1,4 +1,5 @@
 export * from './account';
+export * from './account-import-batch';
 export * from './account-import-continuity';
 export * from './account-operator';
 export * from './attestation';

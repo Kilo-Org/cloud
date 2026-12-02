@@ -182,6 +182,8 @@ export type Env = {
   /** An absent subject may record non-authenticating authority evidence only in this mode. */
   UTS_AUTHORITY_BOOTSTRAP_MODE?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
+  /** `on` additionally admits bounded batch import; unset leaves the batch route inactive. */
+  UTS_ACCOUNT_IMPORT_BATCH_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
   UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE?: string;

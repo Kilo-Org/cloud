@@ -1,4 +1,5 @@
 import {
+  UTS_ACCOUNT_IMPORT_BATCH_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORITY_BOOTSTRAP_PATH,
   UTS_AUTHORITY_ENROLLMENT_PATH,
@@ -270,8 +271,10 @@ export async function handleRequest(
       pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH
         ? organizationAuthorityHold(env, ctx, config)
         : undefined,
+    batchRequested: env.UTS_ACCOUNT_IMPORT_BATCH_RECEIVER === 'on',
     bulk:
       pathname === UTS_ACCOUNT_IMPORT_PATH ||
+      pathname === UTS_ACCOUNT_IMPORT_BATCH_PATH ||
       pathname === BULK_READINESS_PATH ||
       pathname === BULK_HEARTBEAT_PATH
         ? bulkReadinessDeps(env, config, ctx, importContinuity)

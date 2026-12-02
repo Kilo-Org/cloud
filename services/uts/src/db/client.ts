@@ -125,13 +125,16 @@ function toIdentityStoreError(error: unknown): IdentityStoreError {
 
 export class IdentityStore {
   readonly #client: pg.Client;
+  readonly #signal?: AbortSignal;
 
-  constructor(client: pg.Client) {
+  constructor(client: pg.Client, signal?: AbortSignal) {
     this.#client = client;
+    this.#signal = signal;
   }
 
   /** Runs one statement and validates every returned row. */
   async rows<Row extends z.ZodType>(statement: Statement, row: Row): Promise<z.output<Row>[]> {
+    this.#signal?.throwIfAborted();
     if (TRANSACTION_CONTROL.test(statement.text)) throw new TransactionStatementError();
     let result: pg.QueryResult;
     try {
@@ -169,17 +172,29 @@ export async function withIdentityStore<Result>(
   connectionString: string,
   context: WaitUntil,
   work: (store: IdentityStore) => Promise<Result>,
-  options: { connectionTimeoutMillis?: number } = {}
+  options: { connectionTimeoutMillis?: number; signal?: AbortSignal } = {}
 ): Promise<Result> {
-  const client = new pg.Client({ connectionString, types: identityStoreTypes, ...options });
+  const { signal, ...clientOptions } = options;
+  signal?.throwIfAborted();
+  const client = new pg.Client({ connectionString, types: identityStoreTypes, ...clientOptions });
   try {
     await client.connect();
   } catch (error) {
     throw toIdentityStoreError(error);
   }
-  try {
-    return await work(new IdentityStore(client));
-  } finally {
+  let closing = false;
+  const close = () => {
+    if (closing) return;
+    closing = true;
+    // pg destroys the socket when end() is called during an active query.
     context.waitUntil(client.end());
+  };
+  signal?.addEventListener('abort', close, { once: true });
+  try {
+    signal?.throwIfAborted();
+    return await work(new IdentityStore(client, signal));
+  } finally {
+    signal?.removeEventListener('abort', close);
+    close();
   }
 }

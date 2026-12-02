@@ -6,6 +6,11 @@ const production = {
   VERCEL_ENV: 'production',
   VERCEL_TARGET_ENV: 'production',
   UTS_ACCOUNT_IMPORT_SCRUB: 'on',
+  UTS_WEB_AUTHORITY_SCRUB: 'on',
+  UTS_WEB_AUTHORITY_OUTBOX: 'on',
+  UTS_WEB_AUTHORITY_HOLD: 'on',
+  UTS_WEB_ORGANIZATION_AUTHORITY_HOLD: 'on',
+  UTS_WEB_AUTHORITY_HEARTBEAT: 'on',
 };
 const off = { scan: null, drain: null };
 
@@ -17,6 +22,10 @@ it.each([
   { UTS_ACCOUNT_IMPORT_BACKFILL: 'ALL' },
   { UTS_ACCOUNT_IMPORT_DRAIN: 'true' },
   { UTS_ACCOUNT_IMPORT_SCAN: 'not a run name' },
+  { UTS_WEB_AUTHORITY_OUTBOX: undefined },
+  { UTS_WEB_AUTHORITY_HOLD: undefined },
+  { UTS_WEB_ORGANIZATION_AUTHORITY_HOLD: undefined },
+  { UTS_WEB_AUTHORITY_HEARTBEAT: undefined },
 ])('fails closed for mismatched or malformed configuration: %p', patch => {
   expect(
     utsAccountImportConfig({
@@ -73,5 +82,26 @@ it('requires active deletion scrubbing for live scan or dispatch but not dry-run
   expect(utsAccountImportConfig({ ...env, UTS_ACCOUNT_IMPORT_BACKFILL: 'dry-run' })).toEqual({
     scan: { mode: 'dry-run', scan: 'initial' },
     drain: null,
+  });
+});
+
+it('requires the independent batch selector and does not fall back on partial all configuration', () => {
+  const env = {
+    ...production,
+    UTS_ACCOUNT_IMPORT_BATCH_WEB: 'on',
+    UTS_ACCOUNT_IMPORT_BACKFILL: 'all',
+    UTS_ACCOUNT_IMPORT_DRAIN: 'all',
+    UTS_ACCOUNT_IMPORT_SCAN: 'fixture',
+  };
+  expect(utsAccountImportConfig(env)).toEqual({ ...off, bulk: { mode: 'all', scan: 'fixture' } });
+  expect(utsAccountImportConfig({ ...env, UTS_ACCOUNT_IMPORT_DRAIN: 'off' })).toEqual(off);
+  expect(utsAccountImportConfig({ ...env, UTS_ACCOUNT_IMPORT_SCRUB: undefined })).toEqual(off);
+  expect(utsAccountImportConfig({ ...env, UTS_ACCOUNT_IMPORT_BACKFILL: 'dry-run' })).toEqual({
+    ...off,
+    bulk: { mode: 'dry-run', scan: 'fixture' },
+  });
+  expect(utsAccountImportConfig({ ...env, UTS_ACCOUNT_IMPORT_BATCH_WEB: 'off' })).toEqual({
+    scan: { mode: 'all', scan: 'fixture' },
+    drain: { mode: 'all' },
   });
 });

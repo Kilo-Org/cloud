@@ -1,6 +1,7 @@
 import 'server-only';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { AccountImportDelivery, AccountImportRequest } from '@kilocode/uts-contracts';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { UtsImportScope } from './account-import-config';
 import {
   acquireUtsImportDrain,
@@ -13,8 +14,9 @@ import {
   type UtsImportSettlement,
 } from './account-import-outbox';
 import { createUtsImportContinuityReader } from './account-import-provider-registration';
-import type { SourceRefusal } from './account-import-source';
+import { isDeferredUtsImportSource, type SourceRefusal } from './account-import-source';
 import { loadUtsAccountSnapshot } from './account-snapshot';
+import { holdsMatchImportVersions, webAuthorityAdmissionEnabled } from './web-authority-admission';
 
 const MAX_BATCH = 300;
 const MIN_RETRY_MS = 30_000;
@@ -137,9 +139,8 @@ export async function drainUtsAccounts(
                 };
         } else if (source.outcome !== 'snapshot') {
           decision =
-            source.reason === 'sso_policy_misconfigured' ||
-            source.reason === 'mailbox_proof_pending' ||
-            source.reason === 'mailbox_proof_correction_pending'
+            source.reason === 'sso_policy_misconfigured' || source.reason === 'authority_not_enrolled' ||
+            source.reason === 'authority_work_pending' || isDeferredUtsImportSource(source.reason)
               ? {
                   settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
                   refusal: source.reason,
@@ -150,6 +151,10 @@ export async function drainUtsAccounts(
                 };
         } else if (deadline.aborted) {
           decision = { settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 } };
+        } else if (webAuthorityAdmissionEnabled() && !(await db.transaction(tx => holdsMatchImportVersions(tx, [
+          { subject: claim.userId, version: source.snapshot.source_version }
+        ])))) {
+          decision = { settlement: { status: 'pending', reason: 'authority_work_pending', retryMs: backoff }, refusal: 'authority_work_pending' };
         } else {
           decision = decideDelivery(await send(source.snapshot, deadline), backoff);
         }

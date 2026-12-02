@@ -79,11 +79,7 @@ import { clearDenialBuffers, recordDenial } from '../../src/audit/denials';
 import { SecretsBroker, serveWorkerMint } from '../../src/broker';
 import { TOKEN_SIGNER_RETRY_AFTER_SECONDS, TOKEN_SIGNER_SHARDS } from '../../src/constants';
 import { getBundleStub, getDenialStub, getTokenSignerStub } from '../../src/dos/stubs';
-import type {
-  TokenSignerDO,
-  TokenSignRequest,
-  TokenSignResult,
-} from '../../src/dos/TokenSignerDO';
+import type { TokenSignerDO, TokenSignRequest, TokenSignResult } from '../../src/dos/TokenSignerDO';
 import { handleRequest, mintResponse } from '../../src/http';
 import { workloadPolicyHash } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';

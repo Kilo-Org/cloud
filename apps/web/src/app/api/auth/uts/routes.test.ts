@@ -53,6 +53,7 @@ beforeEach(async () => {
   const key = await generateKiloWebTestKey();
   uts = createFakeUts(key);
   process.env.UTS_KILO_WEB_CLIENT_KEY = key.privateJwk;
+  process.env.UTS_BROWSER_SESSION_COHORT = 'off';
   jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
   mockHeaders.mockReset();
 });

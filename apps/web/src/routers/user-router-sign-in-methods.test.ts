@@ -526,6 +526,7 @@ describe('user.linkAuthProvider', () => {
         targetProvider: id,
         organizationId: undefined,
         chatGptScope: undefined,
+        ...(id === 'openai' ? { openAiIntent: 'link' } : {}),
       });
     }
 
@@ -644,6 +645,7 @@ describe('user.linkAuthProvider', () => {
             challengeId,
             organizationId: organization.id,
             chatGptScope,
+            openAiIntent: 'connect',
           })
         ).rejects.toMatchObject({
           code: 'UNAUTHORIZED',
@@ -675,6 +677,7 @@ describe('user.linkAuthProvider', () => {
         challengeId,
         organizationId: organization.id,
         chatGptScope: 'shared_services',
+        openAiIntent: 'connect',
       })
     ).resolves.toEqual({ success: true });
     expect(mockCreateLinkingSession).toHaveBeenCalledWith({
@@ -683,6 +686,7 @@ describe('user.linkAuthProvider', () => {
       targetProvider: 'openai',
       organizationId: organization.id,
       chatGptScope: 'shared_services',
+      openAiIntent: 'connect',
     });
   });
 });

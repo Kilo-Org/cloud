@@ -1143,14 +1143,17 @@ describe('active-sessions-router', () => {
           },
         ],
       };
-      jest.spyOn(global, 'fetch').mockImplementation(async () =>
-        new Response(JSON.stringify(payload), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
+      jest.spyOn(global, 'fetch').mockImplementation(
+        async () =>
+          new Response(JSON.stringify(payload), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
       );
 
-      const legacyResult = await (await createCallerForUser(regularUser.id)).activeSessions.listInstances();
+      const legacyResult = await (
+        await createCallerForUser(regularUser.id)
+      ).activeSessions.listInstances();
 
       process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockMintAccountToken.mockResolvedValue({ kind: 'ok', value: await instancesToken() });

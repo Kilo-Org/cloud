@@ -155,9 +155,7 @@ describe('the account-wide instance roster scope', () => {
       issuance: 'grant',
       consentText: null,
     });
-    expect(resourceOriginOf('production', 'session-ingest')).toBe(
-      'https://ingest.kilosessions.ai'
-    );
+    expect(resourceOriginOf('production', 'session-ingest')).toBe('https://ingest.kilosessions.ai');
   });
 });
 

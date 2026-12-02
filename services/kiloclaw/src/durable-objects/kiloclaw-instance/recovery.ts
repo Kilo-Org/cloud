@@ -1,6 +1,5 @@
 import type { PersistedState } from '../../schemas/instance-config';
 import type { KiloClawEnv } from '../../types';
-import { requireGatewayTokenSecret } from '../../secrets';
 import * as fly from '../../fly/client';
 import { PREVIOUS_VOLUME_RETENTION_MS, WORKER_CONTROLLER_CAPABILITIES_VERSION } from '../../config';
 import * as regionHelpers from '../regions';
@@ -322,7 +321,8 @@ export async function completeUnexpectedStopRecovery(runtime: RecoveryRuntime): 
 }
 
 export async function runUnexpectedStopRecoveryInBackground(
-  runtime: RecoveryRuntime
+  runtime: RecoveryRuntime,
+  gatewayTokenSecret: string
 ): Promise<void> {
   const { state, ctx, env } = runtime;
 
@@ -336,7 +336,6 @@ export async function runUnexpectedStopRecoveryInBackground(
       throw new Error('Cannot recover unexpected stop: missing user, sandbox, or volume');
     }
 
-    const gatewayTokenSecret = await requireGatewayTokenSecret(env);
     const flyConfig = await getFlyConfig(env, state);
     const oldVolumeId = state.flyVolumeId;
     let oldVolumeRegion = state.flyRegion;

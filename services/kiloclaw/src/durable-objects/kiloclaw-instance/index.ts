@@ -846,9 +846,10 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       provider?: ProviderId;
       freshProvision?: boolean;
     }
-  ): Promise<{ sandboxId: string }> {
+  ): Promise<{ sandboxId: string } | { gatewayKeyUnavailable: true }> {
     const provisionStart = performance.now();
-    const gatewayTokenSecret = await requireGatewayTokenSecret(this.env);
+    const gatewayTokenSecret = await readGatewayTokenSecret(this.env);
+    if (!gatewayTokenSecret) return { gatewayKeyUnavailable: true };
     await this.loadState();
 
     if (this.s.status === 'destroying') {
@@ -3784,10 +3785,10 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
 
   /**
    * Called by the queue worker after the new volume is created and ready.
-   * Swaps the volume reference and stores the previous volume ID for admin revert.
+   * Swaps the volume, retains the previous volume ID for revert, and starts the replacement.
    */
   async completeSnapshotRestore(newVolumeId: string, newRegion: string): Promise<void> {
-    await requireGatewayTokenSecret(this.env);
+    const gatewayTokenSecret = await requireGatewayTokenSecret(this.env);
     await this.loadState();
     if (this.s.status !== 'restoring') {
       throw new Error('Cannot complete restore: instance is not in restoring state');
@@ -3819,6 +3820,12 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       status: 'stopped',
       durationMs,
     });
+
+    try {
+      await this.startWithKey(gatewayTokenSecret, undefined, { reason: 'snapshot_restore' });
+    } catch (err) {
+      doError(this.s, 'failed to start machine after snapshot restore', { error: toLoggable(err) });
+    }
   }
 
   /**
@@ -4567,8 +4574,8 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
     }
   }
 
-  private async recoverUnexpectedStopInBackground(): Promise<void> {
-    await runUnexpectedStopRecoveryInBackground(this.recoveryRuntime());
+  private async recoverUnexpectedStopInBackground(gatewayTokenSecret: string): Promise<void> {
+    await runUnexpectedStopRecoveryInBackground(this.recoveryRuntime(), gatewayTokenSecret);
   }
 
   // Alarm (reconciliation loop)
@@ -4770,12 +4777,15 @@ export class KiloClawInstance extends DurableObject<KiloClawEnv> {
       }
 
       if (reconcileResult.beginUnexpectedStopRecovery && this.s.status === 'running') {
-        await beginUnexpectedStopRecovery(
-          this.recoveryRuntime(),
-          reconcileResult.beginUnexpectedStopRecovery
-        );
-        this.ctx.waitUntil(this.recoverUnexpectedStopInBackground());
-        return;
+        const recoveryKey = await readGatewayTokenSecret(this.env);
+        if (recoveryKey && this.s.status === 'running') {
+          await beginUnexpectedStopRecovery(
+            this.recoveryRuntime(),
+            reconcileResult.beginUnexpectedStopRecovery
+          );
+          this.ctx.waitUntil(this.recoverUnexpectedStopInBackground(recoveryKey));
+          return;
+        }
       }
 
       if (reconcileResult.completeUnexpectedStopRecovery && this.s.status === 'recovering') {

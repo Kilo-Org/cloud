@@ -61,7 +61,6 @@ function makeStub() {
     getDebugState: vi.fn().mockResolvedValue({ pendingRestoreVolumeId: null }),
     setPendingRestoreVolumeId: vi.fn().mockResolvedValue(undefined),
     completeSnapshotRestore: vi.fn().mockResolvedValue(undefined),
-    start: vi.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -172,7 +171,7 @@ describe('handleSnapshotRestoreQueue', () => {
     );
   });
 
-  it('swaps the volume and starts the machine on success', async () => {
+  it('acks after the DO completes the restore', async () => {
     flyMock.listVolumeSnapshots.mockResolvedValue([snapshot({ volume_size: 10 * GIB })]);
     flyMock.createVolume.mockResolvedValue(volume({ id: 'vol-restored', region: 'ord' }));
     const stub = makeStub();
@@ -182,7 +181,6 @@ describe('handleSnapshotRestoreQueue', () => {
 
     expect(stub.setPendingRestoreVolumeId).toHaveBeenCalledWith('vol-restored');
     expect(stub.completeSnapshotRestore).toHaveBeenCalledWith('vol-restored', 'ord');
-    expect(stub.start).toHaveBeenCalledWith('user-1', { reason: 'snapshot_restore' });
     expect(message.ack).toHaveBeenCalled();
   });
 
@@ -199,14 +197,13 @@ describe('handleSnapshotRestoreQueue', () => {
     expect(message.ack).not.toHaveBeenCalled();
   });
 
-  it('retries without starting when the DO denies the volume swap', async () => {
+  it('retries without acknowledging when the DO denies the volume swap', async () => {
     const stub = makeStub();
     stub.completeSnapshotRestore.mockRejectedValueOnce(new Error('Gateway key unavailable'));
     const { batch, message } = makeBatch();
 
     await handleSnapshotRestoreQueue(batch, makeEnv(stub));
 
-    expect(stub.start).not.toHaveBeenCalled();
     expect(message.retry).toHaveBeenCalledOnce();
     expect(message.ack).not.toHaveBeenCalled();
   });

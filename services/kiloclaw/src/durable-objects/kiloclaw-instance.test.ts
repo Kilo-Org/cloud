@@ -1939,6 +1939,8 @@ describe('reconciliation: machine status sync', () => {
 describe('unexpected stop recovery', () => {
   it('relocates to a different region, preserves the old volume when snapshots exist, and returns to running', async () => {
     const env = createFakeEnv();
+    const fixtureKey = env.GATEWAY_TOKEN_SECRET;
+    env.GATEWAY_TOKEN_SECRET = '';
     env.FLY_REGION = 'iad,ord,cdg';
     const { storage } = createInstance(undefined, env);
     await seedRunning(storage);
@@ -1983,14 +1985,22 @@ describe('unexpected stop recovery', () => {
       { id: 'snap-1', created_at: new Date().toISOString() },
     ]);
 
-    let finalWaitUntilPromises: Promise<unknown>[] = [];
     for (let i = 0; i < SELF_HEAL_THRESHOLD; i++) {
-      const { instance, waitUntilPromises } = createInstance(storage, env);
+      const { instance } = createInstance(storage, env);
       await instance.alarm();
-      finalWaitUntilPromises = waitUntilPromises;
     }
 
-    await Promise.all(finalWaitUntilPromises);
+    expect(storage._store.get('status')).toBe('running');
+    expect(storage._store.get('flyMachineId')).toBe('machine-1');
+    expect(flyClient.destroyMachine).not.toHaveBeenCalled();
+    expect(flyClient.createVolumeWithFallback).not.toHaveBeenCalled();
+    expect(storage._getAlarm()).not.toBeNull();
+
+    env.GATEWAY_TOKEN_SECRET = fixtureKey;
+    const { instance, waitUntilPromises } = createInstance(storage, env);
+    await instance.alarm();
+
+    await Promise.all(waitUntilPromises);
 
     expect((flyClient.createVolumeWithFallback as Mock).mock.calls[0][2]).toEqual(
       expect.arrayContaining(['ord', 'cdg'])
@@ -2007,7 +2017,8 @@ describe('unexpected stop recovery', () => {
   });
 
   it('hands off to recovering reconcile when replacement machine startup times out', async () => {
-    const { instance, storage } = createInstance();
+    const env = createFakeEnv();
+    const { instance, storage } = createInstance(undefined, env);
     await seedRecovering(storage, {
       flyMachineId: 'machine-old',
       flyVolumeId: 'vol-1',
@@ -2057,8 +2068,8 @@ describe('unexpected stop recovery', () => {
     (flyClient.destroyMachine as Mock).mockResolvedValue(undefined);
 
     await (
-      instance as unknown as { recoverUnexpectedStopInBackground: () => Promise<void> }
-    ).recoverUnexpectedStopInBackground();
+      instance as unknown as { recoverUnexpectedStopInBackground: (key: string) => Promise<void> }
+    ).recoverUnexpectedStopInBackground(env.GATEWAY_TOKEN_SECRET);
 
     expect(storage._store.get('status')).toBe('recovering');
     expect(storage._store.get('flyMachineId')).toBe('machine-recovery');
@@ -2169,7 +2180,8 @@ describe('unexpected stop recovery', () => {
   });
 
   it('deletes the old volume immediately when it has no snapshots, force-destroying any attached machine first', async () => {
-    const { instance, storage } = createInstance();
+    const env = createFakeEnv();
+    const { instance, storage } = createInstance(undefined, env);
     await seedRecovering(storage, {
       flyMachineId: 'machine-1',
       flyVolumeId: 'vol-1',
@@ -2218,8 +2230,8 @@ describe('unexpected stop recovery', () => {
     (flyClient.deleteVolume as Mock).mockResolvedValue(undefined);
 
     await (
-      instance as unknown as { recoverUnexpectedStopInBackground: () => Promise<void> }
-    ).recoverUnexpectedStopInBackground();
+      instance as unknown as { recoverUnexpectedStopInBackground: (key: string) => Promise<void> }
+    ).recoverUnexpectedStopInBackground(env.GATEWAY_TOKEN_SECRET);
 
     expect(flyClient.destroyMachine).toHaveBeenCalledWith(expect.anything(), 'machine-1', true);
     expect(flyClient.destroyMachine).toHaveBeenCalledWith(
@@ -7300,9 +7312,7 @@ describe('provision: auto-start after fresh provision', () => {
     (flyClient.createMachine as Mock).mockResolvedValue({ id: 'machine-1', region: 'iad' });
     (flyClient.waitForState as Mock).mockResolvedValue(undefined);
 
-    const result = await instance.provision('user-1', {});
-
-    expect(result.sandboxId).toBeDefined();
+    await instance.provision('user-1', {});
     // provision() returns before start() runs: waitUntil defers the promise,
     // so status must be 'starting' here — not 'running'.
     expect(storage._store.get('status')).toBe('starting');
@@ -8748,6 +8758,16 @@ describe('gateway key admission', () => {
     expect(flyClient.createMachine).not.toHaveBeenCalled();
   });
 
+  it('identifies a key refusal before creating any provisioning resources', async () => {
+    const env = { ...createFakeEnv(), PROVIDER_SECRETS_SOURCE: 'sts' };
+    const { instance, storage, waitUntilPromises } = createInstance(undefined, env);
+
+    await expect(instance.provision('user-1', {})).resolves.toEqual({ gatewayKeyUnavailable: true });
+    expect(storage._store.size).toBe(0);
+    expect(waitUntilPromises).toHaveLength(0);
+    expect(flyClient.createVolumeWithFallback).not.toHaveBeenCalled();
+  });
+
   it('refuses a restart with an image pin before persisting the pin or scheduling a restart', async () => {
     const env = { ...createFakeEnv(), PROVIDER_SECRETS_SOURCE: 'sts' };
     const { instance, storage, waitUntilPromises } = createInstance(undefined, env);
@@ -8790,6 +8810,27 @@ describe('gateway key admission', () => {
     expect(storage._store.get('flyMachineId')).toBe('machine-1');
     expect(storage._store.get('flyVolumeId')).toBe('vol-1');
     expect(storage._store.get('status')).toBe('restoring');
+  });
+
+  it('starts the replacement with the key acquired before swapping the snapshot volume', async () => {
+    const env = createFakeEnv();
+    const { instance, storage } = createInstance(undefined, env);
+    await seedProvisioned(storage, { status: 'restoring', flyMachineId: null });
+    const put = storage.put;
+    vi.spyOn(storage, 'put').mockImplementation(entries => {
+      put(entries);
+      if (entries.flyVolumeId === 'restored-volume') env.GATEWAY_TOKEN_SECRET = '';
+    });
+    (flyClient.getVolume as Mock).mockResolvedValue({ id: 'restored-volume', region: 'iad' });
+    (flyClient.createMachine as Mock).mockResolvedValue({ id: 'replacement-machine', region: 'iad' });
+    (flyClient.waitForState as Mock).mockResolvedValue(undefined);
+
+    await instance.completeSnapshotRestore('restored-volume', 'iad');
+
+    expect(storage._store.get('previousVolumeId')).toBe('vol-1');
+    expect(storage._store.get('flyVolumeId')).toBe('restored-volume');
+    expect(storage._store.get('flyMachineId')).toBe('replacement-machine');
+    expect(storage._store.get('status')).toBe('running');
   });
 });
 

@@ -6,8 +6,7 @@ import { readProviderSecret } from '../secrets';
  * 1. Checks idempotency (volume already swapped → ack and skip)
  * 2. Checks the signing key in the instance DO before destroying the old machine
  * 3. Creates a new volume from the snapshot via Fly API
- * 4. Checks the key again before swapping the volume reference in DO state
- * 5. Starts the machine with the restored volume
+ * 4. Checks the key again, swaps the volume, and starts the replacement in the instance DO
  *
  * The old volume is NOT deleted — it's retained for admin revert via Volume Reassociation.
  *
@@ -172,18 +171,8 @@ export async function handleSnapshotRestoreQueue(
       // Persist the new volume ID before swapping so retries can find it
       await stub.setPendingRestoreVolumeId(newVolume.id);
 
-      // Swap volume in DO state (also persists previousVolumeId for revert path).
+      // Swap and start together so the replacement uses the key that admitted the swap.
       await stub.completeSnapshotRestore(newVolume.id, newVolume.region);
-
-      // Start the machine with the restored volume (creates a fresh machine).
-      try {
-        await stub.start(userId, { reason: 'snapshot_restore' });
-        console.log(`[queue] Machine started after restore for user=${userId}`);
-      } catch (startErr) {
-        // Restore succeeded even if start fails — the volume is swapped.
-        // Instance is in 'stopped' state; admin can start manually.
-        console.error('[queue] Failed to start machine after restore (non-fatal):', startErr);
-      }
 
       message.ack();
       console.log(

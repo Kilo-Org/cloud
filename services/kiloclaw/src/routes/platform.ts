@@ -1365,7 +1365,7 @@ platform.post('/provision', async c => {
     selfServiceInstanceType: InstanceTierKey;
   } | null = null;
   let instanceType: InstanceTierKey | undefined;
-  let provision: Awaited<ReturnType<KiloClawInstanceStub['provision']>>;
+  let provision: { sandboxId: string };
   try {
     if (instanceId) {
       const activeInstance = await getActiveProvisionContextInstance(c.env, userId, orgId);
@@ -1530,7 +1530,7 @@ platform.post('/provision', async c => {
       requestedInstanceType ??
       (shouldInsertInstanceRecord ? provisionEntitlement?.selfServiceInstanceType : undefined);
     freshProviderWorkStarted = shouldInsertInstanceRecord;
-    provision = await withResolvedDORetry(
+    const provisionResult = await withResolvedDORetry(
       c.env,
       userId,
       provisionedInstanceId,
@@ -1559,6 +1559,11 @@ platform.post('/provision', async c => {
         ),
       'provision'
     );
+    if ('gatewayKeyUnavailable' in provisionResult) {
+      freshProviderWorkStarted = false;
+      throw new Error(GATEWAY_KEY_UNAVAILABLE);
+    }
+    provision = provisionResult;
     if (instanceId) {
       const activeAfterProvision = await getActiveProvisionContextInstance(c.env, userId, orgId);
       if (activeAfterProvision?.id !== instanceId) {

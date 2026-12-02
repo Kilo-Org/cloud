@@ -343,6 +343,47 @@ describe('platform provision bootstrap quarantine', () => {
     expect(provision).not.toHaveBeenCalled();
   });
 
+  it('releases an admitted reservation on an explicit pre-mutation key refusal', async () => {
+    const { env, provision, releaseFreshProvision, failFreshProvision } = makeEnv();
+    mockGetWorkerDb.mockReturnValue(createWorkerDb());
+    provision.mockResolvedValueOnce({ gatewayKeyUnavailable: true });
+    const response = await platform.request(
+      '/provision',
+      { method: 'POST', body: JSON.stringify({ userId: 'user-1', provider: 'fly' }) },
+      env
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    expect(releaseFreshProvision).toHaveBeenCalledWith(
+      'user:user-1',
+      'user-1',
+      expect.any(String),
+      'failed_before_provider_work'
+    );
+    expect(failFreshProvision).not.toHaveBeenCalled();
+  });
+
+  it('quarantines an ambiguous provision failure even if the error mentions the key', async () => {
+    const { env, provision, releaseFreshProvision, failFreshProvision } = makeEnv();
+    mockGetWorkerDb.mockReturnValue(createWorkerDb());
+    provision.mockRejectedValueOnce(new Error('GATEWAY_TOKEN_SECRET is not configured'));
+    const response = await platform.request(
+      '/provision',
+      { method: 'POST', body: JSON.stringify({ userId: 'user-1', provider: 'fly' }) },
+      env
+    );
+
+    expect(response.status).toBe(503);
+    expect(failFreshProvision).toHaveBeenCalledWith(
+      'user:user-1',
+      'user-1',
+      expect.any(String),
+      'provider_provision_failed'
+    );
+    expect(releaseFreshProvision).not.toHaveBeenCalled();
+  });
+
   it('rejects fresh personal provisioning when billing reports signup is unavailable', async () => {
     const { env, provision, beginFreshProvision } = makeEnv();
     mockGetWorkerDb.mockReturnValue(createWorkerDb());

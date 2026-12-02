@@ -36,9 +36,11 @@ const POSTGRES_CONNECT_TIMEOUT = requireIntegerEnv(
   process.env.POSTGRES_CONNECT_TIMEOUT
 );
 
-// Query logging is opt-in: only the literal `true` enables it, so an unset variable and any
-// other value, including the string `false`, leave it off.
-const DEBUG_QUERY_LOGGING = process.env.DEBUG_QUERY_LOGGING === 'true';
+// Opt-in debug logging prints parameterized SQL, never bound account or credential values.
+const queryLogger =
+  process.env.DEBUG_QUERY_LOGGING === 'true'
+    ? { logQuery: (query: string) => console.log('Query:', query) }
+    : false;
 
 /** A required environment variable parsed once into the integer the module uses. */
 export function requireIntegerEnv(name: string, value: string | undefined): number {
@@ -402,12 +404,12 @@ function environmentDatabases(postgresUrl: string): Databases {
   const primary = createDrizzleClient({
     connectionString: postgresUrl,
     poolConfig: primaryPoolConfig,
-    logger: DEBUG_QUERY_LOGGING,
+    logger: queryLogger,
   });
   const taggedWriter = createDrizzleClient({
     connectionString: postgresUrl,
     poolConfig: taggedWriterPoolConfig,
-    logger: DEBUG_QUERY_LOGGING,
+    logger: queryLogger,
   });
   taggedWriter.pool.on('error', POOL_ERROR_LISTENERS['tagged-writer']);
 
@@ -418,7 +420,7 @@ function environmentDatabases(postgresUrl: string): Databases {
         createDrizzleClient({
           connectionString,
           poolConfig: replicaPoolConfig,
-          logger: DEBUG_QUERY_LOGGING,
+          logger: queryLogger,
         })
       )
     : [primary];
@@ -526,7 +528,7 @@ function lazyDatabase(
       return method.bind(source);
     },
   });
-  const db = drizzle(pool, { schema, logger: DEBUG_QUERY_LOGGING });
+  const db = drizzle(pool, { schema, logger: queryLogger });
   return { pool, db, ready, built: () => built };
 }
 
@@ -537,7 +539,7 @@ function openPool(kind: PoolKind, url: string, poolConfig: Partial<pg.PoolConfig
     client = createDrizzleClient({
       connectionString: url,
       poolConfig,
-      logger: DEBUG_QUERY_LOGGING,
+      logger: queryLogger,
     });
   } catch {
     // The parse error can carry the URL, which holds the password, so only the pool kind is named.
@@ -565,7 +567,7 @@ async function primaryUrlOnFirstUse(): Promise<string> {
       'The server secret read is not installed, so the database URL source cannot be selected'
     );
   }
-  const url = await readServerSecret(POSTGRES_URL_VARIABLE, getEnvVariable(POSTGRES_URL_VARIABLE));
+  const url = await readServerSecret(POSTGRES_URL_VARIABLE);
   return computeDatabaseUrl(url);
 }
 

@@ -17,16 +17,14 @@ import {
   type CustomRoutingTable,
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
+import type { MintBinding } from '@kilocode/service-token-client';
 import {
-  createWorkerServiceTokens,
-  ServiceTokenError,
-  type MintBinding,
-  type ServiceTokens,
-} from '@kilocode/service-token-client';
-import { STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ } from '@kilocode/sts-contracts';
+  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
+  STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+} from '@kilocode/sts-contracts';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readAutoRoutingSecret } from './secrets';
+import { internalAuthorization } from './internal-authorization';
 
 /**
  * `BENCHMARK_ROUTING_TABLES_SENDER_AUTH` is the switch of this Worker's routing-table reads over
@@ -36,83 +34,14 @@ import { readAutoRoutingSecret } from './secrets';
  * - `sts`: only an `auto-routing-benchmark:routing-tables.read` STS service token in
  *   `Authorization: Bearer`, minted over the `STS` binding; the secret is not read, and a missing
  *   token fails the read rather than fall back to it.
- * Any other value fails every such read and sends nothing. The client eval forwards
- * (`forwardClientEval`) reach routes the benchmark Worker guards with the secret in every mode,
- * so they keep it.
+ * `BENCHMARK_CLIENT_EVAL_SENDER_AUTH` independently selects the credential for client eval.
  */
 export type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD'> & {
   BENCHMARK_ROUTING_TABLES_SENDER_AUTH?: string;
+  BENCHMARK_CLIENT_EVAL_SENDER_AUTH?: string;
   /** `{ binding: "STS", service: "sts", entrypoint: "SecretsBroker", props: { caller } }`. */
   STS?: MintBinding;
 };
-
-/**
- * The longest a routing-table read waits for a cold mint. The reads sit on the `/decide` path,
- * inside the gateway's 5 s decide deadline (`EFFICIENT_DECISION_TIMEOUT_MS`), so the wait ends well
- * before it; the mint runs on under the invocation's `waitUntil`, and a later read finds the token.
- */
-export const ROUTING_TABLES_TOKEN_WAIT_MS = 2_000;
-
-/**
- * One token client per isolate, built once: it holds and renews the token for every request. Its
- * transport calls the binding of the latest read, so a request whose `env` carries another `STS`
- * object still shares the held token.
- */
-let tokens: ServiceTokens | null = null;
-let latestBinding: MintBinding | null = null;
-
-function tokensFor(binding: MintBinding): ServiceTokens {
-  latestBinding = binding;
-  tokens ??= createWorkerServiceTokens({
-    mintTokens: request => (latestBinding ?? binding).mintTokens(request),
-  });
-  return tokens;
-}
-
-function routingTablesRefused(reason: string, detail: Record<string, string> = {}): Error {
-  // The reason only; never the token, the secret or an error message.
-  console.warn(
-    JSON.stringify({ event: 'auto_routing_benchmark_sender_unavailable', reason, ...detail })
-  );
-  return new Error(`benchmark routing-table read not sent: ${reason}`);
-}
-
-/**
- * The `Authorization` value of one routing-table read. A held token is a memory read, and with
- * `ctx` its renewal runs under the invocation's `waitUntil` rather than inside the read. A cold
- * read waits for one mint at most `ROUTING_TABLES_TOKEN_WAIT_MS`. Throws, sending nothing, without
- * a credential.
- */
-async function routingTablesAuthorization(
-  env: BenchmarkEnv,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  const auth = env.BENCHMARK_ROUTING_TABLES_SENDER_AUTH;
-  if (auth === undefined || auth === '' || auth === 'legacy') {
-    return `Bearer ${await readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx)}`;
-  }
-  if (auth !== 'sts') throw routingTablesRefused('auth_misconfigured');
-  if (env.STS === undefined) throw routingTablesRefused('sts_binding_missing');
-  const attempt = tokensFor(env.STS).get(STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, ctx);
-  const expired = Promise.withResolvers<'deadline'>();
-  const timer = setTimeout(() => expired.resolve('deadline'), ROUTING_TABLES_TOKEN_WAIT_MS);
-  try {
-    const outcome = await Promise.race([attempt, expired.promise]);
-    if (outcome !== 'deadline') return `Bearer ${outcome}`;
-    // Still the client's one in-flight mint; keeping it alive serves the next read. Its failure is
-    // handled here, with or without `ctx`, so an abandoned mint never rejects unhandled.
-    const abandoned = attempt.catch(() => {});
-    ctx?.waitUntil(abandoned);
-    throw routingTablesRefused('token_deadline');
-  } catch (error) {
-    if (!(error instanceof ServiceTokenError)) throw error;
-    throw error.reason === 'denied'
-      ? routingTablesRefused('token_denied', { denied_reason: error.deniedReason ?? 'unknown' })
-      : routingTablesRefused('token_unavailable');
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 function fetchBenchmark(
   env: BenchmarkEnv,
@@ -136,7 +65,14 @@ async function fetchRoutingTables(
   init?: RequestInit,
   ctx?: SecretsExecutionContext
 ): Promise<Response> {
-  return fetchBenchmark(env, path, await routingTablesAuthorization(env, ctx), init);
+  const authorization = await internalAuthorization(
+    env,
+    env.BENCHMARK_ROUTING_TABLES_SENDER_AUTH,
+    STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
+    'auto_routing_benchmark_sender_unavailable',
+    ctx
+  );
+  return fetchBenchmark(env, path, authorization, init);
 }
 
 async function fetchBenchmarkJson(
@@ -299,15 +235,20 @@ export async function fetchCustomRouterTable(
 }
 
 // The benchmark worker owns eval validation and error codes; its status and body pass through.
-// The eval routes take the internal secret in every mode (see `BenchmarkEnv`).
 export async function forwardClientEval(
   env: BenchmarkEnv,
   path: string,
   body: unknown,
   ctx?: SecretsExecutionContext
 ): Promise<Response> {
-  const secret = await readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx);
-  const res = await fetchBenchmark(env, path, `Bearer ${secret}`, {
+  const authorization = await internalAuthorization(
+    env,
+    env.BENCHMARK_CLIENT_EVAL_SENDER_AUTH,
+    STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
+    'auto_routing_benchmark_sender_unavailable',
+    ctx
+  );
+  const res = await fetchBenchmark(env, path, authorization, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),

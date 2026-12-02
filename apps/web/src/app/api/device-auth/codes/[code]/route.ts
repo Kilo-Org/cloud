@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import * as Sentry from '@sentry/nextjs';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
+import { credentialIssuanceRecorder } from '@/lib/auth/credential-issuance-receipts';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -55,8 +56,9 @@ async function pollLegacy(attempt: AuthAuditAttempt, context?: RouteContext): Pr
       attempt.skipSuccessRow = true;
       return NextResponse.json({ status: 'pending' }, { status: 202 });
 
-    case 'approved':
-      return NextResponse.json(
+    case 'approved': {
+      // The poll consumed the request and minted its 30-day key before this response exists.
+      const response = NextResponse.json(
         {
           status: 'approved',
           token: result.token,
@@ -68,6 +70,12 @@ async function pollLegacy(attempt: AuthAuditAttempt, context?: RouteContext): Pr
         },
         { status: 200 }
       );
+      const record = credentialIssuanceRecorder();
+      if (record) {
+        await record({ route: 'device_auth_codes', returnedRefresh: false });
+      }
+      return response;
+    }
 
     case 'denied':
       attempt.failureReason = 'denied';

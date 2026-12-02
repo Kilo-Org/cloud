@@ -184,14 +184,6 @@ const EXPECTED: Expected[] = [
     secrets: ['DOC_WEBHOOK_URL', 'DOC_WEBHOOK_SECRET'],
     carveOut: false,
   },
-  {
-    workload: 'ci-kiloclaw-dev-push',
-    stsEnvironment: 'staging',
-    workflow: 'push-dev-kiloclaw.yml',
-    events: ['workflow_dispatch'],
-    secrets: ['FLY_DEV_API_TOKEN'],
-    carveOut: false,
-  },
 ];
 
 /** Every GitHub environment a cloud job can name, plus none. */

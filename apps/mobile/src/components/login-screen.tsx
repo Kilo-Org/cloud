@@ -26,6 +26,8 @@ import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useAuth } from '@/lib/auth/auth-context';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { UtsLogin } from '@/components/login/uts-login';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { announcePendingLinkOutcome, pendingLinkOutcome } from '@/lib/auth/pending-link';
 import {
@@ -43,6 +45,10 @@ import { setLanguagePickerBridge } from '@/lib/picker-bridge';
 import { useScreenInsets, useSideInsetStyle } from '@/lib/screen-insets';
 
 export function LoginScreen() {
+  return MOBILE_USES_UTS ? <UtsLogin /> : <LegacyLogin />;
+}
+
+function LegacyLogin() {
   const { sessionEnded, signIn, token: publishedToken } = useAuth();
   const pushOnce = useSinglePushRoute();
   const {

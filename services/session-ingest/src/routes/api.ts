@@ -728,6 +728,7 @@ type SessionHistoryReadOutcome = 'ok' | 'none' | 'too_large' | 'retryable_failur
 type SessionHistoryRead = {
   history: KiloSdkMessageHistory | null;
   outcome: SessionHistoryReadOutcome;
+  invalidDataStage?: 'history_do_read' | 'history_page_contract';
 };
 
 /**
@@ -775,10 +776,19 @@ function historyReadOutcome(history: KiloSdkMessageHistory | null): SessionHisto
 function classifyHistoryRead(rawHistory: unknown): SessionHistoryRead {
   const parsed = persistedKiloSdkMessageHistorySchema.nullable().safeParse(rawHistory);
   if (parsed.success) {
-    return { history: parsed.data, outcome: historyReadOutcome(parsed.data) };
+    const outcome = historyReadOutcome(parsed.data);
+    return {
+      history: parsed.data,
+      outcome,
+      ...(outcome === 'invalid_data' && { invalidDataStage: 'history_do_read' }),
+    };
   }
   return isPageShapedHistory(rawHistory)
-    ? { history: { kind: 'invalid_data' }, outcome: 'invalid_data' }
+    ? {
+        history: { kind: 'invalid_data' },
+        outcome: 'invalid_data',
+        invalidDataStage: 'history_page_contract',
+      }
     : TRANSIENT_HISTORY_READ;
 }
 
@@ -936,20 +946,20 @@ api.get('/session/:sessionId/messages', async c => {
       );
       return classifyHistoryRead(rawHistory);
     } catch (error) {
+      const deadlineExceeded = isDurableObjectRetryDeadline(error);
+      const retryable = deadlineExceeded || isTransientDurableObjectFailure(error);
       // A DO isolate reset is `retryable:false` upstream and would otherwise
       // leave the read unattributable in production. Log it once.
       console.warn({
         event: 'kilo_sdk_history_read_failed',
-        sessionId: inputParse.data.kiloSessionId,
-        limit: inputParse.data.limit,
-        hasCursor: inputParse.data.before !== undefined,
-        error: error instanceof Error ? error.message : String(error),
-        durationMs: Date.now() - readStartedAt,
+        stage: 'history_do_read',
+        budget: 'session_history_read',
+        outcome: deadlineExceeded ? 'timeout' : retryable ? 'transient_failure' : 'rejected',
       });
       // The platform dropped the hop or the read outlived its budget: the read
       // never answered, which says nothing about the stored page. Answer the
       // retryable read failure instead of a 500 the caller cannot classify.
-      if (!isTransientDurableObjectFailure(error) && !isDurableObjectRetryDeadline(error)) {
+      if (!retryable) {
         throw error;
       }
       return 'transient';
@@ -979,6 +989,7 @@ api.get('/session/:sessionId/messages', async c => {
     limit: inputParse.data.limit,
     hasCursor: inputParse.data.before !== undefined,
     outcome,
+    ...(read !== 'transient' && read.invalidDataStage && { stage: read.invalidDataStage }),
     messageCount: page?.messages.length ?? 0,
     omittedItemCount: page?.omittedItemCount ?? 0,
     hasNextCursor: page ? page.nextCursor !== null : false,
@@ -1470,9 +1481,8 @@ api.post('/user/web-ticket', async c => {
       }
     );
   } catch (error) {
-    if (!isTransientDurableObjectFailure(error) && !isDurableObjectRetryDeadline(error)) {
-      throw error;
-    }
+    const deadlineExceeded = isDurableObjectRetryDeadline(error);
+    const retryable = deadlineExceeded || isTransientDurableObjectFailure(error);
     // The mint may not have run, so a retry can still succeed. It may also have
     // committed: the retry scope re-checks its deadline after the operation
     // resolves, so an attempt that committed can still be reported here as a
@@ -1481,9 +1491,12 @@ api.post('/user/web-ticket', async c => {
     // ticket slot, and this response never returns that secret: an orphaned
     // ticket is unreachable and expires with its own TTL.
     console.warn({
-      event: 'web_ticket_mint_unavailable',
-      error: error instanceof Error ? error.message : String(error),
+      event: retryable ? 'web_ticket_mint_unavailable' : 'web_ticket_mint_rejected',
+      stage: 'web_ticket_do_mint',
+      budget: 'session_ingest_web_ticket_mint',
+      outcome: deadlineExceeded ? 'timeout' : retryable ? 'transient_failure' : 'rejected',
     });
+    if (!retryable) throw error;
     return c.json({ success: false, error: 'ticket_mint_unavailable' }, 503);
   }
 

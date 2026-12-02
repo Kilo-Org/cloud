@@ -30,6 +30,7 @@ import {
   useProvidersAndModelsAllowListsState,
   type ProviderPolicyFilter,
 } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
+import { modelDenyListChanges } from '@/components/organizations/providers-and-models/allowLists.domain';
 import { usePreferredModels } from '@/components/shared/usePreferredModels';
 import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
@@ -221,10 +222,15 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     if (!canEdit) return;
     if (state.status !== 'ready') return;
 
+    const modelChanges = modelDenyListChanges(state.initialModelDenyList, state.draftModelDenyList);
     try {
       await updateOrganizationSettings.mutateAsync({
         organizationId,
-        model_deny_list: state.draftModelDenyList,
+        // The server applies only the models this page changed; the deny list is for servers
+        // that predate `model_changes`.
+        ...(modelChanges
+          ? { model_changes: modelChanges, model_deny_list: state.draftModelDenyList }
+          : {}),
         provider_allow_list: state.draftProviderAllowList,
       });
 

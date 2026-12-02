@@ -108,6 +108,18 @@ const FiltersShape = {
    * columns, so this selects a billing category, it does not widen scope.
    */
   benchmarkProjects: z.boolean().optional(),
+  /**
+   * Accept totals that leave out usage before the built history starts. By
+   * default a request whose `startDate` is before `getCoverage`'s `startDate`
+   * fails with `PRECONDITION_FAILED` when the account or organization existed
+   * before then, because the totals would silently miss its earlier usage.
+   */
+  allowPartialHistory: z
+    .boolean()
+    .optional()
+    .describe(
+      'Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.'
+    ),
   excludedFeatures: FilterValuesSchema,
   excludedModels: FilterValuesSchema,
   excludedAutoModels: FilterValuesSchema,

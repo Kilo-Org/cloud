@@ -56,13 +56,9 @@ import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/typ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import {
-  BYOK_PROVIDER_UNAVAILABLE_MESSAGE,
-  MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE,
-} from '@kilocode/app-shared/byok-errors';
+import { MANAGED_KEY_PROVIDER_OCCUPIED_MESSAGE } from '@kilocode/app-shared/byok-errors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
-  ai_gateway_config,
   ai_gateway_metadata_cache,
   byok_api_keys,
   coding_plan_key_inventory,
@@ -172,16 +168,6 @@ describe('BYOK Router', () => {
       expect(ids).toContain('openrouter');
       expect(ids).not.toContain('codestral');
       expect(providers.every(provider => provider.name.length > 0)).toBe(true);
-    });
-
-    test('hides the experimental direct providers until the feature is enabled', async () => {
-      const caller = await createCallerForUser(ownerUser.id);
-
-      const providers = await caller.byok.listProviders({});
-      const ids = providers.map(provider => provider.id);
-
-      expect(ids).not.toContain('bedrock-byok');
-      expect(ids).not.toContain('vertex-byok');
     });
   });
 
@@ -2322,94 +2308,19 @@ describe('BYOK Router', () => {
     });
   });
 
-  describe('direct cloud providers', () => {
-    async function enableExperimentalByok(organizationIds: string[]) {
-      await db
-        .insert(ai_gateway_config)
-        .values({ config: { organization_features: { experimental_byok: organizationIds } } })
-        .onConflictDoUpdate({
-          target: ai_gateway_config.id,
-          set: { config: { organization_features: { experimental_byok: organizationIds } } },
-        });
+  test('rejects keys for the removed direct Bedrock and Vertex AI providers', async () => {
+    const caller = await createCallerForUser(ownerUser.id);
+
+    for (const provider_id of ['bedrock-byok', 'vertex-byok']) {
+      await expect(
+        caller.byok.create({
+          organizationId: organizationA.id,
+          // Installed clients may still send the removed ids.
+          provider_id: provider_id as never,
+          api_key: JSON.stringify(BEDROCK_IAM_CREDENTIALS),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     }
-
-    afterEach(async () => {
-      await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
-    });
-
-    test('creates direct Bedrock and Vertex keys for an organization with the feature', async () => {
-      await enableExperimentalByok([organizationA.id]);
-      const caller = await createCallerForUser(ownerUser.id);
-
-      await expect(
-        caller.byok.experimentalByokEnabled({ organizationId: organizationA.id })
-      ).resolves.toBe(true);
-      await expect(
-        caller.byok.create({
-          organizationId: organizationA.id,
-          provider_id: 'bedrock-byok',
-          api_key: JSON.stringify(BEDROCK_IAM_CREDENTIALS),
-        })
-      ).resolves.toMatchObject({ provider_id: 'bedrock-byok' });
-      await expect(
-        caller.byok.create({
-          organizationId: organizationA.id,
-          provider_id: 'vertex-byok',
-          api_key: JSON.stringify({
-            type: 'service_account',
-            project_id: 'example-project',
-            private_key: 'private-key',
-            client_email: 'gateway@example-project.iam.gserviceaccount.com',
-          }),
-        })
-      ).resolves.toMatchObject({ provider_id: 'vertex-byok' });
-    });
-
-    test('rejects malformed direct cloud credentials', async () => {
-      await enableExperimentalByok([organizationA.id]);
-      const caller = await createCallerForUser(ownerUser.id);
-
-      await expect(
-        caller.byok.create({
-          organizationId: organizationA.id,
-          provider_id: 'bedrock-byok',
-          api_key: '{"accessKeyId":"AKIA"}',
-        })
-      ).rejects.toThrow('Invalid credentials for provider: bedrock-byok');
-      await expect(
-        caller.byok.create({
-          organizationId: organizationA.id,
-          provider_id: 'vertex-byok',
-          api_key: '{"project_id":"p"}',
-        })
-      ).rejects.toThrow('Invalid credentials for provider: vertex-byok');
-    });
-
-    test('rejects direct cloud keys for personal accounts and organizations without the feature', async () => {
-      await enableExperimentalByok([organizationB.id]);
-      const caller = await createCallerForUser(ownerUser.id);
-
-      await expect(caller.byok.experimentalByokEnabled({})).resolves.toBe(false);
-      await expect(
-        caller.byok.experimentalByokEnabled({ organizationId: organizationA.id })
-      ).resolves.toBe(false);
-      await expect(
-        caller.byok.create({
-          provider_id: 'bedrock-byok',
-          api_key: JSON.stringify(BEDROCK_IAM_CREDENTIALS),
-        })
-      ).rejects.toThrow(BYOK_PROVIDER_UNAVAILABLE_MESSAGE);
-      await expect(
-        caller.byok.create({
-          organizationId: organizationA.id,
-          provider_id: 'bedrock-byok',
-          api_key: JSON.stringify(BEDROCK_IAM_CREDENTIALS),
-        })
-      ).rejects.toThrow(BYOK_PROVIDER_UNAVAILABLE_MESSAGE);
-      await expect(
-        caller.byok.create({ provider_id: 'nvidia-byok', api_key: 'nvidia-key' })
-      ).resolves.toMatchObject({ provider_id: 'nvidia-byok' });
-    });
   });
 
   describe('deprecated codestral provider', () => {

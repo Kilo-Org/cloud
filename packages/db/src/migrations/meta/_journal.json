@@ -2801,6 +2801,48 @@
       "when": 1796118521272,
       "tag": "0399_usage_hourly_partitions_from_2025_04",
       "breakpoints": true
+    },
+    {
+      "idx": 400,
+      "version": "7",
+      "when": 1796126193632,
+      "tag": "0400_uts_account_import",
+      "breakpoints": true
+    },
+    {
+      "idx": 401,
+      "version": "7",
+      "when": 1796133581887,
+      "tag": "0401_drop_leaderboard_hourly_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 402,
+      "version": "7",
+      "when": 1796147322457,
+      "tag": "0402_uts_auth_method_proof",
+      "breakpoints": true
+    },
+    {
+      "idx": 403,
+      "version": "7",
+      "when": 1796147338119,
+      "tag": "0403_uts_auth_pending_handoff",
+      "breakpoints": true
+    },
+    {
+      "idx": 404,
+      "version": "7",
+      "when": 1796153198155,
+      "tag": "0404_desktop_poll_token_provenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 405,
+      "version": "7",
+      "when": 1796163973995,
+      "tag": "0405_uts_web_authority",
+      "breakpoints": true
     }
   ]
 }

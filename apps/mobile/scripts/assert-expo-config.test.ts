@@ -27,6 +27,7 @@ afterEach(() => {
 /** The parts of the fixture the cases mutate; the rest passes through untouched. */
 type AppExtension = { targetName: string; entitlements: Record<string, unknown> };
 type MutableFixture = {
+  scheme: string | string[];
   ios: { entitlements: Record<string, unknown> };
   extra: {
     [key: string]: unknown;
@@ -50,6 +51,7 @@ function writeVariant(mutate: (config: MutableFixture) => void): string {
 function run(argv: string[], env: Record<string, string | undefined> = {}, cwd = appDir) {
   const childEnv: NodeJS.ProcessEnv = { ...process.env };
   delete childEnv.EAS_BUILD_PROFILE;
+  delete childEnv.EXPO_PUBLIC_MOBILE_TOKEN_ISSUER;
   Object.assign(childEnv, env);
   const result = spawnSync(process.execPath, [scriptPath, ...argv], {
     cwd,
@@ -90,6 +92,28 @@ describe('assert-expo-config', () => {
     const { status, output } = run(['--config', fixturePath, '--profile', 'development']);
     expect(status).toBe(0);
     expect(output).toContain('profile: development');
+  });
+
+  it('requires the legacy string scheme unless UTS is selected', () => {
+    const both = writeVariant(config => {
+      config.scheme = ['kiloapp', 'com.kilocode.kiloapp'];
+    });
+    const result = run(['--config', both], { EXPO_PUBLIC_MOBILE_TOKEN_ISSUER: 'UTS' });
+    expect(result.status).toBe(1);
+    expect(result.output).toContain('legacy builds must register only the Kilo link scheme');
+  });
+
+  it('requires the callback scheme after the existing scheme when UTS is selected', () => {
+    const env = { EXPO_PUBLIC_MOBILE_TOKEN_ISSUER: 'uts' };
+    const both = writeVariant(config => {
+      config.scheme = ['kiloapp', 'com.kilocode.kiloapp'];
+    });
+    const reversed = writeVariant(config => {
+      config.scheme = ['com.kilocode.kiloapp', 'kiloapp'];
+    });
+    expect(run(['--config', both], env).status).toBe(0);
+    expect(run(['--config', fixturePath], env).status).toBe(1);
+    expect(run(['--config', reversed], env).output).toContain('with Kilo links first');
   });
 
   it('fails the File Provider testing-mode entitlement under production', () => {

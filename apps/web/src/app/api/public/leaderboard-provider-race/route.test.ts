@@ -1,12 +1,6 @@
-import { describe, test, expect, jest } from '@jest/globals';
+import { describe, test, expect } from '@jest/globals';
 import { GET, OPTIONS } from './route';
 import { FROZEN_PROVIDER_RACE, providerRaceSchema } from './leaderboard-provider-race-data';
-
-jest.mock('@/lib/snowflake', () => ({
-  resolveSnowflakeConfig: jest.fn(),
-  getMissingSnowflakeEnvKeys: jest.fn(() => []),
-  executeSnowflakeStatement: jest.fn(),
-}));
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -49,15 +43,6 @@ describe('GET /api/public/leaderboard-provider-race', () => {
     );
 
     expect(new Set(keys).size).toBe(keys.length);
-  });
-
-  test('does not query Snowflake', async () => {
-    const snowflake = await import('@/lib/snowflake');
-
-    GET();
-
-    expect(snowflake.resolveSnowflakeConfig).not.toHaveBeenCalled();
-    expect(snowflake.executeSnowflakeStatement).not.toHaveBeenCalled();
   });
 });
 

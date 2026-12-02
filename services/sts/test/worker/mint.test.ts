@@ -1280,8 +1280,7 @@ describe('Web bot work-grant STS policy', () => {
       });
       const wrongAudience = { audience: 'uts-feed', scope };
       expect(await mintAsShipped('production', 'web', wrongAudience)).toEqual({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...wrongAudience, reason: 'unknown_scope' }],
+        status: 'invalid_request',
       });
       for (const [environment, workload] of [
         ['staging', 'web'],

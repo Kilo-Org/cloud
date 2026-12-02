@@ -33,6 +33,7 @@ it('returns the shared helper result and passes the captured session facts', asy
   expect(mockIssue).toHaveBeenCalledWith({
     user,
     browserSessionFamily: undefined,
+    scopedUtsBrowserSession: undefined,
     webSessionId: undefined,
     webSessionPepper: undefined,
     cookieHeader: 'kilo-web-session=handle.none',

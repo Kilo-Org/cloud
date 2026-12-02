@@ -33,6 +33,7 @@ export async function POST() {
   const issuance = await issueKiloChatToken({
     user: auth.user,
     browserSessionFamily: auth.browserSessionFamily,
+    scopedUtsBrowserSession: auth.scopedUtsBrowserSession,
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,
     cookieHeader: (await headers()).get('cookie'),

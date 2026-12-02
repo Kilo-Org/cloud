@@ -98,6 +98,12 @@ export async function createKiloChatEventServiceTokenResponse(
 export type KiloChatSession = {
   user: User;
   browserSessionFamily?: 'uts';
+  /**
+   * The auth boundary's marker for a *current, scoped* UTS browser authority. A verified
+   * standalone UTS session also reports `browserSessionFamily: 'uts'`, so additive mode needs
+   * this marker (`true`) and must not rely on the family alone; strict `uts` does not read it.
+   */
+  scopedUtsBrowserSession?: true;
   webSessionId?: string;
   webSessionPepper?: string | null;
   cookieHeader: string | null;
@@ -228,8 +234,11 @@ export async function issueKiloChatToken(session: KiloChatSession): Promise<Kilo
   const useUts =
     mode === 'uts' ||
     // Additive mode: only a request the auth boundary resolved to the trusted, current, scoped
-    // UTS browser session takes UTS; every admitted legacy browser keeps today's mint.
-    (mode === 'legacy-and-uts-additive' && session.browserSessionFamily === 'uts');
+    // UTS browser session takes UTS. `browserSessionFamily` alone is not enough: a verified
+    // standalone UTS session also reports `uts`, and it keeps today's legacy mint.
+    (mode === 'legacy-and-uts-additive' &&
+      session.browserSessionFamily === 'uts' &&
+      session.scopedUtsBrowserSession === true);
   if (useUts) return mintUtsKiloChatToken(session);
   return { kind: 'issued', response: await createKiloChatTokenResponse(session.user) };
 }

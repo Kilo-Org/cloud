@@ -46,6 +46,7 @@ const user = { id: SUBJECT } as User;
 const session: KiloChatSession = {
   user,
   browserSessionFamily: 'uts',
+  scopedUtsBrowserSession: true,
   webSessionId: SID,
   webSessionPepper: null,
   cookieHeader: `kilo-web-session=${HANDLE}.none`,
@@ -344,6 +345,27 @@ describe('additive mode', () => {
     expect(readBrowserAuthority).not.toHaveBeenCalled();
     expect(mockMint).not.toHaveBeenCalled();
     expect(generateApiToken).toHaveBeenCalledTimes(legacySessions.length);
+  });
+
+  it('keeps a verified standalone UTS session legacy and never enters the UTS arm', async () => {
+    // A live standalone UTS session is admitted with family `uts` but no scoped authority marker.
+    // Additive mode must not treat that as the scoped browser authority.
+    const standalone: KiloChatSession = {
+      user,
+      browserSessionFamily: 'uts',
+      webSessionId: SID,
+      webSessionPepper: null,
+      cookieHeader: session.cookieHeader,
+    };
+    const result = await issueKiloChatToken(standalone);
+    expect(result.kind).toBe('issued');
+    if (result.kind !== 'issued') return;
+    expect(result.response).toMatchObject({ token: 'legacy-token', userId: SUBJECT });
+    expect(Object.keys(result.response).sort()).toEqual(['expiresAt', 'token', 'userId']);
+    expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
+    expect(readBrowserAuthority).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(generateApiToken).toHaveBeenCalledTimes(1);
   });
 
   it('mints the scoped UTS token for the trusted current scoped UTS browser session', async () => {

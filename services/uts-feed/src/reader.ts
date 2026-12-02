@@ -39,8 +39,10 @@ const PRODUCTION_READERS: Record<string, true> = {
   'cloud-agent-next': true,
   'event-service': true,
   'kilo-chat': true,
+  notifications: true,
   'session-ingest': true,
   'session-sync': true,
+  'user-data-export': true,
 };
 
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;

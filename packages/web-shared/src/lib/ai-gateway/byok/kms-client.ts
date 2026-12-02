@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { waitUntil } from '@vercel/functions';
+import { ServiceTokenError } from '@kilocode/service-token-client';
 import { STS_BYOK_KMS_CREATE, STS_BYOK_KMS_DECRYPT } from '@kilocode/sts-contracts';
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
 import {
@@ -13,7 +15,7 @@ import {
 import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { stsServiceToken, stsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const KMS_REQUEST_TIMEOUT_MS = 5000;
 /** One attempt plus two retries for a transient failure. */
@@ -80,7 +82,7 @@ function isTransientKmsError(error: unknown): boolean {
 
 type KmsAttempt =
   | { kind: 'response'; response: Response }
-  | { kind: 'error'; error: unknown; retryable: boolean };
+  | { kind: 'error'; error: unknown; retryable: boolean; retryAfterMs?: number };
 
 /** The wait a `Retry-After` header asks for, in ms; a date is measured from `now`. */
 function retryAfterMs(response: Response, now: number): number | null {
@@ -115,11 +117,13 @@ async function attemptKmsRequest(
         timeout.promise,
       ]);
     } catch (error) {
-      const failure = stsTokenFailure(error);
+      const tokenError = error instanceof ServiceTokenError ? error : undefined;
+      const retryAfterSeconds = tokenError?.retryAfterSeconds;
       return {
         kind: 'error',
         error: new Error('BYOK KMS STS credential unavailable'),
-        retryable: failure.reason === 'unavailable' || isTransientKmsError(error),
+        retryable: tokenError ? tokenError.reason === 'unavailable' : isTransientKmsError(error),
+        retryAfterMs: retryAfterSeconds === undefined ? undefined : retryAfterSeconds * 1000,
       };
     } finally {
       signal.removeEventListener('abort', onAbort);
@@ -171,15 +175,18 @@ async function sendToKms(
       if (retryable) retryAfter = retryAfterMs(outcome.response, Date.now());
     } else {
       ({ error, retryable } = outcome);
+      retryAfter = outcome.retryAfterMs ?? null;
     }
 
+    if (!retryable || attempt >= KMS_MAX_ATTEMPTS) throw error;
+
     // A rate-limited service can ask for a specific wait; sleeping shorter gains nothing, and a
-    // hint that reaches past the budget fails the call now instead of after another attempt.
+    // hint that leaves too little budget for another attempt fails the call now.
     const delayMs = Math.max(
       KMS_RETRY_BASE_DELAY_MS * attempt + Math.random() * KMS_RETRY_BASE_DELAY_MS,
       retryAfter ?? 0
     );
-    if (!retryable || attempt >= KMS_MAX_ATTEMPTS || Date.now() + delayMs >= deadline) throw error;
+    if (deadline - Date.now() - delayMs < KMS_MIN_ATTEMPT_BUDGET_MS) throw error;
     failure = error;
     const { promise: slept, resolve } = Promise.withResolvers<void>();
     setTimeout(resolve, delayMs);
@@ -249,16 +256,21 @@ export async function decryptByokEnvelope(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(byokDataKeyBinding(envelope, context)),
   }).then(response => RetrievedDataKeySchema.parse(response));
-  // Marks a failure as handled while the cache read is pending; a miss still awaits it below.
-  kmsRequest.catch(() => {});
+  // Handle rejection while the cache read is pending; a miss still awaits the original below.
+  const audit = kmsRequest.catch(() => undefined);
 
   const cachedDataKey = await getCachedByokDataKey(envelope, context);
   if (cachedDataKey) {
+    let apiKey: string | undefined;
     try {
-      return decryptApiKey(envelope.encrypted_data, cachedDataKey);
+      apiKey = decryptApiKey(envelope.encrypted_data, cachedDataKey);
     } catch {
       // An entry that no longer opens the ciphertext is damaged; the KMS response decides.
       void evictCachedByokDataKey(envelope, context);
+    }
+    if (apiKey !== undefined) {
+      waitUntil(audit);
+      return apiKey;
     }
   }
 

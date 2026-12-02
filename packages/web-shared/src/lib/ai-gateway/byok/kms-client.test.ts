@@ -16,11 +16,17 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: jest.fn(),
-  stsTokenFailure: () => ({ reason: 'denied' }),
+}));
+
+jest.mock('@vercel/functions', () => ({
+  waitUntil: jest.fn(),
 }));
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { randomBytes } from 'crypto';
+import { waitUntil } from '@vercel/functions';
+import { ServiceTokenError } from '@kilocode/service-token-client';
+import { STS_BYOK_KMS_CREATE } from '@kilocode/sts-contracts';
 import {
   createByokDataKey,
   decryptByokEnvelope,
@@ -158,6 +164,7 @@ describe('BYOK KMS STS sender', () => {
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
     mint.mockReset();
+    jest.mocked(waitUntil).mockClear();
     readLegacy.mockClear();
     installServerSecretRead(readLegacy);
   });
@@ -187,7 +194,12 @@ describe('BYOK KMS STS sender', () => {
       const { fakeFetch } = installFakeKms();
       if (failure === 'wrong origin') process.env.BYOK_KMS_SERVICE_URL = 'https://other.test';
       if (failure === 'preview') process.env.VERCEL_TARGET_ENV = 'preview';
-      mint.mockRejectedValue(new Error('fixture denial'));
+      mint.mockRejectedValue(
+        new ServiceTokenError(
+          { reason: 'denied', deniedReason: 'audience_not_allowed' },
+          STS_BYOK_KMS_CREATE
+        )
+      );
 
       await expect(createByokDataKey({ context, actorUserId })).rejects.toThrow(
         /BYOK_KMS|BYOK KMS/
@@ -197,6 +209,73 @@ describe('BYOK KMS STS sender', () => {
       expect(readLegacy).not.toHaveBeenCalled();
     }
   );
+
+  test('keeps the cached decrypt audit alive through the mint and receiver response', async () => {
+    const { fakeFetch } = installFakeKms();
+    mint.mockResolvedValue('initial-fixture');
+    const envelope = await encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId });
+    await decryptByokEnvelope(envelope, context);
+    fakeFetch.mockClear();
+
+    const mintResult = Promise.withResolvers<string>();
+    const receiverStarted = Promise.withResolvers<void>();
+    const receiverResponse = Promise.withResolvers<Response>();
+    mint.mockReturnValueOnce(mintResult.promise);
+    fakeFetch.mockImplementationOnce(() => {
+      receiverStarted.resolve();
+      return receiverResponse.promise;
+    });
+
+    await expect(decryptByokEnvelope(envelope, context)).resolves.toBe('sk-test');
+    expect(fakeFetch).not.toHaveBeenCalled();
+    const audit = jest.mocked(waitUntil).mock.calls[0]?.[0];
+    expect(audit).toBeInstanceOf(Promise);
+    const settled = jest.fn();
+    const done = Promise.resolve(audit).then(settled);
+
+    mintResult.resolve('audit-fixture');
+    await receiverStarted.promise;
+    expect(settled).not.toHaveBeenCalled();
+    expect(fakeFetch).toHaveBeenCalledWith(
+      'https://kms.test/decrypt',
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: 'Bearer audit-fixture' }),
+      })
+    );
+    receiverResponse.resolve(new Response(null, { status: 403 }));
+    await done;
+    expect(settled).toHaveBeenCalledWith(undefined);
+  });
+
+  test.each([0, 6_750])('honors the mint retry hint with %i ms already spent', async elapsed => {
+    const { fakeFetch } = installFakeKms();
+    const { waits, restore } = recordRetryWaits();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(0);
+    mint.mockImplementationOnce(async () => {
+      clock.mockReturnValue(elapsed);
+      throw new ServiceTokenError(
+        { reason: 'unavailable', retryAfterSeconds: 1 },
+        STS_BYOK_KMS_CREATE
+      );
+    });
+    mint.mockResolvedValue('retry-fixture');
+    try {
+      const request = createByokDataKey({ context, actorUserId });
+      if (elapsed === 0) {
+        await expect(request).resolves.toHaveProperty('wrapped_dek');
+        expect(waits).toEqual([1_000]);
+        expect(fakeFetch).toHaveBeenCalledTimes(1);
+      } else {
+        await expect(request).rejects.toThrow('BYOK KMS STS credential unavailable');
+        expect(waits).toEqual([]);
+        expect(fakeFetch).not.toHaveBeenCalled();
+        expect(mint).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      clock.mockRestore();
+      restore();
+    }
+  });
 
   test('does not send a KMS request when the mint consumes the retry budget', async () => {
     const { fakeFetch } = installFakeKms();

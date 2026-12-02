@@ -24,6 +24,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { useConfirm } from '@/components/ui/confirm';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Dialog,
@@ -62,6 +63,7 @@ export function OrganizationAdminHierarchyManagement({
   const createOrganization = useCreateAdminOrganization(organizationId);
   const bindDirectoryGroup = useBindDirectoryGroup(organizationId);
   const unbindDirectoryGroup = useUnbindDirectoryGroup(organizationId);
+  const confirm = useConfirm();
   const [newChildName, setNewChildName] = useState('');
   const [childSearch, setChildSearch] = useState('');
   const [bindingChild, setBindingChild] = useState<OrganizationSummary | null>(null);
@@ -179,7 +181,20 @@ export function OrganizationAdminHierarchyManagement({
     );
   };
 
-  const handleUnbindDirectoryGroup = (child: OrganizationSummary) => {
+  const handleUnbindDirectoryGroup = async (child: OrganizationSummary) => {
+    if (
+      !(await confirm({
+        title: 'Unbind this directory group?',
+        description:
+          `"${child.name}" will stop being managed by directory group ${child.directory_group_id ?? ''}. ` +
+          'The next directory group event for that group will create a new sub-organization.',
+        confirmLabel: 'Unbind group',
+        destructive: true,
+      }))
+    ) {
+      return;
+    }
+
     unbindDirectoryGroup.mutate(
       { organizationId: child.id },
       {

@@ -15,6 +15,11 @@ import {
   uts_web_authority_versions as authorityVersions,
 } from '@kilocode/db/schema';
 import {
+  AccountImportBatchRequestSchema,
+  accountImportSnapshotDigest,
+  AuthorityImportAdmissionRequestSchema,
+  UTS_ACCOUNT_IMPORT_BATCH_PATH,
+  UTS_AUTHORITY_IMPORT_ADMISSION_PATH,
   createUtsAccountOperator,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
 } from '@kilocode/uts-contracts';
@@ -686,6 +691,77 @@ it('finalizes empty bootstrap evidence only after the Web enrollment is committe
   expect(finalize).not.toHaveBeenCalled();
   expect(await enrollWebAuthority({ ...options, confirm: async () => finalize })).toBe(true);
   expect(finalize).toHaveBeenCalledTimes(1);
+});
+
+it('submits the exact Web-enrolled snapshot it reserved over HTTP', async () => {
+  const restore = enableAdmission();
+  const epoch = randomUUID();
+  const paths: string[] = [];
+  let reserved:
+    | { epoch: string; subject: string; sourceVersion: number; snapshotDigest: string }
+    | undefined;
+  try {
+    await db.insert(authorityVersions).values({
+      stream: 'user',
+      subject: ids[0],
+      source_version: 7,
+      hold_required: true,
+      enrolled_epoch: epoch,
+    });
+    await setUtsBulkImportMode({ ...live, startsPerSecond: 500 });
+    await withHttp(
+      async (request, response) => {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const body: unknown = JSON.parse(Buffer.concat(chunks).toString());
+        paths.push(request.url ?? '');
+        response.setHeader('Content-Type', 'application/json');
+        if (request.url === UTS_AUTHORITY_IMPORT_ADMISSION_PATH) {
+          const parsed = AuthorityImportAdmissionRequestSchema.safeParse(body).data;
+          if (!parsed || parsed.admissions.length !== 1) return void response.writeHead(400).end();
+          [reserved] = parsed.admissions;
+          return void response.end(
+            JSON.stringify({ results: [{ ...reserved, outcome: 'admitted' }] })
+          );
+        }
+        const parsed = AccountImportBatchRequestSchema.safeParse(body).data;
+        if (request.url !== UTS_ACCOUNT_IMPORT_BATCH_PATH || parsed?.accounts.length !== 1)
+          return void response.writeHead(400).end();
+        const { enrollment, ...snapshot } = parsed.accounts[0];
+        if (
+          !reserved ||
+          enrollment?.epoch !== reserved.epoch ||
+          snapshot.app_user_id !== reserved.subject ||
+          snapshot.source_version !== reserved.sourceVersion ||
+          enrollment.snapshotDigest !== reserved.snapshotDigest ||
+          (await accountImportSnapshotDigest(snapshot)) !== reserved.snapshotDigest
+        )
+          return void response.writeHead(409).end();
+        response.end(
+          JSON.stringify({
+            results: [
+              {
+                app_user_id: snapshot.app_user_id,
+                account_id: snapshot.app_user_id,
+                outcome: 'imported',
+              },
+            ],
+          })
+        );
+      },
+      async issuer => {
+        const send = createUtsBulkImportTransport({ issuer, mint: async () => 'fixture' });
+        expect(await runUtsBulkImport(live, send, deadline())).toMatchObject({
+          completed_count: 1,
+          dispatch_request_count: 1,
+        });
+      }
+    );
+    expect(paths).toEqual([UTS_AUTHORITY_IMPORT_ADMISSION_PATH, UTS_ACCOUNT_IMPORT_BATCH_PATH]);
+    expect(reserved).toMatchObject({ epoch, subject: ids[0], sourceVersion: 7 });
+  } finally {
+    restore.restore();
+  }
 });
 
 it('keeps a committed import queued when its Web source advances in flight', async () => {

@@ -17,6 +17,7 @@ import type { CallbackTarget } from './types.js';
 export type CallbackSenderAuthEnv = {
   STS?: MintBinding;
   CALLBACK_SENDER_AUTH_WEB?: string;
+  CALLBACK_SENDER_AUTH_CODE_REVIEW?: string;
   CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
   CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS?: string;
   WEBHOOK_AGENT_INGEST?: Pick<Fetcher, 'fetch'>;
@@ -78,7 +79,7 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
     origin: 'https://app.kilo.ai',
     path: /^\/api\/internal\/code-review-status\/[A-Za-z0-9_-]{1,128}$/,
     legacyHeaders: ['x-callback-token'],
-    switch: 'CALLBACK_SENDER_AUTH_WEB',
+    switch: 'CALLBACK_SENDER_AUTH_CODE_REVIEW',
   },
   {
     audience: 'webhook-agent-ingest',

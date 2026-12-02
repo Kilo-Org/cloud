@@ -177,23 +177,41 @@ describe('callbackAuth', () => {
     expect(STS.mintTokens).toHaveBeenCalledTimes(1);
   });
 
+  it('switches Code Review independently and retains its private attempt proof', async () => {
+    const STS = mintBinding();
+    const headers = { 'X-Callback-Token': 'legacy', 'X-Code-Review-Attempt-Proof': 'proof' };
+    const target = { url: REVIEW_URL, headers };
+    expect(await callbackAuth({ STS, CALLBACK_SENDER_AUTH_WEB: 'sts' }, target)).toEqual({
+      kind: 'headers',
+      headers: { 'Content-Type': 'application/json', ...headers },
+    });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+    expect(await callbackAuth({ STS, CALLBACK_SENDER_AUTH_CODE_REVIEW: 'sts' }, target)).toEqual({
+      kind: 'headers',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Code-Review-Attempt-Proof': 'proof',
+        Authorization: `Bearer ${MINTED}`,
+      },
+    });
+  });
+
   it('refuses an unknown switch value for a listed route', async () => {
     const STS = mintBinding();
 
     expect(
-      await callbackAuth({ STS, CALLBACK_SENDER_AUTH_WEB: 'both' }, { url: REVIEW_URL })
+      await callbackAuth({ STS, CALLBACK_SENDER_AUTH_CODE_REVIEW: 'both' }, { url: REVIEW_URL })
     ).toEqual({ kind: 'unavailable', reason: 'invalid_auth' });
     expect(STS.mintTokens).not.toHaveBeenCalled();
   });
 
   it('reports a missing binding and a denial without a token', async () => {
-    expect(await callbackAuth({ CALLBACK_SENDER_AUTH_WEB: 'sts' }, { url: REVIEW_URL })).toEqual({
-      kind: 'unavailable',
-      reason: 'sts_binding_missing',
-    });
+    expect(
+      await callbackAuth({ CALLBACK_SENDER_AUTH_CODE_REVIEW: 'sts' }, { url: REVIEW_URL })
+    ).toEqual({ kind: 'unavailable', reason: 'sts_binding_missing' });
     expect(
       await callbackAuth(
-        { STS: mintBinding(deny), CALLBACK_SENDER_AUTH_WEB: 'sts' },
+        { STS: mintBinding(deny), CALLBACK_SENDER_AUTH_CODE_REVIEW: 'sts' },
         { url: REVIEW_URL }
       )
     ).toEqual({
@@ -231,7 +249,7 @@ describe('deliverCallbackJob under sts', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await deliverCallbackJob({ url: REVIEW_URL }, payload, 1, {
-      env: { STS: mintBinding(deny), CALLBACK_SENDER_AUTH_WEB: 'sts' },
+      env: { STS: mintBinding(deny), CALLBACK_SENDER_AUTH_CODE_REVIEW: 'sts' },
     });
 
     expect(result).toEqual({ type: 'retry', delaySeconds: 60 });

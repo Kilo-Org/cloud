@@ -11,6 +11,7 @@ import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
+import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { timingSafeEqual } from '@kilocode/encryption';
 import type * as StsContracts from '@kilocode/sts-contracts';
@@ -84,6 +85,11 @@ jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
 jest.mock('next/server', () => ({
   ...jest.requireActual<Record<string, unknown>>('next/server'),
   after: (fn: () => unknown) => void fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/server-secret'),
+  readServerSecret: jest.fn(async () => 'review-callback-fixture'),
 }));
 
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
@@ -286,16 +292,26 @@ describe('code review callbacks', () => {
     });
     const attempt = '430a0336-9aae-4631-9db1-5ff952cdbc00';
     const review = '124d36d8-c080-4d60-bd6e-59be30b83748';
-    for (const [reviewId, attemptId, status] of [
-      [review, undefined, 401],
-      ['e29acaa5-869c-4482-b883-1fb27d315645', attempt, 401],
-      [review, attempt, 400],
+    const proof = await deriveCallbackToken({
+      secret: 'review-callback-fixture',
+      scope: 'code-review-attempt-proof',
+      resourceParts: [review, attempt],
+    });
+    for (const [reviewId, attemptId, attemptProof, status] of [
+      [review, undefined, proof, 401],
+      [review, attempt, undefined, 401],
+      [review, attempt, 'a'.repeat(64), 401],
+      ['e29acaa5-869c-4482-b883-1fb27d315645', attempt, proof, 401],
+      [review, attempt, proof, 400],
     ] as const) {
       const url = new URL(`/api/internal/code-review-status/${reviewId}`, ORIGIN);
       if (attemptId !== undefined) url.searchParams.set('attemptId', attemptId);
-      const req = new NextRequest(url, { method: 'POST', headers, body: '{}' });
+      const callbackHeaders = new Headers(headers);
+      if (attemptProof) callbackHeaders.set('X-Code-Review-Attempt-Proof', attemptProof);
+      const req = new NextRequest(url, { method: 'POST', headers: callbackHeaders, body: '{}' });
       const response = await reviewStatus(req, { params: Promise.resolve({ reviewId }) });
       expect(response.status).toBe(status);
+      expect(req.bodyUsed).toBe(status === 400);
     }
   });
 });

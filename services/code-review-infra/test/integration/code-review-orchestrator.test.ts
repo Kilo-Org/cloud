@@ -397,7 +397,14 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(statusUpdateInit?.headers).not.toHaveProperty('X-Internal-Secret');
     expect(prepareBody.callbackTarget).toMatchObject({
       url: expect.stringContaining(`attemptId=${attemptId}`),
-      headers: { 'X-Callback-Token': expectedCallbackToken },
+      headers: {
+        'X-Callback-Token': expectedCallbackToken,
+        'X-Code-Review-Attempt-Proof': await deriveCallbackToken({
+          secret: env.CALLBACK_TOKEN_SECRET,
+          scope: 'code-review-attempt-proof',
+          resourceParts: [reviewId, attemptId],
+        }),
+      },
     });
     expect(prepareBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');
     expect(prepareBody).not.toHaveProperty('repositorySize');

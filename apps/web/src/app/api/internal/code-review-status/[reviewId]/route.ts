@@ -1188,13 +1188,23 @@ export async function POST(
       }
     );
     if (admission instanceof NextResponse) return admission;
-    if (
-      admission.credential === 'sts' &&
-      (!z.uuid().safeParse(reviewId).success ||
+    if (admission.credential === 'sts') {
+      const token = req.headers.get('X-Code-Review-Attempt-Proof');
+      const secret = token ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '') : '';
+      if (
+        !z.uuid().safeParse(reviewId).success ||
         !z.uuidv4().safeParse(callbackAttemptId).success ||
-        !(await getCodeReviewAttemptForReview(reviewId, callbackAttemptId)))
-    ) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+        !secret ||
+        !(await verifyCallbackToken({
+          token,
+          secret,
+          scope: 'code-review-attempt-proof',
+          resourceParts: [reviewId, callbackAttemptId],
+        })) ||
+        !(await getCodeReviewAttemptForReview(reviewId, callbackAttemptId))
+      ) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
     }
 
     const rawBody: unknown = await req.json();

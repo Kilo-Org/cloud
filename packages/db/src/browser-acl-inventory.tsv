@@ -899,7 +899,7 @@ packages/web-shared/src/lib/sts-secret-transport.test.ts	2623098e6790d651562ea77
 packages/web-shared/src/lib/trpc/init.test.ts	dffb6fd39173effe6a3a894f9bcb7315acbbcadd36262650d98034877faf08c8	none
 packages/web-shared/src/lib/trpc/init.ts	659644c6482c8ce33fca7bdcc97b83a70268178ff4bafe08911c15293490496d	none
 packages/web-shared/src/lib/trpc/transport.test.ts	a32a7313c4089cee2d6e2efebf94f5be4e67c9e424d86242bfefcd41940bb4a7	none
-packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	2609d0910924df932dce82363ef47215c0c7ace0ed9f23a3822609438964a0a5	none
+packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	a6a135d3871d0220a8f95c5a2c2d547119768fca5e0c045f3a52c10a52f7b025	none
 packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	910f509a58a871cf3ad199ae793a567d12bb47a5e0bc6408f624cec79888ffb8	none
 packages/web-shared/src/lib/user/server.ts	e3f3780fa4c9c2875fd2a3f9fbc26bcac0e7f3c20a780dd1deb522f6fda10a7d	none
 packages/web-shared/src/lib/uts-bff/browser-session.test.ts	e1bb7dbbf21c517e404cb2030c3898e15362b3742639bedfb6ff0992b496cdd8	none

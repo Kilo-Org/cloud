@@ -811,7 +811,10 @@ describe('authorization endpoint', () => {
     ]);
     if (audiences.length > UTS_MAX_TOKENS_PER_CALL) {
       grants.calls.length = 0;
-      const refused = await call(authorizeUrl({ ...base, scope: scopes.join(' ') }), oauthDeps(grants.access, { handoff: approve }));
+      const refused = await call(
+        authorizeUrl({ ...base, scope: scopes.join(' ') }),
+        oauthDeps(grants.access, { handoff: approve })
+      );
       expect(redirectOf(refused).searchParams.get('error')).toBe('invalid_target');
       expect(grants.calls).toEqual([]);
     }

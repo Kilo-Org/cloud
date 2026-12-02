@@ -263,7 +263,13 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
         ? 'valid'
         : 'invalid',
   };
-  async function register({ scope = launchScope, cutoff = botDeadline, sessionId = workspace, jti = id, bundle = cachedBundle } = {}) {
+  async function register({
+    scope = launchScope,
+    cutoff = botDeadline,
+    sessionId = workspace,
+    jti = id,
+    bundle = cachedBundle,
+  } = {}) {
     const launch = await new SignJWT({
       iss: config.endpoints.issuer,
       aud: 'cloud-agent-next',
@@ -340,7 +346,9 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     exp: now + 390,
   });
   await invalidGrant(await act(id, { botRuntime, botRenewalEnabled: false }));
-  expect((await act(id, { operation: 'revoke', botRuntime, botRenewalEnabled: false })).status).toBe(204);
+  expect(
+    (await act(id, { operation: 'revoke', botRuntime, botRenewalEnabled: false })).status
+  ).toBe(204);
   expect(publish).toHaveBeenCalledWith([expect.objectContaining({ kind: 'workflow_grant', id })]);
   await invalidGrant(await act(id, { botRuntime }));
   await invalidGrant(await register());
@@ -356,13 +364,19 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     await invalidGrant(await act(oldId, { botRuntime, bundle: cachedBundle }));
     await invalidGrant(await act(oldId, { botRuntime, bundle: rotatedBundle }));
     const newId = randomUUID();
-    expect((await register({ jti: newId, sessionId: `workspace_${newId}`, bundle: rotatedBundle })).status).toBe(200);
+    expect(
+      (await register({ jti: newId, sessionId: `workspace_${newId}`, bundle: rotatedBundle }))
+        .status
+    ).toBe(200);
     const stale = await act(newId, { botRuntime, bundle: cachedBundle });
     expect(stale.status).toBe(503);
     expect(await stale.json()).toEqual({ error: 'temporarily_unavailable' });
     expect((await act(newId, { botRuntime, bundle: rotatedBundle })).status).toBe(200);
   } finally {
-    await owner.query('UPDATE uts.runtime_delegation_pepper_generations SET generation = 1 WHERE environment = $1', [environment]);
+    await owner.query(
+      'UPDATE uts.runtime_delegation_pepper_generations SET generation = 1 WHERE environment = $1',
+      [environment]
+    );
   }
 });
 

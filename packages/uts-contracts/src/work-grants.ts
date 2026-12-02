@@ -21,12 +21,9 @@ export const UtsWorkGrantTargetSchema = z
   .max(512)
   .regex(/^[^\s\p{Cc}]+$/u);
 export const UtsFindingTargetSchema = z.templateLiteral(['finding:', z.uuid()]);
-const SecurityAttemptTargetSchema = z.templateLiteral([
-  'finding:',
-  z.uuid(),
-  ':',
-  z.string().regex(/^[0-9a-f]{64}$/),
-]).refine(target => target === target.toLowerCase());
+const SecurityAttemptTargetSchema = z
+  .templateLiteral(['finding:', z.uuid(), ':', z.string().regex(/^[0-9a-f]{64}$/)])
+  .refine(target => target === target.toLowerCase());
 export const UtsInstallationTargetSchema = z.templateLiteral(['installation:', z.uuid()]);
 export const BotRuntimeSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
 export const BotRuntimeIssueSchema = z.strictObject({

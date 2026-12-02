@@ -265,7 +265,8 @@ export async function issueBotRuntime(
     if (!link.success) return invalidGrant();
     if (
       session_id !== `workspace_${claims.jti}` ||
-      session_deadline !== claims.iat + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000
+      session_deadline !==
+        claims.iat + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000
     ) {
       return invalidGrant();
     }

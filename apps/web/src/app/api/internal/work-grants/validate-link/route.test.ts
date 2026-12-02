@@ -35,7 +35,12 @@ const gitlabRepositoryId = `${gitlabInstance}/-/projects/${gitlabProject}`;
 const githubRepositoryId = '555000111';
 const orgProject = 24681012;
 const orgRepositoryId = `https://gitlab.com/-/projects/${orgProject}`;
-const repository = (id: number) => ({ id, name: 'review-repository', full_name: 'fixture/review-repository', private: false });
+const repository = (id: number) => ({
+  id,
+  name: 'review-repository',
+  full_name: 'fixture/review-repository',
+  private: false,
+});
 const githubRepositories = [repository(Number(githubRepositoryId))];
 
 const gitlabIntegrationId = randomUUID();
@@ -354,12 +359,26 @@ it('refuses a GitHub repository removed from the installation or deselected for 
   const installation = eq(installations.id, githubInstallationId);
   const config = eq(agent_configs.id, githubConfigId);
   try {
-    await db.update(installations).set({ repositories: [repository(42)] }).where(installation);
+    await db
+      .update(installations)
+      .set({ repositories: [repository(42)] })
+      .where(installation);
     await expectNotFound(githubResumed);
     await db.update(installations).set({ repositories: githubRepositories }).where(installation);
-    await db.update(agent_configs).set({ config: { repository_selection_mode: 'selected', selected_repository_ids: [42] } }).where(config);
+    await db
+      .update(agent_configs)
+      .set({ config: { repository_selection_mode: 'selected', selected_repository_ids: [42] } })
+      .where(config);
     await expectNotFound(githubResumed);
-    await db.update(agent_configs).set({ config: { repository_selection_mode: 'selected', selected_repository_ids: [Number(githubRepositoryId)] } }).where(config);
+    await db
+      .update(agent_configs)
+      .set({
+        config: {
+          repository_selection_mode: 'selected',
+          selected_repository_ids: [Number(githubRepositoryId)],
+        },
+      })
+      .where(config);
     await expectValid(githubResumed);
   } finally {
     await db.update(installations).set({ repositories: githubRepositories }).where(installation);
@@ -370,10 +389,16 @@ it('refuses a GitHub repository removed from the installation or deselected for 
 it('refuses a GitLab integration reconnected to another instance with the same project number', async () => {
   const integration = eq(integrations.id, gitlabIntegrationId);
   try {
-    await db.update(integrations).set({ metadata: { gitlab_instance_url: 'https://other.example.test/company' } }).where(integration);
+    await db
+      .update(integrations)
+      .set({ metadata: { gitlab_instance_url: 'https://other.example.test/company' } })
+      .where(integration);
     await expectNotFound(gitlabQueued);
   } finally {
-    await db.update(integrations).set({ metadata: { gitlab_instance_url: gitlabInstance } }).where(integration);
+    await db
+      .update(integrations)
+      .set({ metadata: { gitlab_instance_url: gitlabInstance } })
+      .where(integration);
   }
 });
 

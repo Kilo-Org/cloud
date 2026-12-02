@@ -166,8 +166,10 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
     if (!metadata.success || !Number.isSafeInteger(projectId) || projectId <= 0) return false;
     try {
       if (
-        buildGitLabPlatformRepositoryId({ instanceUrl: metadata.data.gitlab_instance_url, projectId }) !==
-        repositoryId
+        buildGitLabPlatformRepositoryId({
+          instanceUrl: metadata.data.gitlab_instance_url,
+          projectId,
+        }) !== repositoryId
       ) {
         return false;
       }

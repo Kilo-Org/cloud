@@ -210,14 +210,21 @@ it('requires Web resolution of a Security organization principal and rechecks me
     org,
   };
   await membership(authorizer, org, 'owner');
-  const root = await enrolled(hash, { ...source, kind: 'root', target: `security-config:${randomUUID()}` });
+  const root = await enrolled(hash, {
+    ...source,
+    kind: 'root',
+    target: `security-config:${randomUUID()}`,
+  });
   const { rows } = await app.query<{ grant_id: string }>(
     `SELECT uts.derive_work_source($1, $2, $3, $4, $5, $6, $7) AS grant_id`,
     [environment, root, source.actor, source.purpose, source.scope, source.kind, source.target]
   );
   const grant = rows[0]?.grant_id;
   if (!grant) throw new Error('Missing derived grant');
-  expect(await exchange(grant, source)).toMatchObject({ outcome: 'validate_link', parent_grant_id: root });
+  expect(await exchange(grant, source)).toMatchObject({
+    outcome: 'validate_link',
+    parent_grant_id: root,
+  });
   expect(await exchange(grant, source, null, true)).toMatchObject({
     outcome: 'resolve_principal',
     token_id: null,

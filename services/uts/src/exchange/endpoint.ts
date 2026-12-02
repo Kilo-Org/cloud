@@ -278,12 +278,7 @@ export async function handleTokenExchange(
     if (service === undefined)
       return oauthError('invalid_grant', 400, 'work source exchange is disabled');
     const grantId = parsedId.data.toLowerCase();
-    const subjectWait = exchangeRetryAfter(
-      exchange.windows,
-      'subject',
-      grantId,
-      exchange.now()
-    );
+    const subjectWait = exchangeRetryAfter(exchange.windows, 'subject', grantId, exchange.now());
     if (subjectWait !== null) return slowDown('subject', subjectWait);
     return await exchangeWorkSource({
       config,

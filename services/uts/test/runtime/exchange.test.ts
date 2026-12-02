@@ -141,7 +141,7 @@ async function call(
 describe('work source exchange', () => {
   const scope = 'cloud-agent-next:security-analysis.control';
   const actor = 'security-auto-analysis';
-  const grant = crypto.randomUUID();
+  const grant = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
   const finding = `finding:${crypto.randomUUID()}`;
   const target = `${finding}:${'a'.repeat(64)}`;
   const parent = crypto.randomUUID();
@@ -257,7 +257,15 @@ describe('work source exchange', () => {
     try {
       vi.setSystemTime(Date.now() + 31_000);
       const now = Date.now();
-      feed.entries = [{ kind: 'workflow_grant', id: grant, revokedBefore: null, revokedAt: now, expiresAt: now + 1_200_000 }];
+      feed.entries = [
+        {
+          kind: 'workflow_grant',
+          id: grant,
+          revokedBefore: null,
+          revokedAt: now,
+          expiresAt: now + 1_200_000,
+        },
+      ];
       expect(await verify()).toMatchObject({ ok: false, status: 401, reason: 'revoked_session' });
     } finally {
       vi.useRealTimers();

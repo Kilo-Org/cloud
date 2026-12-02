@@ -297,7 +297,8 @@ export async function handleRequest(
       config.environment !== 'staging';
     if (botIssue && !botEnabled) return jsonResponse({ error: 'not_found' }, 404);
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    const needsBotStore = botEnabled || delegationOperation === 'revoke';
+    const needsBotStore =
+      config.environment !== 'staging' && (botEnabled || delegationOperation === 'revoke');
     const binding = needsBotStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'

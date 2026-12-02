@@ -38,7 +38,8 @@ const configId = randomUUID();
 const root = `security-config:${configId}`;
 const rootGrantId = randomUUID();
 const claimToken = randomUUID();
-const attemptTarget = (claim: string) => `${input.target}:${createHash('sha256').update(claim).digest('hex')}`;
+const attemptTarget = (claim: string) =>
+  `${input.target}:${createHash('sha256').update(claim).digest('hex')}`;
 const blockedAt = '2024-01-01T00:00:00Z';
 let key: CryptoKey;
 let olderOwner: string;
@@ -182,10 +183,16 @@ it('validates only the enrolled root on an active job under the actual owner', a
   );
   expect((await request({ ...requestBody, org: otherOrg })).status).toBe(404);
   const legacyClaim = 'legacy-claim';
-  await db.update(security_analysis_queue).set({ claim_token: legacyClaim }).where(eq(security_analysis_queue.finding_id, finding));
+  await db
+    .update(security_analysis_queue)
+    .set({ claim_token: legacyClaim })
+    .where(eq(security_analysis_queue.finding_id, finding));
   expect((await request({ ...requestBody, target: attemptTarget(legacyClaim) })).status).toBe(404);
   const nextClaim = randomUUID();
-  await db.update(security_analysis_queue).set({ claim_token: nextClaim }).where(eq(security_analysis_queue.finding_id, finding));
+  await db
+    .update(security_analysis_queue)
+    .set({ claim_token: nextClaim })
+    .where(eq(security_analysis_queue.finding_id, finding));
   expect((await request(requestBody)).status).toBe(404);
   const nextRequest = { ...requestBody, target: attemptTarget(nextClaim) };
   expect((await request(nextRequest)).status).toBe(204);

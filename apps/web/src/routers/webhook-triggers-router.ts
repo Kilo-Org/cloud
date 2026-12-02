@@ -680,17 +680,25 @@ export const webhookTriggersRouter = createTRPCRouter({
       }
       if (process.env.WEBHOOK_SANDBOX_SELECTION_ISSUER === 'uts') {
         const org = (await assertOrganizationExists(input.organizationId)).toLowerCase();
-        const unavailable = () => new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Sandbox selection unavailable' });
-        const query = await createScopedOrganizationQuery(ctx, {
-          scope: 'cloud-agent-next:allocation-offers.read',
-          org,
-        }, unavailable);
+        const unavailable = () =>
+          new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Sandbox selection unavailable' });
+        const query = await createScopedOrganizationQuery(
+          ctx,
+          {
+            scope: 'cloud-agent-next:allocation-offers.read',
+            org,
+          },
+          unavailable
+        );
         try {
           const capabilities = sandboxSelectionCapabilitiesSchema.safeParse(
             await query('getSandboxSelectionOptions', sandboxSelectionInput(org, input.githubRepo))
           );
           if (!capabilities.success) throw unavailable();
-          return { canSetSandboxAllocation: capabilities.data.enabled, sandboxSelection: capabilities.data };
+          return {
+            canSetSandboxAllocation: capabilities.data.enabled,
+            sandboxSelection: capabilities.data,
+          };
         } catch (error) {
           if (error instanceof TRPCError) throw error;
           throw unavailable();

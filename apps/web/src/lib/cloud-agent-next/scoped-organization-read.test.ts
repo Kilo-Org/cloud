@@ -49,10 +49,17 @@ beforeEach(() => {
   jest.resetAllMocks();
   mockSession.mockResolvedValue({
     kind: 'ok',
-    value: { subject: user.id, session_id: sid, sso_organization: 'org_live', sso_connection: 'conn_live' },
+    value: {
+      subject: user.id,
+      session_id: sid,
+      sso_organization: 'org_live',
+      sso_connection: 'conn_live',
+    },
   });
   mockSso.mockResolvedValue({ id: 'org_live', connectionIds: ['conn_live'] });
-  fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ result: { data: {} } }));
+  fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json({ result: { data: {} } }));
 });
 afterEach(() => fetchSpy.mockRestore());
 
@@ -82,12 +89,18 @@ it('sends the repository preference and exact signed tenant on one non-redirecti
   const token = await bearer(offers.scope);
   mockMint.mockResolvedValue({ kind: 'ok', value: token });
   const query = await createScopedOrganizationQuery(context, offers, unavailable);
-  const input = { kilocodeOrganizationId: org, repositoryType: 'github', repositoryFullName: 'owner/repo' };
+  const input = {
+    kilocodeOrganizationId: org,
+    repositoryType: 'github',
+    repositoryFullName: 'owner/repo',
+  };
   await query('getSandboxSelectionOptions', input);
   const [url, init] = fetchSpy.mock.calls[0];
   const request = new Request(url, init);
   const parsed = new URL(request.url);
-  expect(parsed.origin + parsed.pathname).toBe('http://localhost:8794/trpc/getSandboxSelectionOptions');
+  expect(parsed.origin + parsed.pathname).toBe(
+    'http://localhost:8794/trpc/getSandboxSelectionOptions'
+  );
   expect(JSON.parse(parsed.searchParams.get('input') ?? '{}')).toEqual(input);
   expect(request.method).toBe('GET');
   expect(request.redirect).toBe('error');
@@ -96,9 +109,15 @@ it('sends the repository preference and exact signed tenant on one non-redirecti
 });
 
 it('rejects a different live provider organization or a removed connection before any mint', async () => {
-  for (const sso of [null, { id: 'other_org', connectionIds: ['conn_live'] }, { id: 'org_live', connectionIds: [] }]) {
+  for (const sso of [
+    null,
+    { id: 'other_org', connectionIds: ['conn_live'] },
+    { id: 'org_live', connectionIds: [] },
+  ]) {
     mockSso.mockResolvedValueOnce(sso);
-    await expect(createScopedOrganizationQuery(context, message, unavailable)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      createScopedOrganizationQuery(context, message, unavailable)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   }
   expect(mockMint).not.toHaveBeenCalled();
   expect(fetchSpy).not.toHaveBeenCalled();
@@ -106,8 +125,14 @@ it('rejects a different live provider organization or a removed connection befor
 
 it('refuses stale browser authority, a removed direct membership, or a missing browser session', async () => {
   mockDelegation.mockRejectedValueOnce(new TRPCError({ code: 'UNAUTHORIZED' }));
-  for (const candidate of [context, { ...context, webSessionId: 'wrong' }, { ...context, scopedUtsBrowserSession: undefined }]) {
-    await expect(createScopedOrganizationQuery(candidate, offers, unavailable)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  for (const candidate of [
+    context,
+    { ...context, webSessionId: 'wrong' },
+    { ...context, scopedUtsBrowserSession: undefined },
+  ]) {
+    await expect(
+      createScopedOrganizationQuery(candidate, offers, unavailable)
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   }
   expect(mockMint).not.toHaveBeenCalled();
   expect(fetchSpy).not.toHaveBeenCalled();
@@ -115,14 +140,18 @@ it('refuses stale browser authority, a removed direct membership, or a missing b
 
 it('never dispatches a denied, unavailable, wrong-scope or cross-tenant mint', async () => {
   mockMint.mockResolvedValueOnce({ kind: 'failed', httpStatus: 403 });
-  await expect(createScopedOrganizationQuery(context, message, unavailable)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(createScopedOrganizationQuery(context, message, unavailable)).rejects.toMatchObject({
+    code: 'FORBIDDEN',
+  });
   for (const mint of [
     { kind: 'retryable' },
     { kind: 'ok', value: await bearer(offers.scope) },
     { kind: 'ok', value: await bearer(message.scope, '44444444-4444-4444-8444-444444444444') },
   ]) {
     mockMint.mockResolvedValueOnce(mint);
-    await expect(createScopedOrganizationQuery(context, message, unavailable)).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    await expect(
+      createScopedOrganizationQuery(context, message, unavailable)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
   }
   expect(fetchSpy).not.toHaveBeenCalled();
 });

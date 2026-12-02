@@ -821,25 +821,38 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         process.env.CLOUD_AGENT_ORG_MESSAGE_RESULT_TOKEN_ISSUER === 'uts' &&
         ctx.cloudAgentAuthority === undefined
       ) {
-        const unavailable = () => new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Message result unavailable' });
+        const unavailable = () =>
+          new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Message result unavailable' });
         const organizationId = input.organizationId.toLowerCase();
-        const query = await createScopedOrganizationQuery(ctx, {
-          scope: 'cloud-agent-next:org-message-result.read',
-          org: organizationId,
-        }, unavailable);
+        const query = await createScopedOrganizationQuery(
+          ctx,
+          {
+            scope: 'cloud-agent-next:org-message-result.read',
+            org: organizationId,
+          },
+          unavailable
+        );
         try {
           const result = baseGetMessageResultNextOutputSchema.safeParse(
             await query('getMessageResult', { ...input, organizationId })
           );
-          if (!result.success || result.data.cloudAgentSessionId !== input.cloudAgentSessionId ||
-              result.data.messageId !== input.messageId) throw unavailable();
+          if (
+            !result.success ||
+            result.data.cloudAgentSessionId !== input.cloudAgentSessionId ||
+            result.data.messageId !== input.messageId
+          )
+            throw unavailable();
           return result.data;
         } catch (error) {
           if (error instanceof TRPCError) throw error;
           if (error instanceof TRPCClientError) {
-            if (error.data?.code === 'NOT_FOUND' && error.message === 'Message not found') return null;
+            if (error.data?.code === 'NOT_FOUND' && error.message === 'Message not found')
+              return null;
             if (error.data?.code === 'PRECONDITION_FAILED') {
-              throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'The destination chat is no longer in this worktree' });
+              throw new TRPCError({
+                code: 'PRECONDITION_FAILED',
+                message: 'The destination chat is no longer in this worktree',
+              });
             }
           }
           throw unavailable();

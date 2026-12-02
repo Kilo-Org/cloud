@@ -147,7 +147,11 @@ describe('UTS allocation-offers admission', () => {
       [token, { path: `${path},getSession?batch=1`, overrides }, 401],
       [token, { path: '/trpc/getSession', overrides }, 403],
       [await mint(), { path, overrides }, 403],
-      [await mint({ scope: 'cloud-agent-next:org-message-result.read', org: undefined }), { path, overrides }, 403],
+      [
+        await mint({ scope: 'cloud-agent-next:org-message-result.read', org: undefined }),
+        { path, overrides },
+        403,
+      ],
     ] as const) {
       const refused = await request(bearer, target);
       expect(refused.response.status).toBe(status);

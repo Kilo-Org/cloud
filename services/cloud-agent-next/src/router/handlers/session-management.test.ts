@@ -137,8 +137,12 @@ describe('organization message result', () => {
     const { stub, context, session } = setup();
     const limit = vi.fn().mockResolvedValue([{ worktreeId: request.expectedWorktreeId }]);
     const where = vi.fn<(condition: SQL) => { limit: typeof limit }>(() => ({ limit }));
-    const memberJoin = vi.fn<(table: unknown, condition: SQL) => { where: typeof where }>(() => ({ where }));
-    const orgJoin = vi.fn<(table: unknown, condition: SQL) => { innerJoin: typeof memberJoin }>(() => ({ innerJoin: memberJoin }));
+    const memberJoin = vi.fn<(table: unknown, condition: SQL) => { where: typeof where }>(() => ({
+      where,
+    }));
+    const orgJoin = vi.fn<(table: unknown, condition: SQL) => { innerJoin: typeof memberJoin }>(
+      () => ({ innerJoin: memberJoin })
+    );
     getPgDb.mockReturnValue({ select: () => ({ from: () => ({ innerJoin: orgJoin }) }) });
     const caller = router(createSessionManagementHandlers()).createCaller({
       ...context,
@@ -147,12 +151,16 @@ describe('organization message result', () => {
       utsSessionReaderOrganizationId: organizationId,
     });
 
-    await expect(caller.getMessageResult({ ...request, organizationId: 'other-tenant' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      caller.getMessageResult({ ...request, organizationId: 'other-tenant' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(getPgDb).not.toHaveBeenCalled();
     limit.mockResolvedValueOnce([]);
     await expect(caller.getMessageResult(request)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     limit.mockResolvedValueOnce([{ worktreeId: 'different-worktree' }]);
-    await expect(caller.getMessageResult(request)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    await expect(caller.getMessageResult(request)).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+    });
     expect(session.get).not.toHaveBeenCalled();
 
     const result = {
@@ -164,8 +172,14 @@ describe('organization message result', () => {
     stub.getMessageResult.mockResolvedValueOnce({ type: 'found', result });
     await expect(caller.getMessageResult(request)).resolves.toEqual(result);
     const dialect = new PgDialect();
-    expect(dialect.sqlToQuery(where.mock.calls[0][0]).params).toEqual([userId, organizationId, sessionId]);
-    expect(dialect.sqlToQuery(orgJoin.mock.calls[0][1]).sql).toContain('"organizations"."deleted_at" is null');
+    expect(dialect.sqlToQuery(where.mock.calls[0][0]).params).toEqual([
+      userId,
+      organizationId,
+      sessionId,
+    ]);
+    expect(dialect.sqlToQuery(orgJoin.mock.calls[0][1]).sql).toContain(
+      '"organizations"."deleted_at" is null'
+    );
     expect(dialect.sqlToQuery(memberJoin.mock.calls[0][1]).params).toEqual([userId]);
     expect(stub.getMessageResult).toHaveBeenCalledExactlyOnceWith(request.messageId);
   });

@@ -106,7 +106,9 @@ async function createScopedBrowserQuery<Target extends ReadTarget>(
       throw staleSession();
     }
     const sso = await untilAborted(
-      lookupSso(org).catch(() => { throw unavailable(); }),
+      lookupSso(org).catch(() => {
+        throw unavailable();
+      }),
       signal,
       unavailable
     );
@@ -141,6 +143,7 @@ async function createScopedBrowserQuery<Target extends ReadTarget>(
   if (
     claims?.iss !== setup.issuer ||
     claims.env !== setup.environment ||
+    claims.client_id !== KILO_WEB_CLIENT_ID ||
     claims.org !== org ||
     claims.aud !== CLOUD_AGENT_NEXT_AUDIENCE ||
     claims.scope !== scope ||
@@ -162,8 +165,12 @@ async function createScopedBrowserQuery<Target extends ReadTarget>(
           return fetch(url, { ...init, redirect: 'error', cache: 'no-store' });
         },
       }),
+    ],
   });
-  return async (procedure: BrowserReadProcedures[Target['scope']], input: object): Promise<unknown> => {
+  return async (
+    procedure: BrowserReadProcedures[Target['scope']],
+    input: object
+  ): Promise<unknown> => {
     try {
       return await client.query(procedure, input, { signal });
     } catch (error) {

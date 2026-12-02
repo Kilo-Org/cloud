@@ -104,7 +104,6 @@ const pendingInteractionsRead = {
   org: 'forbidden',
 } as const;
 
-
 const orgMessageResultRead = {
   scope: 'cloud-agent-next:org-message-result.read',
   requiresSession: true,
@@ -313,7 +312,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
         (kiloApiRoute !== null ||
           scopedDelete ||
           (c.req.method === 'GET' &&
-            (readRoute !== null || pendingInteractionsReadRoute || offersRead || messageResultRead)))
+            (readRoute !== null ||
+              pendingInteractionsReadRoute ||
+              offersRead ||
+              messageResultRead)))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
@@ -331,10 +333,26 @@ export const authMiddleware = createMiddleware<HonoContext>(
               : messageResultRead
                 ? await orgMessageResultReaderGate.decide(token, env, 'getMessageResult', waitUntil)
                 : offersRead
-                  ? await allocationOffersReaderGate.decide(token, env, 'getSandboxSelectionOptions', waitUntil)
+                  ? await allocationOffersReaderGate.decide(
+                      token,
+                      env,
+                      'getSandboxSelectionOptions',
+                      waitUntil
+                    )
                   : readRoute !== null
-                    ? await cloudAgentOperationGate.decide(token, env, readRoute.route, waitUntil, readRoute.requestOrg)
-                    : await pendingInteractionsReaderGate.decide(token, env, 'getPendingInteractions', waitUntil);
+                    ? await cloudAgentOperationGate.decide(
+                        token,
+                        env,
+                        readRoute.route,
+                        waitUntil,
+                        readRoute.requestOrg
+                      )
+                    : await pendingInteractionsReaderGate.decide(
+                        token,
+                        env,
+                        'getPendingInteractions',
+                        waitUntil
+                      );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })

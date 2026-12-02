@@ -794,28 +794,47 @@ export function createSessionManagementHandlers() {
             const [session] = await getPgDb(env)
               .select({ worktreeId: cli_sessions_v2.cloud_agent_worktree_id })
               .from(cli_sessions_v2)
-              .innerJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
-              .innerJoin(organization_memberships, organizationMembershipJoinCondition({
-                kiloUserId: userId,
-                organizationIdColumn: cli_sessions_v2.organization_id,
-              }))
-              .where(and(
-                eq(cli_sessions_v2.kilo_user_id, userId),
-                eq(cli_sessions_v2.organization_id, org),
-                eq(cli_sessions_v2.cloud_agent_session_id, sessionId)
-              ))
+              .innerJoin(
+                organizations,
+                activeOrganizationJoinCondition(cli_sessions_v2.organization_id)
+              )
+              .innerJoin(
+                organization_memberships,
+                organizationMembershipJoinCondition({
+                  kiloUserId: userId,
+                  organizationIdColumn: cli_sessions_v2.organization_id,
+                })
+              )
+              .where(
+                and(
+                  eq(cli_sessions_v2.kilo_user_id, userId),
+                  eq(cli_sessions_v2.organization_id, org),
+                  eq(cli_sessions_v2.cloud_agent_session_id, sessionId)
+                )
+              )
               .limit(1)
               .catch(cause => {
-                throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Session access is temporarily unavailable', cause });
+                throw new TRPCError({
+                  code: 'SERVICE_UNAVAILABLE',
+                  message: 'Session access is temporarily unavailable',
+                  cause,
+                });
               });
             if (!session) {
               throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
             }
             if (session.worktreeId !== input.expectedWorktreeId) {
-              throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'The destination chat is no longer in this worktree' });
+              throw new TRPCError({
+                code: 'PRECONDITION_FAILED',
+                message: 'The destination chat is no longer in this worktree',
+              });
             }
           } else {
-            await requireCurrentSessionAccess({ env, kiloUserId: userId, cloudAgentSessionId: sessionId });
+            await requireCurrentSessionAccess({
+              env,
+              kiloUserId: userId,
+              cloudAgentSessionId: sessionId,
+            });
           }
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 

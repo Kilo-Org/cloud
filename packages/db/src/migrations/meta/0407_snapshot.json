@@ -1,5 +1,5 @@
 {
-  "id": "d1b99eb2-9778-49a1-86fa-020581ad9c5d",
+  "id": "4a5f74d7-b043-4bd5-87e7-8c4fed672290",
   "prevId": "bb4ac91c-1019-4756-95ca-9d354ea46de8",
   "version": "7",
   "dialect": "postgresql",
@@ -45423,6 +45423,12 @@
         "held_until": {
           "name": "held_until",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "renewal_id": {
+          "name": "renewal_id",
+          "type": "uuid",
           "primaryKey": false,
           "notNull": true
         }

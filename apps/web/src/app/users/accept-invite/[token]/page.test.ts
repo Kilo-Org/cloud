@@ -23,6 +23,9 @@ jest.mock('next/navigation', () => ({
 }));
 
 jest.mock('@/lib/user', () => ({ ensureHasValidStytch: jest.fn() }));
+jest.mock('@/lib/auth/new-sign-in-check', () => ({
+  scheduleNewSignInCheck: jest.fn(async () => {}),
+}));
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/organizations/organizations'),
   acceptOrganizationInvite: jest.fn(),
@@ -52,6 +55,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
+import { scopedNextAuthSessionCookie } from '@/tests/helpers/scoped-nextauth-session.helper';
 import AcceptInvitePage from './page';
 
 const TOKEN = 'invite-token';
@@ -157,19 +161,14 @@ function utsReads() {
   return uts.calls.filter(call => call.path === READ_PATH).length;
 }
 
-describe('a non-serving deployment', () => {
-  beforeEach(() => {
-    process.env.VERCEL_TARGET_ENV = 'preview';
-  });
-
+describe('an invite rejected after UTS sign-in', () => {
   test.each([
     [ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED, true],
     ['Invitation is for a different email address', false],
     ['Invitation has expired', false],
   ])('uses the acceptance reason to select the sign-in action', async (error, requireSso) => {
     const user = await insertTestUser();
-    requestWith({ cookie: 'next-auth.session-token=x' });
-    legacySession(user, { authProvider: 'google' });
+    requestWith({ cookie: await signInThroughUts(user) });
     jest.mocked(acceptOrganizationInvite).mockResolvedValue({ success: false, error });
 
     const page = await renderPage();
@@ -177,22 +176,23 @@ describe('a non-serving deployment', () => {
     const button = card.props.children[2];
     expect(button.props).toEqual({ callbackPath: '/users/accept-invite/invite-token', requireSso });
     expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
-      provider: 'google',
+      provider: undefined,
       ssoSourceOrganizationId: undefined,
     });
   });
+});
 
-  test('the NextAuth session gives its provenance as before and a UTS cookie is ignored', async () => {
-    const user = await insertTestUser();
+describe('a non-serving deployment', () => {
+  beforeEach(() => {
+    process.env.VERCEL_TARGET_ENV = 'preview';
+  });
+
+  test('unscoped browser credentials do not authorize an acceptance', async () => {
     requestWith({ cookie: 'kilo-web-session=ignored; next-auth.session-token=x' });
-    legacySession(user, { authProvider: 'workos', sso: 'org-1' });
 
-    await renderPage();
-    expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
-    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
-      provider: 'workos',
-      ssoSourceOrganizationId: 'org-1',
-    });
+    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+    expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+    expect(mockGetServerSession).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -205,18 +205,14 @@ describe('a non-serving deployment', () => {
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
-  test('a bearer-only request does not read a NextAuth session for provenance', async () => {
+  test('a bearer-only request cannot accept a browser invitation', async () => {
     const user = await insertTestUser();
     requestWith({
       authorization: `Bearer ${signTestApiToken(user, undefined, { expiresIn: 3600 })}`,
     });
 
-    await renderPage();
-
-    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
-      provider: undefined,
-      ssoSourceOrganizationId: undefined,
-    });
+    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+    expect(acceptOrganizationInvite).not.toHaveBeenCalled();
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 });
@@ -261,10 +257,9 @@ describe('UTS browser sessions on: one browser read decides account and provenan
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
-  test('a NextAuth session accepts as its own account with its own provenance', async () => {
+  test('an existing scoped NextAuth session supplies the account and its own provenance', async () => {
     const user = await insertTestUser();
-    requestWith({ cookie: 'next-auth.session-token=x' });
-    legacySession(user, { authProvider: 'workos', sso: 'org-1' });
+    requestWith({ cookie: await scopedNextAuthSessionCookie(user, 'workos', 'org-1') });
 
     await renderPage();
     expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
@@ -272,7 +267,7 @@ describe('UTS browser sessions on: one browser read decides account and provenan
       provider: 'workos',
       ssoSourceOrganizationId: 'org-1',
     });
-    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -280,10 +275,9 @@ describe('UTS browser sessions on: one browser read decides account and provenan
     [
       'a bearer of one account with a NextAuth SSO session of another',
       async (bearer, browser) => {
-        legacySession(browser, { authProvider: 'workos', sso: 'org-of-the-cookie' });
         return {
           authorization: `Bearer ${signTestApiToken(bearer, undefined, { expiresIn: 3600 })}`,
-          cookie: 'next-auth.session-token=x',
+          cookie: await scopedNextAuthSessionCookie(browser, 'workos', 'org-of-the-cookie'),
         };
       },
     ],

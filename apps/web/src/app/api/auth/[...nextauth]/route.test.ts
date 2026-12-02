@@ -150,7 +150,11 @@ describe('session reads where UTS browser sessions are on', () => {
         sessionContext
       );
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual(status);
+      expect(await response.json()).toEqual({
+        status: 'signed_in',
+        family: 'uts',
+        expires: status.expires,
+      });
       expect(response.headers.getSetCookie()).toEqual([]);
       expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
     }

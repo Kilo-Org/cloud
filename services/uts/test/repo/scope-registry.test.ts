@@ -142,7 +142,7 @@ describe('the UTS scope registry', () => {
     ).toEqual([KILO_API_PROFILE_READ_SCOPE]);
   });
 
-  it('lets mobile bootstrap its account without granting unrelated Kilo API actions', () => {
+  it('limits mobile Kilo API grants to account, delivery, and widget operations', () => {
     const mobile = { kind: 'first_party', clientId: 'kilo-mobile' } as const;
     const webApiScopes = Object.keys(UTS_SCOPE_REGISTRY).filter(scope =>
       scope.startsWith('kilo-api:')
@@ -151,6 +151,7 @@ describe('the UTS scope registry', () => {
       webApiScopes.filter(scope => clientScopeRefusal([scope], mobile, utsScopeEntry) === null)
     ).toEqual([
       KILO_API_PROFILE_READ_SCOPE,
+      'kilo-api:delivery.manage',
       'kilo-api:organizations.read',
       'kilo-api:home-widget.use',
     ]);

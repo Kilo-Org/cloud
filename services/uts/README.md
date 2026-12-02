@@ -632,8 +632,8 @@ when the delegation is already gone. Revoke stops further renewal, not tokens al
 Before enabling the production caller, deploy the migration, activate both production STS grants,
 and provision `UTS_RUNTIME_DELEGATION_PEPPER` as an environment-specific high-entropy secret in the
 UTS STS bundle. Without the pepper, exchange and renewal fail closed. Rotating it invalidates
-outstanding delegation IDs for renewal. Development verifies staging STS and uses its local UTS
-secret bundle.
+outstanding delegation IDs for renewal. Local development can use the synthetic STS signer and
+the local UTS secret bundle.
 
 ## CI token exchange
 

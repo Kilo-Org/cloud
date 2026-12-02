@@ -306,9 +306,11 @@ export function oauthService(
               keys: isolateSignerKeys(shardSignerKeys(env, config), exchangeKeys, Date.now),
               windows: exchangeWindows,
               now: Date.now,
-              runtime: {
-                store: runtimeDelegations(binding.connectionString, ctx),
-                pepperTag: id => delegationPepperTag(secrets, id),
+              get runtime() {
+                return {
+                  store: runtimeDelegations(binding.connectionString, ctx),
+                  pepperTag: (id: string) => delegationPepperTag(secrets, id),
+                };
               },
             },
       homeWidget: homeWidgetService(env),

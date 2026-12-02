@@ -82,7 +82,6 @@ afterEach(() => {
 });
 
 describe('deployed STS callers', () => {
-
   it('admits the web app on every internal route scope', async () => {
     for (const scope of [UTS_AUTHORITY_SCOPE, UTS_APP_EVENTS_SCOPE, 'uts:subjects.revoke']) {
       const token = await stsToken('web', scope);
@@ -231,25 +230,33 @@ describe('deployed STS callers', () => {
     }
   );
 
-  it.each(['production', 'staging', 'development'] as const)(
+  it.each(['production', 'development'] as const)(
     'admits Cloud Agent exchange and renewal without admitting its other internal calls in %s',
     async environment => {
       const stsEnv = environment === 'development' ? 'staging' : environment;
       const checks = callers(environment);
-      const exchange = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, { environment: stsEnv });
+      const exchange = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_STS_SCOPE, {
+        environment: stsEnv,
+      });
       expect(await exchangeOf(checks)(exchange)).toEqual({
-        status: 'verified', caller: { workload: UTS_RUNTIME_DELEGATION_ACTOR, scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
+        status: 'verified',
+        caller: { workload: UTS_RUNTIME_DELEGATION_ACTOR, scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
       });
-      const renew = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, { environment: stsEnv });
-      expect(await checks.runtimeDelegationCallers(`Bearer ${renew}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)).toEqual({
-        status: 'verified', workload: UTS_RUNTIME_DELEGATION_ACTOR,
+      const renew = await stsToken(UTS_RUNTIME_DELEGATION_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
+        environment: stsEnv,
       });
-      const broker = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, { environment: stsEnv });
-      expect(await checks.runtimeDelegationCallers(`Bearer ${broker}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)).toEqual({
-        status: 'workload_refused', workload: UTS_TOKEN_EXCHANGE_ACTOR,
+      expect(
+        await checks.runtimeDelegationCallers(`Bearer ${renew}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
+      ).toEqual({ status: 'verified', workload: UTS_RUNTIME_DELEGATION_ACTOR });
+      const broker = await stsToken(UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_STS_SCOPE, {
+        environment: stsEnv,
       });
+      expect(
+        await checks.runtimeDelegationCallers(`Bearer ${broker}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)
+      ).toEqual({ status: 'workload_refused', workload: UTS_TOKEN_EXCHANGE_ACTOR });
       expect(await checks.serviceTokens(`Bearer ${renew}`, UTS_RUNTIME_DELEGATION_STS_SCOPE)).toEqual({
-        status: 'workload_refused', workload: UTS_RUNTIME_DELEGATION_ACTOR,
+        status: 'workload_refused',
+        workload: UTS_RUNTIME_DELEGATION_ACTOR,
       });
     }
   );

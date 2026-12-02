@@ -34,7 +34,10 @@ export async function handleRuntimeDelegation(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   try {
-    const caller = await deps.callers?.(request.headers.get('Authorization'), UTS_RUNTIME_DELEGATION_STS_SCOPE);
+    const caller = await deps.callers?.(
+      request.headers.get('Authorization'),
+      UTS_RUNTIME_DELEGATION_STS_SCOPE
+    );
     if (caller?.status === 'unavailable') return temporarilyUnavailable();
     if (caller?.status !== 'verified' || caller.workload !== UTS_RUNTIME_DELEGATION_ACTOR) {
       return oauthError('invalid_client', 401, undefined, { 'WWW-Authenticate': 'Bearer' });

@@ -8,7 +8,7 @@ import {
   type CloudAgentNextSecretsEnv,
   type CloudAgentNextStoreSecretName,
 } from '../../../cloud-agent-next/src/secrets';
-import { effectivePolicy, PolicySchema, type Policy } from '../../src/policy/schema';
+import { PolicySchema, type Policy } from '../../src/policy/schema';
 import { repoRoot, shippedPolicyDocuments } from './repo';
 import { parseWorkerConfig } from './worker-configs';
 
@@ -157,8 +157,9 @@ async function serving<N extends string>(
 
 describe('the secrets copier table for cloud-agent-next', () => {
   it('maps every policy secret to one binding and one store name in its wrangler manifest', async () => {
-    const policy = effectivePolicy(shippedPolicy(WORKLOAD), 'production');
+    const policy = shippedPolicy(WORKLOAD);
     expect(policy.identity.kind).toBe('worker-binding');
+    expect(policy.environments).toEqual(['production']);
 
     // Policy <-> reader: every policy entry is a name the reader serves, exactly once, canonical.
     expect([...policy.secrets].sort(), WORKLOAD).toEqual([...NAMES].sort());

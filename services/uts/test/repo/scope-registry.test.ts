@@ -156,9 +156,18 @@ describe('the UTS scope registry', () => {
     );
   });
 
-  it.each(['kilo-cli', 'kilo-mobile', 'kilo-extension'])('keeps direct inference grant issuance for %s', clientId => {
-    expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], { kind: 'first_party', clientId }, utsScopeEntry)).toBeNull();
-  });
+  it.each(['kilo-cli', 'kilo-mobile', 'kilo-extension'])(
+    'keeps direct inference grant issuance for %s',
+    clientId => {
+      expect(
+        clientScopeRefusal(
+          [KILO_GATEWAY_INFERENCE_SCOPE],
+          { kind: 'first_party', clientId },
+          utsScopeEntry
+        )
+      ).toBeNull();
+    }
+  );
 
   it.each([
     ['kilo-api:model-preferences.read', ['kilo-extension']],
@@ -182,7 +191,9 @@ describe('the UTS scope registry', () => {
         requiresOrgClaim: false,
         delegable: false,
         issuance: 'grant',
-        delegatesTo: scope.startsWith('kilo-api:cloud-agent.sessions.') ? [KILO_GATEWAY_INFERENCE_SCOPE] : [],
+        delegatesTo: scope.startsWith('kilo-api:cloud-agent.sessions.')
+          ? [KILO_GATEWAY_INFERENCE_SCOPE]
+          : [],
         consentText: null,
       });
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });

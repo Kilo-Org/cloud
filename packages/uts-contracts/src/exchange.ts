@@ -23,6 +23,11 @@ export const UTS_RUNTIME_DELEGATION_PATHS = {
   revoke: '/internal/delegations/revoke',
 } as const;
 export const RuntimeDelegationRequestSchema = z.strictObject({ delegation_id: z.uuid() });
+export const RuntimeDelegationDeadlineSchema = z
+  .string()
+  .regex(/^[0-9]{1,12}$/)
+  .transform(Number)
+  .pipe(z.number().max(253402300799));
 
 /** A delegated token lives at most 5 minutes and never past the subject token's own `exp`. */
 export const UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS = 300;

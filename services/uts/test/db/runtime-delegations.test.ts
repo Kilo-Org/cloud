@@ -18,7 +18,11 @@ import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify 
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { handleRuntimeDelegation } from '../../src/exchange/delegation-route';
-import { delegationPepperTag, runtimeDelegations, type RuntimeDelegations } from '../../src/exchange/delegations';
+import {
+  delegationPepperTag,
+  runtimeDelegations,
+  type RuntimeDelegations,
+} from '../../src/exchange/delegations';
 import { handleTokenExchange } from '../../src/exchange/endpoint';
 import { newExchangeWindows } from '../../src/exchange/limits';
 import { grantsAccess } from '../../src/grants/binding';
@@ -57,17 +61,26 @@ const kid = `uts-token-05-${await calculateJwkThumbprint(publicJwk, 'sha256')}`;
 const key = UtsPublicJwkSchema.parse({ ...publicJwk, kid, alg: 'EdDSA', use: 'sig' });
 const sign: SignerAccess = async (_, claims) => ({
   status: 'signed',
-  tokens: await Promise.all(claims.map(payload =>
-    new SignJWT(payload).setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid }).sign(keyPair.privateKey)
-  )),
+  tokens: await Promise.all(
+    claims.map(payload =>
+      new SignJWT(payload)
+        .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+        .sign(keyPair.privateKey)
+    )
+  ),
 });
-const pepperTag = (id: string, rotated = false) => delegationPepperTag(
-  async () => ({
-    status: 'read',
-    values: { UTS_RUNTIME_DELEGATION_PEPPER: (rotated ? 'test-pepper-new-' : 'test-pepper-old-').repeat(3) },
-  }),
-  id
-);
+const pepperTag = (id: string, rotated = false) =>
+  delegationPepperTag(
+    async () => ({
+      status: 'read',
+      values: {
+        UTS_RUNTIME_DELEGATION_PEPPER: (rotated ? 'test-pepper-new-' : 'test-pepper-old-').repeat(
+          3
+        ),
+      },
+    }),
+    id
+  );
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -103,25 +116,35 @@ async function issue(orgId?: string) {
     iat: now,
     exp: now + 60,
     env: environment,
-  }).setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid }).sign(keyPair.privateKey);
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+    .sign(keyPair.privateKey);
   const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
-  if (resource === undefined || resource === null) throw new Error('missing gateway fixture origin');
+  if (resource === undefined || resource === null)
+    throw new Error('missing gateway fixture origin');
   const response = await handleTokenExchange(
-    new Request(`${config.endpoints.issuer}/token`, { headers: { Authorization: 'Bearer exchange.fixture' } }),
-    paramsOf(new URLSearchParams({
-      subject_token: subject,
-      subject_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
-      resource,
-      scope: KILO_GATEWAY_INFERENCE_SCOPE,
-      session_deadline: String(deadline),
-    })),
+    new Request(`${config.endpoints.issuer}/token`, {
+      headers: { Authorization: 'Bearer exchange.fixture' },
+    }),
+    paramsOf(
+      new URLSearchParams({
+        subject_token: subject,
+        subject_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
+        resource,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        session_deadline: String(deadline),
+      })
+    ),
     {
       config,
       grants: grantsAccess(db.url('uts_app_a'), context),
       sign,
       scopes: utsScopeEntry,
       exchange: {
-        callers: async () => ({ status: 'verified', caller: { workload: actor, scope: UTS_TOKEN_EXCHANGE_STS_SCOPE } }),
+        callers: async () => ({
+          status: 'verified',
+          caller: { workload: actor, scope: UTS_TOKEN_EXCHANGE_STS_SCOPE },
+        }),
         keys: async () => ({ status: 'found', key }),
         windows: newExchangeWindows(),
         now: () => now * 1000,
@@ -137,7 +160,12 @@ async function issue(orgId?: string) {
 
 async function act(
   id: string,
-  options: { workload?: string; time?: number; rotate?: boolean; operation?: 'renew' | 'revoke' } = {}
+  options: {
+    workload?: string;
+    time?: number;
+    rotate?: boolean;
+    operation?: 'renew' | 'revoke';
+  } = {}
 ) {
   const operation = options.operation ?? 'renew';
   return await handleRuntimeDelegation(
@@ -175,32 +203,52 @@ async function invalidGrant(response: Response) {
 }
 
 describe('Cloud Agent runtime delegation', () => {
-  it.each([false, true])('renews after the subject token expires, organization-bound: %s', async bound => {
-    const orgId = bound ? randomUUID() : undefined;
-    const { accountId, grantId, id, issued } = await issue(orgId);
-    const row = await owner.query(
-      'SELECT actor, account_id, grant_id, org_id, deadline FROM uts.runtime_delegations WHERE id = $1',
-      [id]
-    );
-    expect(row.rows).toEqual([{
-      actor, account_id: accountId, grant_id: grantId, org_id: orgId ?? null, deadline: new Date(deadline * 1000),
-    }]);
-    const exchanged = await verify(issued.access_token, now);
-    expect(exchanged).toMatchObject({ sub: accountId, client_id: 'kilo-mobile', sid: grantId, act: { sub: actor } });
-    expect(exchanged.org).toBe(orgId);
-    expect(exchanged.req).toBeUndefined();
-    expect(exchanged.exp).toBe(now + 60);
+  it.each([false, true])(
+    'renews after the subject token expires, organization-bound: %s',
+    async bound => {
+      const orgId = bound ? randomUUID() : undefined;
+      const { accountId, grantId, id, issued } = await issue(orgId);
+      const row = await owner.query(
+        'SELECT actor, account_id, grant_id, org_id, deadline FROM uts.runtime_delegations WHERE id = $1',
+        [id]
+      );
+      expect(row.rows).toEqual([
+        {
+          actor,
+          account_id: accountId,
+          grant_id: grantId,
+          org_id: orgId ?? null,
+          deadline: new Date(deadline * 1000),
+        },
+      ]);
+      const exchanged = await verify(issued.access_token, now);
+      expect(exchanged).toMatchObject({
+        sub: accountId,
+        client_id: 'kilo-mobile',
+        sid: grantId,
+        act: { sub: actor },
+      });
+      expect(exchanged.org).toBe(orgId);
+      expect(exchanged.req).toBeUndefined();
+      expect(exchanged.exp).toBe(now + 60);
 
-    const response = await act(id);
-    expect(response.status).toBe(200);
-    const renewal = TokenExchangeResponseSchema.parse(await response.json());
-    const renewed = await verify(renewal.access_token, now + 90);
-    expect(renewal).toMatchObject({ scope: KILO_GATEWAY_INFERENCE_SCOPE, expires_in: 30 });
-    expect(renewed).toMatchObject({ sub: accountId, client_id: 'kilo-mobile', sid: grantId, act: { sub: actor }, exp: deadline });
-    expect(renewed.org).toBe(orgId);
-    expect(renewed.req).toBeUndefined();
-    expect(renewed.jti).not.toBe(exchanged.jti);
-  });
+      const response = await act(id);
+      expect(response.status).toBe(200);
+      const renewal = TokenExchangeResponseSchema.parse(await response.json());
+      const renewed = await verify(renewal.access_token, now + 90);
+      expect(renewal).toMatchObject({ scope: KILO_GATEWAY_INFERENCE_SCOPE, expires_in: 30 });
+      expect(renewed).toMatchObject({
+        sub: accountId,
+        client_id: 'kilo-mobile',
+        sid: grantId,
+        act: { sub: actor },
+        exp: deadline,
+      });
+      expect(renewed.org).toBe(orgId);
+      expect(renewed.req).toBeUndefined();
+      expect(renewed.jti).not.toBe(exchanged.jti);
+    }
+  );
 
   it('does not mint without a delegation, including for another workload', async () => {
     await invalidGrant(await act(randomUUID()));
@@ -210,10 +258,16 @@ describe('Cloud Agent runtime delegation', () => {
     expect(await denied.json()).toEqual({ error: 'invalid_client' });
     const tag = await pepperTag(id);
     if (tag === null) throw new Error('missing test pepper');
-    expect(await store.renew({
-      id, actor: 'kilo-mcp', environment, pepperTag: tag,
-      issuedAt: new Date((now + 90) * 1000), maxLifetimeSeconds: 300,
-    })).toBeNull();
+    expect(
+      await store.renew({
+        id,
+        actor: 'kilo-mcp',
+        environment,
+        pepperTag: tag,
+        issuedAt: new Date((now + 90) * 1000),
+        maxLifetimeSeconds: 300,
+      })
+    ).toBeNull();
   });
 
   it('refuses expired, ended, and old-pepper delegations', async () => {
@@ -226,7 +280,7 @@ describe('Cloud Agent runtime delegation', () => {
   });
 
   it.each([
-    "UPDATE uts.accounts SET revoked_before = now() WHERE id = $1",
+    'UPDATE uts.accounts SET revoked_before = now() WHERE id = $1',
     "UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1",
   ])('refuses renewal after subject authority changes: %s', async sql => {
     const { id, accountId } = await issue();

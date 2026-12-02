@@ -34,14 +34,12 @@ describe('policy files', () => {
     }
   });
 
-  it('allows the Cloud Agent runtime grant without adding production-only privileges to staging', () => {
+  it('allows the Cloud Agent runtime grant only in production', () => {
     const policies = loadPolicies(shippedPolicySources());
-    const scopes = ['uts:token-exchange', 'uts:delegation-renew'];
-    expect(policies.get('staging', 'cloud-agent-next')).toMatchObject({
-      secrets: [], audiences: ['uts'], scopes,
-    });
+    expect(policies.get('staging', 'cloud-agent-next')).toBeNull();
     expect(policies.get('production', 'cloud-agent-next')).toMatchObject({
-      scopes: expect.arrayContaining([...scopes, 'web:byoc-credentials.read']),
+      audiences: expect.arrayContaining(['uts']),
+      scopes: expect.arrayContaining(['uts:token-exchange', 'uts:delegation-renew']),
     });
   });
 });

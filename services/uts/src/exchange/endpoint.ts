@@ -1,4 +1,5 @@
 import {
+  RuntimeDelegationDeadlineSchema,
   type TokenExchangeResponse,
   type TokenExchangeSlowDown,
   type UtsAccessTokenClaims,
@@ -185,14 +186,11 @@ export async function handleTokenExchange(
   if (bearer === undefined) return invalidClient('an STS bearer token is required');
   const checked = await exchange.callers(bearer);
   if (checked.status === 'unavailable') return temporarilyUnavailable();
-  if (
-    checked.status === 'invalid' ||
-    checked.caller.scope !== UTS_TOKEN_EXCHANGE_STS_SCOPE
-  ) {
+  if (checked.status === 'invalid' || checked.caller.scope !== UTS_TOKEN_EXCHANGE_STS_SCOPE) {
     return invalidClient('the STS token does not allow this exchange');
   }
   const actor = checked.caller.workload;
-  const policy = UTS_EXCHANGE_POLICY[actor];
+  const policy = Object.hasOwn(UTS_EXCHANGE_POLICY, actor) ? UTS_EXCHANGE_POLICY[actor] : undefined;
   if (policy === undefined) return invalidClient('the STS token does not allow this exchange');
   const callerWait = exchangeRetryAfter(exchange.windows, 'caller', actor, exchange.now());
   if (callerWait !== null) return slowDown('caller', callerWait);
@@ -233,11 +231,11 @@ export async function handleTokenExchange(
   const nowSeconds = Math.floor(exchange.now() / 1000);
   let deadline: number | undefined;
   if (policy.renewable) {
-    const rawDeadline = one(params, 'session_deadline');
-    deadline = rawDeadline !== null && /^[0-9]{1,12}$/.test(rawDeadline) ? Number(rawDeadline) : 0;
-    if (deadline <= nowSeconds || deadline > 253402300799) {
+    const parsed = RuntimeDelegationDeadlineSchema.safeParse(one(params, 'session_deadline'));
+    if (!parsed.success || parsed.data <= nowSeconds) {
       return oauthError('invalid_request', 400, 'session_deadline must be a future Unix timestamp');
     }
+    deadline = parsed.data;
   }
   const verified = await verifySubject(
     subjectToken,
@@ -304,11 +302,12 @@ export async function handleTokenExchange(
     if (deadline === undefined) {
       stored = await deps.grants(grants => grants.exchangeDelegated(input));
     } else {
-      if (exchange.runtime === undefined) return temporarilyUnavailable();
+      const runtime = exchange.runtime;
+      if (runtime === undefined) return temporarilyUnavailable();
       delegationId = crypto.randomUUID();
-      const pepperTag = await exchange.runtime.pepperTag(delegationId);
+      const pepperTag = await runtime.pepperTag(delegationId);
       if (pepperTag === null) return temporarilyUnavailable();
-      stored = await exchange.runtime.store.create({
+      stored = await runtime.store.create({
         ...input,
         id: delegationId,
         deadline: new Date(deadline * 1000),

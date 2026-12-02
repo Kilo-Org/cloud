@@ -91,7 +91,9 @@ BEGIN
   WHERE entry.id = p_id AND entry.actor = p_actor AND entry.environment = p_environment
     AND entry.pepper_tag = p_pepper_tag AND entry.deadline > greatest(now(), p_issued_at)
   FOR UPDATE;
-  IF NOT FOUND OR uts.subject_revoked_since(delegation.account_id, delegation.subject_issued_at) THEN
+  IF NOT FOUND OR delegation.deadline <= clock_timestamp()
+    OR uts.subject_revoked_since(delegation.account_id, delegation.subject_issued_at)
+  THEN
     RETURN;
   END IF;
 

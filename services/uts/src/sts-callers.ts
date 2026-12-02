@@ -39,10 +39,7 @@ export const STS_CALLER_WORKLOADS: Readonly<
   Record<UtsEnvironment, { exchange: readonly string[]; internal: readonly string[] }>
 > = {
   production: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_ACTOR], internal: [] },
-  staging: {
-    exchange: [UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_ACTOR],
-    internal: [...UTS_INTERNAL_WORKLOADS],
-  },
+  staging: { exchange: [UTS_TOKEN_EXCHANGE_ACTOR], internal: [...UTS_INTERNAL_WORKLOADS] },
   development: {
     exchange: [UTS_TOKEN_EXCHANGE_ACTOR, UTS_RUNTIME_DELEGATION_ACTOR],
     internal: [...UTS_INTERNAL_WORKLOADS],
@@ -235,7 +232,9 @@ export function deployedStsCallers(
     botTokenCallers: serviceTokenCheck(() => true),
     runtimeDelegationCallers: serviceTokenCheck(
       (workload, scope) =>
-        workload === UTS_RUNTIME_DELEGATION_ACTOR && scope === UTS_RUNTIME_DELEGATION_STS_SCOPE
+        workload === UTS_RUNTIME_DELEGATION_ACTOR &&
+        scope === UTS_RUNTIME_DELEGATION_STS_SCOPE &&
+        workloads.exchange.includes(workload)
     ),
     // An environment that admits no exchange caller does not offer the exchange
     // (`unsupported_grant_type`, and no `token-exchange` in its metadata).

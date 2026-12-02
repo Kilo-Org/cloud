@@ -130,9 +130,13 @@ export function scopeRegistryProblems(registry: Readonly<Record<string, UtsScope
     for (const target of entry.delegatesTo) {
       const targetEntry = Object.hasOwn(registry, target) ? registry[target] : undefined;
       const runtimeTarget = Object.values(UTS_EXCHANGE_POLICY).some(
-        rule => rule?.renewable && rule.targetScope === target && rule.subjectAudience === entry.audience
+        rule =>
+          rule?.renewable && rule.targetScope === target && rule.subjectAudience === entry.audience
       );
-      if (targetEntry === undefined || (targetEntry.issuance !== 'token_exchange' && !runtimeTarget)) {
+      if (
+        targetEntry === undefined ||
+        (targetEntry.issuance !== 'token_exchange' && !runtimeTarget)
+      ) {
         problem(`delegates to ${target}, which is not a registered exchange scope`);
       }
     }

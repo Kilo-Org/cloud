@@ -28,7 +28,10 @@ export type RuntimeDelegations = {
   revoke(input: Delegation): Promise<void>;
 };
 
-export function runtimeDelegations(connectionString: string, context: WaitUntil): RuntimeDelegations {
+export function runtimeDelegations(
+  connectionString: string,
+  context: WaitUntil
+): RuntimeDelegations {
   return {
     async create(input) {
       const row = await withIdentityStore(connectionString, context, store =>
@@ -37,9 +40,20 @@ export function runtimeDelegations(connectionString: string, context: WaitUntil)
             text: `SELECT * FROM uts.create_runtime_delegation(
               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
             values: [
-              input.environment, input.accountId, input.clientId, input.grantId, input.orgId,
-              input.subjectScope, input.subjectIssuedAt, input.subjectTokenId, input.subjectKid,
-              input.scope, input.actor, input.lifetimeSeconds, input.id, input.deadline,
+              input.environment,
+              input.accountId,
+              input.clientId,
+              input.grantId,
+              input.orgId,
+              input.subjectScope,
+              input.subjectIssuedAt,
+              input.subjectTokenId,
+              input.subjectKid,
+              input.scope,
+              input.actor,
+              input.lifetimeSeconds,
+              input.id,
+              input.deadline,
               input.pepperTag,
             ],
           },
@@ -57,7 +71,11 @@ export function runtimeDelegations(connectionString: string, context: WaitUntil)
           {
             text: 'SELECT * FROM uts.renew_runtime_delegation($1, $2, $3, $4, $5, $6)',
             values: [
-              input.environment, input.actor, input.id, input.pepperTag, input.issuedAt,
+              input.environment,
+              input.actor,
+              input.id,
+              input.pepperTag,
+              input.issuedAt,
               input.maxLifetimeSeconds,
             ],
           },
@@ -88,7 +106,11 @@ export async function delegationPepperTag(
   if (pepper === undefined || pepper.length < 32) return null;
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
-    'raw', encoder.encode(pepper), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+    'raw',
+    encoder.encode(pepper),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
   );
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(id)));
 }

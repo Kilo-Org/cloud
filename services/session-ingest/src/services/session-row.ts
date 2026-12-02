@@ -27,17 +27,24 @@ export async function sessionRowExists(
   kiloUserId: string,
   sessionId: string
 ): Promise<boolean> {
-  const db = getWorkerDb(connectionString);
-  return db.transaction(async tx => {
-    await tx.execute(sql`SET LOCAL statement_timeout = '2s'`);
-    const [row] = await tx
-      .select({ sessionId: cli_sessions_v2.session_id })
-      .from(cli_sessions_v2)
-      .where(
-        and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
-      )
-      .limit(1)
-      .for('key share');
-    return row !== undefined;
-  });
+  return getWorkerDb(connectionString).transaction(tx =>
+    sessionRowExistsInTransaction(tx, kiloUserId, sessionId)
+  );
+}
+
+export async function sessionRowExistsInTransaction(
+  tx: SessionDeleteTransaction,
+  kiloUserId: string,
+  sessionId: string
+): Promise<boolean> {
+  await tx.execute(sql`SET LOCAL statement_timeout = '2s'`);
+  const [row] = await tx
+    .select({ sessionId: cli_sessions_v2.session_id })
+    .from(cli_sessions_v2)
+    .where(
+      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
+    )
+    .limit(1)
+    .for('key share');
+  return row !== undefined;
 }

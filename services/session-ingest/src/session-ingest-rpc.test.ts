@@ -461,7 +461,7 @@ function makeDbFakes(rows: MappingRow[]) {
   return { db, select, selectResult, whereCondition: () => whereCondition };
 }
 
-function makeRpc(db: ReturnType<typeof makeDbFakes>['db']) {
+function makeRpc(db: ReturnType<typeof makeDbFakes>['db'], scopedDelete = false) {
   vi.mocked(getWorkerDb).mockReturnValue(db as never);
   const ctx = {
     waitUntil: () => undefined,
@@ -469,6 +469,9 @@ function makeRpc(db: ReturnType<typeof makeDbFakes>['db']) {
   } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
   const env = {
     HYPERDRIVE: { connectionString: 'postgres://test' },
+    ...(scopedDelete
+      ? { USER_BEARER_ACCEPT: 'legacy-and-uts', SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' }
+      : {}),
   } as unknown as ConstructorParameters<typeof SessionIngestRPC>[1];
   return new SessionIngestRPC(ctx, env);
 }
@@ -1026,7 +1029,7 @@ describe('createSessionForCloudAgent', () => {
       updated_at: '2026-01-01T00:00:00.000Z',
     };
     const fake = makeRootWriteDb({ created: row });
-    const rpc = makeRpc(fake.db as never);
+    const rpc = makeRpc(fake.db as never, true);
     vi.mocked(getSessionIngestDO).mockReturnValue({
       isRetired: vi.fn(async () => true).mockResolvedValueOnce(false),
     } as never);
@@ -1036,6 +1039,28 @@ describe('createSessionForCloudAgent', () => {
       code: 'session_retired',
     });
     expect(fake.values).not.toHaveBeenCalled();
+  });
+
+  it('keeps root creation available on a DO probe outage when scoped deletion is off', async () => {
+    const fake = makeRootWriteDb({ created: { session_id: params.sessionId } });
+    const rpc = makeRpc(fake.db as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      isRetired: vi.fn(async () => {
+        throw new Error('probe unavailable');
+      }),
+    } as never);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(rpc.createSessionForCloudAgent(params)).resolves.toEqual({
+        status: 'ready',
+        clone: { sessionId: params.sessionId, copiedItemCount: 0 },
+      });
+      expect(fake.values).toHaveBeenCalledWith(
+        expect.objectContaining({ session_id: params.sessionId })
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 });
 

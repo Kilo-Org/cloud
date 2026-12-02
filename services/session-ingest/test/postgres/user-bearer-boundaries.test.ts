@@ -693,6 +693,35 @@ describe('Session Ingest personal browser deletion', () => {
     expect(await pendingErase(root)).toBeNull();
   });
 
+  it('preserves a reparented organization child on a browser retry of a rolled-back delete', async () => {
+    const root = await seedSession();
+    const child = await seedSession(null, { parent_session_id: root });
+    const organizationRoot = await seedSession(null, { organization_id: orgId });
+    const path = `/api/session/${root}`;
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    ingestState.afterSeal.set(root, async () => {
+      throw new Error('roll back after sealing the whole tree');
+    });
+
+    expect((await request(path, deleteBearer, deletion, env)).status).toBe(500);
+    expect(await pendingErase(root)).not.toBeNull();
+    await client.db
+      .update(cli_sessions_v2)
+      .set({ organization_id: orgId, parent_session_id: organizationRoot })
+      .where(and(eq(cli_sessions_v2.kilo_user_id, userId), eq(cli_sessions_v2.session_id, child)));
+    expect((await request(path, legacyBearer, deletion, env)).status).toBe(200);
+    expect(await publicIdOf(root)).toBeUndefined();
+
+    retire.mockClear();
+    clearSession.mockClear();
+    remove.mockClear();
+    expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);
+    expect(retire).not.toHaveBeenCalledWith(child, expect.any(String));
+    expect(clearSession).not.toHaveBeenCalledWith(child);
+    expect(remove).not.toHaveBeenCalledWith(child);
+    expect(await publicIdOf(child)).toBeNull();
+  });
+
   it('keeps a recreated descendant when the resume holds a stale generation', async () => {
     const root = await seedSession();
     const child = await seedSession(null, { parent_session_id: root });

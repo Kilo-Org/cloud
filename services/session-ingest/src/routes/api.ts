@@ -66,7 +66,11 @@ import {
   SessionDeleteRaceError,
   type SessionDeleteTransaction,
 } from '../services/session-delete-serialization';
-import { lockSessionRetirement, sessionRowExists } from '../services/session-row';
+import {
+  lockSessionRetirement,
+  sessionRowExists,
+  sessionRowExistsInTransaction,
+} from '../services/session-row';
 import {
   lockAndAssertWorkspaceRootSurvives,
   HostedWorkspaceSessionDeleteError,
@@ -275,6 +279,39 @@ type PersonalDeleteOutcome =
   | { kind: 'workspace_conflict' }
   | { kind: 'deleted'; entries: SessionEraseEntry[]; rows: SessionDeletedRow[] };
 
+async function erasePersonalSessionEntry(
+  env: Env,
+  kiloUserId: string,
+  entry: SessionEraseEntry,
+  retry = DEFAULT_DO_RETRY_CONFIG
+): Promise<void> {
+  const owned = await withDORetry(
+    () => getSessionIngestDO(env, { kiloUserId, sessionId: entry.sessionId }),
+    stub => stub.ownsGeneration(entry.generation),
+    'SessionIngestDO.ownsGeneration',
+    retry
+  );
+  if (!owned) return;
+  await withDORetry(
+    () => getSessionAccessCacheDO(env, { kiloUserId }),
+    stub => stub.remove(entry.sessionId),
+    'SessionAccessCacheDO.remove',
+    retry
+  );
+  await withDORetry(
+    () => getUserConnectionDO(env, { kiloUserId }),
+    stub => stub.clearSession(entry.sessionId),
+    'UserConnectionDO.clearSession',
+    retry
+  );
+  await withDORetry(
+    () => getSessionIngestDO(env, { kiloUserId, sessionId: entry.sessionId }),
+    stub => stub.retire(entry.generation),
+    'SessionIngestDO.retire',
+    retry
+  );
+}
+
 /**
  * Erases the data of a committed personal delete: for each session one bounded
  * pass over the access cache, the ingest DO's idempotent clear and the
@@ -284,33 +321,26 @@ type PersonalDeleteOutcome =
 async function erasePersonalSessionEntries(
   env: Env,
   kiloUserId: string,
-  entries: readonly SessionEraseEntry[]
+  entries: readonly SessionEraseEntry[],
+  resume = false
 ): Promise<boolean> {
+  const db = resume ? getWorkerDb(env.HYPERDRIVE.connectionString) : undefined;
   for (const entry of entries) {
     try {
-      const owned = await withDORetry(
-        () => getSessionIngestDO(env, { kiloUserId, sessionId: entry.sessionId }),
-        stub => stub.ownsGeneration(entry.generation),
-        'SessionIngestDO.ownsGeneration'
-      );
-      // A stale manifest entry (already erased or a newer generation) must not
-      // touch a live session's cache, connection, or data.
-      if (!owned) continue;
-      await withDORetry(
-        () => getSessionAccessCacheDO(env, { kiloUserId }),
-        stub => stub.remove(entry.sessionId),
-        'SessionAccessCacheDO.remove'
-      );
-      await withDORetry(
-        () => getUserConnectionDO(env, { kiloUserId }),
-        stub => stub.clearSession(entry.sessionId),
-        'UserConnectionDO.clearSession'
-      );
-      await withDORetry(
-        () => getSessionIngestDO(env, { kiloUserId, sessionId: entry.sessionId }),
-        stub => stub.retire(entry.generation),
-        'SessionIngestDO.retire'
-      );
+      if (!db) {
+        await erasePersonalSessionEntry(env, kiloUserId, entry);
+        continue;
+      }
+      await db.transaction(async tx => {
+        await lockSessionRetirement(tx, kiloUserId, [entry.sessionId]);
+        // A seal can survive a rollback. Neither it nor the root's absence
+        // authorizes touching a descendant that still has a row.
+        if (await sessionRowExistsInTransaction(tx, kiloUserId, entry.sessionId)) return;
+        await erasePersonalSessionEntry(env, kiloUserId, entry, {
+          ...DEFAULT_DO_RETRY_CONFIG,
+          scope: { deadlineAt: Date.now() + 10_000 },
+        });
+      });
     } catch (error) {
       console.error('Failed to erase a deleted personal session', {
         kiloUserId,
@@ -374,7 +404,7 @@ async function resumePersonalSessionErase(
     }
     if (
       tombstone.pending !== null &&
-      !(await erasePersonalSessionEntries(c.env, kiloUserId, tombstone.pending))
+      !(await erasePersonalSessionEntries(c.env, kiloUserId, tombstone.pending, true))
     ) {
       return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
     }

@@ -53,7 +53,7 @@ function userBearerEnv(env: Env) {
 
 // The deletion route is opted in on its own: it is a destructive personal mutation,
 // so it moves only after its web issuer does, independently of read and share.
-function deleteScopeEnabled(env: Env): boolean {
+export function deleteScopeEnabled(env: Env): boolean {
   return (
     env.USER_BEARER_ACCEPT === 'legacy-and-uts' &&
     env.SESSION_INGEST_UTS_DELETE === 'legacy-and-uts'

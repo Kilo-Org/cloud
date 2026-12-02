@@ -3273,7 +3273,7 @@ const main = async (): Promise<void> => {
       VITE_KILO_API_BASE_URL: api.url,
     });
 
-    const firefoxManifestPath = resolvePath(extensionRoot, '.output/firefox-mv3/manifest.json');
+    const firefoxManifestPath = resolvePath(extensionRoot, '.output/firefox-mv3-e2e/manifest.json');
     const firefoxManifest = z
       .object({ permissions: z.array(z.string()).optional() })
       .parse(JSON.parse(readFileSync(firefoxManifestPath, 'utf8')));

@@ -1,3 +1,4 @@
+/* eslint-disable sort-keys -- the options object mirrors the runner's exported shape */
 /* eslint-disable max-lines */
 /* eslint-disable consistent-type-imports, no-unsafe-type-assertion, jest/no-untyped-mock-factory, no-useless-undefined, vitest/prefer-called-once, vitest/prefer-called-times, import/first -- test mock factories and fixture constraints */
 import { describe, expect, it, vi } from 'vitest';

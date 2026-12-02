@@ -38,8 +38,8 @@ type FetchOutcome =
   | { readonly ok: false; readonly reason: string };
 
 const postSearch = async (query: string, context: WebSearchContext): Promise<FetchOutcome> => {
-  const token = await context.getToken().catch(() => undefined);
-  if (token === undefined) {
+  const token = await context.getToken().catch(() => null);
+  if (token === null) {
     return { ok: false, reason: 'your Kilo session could not authorize the search' };
   }
   try {

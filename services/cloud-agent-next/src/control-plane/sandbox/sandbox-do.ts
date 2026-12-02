@@ -3,6 +3,8 @@ import { billingFailureFromAdmission } from '../../billing-failure.js';
 import { isContainersLaunchInterrupted } from '../../sandbox-containers/launch-interrupted.js';
 import {
   parseRuntimeHarness,
+  REVIEW_PUBLICATION_HEADER,
+  REVIEW_PUBLICATION_VERSION,
   RUNTIME_HARNESS_HEADER,
   RUNTIME_HARNESSES,
   RUNTIME_INSTRUCTIONS_HEADER,
@@ -71,6 +73,7 @@ import {
 import { commandFailureNote, promptWithCommandFailureNote } from './command-failure-note.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import {
+  gitLabReviewRecoveryWarningSchema,
   nativeBillingStopRequestSchema,
   type NativeBillingStopRequest,
 } from '../../shared/control-plane-protocol.js';
@@ -574,6 +577,8 @@ const wrapperSocketAttachmentSchema = z.object({
   runtimeWebSearch: z.literal(true).optional(),
   runtimeCapability: z.literal('worktree').optional(),
   runtimeHarness: z.enum(RUNTIME_HARNESSES).optional(),
+  /** The wrapper advertised review-publication target support on the upgrade. */
+  reviewPublication: z.literal(true).optional(),
   kiloCliVersion: SandboxRuntimeVersionSchema.optional(),
   wrapperVersion: SandboxRuntimeVersionSchema.optional(),
   billingCheckedAt: z.number().finite().nonnegative().optional(),
@@ -3075,6 +3080,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ...(request.headers.get(RUNTIME_WEB_SEARCH_HEADER) === RUNTIME_WEB_SEARCH_VERSION
           ? { runtimeWebSearch: true as const }
           : {}),
+        ...(request.headers.get(REVIEW_PUBLICATION_HEADER) === REVIEW_PUBLICATION_VERSION
+          ? { reviewPublication: true as const }
+          : {}),
         ...runtimeHarnessField(parseRuntimeHarness(request.headers.get(RUNTIME_HARNESS_HEADER))),
         ...(observedRuntime.kiloCliVersion === null
           ? {}
@@ -4030,6 +4038,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       git?: SessionAttachPayload['git'];
       kilo: NonNullable<SessionAttachPayload['kilo']>;
       githubReviewTarget?: ControlPlaneRouteSpec['githubReviewTarget'];
+      reviewPublicationTarget?: ControlPlaneRouteSpec['reviewPublicationTarget'];
     }
   ): ControlPlaneRouteSpec {
     // Explicit projection: token-bearing fields come only from the issued grant,
@@ -4051,6 +4060,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(payload.githubReviewTarget === undefined
         ? {}
         : { githubReviewTarget: payload.githubReviewTarget }),
+      ...(payload.reviewPublicationTarget === undefined
+        ? {}
+        : { reviewPublicationTarget: payload.reviewPublicationTarget }),
       env: payload.env ?? {},
       ...(payload.setupCommands === undefined ? {} : { setupCommands: payload.setupCommands }),
       ...(payload.startCommands === undefined ? {} : { startCommands: payload.startCommands }),
@@ -4913,6 +4925,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
     current: boolean
   ): void {
     if (!current) return;
+    for (const event of frame.events) {
+      if (event.type !== 'error' || event.properties.fatal !== false) continue;
+      const reason = gitLabReviewRecoveryWarningSchema.safeParse(
+        event.properties.gitLabReviewRecoveryWarning
+      );
+      if (reason.success) {
+        logger
+          .withFields({
+            event: 'code_review_gitlab_publication_recovery_warning',
+            reason: reason.data,
+          })
+          .warn('GitLab review publication recovery warning');
+      }
+    }
     this.notifications.enqueue(frame.sessionId, {
       kind: 'events',
       payload: { events: frame.events },
@@ -5041,6 +5067,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       delete wireSpec.webSearchDisabled;
       delete wireSpec.webSearchProvider;
     }
+    // The stored route keeps the trusted target; only a wrapper that advertised
+    // support receives it. The same boundary covers session.prepare, session.attach
+    // and every repreparation after reconnect or credential renewal.
+    if (attachment?.reviewPublication !== true) delete wireSpec.reviewPublicationTarget;
     // A restored workspace tail runs no commands, so the frame carries none. A
     // non-tail start sends the environment build boundary and start list.
     if (snapshotFrame.workspaceSnapshot !== undefined) {
@@ -7413,6 +7443,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
       ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
       ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
+      ...(attachment?.reviewPublication ? { reviewPublication: true } : {}),
       ...runtimeHarnessField(attachment?.runtimeHarness),
     });
     logControlDiagnostic('workspace_snapshot_capability', {

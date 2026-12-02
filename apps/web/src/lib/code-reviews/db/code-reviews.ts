@@ -1242,6 +1242,149 @@ export async function recordCodeReviewAttemptPublicationStatus(
   }
 }
 
+export type MissingPublicationFailureOutcome = 'applied' | 'stale' | 'terminal' | 'write_failed';
+
+/**
+ * Terminalize a completed GitLab attempt whose summary was never published, in
+ * one transaction: the parent becomes `failed` with
+ * `review_summary_not_published` and the accepted attempt carries `failed` plus
+ * the write-once `missing` publication status.
+ *
+ * Parent and attempt commit together because once the parent CAS lands, a
+ * redelivered callback short-circuits on the terminal parent and can never
+ * repair a missing attempt write. The parent is locked and re-read first, then
+ * the latest attempt is re-read while the lock is held — the same order the
+ * retry creation and analytics completion use. A stale explicit attempt id, a
+ * moved stored session/CLI, or a terminal attempt returns without mutation, and
+ * a losing parent CAS returns `terminal` before the attempt is touched. If the
+ * guarded attempt write matches no row (its publication status is already set,
+ * or another writer terminalized it after the re-read), the throw rolls the
+ * parent CAS back and the outcome is `write_failed`.
+ */
+export async function failCodeReviewAttemptAndParentForMissingPublication(params: {
+  codeReviewId: string;
+  attemptId: string;
+  sessionId?: string;
+  cliSessionId?: string;
+  errorMessage: string;
+}): Promise<MissingPublicationFailureOutcome> {
+  const failedReason: CodeReviewTerminalReason = 'review_summary_not_published';
+
+  try {
+    return await db.transaction(async tx => {
+      const [review] = await tx
+        .select()
+        .from(cloud_agent_code_reviews)
+        .where(eq(cloud_agent_code_reviews.id, params.codeReviewId))
+        .for('update')
+        .limit(1);
+
+      if (!review) {
+        return 'stale' as const;
+      }
+
+      if (
+        review.status === 'failed' ||
+        review.status === 'cancelled' ||
+        review.terminal_reason === 'superseded'
+      ) {
+        return 'terminal' as const;
+      }
+
+      const [attempt] = await tx
+        .select()
+        .from(cloud_agent_code_review_attempts)
+        .where(eq(cloud_agent_code_review_attempts.code_review_id, review.id))
+        .orderBy(desc(cloud_agent_code_review_attempts.attempt_number))
+        .limit(1);
+
+      if (!attempt || attempt.id !== params.attemptId) {
+        return 'stale' as const;
+      }
+      if (isTerminalCodeReviewStatus(attempt.status)) {
+        return 'terminal' as const;
+      }
+      if (
+        params.sessionId !== undefined &&
+        attempt.session_id !== null &&
+        attempt.session_id !== params.sessionId
+      ) {
+        return 'stale' as const;
+      }
+      if (
+        params.cliSessionId !== undefined &&
+        attempt.cli_session_id !== null &&
+        attempt.cli_session_id !== params.cliSessionId
+      ) {
+        return 'stale' as const;
+      }
+
+      const completedAt = new Date().toISOString();
+
+      const claimedParent = await tx
+        .update(cloud_agent_code_reviews)
+        .set({
+          status: 'failed',
+          terminal_reason: failedReason,
+          error_message: sanitizePostgresString(params.errorMessage),
+          completed_at: completedAt,
+          updated_at: completedAt,
+        })
+        .where(
+          and(
+            eq(cloud_agent_code_reviews.id, review.id),
+            inArray(cloud_agent_code_reviews.status, [...NON_TERMINAL_CODE_REVIEW_STATUSES])
+          )
+        )
+        .returning({ id: cloud_agent_code_reviews.id });
+
+      if (claimedParent.length === 0) {
+        return 'terminal' as const;
+      }
+
+      const claimedAttempt = await tx
+        .update(cloud_agent_code_review_attempts)
+        .set({
+          status: 'failed',
+          terminal_reason: failedReason,
+          error_message: sanitizePostgresString(params.errorMessage),
+          publication_status: CodeReviewPublicationStatus.Missing,
+          completed_at: completedAt,
+          updated_at: completedAt,
+        })
+        .where(
+          and(
+            eq(cloud_agent_code_review_attempts.id, attempt.id),
+            isNull(cloud_agent_code_review_attempts.publication_status),
+            // Do not overwrite an attempt another writer terminalized after the
+            // re-read; a matched-nothing write rolls the parent CAS back below.
+            notInArray(cloud_agent_code_review_attempts.status, [...TERMINAL_CODE_REVIEW_STATUSES])
+          )
+        )
+        .returning({ id: cloud_agent_code_review_attempts.id });
+
+      if (claimedAttempt.length === 0) {
+        // Roll the parent CAS back rather than leave a failed parent whose
+        // accepted attempt carries no publication outcome.
+        throw new Error('Guarded missing-publication attempt write matched no row');
+      }
+
+      return 'applied' as const;
+    });
+  } catch (error) {
+    logExceptInTest('[code-review] code_review_gitlab_summary_missing_write_failed', {
+      reviewId: params.codeReviewId,
+      attemptId: params.attemptId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    captureException(error, {
+      tags: { operation: 'failCodeReviewAttemptAndParentForMissingPublication' },
+      extra: { reviewId: params.codeReviewId, attemptId: params.attemptId },
+    });
+    return 'write_failed';
+  }
+}
+
 /**
  * Persists the captured council outcome (decision + per-specialist votes/findings) on the
  * review so the cloud UI job-runs screen can render it. Council runs only.

@@ -694,6 +694,7 @@ describe('prepareReviewPayload', () => {
       gitUrl: `https://gitlab.example.com/${REPO}.git`,
       gitToken: 'gitlab-project-token',
       platform: 'gitlab',
+      gitlabMergeRequestIid: 123,
     });
     // GitLab sessions are reused across reviews, so the publication self-check is GitHub-only.
     expect(payload.sessionInput).not.toHaveProperty('envVars');
@@ -1299,6 +1300,7 @@ describe('prepareReviewPayload', () => {
     });
     expect(payload.sessionInput).not.toHaveProperty('envVars');
     expect(payload.sessionInput).not.toHaveProperty('gitlabCodeReviewTokenRef');
+    expect(payload.sessionInput).not.toHaveProperty('gitlabMergeRequestIid');
   });
 
   it('does not continue previous cloud-agent sessions for GitHub pull-ref reviews', async () => {

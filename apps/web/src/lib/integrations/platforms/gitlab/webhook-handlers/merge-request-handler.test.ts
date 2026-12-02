@@ -17,6 +17,11 @@ const mockGetIntegrationById = jest.fn();
 const mockGetOrCreateProjectAccessToken = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
 const mockFetchGitLabMergeRequest = jest.fn();
+const mockLogBranchExclusionSkip = jest.fn();
+
+jest.mock('@/lib/code-reviews/core/branch-exclusion-log', () => ({
+  logBranchExclusionSkip: (...args: unknown[]) => mockLogBranchExclusionSkip(...args),
+}));
 
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
   getBotUserId: (...args: unknown[]) => mockGetBotUserId(...args),
@@ -645,6 +650,124 @@ describe('handleMergeRequestCodeReview', () => {
         repoFullName: 'acme/widgets',
         platformProjectId: 123,
       })
+    );
+  });
+
+  it('skips an excluded target branch after cancelling a superseded review', async () => {
+    const integrationId = 'integration-1';
+    mockGetIntegrationById.mockResolvedValue({
+      id: integrationId,
+      metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+    });
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [123],
+        excluded_base_branches: ['main'],
+      },
+    });
+    mockCancelSupersededReviewsForPR.mockResolvedValue([
+      {
+        id: 'running-review',
+        prevStatus: 'running',
+        sessionId: 'session-running',
+        latestActiveAttemptId: 'running-attempt',
+        checkRunId: null,
+        headSha: 'old-sha',
+        platform: 'gitlab',
+        platformProjectId: 123,
+        platformIntegrationId: integrationId,
+      },
+    ]);
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration({ id: integrationId })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'Skipped excluded branch' });
+    expect(mockCancelSupersededReviewsForPR).toHaveBeenCalled();
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      'running-review',
+      'Superseded by new push',
+      'running-attempt'
+    );
+    // The cleanup guard is reached: the delivered integration is read and the old SHA's status is
+    // written as canceled, with no fresh pending status on the excluded head.
+    expect(mockGetIntegrationById).toHaveBeenCalledWith(integrationId);
+    expect(mockSetCommitStatus).toHaveBeenCalledTimes(1);
+    expect(mockSetCommitStatus).toHaveBeenCalledWith(
+      'prat-token',
+      123,
+      'old-sha',
+      'canceled',
+      { description: 'Superseded by new push' },
+      'https://gitlab.example.com'
+    );
+    expect(mockSetCommitStatus).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      'pending',
+      expect.anything(),
+      expect.anything()
+    );
+    expect(mockLogBranchExclusionSkip).toHaveBeenCalledTimes(1);
+    expect(mockFindExistingReview).not.toHaveBeenCalled();
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('bypasses the merge-commit migration for an excluded target branch', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [123],
+        repository_excluded_base_branches: [
+          { repository_id: 123, repo_full_name: 'acme/widgets', branches: ['main'] },
+        ],
+      },
+    });
+    mockFindActiveReviewsForPR.mockResolvedValue(['review-1']);
+    mockIsMergeCommit.mockResolvedValue(true);
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ message: 'Skipped excluded branch' });
+    // The optimization never runs: no merge probe, no migration, no fresh pending status.
+    expect(mockIsMergeCommit).not.toHaveBeenCalled();
+    expect(mockUpdateReviewHeadShaAndCheckRun).not.toHaveBeenCalled();
+    expect(mockSetCommitStatus).not.toHaveBeenCalled();
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('creates a review for an unmatched target branch', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [123],
+        excluded_base_branches: ['release'],
+      },
+    });
+
+    const response = await handleMergeRequestCodeReview(
+      mergeRequestPayload(),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(202);
+    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+      expect.objectContaining({ repoFullName: 'acme/widgets', platformProjectId: 123 })
     );
   });
 });

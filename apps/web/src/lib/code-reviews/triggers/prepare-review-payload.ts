@@ -132,6 +132,8 @@ export type SessionInput = {
   githubToken?: string;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
+  /** GitLab merge request IID the review must publish its summary to. */
+  gitlabMergeRequestIid?: number;
   /** Generic git token for authentication (for GitLab and other platforms) */
   gitToken?: string;
   /** Git platform type for correct token/env var handling */
@@ -875,6 +877,9 @@ export async function prepareReviewPayload(
               gitUrl: `${gitlabInstanceUrl || 'https://gitlab.com'}/${review.repo_full_name}.git`,
               gitToken: gitlabToken,
               platform: 'gitlab',
+              // Trusted launch metadata: the merge request this review publishes
+              // its summary to. Never inferred from the prompt.
+              gitlabMergeRequestIid: review.pr_number,
               kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
               prompt,
               mode: DEFAULT_CODE_REVIEW_MODE as 'code',

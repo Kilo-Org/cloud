@@ -320,74 +320,114 @@ describe('finalizeCompletedAnalysisCallback', () => {
     });
   });
 
-  it('terminalizes completed callbacks when result markdown never becomes available', async () => {
-    const findingUpdates: unknown[] = [];
-    const queueTransitions: unknown[] = [];
-    const db = {
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            limit: async () => [
-              {
-                id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-                session_id: 'agent-123',
-                cli_session_id: 'ses-123',
-                ignored_reason: null,
-                analysis_status: 'running',
-                claimToken: ATTEMPT_TOKEN,
+  it.each([
+    {
+      read: null,
+      calls: 3,
+      status: 'result-missing',
+      errorMessage: 'Analysis completed but callback result text was missing',
+      failureCode: 'START_CALL_AMBIGUOUS',
+    },
+    {
+      read: { kind: 'too_large' },
+      calls: 1,
+      status: 'result-too-large',
+      errorMessage: 'Analysis completed but its result exceeded the read limit',
+      failureCode: 'STATE_GUARD_REJECTED',
+    },
+    {
+      read: { kind: 'refused' },
+      calls: 1,
+      status: 'result-refused',
+      errorMessage: 'Analysis completed but its result was not authorized',
+      failureCode: 'STATE_GUARD_REJECTED',
+    },
+  ] as const)(
+    'settles and acknowledges a $status result using only the allowed reads',
+    async fixture => {
+      const findingUpdates: unknown[] = [];
+      const queueTransitions: unknown[] = [];
+      const db = {
+        select: () => ({
+          from: () => ({
+            where: () => ({
+              limit: async () => [
+                {
+                  id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+                  session_id: 'agent-123',
+                  cli_session_id: 'ses-123',
+                  ignored_reason: null,
+                  analysis_status: 'running',
+                  claimToken: ATTEMPT_TOKEN,
+                },
+              ],
+            }),
+          }),
+        }),
+        update: () => ({
+          set: (values: unknown) => ({
+            where: () => ({
+              returning: async () => {
+                findingUpdates.push(values);
+                return [{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }];
               },
-            ],
+            }),
           }),
         }),
-      }),
-      update: () => ({
-        set: (values: unknown) => ({
-          where: () => ({
-            returning: async () => {
-              findingUpdates.push(values);
-              return [{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }];
-            },
-          }),
-        }),
-      }),
-      execute: async (statement: unknown) => {
-        queueTransitions.push(statement);
-        return { rows: [] };
-      },
-    };
+        execute: async (statement: unknown) => {
+          queueTransitions.push(statement);
+          return { rows: [] };
+        },
+      };
+      const read = vi.fn(async () => fixture.read);
+      const ack = vi.fn();
+      const retry = vi.fn();
+      const payload = {
+        sessionId: 'session-123',
+        cloudAgentSessionId: 'agent-123',
+        executionId: 'exec-123',
+        kiloSessionId: 'ses-123',
+        status: 'completed' as const,
+      };
+      const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const finalize = vi.fn(() =>
+        finalizeCompletedAnalysisCallback({
+          db: db as never,
+          findingId,
+          attemptToken: ATTEMPT_TOKEN,
+          payload,
+          fetchLatestAssistantText: read,
+          extractSandboxAnalysis: async () => {
+            throw new Error('A failed result must skip extraction');
+          },
+          sleep: async () => undefined,
+        })
+      );
+      await consumeAnalysisCallbackBatch(
+        {
+          messages: [{ body: { findingId, attemptToken: ATTEMPT_TOKEN, payload }, ack, retry }],
+        } as never,
+        {} as CloudflareEnv,
+        finalize
+      );
+      await expect(finalize.mock.results[0]?.value).resolves.toEqual({ status: fixture.status });
+      expect(ack).toHaveBeenCalledOnce();
+      expect(retry).not.toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(fixture.calls);
 
-    await expect(
-      finalizeCompletedAnalysisCallback({
-        db: db as never,
+      expect(findingUpdates).toHaveLength(0);
+      expect(queueTransitions).toHaveLength(0);
+      expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(db, {
         findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
         attemptToken: ATTEMPT_TOKEN,
-        payload: {
-          sessionId: 'session-123',
-          cloudAgentSessionId: 'agent-123',
-          executionId: 'exec-123',
-          kiloSessionId: 'ses-123',
-          status: 'completed',
+        outcome: {
+          type: 'failed',
+          errorMessage: fixture.errorMessage,
+          failureCode: fixture.failureCode,
         },
-        fetchLatestAssistantText: async () => null,
-        extractSandboxAnalysis: async () => {
-          throw new Error('missing callback markdown must skip extraction');
-        },
-        sleep: async () => undefined,
-      })
-    ).resolves.toEqual({ status: 'result-missing' });
-
-    expect(findingUpdates).toHaveLength(0);
-    expect(queueTransitions).toHaveLength(0);
-    expect(transitionAnalysisCallbackLifecycle).toHaveBeenCalledWith(db, {
-      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      attemptToken: ATTEMPT_TOKEN,
-      outcome: {
-        type: 'failed',
-        errorMessage: 'Analysis completed but callback result text was missing',
-        failureCode: 'START_CALL_AMBIGUOUS',
-      },
-    });
-  });
+      });
+    }
+  );
 
   it('rejects completed callbacks before extraction when no active attempt exists', async () => {
     const extractSandboxAnalysis = vi.fn();

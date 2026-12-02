@@ -35,6 +35,8 @@ import {
 } from '../instance-url';
 import { z } from 'zod';
 import { resolveMergeRequestCheckoutRef } from './merge-request-checkout-ref';
+import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-exclusions';
+import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
 import {
   getIntegrationById,
@@ -259,11 +261,21 @@ export async function handleMergeRequestCodeReview(
       ? reviewScope
       : { ...reviewScope, gitLabInstanceUrl: undefined };
 
+    // Target-branch exclusions skip automatic admission. Computed before the merge-commit
+    // optimization so an excluded merge update cannot migrate a review to the new SHA or
+    // publish a fresh pending status, which would keep alive a review the exclusion skips.
+    // Manual reviews and direct user retries never reach this handler.
+    const branchExclusionScope = automatedReviewBranchExclusion(config, {
+      repositoryId: project.id,
+      baseBranch: mr.target_branch,
+    });
+
     // Skip merge commits on update (e.g. merging base branch into feature branch).
     // Runs before cancellation so that an in-flight review at an earlier SHA is preserved:
     // a merge commit introduces no new feature work and should not supersede the existing review.
     if (
       !binding &&
+      branchExclusionScope === null &&
       (await shouldSkipUpdateForMergeCommit({
         action: mr.action,
         check: async () => {
@@ -330,6 +342,12 @@ export async function handleMergeRequestCodeReview(
         description: SUPERSEDED_BY_NEW_PUSH_REASON,
         credentialActor,
       });
+    }
+
+    // The exclusion is consumed only after superseded cancellation and provider status cleanup.
+    if (branchExclusionScope !== null) {
+      logBranchExclusionSkip(reviewScope, branchExclusionScope);
+      return NextResponse.json({ message: 'Skipped excluded branch' }, { status: 200 });
     }
 
     const existingReview = await findExistingReview(dedupScope, headSha);

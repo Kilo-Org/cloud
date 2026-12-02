@@ -9,7 +9,7 @@ import { z } from 'zod';
 
 const LEGACY_RESTART_PROOF_PREFIX = 'manual-restart:';
 
-function isLegacyRestartProof(proof: string): boolean {
+export function isLegacyRestartProof(proof: string): boolean {
   return (
     proof.startsWith(LEGACY_RESTART_PROOF_PREFIX) &&
     z.uuid().safeParse(proof.slice(LEGACY_RESTART_PROOF_PREFIX.length)).success

@@ -94,7 +94,10 @@ export async function fetchBundle({
  * Sends the four values to `wrangler secret bulk` on stdin. Both outputs are captured so Wrangler
  * cannot echo a value into the job log; a failure is reported by exit code only.
  */
-export function runBulk(secrets, { spawnImpl = spawnSync, cwd = process.cwd(), env = process.env } = {}) {
+export function runBulk(
+  secrets,
+  { spawnImpl = spawnSync, cwd = process.cwd(), env = process.env } = {}
+) {
   const childEnv = { ...env, WRANGLER_LOG: 'none', WRANGLER_SEND_METRICS: 'false' };
   for (const name of SECRET_NAMES) delete childEnv[name];
   const result = spawnImpl(path.join(cwd, 'node_modules', '.bin', 'wrangler'), ['secret', 'bulk'], {

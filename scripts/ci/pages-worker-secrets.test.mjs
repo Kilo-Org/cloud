@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { test } from 'node:test';
-import {
-  SECRET_NAMES,
-  audienceUrl,
-  fetchBundle,
-  main,
-  runBulk,
-} from './pages-worker-secrets.mjs';
+import { SECRET_NAMES, audienceUrl, fetchBundle, main, runBulk } from './pages-worker-secrets.mjs';
 
 const STS = 'https://sts.kiloapps.io';
 const values = Object.fromEntries(SECRET_NAMES.map((name, index) => [name, `fake-${index}-value`]));

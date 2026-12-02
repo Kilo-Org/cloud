@@ -4,7 +4,7 @@ import {
   ACCOUNT_IMPORT_BATCH_MAX_BYTES,
   type AccountImportRequest,
   type AuthorityHoldReference,
-  type MailboxProofRevocationRequest,
+  type CredentialRemovalRequest,
   UTS_ACCOUNT_IMPORT_BATCH_PATH,
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -36,6 +36,7 @@ const config: UtsConfig = {
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
   guidedMigration: { webOrigin: 'https://app.fixture.invalid' },
+  extensionReleaseClient: false,
 };
 const waiters: Promise<unknown>[] = [];
 const context: ExecutionContext = {
@@ -306,10 +307,13 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
   await pulse();
   const [first, held, last] = [snapshot(), snapshot(), snapshot()];
   const accounts = [first, held, last];
-  const correction: MailboxProofRevocationRequest = {
+  const removal: CredentialRemovalRequest = {
     operation_id: randomUUID(), actor, subject: held.app_user_id, source_version: 5,
-    legacy_provider: { provider: 'github', provider_subject: held.verified_identities[0].provider_subject },
-    expected_verified_email: held.primary_email,
+    assurance: { kind: 'not_attested' },
+    credential: {
+      kind: 'identity', provider: held.verified_identities[0].provider,
+      provider_subject: held.verified_identities[0].provider_subject,
+    },
   };
   const subjects = identityStoreSubjects(new IdentityStore(owner));
   await owner.query('BEGIN');
@@ -322,7 +326,7 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
     expect(await present(accounts)).toEqual([first.app_user_id]);
     const prepared = await subjects.authorityHold({ environment, workload, action: 'prepare', request: {
       intent_id: randomUUID(), subject: held.app_user_id, predecessor_version: 4,
-      mutation_digest: 'a'.repeat(64), effects: [{ kind: 'mailbox-proof-revocation', body: correction }],
+      mutation_digest: 'a'.repeat(64), effects: [{ kind: 'credential-removal', body: removal }],
     } });
     if (prepared.outcome !== 'prepared') throw new Error(`expected hold, got ${prepared.outcome}`);
     reference = { subject: held.app_user_id, intent_id: prepared.intent_id, batch_digest: prepared.batch_digest };
@@ -332,7 +336,7 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
   }
   expect(await pending).toEqual({ status: 503, retryAfter: '30', body: { error: 'temporarily_unavailable' } });
   expect(await present(accounts)).toEqual([first.app_user_id]);
-  expect(await subjects.syncMailboxProofRevocation({ environment, workload, request: correction }))
+  expect(await subjects.syncCredentialRemoval({ environment, workload, request: removal }))
     .toMatchObject({ outcome: 'applied' });
   expect(await subjects.authorityHold({ environment, workload, action: 'commit', request: reference })).toMatchObject({ outcome: 'committed' });
   const replay = await batch([first, { ...held, source_version: 5 }, last]);

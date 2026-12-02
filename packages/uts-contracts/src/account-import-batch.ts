@@ -18,9 +18,10 @@ export const AccountImportBatchRequestSchema = z.strictObject({
 export type AccountImportBatchRequest = z.infer<typeof AccountImportBatchRequestSchema>;
 
 const appUserId = AccountImportRequestSchema.shape.app_user_id;
-const [success, retry, refused] = AccountImportAnswerSchema.options;
+const [imported, alreadyImported, retry, refused] = AccountImportAnswerSchema.options;
 const AccountImportBatchItemSchema = z.discriminatedUnion('outcome', [
-  success.extend({ app_user_id: appUserId }),
+  imported.extend({ app_user_id: appUserId }),
+  alreadyImported.extend({ app_user_id: appUserId }),
   retry.extend({ app_user_id: appUserId }),
   refused.extend({ app_user_id: appUserId }),
 ]);

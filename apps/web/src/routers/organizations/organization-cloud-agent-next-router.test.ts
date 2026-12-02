@@ -369,7 +369,12 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
   };
 });
 
-let createCaller: (ctx: { user: User; headersList?: Headers; controlPlaneStartedAt?: number }) => {
+let createCaller: (ctx: {
+  user: User;
+  headersList?: Headers;
+  authViaToken?: boolean;
+  controlPlaneStartedAt?: number;
+}) => {
   interruptSession: (input: { sessionId: string; organizationId: string }) => Promise<unknown>;
   getSessionMessagesPage: (
     input: Parameters<CloudAgentNextClient['getSessionMessagesPage']>[0] & {
@@ -1136,14 +1141,28 @@ describe('organizationCloudAgentNextRouter worktree changes access', () => {
       }
     });
     if (procedure === 'getMessageResult') {
-      it('does not fall back to legacy message polling when scoped admission fails', async () => {
+      it('preserves authenticated bearer polling but never falls back for a refused browser', async () => {
         const env = jest.replaceProperty(process, 'env', {
           ...process.env,
           CLOUD_AGENT_ORG_MESSAGE_RESULT_TOKEN_ISSUER: 'uts',
         });
         try {
-          await expect(call(owner)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+          const headersList = new Headers({ authorization: 'Bearer synthetic' });
+          const input = {
+            organizationId: organization.id,
+            cloudAgentSessionId: orgSessionId,
+            expectedWorktreeId: worktreeId,
+            messageId: reviewMessageId,
+          };
+          const ctx = { user: owner, headersList };
+          await expect(createCaller(ctx).getMessageResult(input)).rejects.toMatchObject({
+            code: 'UNAUTHORIZED',
+          });
           expect(mockGetMessageResult).not.toHaveBeenCalled();
+          await expect(
+            createCaller({ ...ctx, authViaToken: true }).getMessageResult(input)
+          ).resolves.toMatchObject({ messageId: reviewMessageId });
+          expect(mockGetMessageResult).toHaveBeenCalledTimes(1);
         } finally {
           env.restore();
         }

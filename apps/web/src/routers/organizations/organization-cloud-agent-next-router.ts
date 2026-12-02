@@ -819,6 +819,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       });
       if (
         process.env.CLOUD_AGENT_ORG_MESSAGE_RESULT_TOKEN_ISSUER === 'uts' &&
+        ctx.authViaToken !== true &&
         ctx.cloudAgentAuthority === undefined
       ) {
         const unavailable = () =>

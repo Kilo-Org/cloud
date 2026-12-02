@@ -1027,16 +1027,17 @@ describe('webhook trigger variant inputs', () => {
     }
   );
 
-  it('does not use the workflow mint when scoped capabilities cannot authenticate', async () => {
+  it('preserves authenticated bearer capabilities but never falls back for a refused browser', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
       WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
     });
     try {
       const organizationId = '00000000-0000-4000-8000-000000000003';
+      const ctx = { user, headersList: new Headers({ authorization: 'Bearer synthetic' }) };
       mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
       mockSelectWhere.mockResolvedValueOnce([{ id: organizationId }]);
-      await expect(createCaller({ user }).capabilities({ organizationId })).rejects.toMatchObject({
+      await expect(createCaller(ctx).capabilities({ organizationId })).rejects.toMatchObject({
         code: 'UNAUTHORIZED',
       });
       mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
@@ -1045,6 +1046,11 @@ describe('webhook trigger variant inputs', () => {
         code: 'NOT_FOUND',
       });
       expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+      mockGetSandboxSelectionOptions.mockResolvedValueOnce({ enabled: true, options: [] });
+      await expect(
+        createCaller({ ...ctx, authViaToken: true }).capabilities({ organizationId })
+      ).resolves.toMatchObject({ canSetSandboxAllocation: true });
+      expect(mockGetSandboxSelectionOptions).toHaveBeenCalledTimes(1);
     } finally {
       env.restore();
     }

@@ -29,6 +29,82 @@ function heartbeat() {
   return { accept_by: Date.now() + 15_000, generation: ++heartbeatGeneration };
 }
 
+function unbound<T>(name: string): T {
+  return new Proxy(
+    {},
+    {
+      get() {
+        throw new Error(`${name} is not bound in a database test`);
+      },
+    }
+  ) as T;
+}
+
+/** A complete Worker env for a database test: every durable object is unbound. */
+function testEnv(overrides: Partial<Env>): Env {
+  return {
+    UTS_ENVIRONMENT: 'production',
+    DO_JURISDICTION: 'eu',
+    WEBAUTHN_RP_ID: 'app.kilo.ai',
+    WEBAUTHN_ORIGINS: 'https://app.kilo.ai',
+    UTS_SIGNER_DO: unbound('UTS_SIGNER_DO'),
+    UTS_KEY_SET_DO: unbound('UTS_KEY_SET_DO'),
+    UTS_AUDIT_RELAY_DO: unbound('UTS_AUDIT_RELAY_DO'),
+    AUDIT_QUEUE: unbound('AUDIT_QUEUE'),
+    UTS_FEED_DO: unbound('UTS_FEED_DO'),
+    UTS_MANAGER_AUTH_DO: unbound('UTS_MANAGER_AUTH_DO'),
+    UTS_LOGIN_ROTATION_DO: unbound('UTS_LOGIN_ROTATION_DO'),
+    ...overrides,
+  };
+}
+
+/** The one field these tests read, with the rest of the binding shaped, never dialled. */
+function identityStore(connectionString: string): NonNullable<Env['IDENTITY_STORE']> {
+  return {
+    connectionString,
+    host: 'hyperdrive.invalid',
+    port: 5432,
+    user: 'uts_app_a',
+    password: 'fixture',
+    database: 'uts',
+    connect: unbound('IDENTITY_STORE.connect'),
+  };
+}
+
+it('refuses an expired heartbeat after the readiness reset instead of failing to read it', async () => {
+  const context: ExecutionContext = {
+    waitUntil() {},
+    passThroughOnException() {},
+    props: {},
+  };
+  const config: UtsConfig = {
+    environment: 'production',
+    endpoints: UTS_ENDPOINTS.production,
+    jurisdiction: 'eu',
+    relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    extensionReleaseClient: false,
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
+    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
+  };
+  const bulk = bulkReadinessDeps(
+    testEnv({
+      IDENTITY_STORE: identityStore(database.url('uts_app_a')),
+      UTS_AUTHORITY_SYNC_MODE: 'on',
+      UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
+      UTS_AUTHORITY_HOLD_MODE: 'on',
+      UTS_WEB_AUTHORITY_CALLERS: 'on',
+      UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
+    }),
+    config,
+    context
+  );
+  if (bulk === null) throw new Error('bulk receiver was not admitted');
+  // The migration leaves the stored cutoff at -infinity; an already expired
+  // heartbeat must be a definitive refusal, not an unreadable state.
+  expect(await bulk.renew({ accept_by: Date.now() - 1000, generation: 1 })).toBe('refused');
+});
+
 it('only admits bulk with live scoped authority and rejects unqualified snapshots before any write', async () => {
   const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
   const owner = await database.connectAsOwner();
@@ -369,7 +445,7 @@ it('reads one request-scoped registration for the admitted bulk receiver', async
   ) {
     const bulk = bulkReadinessDeps(env, config, context, reader);
     if (bulk === null) throw new Error('bulk receiver was not admitted');
-    expect(await bulk.ready(heartbeat())).toBe(true);
+    expect(await bulk.renew(heartbeat())).toBe('accepted');
     const email = `bulk-continuity-${id}@example.test`;
     return await bulk.subjects.subjects(store =>
       store.importAccount({
@@ -464,7 +540,7 @@ it('keeps the GitLab legacy path on bulk until the registry names GitLab', async
   async function importGitlab(qualified: boolean, gitlabSubject = String(randomUUID().length)) {
     const bulk = bulkReadinessDeps(env(qualified), config, context, continuity(qualified));
     if (bulk === null) throw new Error('bulk receiver was not admitted');
-    expect(await bulk.ready(heartbeat())).toBe(true);
+    expect(await bulk.renew(heartbeat())).toBe('accepted');
     const id = randomUUID();
     const email = `bulk-gitlab-${id}@example.test`;
     return await bulk.subjects.subjects(store =>
@@ -605,7 +681,7 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
     return result;
   };
 
-  expect(await bulk.ready(heartbeat())).toBe(true);
+  expect(await bulk.renew(heartbeat())).toBe('accepted');
   expect({ result: await importTagged(), secretReads }).toEqual({
     result: { outcome: 'refused', error: 'unsupported_provider' },
     secretReads: 0,
@@ -619,5 +695,122 @@ it('answers a tagged provider outside the bulk allowlist without probing secrets
     secretReads: 0,
   });
 
+  await database.endConnections();
+});
+
+it('refuses an enrolled import without a live reservation before reading provider secrets', async () => {
+  const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
+  const config: UtsConfig = {
+    environment: 'production',
+    endpoints: UTS_ENDPOINTS.production,
+    jurisdiction: 'eu',
+    relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    extensionReleaseClient: false,
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
+    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
+  };
+  const vars = {
+    SIGNIN_OPENAI_CLIENT_ID: 'fixture-openai-uts',
+    SIGNIN_OPENAI_CLIENT_SECRET: 'fixture-secret',
+  };
+  const version = `sha256:${createHash('sha256').update('reviewed-openai').digest('hex')}`;
+  const pair = {
+    sourceEnvironment: 'production' as const,
+    basis: 'public_oidc_subject' as const,
+    evidence: 'fixture-openai',
+    legacy: { issuer: 'https://auth.openai.com', clientId: 'fixture-openai-web', teamId: null },
+    uts: {
+      issuer: 'https://auth.openai.com',
+      clientId: vars.SIGNIN_OPENAI_CLIENT_ID,
+      teamId: null,
+    },
+    utsRegistrationVersion: version,
+  };
+  const env = testEnv({
+    ...vars,
+    IDENTITY_STORE: identityStore(database.url('uts_app_a')),
+    UTS_AUTHORITY_SYNC_MODE: 'on',
+    UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
+    UTS_AUTHORITY_HOLD_MODE: 'on',
+    UTS_WEB_AUTHORITY_CALLERS: 'on',
+    UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
+    UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS: 'openai',
+    UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS: JSON.stringify({ openai: pair }),
+    UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS: JSON.stringify({ openai: version }),
+  });
+  let secretReads = 0;
+  const bulk = bulkReadinessDeps(
+    env,
+    config,
+    context,
+    importContinuityFor(env, config, async () => {
+      secretReads += 1;
+      return { status: 'read', values: { SIGNIN_OPENAI_CLIENT_SECRET: 'fixture-secret' } };
+    })
+  );
+  if (bulk === null) throw new Error('bulk receiver was not admitted');
+  expect(await bulk.renew(heartbeat())).toBe('accepted');
+  const id = randomUUID();
+  const email = `enrolled-permit-${id}@example.test`;
+  const request: AccountImportRequest = {
+    app_user_id: id,
+    primary_email: email,
+    status: 'active',
+    verified_identities: [
+      {
+        provider: 'openai',
+        provider_subject: `openai-${id}`,
+        verified_email: null,
+        workos_connection_id: null,
+        linked_at: '2025-03-04T05:06:07.000Z',
+        continuity: pair,
+      },
+      {
+        provider: 'email',
+        provider_subject: email,
+        verified_email: email,
+        workos_connection_id: null,
+        linked_at: '2025-03-04T05:06:07.000Z',
+      },
+    ],
+    sso_authority: null,
+    passkeys: [],
+    source_version: 1,
+  };
+  const attempt = (enrollment: { epoch: string; snapshotDigest: string }) =>
+    bulk.subjects.subjects(store =>
+      store.importAccount({
+        environment: 'production',
+        workload: 'web',
+        rpId: config.relyingParty.rpId,
+        request,
+        enrollment,
+      })
+    );
+  expect(await attempt({ epoch: randomUUID(), snapshotDigest: 'd'.repeat(64) })).toEqual({
+    outcome: 'refused',
+    error: 'enrollment_not_admitted',
+  });
+  expect(secretReads).toBe(0);
+  const admittedEpoch = randomUUID();
+  await (
+    await database.connectAsOwner()
+  ).query(
+    `INSERT INTO uts.web_authority_import_admissions (environment, subject, epoch, source_version,
+      request_id, receipt_digest, snapshot_digest, expires_at)
+     VALUES ('production', $1, $2, 1, gen_random_uuid(), decode($3,'hex'), decode($4,'hex'),
+      clock_timestamp() + interval '15 seconds')`,
+    [id, admittedEpoch, 'e'.repeat(64), 'd'.repeat(64)]
+  );
+  // The item's snapshot differs from the one its reservation admitted: refuse
+  // it before provider continuity, and let the next item proceed.
+  expect(await attempt({ epoch: admittedEpoch, snapshotDigest: 'c'.repeat(64) })).toEqual({
+    outcome: 'refused',
+    error: 'enrollment_not_admitted',
+  });
+  expect(secretReads).toBe(0);
+  await attempt({ epoch: admittedEpoch, snapshotDigest: 'd'.repeat(64) });
+  expect(secretReads).toBe(1);
   await database.endConnections();
 });

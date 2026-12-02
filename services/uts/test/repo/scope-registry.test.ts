@@ -270,6 +270,7 @@ describe('the UTS scope registry', () => {
     ['session-ingest:sessions.share', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:pending-interactions.read', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:worktrees.delete-sole-session', ['kilo-web'], true, 600, false],
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
     ['user-data-export:exports.download', ['kilo-web'], true, 300, false],
     ['git-token-service:github-user-authorizations.disconnect', ['kilo-web'], true, 300, false],
@@ -306,6 +307,7 @@ describe('the UTS scope registry', () => {
     ['event-service:events.subscribe', ['kilo-web', 'kilo-mobile', 'kilo-cli'], null],
     ['kilo-chat:chat.use', ['kilo-web'], null],
     ['kilo-api:home-widget.use', ['kilo-mobile'], null],
+    ['cloud-agent-next:allocation-offers.read', ['kilo-web'], 'any'],
   ] as const)(
     'lists %s for %j with a session for 10 minutes, org roles %j, no PAT and no delegation',
     (scope, clients, roles) => {
@@ -549,8 +551,10 @@ describe('the UTS scope registry', () => {
 describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
     'cloud-agent-next': [
+      'cloud-agent-next:allocation-offers.read',
       'cloud-agent-next:pending-interactions.read',
       'cloud-agent-next:sessions.read',
+      'cloud-agent-next:worktrees.delete-sole-session',
     ],
     'event-service': ['event-service:events.subscribe'],
     'kilo-chat': ['kilo-chat:chat.use'],

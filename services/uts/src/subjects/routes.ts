@@ -477,15 +477,17 @@ export async function handleInternalRequest(
       const parsed = WebAuthorityHeartbeatRequestSchema.safeParse(body);
       if (!parsed.success) return invalidRequest();
       if (!deps.bulk) return bulkNotReady();
-      const ready = await deps.bulk.ready(parsed.data);
-      if (ready === null) return bulkNotReady();
+      // The receiver's committed row decides, not this Worker's clock: a
+      // definitive refusal is a 409 and an unreadable result is retryable.
+      const renewed = await deps.bulk.renew(parsed.data);
+      if (renewed === null) return unavailable(AUTHORITY_SYNC_PAUSED_RETRY_SECONDS);
       const headers = { 'Cache-Control': 'no-store' };
-      return ready && Date.now() < parsed.data.accept_by
+      return renewed === 'accepted'
         ? jsonResponse({ ready: true, ...parsed.data }, 200, headers)
         : jsonResponse({ ready: false }, 409, headers);
     }
     if (!BulkReadinessRequestSchema.safeParse(body).success) return invalidRequest();
-    return (await deps.bulk?.ready(false))
+    return (await deps.bulk?.ready())
       ? jsonResponse({ outcome: 'ready' }, 200, { 'Cache-Control': 'no-store' })
       : bulkNotReady();
   }

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { TestDatabase } from './harness';
+import { renewReadiness } from './readiness';
 
 /**
  * Organization authority holds (migration 0036). A reservation on a domain another organization
@@ -63,7 +64,7 @@ it('refuses a domain verified by another organization until that owner releases 
      VALUES ($1, 'optional', 1)`,
     [ownerOrg]
   );
-  await owner.query('SELECT uts.bulk_import_ready($1, true)', [environment]);
+  await renewReadiness(owner, environment);
 
   const refused = await app.query(holdSql, [
     environment,

@@ -20,6 +20,7 @@ import type pg from 'pg';
 import { unstable_startWorker } from 'wrangler';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { TestDatabase, sqlStateOf } from './harness';
+import { renewReadiness } from './readiness';
 
 const epoch = randomUUID();
 const org = randomUUID();
@@ -320,7 +321,7 @@ beforeAll(async () => {
     [randomUUID(), absentWithMembershipReceipt, org, version]
   );
   expect(absentMembership.rows).toEqual([{ outcome: 'no_subject', feed_entries: [] }]);
-  await owner.query(`SELECT uts.bulk_import_ready('production', true)`);
+  await renewReadiness(owner, 'production');
   await owner.query(`SELECT * FROM uts.prepare_authority_hold('production','web',$1,$2,$3,$4,$5)`, [
     randomUUID(),
     held,

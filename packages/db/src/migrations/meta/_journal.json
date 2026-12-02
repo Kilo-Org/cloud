@@ -2847,8 +2847,8 @@
     {
       "idx": 406,
       "version": "7",
-      "when": 1796208144207,
-      "tag": "0406_uts_web_authority_intents",
+      "when": 1796214499195,
+      "tag": "0406_worktree_deletion_sole_root",
       "breakpoints": true
     },
     {
@@ -2856,6 +2856,13 @@
       "version": "7",
       "when": 1796213771831,
       "tag": "0407_slippery_triton",
+      "breakpoints": true
+    },
+    {
+      "idx": 408,
+      "version": "7",
+      "when": 1796228925218,
+      "tag": "0408_uts_web_authority_intents_and_fence",
       "breakpoints": true
     }
   ]

@@ -17,6 +17,7 @@ import {
 } from '../../src/subjects/operations';
 import { identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, insertGatePass } from './harness';
+import { renewReadiness } from './readiness';
 
 const caller = { environment: 'staging', workload: 'web' } as const;
 const digest = 'a'.repeat(64);
@@ -169,7 +170,7 @@ it('keeps organization cancellation scoped, releases a prepared reservation, and
   expect(
     await post({ ...request, action: 'cancel', app_organization_id: randomUUID() })
   ).toMatchObject({ outcome: 'refused', error: 'intent_conflict' });
-  await owner.query('SELECT uts.bulk_import_ready($1,true)', [caller.environment]);
+  await renewReadiness(owner, caller.environment);
   for (const action of ['abort', 'commit'] as const) {
     const ref = { ...request, intent_id: randomUUID() };
     const prepared = await post({ ...prepare, ...ref });
@@ -187,7 +188,7 @@ it('keeps organization cancellation scoped, releases a prepared reservation, and
 });
 
 it('stages a contiguous 129-effect plan, retries a failed boundary publication and releases the one hold atomically', async () => {
-  await owner.query('SELECT uts.bulk_import_ready($1,true)', [caller.environment]);
+  await renewReadiness(owner, caller.environment);
   const subjects = identityStoreSubjects(new IdentityStore(app));
   const account = snapshot();
   expect(await subjects.importAccount({ ...caller, request: account, rpId: 'localhost' })).toEqual({
@@ -340,7 +341,7 @@ it('stages a contiguous 129-effect plan, retries a failed boundary publication a
 });
 
 it('admits only finalized exact snapshots and protects a newer snapshot from a legacy no-op receipt', async () => {
-  await owner.query('SELECT uts.bulk_import_ready($1,true)', [caller.environment]);
+  await renewReadiness(owner, caller.environment);
   const request = snapshot();
   const subject = request.app_user_id;
   const epoch = randomUUID();
@@ -438,10 +439,10 @@ it('marks an exact SSO replay but refuses to treat changed or stale policies as 
 });
 
 it('cannot renew an older, expired, or late-committing heartbeat past its own cutoff', async () => {
-  const sql = "SELECT uts.renew_web_authority_readiness('development', $1, $2) AS accepted";
+  const sql = "SELECT ready FROM uts.renew_web_authority_readiness('development', $1, $2)";
   const cutoff = Date.now() + 5000;
   const renew = async (acceptBy: number, generation: number, client = app) =>
-    (await client.query<{ accepted: boolean }>(sql, [acceptBy, generation])).rows[0]?.accepted;
+    (await client.query<{ ready: boolean }>(sql, [acceptBy, generation])).rows[0]?.ready;
   expect(await renew(cutoff, 3)).toBe(true);
   expect(await renew(cutoff, 3)).toBe(true);
   expect(await renew(cutoff + 100, 3)).toBe(false);
@@ -487,4 +488,157 @@ it('cannot renew an older, expired, or late-committing heartbeat past its own cu
   expect(
     (await owner.query("SELECT uts.bulk_import_ready('development', false) AS ready")).rows
   ).toEqual([{ ready: false }]);
+});
+
+it('binds an SSO receipt to the policy its operation carried', async () => {
+  const org = randomUUID();
+  const operation = randomUUID();
+  const sync = (target: string, domains: string[], enforcement: 'optional' | 'required') =>
+    app
+      .query<{ outcome: string; exact: boolean }>(
+        'SELECT outcome, exact FROM uts.sync_sso_organization_exact($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+        ['staging', target, org, 'org_workos', [], domains, enforcement, 'system:test', 'web', 5]
+      )
+      .then(result => result.rows[0]);
+  expect(await sync(operation, [], 'optional')).toMatchObject({ exact: true });
+  // A receipt written before the digest was bound cannot attest an exact replay.
+  await owner.query(
+    'UPDATE uts.subject_operations SET policy_digest = NULL WHERE operation_id = $1',
+    [operation]
+  );
+  expect(await sync(operation, [], 'optional')).toMatchObject({ exact: false });
+  expect(await sync(operation, ['other.test'], 'optional')).toMatchObject({ exact: false });
+});
+
+it('admits an older non-deletion tombstone and refuses a terminal or newer one', async () => {
+  await renewReadiness(owner, 'staging');
+  const receipt = 'e'.repeat(64);
+  const seed = async () => {
+    const subject = randomUUID();
+    const epoch = randomUUID();
+    const request = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.web_authority_bootstrap_receipts (environment, subject, epoch, source_version,
+        request_id, issued_at, expires_at, membership_digest, policy_digest, receipt_digest)
+       VALUES ('staging', $1, $2, 8, $3, clock_timestamp(), clock_timestamp() + interval '15 seconds',
+        sha256(convert_to('[]', 'UTF8')), sha256(convert_to('[]', 'UTF8')), decode($4, 'hex'))`,
+      [subject, epoch, request, receipt]
+    );
+    return {
+      subject,
+      finalize: () =>
+        app
+          .query<{ value: boolean }>(
+            "SELECT uts.finalize_enrolled_bulk_import('staging','web',$1,$2,8,$3,$4) AS value",
+            [subject, epoch, request, receipt]
+          )
+          .then(result => result.rows[0]?.value),
+      reserve: () =>
+        app
+          .query<{ value: boolean }>(
+            "SELECT uts.reserve_enrolled_bulk_import('staging','web',$1,$2,8,$3) AS value",
+            [subject, epoch, 'a'.repeat(64)]
+          )
+          .then(result => result.rows[0]?.value),
+    };
+  };
+  const tombstone = (subject: string, reason: string, sourceVersion: number) =>
+    owner.query(
+      "INSERT INTO uts.subject_tombstones (subject, operation, reason, source_version, operation_id) VALUES ($1, 'revoke', $2, $3, $4)",
+      [subject, reason, sourceVersion, randomUUID()]
+    );
+
+  const older = await seed();
+  await tombstone(older.subject, 'session_revoked', 1);
+  expect(await older.finalize()).toBe(true);
+  expect(await older.reserve()).toBe(true);
+
+  const newer = await seed();
+  await tombstone(newer.subject, 'session_revoked', 8);
+  expect(await newer.finalize()).toBe(false);
+
+  const deleted = await seed();
+  await tombstone(deleted.subject, 'account_deleted', 0);
+  expect(await deleted.finalize()).toBe(false);
+});
+
+it('fences the single-account importer while a multipart plan is incomplete', async () => {
+  await renewReadiness(owner, caller.environment);
+  const subjects = identityStoreSubjects(new IdentityStore(app));
+  const account = snapshot();
+  const orgs = Array.from({ length: 65 }, () => randomUUID());
+  const effects = orgs.map((org, index) => ({
+    kind: 'membership',
+    body: {
+      subject: account.app_user_id,
+      app_organization_id: org,
+      role: null,
+      source_version: 9 + index,
+      operation_id: randomUUID(),
+      actor: 'system:test',
+    },
+  }));
+  const parts = [JSON.stringify(effects.slice(0, 64)), JSON.stringify(effects.slice(64))];
+  if (parts[0] === undefined || parts[1] === undefined) throw new Error('missing fixture part');
+  expect(
+    await subjects.authorityHold({
+      ...caller,
+      action: 'prepare-chunk',
+      request: {
+        intent_id: randomUUID(),
+        subject: account.app_user_id,
+        predecessor_version: 8,
+        total_effects: effects.length,
+        mutation_digest: digest,
+        plan_digest: await authorityHoldPlanDigest(parts),
+        offset: 0,
+        effects_json: parts[0],
+      },
+    })
+  ).toMatchObject({ outcome: 'staged', next_offset: 64 });
+  await expect(
+    subjects.importAccount({ ...caller, request: account, rpId: 'localhost' })
+  ).rejects.toMatchObject({ sqlState: '40001' });
+  expect(
+    (
+      await owner.query('SELECT count(*)::int AS count FROM uts.accounts WHERE id = $1', [
+        account.app_user_id,
+      ])
+    ).rows
+  ).toEqual([{ count: 0 }]);
+});
+
+it('retires the legacy heartbeat writer and reports only committed freshness', async () => {
+  await expect(
+    app.query("SELECT uts.bulk_import_ready('development', true)")
+  ).rejects.toMatchObject({ code: '42501' });
+  const generation = Number(
+    (
+      await owner.query<{ value: string }>(
+        'SELECT floor(extract(epoch FROM clock_timestamp()) * 1000000)::bigint::text AS value'
+      )
+    ).rows[0]?.value
+  );
+  const accepted = async (acceptBy: number) =>
+    (
+      await app.query<{ ready: boolean }>(
+        'SELECT ready FROM uts.renew_web_authority_readiness($1,$2,$3)',
+        ['development', acceptBy, generation]
+      )
+    ).rows[0]?.ready;
+  const committed = async () =>
+    (
+      await app.query<{ fresh: boolean }>(
+        'SELECT fresh FROM uts.web_authority_readiness_state($1,$2)',
+        ['development', generation]
+      )
+    ).rows[0]?.fresh;
+  expect(await accepted(Date.now() + 5000)).toBe(true);
+  expect(await committed()).toBe(true);
+  // A late request is refused definitively even though the earlier committed
+  // window is still fresh, and the answer comes from the primary's clock.
+  expect(await accepted(Date.now() - 1)).toBe(false);
+  expect(await committed()).toBe(true);
+  await renewReadiness(owner, 'development');
+  expect(await committed()).toBeUndefined();
 });

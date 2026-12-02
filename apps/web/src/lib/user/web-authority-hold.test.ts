@@ -16,7 +16,11 @@ import {
   runHeldWebAuthorityMutation,
   type WebAuthorityHoldTransport,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
-import { acquireWebAuthoritySenderFence } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  acquireWebAuthoritySenderFence,
+  armWebAuthoritySenderFence,
+  clearWebAuthoritySenderFence,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { blockUser } from './block';
 
@@ -92,6 +96,9 @@ afterEach(async () => {
       .where(eq(uts_web_authority_versions.subject, fixture));
     fixture = undefined;
   }
+  await db.execute(
+    sql`UPDATE web_uts_authority.uts_web_authority_sender_fences SET held_until = clock_timestamp()`
+  );
 });
 
 const noRecoveryTransport = {
@@ -554,4 +561,40 @@ describe('durable Web authority hold', () => {
       await Promise.allSettled([renewal, writer]);
     }
   }, 25_000);
+
+  it('keeps the renewal window durable when the renewing process is gone', async () => {
+    const until = Date.now() + 1500;
+    await armWebAuthoritySenderFence(until);
+    const started = Date.now();
+    await db.transaction(tx => acquireWebAuthoritySenderFence(tx));
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1000);
+    expect(Date.now()).toBeGreaterThanOrEqual(until - 5);
+  }, 15_000);
+
+  it('closes the durable window before the renewal transaction commits', async () => {
+    const heartbeat = jest.fn(async () => 'accepted' as const);
+    await expect(
+      renewWebAuthorityReadiness(AbortSignal.timeout(5000), async () => undefined, heartbeat)
+    ).resolves.toBe(true);
+    const { rows } = await db.execute<{ open: boolean }>(sql`
+      SELECT held_until > clock_timestamp() AS open
+      FROM web_uts_authority.uts_web_authority_sender_fences
+    `);
+    expect(rows).toEqual([]);
+  });
+
+  it('keeps a later renewal window when an earlier renewal clears its own', async () => {
+    const first = await armWebAuthoritySenderFence(Date.now() + 5000);
+    const second = await armWebAuthoritySenderFence(Date.now() + 5000);
+    const windowOpen = sql`
+      SELECT held_until > clock_timestamp() AS open
+      FROM web_uts_authority.uts_web_authority_sender_fences
+    `;
+    await db.transaction(tx => clearWebAuthoritySenderFence(tx, first));
+    const { rows: survived } = await db.execute<{ open: boolean }>(windowOpen);
+    expect(survived[0]?.open).toBe(true);
+    await db.transaction(tx => clearWebAuthoritySenderFence(tx, second));
+    const { rows: closed } = await db.execute<{ open: boolean }>(windowOpen);
+    expect(closed).toEqual([]);
+  });
 });

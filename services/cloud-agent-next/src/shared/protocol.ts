@@ -38,6 +38,7 @@ export type StreamEventType =
   | 'cloud.sandbox.status'
   | 'cloud.worktree.changes.ready'
   | 'cloud.workspace.artifacts.changed'
+  | 'cloud.workspace.preparation.settled'
   // DO -> /stream clients (session message queue)
   | 'cloud.message.queued' // User message accepted into the pending queue
   | 'cloud.message.sent' // Queued user message delivered to Kilo

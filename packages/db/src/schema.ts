@@ -207,7 +207,11 @@ import type {
   StripeSubscriptionStatus,
   ContributorChampionTier,
 } from './schema-types';
-import type { AbuseClassification, GatewayApiKind } from '@kilocode/usage-contracts';
+import type {
+  AbuseClassification,
+  GatewayApiKind,
+  RoutingCandidate,
+} from '@kilocode/usage-contracts';
 import type { AuditDetail } from '@kilocode/app-shared/organizations';
 import type { AnyPgColumn as DrizzleAnyPgColumn } from 'drizzle-orm/pg-core';
 import { INSTANCE_TYPE_VALUES } from '@kilocode/kiloclaw-instance-tiers';
@@ -3039,6 +3043,30 @@ export const usage_hourly_hours = pgTable('usage_hourly_hours', {
 export const microdollar_usage_metadata = pgTable(
   'microdollar_usage_metadata',
   {
+    fresh_pick_mode: smallint(),
+    routing_mode_setting: smallint(),
+    routing_mode_source: smallint(),
+    routing_mode_override: smallint(),
+    fresh_pick_model_id: integer(),
+    fresh_pick_variant_id: integer(),
+    routing_candidates: jsonb().$type<RoutingCandidate[]>(),
+    routing_candidate_count: integer(),
+    task_type: smallint(),
+    subtask_type: smallint(),
+    context_complexity: smallint(),
+    reasoning_complexity: smallint(),
+    risk_level: smallint(),
+    execution_mode: smallint(),
+    routing_outcome: smallint(),
+    classification_source: smallint(),
+    switch_reason: smallint(),
+    model_switched: boolean(),
+    requires_tools: boolean(),
+    picked_model_id: integer(),
+    picked_variant_id: integer(),
+    routing_table_version_id: integer(),
+    parent_session_id: text(),
+
     id: uuid().notNull().primaryKey(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }),
     message_id: text().notNull(),
@@ -3275,6 +3303,34 @@ export const usage_project = pgTable(
     usage_project: text().notNull(),
   },
   table => [uniqueIndex('UQ_usage_project').on(table.usage_project)]
+);
+
+// Routing identities stay distinct from request tiers and rollup dictionaries.
+export const routing_model = pgTable(
+  'routing_model',
+  {
+    routing_model_id: serial().notNull().primaryKey(),
+    routing_model: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_routing_model').on(table.routing_model)]
+);
+
+export const routing_variant = pgTable(
+  'routing_variant',
+  {
+    routing_variant_id: serial().notNull().primaryKey(),
+    routing_variant: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_routing_variant').on(table.routing_variant)]
+);
+
+export const routing_table_version = pgTable(
+  'routing_table_version',
+  {
+    routing_table_version_id: serial().notNull().primaryKey(),
+    routing_table_version: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_routing_table_version').on(table.routing_table_version)]
 );
 
 export const reasoning_setting = pgTable(
@@ -7242,6 +7298,9 @@ export const cloud_agent_worktrees = pgTable(
       .notNull()
       .default(sql`'[]'::jsonb`),
     deletion_manifest: jsonb().$type<unknown>(),
+    // The begin-only sole root that authorized this deletion, kept through the
+    // tombstone so a scoped replay can prove the same sole session.
+    deletion_sole_root_session_id: text(),
     deleted_session_ids: text()
       .array()
       .notNull()

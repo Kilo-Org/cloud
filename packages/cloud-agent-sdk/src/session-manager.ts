@@ -2,7 +2,11 @@ import type { ToolDisplayMode } from './tool-detail-marker';
 import type { AgentBoardState } from './agent-board';
 import type { BackgroundActivityState } from './background-activity';
 import type { CloudAgentAttachments } from '@kilocode/app-shared/cloud-agent';
-import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentErrorFields,
+  WORKSPACE_STOP_RETRY_MESSAGE,
+  workspaceStopRetryMessage,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { WORKSPACE_DELETING } from '@kilocode/session-ingest-contracts';
 import type { CloudSessionSnapshotPage } from './types';
 import {
@@ -1603,6 +1607,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
 
   let activeSessionId: KiloSessionId | null = null;
   let switchGeneration = 0;
+  let workspacePreparationSettledRevision = 0;
   let currentSession: CloudAgentSession | null = null;
   /**
    * Delivery failures the user already retried, kept per session so a
@@ -1787,6 +1792,20 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         indicatorTimer = null;
         store.set(statusIndicatorAtom, null);
       }, 3000);
+  }
+
+  function hasWorkspaceStopRetry(): boolean {
+    return store.get(statusIndicatorAtom)?.message === WORKSPACE_STOP_RETRY_MESSAGE;
+  }
+
+  function workspaceStopRetryApplies(previousStatus: AgentStatus): boolean {
+    const status = store.get(agentStatusAtom);
+    return (
+      store.get(canInterruptAtom) &&
+      status.type !== 'disconnected' &&
+      !(status.type === 'error' && status !== previousStatus) &&
+      !(status.type === 'interrupted' && previousStatus.type !== 'interrupted')
+    );
   }
 
   function clearAllAtoms(preserveTranscript = false): void {
@@ -2528,10 +2547,26 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
       }
       updateCapabilityAtoms(session);
 
+      const stopRetryActive = hasWorkspaceStopRetry();
+      const runtimeError =
+        stopRetryActive && st.type === 'error' && st !== previousStatus
+          ? indicatorForStatus(st)
+          : null;
+      const preserveStopRetry =
+        stopRetryActive && runtimeError === null && workspaceStopRetryApplies(previousStatus);
+      if (stopRetryActive && !preserveStopRetry) {
+        setIndicator(runtimeError);
+        prevSk = '';
+        prevCsk = '';
+      }
+      const setLiveIndicator = (indicator: SessionStatusIndicator | null) => {
+        if (!preserveStopRetry && runtimeError === null) setIndicator(indicator);
+      };
+
       if (previousStatus.type === 'disconnected' && st.type !== 'disconnected') {
         store.set(errorAtom, null);
         store.set(failedHistoryKindAtom, null);
-        setIndicator(null);
+        setLiveIndicator(null);
       }
 
       if (
@@ -2540,19 +2575,19 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
           (act.attempt !== prevRetry?.attempt || act.message !== prevRetry?.message))
       ) {
         if (act.type === 'busy') {
-          setIndicator(null);
+          setLiveIndicator(null);
         } else if (act.type === 'retrying') {
           retryIndicator = {
             type: 'warning',
             message: `Retrying… ${act.message}`,
             timestamp: Date.now(),
           };
-          setIndicator(retryIndicator);
+          setLiveIndicator(retryIndicator);
         } else if (act.type === 'idle') {
           // Only replace our own retry warning; a newer error/cloud indicator stays.
           if (retryIndicator !== null && store.get(statusIndicatorAtom) === retryIndicator) {
             const cloudInd = cs && cs.type !== 'ready' ? indicatorForCloudStatus(cs) : null;
-            setIndicator(cloudInd ?? indicatorForStatus(st));
+            setLiveIndicator(cloudInd ?? indicatorForStatus(st));
           }
           config.onComplete?.();
         }
@@ -2567,7 +2602,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         if (csk !== prevCsk) {
           const cloudInd = indicatorForCloudStatus(cs);
           if (cloudInd) {
-            setIndicator(cloudInd);
+            setLiveIndicator(cloudInd);
             prevCloudStatusHadIndicator = true;
           }
           prevCsk = csk;
@@ -2587,7 +2622,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
                 previousStatus.type === 'interrupted' ||
                 (previousStatus.type === 'autocommit' && previousStatus.step === 'started')))
           ) {
-            setIndicator(ind);
+            setLiveIndicator(ind);
           }
           prevSk = sk;
         }
@@ -3778,6 +3813,13 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         });
       },
       onEvent: event => {
+        if (event.type === 'workspace.preparation.settled') {
+          if (currentSession !== getSession() || event.cloudSessionId !== store.get(sessionIdAtom))
+            return;
+          workspacePreparationSettledRevision += 1;
+          if (hasWorkspaceStopRetry()) setIndicator(null);
+          return;
+        }
         if (event.type === 'background.activity') {
           store.set(backgroundActivityAtom, event.state);
           return;
@@ -4123,7 +4165,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     store.set(errorAtom, null);
     store.set(failedHistoryKindAtom, null);
     interruptAwaitingIdleSession = null;
-    if (store.get(agentStatusAtom).type !== 'disconnected') {
+    if (store.get(agentStatusAtom).type !== 'disconnected' && !hasWorkspaceStopRetry()) {
       setIndicator(null);
     }
 
@@ -4385,6 +4427,8 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     if (!currentSession) return;
     // Snapshot before await — switchSession()/destroy() can swap currentSession while in flight.
     const session = currentSession;
+    const agentStatus = store.get(agentStatusAtom);
+    const preparationRevision = workspacePreparationSettledRevision;
     // Eagerly disable send/interrupt to prevent the user from sending a
     // message while the async interrupt HTTP call is in flight. We do NOT
     // call disconnect() — interrupt stops the agent but keeps the transport
@@ -4419,21 +4463,31 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
           code: 'session-stopped',
         });
       }
-    } catch {
+    } catch (error) {
       // A rejected interrupt never aborts the turn, so nothing will report it.
       if (pendingInterruptSession === session) {
         clearPendingInterrupt();
       }
       if (currentSession === session) {
+        const retryMessage = workspaceStopRetryMessage(error);
         // Prefer unlock over a stuck composer when the session is still writable.
-        restoreAfterInterrupt(session);
+        if (retryMessage === undefined) {
+          restoreAfterInterrupt(session);
+        } else {
+          updateCapabilityAtoms(session);
+          if (
+            preparationRevision !== workspacePreparationSettledRevision ||
+            !workspaceStopRetryApplies(agentStatus)
+          )
+            return;
+        }
         // Never poison errorAtom — that disables the composer. Use the
         // transient indicator instead (Item 14 / Decision 2).
         setIndicator({
           type: 'error',
-          message: 'Failed to stop execution',
+          message: retryMessage ?? 'Failed to stop execution',
           timestamp: Date.now(),
-          code: 'failed-to-stop-execution',
+          ...(retryMessage === undefined ? { code: 'failed-to-stop-execution' } : {}),
         });
       }
     }

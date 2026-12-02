@@ -96,9 +96,9 @@ beforeEach(() => {
   };
   jest.mocked(browserSessionSetup).mockReturnValue(setup);
   jest.mocked(decodeBrowserSessionCookie).mockReturnValue({ handle: HANDLE, binding: 'binding' });
-  jest.mocked(isBrowserSessionBindingCurrent).mockImplementation(
-    (_binding, pepper) => pepper === 'pepper'
-  );
+  jest
+    .mocked(isBrowserSessionBindingCurrent)
+    .mockImplementation((_binding, pepper) => pepper === 'pepper');
   jest.mocked(readWebSessionPepper).mockResolvedValue('pepper');
   jest.mocked(readBrowserAuthority).mockResolvedValue(currentAuthority());
   mintAccountTokenWithDeadline.mockResolvedValue({ kind: 'ok', value: minted });

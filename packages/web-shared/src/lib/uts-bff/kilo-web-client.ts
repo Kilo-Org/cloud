@@ -487,7 +487,6 @@ export function createKiloWebClient(config: {
 
     mintAccountTokenWithDeadline,
 
-
     endSession: handle =>
       onHandle(handle, async () => {
         const answer = await call(

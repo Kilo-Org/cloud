@@ -24,20 +24,25 @@ export function MaintenanceBanner() {
 
   return (
     <div className="flex flex-col gap-2 px-4 pt-4">
-      {windows.map(window => (
-        <Banner key={window.id} color="amber" role="status">
-          <Banner.Icon>
-            <CalendarClock />
-          </Banner.Icon>
-          <Banner.Content>
-            <Banner.Title>Maintenance in progress: {window.title}</Banner.Title>
-            <Banner.Description>
-              {formatLocal(window.starts_at)} – {formatLocal(window.ends_at)}. Affected services:{' '}
-              {window.affected_services.join(', ')}.{window.body ? ` ${window.body}` : ''}
-            </Banner.Description>
-          </Banner.Content>
-        </Banner>
-      ))}
+      {windows.map(window => {
+        const upcoming = new Date(window.starts_at).getTime() > Date.now();
+        return (
+          <Banner key={window.id} color="amber" role="status">
+            <Banner.Icon>
+              <CalendarClock />
+            </Banner.Icon>
+            <Banner.Content>
+              <Banner.Title>
+                {upcoming ? 'Scheduled maintenance' : 'Maintenance in progress'}: {window.title}
+              </Banner.Title>
+              <Banner.Description>
+                {formatLocal(window.starts_at)} – {formatLocal(window.ends_at)}. Affected services:{' '}
+                {window.affected_services.join(', ')}.{window.body ? ` ${window.body}` : ''}
+              </Banner.Description>
+            </Banner.Content>
+          </Banner>
+        );
+      })}
     </div>
   );
 }

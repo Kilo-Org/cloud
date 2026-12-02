@@ -11131,6 +11131,9 @@ export const maintenance_window_notifications = pgTable(
     // Null while the send is in flight; the row stays as the claim. A failed
     // send deletes it so the next tick can retry.
     sent_at: timestamp({ withTimezone: true, mode: 'string' }),
+    // Terminal delivery refusal (rejected address or unconfigured provider).
+    // Such rows are never retried and do not block window completion.
+    failed_reason: text(),
   },
   table => [
     // One email per person per window and kind, even when the person is an

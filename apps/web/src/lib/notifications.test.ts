@@ -309,6 +309,35 @@ describe('maintenance window notifications', () => {
     }
   });
 
+  test('surfaces upcoming windows once their lead time opens', async () => {
+    const user = await insertTestUser();
+    const now = Date.now();
+    const [window] = await db
+      .insert(maintenance_windows)
+      .values({
+        title: 'Planned upgrade',
+        body: '',
+        affected_services: ['Web app'],
+        starts_at: new Date(now + 48 * 60 * 60 * 1000).toISOString(),
+        ends_at: new Date(now + 50 * 60 * 60 * 1000).toISOString(),
+        notice_lead_hours: 72,
+        audience: 'all',
+        status: 'scheduled',
+        created_by: user.id,
+      })
+      .returning();
+
+    try {
+      const notifications = await generateUserNotifications(user);
+      expect(
+        notifications.find(notification => notification.id === `maintenance-${window.id}`)
+      ).toMatchObject({ title: 'Scheduled maintenance: Planned upgrade' });
+    } finally {
+      await db.delete(maintenance_windows).where(eq(maintenance_windows.id, window.id));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    }
+  });
+
   test('omits windows that already ended', async () => {
     const user = await insertTestUser();
     const now = Date.now();

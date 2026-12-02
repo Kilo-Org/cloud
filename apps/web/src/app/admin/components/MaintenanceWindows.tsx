@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { useConfirm } from '@/components/ui/confirm';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -37,6 +38,7 @@ function statusBadge(status: Status) {
 export function MaintenanceWindows() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const confirm = useConfirm();
   const { data: windows, isLoading } = useQuery(trpc.admin.maintenance.list.queryOptions());
 
   const [title, setTitle] = useState('');
@@ -237,7 +239,17 @@ export function MaintenanceWindows() {
                           variant="outline"
                           size="sm"
                           disabled={cancel.isPending}
-                          onClick={() => cancel.mutate({ id: window.id })}
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: 'Cancel this maintenance window?',
+                              description:
+                                'This cannot be undone. Recipients who already received a notice will get a cancellation email.',
+                              confirmLabel: 'Cancel window',
+                              cancelLabel: 'Keep window',
+                              destructive: true,
+                            });
+                            if (ok) cancel.mutate({ id: window.id });
+                          }}
                         >
                           Cancel
                         </Button>

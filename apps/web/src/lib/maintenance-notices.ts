@@ -50,27 +50,59 @@ function windowEmailProps(window: MaintenanceWindow, firstName: string) {
   };
 }
 
+type MaintenanceNoticeSender = {
+  notice: typeof sendMaintenanceNoticeEmail;
+  cancellation: typeof sendMaintenanceCancelledEmail;
+};
+
+const defaultSender: MaintenanceNoticeSender = {
+  notice: sendMaintenanceNoticeEmail,
+  cancellation: sendMaintenanceCancelledEmail,
+};
+
 async function claimAndSend(params: {
   window: MaintenanceWindow;
   organizationId: string | null;
   recipient: string;
   kind: MaintenanceWindowNotificationKind;
   firstName: string;
+  sender: MaintenanceNoticeSender;
 }): Promise<SendOutcome> {
   // Claim the send, or re-take a claim left behind by a crashed tick once it
-  // is stale. A fresh claim or an already-sent row returns no id.
-  const claimResult = await db.execute<{ id: string }>(sql`
-    INSERT INTO maintenance_window_notifications
-      (window_id, organization_id, kind, recipient)
-    VALUES
-      (${params.window.id}, ${params.organizationId}, ${params.kind}, ${params.recipient})
-    ON CONFLICT (window_id, kind, recipient) DO UPDATE
-      SET claimed_at = now(),
-          organization_id = EXCLUDED.organization_id
-      WHERE maintenance_window_notifications.sent_at IS NULL
-        AND maintenance_window_notifications.claimed_at < now() - ${STALE_CLAIM_INTERVAL}
-    RETURNING id
-  `);
+  // is stale. A fresh claim, sent row, or terminal failure returns no id.
+  // Notice claims are only created while the window is still scheduled, so a
+  // cancel that lands mid-run stops the remaining notices.
+  const claimResult =
+    params.kind === 'notice'
+      ? await db.execute<{ id: string }>(sql`
+          INSERT INTO maintenance_window_notifications
+            (window_id, organization_id, kind, recipient)
+          SELECT ${params.window.id}, ${params.organizationId}, ${params.kind}, ${params.recipient}
+          WHERE EXISTS (
+            SELECT 1 FROM maintenance_windows
+            WHERE id = ${params.window.id} AND status = 'scheduled'
+          )
+          ON CONFLICT (window_id, kind, recipient) DO UPDATE
+            SET claimed_at = now(),
+                organization_id = EXCLUDED.organization_id
+            WHERE maintenance_window_notifications.sent_at IS NULL
+              AND maintenance_window_notifications.failed_reason IS NULL
+              AND maintenance_window_notifications.claimed_at < now() - ${STALE_CLAIM_INTERVAL}
+          RETURNING id
+        `)
+      : await db.execute<{ id: string }>(sql`
+          INSERT INTO maintenance_window_notifications
+            (window_id, organization_id, kind, recipient)
+          VALUES
+            (${params.window.id}, ${params.organizationId}, ${params.kind}, ${params.recipient})
+          ON CONFLICT (window_id, kind, recipient) DO UPDATE
+            SET claimed_at = now(),
+                organization_id = EXCLUDED.organization_id
+            WHERE maintenance_window_notifications.sent_at IS NULL
+              AND maintenance_window_notifications.failed_reason IS NULL
+              AND maintenance_window_notifications.claimed_at < now() - ${STALE_CLAIM_INTERVAL}
+          RETURNING id
+        `);
   const claimId = claimResult.rows[0]?.id;
   if (!claimId) return 'skipped';
 
@@ -78,16 +110,23 @@ async function claimAndSend(params: {
   try {
     const result =
       params.kind === 'notice'
-        ? await sendMaintenanceNoticeEmail(params.recipient, props)
-        : await sendMaintenanceCancelledEmail(params.recipient, props);
+        ? await params.sender.notice(params.recipient, props)
+        : await params.sender.cancellation(params.recipient, props);
     if (!result.sent) {
-      logExceptInTest('[maintenance-notices] Email not sent; releasing claim', {
+      // The address was rejected or the provider is not configured: retrying
+      // can never succeed, so keep the claim as a terminal marker.
+      logExceptInTest('[maintenance-notices] Email permanently not sent', {
         windowId: params.window.id,
         kind: params.kind,
         recipient: params.recipient,
+        reason: result.reason,
       });
-      await releaseClaim(claimId);
-      return 'failed';
+      await db.execute(sql`
+        UPDATE maintenance_window_notifications
+        SET failed_reason = ${result.reason}, claimed_at = now()
+        WHERE id = ${claimId}
+      `);
+      return 'skipped';
     }
 
     await db.execute(sql`
@@ -141,6 +180,7 @@ async function noticeRecipients(
           AND n.recipient = u.google_user_email
           AND (
             n.sent_at IS NOT NULL
+            OR n.failed_reason IS NOT NULL
             OR n.claimed_at >= ${nowIso}::timestamptz - ${STALE_CLAIM_INTERVAL}
           )
       )
@@ -173,7 +213,7 @@ async function noticeRecipientsRemain(window: MaintenanceWindow): Promise<boolea
           WHERE n.window_id = ${window.id}
             AND n.kind = 'notice'
             AND n.recipient = u.google_user_email
-            AND n.sent_at IS NOT NULL
+            AND (n.sent_at IS NOT NULL OR n.failed_reason IS NOT NULL)
         )
     ) AS remaining
   `);
@@ -194,6 +234,7 @@ async function cancellationRecipients(
     WHERE n.window_id = ${window.id}
       AND n.kind = 'notice'
       AND n.sent_at IS NOT NULL
+      AND n.failed_reason IS NULL
       AND u.is_bot = false
       AND u.blocked_reason IS NULL
       AND u.google_user_email NOT LIKE '%@deleted.invalid'
@@ -204,6 +245,7 @@ async function cancellationRecipients(
           AND c.recipient = n.recipient
           AND (
             c.sent_at IS NOT NULL
+            OR c.failed_reason IS NOT NULL
             OR c.claimed_at >= ${nowIso}::timestamptz - ${STALE_CLAIM_INTERVAL}
           )
       )
@@ -216,7 +258,10 @@ async function cancellationRecipients(
   }));
 }
 
-async function cancellationRecipientsRemain(window: MaintenanceWindow): Promise<boolean> {
+async function cancellationRecipientsRemain(
+  window: MaintenanceWindow,
+  nowIso: string
+): Promise<boolean> {
   const result = await db.execute<{ remaining: boolean }>(sql`
     SELECT EXISTS (
       SELECT 1
@@ -224,7 +269,11 @@ async function cancellationRecipientsRemain(window: MaintenanceWindow): Promise<
       INNER JOIN kilocode_users u ON u.google_user_email = n.recipient
       WHERE n.window_id = ${window.id}
         AND n.kind = 'notice'
-        AND n.sent_at IS NOT NULL
+        AND n.failed_reason IS NULL
+        AND (
+          n.sent_at IS NOT NULL
+          OR n.claimed_at >= ${nowIso}::timestamptz - ${STALE_CLAIM_INTERVAL}
+        )
         AND u.is_bot = false
         AND u.blocked_reason IS NULL
         AND u.google_user_email NOT LIKE '%@deleted.invalid'
@@ -233,7 +282,7 @@ async function cancellationRecipientsRemain(window: MaintenanceWindow): Promise<
           WHERE c.window_id = n.window_id
             AND c.kind = 'cancellation'
             AND c.recipient = n.recipient
-            AND c.sent_at IS NOT NULL
+            AND (c.sent_at IS NOT NULL OR c.failed_reason IS NOT NULL)
         )
     ) AS remaining
   `);
@@ -255,10 +304,11 @@ async function firstNameByEmail(emails: string[]): Promise<Map<string, string>> 
 
 export async function dispatchMaintenanceNotices(
   now: Date = new Date(),
-  options: { maxSends?: number } = {}
+  options: { maxSends?: number; sender?: MaintenanceNoticeSender } = {}
 ): Promise<MaintenanceNoticeDispatchSummary> {
   const nowIso = now.toISOString();
   const maxSends = options.maxSends ?? DEFAULT_MAX_SENDS_PER_RUN;
+  const sender = options.sender ?? defaultSender;
 
   const completed = await db
     .update(maintenance_windows)
@@ -320,6 +370,7 @@ export async function dispatchMaintenanceNotices(
             recipient: recipient.recipient,
             kind: 'notice',
             firstName: names.get(recipient.recipient) ?? 'there',
+            sender,
           });
           if (outcome === 'sent') summary.noticesSent++;
           else if (outcome === 'skipped') summary.noticesSkipped++;
@@ -378,6 +429,7 @@ export async function dispatchMaintenanceNotices(
             recipient: recipient.recipient,
             kind: 'cancellation',
             firstName: names.get(recipient.recipient) ?? 'there',
+            sender,
           });
           if (outcome === 'sent') summary.cancellationsSent++;
           else if (outcome === 'skipped') summary.cancellationsSkipped++;
@@ -391,7 +443,7 @@ export async function dispatchMaintenanceNotices(
 
     budget -= claimed;
 
-    const hasRemaining = failed === 0 ? await cancellationRecipientsRemain(window) : true;
+    const hasRemaining = failed === 0 ? await cancellationRecipientsRemain(window, nowIso) : true;
     if (failed === 0 && !hasRemaining) {
       await db
         .update(maintenance_windows)

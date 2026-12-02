@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -50,12 +50,15 @@ async function insertWindow(overrides: Partial<typeof maintenance_windows.$infer
 async function notificationRows(
   windowId: string,
   kind: 'notice' | 'cancellation'
-): Promise<{ organizationId: string | null; recipient: string; sent: boolean }[]> {
+): Promise<
+  { organizationId: string | null; recipient: string; sent: boolean; failedReason: string | null }[]
+> {
   const rows = await db
     .select({
       organizationId: maintenance_window_notifications.organization_id,
       recipient: maintenance_window_notifications.recipient,
       sent_at: maintenance_window_notifications.sent_at,
+      failed_reason: maintenance_window_notifications.failed_reason,
     })
     .from(maintenance_window_notifications)
     .where(
@@ -68,6 +71,7 @@ async function notificationRows(
     organizationId: row.organizationId,
     recipient: row.recipient,
     sent: row.sent_at !== null,
+    failedReason: row.failed_reason,
   }));
 }
 
@@ -264,6 +268,93 @@ describe('dispatchMaintenanceNotices', () => {
     const rows = await notificationRows(window.id, 'notice');
     expect(rows).toHaveLength(1);
     expect(rows[0].sent).toBe(true);
+  });
+
+  it.each(['neverbounce_rejected', 'provider_not_configured'] as const)(
+    'records %s as a terminal skip and still completes the window',
+    async reason => {
+      await createTestOrganization('Acme', owner.id, 0);
+      const window = await insertWindow();
+
+      const summary = await dispatchMaintenanceNotices(NOW, {
+        sender: {
+          notice: async () => ({ sent: false, reason }),
+          cancellation: async () => ({ sent: true }),
+        },
+      });
+
+      expect(summary.noticesSkipped).toBe(1);
+      expect(summary.noticesFailed).toBe(0);
+      const rows = await notificationRows(window.id, 'notice');
+      expect(rows).toHaveLength(1);
+      expect(rows[0].sent).toBe(false);
+      expect(rows[0].failedReason).toBe(reason);
+      const [row] = await db
+        .select({ completed: maintenance_windows.notices_completed_at })
+        .from(maintenance_windows)
+        .where(eq(maintenance_windows.id, window.id));
+      expect(row.completed).not.toBeNull();
+    }
+  );
+
+  it('releases the claim for a thrown send error and retries on the next tick', async () => {
+    await createTestOrganization('Acme', owner.id, 0);
+    const window = await insertWindow();
+    let attempts = 0;
+    const sender = {
+      notice: async () => {
+        attempts++;
+        if (attempts === 1) throw new Error('smtp timeout');
+        return { sent: true as const };
+      },
+      cancellation: async () => ({ sent: true as const }),
+    };
+
+    const first = await dispatchMaintenanceNotices(NOW, { sender });
+
+    expect(first.noticesFailed).toBe(1);
+    expect(await notificationRows(window.id, 'notice')).toHaveLength(0);
+
+    const second = await dispatchMaintenanceNotices(NOW, { sender });
+
+    expect(second.noticesSent).toBe(1);
+    const rows = await notificationRows(window.id, 'notice');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].sent).toBe(true);
+  });
+
+  it('stops notices when the window is cancelled mid-run and still cancels notices already sent', async () => {
+    const org = await createTestOrganization('Acme', owner.id, 0);
+    const secondOwner = await insertTestUser({
+      google_user_email: `second-owner-${Math.random()}@example.com`,
+    });
+    await joinOrg(org.id, secondOwner.id, 'owner');
+    const window = await insertWindow();
+    let sends = 0;
+
+    const summary = await dispatchMaintenanceNotices(NOW, {
+      sender: {
+        notice: async () => {
+          sends++;
+          if (sends === 1) {
+            await db
+              .update(maintenance_windows)
+              .set({ status: 'cancelled', cancelled_at: sql`now()` })
+              .where(eq(maintenance_windows.id, window.id));
+          }
+          return { sent: true as const };
+        },
+        cancellation: async () => ({ sent: true as const }),
+      },
+    });
+
+    expect(summary.noticesSent).toBe(1);
+    expect(summary.cancellationsSent).toBe(1);
+    const notices = await notificationRows(window.id, 'notice');
+    expect(notices).toHaveLength(1);
+    const cancellations = await notificationRows(window.id, 'cancellation');
+    expect(cancellations).toHaveLength(1);
+    expect(cancellations[0].recipient).toBe(notices[0].recipient);
   });
 
   it('marks ended windows completed instead of notifying them', async () => {

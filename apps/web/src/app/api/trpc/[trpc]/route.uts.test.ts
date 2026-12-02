@@ -108,7 +108,10 @@ let feed: UtsFixtureFeed;
 const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 beforeAll(async () => {
-  fixture = await createUtsFixture([...Object.values(KILO_API_UTS_SCOPES), KILO_API_MCP_READ_SCOPE]);
+  fixture = await createUtsFixture([
+    ...Object.values(KILO_API_UTS_SCOPES),
+    KILO_API_MCP_READ_SCOPE,
+  ]);
 });
 
 beforeEach(() => {
@@ -320,13 +323,22 @@ describe('/api/trpc with an MCP exchange token', () => {
 
   test.each([
     ['another actor', { act: { sub: 'another-workload' } }],
-    ['a nested actor', { act: { sub: UTS_TOKEN_EXCHANGE_ACTOR, act: { sub: 'another-workload' } } }],
-    ['an unregistered actor client', { act: { sub: UTS_TOKEN_EXCHANGE_ACTOR, client_id: 'other' } }],
+    [
+      'a nested actor',
+      { act: { sub: UTS_TOKEN_EXCHANGE_ACTOR, act: { sub: 'another-workload' } } },
+    ],
+    [
+      'an unregistered actor client',
+      { act: { sub: UTS_TOKEN_EXCHANGE_ACTOR, client_id: 'other' } },
+    ],
     ['no actor', { act: undefined }],
     ['another requester', { req: 'another-workload' }],
     ['another audience', { aud: 'kilo-mcp' }],
   ])('refuses %s', async (_label, claims) => {
-    const response = await query('models.preferred', await mcpToken(await insertTestUser(), claims));
+    const response = await query(
+      'models.preferred',
+      await mcpToken(await insertTestUser(), claims)
+    );
 
     expect(response.status).toBe(403);
   });
@@ -357,7 +369,11 @@ describe('/api/trpc with an MCP exchange token', () => {
     expect((await query('models.preferred', bound, org.id)).status).toBe(200);
     expect((await query('models.preferred', bound, crypto.randomUUID())).status).toBe(403);
     expect((await query('models.preferred', await mcpToken(user), org.id)).status).toBe(403);
-    const denied = await query('models.preferred', await mcpToken(outsider, { org: org.id }), org.id);
+    const denied = await query(
+      'models.preferred',
+      await mcpToken(outsider, { org: org.id }),
+      org.id
+    );
     expect(denied.status).toBe(403);
   });
 
@@ -462,7 +478,7 @@ describe('/api/trpc with a legacy token', () => {
     process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
 
-    const response = await trpcBatch(['models.preferred'], await legacyToken(user));
+    const response = await trpcBatch(['user.getProfileLinks'], await legacyToken(user));
 
     expect(response.status).toBe(200);
   });

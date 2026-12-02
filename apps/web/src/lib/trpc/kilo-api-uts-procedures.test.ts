@@ -42,7 +42,10 @@ describe('kiloApiUtsProcedurePolicy', () => {
       calls('query', 'user.getMe', 'user.listDeviceSessions'),
     ],
     ['a global model read beside a listed one', calls('query', 'models.preferred', 'user.getMe')],
-    ['a global model read beside an unlisted read', calls('query', 'models.preferred', 'models.list')],
+    [
+      'a global model read beside an unlisted read',
+      calls('query', 'models.preferred', 'models.list'),
+    ],
   ])('%s is mixed', (_label, info) => {
     expect(kiloApiUtsProcedurePolicy(info)).toBe(KILO_API_UTS_MIXED_SCOPES);
   });
@@ -75,6 +78,6 @@ describe('policy table against the router', () => {
       .filter(([, scope]) => scope === KILO_API_MCP_READ_SCOPE)
       .map(([path]) => path);
     expect(paths.sort()).toEqual(['models.preferred', 'models.providerNames']);
-    for (const path of paths) expect(leaves.get(path)?.kind).toBe('query');
+    for (const path of paths) expect(leaves.get(path)).toMatchObject({ type: 'query', inputs: [] });
   });
 });

@@ -20,6 +20,7 @@ const holder = vi.hoisted(() => ({
   instances: [] as unknown[],
   isPending: false,
   copied: [] as string[],
+  utsUserId: undefined as string | undefined,
   copyResult: true as boolean | Promise<boolean>,
   copiedLinks: [] as { sessionId: string; anchorMessageId: string | null }[],
   linkCopyResult: true as boolean | Promise<boolean>,
@@ -27,6 +28,7 @@ const holder = vi.hoisted(() => ({
   // the "nothing recorded" read, which is what the model-only assertions want.
   computeCharges: undefined as SessionComputeCharges | undefined,
 }));
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: holder.utsUserId }) }));
 
 vi.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: { instances: holder.instances }, isPending: holder.isPending }),
@@ -222,6 +224,17 @@ function renderedTexts(root: Instance): string[] {
     node.children.filter((child): child is string => typeof child === 'string')
   );
 }
+
+it.each([undefined, 'fixture-user'])('offers View Changes only with a UTS account (%s)', userId => {
+  holder.utsUserId = userId;
+  const view = renderSheet('unavailable');
+  try {
+    expect(view.root.findAllByProps({ testID: 'session-context-sheet-view-changes' }).length > 0).toBe(userId !== undefined);
+  } finally {
+    view.unmount();
+    holder.utsUserId = undefined;
+  }
+});
 
 describe('SessionContextSheet auto-approve row', () => {
   it.each(['on', 'off', 'unavailable'] as const)(

@@ -99,6 +99,7 @@ function changesData({
   changesError = false,
   snapshot = null,
   legacy = {},
+  personalDiffAvailable = legacy.isError === true || legacy.isSuccess === true,
 }: {
   sessionPending?: boolean;
   sessionError?: boolean;
@@ -107,6 +108,7 @@ function changesData({
   changesPending?: boolean;
   changesError?: boolean;
   snapshot?: Capture | null;
+  personalDiffAvailable?: boolean;
   legacy?: {
     isSuccess?: boolean;
     isPending?: boolean;
@@ -116,6 +118,7 @@ function changesData({
 }): Record<string, unknown> {
   return {
     sessionQuery: { isPending: sessionPending, isError: sessionError, refetch: vi.fn() },
+    personalDiffAvailable,
     cloudAgentSessionId,
     readOnly,
     changesQuery: { isPending: changesPending, isError: changesError, refetch: vi.fn() },
@@ -229,6 +232,18 @@ describe('session changes header eyebrow', () => {
     expect(header.eyebrow).toBeUndefined();
     expect(header.reserveEyebrow).toBe(false);
     renderer.unmount();
+  });
+
+  it('settles a direct legacy route instead of waiting for a disabled diff query', () => {
+    state.data = changesData({ readOnly: true, legacy: { isPending: true } });
+    const renderer = renderScreen();
+    try {
+      expect(headerProps(renderer).eyebrowPlaceholder).toBeUndefined();
+      const body = renderer.root.findByProps({ legacyUnavailable: true });
+      expect(body.props.legacyPending).toBe(false);
+    } finally {
+      renderer.unmount();
+    }
   });
 
   it('keeps the reserved line when the session read fails', () => {

@@ -59,7 +59,7 @@ it.each([null, undefined])(
   }
 );
 
-async function deliverQueued(id: string, upload: string) {
+async function deliverQueued(id: string, upload: string, ingestedAt = Date.now()) {
   const r2Key = `ingest/${kiloUserId}/${id}/fixture`;
   await env.SESSION_INGEST_R2.put(r2Key, upload);
   const ack = vi.fn();
@@ -68,7 +68,7 @@ async function deliverQueued(id: string, upload: string) {
     {
       messages: [
         {
-          body: { r2Key, kiloUserId, sessionId: id, ingestVersion: 1, ingestedAt: 1000 },
+          body: { r2Key, kiloUserId, sessionId: id, ingestVersion: 1, ingestedAt },
           attempts: 1,
           ack,
           retry,
@@ -148,6 +148,16 @@ it('keeps superseded diff objects until their staged upload can no longer be rep
     kind: 'value',
     files: [{ ...file, patch: 'new' }],
   });
+  await runInDurableObject(stub, async (instance, state) => {
+    const background = vi.spyOn(state, 'waitUntil');
+    try {
+      await instance.ingest([{ type: 'session_diff', data: [file] }], kiloUserId, id, 1, 1001);
+      await Promise.all(background.mock.calls.map(([work]) => work));
+    } finally {
+      background.mockRestore();
+    }
+  });
+  expect(await env.SESSION_INGEST_R2.head(newerKey)).toBeNull();
 });
 
 it('keeps retirement records until the R2 deletion succeeds and refuses reuse', async () => {
@@ -180,6 +190,34 @@ it('keeps retirement records until the R2 deletion succeeds and refuses reuse', 
   expect(await env.SESSION_INGEST_R2.head(key)).toBeNull();
 });
 
+it('refuses to stage after source cleanup starts even if HEAD saw the source', async () => {
+  const id = sessionId('retire-during-head');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const uploadKey = `ingest/${kiloUserId}/${id}/upload`;
+  const key = `items/${kiloUserId}/${id}/session_diff/replayable/diff`;
+  await env.SESSION_INGEST_R2.put(uploadKey, '{}');
+  const object = await env.SESSION_INGEST_R2.head(uploadKey);
+  if (!object) throw new Error('fixture source was not staged');
+  await runInDurableObject(stub, async instance => {
+    const head = Promise.withResolvers<R2Object>();
+    const pause = vi.spyOn(env.SESSION_INGEST_R2, 'head').mockReturnValueOnce(head.promise);
+    const staged = instance.stageR2Object(
+      { kiloUserId, sessionId: id, key, replayableFrom: uploadKey },
+      new TextEncoder().encode('[]')
+    );
+    await env.SESSION_INGEST_R2.delete(uploadKey);
+    const cleanup = instance.releaseReplayableDiffObjects(uploadKey);
+    head.resolve(object);
+    try {
+      expect(await staged).toBe(false);
+      await cleanup;
+    } finally {
+      pause.mockRestore();
+    }
+  });
+  expect(await env.SESSION_INGEST_R2.head(key)).toBeNull();
+});
+
 it('publishes a diff from an earlier chunk only after the complete upload', async () => {
   const id = sessionId('complete');
   const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
@@ -199,10 +237,11 @@ it('reuses the same offloaded diff object on redelivery', async () => {
   const prefix = `items/${kiloUserId}/${id}/session_diff/`;
   const large = { ...file, patch: 'x'.repeat(MAX_INGEST_ITEM_BYTES) };
   const upload = JSON.stringify({ data: [{ type: 'session_diff', data: [large], orgId: null }] });
-  await deliverQueued(id, upload);
+  const ingestedAt = Date.now();
+  await deliverQueued(id, upload, ingestedAt);
   const keys = (await env.SESSION_INGEST_R2.list({ prefix })).objects.map(object => object.key);
   expect(keys).toHaveLength(1);
-  await deliverQueued(id, upload);
+  await deliverQueued(id, upload, ingestedAt);
   const current = (await env.SESSION_INGEST_R2.list({ prefix })).objects.map(object => object.key);
   expect(current).toEqual(keys);
 });

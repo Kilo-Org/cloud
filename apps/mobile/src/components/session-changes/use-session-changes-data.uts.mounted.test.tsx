@@ -17,6 +17,9 @@ vi.mock('@/lib/auth/token-issuer', () => ({
     return issuer.usesUts;
   },
 }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ utsUserId: issuer.usesUts ? 'fixture-user' : undefined }),
+}));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 vi.mock('@/lib/client-metadata', () => ({ buildClientMetadataHeaders: () => ({}) }));
 vi.mock('@/lib/auth/uts-session-ingest', () => ({

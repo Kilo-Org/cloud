@@ -1426,14 +1426,15 @@ describe('SessionIngestDO integration', () => {
         true
       );
       expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [] });
+      const ingestedAt = Date.now();
       const stored = await stub.ingest(
         [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
         kiloUserId,
         sessionId,
         1,
-        1000,
+        ingestedAt,
         undefined,
-        'pending'
+        { uploadKey: 'upload' }
       );
       if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
       expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
@@ -1442,7 +1443,7 @@ describe('SessionIngestDO integration', () => {
         kiloUserId,
         sessionId,
         1,
-        1000
+        ingestedAt
       );
       await stub.publishPersonalDiff(stored.personalDiff.receipt, stored.personalDiff.version);
       expect(await stub.readPersonalSessionDiff()).toBeNull();
@@ -1457,13 +1458,15 @@ describe('SessionIngestDO integration', () => {
         kiloUserId,
         sessionId,
         1,
-        1000,
+        Date.now(),
         undefined,
-        'pending'
+        { uploadKey: 'diff-upload' }
       );
       if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
       expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
-      await stub.abandonPendingPersonalDiff();
+      await stub.abandonPendingPersonalDiff('status-upload');
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
+      await stub.abandonPendingPersonalDiff('diff-upload');
       expect(await stub.readPersonalSessionDiff()).toBeNull();
       await stub.publishPersonalDiff(stored.personalDiff.receipt, stored.personalDiff.version);
       expect(await stub.readPersonalSessionDiff()).toBeNull();
@@ -1472,25 +1475,44 @@ describe('SessionIngestDO integration', () => {
     it('expires a pending proof that no delivery settles', async () => {
       const sessionId = 'ses_diff_read_expired_0000001';
       const stub = getStub(kiloUserId, sessionId);
+      const now = Date.now();
       const stored = await stub.ingest(
         [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
         kiloUserId,
         sessionId,
         1,
-        1000,
+        now,
         undefined,
-        'pending'
+        { uploadKey: 'upload' }
       );
       if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
-      const now = Date.now();
       const clock = vi.spyOn(Date, 'now').mockReturnValue(now + PERSONAL_DIFF_PENDING_MS + 1);
       try {
         expect(await stub.readPersonalSessionDiff()).toBeNull();
+        const retry = await stub.ingest(
+          [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
+          kiloUserId,
+          sessionId,
+          1,
+          now,
+          undefined,
+          { uploadKey: 'upload' }
+        );
+        expect(retry.accepted && retry.personalDiff).toBeUndefined();
       } finally {
         clock.mockRestore();
       }
       await stub.publishPersonalDiff(stored.personalDiff.receipt, stored.personalDiff.version);
       expect(await stub.readPersonalSessionDiff()).toBeNull();
+    });
+
+    it('never presents a receipt with no valid deadline as pending', async () => {
+      const stub = getStub(kiloUserId, 'ses_diff_read_undated_0000001');
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.sql.exec('INSERT INTO ingest_meta (key, value) VALUES (?, ?)',
+          'pendingPersonalDiffReceipt', 'invalid:receipt:upload');
+        expect(await instance.readPersonalSessionDiff()).toBeNull();
+      });
     });
 
     it('never serves an unproven diff committed before a later chunk reports the organization', async () => {

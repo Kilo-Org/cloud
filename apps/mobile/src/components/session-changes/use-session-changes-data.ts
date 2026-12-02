@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { useAuth } from '@/lib/auth/auth-context';
 import { parseCloudAgentSessionId, parseOrganizationScope } from '@/lib/cloud-agent-scope';
 import { fetchPersonalSessionDiff } from '@/lib/session-ingest-diff';
 import { sessionDiffFileToPrReviewFile } from '@/lib/session-changes';
@@ -26,15 +26,17 @@ export function useSessionChangesData(sessionId: string) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const { t } = useTranslation();
+  const { utsUserId } = useAuth();
+  const personalDiffAvailable = utsUserId !== undefined;
 
   const sessionQuery = useQuery({
     ...trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }),
-    enabled: !MOBILE_USES_UTS,
+    enabled: !personalDiffAvailable,
   });
-  const session = MOBILE_USES_UTS ? undefined : sessionQuery.data;
+  const session = personalDiffAvailable ? undefined : sessionQuery.data;
   const cloudAgentSessionId = parseCloudAgentSessionId(session?.cloud_agent_session_id);
   const organizationId = parseOrganizationScope(session?.organization_id);
-  const readOnly = MOBILE_USES_UTS || (sessionQuery.isSuccess && cloudAgentSessionId === null);
+  const readOnly = personalDiffAvailable || (sessionQuery.isSuccess && cloudAgentSessionId === null);
 
   const cloudSessionKey = [
     'session-changes',
@@ -82,9 +84,9 @@ export function useSessionChangesData(sessionId: string) {
   const snapshot = changesQuery.data?.snapshot ?? null;
 
   const legacyDiffQuery = useQuery({
-    queryKey: ['session-changes', 'session-ingest-diff', sessionId] as const,
+    queryKey: ['session-changes', 'session-ingest-diff', utsUserId, sessionId] as const,
     queryFn: ({ signal }) => fetchPersonalSessionDiff(sessionId, signal),
-    enabled: MOBILE_USES_UTS,
+    enabled: personalDiffAvailable,
   });
 
   const refreshMutation = useMutation({
@@ -162,6 +164,7 @@ export function useSessionChangesData(sessionId: string) {
 
   return {
     sessionQuery,
+    personalDiffAvailable,
     cloudAgentSessionId,
     organizationId,
     readOnly,

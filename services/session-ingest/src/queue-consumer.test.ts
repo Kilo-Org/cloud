@@ -272,7 +272,45 @@ describe('queue', () => {
     await deliver(2);
     expect(abandonPendingPersonalDiff).not.toHaveBeenCalled();
     await deliver(4);
-    expect(abandonPendingPersonalDiff).toHaveBeenCalledOnce();
+    expect(abandonPendingPersonalDiff).toHaveBeenCalledExactlyOnceWith('ingest/settle');
+  });
+
+  it('retries derived object cleanup after the source was deleted', async () => {
+    const row = { session_id: 'ses_cleanup' };
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }),
+    } as never);
+    const stageR2Object = vi.fn(async () => true);
+    const releaseReplayableDiffObjects = vi.fn(async () => {});
+    releaseReplayableDiffObjects.mockRejectedValueOnce(new Error('delete failed'));
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      stageR2Object, releaseReplayableDiffObjects, ingest: async () => ({ changes: [] }),
+    } as never);
+    let source = true;
+    const wire = JSON.stringify({ data: [
+      { type: 'session_diff', data: [{ file: 'a.ts', patch: 'x'.repeat(150) }] },
+    ] });
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://unused' },
+      SESSION_INGEST_R2: {
+        get: async () => source ? new Response(wire) : null,
+        delete: async () => { source = false; },
+      },
+    } as never;
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const deliver = (attempts: number) => queue({ messages: [{
+      body: { r2Key: 'staging/cleanup', kiloUserId: 'usr_cleanup', sessionId: row.session_id, ingestVersion: 1, ingestedAt: 1 },
+      attempts, ack, retry,
+    }] } as never, env, { waitUntil: vi.fn() } as never);
+    await deliver(1);
+    expect(source).toBe(false);
+    expect(retry).toHaveBeenCalledOnce();
+    expect(ack).not.toHaveBeenCalled();
+    await deliver(2);
+    expect(ack).toHaveBeenCalledOnce();
+    expect(stageR2Object).toHaveBeenCalledOnce();
+    expect(releaseReplayableDiffObjects.mock.calls).toEqual([['staging/cleanup'], ['staging/cleanup']]);
   });
 
   it.each(['personal', 'offloaded', 'late-org', 'truncated', 'extractor-skip'] as const)(
@@ -281,7 +319,7 @@ describe('queue', () => {
       const receipt = { receipt: 'stored-write', version: 'stored-version' };
       const ingest = vi.fn(async (...args: unknown[]) => ({
         changes: [],
-        ...(args[6] === 'pending' && { personalDiff: receipt }),
+        ...(args[6] && { personalDiff: receipt }),
       }));
       const publishPersonalDiff = vi.fn(async () => {});
       mockIngestWithR2(ingest, publishPersonalDiff);
@@ -338,6 +376,9 @@ describe('queue', () => {
         { waitUntil: vi.fn() } as unknown as ExecutionContext
       );
       expect(ack).toHaveBeenCalledOnce();
+      if (variant !== 'late-org' && variant !== 'extractor-skip') {
+        expect(ingest.mock.calls[0]?.[6]).toEqual({ uploadKey: 'staging/diff' });
+      }
       expect(ingest.mock.calls[0]?.[0]).toContainEqual(
         variant === 'offloaded' ? { ...diff, data: [] } : diff
       );

@@ -11,7 +11,6 @@ import { Pressable, View } from 'react-native';
 
 import { QueryError } from '@/components/query-error';
 import { type HeaderEyebrow, ScreenHeader } from '@/components/screen-header';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { SessionChangesBody } from '@/components/session-changes/session-changes-body';
 import { SessionChangesCommentDialog } from '@/components/session-changes/session-changes-comment-dialog';
 import { SessionChangesReviewSheet } from '@/components/session-changes/session-changes-review-sheet';
@@ -87,6 +86,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
 
   const {
     sessionQuery,
+    personalDiffAvailable,
     cloudAgentSessionId,
     readOnly,
     changesQuery,
@@ -97,8 +97,8 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     failure,
     refresh,
   } = data;
-  const sessionPending = !MOBILE_USES_UTS && sessionQuery.isPending;
-  const sessionFailed = !MOBILE_USES_UTS && sessionQuery.isError;
+  const sessionPending = !personalDiffAvailable && sessionQuery.isPending;
+  const sessionFailed = !personalDiffAvailable && sessionQuery.isError;
   const refreshing = feedback.status === 'pending';
   const {
     dialog,
@@ -128,7 +128,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     commentsDisabledReason = t('agentChat.sessionChanges.noCaptureReason');
   }
 
-  const diffHasCapture = legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
+  const diffHasCapture = personalDiffAvailable && legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
   const asOf = useMemo(() => {
     if (snapshot !== null) {
       return t('agentChat.sessionChanges.asOf', {
@@ -151,10 +151,12 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
   // its place without pulsing. It is dropped only when a read settled
   // successfully without a capture time: the title then centres alone instead of
   // keeping a line no label fills.
-  const captureReadPending =
-    cloudAgentSessionId === null ? readOnly && legacyDiffQuery.isPending : changesQuery.isPending;
-  const captureReadFailed =
-    cloudAgentSessionId === null ? readOnly && legacyDiffQuery.isError : changesQuery.isError;
+  const captureReadPending = cloudAgentSessionId === null
+    ? personalDiffAvailable && legacyDiffQuery.isPending
+    : changesQuery.isPending;
+  const captureReadFailed = cloudAgentSessionId === null
+    ? personalDiffAvailable && legacyDiffQuery.isError
+    : changesQuery.isError;
   let eyebrow: HeaderEyebrow = { kind: 'none' };
   if (asOf !== undefined) {
     eyebrow = { kind: 'ready', text: asOf };
@@ -233,9 +235,9 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
             readOnly={readOnly}
             legacyFiles={legacyFiles}
             legacyTooLarge={legacyDiffQuery.data?.kind === 'too_large'}
-            legacyUnavailable={legacyDiffQuery.data?.kind === 'unavailable'}
-            legacyPending={legacyDiffQuery.isPending}
-            legacyFailed={legacyDiffQuery.isError}
+            legacyUnavailable={!personalDiffAvailable || legacyDiffQuery.data?.kind === 'unavailable'}
+            legacyPending={personalDiffAvailable && legacyDiffQuery.isPending}
+            legacyFailed={personalDiffAvailable && legacyDiffQuery.isError}
             onRetryLegacy={() => {
               void legacyDiffQuery.refetch();
             }}

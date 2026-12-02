@@ -16,6 +16,7 @@ function managedScreenLayout(props: ScreenLayoutProps) {
     case 'legal/[document]':
     case 'language-picker':
     case 'changelog':
+    case 'session-changes/[session-id]':
     case 'native-remote': {
       return appScreenLayout(props);
     }

@@ -59,7 +59,11 @@ async function processMessage(
   const sessionRow = await loadSessionOrCleanupStaging(env, msg);
   if (!sessionRow) return;
 
-  const body = await getStagingObjectBody(env, msg.r2Key);
+  const object = await env.SESSION_INGEST_R2.get(msg.r2Key);
+  if (!object) {
+    await releaseReplayableDiffObjects(env, msg);
+    return;
+  }
   const mergedChanges = new Map<string, string | null>();
   const mergedAttentionSignals: AttentionSignal[] = [];
 
@@ -68,7 +72,7 @@ async function processMessage(
     const { accepted, hasReplayableDiffs } = await ingestStagedSessionItems(
       env,
       msg,
-      body,
+      object.body,
       mergedChanges,
       mergedAttentionSignals
     );
@@ -133,17 +137,8 @@ async function loadSessionOrCleanupStaging(
   if (sessionRows[0]) return sessionRows[0];
 
   console.warn('Session no longer exists, cleaning up staging object', { r2Key, sessionId });
-  await env.SESSION_INGEST_R2.delete(r2Key);
+  await deleteStagedObject(env, msg, true);
   return null;
-}
-
-async function getStagingObjectBody(env: Env, r2Key: string): Promise<ReadableStream<Uint8Array>> {
-  const obj = await env.SESSION_INGEST_R2.get(r2Key);
-  if (!obj) {
-    throw new Error(`R2 staging object not found: ${r2Key}`);
-  }
-  // R2 types the body as ReadableStream<any>; staging objects are always byte streams.
-  return obj.body as ReadableStream<Uint8Array>;
 }
 
 async function ingestStagedSessionItems(
@@ -354,7 +349,7 @@ function createIngestChunker(
           ingestVersion,
           ingestedAt,
           r2References,
-          diff?.orgId === null ? 'pending' : undefined
+          diff?.orgId === null ? { uploadKey: r2Key } : undefined
         ),
       'SessionIngestDO.ingest'
     );
@@ -695,20 +690,23 @@ export async function queue(
     } catch (err) {
       if (err instanceof MalformedIngestPayloadError) {
         console.error(
-          'Staged ingest object is not parseable JSON; object removed and message acknowledged',
+          'Staged ingest object is not parseable JSON',
           {
             r2Key: msg.body.r2Key,
             sessionId: msg.body.sessionId,
             error: err.message,
           }
         );
-        await deleteStagedObject(env, msg.body, err.replayableDiffs).catch((error: unknown) => {
-          console.error('Failed to delete malformed staged ingest object', {
+        try {
+          await deleteStagedObject(env, msg.body, err.replayableDiffs);
+          msg.ack();
+        } catch (error) {
+          console.error('Failed to clean up malformed staged ingest object, will retry', {
             r2Key: msg.body.r2Key,
             error: error instanceof Error ? error.message : String(error),
           });
-        });
-        msg.ack();
+          msg.retry({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
+        }
         continue;
       }
 
@@ -735,7 +733,7 @@ const QUEUE_DELIVERY_ATTEMPTS = 4;
 async function abandonPendingDiffProof(env: Env, msg: IngestQueueMessage): Promise<void> {
   await withDORetry(
     () => getSessionIngestDO(env, { kiloUserId: msg.kiloUserId, sessionId: msg.sessionId }),
-    stub => stub.abandonPendingPersonalDiff(),
+    stub => stub.abandonPendingPersonalDiff(msg.r2Key),
     'SessionIngestDO.abandonPendingPersonalDiff'
   ).catch((error: unknown) => {
     console.error('Failed to settle an abandoned diff proof', {
@@ -747,16 +745,13 @@ async function abandonPendingDiffProof(env: Env, msg: IngestQueueMessage): Promi
 
 async function deleteStagedObject(env: Env, msg: IngestQueueMessage, replayableDiffs: boolean) {
   await env.SESSION_INGEST_R2.delete(msg.r2Key);
-  if (replayableDiffs) {
-    await withDORetry(
-      () => getSessionIngestDO(env, { kiloUserId: msg.kiloUserId, sessionId: msg.sessionId }),
-      stub => stub.releaseReplayableDiffObjects(msg.r2Key),
-      'SessionIngestDO.releaseReplayableDiffObjects'
-    ).catch((error: unknown) => {
-      console.error('Failed to release replayable diff objects', {
-        r2Key: msg.r2Key,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
-  }
+  if (replayableDiffs) await releaseReplayableDiffObjects(env, msg);
+}
+
+function releaseReplayableDiffObjects(env: Env, msg: IngestQueueMessage) {
+  return withDORetry(
+    () => getSessionIngestDO(env, { kiloUserId: msg.kiloUserId, sessionId: msg.sessionId }),
+    stub => stub.releaseReplayableDiffObjects(msg.r2Key),
+    'SessionIngestDO.releaseReplayableDiffObjects'
+  );
 }

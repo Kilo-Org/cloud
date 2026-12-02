@@ -24,6 +24,12 @@ import { getWorkOsClient } from '@/lib/workos';
 import type { User } from '@kilocode/db/schema';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import {
+  insertWorkGrantRetirements,
+  workGrantRuntimeKeys,
+  workGrantRuntimeSchema,
+  type WorkGrantRetirement,
+} from '@kilocode/db/unattended-work-grants';
+import {
   createSoftDeletedBlockedReason,
   isSoftDeletedBlockedReason,
 } from '@kilocode/db/user-soft-delete';
@@ -1826,7 +1832,23 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(coding_plan_availability_intents)
     .where(eq(coding_plan_availability_intents.user_id, userId));
-  await tx.delete(agent_configs).where(eq(agent_configs.owned_by_user_id, userId));
+  const ownedAgentConfigs = eq(agent_configs.owned_by_user_id, userId);
+  const rootGrantsKey = workGrantRuntimeKeys.active;
+  const ownedGrants = await tx
+    .select({ roots: sql`${agent_configs.runtime_state} -> ${rootGrantsKey}` })
+    .from(agent_configs)
+    .where(ownedAgentConfigs)
+    .orderBy(agent_configs.id)
+    .for('update');
+  const retirements: WorkGrantRetirement[] = [];
+  for (const { roots } of ownedGrants) {
+    const active = workGrantRuntimeSchema.shape[rootGrantsKey].parse(roots ?? undefined);
+    for (const [target, grantId] of Object.entries(active)) {
+      retirements.push({ target, grant_id: grantId });
+    }
+  }
+  await insertWorkGrantRetirements(tx, retirements);
+  await tx.delete(agent_configs).where(ownedAgentConfigs);
   await deleteAllOwnedByUserIdPages(tx, 'webhook_events', userId, OWNED_BY_USER_DELETE_PAGE_SIZE);
   // No foreign key cascades into the partitioned table, so its rows are deleted here.
   await deleteAllOwnedByUserIdPages(

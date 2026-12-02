@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm';
 import type { getGitLabReviewProjectConfig as GetGitLabReviewProjectConfig } from '@/lib/agent-config/db/agent-configs';
 import { MergeRequestPayloadSchema } from '@/lib/integrations/platforms/gitlab/webhook-schemas';
 import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
+import { softDeleteUser } from '@/lib/user';
 import {
   agent_configs,
   cloud_agent_code_review_attempts as attempts,
@@ -404,6 +405,7 @@ beforeAll(async () => {
     sha: 'fixture-sha-gitlab-ingress',
     web_url: url,
   });
+  const authorizedInstallation = { ...gitlabIntegration, webhook_secret: 'fixture-webhook-secret' };
   const response = await handleMergeRequestCodeReview(
     MergeRequestPayloadSchema.parse({
       object_kind: 'merge_request',
@@ -429,9 +431,9 @@ beforeAll(async () => {
         last_commit: { id: 'fixture-sha-gitlab-ingress', message: 'Fixture' },
       },
     }),
-    gitlabIntegration,
+    authorizedInstallation,
     {
-      integration: { ...gitlabIntegration, webhook_secret: 'fixture-webhook-secret' },
+      integration: authorizedInstallation,
       instanceUrl: gitlabInstance,
       projectId: gitlabProject,
       claimDelivery: async () => true,
@@ -771,6 +773,70 @@ it('preserves an installation root while excluding one repository and allows onl
       .delete(work_grant_root_retirements)
       .where(eq(work_grant_root_retirements.grant_id, githubGrant));
     await db.update(agent_configs).set({ runtime_state: runtime }).where(config);
+  }
+});
+
+it('retires a personal Review grant on account deletion and refuses its old signed link', async () => {
+  const user = await insertTestUser();
+  const integrationId = randomUUID();
+  const configId = randomUUID();
+  const reviewId = randomUUID();
+  const attemptId = randomUUID();
+  const root = `review-installation:${integrationId}`;
+  const retirement = { grant_id: randomUUID(), target: root };
+  const link = {
+    grant_id: retirement.grant_id,
+    root,
+    org: null,
+    target: `review-attempt:${attemptId}`,
+    scope: START,
+  };
+  await db.insert(integrations).values({
+    id: integrationId,
+    owned_by_user_id: user.id,
+    platform: 'gitlab',
+    integration_type: 'oauth',
+    integration_status: 'active',
+    metadata: { gitlab_instance_url: gitlabInstance },
+    repositories: [repository(gitlabProject)],
+  });
+  await db.insert(agent_configs).values({
+    id: configId,
+    owned_by_user_id: user.id,
+    agent_type: 'code_review',
+    platform: 'gitlab',
+    is_enabled: true,
+    created_by: user.id,
+    config: { selected_repository_ids: [gitlabProject] },
+    runtime_state: {
+      uts_work_grants: { [root]: retirement.grant_id },
+      uts_work_grant_integrations: { [root]: integrationId },
+    },
+  });
+  await db.insert(reviews).values(
+    reviewRow(reviewId, 'gitlab', integrationId, gitlabRepositoryId, {
+      owned_by_user_id: user.id,
+      platform_project_id: gitlabProject,
+      status: 'queued',
+      dispatch_reservation_id: 'fixture-account-deletion',
+    })
+  );
+  await db.insert(attempts).values(attemptRow(attemptId, reviewId, 1));
+  try {
+    await expectValid(link);
+    await expectNotFound(retirement);
+
+    await softDeleteUser(user.id);
+
+    const configs = await db.select().from(agent_configs).where(eq(agent_configs.id, configId));
+    expect(configs).toEqual([]);
+    await expectValid(retirement);
+    await expectNotFound(link);
+    await expectValid(gitlabQueued);
+  } finally {
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, retirement.grant_id));
   }
 });
 

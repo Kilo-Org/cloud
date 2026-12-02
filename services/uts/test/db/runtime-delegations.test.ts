@@ -328,6 +328,8 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     sub: account,
     sid: id,
     workflow_root: grant,
+    bot_purpose: 'slack-bot',
+    bot_provider: 'slack',
     target: workspace,
     scope: KILO_GATEWAY_INFERENCE_SCOPE,
     act: { sub: 'cloud-agent-next' },
@@ -348,6 +350,8 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     sub: account,
     sid: id,
     workflow_root: grant,
+    bot_purpose: 'slack-bot',
+    bot_provider: 'slack',
     target: workspace,
     exp: now + 390,
   });
@@ -369,18 +373,30 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   expect((await act(ordinary.id, { operation: 'revoke', botRuntime })).status).toBe(204);
   expect((await act(grant, { operation: 'revoke', botRuntime })).status).toBe(204);
   const otherEnvId = randomUUID();
-  expect(await botRuntime.store.revoke({ environment: 'production', id: otherEnvId })).toEqual({ entries: [] });
-  expect((await register({ jti: otherEnvId, sessionId: `workspace_${otherEnvId}` })).status).toBe(200);
+  expect(await botRuntime.store.revoke({ environment: 'production', id: otherEnvId })).toEqual({
+    entries: [],
+  });
+  expect((await register({ jti: otherEnvId, sessionId: `workspace_${otherEnvId}` })).status).toBe(
+    200
+  );
   expect((await act(stoppedId, { operation: 'revoke', botRuntime })).status).toBe(204);
   await invalidGrant(await act(ordinary.id, { botRuntime }));
   expect(publish).not.toHaveBeenCalled();
-  expect((await owner.query(
-    `SELECT subject_id FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = ANY($1::text[])`,
-    [[ordinary.id, grant, stoppedId, otherEnvId]]
-  )).rows).toEqual([]);
+  expect(
+    (
+      await owner.query(
+        `SELECT subject_id FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = ANY($1::text[])`,
+        [[ordinary.id, grant, stoppedId, otherEnvId]]
+      )
+    ).rows
+  ).toEqual([]);
   await invalidGrant(await register({ jti: stoppedId, sessionId: `workspace_${stoppedId}` }));
-  await owner.query('UPDATE uts.bot_runtime_stops SET expires_at = now() WHERE id = $1', [stoppedId]);
-  expect((await app.query('SELECT * FROM uts.maintain_bot_runtime_delegations()')).rows).toContainEqual({ kind: 'bot_runtime_stops', deleted: 1 });
+  await owner.query('UPDATE uts.bot_runtime_stops SET expires_at = now() WHERE id = $1', [
+    stoppedId,
+  ]);
+  expect(
+    (await app.query('SELECT * FROM uts.maintain_bot_runtime_delegations()')).rows
+  ).toContainEqual({ kind: 'bot_runtime_stops', deleted: 1 });
 
   const oldId = randomUUID();
   expect((await register({ jti: oldId, sessionId: `workspace_${oldId}` })).status).toBe(200);

@@ -4,6 +4,8 @@ import {
   readAutomationRuntimeSource,
   type AutomationRuntimeSource,
   BOT_LAUNCH_PURPOSES,
+  BOT_RUNTIME_PROVIDER_BY_PURPOSE,
+  BotRuntimePurposeSchema,
   BotRuntimeIssueSchema,
   BotRuntimeLinkSchema,
   KILO_GATEWAY_AUDIENCE,
@@ -42,6 +44,7 @@ const Issued = z.object({
   grant_id: z.uuid(),
   subject: z.string(),
   organization_id: z.uuid().nullable(),
+  purpose: z.union([BotRuntimePurposeSchema, z.enum(['security-auto-analysis', 'code-review', 'webhook-trigger'])]),
   token_id: z.uuid(),
   lifetime_seconds: z.number().int().positive(),
 });
@@ -187,6 +190,9 @@ async function botRuntimeToken(
     ...('scope' in link && link.scope === 'cloud-agent-next:webhook.org-bot.execute'
       ? { bot_user: true }
       : {}),
+    ...('rootGrantId' in link
+      ? {}
+      : { bot_purpose: link.purpose, bot_provider: BOT_RUNTIME_PROVIDER_BY_PURPOSE[link.purpose] }),
     target: `workspace_${id}`,
     ...(row.organization_id === null ? {} : { org: row.organization_id }),
     env: runtime.config.environment,

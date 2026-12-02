@@ -69,6 +69,8 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   workflow_grant: z.literal(true).optional(),
   workflow_root: z.uuid().optional(),
   workflow_source: z.uuid().optional(),
+  bot_purpose: z.string().optional(),
+  bot_provider: z.string().optional(),
   sandbox_grant: z.literal(true).optional(),
   target: z.string().min(1).max(512).optional(),
 }).refine(

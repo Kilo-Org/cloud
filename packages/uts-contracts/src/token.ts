@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
-import { UtsWorkGrantTargetSchema } from './work-grants';
+import {
+  BotRuntimeClaimFields,
+  isValidBotRuntimeBinding,
+  UtsWorkGrantTargetSchema,
+} from './work-grants';
 
 /** Design 5.3: a UTS access token lives 10 minutes. */
 export const UTS_ACCESS_TOKEN_LIFETIME_SECONDS = 600;
@@ -82,6 +86,7 @@ export const UtsAccessTokenClaimsSchema = z
     workflow_root: z.uuid().optional(),
     workflow_source: z.uuid().optional(),
     target: UtsWorkGrantTargetSchema.optional(),
+    ...BotRuntimeClaimFields,
   })
   .refine(
     claims => audienceOfScope(claims.scope) === claims.aud,
@@ -107,5 +112,6 @@ export const UtsAccessTokenClaimsSchema = z
         claims.req === 'cloud-agent-next'),
     'a runtime lease names a distinct source and root'
   )
+  .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat');
 export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;

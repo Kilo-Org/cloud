@@ -2906,6 +2906,13 @@
       "when": 1796245650462,
       "tag": "0414_platform_bot_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 415,
+      "version": "7",
+      "when": 1796246715398,
+      "tag": "0415_work_grant_root_retirements",
+      "breakpoints": true
     }
   ]
 }

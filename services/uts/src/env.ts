@@ -183,6 +183,7 @@ export type Env = {
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
   UTS_WORK_SOURCES?: string;
+  UTS_SECURITY_WORK_GRANTS?: string;
   UTS_BOT_RUNTIME_DELEGATIONS?: string;
   UTS_AUTOMATION_RUNTIME_DELEGATIONS?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;

@@ -37,17 +37,48 @@ export const BOT_LAUNCH_PURPOSES = {
   'cloud-agent-next:github-bot.session.launch': 'github-bot',
   'cloud-agent-next:discord.session.launch': 'discord-bot',
 } as const;
+export const BOT_RUNTIME_PROVIDER_BY_PURPOSE = {
+  'slack-bot': 'slack',
+  'github-bot': 'github',
+  'discord-bot': 'discord',
+} as const;
+export const BotRuntimePurposeSchema = z.enum(['slack-bot', 'github-bot', 'discord-bot']);
+export const BotRuntimeClaimFields = {
+  bot_purpose: BotRuntimePurposeSchema.optional(),
+  bot_provider: z.enum(['slack', 'github', 'discord']).optional(),
+};
+
+export function isValidBotRuntimeBinding(claims: {
+  bot_purpose?: z.infer<typeof BotRuntimePurposeSchema> | undefined;
+  bot_provider?: string | undefined;
+  scope: string;
+  req?: string | undefined;
+  workflow_root?: string | undefined;
+  target?: string | undefined;
+}) {
+  if (claims.bot_purpose === undefined) return claims.bot_provider === undefined;
+  return (
+    claims.bot_provider === BOT_RUNTIME_PROVIDER_BY_PURPOSE[claims.bot_purpose] &&
+    claims.scope === 'kilo-gateway:inference' &&
+    claims.req === 'cloud-agent-next' &&
+    claims.workflow_root !== undefined &&
+    BotRuntimeSessionIdSchema.safeParse(claims.target).success
+  );
+}
 export const BotRuntimeLinkSchema = z.strictObject({
   grantId: z.uuid(),
   subject: z.string().min(1).max(255),
-  purpose: z.enum(['slack-bot', 'github-bot', 'discord-bot']),
+  purpose: BotRuntimePurposeSchema,
   target: UtsInstallationTargetSchema,
   organizationId: z.uuid().nullable(),
 });
 export type BotRuntimeLink = z.infer<typeof BotRuntimeLinkSchema>;
 export const BotRuntimeLinkResultSchema = z.strictObject({ valid: z.boolean() });
 export const UtsSecurityConfigTargetSchema = z.templateLiteral(['security-config:', z.uuid()]);
-export const UtsReviewInstallationTargetSchema = z.templateLiteral(['review-installation:', z.uuid()]);
+export const UtsReviewInstallationTargetSchema = z.templateLiteral([
+  'review-installation:',
+  z.uuid(),
+]);
 export const UtsReviewAttemptTargetSchema = z.templateLiteral(['review-attempt:', z.uuid()]);
 
 export const UtsWorkGrantRootTargetSchema = z.union([

@@ -1875,10 +1875,13 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
   });
 
-  it('grants exactly the two account scopes to web under uts in production', () => {
+  it('grants only account import, account read and root revocation to Web under uts', () => {
     const production = policyFor('production', 'web');
     expect(production?.audiences).toContain('uts');
-    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual(ACCOUNT_SCOPES);
+    expect(production?.scopes.filter(scope => scope.startsWith('uts:'))).toEqual([
+      ...ACCOUNT_SCOPES,
+      'uts:work-grant.revoke',
+    ]);
   });
 
   it.each(STS_ENVIRONMENTS)('grants them to web alone in %s', environment => {

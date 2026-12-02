@@ -93,6 +93,7 @@ export type WorkGrantService = {
   store: WorkSources;
   resolvePrincipal: SecurityPrincipalResolver;
   validateLink: WorkGrantLinkValidator;
+  securityEnabled: boolean;
 };
 
 export type WorkGrantLinkValidator = (
@@ -121,6 +122,7 @@ export async function handleWorkSourceDerive(
     callers: ServiceTokenVerifier;
     store: WorkSources;
     validateLink: WorkGrantLinkValidator;
+    securityEnabled: boolean;
   }
 ): Promise<Response> {
   if (request.method !== 'POST') {
@@ -143,6 +145,8 @@ export async function handleWorkSourceDerive(
       rule.environments.includes(environment)
   );
   if (rule === undefined) return jsonResponse({ error: 'insufficient_scope' }, 403);
+  if (rule.purpose === 'security-auto-analysis' && !deps.securityEnabled)
+    return jsonResponse({ error: 'not_found' }, 404);
   const lookup = { environment, actor: caller.workload, rule, grantId: grant_id };
   const invalid = () => oauthError('invalid_grant', 400, 'the root or job is invalid or revoked');
   try {
@@ -180,6 +184,7 @@ export async function exchangeWorkSource(input: {
 }): Promise<Response> {
   const { service, config, actor, rule, grantId, target } = input;
   const invalid = () => oauthError('invalid_grant', 400, 'the work source is invalid or revoked');
+  if (rule.purpose === 'security-auto-analysis' && !service.securityEnabled) return invalid();
   const lookup = { environment: config.environment, actor, rule, grantId, target };
   try {
     let linkValidated = false;
@@ -280,7 +285,10 @@ export async function handleWorkSourceRevoke(
     if (caller.workload === 'web') {
       const root = WorkGrantRootRevokeSchema.safeParse(body.data);
       if (!root.success) return jsonResponse({ error: 'not_found' }, 404);
-      const verified = await deps.validateRootRevocation({ ...root.data, grant_id: root.data.grant_id.toLowerCase() });
+      const verified = await deps.validateRootRevocation({
+        ...root.data,
+        grant_id: root.data.grant_id.toLowerCase(),
+      });
       if (verified === 'unavailable') return temporarilyUnavailable();
       if (verified !== 'valid') return jsonResponse({ error: 'not_found' }, 404);
     }

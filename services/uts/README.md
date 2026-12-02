@@ -682,6 +682,9 @@ A retry after a lost answer republishes the same grant revocation. A browser gra
 use the existing device-revoke route. Enrollment and mint are off until `UTS_WORK_SOURCES=on` in
 the deployed configuration; enable only after the migration, exact STS policies, and paired
 resource checks ship.
+Security Analysis grant issuance also requires `UTS_SECURITY_WORK_GRANTS=on`. Keep it off until
+the alert request itself supplies immutable repository origin evidence. A current installation
+lookup alone cannot identify the original repository of a historical finding.
 
 Bot launch grants are ingress credentials, not runtime tokens. Once Cloud Agent has durably
 reserved the workspace, it can issue a lease through `POST /internal/work-grants/runtime` with

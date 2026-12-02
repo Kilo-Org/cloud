@@ -802,6 +802,14 @@ it('refuses two subjects that claim each other or a plus/dotted alias', async ()
       .update(kilocode_users)
       .set({ google_user_email: 'crossname@gmail.com' })
       .where(eq(kilocode_users.id, ids[1]));
+    await db
+      .update(user_auth_provider)
+      .set({ email: 'cross.name@gmail.com', provider_account_id: 'cross.name@gmail.com' })
+      .where(eq(user_auth_provider.kilo_user_id, ids[0]));
+    await db
+      .update(user_auth_provider)
+      .set({ email: 'crossname@gmail.com', provider_account_id: 'crossname@gmail.com' })
+      .where(eq(user_auth_provider.kilo_user_id, ids[1]));
     const first = await loadUtsAccountSnapshot(ids[0], 'bulk');
     const second = await loadUtsAccountSnapshot(ids[1], 'bulk');
     if (first.outcome !== 'snapshot' || second.outcome !== 'snapshot') throw new Error('fixture');
@@ -817,6 +825,14 @@ it('refuses two subjects that claim each other or a plus/dotted alias', async ()
       .update(kilocode_users)
       .set({ google_user_email: 'aliasbase@gmail.com' })
       .where(eq(kilocode_users.id, ids[1]));
+    await db
+      .update(user_auth_provider)
+      .set({ email: 'alias.base@gmail.com', provider_account_id: 'alias.base@gmail.com' })
+      .where(eq(user_auth_provider.kilo_user_id, ids[0]));
+    await db
+      .update(user_auth_provider)
+      .set({ email: 'aliasbase@gmail.com', provider_account_id: 'aliasbase@gmail.com' })
+      .where(eq(user_auth_provider.kilo_user_id, ids[1]));
     const plain = await loadUtsAccountSnapshot(ids[0], 'bulk');
     const alias = await loadUtsAccountSnapshot(ids[1], 'bulk');
     if (plain.outcome !== 'snapshot' || alias.outcome !== 'snapshot') throw new Error('fixture');

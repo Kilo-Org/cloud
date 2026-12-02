@@ -73,6 +73,40 @@ const NEVER_LIST_CALLS: ReadonlyArray<
       c.organizations.subscription.changeBillingCycle({ organizationId, targetCycle: 'annual' }),
   ],
   [
+    'organizations.billingDetails.get',
+    (c, organizationId) => c.organizations.billingDetails.get({ organizationId }),
+  ],
+  [
+    'organizations.billingDetails.updateCustomer',
+    (c, organizationId) =>
+      c.organizations.billingDetails.updateCustomer({
+        organizationId,
+        name: 'Acme Inc',
+        address: {
+          line1: '1 Main St',
+          line2: '',
+          city: 'Springfield',
+          state: 'CA',
+          postal_code: '90210',
+          country: 'US',
+        },
+      }),
+  ],
+  [
+    'organizations.billingDetails.addTaxId',
+    (c, organizationId) =>
+      c.organizations.billingDetails.addTaxId({
+        organizationId,
+        type: 'eu_vat',
+        value: 'DE123456789',
+      }),
+  ],
+  [
+    'organizations.billingDetails.deleteTaxId',
+    (c, organizationId) =>
+      c.organizations.billingDetails.deleteTaxId({ organizationId, taxId: 'txi_123' }),
+  ],
+  [
     'organizations.kiloPass.createCheckout',
     (c, organizationId) =>
       c.organizations.kiloPass.createCheckout({ organizationId, tier: 'tier_19', allocations: [] }),

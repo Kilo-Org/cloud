@@ -24,6 +24,7 @@ import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
 import { PiggyBank, Bell, Clock } from 'lucide-react';
 import { useExpiringCredits } from './useExpiringCredits';
 import { OrganizationCreditPurchaseHistory } from './OrganizationCreditPurchaseHistory';
+import { OrganizationBillingDetailsCard } from './OrganizationBillingDetailsCard';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 
 type Props = {
@@ -149,6 +150,10 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
             </CardContent>
           </Card>
         )}
+        {canManageOrganizationBilling(role) && (
+          <OrganizationBillingDetailsCard organizationId={organizationId} />
+        )}
+
         {(canManageOrganizationBilling(role) || isKiloAdmin) && (
           <OrganizationCreditPurchaseHistory organizationId={organizationId} />
         )}

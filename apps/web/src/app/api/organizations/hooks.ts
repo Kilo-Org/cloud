@@ -836,3 +836,46 @@ export function useOrganizationDefaults(organizationId?: string) {
     enabled: true,
   });
 }
+
+export function useOrganizationBillingDetails(
+  organizationId: string,
+  options?: { enabled?: boolean }
+) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.billingDetails.get.queryOptions(
+      { organizationId },
+      { enabled: options?.enabled }
+    )
+  );
+}
+
+const useInvalidateOrganizationBillingDetails = () => {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return function (_: unknown, { organizationId }: { organizationId: string }) {
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.billingDetails.get.queryKey({ organizationId }),
+    });
+  };
+};
+
+export function useUpdateOrganizationBillingCustomer() {
+  const trpc = useTRPC();
+  const onSuccess = useInvalidateOrganizationBillingDetails();
+  return useMutation(
+    trpc.organizations.billingDetails.updateCustomer.mutationOptions({ onSuccess })
+  );
+}
+
+export function useAddOrganizationTaxId() {
+  const trpc = useTRPC();
+  const onSuccess = useInvalidateOrganizationBillingDetails();
+  return useMutation(trpc.organizations.billingDetails.addTaxId.mutationOptions({ onSuccess }));
+}
+
+export function useDeleteOrganizationTaxId() {
+  const trpc = useTRPC();
+  const onSuccess = useInvalidateOrganizationBillingDetails();
+  return useMutation(trpc.organizations.billingDetails.deleteTaxId.mutationOptions({ onSuccess }));
+}

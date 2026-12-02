@@ -1,9 +1,9 @@
 import { AccountCheckRequestSchema } from '@kilocode/uts-contracts';
 import { webAuthorityAdmissionEnabled } from './web-authority-admission';
-import type { UtsBulkImportRun } from './account-import-bulk-state';
 
 export type UtsImportScope = { mode: 'all' } | { mode: 'canary'; userId: string };
 export type UtsImportScan = (UtsImportScope | { mode: 'dry-run' }) & { scan: string };
+export type UtsBulkImportRun = { mode: 'dry-run' | 'all'; scan: string };
 export type UtsImportConfig = {
   scan: UtsImportScan | null;
   drain: UtsImportScope | null;

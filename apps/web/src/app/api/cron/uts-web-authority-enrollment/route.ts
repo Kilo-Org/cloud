@@ -17,8 +17,8 @@ const noStore = { 'Cache-Control': 'no-store' };
 export async function POST(request: Request) {
   const cohort = webAuthorityEnrollmentCohort();
   if (!cohort) return new Response(null, { status: 404, headers: noStore });
-  const secret = await readServerSecret('CRON_SECRET').catch(() => '');
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), secret)) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
     return new Response(null, { status: 401, headers: noStore });
   }
   const input = requestSchema.safeParse(await request.json().catch(() => null));

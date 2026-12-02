@@ -10,6 +10,7 @@ import {
   uts_account_import_outbox as outbox,
 } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import type { UtsBulkImportRun } from './account-import-config';
 import type { UtsImportSettlement } from './account-import-outbox';
 import { holdsMatchImportVersions, webAuthorityAdmissionEnabled } from './web-authority-admission';
 
@@ -34,7 +35,6 @@ for (let digit = 1; digit <= 9; digit++) {
   cutLanes.set(`oauth/google:10${digit}`, digit + 11);
 }
 
-export type UtsBulkImportRun = { mode: 'dry-run' | 'all'; scan: string };
 export type UtsBulkRunFence = UtsBulkImportRun & { generation: string; rate: number };
 export type UtsBulkPartition = {
   partition: number;

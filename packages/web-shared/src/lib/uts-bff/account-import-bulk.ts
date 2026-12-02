@@ -5,6 +5,7 @@ import {
   ACCOUNT_IMPORT_BATCH_MAX_BYTES,
   AccountImportRequestSchema,
 } from '@kilocode/uts-contracts';
+import type { UtsBulkImportRun } from './account-import-config';
 import { loadUtsAccountSnapshots } from './account-snapshot';
 import { isDeferredUtsImportSource } from './account-import-source';
 import { createUtsImportContinuityReader } from './account-import-provider-registration';
@@ -20,7 +21,6 @@ import {
   reserveUtsBulkDispatch,
   settleUtsBulkAccounts,
   type UtsBulkClaim,
-  type UtsBulkImportRun,
   type UtsBulkOwner,
   type UtsBulkSettlement,
 } from './account-import-bulk-state';

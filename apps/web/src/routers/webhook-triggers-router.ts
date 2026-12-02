@@ -675,9 +675,10 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
+      if (!input.organizationId) {
+        return { canSetSandboxAllocation: false, sandboxSelection: undefined };
       }
+      await ensureOrganizationAccess(ctx, input.organizationId);
       if (process.env.WEBHOOK_SANDBOX_SELECTION_ISSUER === 'uts') {
         const org = (await assertOrganizationExists(input.organizationId)).toLowerCase();
         const unavailable = () =>

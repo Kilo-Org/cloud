@@ -1076,6 +1076,23 @@ describe('webhook trigger variant inputs', () => {
     });
   });
 
+  it('keeps personal capabilities disabled when the organization issuer is selected', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
+    });
+    try {
+      await expect(createCaller({ user }).capabilities({})).resolves.toEqual({
+        canSetSandboxAllocation: false,
+        sandboxSelection: undefined,
+      });
+      expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+      expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
+    } finally {
+      env.restore();
+    }
+  });
+
   it.each([false, true])('never enables personal selection for is_admin=%s', async is_admin => {
     await expect(createCaller({ user: { ...user, is_admin } }).capabilities({})).resolves.toEqual({
       canSetSandboxAllocation: false,

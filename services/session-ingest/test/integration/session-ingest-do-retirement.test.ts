@@ -220,8 +220,8 @@ async function withRelayFixture(
     web[0].addEventListener('message', event => {
       const payload = JSON.parse(String(event.data));
       if (payload.type !== 'event') return;
-      received.push(payload.data.id);
-      if (payload.data.id === 'done') done.resolve();
+      received.push(payload.data?.id ?? payload.event);
+      if (payload.data?.id === 'done') done.resolve();
     });
     web[0].addEventListener('close', event => {
       close.resolve(event.code);
@@ -392,12 +392,14 @@ it('fits a large ASCII frame and accounts for the actual UTF-8 size of the batch
   });
 });
 
-it('skips a permanently oversized non-approval frame without disconnecting', async () => {
+it('relays bounded question and transcript notices without disconnecting', async () => {
   await withRelayFixture(true, async ({ emit, received, done }) => {
-    await emit('alpha', 'undelivered', undefined, 'message.updated', 'é'.repeat(1024 * 1024));
+    const oversized = 'é'.repeat(1024 * 1024);
+    await emit('alpha', 'question', undefined, 'question.asked', oversized);
+    await emit('alpha', 'part', undefined, 'message.part.updated', oversized);
     await emit('alpha', 'done');
     await done;
-    expect(received).toEqual(['done']);
+    expect(received).toEqual(['question', 'session.transcript.invalidate', 'done']);
   });
 });
 

@@ -76,7 +76,8 @@ export async function userBearerMetadata(env: Env): Promise<Response | null> {
 }
 
 export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
-  const method = route === 'read' || route === 'instances' ? 'GET' : route === 'delete' ? 'DELETE' : 'POST';
+  const method =
+    route === 'read' || route === 'instances' ? 'GET' : route === 'delete' ? 'DELETE' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     const mode = c.env.USER_BEARER_ACCEPT;
     if (route === 'delete' && !deleteScopeEnabled(c.env)) return next();

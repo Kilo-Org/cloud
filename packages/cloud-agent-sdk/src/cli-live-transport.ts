@@ -987,6 +987,17 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
 
         replayCurrentSnapshot(true);
         const offCli = config.userWebConnection.onCliEvent(config.kiloSessionId, msg => {
+          if (msg.event === 'session.transcript.invalidate') {
+            if (msg.sessionId === config.kiloSessionId && !resyncTimer) {
+              // Persistence can lag the live stream. Coalesce invalidations into
+              // a delayed replay without interrupting the current subscription.
+              resyncTimer = setTimeout(() => {
+                resyncTimer = null;
+                replayCurrentSnapshot(false);
+              }, RECONNECT_RESYNC_DELAY_MS);
+            }
+            return;
+          }
           const normalized = normalizeCliEvent(msg.event, msg.data);
           const shouldBufferForSnapshot =
             normalized &&

@@ -4346,6 +4346,54 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     transport.destroy();
   });
 
+  it('recovers an omitted part from history without reconnecting or losing live events', async () => {
+    jest.useFakeTimers();
+    try {
+      const initial = makeLivePage();
+      const part = stubTextPart({
+        id: 'part-omitted',
+        sessionID: KILO_SESSION_ID,
+        messageID: 'msg-omitted',
+        text: 'recovered from history',
+      });
+      const refreshed = {
+        ...initial,
+        messages: [
+          {
+            info: stubUserMessage({ id: part.messageID, sessionID: KILO_SESSION_ID }),
+            parts: [part],
+          },
+        ],
+      };
+      const { transport, userWebConnection, chatEvents, fetchSnapshotPage } = createPageTransport({
+        fetchSnapshotPage: jest
+          .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+          .mockResolvedValueOnce(initial)
+          .mockResolvedValue(refreshed),
+      });
+      transport.connect();
+      await Promise.resolve();
+      userWebConnection.emitCli({
+        sessionId: KILO_SESSION_ID,
+        event: 'session.transcript.invalidate',
+        data: undefined,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
+      expect(chatEvents).toContainEqual(
+        expect.objectContaining({
+          type: 'message.part.updated',
+          part: expect.objectContaining({ id: part.id }),
+        })
+      );
+      emitMessageUpdated(userWebConnection);
+      expect(chatEvents.at(-1)?.type).toBe('message.updated');
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('drains buffered live events only after a successful reconnect page', async () => {
     let resolveReconnectPage: ((page: SessionSnapshotPageOutcome | null) => void) | undefined;
     const initial = makeLivePage({ nextCursor: 'cursor-A' });

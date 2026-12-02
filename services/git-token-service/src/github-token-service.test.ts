@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
@@ -59,7 +60,7 @@ describe('GitHubTokenService', () => {
     vi.mocked(createAppAuth).mockReturnValue(Object.assign(auth, { hook: vi.fn() }));
     const service = new GitHubTokenService({
       GITHUB_APP_ID: 'app-id',
-      GITHUB_APP_PRIVATE_KEY: 'synthetic-key',
+      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
       TOKEN_CACHE: tokenCache,
     } as unknown as CloudflareEnv);
     expect(await service.getTokenForRepo('123', 'repo')).toBe('legacy-token');
@@ -161,7 +162,7 @@ describe('GitHubTokenService', () => {
     vi.mocked(createAppAuth).mockReturnValue(Object.assign(auth, { hook: vi.fn() }));
     const service = new GitHubTokenService({
       GITHUB_APP_ID: 'app-id',
-      GITHUB_APP_PRIVATE_KEY: 'synthetic-key',
+      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
       TOKEN_CACHE: tokenCache,
     } as unknown as CloudflareEnv);
 
@@ -215,7 +216,7 @@ describe('GitHubTokenService', () => {
       });
       const service = new GitHubTokenService({
         GITHUB_LITE_APP_ID: 'lite-app-id',
-        GITHUB_LITE_APP_PRIVATE_KEY: 'synthetic-lite-key',
+        STS: testSts({ GITHUB_LITE_APP_PRIVATE_KEY: 'synthetic-lite-key' }),
       } as CloudflareEnv);
 
       expect(await service.getRepositoryOnlyToken('123', 'repo', 'lite', permissions)).toBe(
@@ -257,7 +258,7 @@ describe('GitHubTokenService', () => {
     const tokenCache = createTokenCache();
     const service = new GitHubTokenService({
       GITHUB_APP_ID: 'app-id',
-      GITHUB_APP_PRIVATE_KEY: 'synthetic-key',
+      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
       TOKEN_CACHE: tokenCache,
     } as unknown as CloudflareEnv);
 
@@ -292,7 +293,7 @@ describe('GitHubTokenService', () => {
       mockGetInstallation.mockResolvedValue({ data: { permissions } });
       const service = new GitHubTokenService({
         GITHUB_APP_ID: 'app-id',
-        GITHUB_APP_PRIVATE_KEY: 'synthetic-key',
+        STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'synthetic-key' }),
       } as CloudflareEnv);
       await expect(
         service.getRepositoryOnlyToken('123', 'repo', 'standard', null)
@@ -323,7 +324,7 @@ describe('GitHubTokenService', () => {
     );
     const service = new GitHubTokenService({
       GITHUB_APP_ID: 'app-id',
-      GITHUB_APP_PRIVATE_KEY: 'private-key',
+      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
       TOKEN_CACHE: tokenCache,
     } as unknown as CloudflareEnv);
     expect(await service.getTokenForRepositoryIds('123', [202, 101, 202])).toBe(
@@ -355,7 +356,7 @@ describe('GitHubTokenService', () => {
     vi.mocked(createAppAuth).mockReturnValue(Object.assign(auth, { hook: vi.fn() }));
     const service = new GitHubTokenService({
       GITHUB_APP_ID: 'app-id',
-      GITHUB_APP_PRIVATE_KEY: 'private-key',
+      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
       TOKEN_CACHE: tokenCache,
     } as unknown as CloudflareEnv);
     const signal = new AbortController().signal;
@@ -387,7 +388,7 @@ describe('GitHubTokenService', () => {
     mockGetInstallation.mockResolvedValue({ data: { account: { login: 'renamed-owner' } } });
     const service = new GitHubTokenService({
       GITHUB_APP_ID: 'app-id',
-      GITHUB_APP_PRIVATE_KEY: 'private-key',
+      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
       TOKEN_CACHE: tokenCache,
     } as unknown as CloudflareEnv) as unknown as RefreshableGitHubTokenService;
 
@@ -412,7 +413,7 @@ describe('GitHubTokenService', () => {
     mockGetInstallation.mockResolvedValue({ data: { account: { login: 'renamed-owner' } } });
     const service = new GitHubTokenService({
       GITHUB_APP_ID: 'app-id',
-      GITHUB_APP_PRIVATE_KEY: 'private-key',
+      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
     } as CloudflareEnv);
     const timeouts = vi.spyOn(AbortSignal, 'timeout');
 
@@ -431,7 +432,7 @@ describe('GitHubTokenService', () => {
     tokenCache.get.mockResolvedValueOnce('2026-01-01T00:00:00.000Z');
     const service = new GitHubTokenService({
       GITHUB_APP_ID: 'app-id',
-      GITHUB_APP_PRIVATE_KEY: 'private-key',
+      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
       TOKEN_CACHE: tokenCache,
     } as unknown as CloudflareEnv) as unknown as RefreshableGitHubTokenService;
 
@@ -452,7 +453,7 @@ describe('GitHubTokenService', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const service = new GitHubTokenService({
       GITHUB_APP_ID: 'app-id',
-      GITHUB_APP_PRIVATE_KEY: 'private-key',
+      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
       TOKEN_CACHE: tokenCache,
     } as unknown as CloudflareEnv) as unknown as RefreshableGitHubTokenService;
 
@@ -478,7 +479,7 @@ describe('GitHubTokenService', () => {
     const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const service = new GitHubTokenService({
       GITHUB_APP_ID: 'app-id',
-      GITHUB_APP_PRIVATE_KEY: 'private-key',
+      STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
     } as CloudflareEnv) as unknown as RefreshableGitHubTokenService;
 
     await expect(service.refreshInstallationAccountLoginIfDue('123')).rejects.toThrow(
@@ -510,7 +511,7 @@ describe('GitHubTokenService', () => {
       const tokenCache = createTokenCache();
       const service = new GitHubTokenService({
         GITHUB_APP_ID: 'app-id',
-        GITHUB_APP_PRIVATE_KEY: 'private-key',
+        STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
         TOKEN_CACHE: tokenCache,
       } as unknown as CloudflareEnv);
 
@@ -558,7 +559,7 @@ describe('GitHubTokenService', () => {
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
       const service = new GitHubTokenService({
         GITHUB_APP_ID: 'app-id',
-        GITHUB_APP_PRIVATE_KEY: 'private-key',
+        STS: testSts({ GITHUB_APP_PRIVATE_KEY: 'private-key' }),
       } as CloudflareEnv);
 
       const error = await service

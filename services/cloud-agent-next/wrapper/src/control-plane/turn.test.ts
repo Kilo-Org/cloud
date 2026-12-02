@@ -4505,6 +4505,196 @@ describe('GitHub review publication recovery', () => {
   });
 });
 
+describe('GitLab review publication recovery', () => {
+  function recoveryWarnings(frames: ControlPlaneWrapperFrame[]) {
+    return eventFrames(frames).filter(
+      event => event.properties.gitLabReviewRecoveryWarning !== undefined
+    );
+  }
+  const gitlabReviewSpec = () =>
+    routeSpec({
+      createdOnPlatform: 'code-review',
+      runtimeIsolation: 'per-session',
+      reviewPublicationTarget: {
+        platform: 'gitlab',
+        projectPath: 'acme/widgets',
+        mergeRequestIid: 7,
+      },
+    });
+  const glabPost = (command: string, exit: number, key: string) => ({
+    activity: {
+      type: 'part' as const,
+      part: {
+        sessionId: KILO_SESSION,
+        messageId: 'msg_assistant',
+        id: 'prt_glab',
+        kind: 'tool' as const,
+        tool: {
+          callId: 'call_glab',
+          name: 'bash',
+          status: 'completed' as const,
+          interactive: false,
+          command,
+          exit,
+        },
+      },
+    },
+    nativeRuntimeId: 'rt',
+    runtimeKey: key,
+  });
+  const assistantActivity = (key: string) => ({
+    activity: {
+      type: 'message' as const,
+      message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' as const },
+    },
+    nativeRuntimeId: 'rt',
+    runtimeKey: key,
+  });
+  /** A true assistant turn: the message, then the text parts the harness streams. */
+  const replayAssistantText = (key: string, texts: string[]) => [
+    assistantActivity(key),
+    ...texts.map((text, index) => ({
+      activity: {
+        type: 'part' as const,
+        part: {
+          sessionId: KILO_SESSION,
+          messageId: 'msg_assistant',
+          id: `prt_text_${index}`,
+          kind: 'text' as const,
+          text,
+        },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: key,
+    })),
+  ];
+
+  it('sends one GitLab nudge with no GitHub wording, then seals on the next close', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toEqual([]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    const nudge = h.client(spec).prompts[1];
+    expect(nudge.prompt).toContain('The turn ended before the review finished');
+    expect(nudge.prompt).not.toContain('code_review_publish_review_summary');
+    expect(nudge.messageId).toMatch(/^msg_/);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(recoveryWarnings(h.frames)).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+        },
+      },
+    ]);
+  });
+
+  it('suppresses the nudge on the canonical prompt here-doc post after a text-only turn', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    for (const activity of replayAssistantText(runtimeKey(spec), [
+      'Publishing the review summary.',
+    ]))
+      h.manager.observeActivity(activity);
+    const post = [
+      'glab api --method POST "projects/acme%2Fwidgets/merge_requests/7/notes" \\',
+      '  -H "Content-Type: application/json" --input - << \'EOF\'',
+      '{"body":"<!-- kilo-review -->\\n## Code Review Summary"}',
+      'EOF',
+    ].join('\n');
+    h.manager.observeActivity(glabPost(post, 0, runtimeKey(spec)));
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(1);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+  });
+
+  it('does not nudge a failed GitLab turn whose text-only output reports no actionable output', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    for (const activity of replayAssistantText(runtimeKey(spec), [
+      'The model reached its output limit. No actionable output was produced.',
+    ]))
+      h.manager.observeActivity(activity);
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(1);
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', lastMessageId: 'm1' }]);
+  });
+
+  it('keeps the nudge when the glab post targets another merge request', async () => {
+    const h = createHarness();
+    const spec = gitlabReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity(assistantActivity(runtimeKey(spec)));
+    h.manager.observeActivity(
+      glabPost(
+        'glab api --method POST projects/acme/widgets/merge_requests/8/notes --input /tmp/n.json',
+        0,
+        runtimeKey(spec)
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+  });
+
+  it.each(['reject', 'timeout'] as const)(
+    'does not retry a failed GitLab recovery: %s',
+    async result => {
+      const h = createHarness();
+      const spec = gitlabReviewSpec();
+      h.registerRoute(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      const submission = Promise.withResolvers<void>();
+      h.client(spec).setPromptImpl(opts =>
+        opts.messageId === 'm1' ? Promise.resolve() : submission.promise
+      );
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(h.client(spec).prompts).toHaveLength(2);
+      if (result === 'reject') submission.reject(new Error('provider response fixture'));
+      else h.fireTimeout(15_000);
+      await settle();
+      expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed', lastMessageId: 'm1' }]);
+      expect(h.client(spec).prompts).toHaveLength(2);
+      expect(recoveryWarnings(h.frames)).toEqual([
+        {
+          type: 'error',
+          properties: {
+            error:
+              result === 'reject'
+                ? 'Review publication recovery submission failed'
+                : 'Review publication recovery submission timed out',
+            fatal: false,
+            gitLabReviewRecoveryWarning:
+              result === 'reject' ? 'submission_rejected' : 'submission_timeout',
+          },
+        },
+      ]);
+    }
+  );
+});
+
 describe('non-interactive review questions', () => {
   it('ignores cancellation aftershocks before a newer review has native execution evidence', async () => {
     const h = createHarness();

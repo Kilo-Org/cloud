@@ -9,7 +9,7 @@
   // (panva/jose#892). The staging block inherits it.
   "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
   "dev": {
-    "port": 8800,
+    "port": 8821,
     "local_protocol": "http",
     "ip": "0.0.0.0",
   },

@@ -87,6 +87,13 @@ export async function webInternalSenderCredential(
       ? { kind: 'ready', header: 'x-internal-api-key', value: secret }
       : unavailable(target, 'secret_missing');
   }
+  return webInternalStsCredential(target, options.tokenWait);
+}
+
+async function webInternalStsCredential(
+  target: ServiceTokenRequest,
+  tokenWait: WebInternalSenderOptions['tokenWait']
+): Promise<WebInternalSenderCredential> {
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return unavailable(target, 'not_ai_gateway');
   // Loaded only under `sts`, so a `legacy` deployment never evaluates the token client, the
   // secrets transport or the Vercel OIDC exchange.
@@ -100,7 +107,6 @@ export async function webInternalSenderCredential(
   }
   const { stsServiceToken, stsTokenFailure } =
     await import('@kilocode/web-shared/lib/sts-service-tokens');
-  const { tokenWait } = options;
   const expired = Promise.withResolvers<null>();
   const timer = setTimeout(() => expired.resolve(null), tokenWait);
   try {

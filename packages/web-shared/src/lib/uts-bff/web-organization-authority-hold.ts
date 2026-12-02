@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash, randomUUID } from 'node:crypto';
-import { and, eq, gt, lte, ne, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, lte, ne, sql } from 'drizzle-orm';
 import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -20,7 +20,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { webAuthorityEnabled } from './web-authority-outbox';
+import { webAuthorityEnabled, acquireWebAuthoritySenderFence } from './web-authority-outbox';
 
 export type { OrganizationAuthorityEffect } from '@kilocode/uts-contracts';
 type Plan = {
@@ -56,10 +56,21 @@ export class WebOrganizationAuthorityHoldUnavailable extends Error {
   }
 }
 
+/**
+ * The version and intent keys are text while the organization row is a UUID, so
+ * the same organization has two spellings on the wire and one in Postgres. Every
+ * hold key is the canonical lowercase form; otherwise an uppercase caller misses
+ * the enrollment row and enqueues under a second key.
+ */
+export function canonicalOrganizationId(id: string): string {
+  return id.toLowerCase();
+}
+
 function orgVersion(id: string) {
   return and(
     eq(uts_web_authority_versions.stream, 'organization'),
-    eq(uts_web_authority_versions.subject, id)
+    eq(uts_web_authority_versions.subject, canonicalOrganizationId(id)),
+    eq(uts_web_authority_versions.deleted, false)
   );
 }
 
@@ -78,6 +89,71 @@ export async function requiresWebOrganizationAuthorityHold(id: string): Promise<
     .from(uts_web_authority_versions)
     .where(orgVersion(id));
   return version?.held === true;
+}
+
+/**
+ * The durable provider binding an organization's authority was last settled
+ * against. SSO writes read it before contacting WorkOS so a provider that was
+ * deleted or recreated cannot be observed as the predecessor of a newer source
+ * version.
+ */
+export async function readOrganizationAuthorityBinding(id: string) {
+  const [row] = await db
+    .select({
+      sourceVersion: uts_web_authority_versions.source_version,
+      workosOrganizationId: uts_web_authority_versions.workos_organization_id,
+    })
+    .from(uts_web_authority_versions)
+    .where(orgVersion(id));
+  return row ?? null;
+}
+
+/** The same binding read under its row lock, for a final transaction. */
+export async function lockOrganizationAuthorityBinding(tx: DrizzleTransaction, id: string) {
+  const [row] = await tx
+    .select({
+      sourceVersion: uts_web_authority_versions.source_version,
+      workosOrganizationId: uts_web_authority_versions.workos_organization_id,
+    })
+    .from(uts_web_authority_versions)
+    .where(orgVersion(id))
+    .for('update');
+  return row ?? null;
+}
+
+/**
+ * Refuses a hierarchy or binding write that would move an enrolled
+ * organization, or a domain inherited from an enrolled old/new root, while UTS
+ * still advertises the previous authority. Enrolled hierarchy changes need a
+ * prepared hold; #13514's writers take the canonical locks but do not reserve
+ * one, so they refuse instead.
+ */
+export async function assertNoHeldOrganizationAuthority(
+  tx: DrizzleTransaction,
+  organizationIds: readonly (string | null | undefined)[]
+): Promise<void> {
+  if (!webAuthorityEnabled()) return;
+  const subjects = [
+    ...new Set(
+      organizationIds
+        .filter((id): id is string => Boolean(id))
+        .map(canonicalOrganizationId)
+    ),
+  ].sort();
+  if (subjects.length === 0) return;
+  const [held] = await tx
+    .select({ subject: uts_web_authority_versions.subject })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, 'organization'),
+        eq(uts_web_authority_versions.hold_required, true),
+        eq(uts_web_authority_versions.deleted, false),
+        inArray(uts_web_authority_versions.subject, subjects)
+      )
+    )
+    .limit(1);
+  if (held) throw new WebOrganizationAuthorityHoldUnavailable();
 }
 
 export function createOrganizationAuthorityHoldTransport(
@@ -137,13 +213,15 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
   if (!enabled() || (send === production && !isProduction()))
     throw new WebOrganizationAuthorityHoldUnavailable();
   const leaseId = randomUUID();
+  const organizationId = canonicalOrganizationId(mutation.organizationId);
   const request = await db.transaction(async tx => {
+    await acquireWebAuthoritySenderFence(tx);
     const plan = await mutation.plan(tx);
     if (plan === null) return null;
     const [version] = await tx
       .select()
       .from(uts_web_authority_versions)
-      .where(orgVersion(mutation.organizationId))
+      .where(orgVersion(organizationId))
       .for('update');
     if (!version?.hold_required || version.deleted)
       throw new WebOrganizationAuthorityHoldUnavailable();
@@ -153,7 +231,7 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
       .where(
         and(
           eq(uts_web_authority_outbox.stream, 'organization'),
-          eq(uts_web_authority_outbox.subject, mutation.organizationId)
+          eq(uts_web_authority_outbox.subject, organizationId)
         )
       )
       .limit(1);
@@ -161,7 +239,7 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
     const request = OrganizationAuthorityHoldRequestSchema.parse({
       action: 'prepare',
       intent_id: randomUUID(),
-      app_organization_id: mutation.organizationId,
+      app_organization_id: organizationId,
       predecessor_version: version.source_version,
       domains: plan.domains,
       effect: plan.effect,
@@ -171,7 +249,7 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
     const result = await tx
       .insert(intents)
       .values({
-        organization_id: mutation.organizationId,
+        organization_id: organizationId,
         intent_id: request.intent_id,
         phase: 'reserved',
         request,
@@ -222,7 +300,7 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
     const [version] = await tx
       .select()
       .from(uts_web_authority_versions)
-      .where(orgVersion(mutation.organizationId))
+      .where(orgVersion(organizationId))
       .for('update');
     if (
       !version?.hold_required ||
@@ -252,7 +330,7 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
         source_version: version.source_version + 1,
         workos_organization_id: result.workosOrganizationId,
       })
-      .where(orgVersion(mutation.organizationId));
+      .where(orgVersion(organizationId));
     await tx.update(intents).set({ phase: 'committed', due_at: changed }).where(owned);
     return result.value;
   });
@@ -304,8 +382,17 @@ export async function drainWebOrganizationAuthorityHold(send = production) {
   const ref = { intent_id: row.intent_id, app_organization_id: row.organization_id };
   const statusRequest = { ...ref, action: 'status' } as const;
   let status = matches(await send(statusRequest), statusRequest);
-  if (!status && !row.batch_digest && row.phase === 'aborted')
-    status = matches(await send(prepared), prepared);
+  if (!status && !row.batch_digest && row.phase === 'aborted') {
+    const again = await send(prepared);
+    status = matches(again, prepared);
+    if (again?.outcome === 'refused' && again.error === 'heartbeat_stale') {
+      // A duplicate prepare is answered from the stored row before freshness is
+      // checked, so this refusal proves the receiver holds no intent. Keeping
+      // the reservation would block renewal forever.
+      const removed = await db.delete(intents).where(owned);
+      return removed.rowCount === 1 ? 'aborted' : 'lost_lease';
+    }
+  }
   if (status && (!row.batch_digest || status.batch_digest === row.batch_digest)) {
     if (status.outcome === 'prepared') {
       const request = OrganizationAuthorityHoldRequestSchema.safeParse(

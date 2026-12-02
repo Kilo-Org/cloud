@@ -74,6 +74,27 @@ export function webAuthorityEnabled(): boolean {
   );
 }
 
+/**
+ * The sender generation shared by the heartbeat renewal, the outbox enqueue and
+ * the hold reservation.
+ *
+ * A writer takes the lock shared and keeps it to commit; renewal takes it
+ * exclusive, so no writer can insert work between the emptiness read and the
+ * heartbeat acceptance. A renewal that already returned false cannot undo a
+ * later accepted one — it never publishes.
+ */
+const senderFenceKey = 'web-uts-authority-sender';
+
+export async function acquireWebAuthoritySenderFence(tx: DrizzleTransaction): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock_shared(hashtextextended(${senderFenceKey}, 0))`
+  );
+}
+
+export async function lockWebAuthoritySenderFence(tx: DrizzleTransaction): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${senderFenceKey}, 0))`);
+}
+
 export function userAuthorityActor(id: string | null | undefined, fallback: string): string {
   return id ? `user:${id}` : `system:${fallback}`;
 }
@@ -221,9 +242,17 @@ export async function captureDeletedUserAuthority(
 async function enqueue(
   tx: DrizzleTransaction,
   stream: 'user' | 'organization',
-  events: readonly AuthorityInput[]
+  input: readonly AuthorityInput[]
 ): Promise<void> {
-  if (events.length === 0) return;
+  if (input.length === 0) return;
+  // The version and outbox keys are text; the organization row and every hold
+  // key use the canonical lowercase spelling, so an uppercase caller cannot
+  // open a second subject beside the enrolled one.
+  const events =
+    stream === 'organization'
+      ? input.map(event => ({ ...event, subject: event.subject.toLowerCase() }))
+      : input;
+  if (webAuthorityEnabled()) await acquireWebAuthoritySenderFence(tx);
   const rows = events.map(event => ({
     ...event,
     terminal:

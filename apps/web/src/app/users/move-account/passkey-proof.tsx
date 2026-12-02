@@ -4,7 +4,13 @@ import { useState, useSyncExternalStore } from 'react';
 import { startAuthentication } from '@simplewebauthn/browser';
 import { Button } from '@/components/ui/button';
 
-export function GuidedPasskeyProof({ flow, previous = false }: { flow?: string; previous?: boolean }) {
+export function GuidedPasskeyProof({
+  flow,
+  previous = false,
+}: {
+  flow?: string;
+  previous?: boolean;
+}) {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const ready = useSyncExternalStore(
@@ -22,9 +28,12 @@ export function GuidedPasskeyProof({ flow, previous = false }: { flow?: string; 
         if (!binding.ok) throw new Error('Browser proof unavailable');
         const query = flow ? `?${new URLSearchParams({ flow })}` : '';
         const endpoint = `/api/auth/guided-migration/previous-passkey${query}`;
-        const post = (body: object) => fetch(endpoint, {
-          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-        });
+        const post = (body: object) =>
+          fetch(endpoint, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          });
         const prepared = await post({ action: 'options' });
         if (!prepared.ok) throw new Error('Passkey unavailable');
         const { challengeId, options } = await prepared.json();

@@ -192,7 +192,6 @@ function acceptsBrowserSessions(): boolean {
   return process.env.KILO_BROWSER_SESSIONS !== 'disabled';
 }
 
-
 type UtsBrowserSessionResolution = {
   auth: GetAuthResponse;
   /** Set only for an authorized session. */
@@ -926,7 +925,11 @@ export async function getUserFromSessionForCredentialIssuance(options?: {
 export async function readLegacyMigrationSession() {
   const requestHeaders = await headers();
   if (authViaTokenFromHeaders(requestHeaders)) return null;
-  const scoped = await resolveScopedBrowserSession({ adminOnly: false }, db, requestHeaders.get('cookie'));
+  const scoped = await resolveScopedBrowserSession(
+    { adminOnly: false },
+    db,
+    requestHeaders.get('cookie')
+  );
   if (scoped === null) return null;
   throwIfSessionCheckUnavailable(scoped.auth);
   if (scoped.family !== 'nextauth' || !scoped.auth.user) return null;
@@ -1516,7 +1519,6 @@ function isNextAuthSessionCookie(name: string): boolean {
   return NEXTAUTH_SESSION_COOKIE_NAMES.some(sessionName => name.startsWith(sessionName));
 }
 
-
 /** The UTS browser session cookie under each environment's name, read here or not. */
 const UTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set(
   (['production', 'staging', 'development'] satisfies UtsEnvironment[]).map(
@@ -1730,7 +1732,6 @@ async function resolveUserFromSession(
     return browserSessionCheckUnavailable(error.retryAfterSeconds);
   }
 }
-
 
 /**
  * Returns the resolved user, or redirects a request that has none to the

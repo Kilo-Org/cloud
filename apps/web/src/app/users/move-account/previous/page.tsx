@@ -9,7 +9,9 @@ import {
   MOVE_ACCOUNT_PATH,
 } from '@/lib/auth/guided-migration-config';
 
-export default async function GuidedPreviousPage({ searchParams }: {
+export default async function GuidedPreviousPage({
+  searchParams,
+}: {
   searchParams: Promise<{ flow?: string; sso?: string }>;
 }) {
   if (guidedMigrationEnvironment() === null) notFound();

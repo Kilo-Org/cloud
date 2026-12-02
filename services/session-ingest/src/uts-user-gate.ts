@@ -1,5 +1,8 @@
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
-import { SESSION_INGEST_LIVE_CONNECT_SCOPE } from '@kilocode/uts-contracts';
+import {
+  SESSION_INGEST_INSTANCES_READ_SCOPE,
+  SESSION_INGEST_LIVE_CONNECT_SCOPE,
+} from '@kilocode/uts-contracts';
 import type { BrowserSessionRecord, RecordCheckResult } from '@kilocode/verify';
 
 import type { Env } from './env';
@@ -12,7 +15,7 @@ import type { Env } from './env';
  * account-wide roster is explicit and revocable through the same `sid`, and no organization token
  * can act for it.
  */
-export type SessionIngestUtsRoute = 'read' | 'write' | 'share' | 'connect';
+export type SessionIngestUtsRoute = 'read' | 'write' | 'share' | 'connect' | 'instances';
 
 export const userGate = createUtsUserGate<SessionIngestUtsRoute>({
   audience: 'session-ingest',
@@ -22,6 +25,11 @@ export const userGate = createUtsUserGate<SessionIngestUtsRoute>({
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
     connect: {
       scope: SESSION_INGEST_LIVE_CONNECT_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
+    instances: {
+      scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
       requiresSession: true,
       org: 'forbidden',
     },

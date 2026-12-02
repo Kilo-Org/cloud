@@ -164,6 +164,7 @@ app.on(
 // The account-wide relay ticket mint: a UTS `live.connect` grant, personal by construction.
 app.on('POST', '/api/user/web-ticket', selectUtsUserRoute('connect'));
 app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
+app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
 app.on(
   'POST',
   '/api/session/:sessionId/rename-notify',

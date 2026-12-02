@@ -62,7 +62,13 @@ import { identityStoreGuidedSignIn } from '../signin/guided-store';
 import { withIdentityStore } from '../db/client';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
-import { messagePage, passkeysPage, signInPage, staffStepUpPage, unavailablePage } from '../signin/pages';
+import {
+  messagePage,
+  passkeysPage,
+  signInPage,
+  staffStepUpPage,
+  unavailablePage,
+} from '../signin/pages';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../signin/passkey/ceremonies';
 import { logMisconfigured, signInConfigFor } from '../signin/providers/config';
 import { handleProviderRequest } from '../signin/providers/routes';
@@ -81,7 +87,7 @@ import {
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { type SignerAccess, signerAccess } from '../token/mint';
-import { classifyFailure, temporarilyUnavailable } from './errors';
+import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
 import { handleRevoke } from './revoke';
@@ -336,17 +342,25 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
 
 async function handleStaffStepUpPage(request: Request, deps: SignInDeps): Promise<Response | null> {
   if (deps.config.staffCompany === undefined) return null;
-  if (request.method !== 'GET') return oauthError('invalid_request', 405, 'use GET', { Allow: 'GET' });
+  if (request.method !== 'GET')
+    return oauthError('invalid_request', 405, 'use GET', { Allow: 'GET' });
   const client = firstPartyClient(KILO_WEB_CLIENT_ID);
-  const callback = client?.kind === 'confidential_web'
-    ? client.redirectUris[deps.config.environment][0]
-    : undefined;
+  const callback =
+    client?.kind === 'confidential_web'
+      ? client.redirectUris[deps.config.environment][0]
+      : undefined;
   if (callback === undefined) return unavailablePage(false);
   try {
     const session = await requestSession(request, deps);
-    return session?.amr.includes('sso') && !session.amr.includes('legacy_session')
-      ? staffStepUpPage(deps.config.relyingParty.rpId, new URL('/admin', callback).href)
-      : signInPage(signInChoices(deps.methods, UTS_STAFF_STEP_UP_PAGE_PATH));
+    if (
+      new URL(request.url).searchParams.get('reauth') !== '1' &&
+      session?.amr.includes('sso') &&
+      !session.amr.includes('legacy_session') &&
+      session.authTime.getTime() > Date.now() - 12 * 60 * 60 * 1000
+    ) {
+      return staffStepUpPage(deps.config.relyingParty.rpId, new URL('/admin', callback).href);
+    }
+    return signInPage(signInChoices(deps.methods, UTS_STAFF_STEP_UP_PAGE_PATH));
   } catch (error) {
     return unavailablePage(classifyFailure(error, 'staff_step_up_page') === 'retryable');
   }

@@ -1,3 +1,5 @@
+SET LOCAL ROLE uts_owner;
+
 -- Staff grants are issuer records, not OAuth scopes or bearer tokens. The BFF can
 -- obtain one only with its current browser handle and a fresh client assertion.
 CREATE FUNCTION uts.issue_web_staff_grant(

@@ -4,6 +4,7 @@ import {
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
   BrowserSessionTokenSchema,
+  BrowserStaffGrantSchema,
   DeviceRevokeSchema,
   LegacyBridgeGrantSchema,
   KILO_WEB_RECOVERY_REQUEST_TYP,
@@ -714,6 +715,44 @@ describe('browser-session API', () => {
     );
     expect(await errorOf(response)).toBe('invalid_client');
     expect(sessions.calls).toEqual([]);
+  });
+
+  it('serves staff grants only to a client assertion for the staff endpoint', async () => {
+    const grantId = crypto.randomUUID();
+    const sessions = fakeSessions({
+      issueStaffGrant: async () => ({
+        outcome: 'issued',
+        subject: SUBJECT,
+        sessionId: SESSION_ID,
+        grantId,
+        expiresAt: new Date(Date.now() + 60_000),
+      }),
+    });
+    const web = webDeps(sessions, {
+      config: { ...config, staffCompany: { connection: 'conn_Company', organization: 'org_Company' } },
+    });
+    const clientIp = '192.0.2.4';
+    const rejected = await call(
+      formRequest(path('staff-grant'), await fields('token', { client_ip: clientIp })),
+      web
+    );
+    expect(await errorOf(rejected)).toBe('invalid_client');
+    const disabled = await call(
+      formRequest(path('staff-grant'), await fields('staff-grant', { client_ip: clientIp })),
+      webDeps(sessions)
+    );
+    expect(disabled.status).toBe(503);
+    expect(sessions.calls).toEqual([]);
+    const granted = await call(
+      formRequest(path('staff-grant'), await fields('staff-grant', { client_ip: clientIp })),
+      web
+    );
+    expect(granted.headers.get('cache-control')).toBe('no-store');
+    expect(BrowserStaffGrantSchema.parse(await granted.json())).toMatchObject({
+      grant_id: grantId,
+      subject: SUBJECT,
+      session_id: SESSION_ID,
+    });
   });
 
   it('mints one token for one registered scope and its exact resource origin', async () => {

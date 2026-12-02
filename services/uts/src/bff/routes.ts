@@ -154,11 +154,11 @@ async function serve(
     }
     case UTS_BROWSER_STAFF_GRANT_PATH: {
       const company = deps.config.staffCompany;
-      if (!company) return oauthError('access_denied', 403, 'staff issuance is unavailable');
+      if (!company) return temporarilyUnavailable();
       const ipParam = params.one('client_ip');
-      const ip = z.union([z.ipv4(), z.ipv6()]).safeParse(
-        ipParam.status === 'present' ? ipParam.value : null
-      );
+      const ip = z
+        .union([z.ipv4(), z.ipv6()])
+        .safeParse(ipParam.status === 'present' ? ipParam.value : null);
       if (!ip.success) return oauthError('invalid_request', 400, 'client_ip is required once');
       const result = await deps.sessions(sessions =>
         sessions.issueStaffGrant({ ...input, ...company, ip: ip.data })
@@ -167,12 +167,15 @@ async function serve(
         return oauthError('access_denied', 403, 'staff proof is required');
       }
       if (result.outcome !== 'issued') return refusal(result.outcome);
-      return jsonResponse({
-        subject: result.subject,
-        session_id: result.sessionId,
-        grant_id: result.grantId,
-        expires_at: Math.floor(result.expiresAt.getTime() / 1000),
-      }, 200);
+      return jsonResponse(
+        {
+          subject: result.subject,
+          session_id: result.sessionId,
+          grant_id: result.grantId,
+          expires_at: Math.floor(result.expiresAt.getTime() / 1000),
+        },
+        200
+      );
     }
     case UTS_BROWSER_SESSION_TOKEN_PATH:
       return await mintSessionToken(params, deps, input);

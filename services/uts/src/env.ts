@@ -260,8 +260,10 @@ export function readConfig(env: Env): UtsConfig {
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
-    ...(connection && /^conn_[A-Za-z0-9]+$/.test(connection) &&
-    organization && /^org_[A-Za-z0-9]+$/.test(organization)
+    ...(connection &&
+    /^conn_[A-Za-z0-9]+$/.test(connection) &&
+    organization &&
+    /^org_[A-Za-z0-9]+$/.test(organization)
       ? { staffCompany: { connection, organization } }
       : {}),
     ...(env.UTS_GUIDED_ACCOUNT_MIGRATION === 'on'

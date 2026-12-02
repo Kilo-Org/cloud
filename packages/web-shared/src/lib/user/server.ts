@@ -1037,7 +1037,11 @@ export async function getUserFromSessionForStepUp(): Promise<GetAuthResponse> {
     proof: { kind: 'bootstrap' },
   });
   if (!admitted.ok) return staffRefusalAuthFailure(admitted.refusal, result);
-  return { ...result, user: admitted.admission.user, credential: result.browserSessionFamily === 'uts' ? 'uts_session' : 'session' };
+  return {
+    ...result,
+    user: admitted.admission.user,
+    credential: result.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
+  };
 }
 
 /**

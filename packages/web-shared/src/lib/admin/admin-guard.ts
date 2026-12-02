@@ -167,7 +167,8 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
       pepper: current.web_session_pepper ?? null,
     });
     if (grant.kind === 'denied') return refused({ kind: 'uts_session', proofUrl: grant.proofUrl });
-    if (grant.kind === 'unavailable') return refused({ kind: 'staff_unavailable', retryAfterSeconds: grant.retryAfterSeconds });
+    if (grant.kind === 'unavailable')
+      return refused({ kind: 'staff_unavailable', retryAfterSeconds: grant.retryAfterSeconds });
   }
 
   const { proof } = request;

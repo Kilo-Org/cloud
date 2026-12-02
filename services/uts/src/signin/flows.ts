@@ -5,6 +5,7 @@ import {
   UTS_OAUTH_PROVIDERS,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_SIGNED_IN_PATH,
+  UTS_STAFF_STEP_UP_PAGE_PATH,
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -100,6 +101,7 @@ const RETURN_PATHS = new Set([
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_SIGNED_IN_PATH,
+  UTS_STAFF_STEP_UP_PAGE_PATH,
 ]);
 const MAX_RETURN_LENGTH = 4096;
 

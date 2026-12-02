@@ -791,21 +791,30 @@ describe('the step-up mirror', () => {
 });
 
 describe('staff grants', () => {
-  async function staffSession(options: {
-    methods?: readonly string[];
-    connection?: string;
-    organization?: string;
-    ssoAge?: number;
-    passkeyAge?: number;
-    otherSessionProof?: boolean;
-  } = {}) {
+  async function staffSession(
+    options: {
+      methods?: readonly string[];
+      connection?: string;
+      organization?: string;
+      ssoAge?: number;
+      passkeyAge?: number;
+      otherSessionProof?: boolean;
+    } = {}
+  ) {
     const { accountId, handle, sessionId } = await webSession();
+    const methods = options.methods ?? ['sso'];
+    const sso = methods.includes('sso');
     await owner.query(
       `UPDATE uts.browser_sessions SET amr = $2, handle_amr = $2,
          sso_connection_id = $3, sso_organization_id = $4,
          auth_time = now() - ($5 * interval '1 second') WHERE id = $1`,
-      [sessionId, options.methods ?? ['sso'], options.connection ?? 'conn_Company',
-       options.organization ?? 'org_Company', options.ssoAge ?? 1200]
+      [
+        sessionId,
+        methods,
+        sso ? (options.connection ?? 'conn_Company') : null,
+        sso ? (options.organization ?? 'org_Company') : null,
+        options.ssoAge ?? 1200,
+      ]
     );
     if (options.passkeyAge !== undefined) {
       const proofSession = options.otherSessionProof
@@ -826,9 +835,13 @@ describe('staff grants', () => {
         [accountId, proofSession, passkey.rows[0].id, options.passkeyAge]
       );
     }
-    const issue = (ip = '192.0.2.4') => sessions.issueStaffGrant({
-      ...handleInput(handle), connection: 'conn_Company', organization: 'org_Company', ip,
-    });
+    const issue = (ip = '192.0.2.4') =>
+      sessions.issueStaffGrant({
+        ...handleInput(handle),
+        connection: 'conn_Company',
+        organization: 'org_Company',
+        ip,
+      });
     return { issue, accountId, sessionId, handle };
   }
 

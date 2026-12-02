@@ -77,7 +77,6 @@ function setupWith(mintAccountTokenWithDeadline: jest.Mock) {
       touchSession: unused,
       mintAccountToken: unused,
       mintAccountTokenWithDeadline,
-      readSession: unused,
       endSession: unused,
     },
   };
@@ -146,8 +145,7 @@ it.each([undefined, crypto.randomUUID()])(
 
     await expect(mintBrowserResourceToken(INPUT)).resolves.toMatchObject({
       kind: 'refused',
-      reason: 'unavailable',
-      retryAfterSeconds: 5,
+      reason: 'no_session',
     });
   }
 );

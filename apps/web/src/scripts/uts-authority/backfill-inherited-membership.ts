@@ -15,7 +15,7 @@
  * membership event is still dead-lettered, so a subject imported after the sweep is reconciled
  * before rollout rather than left without a child role.
  */
-import { and, eq, isNotNull, sql } from 'drizzle-orm';
+import { eq, isNotNull, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { uts_web_authority_outbox } from '@kilocode/db/schema';
 import {

@@ -324,38 +324,43 @@ export function createKiloWebClient(config: {
     return SessionHandleSchema.safeParse(handle).success ? run() : { kind: 'invalid_session' };
   }
 
+  async function requestAccountToken(
+    handle: string,
+    target: AccountTokenTarget,
+    includeSessionDeadline: boolean
+  ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>> {
+    // The one resource indicator a scope may name: its audience's service origin here.
+    const resource = resourceOriginOf(config.environment, audienceOfScope(target.scope));
+    if (resource === null) {
+      return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
+    }
+    const answer = await call(
+      UTS_BROWSER_SESSION_TOKEN_PATH,
+      {
+        session_handle: handle,
+        ...(includeSessionDeadline ? { [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true' } : {}),
+        scope: target.scope,
+        resource,
+        ...(target.org === undefined ? {} : { org: target.org }),
+      },
+      includeSessionDeadline ? BrowserMintResponseSchema : BrowserSessionTokenSchema
+    );
+    if (answer.kind !== 'ok') return answer;
+    return answer.value.scope === target.scope
+      ? {
+          kind: 'ok',
+          value: {
+            token: answer.value.access_token,
+            sessionDeadline: answer.value.session_deadline ?? null,
+          },
+        }
+      : malformed();
+  }
+
   const mintAccountTokenWithDeadline: KiloWebClient['mintAccountTokenWithDeadline'] = (
     handle,
     target
-  ) =>
-    onHandle(handle, async () => {
-      // The one resource indicator a scope may name: its audience's service origin here.
-      const resource = resourceOriginOf(config.environment, audienceOfScope(target.scope));
-      if (resource === null) {
-        return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
-      }
-      const answer = await call(
-        UTS_BROWSER_SESSION_TOKEN_PATH,
-        {
-          session_handle: handle,
-          [UTS_BROWSER_SESSION_DEADLINE_PARAM]: 'true',
-          scope: target.scope,
-          resource,
-          ...(target.org === undefined ? {} : { org: target.org }),
-        },
-        BrowserMintResponseSchema
-      );
-      if (answer.kind !== 'ok') return answer;
-      return answer.value.scope === target.scope
-        ? {
-            kind: 'ok',
-            value: {
-              token: answer.value.access_token,
-              sessionDeadline: answer.value.session_deadline ?? null,
-            },
-          }
-        : malformed();
-    });
+  ) => onHandle(handle, () => requestAccountToken(handle, target, true));
 
   return {
     async signRecoveryRequest(input) {
@@ -430,10 +435,11 @@ export function createKiloWebClient(config: {
           : malformed();
       }),
 
-    mintAccountToken: async (handle, target) => {
-      const minted = await mintAccountTokenWithDeadline(handle, target);
-      return minted.kind === 'ok' ? { kind: 'ok', value: minted.value.token } : minted;
-    },
+    mintAccountToken: (handle, target) =>
+      onHandle(handle, async () => {
+        const minted = await requestAccountToken(handle, target, false);
+        return minted.kind === 'ok' ? { kind: 'ok', value: minted.value.token } : minted;
+      }),
 
     mintAccountTokenWithDeadline,
 

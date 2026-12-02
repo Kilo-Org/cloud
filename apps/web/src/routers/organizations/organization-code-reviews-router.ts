@@ -781,7 +781,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 );
                 const { result, updatedWebhooks } = await syncWebhooksForRepositories(
                   accessToken,
-                  webhookSecret,
+                  { secret: webhookSecret, integrationId: integration.id },
                   selectedRepositoryIds,
                   previousSelectedRepositoryIds,
                   configuredWebhooks,
@@ -1138,7 +1138,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
                 );
                 const { result, updatedWebhooks } = await syncWebhooksForRepositories(
                   accessToken,
-                  webhookSecret,
+                  { secret: webhookSecret, integrationId: integration.id },
                   selectedRepositoryIds,
                   previousSelectedRepositoryIds,
                   configuredWebhooks,
@@ -1444,7 +1444,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         // webhook in place with the new secret — nothing is deleted.
         const syncOutcome = await syncWebhooksForRepositories(
           accessToken,
-          newSecret,
+          { secret: newSecret, integrationId: integration.id },
           configuredRepoIds,
           [],
           configuredWebhooks,

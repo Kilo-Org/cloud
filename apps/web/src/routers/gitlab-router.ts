@@ -302,7 +302,7 @@ export const gitlabRouter = createTRPCRouter({
       // UPDATED in place with the new secret (nothing is deleted).
       const syncOutcome = await syncWebhooksForRepositories(
         accessToken,
-        newSecret,
+        { secret: newSecret, integrationId: integration.id },
         configuredRepoIds,
         [],
         configuredWebhooks,

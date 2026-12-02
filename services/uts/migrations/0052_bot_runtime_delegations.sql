@@ -16,6 +16,14 @@ CREATE TABLE uts.bot_runtime_delegations (
 CREATE INDEX bot_runtime_delegations_work_grant_idx ON uts.bot_runtime_delegations (work_grant_id);
 CREATE INDEX bot_runtime_delegations_deadline_idx ON uts.bot_runtime_delegations (deadline);
 
+CREATE TABLE uts.bot_runtime_stops (
+  environment text NOT NULL CHECK (environment IN ('production', 'development')),
+  id uuid NOT NULL,
+  expires_at timestamptz NOT NULL,
+  PRIMARY KEY (environment, id)
+);
+CREATE INDEX bot_runtime_stops_expires_idx ON uts.bot_runtime_stops (expires_at);
+
 CREATE FUNCTION uts.bot_runtime_source(p_environment text, p_grant uuid, p_launch_scope text)
 RETURNS TABLE (subject text, organization_id uuid, purpose text, target text)
 LANGUAGE plpgsql
@@ -76,7 +84,10 @@ BEGIN
   END IF;
   IF p_id = p_grant OR p_deadline <= clock_timestamp() OR uts.subject_revoked_since(p_subject, p_issued_at)
     OR EXISTS (SELECT FROM uts.runtime_delegation_revoked_keys WHERE kid = p_kid)
-    OR EXISTS (SELECT FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = p_id::text)
+    OR EXISTS (
+      SELECT FROM uts.bot_runtime_stops
+      WHERE environment = p_environment AND id = p_id AND expires_at > clock_timestamp()
+    )
     OR NOT EXISTS (
       SELECT FROM uts.bot_runtime_source(p_environment, p_grant, p_scope) AS source
       WHERE source.subject = p_subject AND source.target = p_target
@@ -109,6 +120,8 @@ SET search_path = pg_catalog, pg_temp
 AS $$
   SELECT lease.work_grant_id, source.subject, source.organization_id, source.purpose, source.target
   FROM uts.bot_runtime_delegations AS lease
+  JOIN uts.runtime_delegation_pepper_generations AS pepper
+    ON pepper.environment = lease.environment AND pepper.generation = lease.pepper_generation
   CROSS JOIN LATERAL uts.bot_runtime_source(p_environment, lease.work_grant_id, lease.launch_scope) AS source
   WHERE lease.id = p_id AND lease.environment = p_environment
     AND lease.revoked_at IS NULL AND lease.deadline > clock_timestamp()
@@ -171,9 +184,18 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtextextended('bot_runtime:' || p_environment || ':' || p_id::text, 0));
   UPDATE uts.bot_runtime_delegations SET revoked_at = now()
   WHERE id = p_id AND environment = p_environment AND revoked_at IS NULL;
-  INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
-  VALUES ('workflow_grant', p_id::text, now() + interval '20 minutes')
-  ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING;
+  IF FOUND THEN
+    INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+    VALUES ('workflow_grant', p_id::text, now() + interval '20 minutes')
+    ON CONFLICT ON CONSTRAINT revocations_kind_subject_key DO NOTHING;
+  ELSIF NOT EXISTS (
+    SELECT FROM uts.bot_runtime_delegations WHERE id = p_id AND environment = p_environment
+  ) THEN
+    INSERT INTO uts.bot_runtime_stops (environment, id, expires_at)
+    VALUES (p_environment, p_id, now() + interval '20 minutes')
+    ON CONFLICT (environment, id) DO NOTHING;
+    RETURN '[]'::jsonb;
+  END IF;
   RETURN uts.live_feed_entries('workflow_grant', ARRAY[p_id::text]);
 END
 $$;
@@ -187,8 +209,16 @@ AS $$
     ORDER BY deadline LIMIT 5000 FOR UPDATE SKIP LOCKED
   ), cleared AS (
     DELETE FROM uts.bot_runtime_delegations AS lease USING expired WHERE lease.id = expired.id RETURNING 1
+  ), expired_stops AS (
+    SELECT environment, id FROM uts.bot_runtime_stops WHERE expires_at <= now()
+    ORDER BY expires_at LIMIT 5000 FOR UPDATE SKIP LOCKED
+  ), cleared_stops AS (
+    DELETE FROM uts.bot_runtime_stops AS stop USING expired_stops
+    WHERE stop.environment = expired_stops.environment AND stop.id = expired_stops.id RETURNING 1
   )
-  SELECT 'bot_runtime_delegations'::text, count(*)::integer FROM cleared;
+  SELECT 'bot_runtime_delegations'::text, count(*)::integer FROM cleared
+  UNION ALL
+  SELECT 'bot_runtime_stops'::text, count(*)::integer FROM cleared_stops;
 $$;
 
 REVOKE ALL ON FUNCTION uts.bot_runtime_source(text, uuid, text),

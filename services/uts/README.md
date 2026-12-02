@@ -659,8 +659,8 @@ Unattended Security Analysis and Code Review enroll a root on configuration or i
 enablement. Security targets are `security-config:<config UUID>` →
 `finding:<finding UUID>:<attempt digest>`, with a lowercase SHA-256 hex digest of the current
 random queue claim. A retry changes the attempt target; never send the claim itself.
-Review targets are `review-installation:<integration UUID>:<provider repository ID>` →
-`review-attempt:<attempt UUID>`. The enrolled root cannot mint. The exact workload sends
+Review targets are `review-installation:<integration UUID>` → `review-attempt:<attempt UUID>`.
+Each review child resolves its immutable repository identity from the persisted attempt. The enrolled root cannot mint. The exact workload sends
 `{grant_id,target,scope}` to `POST /internal/work-grants/derive` with `uts:work-grant.derive`;
 UTS checks the current Web job link and returns one revocable child ID for that job and scope.
 The child cannot derive another grant, and a receiver checks revocation of both its `sid` and
@@ -676,6 +676,8 @@ an eligible work source.
 
 `POST /internal/work-grants/revoke` accepts `{grant_id,target}` from the same actor with STS
 `uts:work-grant.revoke`. A matching revoke returns `204` after publication to the revocation feed.
+Web can also revoke a Security Analysis or Code Review root when the consent setter has persisted
+that exact grant and target for retirement. Web cannot revoke a child on this route.
 A retry after a lost answer republishes the same grant revocation. A browser grant owner can also
 use the existing device-revoke route. Enrollment and mint are off until `UTS_WORK_SOURCES=on` in
 the deployed configuration; enable only after the migration, exact STS policies, and paired

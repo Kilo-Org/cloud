@@ -2229,7 +2229,7 @@ describe('review agent config REVIEW.md setting', () => {
 
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202, 303],
       [101, 202],
       {},
@@ -2551,7 +2551,7 @@ describe('review agent config REVIEW.md setting', () => {
     // sync runs for the selection the client sent.
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202],
       [],
       {},
@@ -4097,7 +4097,7 @@ describe('personalReviewAgent.patchReviewConfig', () => {
 
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202, 303],
       [101, 202],
       {},
@@ -4313,7 +4313,7 @@ describe('personalReviewAgent.patchReviewConfig', () => {
 
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202, 303],
       [101, 202],
       {},
@@ -4548,7 +4548,7 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-access-token',
-      result.webhookSecret,
+      { secret: result.webhookSecret, integrationId: expect.any(String) },
       [101, 202],
       [],
       configured,
@@ -4615,7 +4615,7 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-access-token',
-      result.webhookSecret,
+      { secret: result.webhookSecret, integrationId: expect.any(String) },
       [1],
       [],
       configuredSelf,

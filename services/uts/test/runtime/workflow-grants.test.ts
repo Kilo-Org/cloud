@@ -239,7 +239,7 @@ describe('POST /account/workflow-grants', () => {
     await expect(
       call({
         scope: 'cloud-agent-next:review-session.start',
-        target: `review-installation:${crypto.randomUUID()}:123`,
+        target: `review-installation:${crypto.randomUUID()}`,
       })
     ).resolves.toMatchObject({ status: 404 });
   });

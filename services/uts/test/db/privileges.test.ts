@@ -90,6 +90,7 @@ const FUNCTION_ONLY_TABLES = [
   'code_attestations',
   'runtime_delegations',
   'bot_runtime_delegations',
+  'bot_runtime_stops',
   'runtime_delegation_pepper_generations',
   'runtime_delegation_revoked_keys',
 ];

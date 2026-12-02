@@ -6731,8 +6731,8 @@ export const cloud_agent_code_reviews = pgTable(
     platform_project_id: integer(),
 
     // Immutable provider repository identity: GitHub numeric repository ID,
-    // GitLab numeric project ID, or Bitbucket repository UUID, as a decimal or
-    // canonical string. Null on legacy rows and on rows whose ingress could not
+    // instance-qualified GitLab project ID, or Bitbucket repository UUID.
+    // Null on legacy rows and on rows whose ingress could not
     // establish it; such rows are ineligible for name-independent grants.
     provider_repository_id: text(),
 
@@ -8613,7 +8613,7 @@ export const security_findings = pgTable(
     analysis: jsonb().$type<SecurityFindingAnalysis>(),
 
     // Raw data for debugging/future use
-    raw_data: jsonb().$type<DependabotAlertRaw>(),
+    raw_data: jsonb().$type<DependabotAlertRaw & { github_repository_id?: number }>(),
 
     // Timestamps
     first_detected_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),

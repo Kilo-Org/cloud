@@ -53,14 +53,8 @@ const ReplicaSweepBindingsSchema = z
   .pipe(z.array(z.string().regex(/^LEASE_SWEEP_[A-Z0-9_]{1,40}$/)))
   .refine(names => new Set(names).size === names.length, { message: 'a binding is listed twice' });
 
-/**
- * The version (the JWS `kid`) of the key that signs `/.well-known/jwks-snapshot`. Empty or absent:
- * this environment serves no snapshot (the route answers 404).
- */
-const JwksSnapshotKeyVersionSchema = z.union([
-  z.literal(''),
-  z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
-]);
+/** The non-empty JWS `kid` of the key that signs `/.well-known/jwks-snapshot`. */
+export const JwksSnapshotKeyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 
 /** Every plain var STS reads; each deployed block of `wrangler.jsonc` sets all of them (repo check). */
 export const EnvVarsSchema = z.object({
@@ -85,7 +79,7 @@ export const EnvVarsSchema = z.object({
   LEASE_REPLICA_SWEEP_BINDINGS: ReplicaSweepBindingsSchema,
   MIGRATION_PROXY_AUDIENCE: MigrationProxyAudienceSchema,
   /** Empty or absent: this environment serves no signed key-set snapshot. */
-  JWKS_SNAPSHOT_KEY_VERSION: JwksSnapshotKeyVersionSchema.optional(),
+  JWKS_SNAPSHOT_KEY_VERSION: z.union([z.literal(''), JwksSnapshotKeyVersionSchema]).optional(),
   JWKS_SNAPSHOT_SIGNER: z.enum(['worker', 'key-set']).default('worker'),
   JWKS_SNAPSHOT_PUBLIC_KEY: z
     .string()

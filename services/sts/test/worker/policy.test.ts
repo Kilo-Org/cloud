@@ -230,6 +230,7 @@ const WEB_PRODUCTION_SCOPES = [
   'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts:work-grant.revoke',
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -1817,7 +1818,7 @@ describe('the shipped kilo-mcp policy', () => {
   });
 
   it.each(STS_ENVIRONMENTS)(
-    'admits exchange only from the exact enrolled Workers in %s',
+    'limits STS exchange enrollment to the exact Workers in %s; UTS admission is separate',
     environment => {
       const exchangeCallers = policyIndex
         .forEnvironment(environment)
@@ -1841,7 +1842,7 @@ describe('the shipped kilo-mcp policy', () => {
         .filter(policy => policy.scopes.includes('uts:work-grant.revoke'))
         .map(policy => policy.workload)
         .sort()
-    ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS].sort() : []);
+    ).toEqual(environment === 'production' ? [...WORKFLOW_EXCHANGE_WORKERS, 'web'].sort() : []);
   });
 
   it.each(STS_ENVIRONMENTS)(

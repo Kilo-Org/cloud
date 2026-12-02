@@ -362,7 +362,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
         'gitlab-access-token',
-        result.webhookSecret,
+        { secret: result.webhookSecret, integrationId: expect.any(String) },
         [101, 202],
         [],
         configured,
@@ -421,7 +421,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       expect(result.webhookSecret).toMatch(/^[0-9a-f]{64}$/);
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
         'gitlab-access-token',
-        result.webhookSecret,
+        { secret: result.webhookSecret, integrationId: expect.any(String) },
         [303],
         [],
         configured,
@@ -495,7 +495,7 @@ describe('P1-D-32 GitLab webhook secret (rotation + status)', () => {
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
       expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
         'gitlab-access-token',
-        result.webhookSecret,
+        { secret: result.webhookSecret, integrationId: expect.any(String) },
         [1],
         [],
         configuredA,

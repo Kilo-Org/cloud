@@ -84,9 +84,10 @@ function internalAdmission(
   if (routeScope === UTS_WORK_GRANT_REVOKE_SCOPE) {
     return (
       tokenScope === routeScope &&
-      utsExchangeRules(workload).some(
-        rule => rule.source !== 'access_token' && rule.environments.includes(environment)
-      )
+      (workload === PRODUCTION_WEB_WORKLOAD && environment === 'production' ||
+        utsExchangeRules(workload).some(
+          rule => rule.source !== 'access_token' && rule.environments.includes(environment)
+        ))
     );
   }
   if (

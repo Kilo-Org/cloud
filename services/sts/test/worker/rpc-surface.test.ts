@@ -101,6 +101,7 @@ const surfaces: Record<string, Surface> = {
     stub: () => getTokenKeySetStub(env, config),
     internal: [
       ['build', ['']],
+      ['loadSnapshotKey', ['snapshot-v1']],
       ['rebuildOnce', ['']],
     ],
   },

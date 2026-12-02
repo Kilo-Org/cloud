@@ -30,6 +30,10 @@ import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/gi
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
+  buildGitLabPlatformRepositoryId,
+  buildGitLabMergeRequestUrl,
+} from '@/lib/integrations/platforms/gitlab/instance-url';
+import {
   authorizeProject,
   gitlabReviewErrorToTrpcError,
   gitlabReviewOwnerFor,
@@ -646,6 +650,16 @@ async function resolveConnectedGitLabSource(
     });
     const mergeRequest = GitLabMergeRequestApiSchema.parse(rawMergeRequest);
     validateOpenGitLabMergeRequest(mergeRequest);
+    if (
+      mergeRequest.iid !== parsed.mrIid ||
+      mergeRequest.web_url !==
+        buildGitLabMergeRequestUrl(access.instanceUrl, access.projectPath, parsed.mrIid)
+    ) {
+      throw new TRPCError({
+        code: 'BAD_GATEWAY',
+        message: 'GitLab returned a different merge request. Check the link and try again.',
+      });
+    }
 
     return buildGitLabSource({
       mergeRequest,
@@ -655,6 +669,7 @@ async function resolveConnectedGitLabSource(
       providerRepositoryId: resolveGitLabProviderRepositoryId({
         providerTargetProjectId: mergeRequest.target_project_id,
         authorizedProjectId: access.repositoryId,
+        instanceUrl: access.instanceUrl,
       }),
     });
   } catch (error) {
@@ -706,26 +721,31 @@ function buildGitLabSource(params: {
 }
 
 /**
- * The immutable GitLab target repository ID for a manual review, taken from the
- * authorized cached project. When the provider reports `target_project_id` it
- * must agree; a fork's `project_id` names the source project and never
- * substitutes for the target.
+ * The immutable GitLab target repository ID for a manual review. Eligibility is
+ * granted only from a provider-reported target that agrees with the authorized
+ * cached project: `project_id` may name a fork's source, and a missing
+ * `target_project_id` leaves the row ineligible (NULL) rather than falling back
+ * to the cached ID.
  */
 function resolveGitLabProviderRepositoryId(params: {
   providerTargetProjectId: number | undefined;
   authorizedProjectId: number;
-}): string {
-  if (
-    params.providerTargetProjectId !== undefined &&
-    params.providerTargetProjectId !== params.authorizedProjectId
-  ) {
+  instanceUrl: string;
+}): string | undefined {
+  if (params.providerTargetProjectId === undefined) {
+    return undefined;
+  }
+  if (params.providerTargetProjectId !== params.authorizedProjectId) {
     throw new TRPCError({
       code: 'BAD_GATEWAY',
       message:
         'GitLab returned a merge request for a project that does not match the authorized connection. Check the link and try again.',
     });
   }
-  return String(params.authorizedProjectId);
+  return buildGitLabPlatformRepositoryId({
+    instanceUrl: params.instanceUrl,
+    projectId: params.providerTargetProjectId,
+  });
 }
 
 function parseGitHubPullRequestUrl(url: string): ParsedGitHubPullRequestUrl {

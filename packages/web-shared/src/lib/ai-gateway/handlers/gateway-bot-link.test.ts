@@ -100,9 +100,7 @@ it('never consults an override origin in production mode', async () => {
       grantId: crypto.randomUUID(),
     };
     expect(await validateGatewayBotLink(link)).toBe(true);
-    expect(fetched).toEqual([
-      'https://app.kilo.ai/api/internal/work-grants/validate-bot-link',
-    ]);
+    expect(fetched).toEqual(['https://app.kilo.ai/api/internal/work-grants/validate-bot-link']);
   } finally {
     globalThis.fetch = originalFetch;
     env.restore();

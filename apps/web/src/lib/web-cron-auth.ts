@@ -3,6 +3,7 @@ import 'server-only';
 import { randomUUID } from 'node:crypto';
 import {
   WEB_CRON_EXECUTION_HEADER,
+  WEB_CRON_JOBS,
   WEB_CRON_MAX_DELAY_MS,
   WEB_CRON_SCHEDULED_AT_HEADER,
   WEB_CRON_WORKLOAD,
@@ -19,6 +20,8 @@ import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 const NO_STORE = { 'cache-control': 'no-store' };
 const LEGACY_MAX_DELAY_MS = 2 * 24 * 60 * 60 * 1_000;
 const STATE_TTL_MS = LEGACY_MAX_DELAY_MS + 15 * 60 * 1_000;
+// The longest Vercel cron function may run for 800 seconds.
+const EXECUTION_DEADLINE_MS = 800_000;
 
 function withExecution(response: Response, state: WebCronExecution): Response {
   response.headers.set(WEB_CRON_EXECUTION_HEADER, state);
@@ -36,14 +39,23 @@ function duplicate(value: string): Response {
   if (value === 'completed') {
     return withExecution(new Response(null, { status: 204, headers: NO_STORE }), value);
   }
-  const state = value.startsWith('running:') ? 'running' : value === 'failed' ? value : 'ambiguous';
+  let state: WebCronExecution = value === 'failed' ? 'failed' : 'ambiguous';
+  if (value.startsWith('running:')) {
+    const [, claimedAt] = value.split(':', 2);
+    if (Date.now() < Number(claimedAt) + EXECUTION_DEADLINE_MS) state = 'running';
+  }
   return withExecution(
     Response.json({ error: 'Slot already claimed' }, { status: 409, headers: NO_STORE }),
     state
   );
 }
 
-function scheduledSlot(request: Request, job: WebCronJob, native: boolean): number | null {
+function scheduledSlot(
+  request: Request,
+  job: WebCronJob,
+  native: boolean,
+  maxDelay: number
+): number | null {
   const raw = request.headers.get(native ? 'ce-vssscheduledat' : WEB_CRON_SCHEDULED_AT_HEADER);
   if (raw === null) return null;
   if (
@@ -57,7 +69,7 @@ function scheduledSlot(request: Request, job: WebCronJob, native: boolean): numb
   const age = Date.now() - slot;
   return (!native && raw !== String(slot)) ||
     age < 0 ||
-    age >= (native ? LEGACY_MAX_DELAY_MS : WEB_CRON_MAX_DELAY_MS) ||
+    age >= maxDelay ||
     !isWebCronSlot(job, slot)
     ? null
     : slot;
@@ -92,7 +104,12 @@ export async function runWebCron<R extends Request>(
     if (!verified.ok) return withExecution(verified.response, 'not-started');
   }
 
-  const slot = scheduledSlot(request, job, native);
+  // Vercel does not expire schedules with a specific day of the month. Both producers must
+  // retain those slot receipts without expiration, even if the Worker delivered first.
+  const allowsCatchUp = WEB_CRON_JOBS[job].schedule.split(' ')[2] !== '*';
+  let maxDelay = WEB_CRON_MAX_DELAY_MS;
+  if (native) maxDelay = allowsCatchUp ? Infinity : LEGACY_MAX_DELAY_MS;
+  const slot = scheduledSlot(request, job, native, maxDelay);
   if (slot === null) {
     return Response.json(
       { error: 'Invalid schedule timestamp' },
@@ -102,7 +119,7 @@ export async function runWebCron<R extends Request>(
   if (!native) observeInternalAuth('web', `cron.${job}`, 'sts', WEB_CRON_WORKLOAD);
 
   const key = cronRunLockRedisKey(`web-schedule:${job}:${slot}`);
-  const owner = `running:${randomUUID()}`;
+  const expiration = allowsCatchUp ? {} : { px: STATE_TTL_MS };
   let redis: RedisClient;
   try {
     redis = await getDeferredRedisClient();
@@ -111,8 +128,9 @@ export async function runWebCron<R extends Request>(
     return unavailable('not-started');
   }
 
+  const owner = `running:${Date.now()}:${randomUUID()}`;
   try {
-    if ((await redis.set(key, owner, { nx: true, px: STATE_TTL_MS })) === null) {
+    if ((await redis.set(key, owner, { nx: true, ...expiration })) === null) {
       const state = await redis.get<string>(key);
       return state === null ? unavailable('not-started') : duplicate(state);
     }
@@ -137,7 +155,7 @@ export async function runWebCron<R extends Request>(
     state = 'ambiguous';
   }
   try {
-    if ((await redis.set(key, state, { xx: true, px: STATE_TTL_MS })) === 'OK') {
+    if ((await redis.set(key, state, { xx: true, ...expiration })) === 'OK') {
       if (state !== 'completed') {
         console.error(JSON.stringify({ event: 'web_cron_execution', job, slot, state }));
       }

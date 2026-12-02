@@ -61,9 +61,6 @@ async function executeScheduledJob() {
     `[usage-partition-maintenance] created=[${created.join(', ')}] errors=${errors.length}`
   );
 
-  return NextResponse.json({
-    success: errors.length === 0,
-    created,
-    errors,
-  });
+  const success = errors.length === 0;
+  return NextResponse.json({ success, created, errors }, { status: success ? 200 : 500 });
 }

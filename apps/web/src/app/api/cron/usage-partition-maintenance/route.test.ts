@@ -113,6 +113,7 @@ describe('GET /api/cron/usage-partition-maintenance', () => {
       })
     );
 
+    expect(response.status).toBe(500);
     await expect(response.json()).resolves.toEqual({
       success: false,
       created: [

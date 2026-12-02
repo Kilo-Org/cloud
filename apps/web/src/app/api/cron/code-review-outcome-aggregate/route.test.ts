@@ -59,11 +59,12 @@ describe('GET /api/cron/code-review-outcome-aggregate', () => {
     );
   });
 
-  it('reports failed when either collection fails', async () => {
-    outcomeMock.mockResolvedValue('failed');
+  it.each([outcomeMock, openStockMock])('returns 500 when either collector fails', collector => {
+    collector.mockResolvedValue('failed');
 
     const response = await GET(request('Bearer cron-secret'));
 
+    expect(response.status).toBe(500);
     await expect(response.json()).resolves.toEqual({ collectionStatus: 'failed' });
   });
 });

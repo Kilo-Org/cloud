@@ -29,8 +29,9 @@ async function executeScheduledJob() {
   const outcomeStatus = await collectCodeReviewOutcome();
   const openStockStatus = await collectCodeReviewOpenStock();
 
-  return NextResponse.json({
-    collectionStatus:
-      outcomeStatus === 'complete' && openStockStatus === 'complete' ? 'complete' : 'failed',
-  });
+  const complete = outcomeStatus === 'complete' && openStockStatus === 'complete';
+  return NextResponse.json(
+    { collectionStatus: complete ? 'complete' : 'failed' },
+    { status: complete ? 200 : 500 }
+  );
 }

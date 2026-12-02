@@ -9,6 +9,7 @@ import {
   WEB_CRON_EXECUTION_HEADER,
   WEB_CRON_MINUTE_MS,
   WEB_CRON_SCHEDULED_AT_HEADER,
+  type WebCronJob,
 } from '@kilocode/sts-contracts';
 import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
@@ -89,10 +90,9 @@ jest.mock('next/server', () => ({
   after: (fn: () => unknown) => void fn(),
 }));
 
+type CronStoreOptions = { nx?: boolean; xx?: boolean; px?: number };
 const mockWriteCronSlot =
-  jest.fn<
-    (key: string, value: string, opts: { nx?: boolean; xx?: boolean }) => Promise<'OK' | null>
-  >();
+  jest.fn<(key: string, value: string, opts: CronStoreOptions) => Promise<'OK' | null>>();
 const mockReadCronSlot = jest.fn<(key: string) => Promise<string | null>>();
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/redis'),
@@ -884,7 +884,7 @@ describe('the scheduled Web receiver', () => {
   const job = 'expire-credits';
   const legacy = jest.fn<() => Promise<Response | null>>();
   const run = jest.fn<() => Promise<Response>>();
-  const slots = new Map<string, string>();
+  const slots = new Map<string, { value: string; expiresAt: number }>();
 
   beforeEach(() => {
     slots.clear();
@@ -892,13 +892,15 @@ describe('the scheduled Web receiver', () => {
     run.mockReset().mockResolvedValue(new Response(null, { status: 200 }));
     mockWriteCronSlot.mockReset().mockImplementation(async (key, value, opts) => {
       await Promise.resolve();
-      if ((opts.nx && slots.has(key)) || (opts.xx && !slots.has(key))) return null;
-      slots.set(key, value);
+      const present = (slots.get(key)?.expiresAt ?? 0) > Date.now();
+      if ((opts.nx && present) || (opts.xx && !present)) return null;
+      slots.set(key, { value, expiresAt: opts.px === undefined ? Infinity : Date.now() + opts.px });
       return 'OK';
     });
     mockReadCronSlot.mockReset().mockImplementation(async key => {
       await Promise.resolve();
-      return slots.get(key) ?? null;
+      const slot = slots.get(key);
+      return slot && slot.expiresAt > Date.now() ? slot.value : null;
     });
     process.env.WEB_CRON_RECEIVER_AUTH = 'sts';
   });
@@ -908,21 +910,25 @@ describe('the scheduled Web receiver', () => {
     return Math.floor(Date.now() / interval) * interval;
   }
 
-  async function workerInvocation(timestamp: number, options?: TokenOptions) {
-    return new Request(`${ORIGIN}/api/cron/${job}`, {
+  async function workerInvocation(
+    timestamp: number,
+    options?: TokenOptions,
+    name: WebCronJob = job
+  ) {
+    return new Request(`${ORIGIN}/api/cron/${name}`, {
       headers: {
-        ...(await bearer(options ?? { workload: 'web-cron', scope: `web:cron.${job}` })),
+        ...(await bearer(options ?? { workload: 'web-cron', scope: `web:cron.${name}` })),
         [WEB_CRON_SCHEDULED_AT_HEADER]: String(timestamp),
       },
     });
   }
 
-  function vercelInvocation(timestamp: number) {
-    return new Request(`${ORIGIN}/api/cron/${job}`, {
+  function vercelInvocation(timestamp: number, name: WebCronJob = job) {
+    return new Request(`${ORIGIN}/api/cron/${name}`, {
       headers: {
         'ce-type': 'com.vercel.schedule.v1beta',
         'ce-vssnamespace': 'default',
-        'ce-vssschedulename': job,
+        'ce-vssschedulename': name,
         'ce-vssscheduledat': new Date(timestamp).toISOString(),
       },
     });
@@ -962,6 +968,55 @@ describe('the scheduled Web receiver', () => {
     expect(duplicate.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
     expect(run).toHaveBeenCalledTimes(1);
   });
+
+  it('does not release a stale claim when completion could not be recorded', async () => {
+    process.env.WEB_CRON_RECEIVER_AUTH = 'dual';
+    legacy.mockResolvedValue(null);
+    const slot = scheduledMinute();
+    const request = vercelInvocation(slot);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(slot);
+    run.mockImplementationOnce(async () => {
+      mockWriteCronSlot.mockRejectedValueOnce(new Error('fixture store unavailable at completion'));
+      return new Response(null, { status: 200 });
+    });
+
+    const first = await runWebCron(request, job, legacy, run);
+    expect(first.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('ambiguous');
+    const beforeDeadline = await runWebCron(request, job, legacy, run);
+    expect(beforeDeadline.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('running');
+
+    clock.mockReturnValue(slot + 15 * WEB_CRON_MINUTE_MS);
+    const stale = await runWebCron(request, job, legacy, run);
+    expect(stale.status).toBe(409);
+    expect(stale.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('ambiguous');
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['vercel', 'worker'])(
+    'keeps a monthly slot through late native deliveries (%s first)',
+    async first => {
+      process.env.WEB_CRON_RECEIVER_AUTH = 'dual';
+      legacy.mockResolvedValue(null);
+      const monthly = 'usage-partition-maintenance';
+      const slot = Date.UTC(2026, 10, 1);
+      const worker = await workerInvocation(slot, undefined, monthly);
+      const native = vercelInvocation(slot, monthly);
+      const late = 7 * 24 * 60 * WEB_CRON_MINUTE_MS;
+      const firstDelivery = first === 'worker' ? slot : slot + late;
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(firstDelivery);
+
+      const result = await runWebCron(first === 'worker' ? worker : native, monthly, legacy, run);
+      expect(result.status).toBe(200);
+      expect(result.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
+
+      clock.mockReturnValue(slot + 2 * late);
+      const duplicate = await runWebCron(native, monthly, legacy, run);
+      expect(duplicate.status).toBe(204);
+      expect(duplicate.headers.get(WEB_CRON_EXECUTION_HEADER)).toBe('completed');
+      expect((await runWebCron(vercelInvocation(slot), job, legacy, run)).status).toBe(400);
+      expect(run).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('does not claim a slot on scope, workload, or off-calendar mismatch', async () => {
     const slot = scheduledMinute();

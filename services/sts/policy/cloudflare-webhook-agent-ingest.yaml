@@ -11,3 +11,8 @@ secrets:
   - INTERNAL_API_SECRET
   - CALLBACK_TOKEN_SECRET
   - NEXTAUTH_SECRET
+audiences:
+  - uts
+scopes:
+  - uts:token-exchange
+  - uts:work-grant.revoke

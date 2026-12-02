@@ -494,6 +494,27 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
     }
   );
 
+  it('publishes only static metadata under the production switches', async () => {
+    const fetches = stubFetch();
+    const { response, reads, bundleCalls } = await get(METADATA_URL, {
+      ADMIN_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      API_METRICS_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+    });
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(Object.keys(JSON.parse(text) as Record<string, unknown>).sort()).toEqual([
+      'authorization_servers',
+      'bearer_methods_supported',
+      'resource',
+      'scopes_supported',
+    ]);
+    expect(text).not.toContain(LEGACY_SECRET);
+    expect(reads).toEqual([]);
+    expect(bundleCalls()).toBe(0);
+    expect(fetches).toEqual([]);
+  });
+
   it.each([
     [
       'api-metrics sts-only, alerting unset',

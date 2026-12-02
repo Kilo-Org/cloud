@@ -25,8 +25,7 @@ consumers may apply stricter reporting bounds of their own.
 
 `/admin/*` and `POST /decide` are internal routes. Today they take
 `Authorization: Bearer <INTERNAL_API_SECRET>`, and they can also take an STS service token with the
-`auto-routing` audience. The user-authenticated routes (`/v1/decide` and `/v1/eval/*`) verify the
-caller's Kilo token instead, and `/health` keeps the secret in every mode.
+`auto-routing` audience. `/health` keeps the secret in every mode.
 
 `INTERNAL_CREDENTIAL_ACCEPT` (`src/auth.ts`) chooses the credential of the internal routes:
 
@@ -42,7 +41,9 @@ production deployment), or an STS token answers 500. `wrangler.jsonc` sets neith
 runs `legacy-only`. Rollback is a redeploy with the switch unset or `legacy-only`.
 
 While the switch admits STS, `GET /.well-known/oauth-protected-resource` serves the RFC 9728
-metadata that every STS challenge names; otherwise that path stays behind the secret.
+metadata that every STS challenge names. If UTS is also configured for the same origin, this
+document lists both servers and both sets of scopes. With neither configured the path stays
+behind the shared secret.
 
 Each route takes one scope, and the route also checks the token's workload:
 
@@ -64,3 +65,36 @@ an STS sender first: the web admin clients and routing-mode API, the gateway's d
 operator steps such as `scripts/decide-replay.ts`, which today hold only the secret.
 
 The decision ID HMAC (`AUTO_ROUTING_DECISION_SECRET`) is separate and unchanged.
+
+## Custom-router user authentication
+
+The CLI calls these Worker routes directly. Web router management and the internal gateway
+decision route are separate; none of their credentials substitute for a custom-router scope.
+
+| Route | UTS scope |
+|---|---|
+| `POST /v1/decide` | `auto-routing:custom-router.decide` |
+| `POST /v1/eval/plan` | `auto-routing:custom-router.eval-plan` |
+| `POST /v1/eval/case` | `auto-routing:custom-router.eval-case` |
+| `POST /v1/eval/result` | `auto-routing:custom-router.eval-result` |
+
+UTS accepts only a session-bound access token from `kilo-cli`. The caller still needs an active
+account and an allowed email domain. The `X-KiloCode-OrganizationId` header selects the
+organization context, and the token must then be bound to exactly that organization; without the
+header the token must name none. Both contexts keep the effective-membership check, so a member's
+live role decides what they may do. Decisions use the request's payer; evals require a router
+editor and charge the router's owner. Legacy tokens keep their pepper and signed-organization
+checks, including the signed claim's precedence over the header.
+
+`USER_BEARER_ACCEPT` is independent of `INTERNAL_CREDENTIAL_ACCEPT`. Unset or `legacy-only`
+preserves the existing Kilo bearer path with no UTS feed reads. `legacy-and-uts` admits either
+family without fallback. `uts-only` refuses legacy; `disabled` refuses both.
+
+Before enabling dual acceptance, release the UTS mint with these scope entries, grant
+`auto-routing` access to the production feed reader, and bind `UTS_FEED` to `uts-feed` at
+`FeedReader` with `props.caller: auto-routing`. Set `WORKER_ENV=production` on the deployed Worker
+(`development` for a loopback fixture). If STS is also enabled, use matching resource origins for
+both families. Release a CLI that specifically requests and sends the token for each operation
+before retiring legacy user credentials. Rolling the Worker back to `legacy-only` needs no
+change to STS. This receiver change does not grant feed access, add a binding or flip either
+switch.

@@ -41,6 +41,7 @@ type CallbackRoute = {
   legacyHeaders: readonly string[];
   switch: CallbackSwitch;
   binding?: CallbackBinding;
+  bindingOnlyHeaders?: readonly string[];
 };
 
 /**
@@ -87,6 +88,7 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
     legacyHeaders: ['x-callback-token'],
     switch: 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST',
     binding: 'WEBHOOK_AGENT_INGEST',
+    bindingOnlyHeaders: ['x-webhook-callback-capability'],
   },
   {
     audience: 'security-auto-analysis',
@@ -171,7 +173,11 @@ export async function callbackAuth(
 
   const read = await readStsToken(env.STS, { audience: route.audience, scope: route.scope }, ctx);
   if (read.kind === 'unavailable') return read;
-  const dropped = new Set([...route.legacyHeaders, 'authorization']);
+  const dropped = new Set([
+    ...route.legacyHeaders,
+    ...(route.bindingOnlyHeaders ?? []),
+    'authorization',
+  ]);
   const headers: Record<string, string> = {};
   for (const [name, value] of Object.entries(stored)) {
     if (!dropped.has(name.toLowerCase())) headers[name] = value;

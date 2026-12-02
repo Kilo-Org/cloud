@@ -1,5 +1,5 @@
 import { GITHUB_API } from './github';
-import type { StsEnvironment } from '@kilocode/sts-contracts';
+import { MIGRATION_PROXY_GITHUB_MINT, type StsEnvironment } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 
 /**
@@ -31,7 +31,13 @@ export type ProxyConfig = {
   sampleMinutes: number;
   runDeadlineSeconds: number;
   /** `relayUrl`: the GitHub relay that carries the reads, or null for straight to `apiUrl`. */
-  github: { appId: string; installationId: string; apiUrl: string; relayUrl: string | null };
+  github: {
+    appId: string;
+    installationId: string;
+    apiUrl: string;
+    relayUrl: string | null;
+    relayMint: boolean;
+  };
   /** The review base of an environment's first run (§5 step 5). */
   reviewBaselineSha: string;
 };
@@ -76,6 +82,7 @@ const VarsSchema = z.object({
   MIGRATION_PROXY_GITHUB_RELAY_URL: z
     .union([z.literal(''), z.url({ protocol: /^https?$/ })])
     .optional(),
+  MIGRATION_PROXY_GITHUB_RELAY_MINT: z.enum(['', 'staging']).optional(),
 });
 
 /** Reads and checks the vars; the problems name vars and rules, never a value. */
@@ -148,6 +155,19 @@ export function readConfig(vars: Record<string, unknown>): ConfigResult {
       `MIGRATION_PROXY_GITHUB_RELAY_URL: only empty, ${GITHUB_RELAY_URL} or a loopback fake on the local stack`
     );
   }
+  const relayMint = v.MIGRATION_PROXY_GITHUB_RELAY_MINT === 'staging';
+  if (relayMint) {
+    if (
+      environment !== 'staging' ||
+      v.MIGRATION_PROXY_GITHUB_APP_ID !== MIGRATION_PROXY_GITHUB_MINT.appId ||
+      v.MIGRATION_PROXY_GITHUB_INSTALLATION_ID !== MIGRATION_PROXY_GITHUB_MINT.installationId
+    ) {
+      problems.push('MIGRATION_PROXY_GITHUB_RELAY_MINT: requires the pinned staging installation');
+    }
+    if (relayUrl === null || (local && !isLoopbackUrl(relayUrl))) {
+      problems.push('MIGRATION_PROXY_GITHUB_RELAY_MINT: requires a relay URL for this environment');
+    }
+  }
 
   if (problems.length > 0 || target === null) return { ok: false, problems };
   return {
@@ -166,6 +186,7 @@ export function readConfig(vars: Record<string, unknown>): ConfigResult {
         installationId: v.MIGRATION_PROXY_GITHUB_INSTALLATION_ID,
         apiUrl,
         relayUrl,
+        relayMint,
       },
       reviewBaselineSha: v.MIGRATION_REVIEW_BASELINE_SHA,
     },

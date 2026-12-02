@@ -58,7 +58,11 @@ import {
 import { signSessionShareToken } from '../services/session-share-token';
 import { requestContext } from '../request-context';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
-import { sessionRetiredForCreation } from '../services/session-creation-fence';
+import {
+  logUnavailableSessionRetirement,
+  sessionRetirementForCreation,
+} from '../services/session-creation-fence';
+import { deleteScopeEnabled } from '../middleware/kilo-jwt-auth';
 import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
 import { clearSessionLocalState } from '../services/session-local-state';
 import {
@@ -282,33 +286,28 @@ type PersonalDeleteOutcome =
 async function erasePersonalSessionEntry(
   env: Env,
   kiloUserId: string,
-  entry: SessionEraseEntry,
-  retry = DEFAULT_DO_RETRY_CONFIG
+  entry: SessionEraseEntry
 ): Promise<void> {
   const owned = await withDORetry(
     () => getSessionIngestDO(env, { kiloUserId, sessionId: entry.sessionId }),
     stub => stub.ownsGeneration(entry.generation),
-    'SessionIngestDO.ownsGeneration',
-    retry
+    'SessionIngestDO.ownsGeneration'
   );
   if (!owned) return;
   await withDORetry(
     () => getSessionAccessCacheDO(env, { kiloUserId }),
     stub => stub.remove(entry.sessionId),
-    'SessionAccessCacheDO.remove',
-    retry
+    'SessionAccessCacheDO.remove'
   );
   await withDORetry(
     () => getUserConnectionDO(env, { kiloUserId }),
     stub => stub.clearSession(entry.sessionId),
-    'UserConnectionDO.clearSession',
-    retry
+    'UserConnectionDO.clearSession'
   );
   await withDORetry(
     () => getSessionIngestDO(env, { kiloUserId, sessionId: entry.sessionId }),
     stub => stub.retire(entry.generation),
-    'SessionIngestDO.retire',
-    retry
+    'SessionIngestDO.retire'
   );
 }
 
@@ -327,20 +326,23 @@ async function erasePersonalSessionEntries(
   const db = resume ? getWorkerDb(env.HYPERDRIVE.connectionString) : undefined;
   for (const entry of entries) {
     try {
-      if (!db) {
-        await erasePersonalSessionEntry(env, kiloUserId, entry);
-        continue;
-      }
-      await db.transaction(async tx => {
-        await lockSessionRetirement(tx, kiloUserId, [entry.sessionId]);
+      if (db) {
         // A seal can survive a rollback. Neither it nor the root's absence
-        // authorizes touching a descendant that still has a row.
-        if (await sessionRowExistsInTransaction(tx, kiloUserId, entry.sessionId)) return;
-        await erasePersonalSessionEntry(env, kiloUserId, entry, {
-          ...DEFAULT_DO_RETRY_CONFIG,
-          scope: { deadlineAt: Date.now() + 10_000 },
+        // authorizes touching a descendant that still has a row. The
+        // tombstone is written under the fence, so the fence can be released
+        // before the erase: every later creator already sees it.
+        const retired = await db.transaction(async tx => {
+          await lockSessionRetirement(tx, kiloUserId, [entry.sessionId]);
+          if (await sessionRowExistsInTransaction(tx, kiloUserId, entry.sessionId)) return false;
+          return withDORetry(
+            () => getSessionIngestDO(env, { kiloUserId, sessionId: entry.sessionId }),
+            stub => stub.retirePermanently(entry.generation),
+            'SessionIngestDO.retirePermanently'
+          );
         });
-      });
+        if (!retired) continue;
+      }
+      await erasePersonalSessionEntry(env, kiloUserId, entry);
     } catch (error) {
       console.error('Failed to erase a deleted personal session', {
         kiloUserId,
@@ -650,8 +652,14 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
       return { status: 'not_admitted' } as const;
     }
-    if (await sessionRetiredForCreation(tx, c.env, { kiloUserId, sessionId: body.sessionId })) {
-      return { status: 'session_retired' } as const;
+    const retirement = await sessionRetirementForCreation(tx, c.env, {
+      kiloUserId,
+      sessionId: body.sessionId,
+    });
+    if (retirement.kind === 'retired') return { status: 'session_retired' } as const;
+    if (retirement.kind === 'unavailable') {
+      if (deleteScopeEnabled(c.env)) throw retirement.error;
+      logUnavailableSessionRetirement({ kiloUserId, sessionId: body.sessionId }, retirement.error);
     }
 
     const [createdRow] = await tx

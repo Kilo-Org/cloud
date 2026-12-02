@@ -117,7 +117,10 @@ import { app } from './app';
 import { mapSessionEventRow, notifyUserSessionEvent } from './session-events';
 import { deleteScopeEnabled } from './middleware/kilo-jwt-auth';
 import { cloneSessionIntoDestination } from './clone/session-clone';
-import { sessionRetiredForCreation } from './services/session-creation-fence';
+import {
+  logUnavailableSessionRetirement,
+  sessionRetirementForCreation,
+} from './services/session-creation-fence';
 import {
   canCreateCliSessionForUser,
   USER_SESSION_ADMISSION_ERROR,
@@ -405,8 +408,10 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
 
     const inputGitUrl = parsed.gitUrl === undefined ? undefined : normalizeGitUrl(parsed.gitUrl);
 
-    // Reject a retired destination before touching clone storage. The insert
-    // transaction checks again under the retirement fence while deletion is enabled.
+    // Reject a known retired destination before touching clone storage; the
+    // insert transaction enforces it again under the retirement fence. A probe
+    // that does not answer is fatal only while scoped deletion is enabled,
+    // because only then can a new retirement exist.
     try {
       const destinationRetired = await withDORetry(
         () => getSessionIngestDO(this.env, parsed),
@@ -416,11 +421,7 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       if (destinationRetired) return { status: 'rejected', code: 'session_retired' };
     } catch (error) {
       if (deleteScopeEnabled(this.env)) throw error;
-      console.error('Failed to probe destination availability before Cloud Agent session create', {
-        kiloUserId: parsed.kiloUserId,
-        sessionId: parsed.sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logUnavailableSessionRetirement(parsed, error);
     }
 
     let copiedItemCount = 0;
@@ -573,8 +574,11 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       if (!(await canCreateCliSessionForUser(tx, parsed.kiloUserId))) {
         throw new Error(USER_SESSION_ADMISSION_ERROR);
       }
-      if (deleteScopeEnabled(this.env) && (await sessionRetiredForCreation(tx, this.env, parsed))) {
-        return undefined;
+      const retirement = await sessionRetirementForCreation(tx, this.env, parsed);
+      if (retirement.kind === 'retired') return undefined;
+      if (retirement.kind === 'unavailable') {
+        if (deleteScopeEnabled(this.env)) throw retirement.error;
+        logUnavailableSessionRetirement(parsed, retirement.error);
       }
       await registerCloudAgentWorktree(tx, parsed);
 

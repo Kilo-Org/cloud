@@ -2412,6 +2412,17 @@ export class SessionIngestDO extends DurableObject<Env> {
     return true;
   }
 
+  /**
+   * The permanent tombstone of one generation, before its data erase. A
+   * creator that runs after this refuses the ID even while the erase is in
+   * flight, so the retirement fence can be released before the long erase.
+   */
+  async retirePermanently(generation: string): Promise<boolean> {
+    if (this.pendingDeleteGeneration() !== generation) return false;
+    writeIngestMetaValue(this.db, 'deleted', 'true');
+    return true;
+  }
+
   /** Retires the manifest only after the whole tree is erased. */
   async clearPendingErase(): Promise<void> {
     this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'pendingErase')).run();

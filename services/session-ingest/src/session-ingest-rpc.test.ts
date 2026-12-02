@@ -1041,6 +1041,29 @@ describe('createSessionForCloudAgent', () => {
     expect(fake.values).not.toHaveBeenCalled();
   });
 
+  it('refuses a known tombstone even when scoped deletion is off', async () => {
+    const row = {
+      session_id: params.sessionId,
+      kilo_user_id: params.kiloUserId,
+      cloud_agent_session_id: params.cloudAgentSessionId,
+      cloud_agent_session_scope_id: params.cloudAgentSessionId,
+      organization_id: params.organizationId,
+      parent_session_id: null,
+      updated_at: '2026-01-01T00:00:00.000Z',
+    };
+    const fake = makeRootWriteDb({ created: row });
+    const rpc = makeRpc(fake.db as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      isRetired: vi.fn(async () => true).mockResolvedValueOnce(false),
+    } as never);
+
+    await expect(rpc.createSessionForCloudAgent(params)).resolves.toEqual({
+      status: 'rejected',
+      code: 'session_retired',
+    });
+    expect(fake.values).not.toHaveBeenCalled();
+  });
+
   it('keeps root creation available on a DO probe outage when scoped deletion is off', async () => {
     const fake = makeRootWriteDb({ created: { session_id: params.sessionId } });
     const rpc = makeRpc(fake.db as never);

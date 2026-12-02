@@ -29,7 +29,7 @@ import {
 } from '../services/cloud-agent-worktree-scope';
 import { getSessionExport } from '../services/session-export';
 import { resolveAccessibleKiloSession } from '../services/session-access';
-import { sessionRetiredForCreation } from '../services/session-creation-fence';
+import { sessionRetirementForCreation } from '../services/session-creation-fence';
 import { applyReportedSessionTitle, reportSessionTitleSchema } from '../services/session-title';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { isWorktreeDeleting } from '../services/worktree-deletion';
@@ -115,9 +115,12 @@ async function handleV1Create(
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
       return { status: 'user_not_admitted' } as const;
     }
-    if (await sessionRetiredForCreation(tx, c.env, { kiloUserId, sessionId: body.sessionId })) {
-      return { status: 'session_deleted' } as const;
-    }
+    const retirement = await sessionRetirementForCreation(tx, c.env, {
+      kiloUserId,
+      sessionId: body.sessionId,
+    });
+    if (retirement.kind === 'unavailable') throw retirement.error;
+    if (retirement.kind === 'retired') return { status: 'session_deleted' } as const;
 
     const [root] = await tx
       .select({
@@ -319,9 +322,12 @@ async function handleV2Create(
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
       return { status: 'user_not_admitted' } as const;
     }
-    if (await sessionRetiredForCreation(tx, c.env, { kiloUserId, sessionId: body.sessionId })) {
-      return { status: 'session_deleted' } as const;
-    }
+    const retirement = await sessionRetirementForCreation(tx, c.env, {
+      kiloUserId,
+      sessionId: body.sessionId,
+    });
+    if (retirement.kind === 'unavailable') throw retirement.error;
+    if (retirement.kind === 'retired') return { status: 'session_deleted' } as const;
 
     const parentResolution = await resolveScopedCreateParent(tx, {
       kiloUserId,

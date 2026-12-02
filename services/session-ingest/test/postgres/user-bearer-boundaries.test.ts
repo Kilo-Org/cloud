@@ -33,6 +33,7 @@ const {
   notifySessionEvent,
   seal,
   ownsGeneration,
+  retirePermanent,
   retire,
   pendingErase,
   clearPendingErase,
@@ -55,6 +56,7 @@ const {
     failSealFor: new Set<string>(),
     stalledRetireFor: new Map<string, Promise<void>>(),
     onRetireStart: new Map<string, () => void>(),
+    beforeErase: new Map<string, () => Promise<void>>(),
   };
   return {
     cache,
@@ -84,7 +86,13 @@ const {
     ownsGeneration: vi.fn(
       async (sessionId: string, generation: string) => generations.get(sessionId) === generation
     ),
+    retirePermanent: vi.fn(async (sessionId: string, generation: string) => {
+      if (generations.get(sessionId) !== generation) return false;
+      deleted.add(sessionId);
+      return true;
+    }),
     retire: vi.fn(async (sessionId: string, generation: string) => {
+      await ingestState.beforeErase.get(sessionId)?.();
       ingestState.onRetireStart.get(sessionId)?.();
       if (generations.get(sessionId) !== generation) return false;
       // The permanent tombstone lands before the data erase.
@@ -122,6 +130,7 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
       seal: (generation: string, entries?: readonly EraseEntry[]) =>
         seal(params.sessionId, generation, entries),
       ownsGeneration: (generation: string) => ownsGeneration(params.sessionId, generation),
+      retirePermanently: (generation: string) => retirePermanent(params.sessionId, generation),
       retire: (generation: string) => retire(params.sessionId, generation),
       isDeleted: () => isRetired(params.sessionId),
       isRetired: () => isRetired(params.sessionId),
@@ -223,6 +232,7 @@ beforeEach(() => {
   cache.clear();
   ingestState.beforeSeal.clear();
   ingestState.afterSeal.clear();
+  ingestState.beforeErase.clear();
   ingestState.failRetireFor.clear();
   ingestState.failSealFor.clear();
   ingestState.stalledRetireFor.clear();
@@ -690,6 +700,31 @@ describe('Session Ingest personal browser deletion', () => {
     expect(retry.status).toBe(200);
     expect(await retry.json()).toEqual({ success: true });
     expect(await isRetired(child)).toBe(true);
+    expect(await pendingErase(root)).toBeNull();
+  });
+
+  it('frees the retirement fence before the erase, so a creator sees the tombstone', async () => {
+    const root = await seedSession();
+    const child = await seedSession(null, { parent_session_id: root });
+    const path = `/api/session/${root}`;
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    ingestState.failRetireFor.add(child);
+    expect((await request(path, deleteBearer, deletion, env)).status).toBe(409);
+    expect(await pendingErase(root)).not.toBeNull();
+
+    let fenceFree: boolean | undefined;
+    ingestState.beforeErase.set(child, async () => {
+      const result = await client.db.execute(sql`
+        SELECT pg_try_advisory_lock(
+          hashtextextended(jsonb_build_array('session-retirement', ${userId}::text, ${child})::text, 0)
+        ) AS held
+      `);
+      fenceFree = result.rows[0]?.held === true;
+      await client.db.execute(sql`SELECT pg_advisory_unlock_all()`);
+    });
+
+    expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);
+    expect(fenceFree).toBe(true);
     expect(await pendingErase(root)).toBeNull();
   });
 

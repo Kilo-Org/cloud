@@ -63,6 +63,7 @@ import kilocodeLandingPolicy from '../../policy/kilocode-landing.yaml';
 import kiloclawPolicy from '../../policy/kiloclaw.yaml';
 import migrationProxyPolicy from '../../policy/migration-proxy.yaml';
 import modelEvalIngestPolicy from '../../policy/model-eval-ingest.yaml';
+import modelsHealthCheckPolicy from '../../policy/models-health-check.yaml';
 import notificationsPolicy from '../../policy/notifications.yaml';
 import o11yPolicy from '../../policy/o11y.yaml';
 import pagesDevPolicy from '../../policy/pages-dev.yaml';
@@ -146,6 +147,7 @@ const sources: Record<PolicyFile, string> = {
   'kilocode-landing.yaml': kilocodeLandingPolicy,
   'migration-proxy.yaml': migrationProxyPolicy,
   'model-eval-ingest.yaml': modelEvalIngestPolicy,
+  'models-health-check.yaml': modelsHealthCheckPolicy,
   'notifications.yaml': notificationsPolicy,
   'o11y.yaml': o11yPolicy,
   'pages-dev.yaml': pagesDevPolicy,

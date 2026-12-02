@@ -87,24 +87,17 @@ export function readReplicaInventory(getEnv = getEnvVariable): ReadReplicaInvent
   );
 }
 
-/** A secret read of one name, with the environment value the selected source may keep. */
-export type ReplicaSecretRead = (name: string, envValue: string) => Promise<string>;
-
 /**
  * One replica's URL through the selected secret read. An unenrolled name uses the environment,
  * where an unset value means the replica is not configured. Every STS failure rejects.
  */
-export async function readReplicaUrlFromSecrets(
-  slot: ReadReplicaSlot,
-  read: ReplicaSecretRead = readServerSecret
-): Promise<string> {
+export async function readReplicaUrlFromSecrets(slot: ReadReplicaSlot): Promise<string> {
   // With STS selected but no read installed, the default seam would silently answer from the
   // environment. Inside a request the instrumentation has installed the read, so this only
   // fires on an ordering bug; failing closed keeps an enrolled replica URL from being taken
   // from the environment by accident. Build-time collection installs nothing by design and
   // has no request identity, so it keeps env.
   if (
-    read === readServerSecret &&
     process.env.SECRETS_SOURCE !== undefined &&
     process.env.SECRETS_SOURCE !== 'env' &&
     process.env.NEXT_PHASE !== 'phase-production-build' &&
@@ -114,17 +107,15 @@ export async function readReplicaUrlFromSecrets(
       'The server secret read is not installed, so the replica URL source cannot be selected'
     );
   }
-  return read(slot.urlVariable, getEnvVariable(slot.urlVariable));
+  return readServerSecret(slot.urlVariable);
 }
 
 /**
  * The replica inventory with every URL read through the selected secret read, for a caller
  * inside a request (replication health). Disabled replicas are never read.
  */
-export async function readReplicaInventoryFromSecrets(
-  read: ReplicaSecretRead = readServerSecret
-): Promise<ReadReplicaInventory> {
+export async function readReplicaInventoryFromSecrets(): Promise<ReadReplicaInventory> {
   const slots = readReplicaSlots();
-  const urls = await Promise.all(slots.enabled.map(slot => readReplicaUrlFromSecrets(slot, read)));
+  const urls = await Promise.all(slots.enabled.map(readReplicaUrlFromSecrets));
   return withUrls(slots, urls);
 }

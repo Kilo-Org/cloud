@@ -12,18 +12,30 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models', () =
   deniedAutoRoutingModelIdsForMember: jest.fn(),
 }));
 
+jest.mock('@vercel/functions', () => ({ waitUntil: jest.fn() }));
+
 import {
+  AUTO_ROUTING_DENIED_MODELS_PATH,
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_GATEWAY_ASSIGNMENT_SCOPE,
   benchmarkGatewayAssignmentParts,
   benchmarkProjectId,
   type BenchmarkGatewayAssignment,
 } from '@kilocode/auto-routing-contracts';
+import {
+  STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+  STS_ISSUERS,
+} from '@kilocode/sts-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { NextRequest } from 'next/server';
+import { deniedAutoRoutingModelIdsForMember } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { handleAutoRoutingDeniedModelsRequest } from './auto-routing-denied-models';
+import {
+  handleAutoRoutingDeniedModelsMetadata,
+  handleAutoRoutingDeniedModelsRequest,
+} from './auto-routing-denied-models';
 import { handleBenchmarkCaseInference } from './benchmark-case-inference';
 
 // The gateway's internal receivers check the secret the app's installed read selects. Nothing
@@ -95,13 +107,12 @@ const INVALID_ASSIGNMENT = {
   error: { code: 'benchmark_assignment_invalid', reason: 'assignment_invalid', retryable: false },
 };
 
-function deniedModels(authorization?: string): Promise<Response> {
+function deniedModels(authorization?: string, body = '{}'): Promise<Response> {
   return handleAutoRoutingDeniedModelsRequest(
     new NextRequest('https://ai-gateway.test/api/v1/internal/auto-routing/denied-models', {
       method: 'POST',
       headers: authorization === undefined ? {} : { authorization },
-      // Invalid on purpose: a 400 proves the credential passed without a policy lookup.
-      body: '{}',
+      body,
     })
   );
 }
@@ -110,6 +121,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   process.env = { ...originalEnv, INTERNAL_API_SECRET: ENV_SECRET };
   delete process.env.SECRETS_SOURCE;
+  delete process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT;
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
@@ -204,4 +216,95 @@ it('case inference keeps its not-configured answer for an empty delivered secret
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: { code: 'not_configured' } });
   expect(handleLlmProxyRequest).not.toHaveBeenCalled();
+});
+
+describe('denied-models service-token admission', () => {
+  const issuer = STS_ISSUERS.production;
+  const scope = STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope;
+  const kid = 'denied-models-fixture';
+  const request = {
+    organizationId: '7bc7e2ac-95be-433d-9e72-aed8deb5ea10',
+    userId: 'fixture-user',
+    modelIds: ['fixture/model'],
+  };
+  let signingKey: CryptoKey;
+
+  beforeAll(async () => {
+    const pair = await generateKeyPair('EdDSA', { extractable: true });
+    signingKey = pair.privateKey;
+    const key = { ...(await exportJWK(pair.publicKey)), kid, alg: 'EdDSA', use: 'sig' };
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url !== `${issuer}/.well-known/jwks.json`) return new Response(null, { status: 599 });
+      return Response.json({ keys: [key] });
+    });
+  });
+
+  beforeEach(() => {
+    process.env.VERCEL_ENV = 'production';
+    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = 'legacy-and-sts';
+    installServerSecretRead(installedRead);
+  });
+
+  afterAll(() => jest.mocked(globalThis.fetch).mockRestore());
+
+  async function bearer(workload = 'auto-routing', tokenScope: string = scope): Promise<string> {
+    const signed = await new SignJWT({
+      client_id: workload,
+      req: workload,
+      env: 'production',
+      scope: tokenScope,
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
+      .setIssuer(issuer)
+      .setSubject(`service:${workload}`)
+      .setAudience('ai-gateway')
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .setJti(crypto.randomUUID())
+      .sign(signingKey);
+    return `Bearer ${signed}`;
+  }
+
+  it.each(['legacy-and-sts', 'sts-only'])(
+    'admits the signed workload in %s without reading the legacy secret',
+    async mode => {
+      process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = mode;
+      jest.mocked(deniedAutoRoutingModelIdsForMember).mockResolvedValue(['fixture/model']);
+      const response = await deniedModels(await bearer(), JSON.stringify(request));
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ deniedModelIds: ['fixture/model'] });
+      expect(deniedAutoRoutingModelIdsForMember).toHaveBeenCalledWith(request);
+      expect(installedRead).not.toHaveBeenCalled();
+    }
+  );
+
+  it('retains legacy rollback in dual mode and suppresses it in strict mode', async () => {
+    expect((await deniedModels(`Bearer ${DELIVERED}`)).status).toBe(400);
+    expect(installedRead).toHaveBeenCalledTimes(1);
+    process.env.AUTO_ROUTING_DENIED_MODELS_CREDENTIAL_ACCEPT = 'sts-only';
+    expect((await deniedModels(`Bearer ${DELIVERED}`)).status).toBe(401);
+    expect(installedRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses another workload, scope, or a repeated bearer before checking the shared secret', async () => {
+    expect((await deniedModels(await bearer('web'))).status).toBe(403);
+    expect((await deniedModels(await bearer('auto-routing', 'ai-gateway:other'))).status).toBe(403);
+    expect((await deniedModels(`${await bearer()}, Bearer ${DELIVERED}`)).status).toBe(400);
+    expect(installedRead).not.toHaveBeenCalled();
+    expect(deniedAutoRoutingModelIdsForMember).not.toHaveBeenCalled();
+  });
+
+  it('publishes the canonical metadata only on the production STS arm', async () => {
+    const metadata = handleAutoRoutingDeniedModelsMetadata();
+    await expect(metadata.json()).resolves.toMatchObject({
+      resource: `https://ai-gateway.kilo.ai${AUTO_ROUTING_DENIED_MODELS_PATH}`,
+      authorization_servers: [issuer],
+      scopes_supported: [scope],
+    });
+    process.env.VERCEL_ENV = 'preview';
+    expect(handleAutoRoutingDeniedModelsMetadata().status).toBe(404);
+    expect((await deniedModels(await bearer())).status).toBe(500);
+    expect(installedRead).not.toHaveBeenCalled();
+  });
 });

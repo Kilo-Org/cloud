@@ -8,10 +8,24 @@ import {
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
+} from '@kilocode/sts-contracts';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+} from '@kilocode/web-shared/lib/service-sender-auth';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
 const LOCAL_EXPORT_WORKER_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const DEPLOYED_EXPORT_WORKER_HOSTS = new Set(['user-data-export.kilosessions.ai']);
 const REQUEST_TIMEOUT_MS = 10_000;
+const SENDER_AUTH = 'USER_DATA_EXPORT_SENDER_AUTH';
+const EXPORT_REQUEST_SCOPES = {
+  '/internal/exports/dispatch': STS_USER_DATA_EXPORT_DISPATCH,
+  '/internal/exports/download': STS_USER_DATA_EXPORT_DOWNLOAD,
+};
 
 type DispatchWorkerResponse =
   | { kind: 'accepted' }
@@ -39,16 +53,30 @@ function exportWorkerUrl(value: string | undefined): URL | null {
 }
 
 async function postExportWorker(
-  path: string,
+  path: keyof typeof EXPORT_REQUEST_SCOPES,
   kiloUserId: string,
   body: object,
   fetchImpl: typeof fetch = fetch
 ): Promise<Response | null> {
   const baseUrl = exportWorkerUrl(USER_DATA_EXPORT_WORKER_URL);
   if (!baseUrl) return null;
-  // Like a failed request, an unreadable secret answers null: nothing was sent.
-  const internalApiSecret = await readInternalApiSecret().catch(() => '');
-  if (!internalApiSecret) return null;
+  const credential = await serviceSenderHeaders({
+    sender: resolveServiceSenderAuth({
+      auth: process.env[SENDER_AUTH],
+      url: baseUrl.href,
+      runtime: process.env,
+    }),
+    label: 'User Data Export',
+    variable: SENDER_AUTH,
+    request: EXPORT_REQUEST_SCOPES[path],
+    authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+    legacyHeaders: async () => {
+      const secret = await readInternalApiSecret();
+      if (!secret) throw new Error('User Data Export key is not configured');
+      return { 'x-internal-api-key': secret };
+    },
+  }).catch(() => null);
+  if (credential === null) return null;
 
   const url = new URL(path, baseUrl);
   const userAssertion = await generateBoundedInternalServiceToken(kiloUserId, {
@@ -62,7 +90,7 @@ async function postExportWorker(
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${userAssertion}`,
-        'x-internal-api-key': internalApiSecret,
+        ...credential,
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),

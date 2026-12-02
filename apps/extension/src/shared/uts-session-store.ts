@@ -1,7 +1,16 @@
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { FirstPartyRefreshTokenSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
-export const UTS_SESSION_STORE = 'kilo-uts-account';
+/**
+ * The account store of one environment. Each environment gets its own IndexedDB database, lock and
+ * change channel, so a grant and device key written by one build can never be read or used by the
+ * other.
+ */
+export function utsSessionStore(environment: UtsEnvironment): string {
+  return `kilo-uts-account-${environment}`;
+}
+
 const objectStore = 'session';
 const recordKey = 'account';
 const keysSchema = z.object({
@@ -22,15 +31,21 @@ type SessionRecord =
   | (Omit<Extract<StoredRecord, { kind: 'active' }>, 'keys'> & { keys: CryptoKeyPair })
   | Extract<StoredRecord, { kind: 'revoking' }>;
 
-let changes: BroadcastChannel | null = null;
+const changes = new Map<UtsEnvironment, BroadcastChannel>();
 
-export function sessionChanges(): BroadcastChannel {
-  return (changes ??= new BroadcastChannel(UTS_SESSION_STORE));
+export function sessionChanges(environment: UtsEnvironment): BroadcastChannel {
+  const existing = changes.get(environment);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const channel = new BroadcastChannel(utsSessionStore(environment));
+  changes.set(environment, channel);
+  return channel;
 }
 
-function openStore(): Promise<IDBDatabase> {
+function openStore(environment: UtsEnvironment): Promise<IDBDatabase> {
   const { promise, resolve, reject } = Promise.withResolvers<IDBDatabase>();
-  const request = indexedDB.open(UTS_SESSION_STORE, 1);
+  const request = indexedDB.open(utsSessionStore(environment), 1);
   request.addEventListener(
     'upgradeneeded',
     () => {
@@ -55,8 +70,8 @@ function openStore(): Promise<IDBDatabase> {
   return promise;
 }
 
-export async function readSession() {
-  const db = await openStore();
+export async function readSession(environment: UtsEnvironment) {
+  const db = await openStore(environment);
   try {
     const { promise, resolve, reject } = Promise.withResolvers<unknown>();
     const request = db.transaction(objectStore).objectStore(objectStore).get(recordKey);
@@ -87,9 +102,13 @@ export async function readSession() {
   }
 }
 
-export async function writeSession(record?: SessionRecord, signal?: AbortSignal): Promise<void> {
+export async function writeSession(
+  environment: UtsEnvironment,
+  record?: SessionRecord,
+  signal?: AbortSignal
+): Promise<void> {
   const checked = record === undefined ? undefined : schemas.parse(record);
-  const db = await openStore();
+  const db = await openStore(environment);
   try {
     signal?.throwIfAborted();
     const { promise, resolve, reject } = Promise.withResolvers<void>();
@@ -134,5 +153,5 @@ export async function writeSession(record?: SessionRecord, signal?: AbortSignal)
     db.close();
   }
   // eslint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel is same-origin and accepts no target argument.
-  sessionChanges().postMessage('changed');
+  sessionChanges(environment).postMessage('changed');
 }

@@ -10,7 +10,7 @@ import {
   jwtVerify,
 } from 'jose';
 import { z } from 'zod';
-import type { ClientCredentials } from './config';
+import type { ClientCredentials, SsoConfig } from './config';
 import type { DiscordSpec, GitHubSpec, OidcSpec, ProviderSpec } from './specs';
 import type { ProviderIdentity } from './store';
 
@@ -67,6 +67,21 @@ export function authorizationUrl(
     if (spec.responseMode === 'form_post') params.set('response_mode', 'form_post');
     if (spec.resource !== null) params.set('resource', spec.resource);
   }
+  return url;
+}
+
+export function workosAuthorizationUrl(
+  sso: Extract<SsoConfig, { status: 'on' }>,
+  redirectUri: string,
+  state: string,
+  connection: string
+): URL {
+  const url = new URL(sso.endpoints.authorization);
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('client_id', sso.clientId);
+  url.searchParams.set('redirect_uri', redirectUri);
+  url.searchParams.set('state', state);
+  url.searchParams.set('connection', connection);
   return url;
 }
 
@@ -229,6 +244,7 @@ function keySet(jwksUri: string): JWTVerifyGetKey {
 
 const IdTokenClaimsSchema = z.looseObject({
   sub: z.string().min(1).max(512),
+  iss: z.string(),
   nonce: z.string().optional(),
   email: z.string().optional(),
   email_verified: z.union([z.boolean(), z.enum(['true', 'false'])]).optional(),
@@ -302,6 +318,7 @@ async function oidcIdentity(
   const email = normalizeEmail(claims.email);
   return {
     subject: claims.sub,
+    issuer: claims.iss,
     email,
     emailProven: oidcEmailProven(spec, claims, email),
     workosConnectionId: null,

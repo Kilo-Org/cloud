@@ -251,7 +251,7 @@ describe('UTS panel account lifecycle', () => {
     ).toStrictEqual({ grant: GRANT_1, mode: 'clear', reason: 'signout' });
 
     first.unmount();
-    state.session = undefined;
+    state.session = { kind: 'signedOut' };
     renderApp();
 
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();

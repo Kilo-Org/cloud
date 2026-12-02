@@ -170,7 +170,7 @@ async function runReconciliation(locale: string, epoch: number): Promise<PushReg
   }
 
   try {
-    await registerPushAtEpoch(epoch, async () => {
+    await registerPushAtEpoch(epoch, token, async () => {
       await trpcClient.user.registerPushToken.mutate({
         token,
         platform: getPlatform(),

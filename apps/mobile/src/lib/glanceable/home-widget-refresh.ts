@@ -23,6 +23,7 @@ import { type MobileWidgetGrant, revokeMobileGrant } from '@/lib/auth/uts-protoc
 import { issueMobileWidgetGrant, widgetGrantOwner } from '@/lib/auth/uts-session';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
 
+import { readRecord } from '@/lib/auth/uts-grant-store';
 import {
   getGlanceableOrgConfirmationEpoch,
   getTerminalBlankEpoch,
@@ -144,6 +145,10 @@ async function configureManagedWidget(
   scope: WidgetScope,
   { authEpoch, isCurrent }: { authEpoch: number; isCurrent: () => boolean }
 ): Promise<void> {
+  const stored = await readRecord().catch(() => undefined);
+  if (stored === undefined || stored?.legacyCleanupPending || !isCurrent()) {
+    return;
+  }
   const scopeKey = buildOpaqueScopeKey(scope);
   const orgEpoch = getGlanceableOrgConfirmationEpoch();
   if (

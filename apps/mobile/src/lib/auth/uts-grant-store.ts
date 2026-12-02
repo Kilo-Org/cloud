@@ -48,10 +48,13 @@ export async function resumeLegacyCredentialCleanup(): Promise<void> {
     if (!record?.legacyCleanupPending) {
       return;
     }
+    // Native widget refresh keeps its own credential outside the app grant store.
+    const { detachLegacyWidgetCredential } = await import('@/lib/glanceable/legacy-widget-cleanup');
     const results = await Promise.allSettled([
       deleteStoredValue(AUTH_TOKEN_KEY, storageOptions),
       deleteStoredValue(REFRESH_TOKEN_KEY, storageOptions),
       deleteStoredValue(TOKEN_EXPIRES_AT_KEY, storageOptions),
+      detachLegacyWidgetCredential(),
     ]);
     if (results.every(result => result.status === 'fulfilled')) {
       const { legacyCleanupPending: _, ...clean } = record;

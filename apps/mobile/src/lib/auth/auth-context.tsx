@@ -34,7 +34,6 @@ import {
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
 import { pauseActivityUpserts } from '@/lib/glanceable/token-mutation-queue';
-import { type ReconnectActivityRetirement } from '@/lib/glanceable/sink-registry';
 import { retireManagedDelivery } from '@/lib/auth/managed-delivery-retirement';
 import { deleteAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { queryClient } from '@/lib/query-client';
@@ -49,9 +48,10 @@ import {
   setSignOutTeardownActive,
 } from '@/lib/auth/token-owner';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
-import { DELIVERY_SCOPE, mobileUtsConfig } from '@/lib/auth/uts-config';
+import { mobileUtsConfig } from '@/lib/auth/uts-config';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { readRecord, resumeLegacyCredentialCleanup } from '@/lib/auth/uts-grant-store';
+import { resumeDeliveryCleanup } from '@/lib/auth/resume-delivery-cleanup';
 import { type GrantRestore, type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type AuthSignOutCause, reportAuthBranch } from '@/lib/auth/sign-out-telemetry';
 import { chainSave } from '@/lib/hooks/save-chain';
@@ -142,7 +142,6 @@ type SignOut = (
   cause?: AuthSignOutCause,
   owner?: number | RefusedGrant
 ) => Promise<void>;
-type DeliveryRecovery = { restore?: Parameters<ReconnectActivityRetirement['restoreUsing']>[0] };
 
 type AuthContextValue = {
   token: string | undefined;
@@ -245,15 +244,34 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           ) {
             throw error;
           }
-          await chainSave('auth-transition', async () => {
-            if (isRestoreCurrent()) {
-              await restore.store.retireMobileGrant();
-            }
-          });
           ended = true;
         }
         if (!isRestoreCurrent()) {
           return;
+        }
+        if (result.kind === 'superseded') {
+          return;
+        }
+        if (result.kind === 'grant') {
+          const { session } = result;
+          await chainSave('auth-transition', async () => {
+            const stored = await readRecord();
+            if (
+              isRestoreCurrent() &&
+              stored?.kind === 'grant' &&
+              stored.refreshToken === session.refreshToken
+            ) {
+              restore.store.publishMobileGrant(session, restore.epoch);
+              await resumeDeliveryCleanup({
+                epoch: restore.epoch,
+                userId: session.subject.userId,
+                getToken: () => restore.store.mobileDeliveryRetirementToken(restore.epoch),
+              });
+            }
+          });
+          if (!isRestoreCurrent()) {
+            return;
+          }
         }
         if (result.kind !== 'absent') {
           clearActiveToken();
@@ -265,7 +283,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (result.kind === 'grant') {
             setOfflineUtsUserId(undefined);
             markRestoredAuthenticatedOwner(result.session.subject.userId);
-            restore.store.publishMobileGrant(result.session, restore.epoch);
             setCurrentDeepLinkUserId(result.session.subject.userId);
             setManagedAuthOwner({
               kind: 'account',
@@ -593,10 +610,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       assertIncumbent();
       const { verifyReconnectAccount } = await import('@/lib/auth/uts-reconnect');
       const userId = await verifyReconnectAccount(candidate, incumbentUserId, signal);
-      const deliveryToken = candidate.tokens.get(DELIVERY_SCOPE);
-      if (!deliveryToken || Date.now() >= deliveryToken.expiresAt) {
-        throw new MobileUtsError('invalid_response');
-      }
       const store = await import('@/lib/auth/uts-session');
       await chainSave('auth-transition', async () => {
         const assertVerifiedIncumbent = () => {
@@ -605,38 +618,20 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             throw new MobileUtsError('superseded');
           }
         };
-        const release = pauseActivityUpserts(epoch);
-        const recovery: DeliveryRecovery = {};
-        try {
-          await retireManagedDelivery({
-            userId,
-            signal,
-            getToken: () => deliveryToken.value,
-            assertCurrent: assertVerifiedIncumbent,
-            restoreUsing: restore => {
-              recovery.restore = restore;
-            },
-          });
-          assertVerifiedIncumbent();
-          await store.persistReconnectedMobileGrant(candidate, userId, assertVerifiedIncumbent);
-          transition.committed = true;
-        } finally {
-          release();
-        }
+        await store.persistReconnectedMobileGrant(candidate, userId, assertVerifiedIncumbent);
+        transition.committed = true;
         bumpAuthEpoch();
         beginAuthenticatedOwner();
         clearActiveToken();
         queryClient.clear();
         store.publishMobileGrant(candidate, currentAuthEpoch());
         const managedEpoch = currentAuthEpoch();
+        await resumeDeliveryCleanup({
+          epoch: managedEpoch,
+          userId,
+          getToken: () => store.mobileDeliveryRetirementToken(managedEpoch),
+        });
         setManagedAuthOwner({ kind: 'account', userId, epoch: managedEpoch });
-        void recovery
-          .restore?.(() => {
-            if (!isCurrentAuthEpoch(managedEpoch) || isSignOutActive()) {
-              throw new MobileUtsError('superseded');
-            }
-          })
-          .catch(() => undefined);
         setCurrentDeepLinkUserId(userId);
         setAuthEpoch(currentAuthEpoch());
         setToken(undefined);
@@ -889,7 +884,17 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   useEffect(() => {
     const resume = () => {
       if (isProtectedDataAvailable()) {
-        void chainSave('auth-transition', resumeLegacyCredentialCleanup);
+        void chainSave('auth-transition', async () => {
+          await resumeLegacyCredentialCleanup();
+          const owner = getManagedAuthOwner();
+          if (owner.kind === 'account') {
+            const store = await import('@/lib/auth/uts-session');
+            await resumeDeliveryCleanup({
+              ...owner,
+              getToken: () => store.mobileDeliveryRetirementToken(owner.epoch),
+            });
+          }
+        });
       }
     };
     const unsubscribe = subscribeToProtectedDataAvailable(resume);

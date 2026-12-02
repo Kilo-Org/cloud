@@ -32,7 +32,9 @@ vi.mock('expo', () => ({
 }));
 vi.mock('expo/fetch', () => ({ fetch: mocks.fetch }));
 vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'protected' }));
-vi.mock('@/lib/auth/secure-store-read', () => ({}));
+vi.mock('@/lib/auth/secure-store-read', () => ({
+  readStoredValueWithRetry: vi.fn().mockResolvedValue(null),
+}));
 vi.mock('@/lib/auth/secure-store-value', () => ({}));
 vi.mock('@/lib/auth/uts-widget-key', () => ({
   appUtsTokenProof: vi.fn().mockResolvedValue('fixture-proof'),

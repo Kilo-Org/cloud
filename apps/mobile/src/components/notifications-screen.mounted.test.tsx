@@ -23,6 +23,7 @@ import {
   NOTIFICATION_SETTINGS_SOURCES,
 } from '@/lib/settings-search/notification-sources';
 
+vi.mock('expo-secure-store', () => ({ setItemAsync: vi.fn().mockResolvedValue(undefined) }));
 const prefsQueryFn = vi.hoisted(() => vi.fn());
 const pushTokensQueryFn = vi.hoisted(() => vi.fn());
 const setPreferenceMutationFn = vi.hoisted(() => vi.fn());

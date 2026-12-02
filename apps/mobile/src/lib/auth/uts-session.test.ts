@@ -173,12 +173,26 @@ describe('mobile UTS grant ownership', () => {
     });
     const restoring = restoreMobileGrant(epoch, () => true);
     await requested.promise;
-    const replacement = newSession();
+    const replacement = { ...newSession(), refreshToken: `kilo_rt_${'B'.repeat(65)}` };
     replacement.tokens.set(PROFILE_SCOPE, { value: 'replacement', expiresAt: Date.now() + 60_000 });
     publishMobileGrant(replacement, epoch);
     response.reject(new MobileUtsError('invalid_grant'));
     await expect(restoring).rejects.toMatchObject({ code: 'invalid_grant' });
     await expect(mobileAccessToken(PROFILE_SCOPE, origin, epoch)).resolves.toBe('replacement');
+  });
+
+  it('persists an issuer refusal even when the UI restore was superseded', async () => {
+    const epoch = currentAuthEpoch();
+    await persistMobileGrant(newSession(), new AbortController().signal);
+    deps.requestUtsTokens.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+    await expect(restoreMobileGrant(epoch, () => false)).rejects.toMatchObject({
+      code: 'invalid_grant',
+    });
+    deps.requestUtsTokens
+      .mockClear()
+      .mockRejectedValueOnce(new MobileUtsError('network_unavailable'));
+    await expect(restoreMobileGrant(epoch, () => true)).resolves.toEqual({ kind: 'retired' });
+    expect(deps.requestUtsTokens).not.toHaveBeenCalled();
   });
 
   it('never restores a locally retired grant and completes pending revoke before storing another', async () => {

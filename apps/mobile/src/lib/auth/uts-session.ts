@@ -16,6 +16,7 @@ import {
   writeRecord,
 } from './uts-grant-store';
 import { nativeWidgetKeySchema } from './uts-record-schema';
+import { singleFlightGrantRestore, withStoredGrant } from './uts-restore-fence';
 
 export type MobileUtsSession = {
   key: string;
@@ -38,10 +39,15 @@ export function setMobileGrantRefusedHandler(handler: GrantRefusedHandler): () =
   };
 }
 
+const restoreProfile = singleFlightGrantRestore((key, refreshToken) =>
+  refresh(key, refreshToken, PROFILE_SCOPE)
+);
+
 export type GrantRestore =
   | { kind: 'grant'; session: MobileUtsSession }
   | { kind: 'offline'; userId: string }
   | { kind: 'absent' }
+  | { kind: 'superseded' }
   | { kind: 'retired' };
 
 export async function restoreMobileGrant(
@@ -65,36 +71,55 @@ export async function restoreMobileGrant(
   }
   const { key, refreshToken } = record;
   try {
-    const { subject, tokens } = await refresh(key, refreshToken, PROFILE_SCOPE);
+    const { subject, tokens } = await restoreProfile(key, refreshToken);
     if (record.boundUserId !== undefined && subject.userId !== record.boundUserId) {
       throw new MobileUtsError('invalid_grant');
     }
-    return { kind: 'grant', session: { key, refreshToken, subject, tokens } };
+    const confirmed = await withStoredGrant(record, () => ({
+      kind: 'grant' as const,
+      session: { key, refreshToken, subject, tokens },
+    }));
+    return confirmed ?? { kind: 'superseded' };
   } catch (error) {
     if (
       error instanceof MobileUtsError &&
       error.code === 'network_unavailable' &&
       record.boundUserId !== undefined
     ) {
-      if (
-        owner?.epoch === epoch &&
-        active === owner &&
-        isCurrentAuthEpoch(epoch) &&
-        isRestoreCurrent()
-      ) {
-        active = undefined;
-      }
-      return { kind: 'offline', userId: record.boundUserId };
+      const userId = record.boundUserId;
+      const confirmed = await withStoredGrant(record, () => {
+        if (
+          owner?.epoch === epoch &&
+          active === owner &&
+          isCurrentAuthEpoch(epoch) &&
+          isRestoreCurrent()
+        ) {
+          active = undefined;
+        }
+        return { kind: 'offline' as const, userId };
+      });
+      return confirmed ?? { kind: 'superseded' };
     }
-    if (
-      isScopeRefusal(error) &&
-      owner?.epoch === epoch &&
-      owner.session.refreshToken === refreshToken &&
-      active === owner &&
-      isCurrentAuthEpoch(epoch) &&
-      isRestoreCurrent()
-    ) {
-      active = undefined;
+    if (isScopeRefusal(error)) {
+      const refused = await withStoredGrant(record, async () => {
+        const retiring: StoredGrant = {
+          kind: 'revoking',
+          refreshToken,
+          key: nativeWidgetKeySchema.safeParse(key).data,
+          legacyRetired: true,
+          ...cleanupObligation(record),
+        };
+        await writeRecord(retiring);
+        if (active?.session.refreshToken === refreshToken && active.session.key === key) {
+          active = undefined;
+        }
+        await clearRevokedRecord(retiring).catch(() => undefined);
+        return true;
+      });
+      const current = refused !== true ? await readRecord() : null;
+      if (current?.kind === 'grant') {
+        return { kind: 'superseded' };
+      }
     }
     throw error;
   }
@@ -133,6 +158,7 @@ export async function persistReconnectedMobileGrant(
     boundUserId,
     legacyRetired: true,
     legacyCleanupPending: true,
+    deliveryCleanup: {},
   });
 }
 

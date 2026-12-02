@@ -23,11 +23,6 @@ const sessionReaderRoutes = {
   getPreparationAttempts: personalSessionRead,
 };
 
-const sessionReaderGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: sessionReaderRoutes,
-});
-
 const pendingInteractionsRead = {
   scope: 'cloud-agent-next:pending-interactions.read',
   requiresSession: true,

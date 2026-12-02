@@ -69,7 +69,7 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
-import { GET as trpcGet } from './route';
+import { GET as trpcGet, POST as trpcPost } from './route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
@@ -85,7 +85,9 @@ import {
   emptyRevocationList,
   type UtsFixture,
   type UtsFixtureFeed,
+  type UtsFixtureScopePolicy,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { KILO_EXTENSION_CLIENT_ID, utsScopeEntry } from '@kilocode/uts-contracts';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   browserSessionCookieNames,
@@ -102,11 +104,24 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 
 let fixture: UtsFixture;
+let policyFixture: UtsFixture;
 let feed: UtsFixtureFeed;
 const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
+/** The real registry entry, so its session and client policy is enforced as in production. */
+const registeredPolicy: UtsFixtureScopePolicy = (audience, scope) => {
+  const entry = utsScopeEntry(scope);
+  return entry !== null && entry.audience === audience
+    ? {
+        requiresSession: entry.requiresSession,
+        patEligible: entry.patEligible,
+      }
+    : null;
+};
+
 beforeAll(async () => {
   fixture = await createUtsFixture(Object.values(KILO_API_UTS_SCOPES));
+  policyFixture = await createUtsFixture(Object.values(KILO_API_UTS_SCOPES), registeredPolicy);
 });
 
 beforeEach(() => {
@@ -142,9 +157,12 @@ afterEach(() => {
 function trpcBatch(
   paths: string[],
   token: string | null,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
+  inputs: Record<number, unknown> = {}
 ): Promise<Response> {
-  const input = Object.fromEntries(paths.map((_path, index) => [String(index), null]));
+  const input = Object.fromEntries(
+    paths.map((_path, index) => [String(index), inputs[index] ?? null])
+  );
   const url = new URL(`http://localhost:3000/api/trpc/${paths.join(',')}`);
   url.searchParams.set('batch', '1');
   url.searchParams.set('input', JSON.stringify(input));
@@ -153,6 +171,40 @@ function trpcBatch(
       headers: { ...headers, ...(token !== null && { authorization: `Bearer ${token}` }) },
     })
   );
+}
+
+/** A real batched POST, for procedures that take input; `inputs` aligns with `paths`. */
+function trpcPostBatch(
+  paths: string[],
+  inputs: unknown[],
+  token: string | null
+): Promise<Response> {
+  const url = new URL(`http://localhost:3000/api/trpc/${paths.join(',')}`);
+  url.searchParams.set('batch', '1');
+  const body = JSON.stringify(
+    Object.fromEntries(paths.map((_path, index) => [String(index), inputs[index]]))
+  );
+  return trpcPost(
+    new Request(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token !== null && { authorization: `Bearer ${token}` }),
+      },
+      body,
+    })
+  );
+}
+
+/** Verify the next requests against the real registry policy instead of the permissive fixture. */
+function useRegisteredPolicy(): void {
+  mockVerifierState.mockReturnValue({
+    status: 'ready',
+    verifier: createKiloApiUserVerifier(policyFixture.transport(feed)),
+    issuer: UTS_FIXTURE_ISSUER,
+    resource: UTS_FIXTURE_RESOURCE,
+    prewarmFeedToken: () => {},
+  });
 }
 
 /** `httpBatchStreamLink`'s request: the JSONL adapter answers before any procedure settles. */
@@ -263,6 +315,246 @@ describe('/api/trpc with a UTS token', () => {
     // A refusal never becomes an AuthContextError, so no client signs out on it. The body's
     // concrete serialization belongs to the adapter, not to this route's metadata.
     expect(await response.text()).not.toContain('"authRequired":true');
+  });
+});
+
+describe('/api/trpc with a UTS token on the Chat model preferences', () => {
+  const MODEL = 'anthropic/claude-sonnet-4';
+
+  function callModelPreferences(path: string, input: unknown, token: string): Promise<Response> {
+    // None of these procedures takes `null`: an omitted input is what a missing argument sends.
+    return trpcPostBatch([path], [input ?? undefined], token);
+  }
+
+  test.each([
+    ['modelPreferences.get', null, KILO_API_UTS_SCOPES.modelPreferencesRead],
+    [
+      'modelPreferences.setLastSelected',
+      { model: MODEL },
+      KILO_API_UTS_SCOPES.modelPreferencesWrite,
+    ],
+    ['modelPreferences.clearLastSelected', null, KILO_API_UTS_SCOPES.modelPreferencesWrite],
+    ['modelPreferences.addFavorite', { model: MODEL }, KILO_API_UTS_SCOPES.modelPreferencesWrite],
+    [
+      'modelPreferences.removeFavorite',
+      { model: MODEL },
+      KILO_API_UTS_SCOPES.modelPreferencesWrite,
+    ],
+    [
+      'modelPreferences.setFavorites',
+      { models: [MODEL] },
+      KILO_API_UTS_SCOPES.modelPreferencesWrite,
+    ],
+  ] as const)('%s accepts a token carrying its scope', async (path, input, scope) => {
+    const user = await insertTestUser();
+
+    const response = await callModelPreferences(
+      path,
+      input,
+      await fixture.token({ sub: user.id, scope, client_id: KILO_EXTENSION_CLIENT_ID })
+    );
+
+    expect(response.status).toBe(200);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.result).toBeDefined();
+    expect(item?.error).toBeUndefined();
+  });
+
+  test('refuses a token for another scope on the read and on a write', async () => {
+    const user = await insertTestUser();
+
+    const readResponse = await trpcBatch(
+      ['modelPreferences.get'],
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesWrite })
+    );
+    expect(readResponse.status).toBe(403);
+    const [readItem] = (await readResponse.json()) as BatchItem[];
+    expect(readItem?.error?.data?.bearerRefusal).toEqual({
+      error: 'insufficient_scope',
+      scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+    });
+
+    const writeResponse = await trpcPostBatch(
+      ['modelPreferences.addFavorite'],
+      [{ model: MODEL }],
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead })
+    );
+    expect(writeResponse.status).toBe(403);
+    const [writeItem] = (await writeResponse.json()) as BatchItem[];
+    expect(writeItem?.error?.data?.bearerRefusal).toEqual({
+      error: 'insufficient_scope',
+      scope: KILO_API_UTS_SCOPES.modelPreferencesWrite,
+    });
+  });
+
+  test('refuses a batch that mixes the model preference read with another scope', async () => {
+    const user = await insertTestUser();
+
+    // A read and a write cannot share one HTTP batch, so the read/write pairing is covered by
+    // `kiloApiUtsProcedurePolicy`; this proves the route refuses two real scopes in one batch.
+    const response = await trpcBatch(
+      ['modelPreferences.get', 'user.getMe'],
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead }),
+      {},
+      { 0: {} }
+    );
+
+    expect(response.status).toBe(403);
+    const items = (await response.json()) as BatchItem[];
+    expect(items.map(item => item.error?.data?.bearerRefusal)).toEqual([
+      { error: 'insufficient_scope' },
+      { error: 'insufficient_scope' },
+    ]);
+  });
+
+  test('uts-only refuses a legacy bearer on a model preference procedure', async () => {
+    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+
+    const response = await trpcBatch(
+      ['modelPreferences.get'],
+      await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer error="invalid_token", resource_metadata="${METADATA_URL}"`
+    );
+  });
+
+  test('legacy-only refuses a UTS bearer on a model preference procedure', async () => {
+    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-only';
+    const user = await insertTestUser();
+
+    const response = await trpcBatch(
+      ['modelPreferences.get'],
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead })
+    );
+
+    expect(response.status).toBe(401);
+    expect(mockVerifierState).not.toHaveBeenCalled();
+  });
+
+  describe('under the registered scope policy', () => {
+    const LIVE_SID = 'synthetic-live-sid';
+
+    async function extensionReadToken(
+      sub: string,
+      overrides: Record<string, unknown> = {}
+    ): Promise<string> {
+      return await policyFixture.token({
+        sub,
+        scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+        client_id: KILO_EXTENSION_CLIENT_ID,
+        sid: LIVE_SID,
+        ...overrides,
+      });
+    }
+
+    test('accepts the extension client with its read scope and a live session', async () => {
+      useRegisteredPolicy();
+      const user = await insertTestUser();
+
+      const response = await trpcBatch(
+        ['modelPreferences.get'],
+        await extensionReadToken(user.id),
+        {},
+        { 0: {} }
+      );
+
+      expect(response.status).toBe(200);
+    });
+
+    test('refuses a client the registry does not list', async () => {
+      useRegisteredPolicy();
+      const user = await insertTestUser();
+
+      const response = await trpcBatch(
+        ['modelPreferences.get'],
+        await extensionReadToken(user.id, { client_id: 'kilo-cli' }),
+        {},
+        { 0: {} }
+      );
+
+      expect(response.status).toBe(403);
+      const [item] = (await response.json()) as BatchItem[];
+      expect(item?.error?.data?.bearerRefusal).toEqual({
+        error: 'insufficient_scope',
+        scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+      });
+    });
+
+    test('refuses a token with no session where the registry requires one', async () => {
+      useRegisteredPolicy();
+      const user = await insertTestUser();
+
+      const response = await trpcBatch(
+        ['modelPreferences.get'],
+        await extensionReadToken(user.id, { sid: undefined }),
+        {},
+        { 0: {} }
+      );
+
+      expect(response.status).toBe(401);
+      const [item] = (await response.json()) as BatchItem[];
+      expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'invalid_token' });
+    });
+
+    test('refuses a revoked session', async () => {
+      const user = await insertTestUser();
+      feed = { list: { ...emptyRevocationList(), revoked_sids: [LIVE_SID] }, available: true };
+      useRegisteredPolicy();
+
+      const response = await trpcBatch(
+        ['modelPreferences.get'],
+        await extensionReadToken(user.id),
+        {},
+        { 0: {} }
+      );
+
+      expect(response.status).toBe(401);
+    });
+
+    test('refuses a token for another audience', async () => {
+      useRegisteredPolicy();
+      const user = await insertTestUser();
+
+      const response = await trpcBatch(
+        ['modelPreferences.get'],
+        await extensionReadToken(user.id, { aud: 'kilo-gateway' }),
+        {},
+        { 0: {} }
+      );
+
+      expect(response.status).toBe(403);
+      const [item] = (await response.json()) as BatchItem[];
+      expect(item?.error?.data?.bearerRefusal).toEqual({
+        error: 'insufficient_scope',
+        scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+      });
+    });
+
+    test('refuses a token for another scope', async () => {
+      useRegisteredPolicy();
+      const user = await insertTestUser();
+
+      const response = await trpcBatch(
+        ['modelPreferences.get'],
+        await extensionReadToken(user.id, {
+          scope: KILO_API_UTS_SCOPES.notificationsRead,
+        }),
+        {},
+        { 0: {} }
+      );
+
+      expect(response.status).toBe(403);
+      const [item] = (await response.json()) as BatchItem[];
+      expect(item?.error?.data?.bearerRefusal).toEqual({
+        error: 'insufficient_scope',
+        scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+      });
+    });
   });
 });
 

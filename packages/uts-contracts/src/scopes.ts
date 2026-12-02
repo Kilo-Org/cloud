@@ -60,6 +60,11 @@ export type UtsScopeEntry = {
    */
   requiresOrgClaim: boolean;
   /**
+   * Whether the scope acts for the account alone: a mint that names an organization is refused
+   * and no token for it carries an `org` claim. Absent means the scope may be organization-bound.
+   */
+  accountOnly?: boolean;
+  /**
    * Whether a delegated token (RFC 8693, with an `act` actor chain, design 5.10) can carry it. A
    * token minted from a grant is never delegated; the sandbox broker's mint names only scopes
    * that allow it.
@@ -171,6 +176,15 @@ export const AUTO_ROUTING_UTS_SCOPES = {
 export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
 export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
 
+/**
+ * The account-wide live instance roster of `kilo remote` (the web and native instance picker).
+ * Explicitly account-wide: the answer lists every CLI attached to the account, including
+ * heartbeats that no session names, so no single session can bound it. Only a first-party
+ * client of the caller's live browser session mints it; ending that session (`sid`) or the
+ * account revokes it.
+ */
+export const SESSION_INGEST_INSTANCES_READ_SCOPE = 'session-ingest:instances.read';
+
 /** Scopes that change credentials. No PAT or bot key may carry one, so a PAT never makes a PAT. */
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
@@ -211,6 +225,7 @@ function firstPartyScope(
     requiresSession: boolean;
     lifetimeSeconds?: number;
     orgRoles?: 'any' | readonly UtsOrgRole[];
+    accountOnly?: boolean;
   }
 ): UtsScopeEntry {
   return {
@@ -227,6 +242,7 @@ function firstPartyScope(
     privileged: false,
     requiresSession: options.requiresSession,
     requiresOrgClaim: options.orgRoles !== undefined,
+    ...(options.accountOnly === true ? { accountOnly: true } : {}),
     delegable: false,
     issuance: 'grant',
     delegatesTo: [],
@@ -353,6 +369,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   'session-ingest:live.connect': firstPartyScope('session-ingest', [CLI, BFF], {
     requiresSession: true,
+  }),
+  // The other half of the live picker: the account-wide roster, not one session. Only the web
+  // BFF mints it; the token names its browser session in `sid`, which is what makes the
+  // account-wide read revocable.
+  [SESSION_INGEST_INSTANCES_READ_SCOPE]: firstPartyScope('session-ingest', [BFF], {
+    requiresSession: true,
+    accountOnly: true,
   }),
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,

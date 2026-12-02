@@ -623,6 +623,7 @@ describe('Wave 1 resource and grant closure', () => {
     'event-service': ['event-service:events.subscribe'],
     'kilo-chat': ['kilo-chat:chat.use'],
     'session-ingest': [
+      'session-ingest:instances.read',
       'session-ingest:live.connect',
       'session-ingest:sessions.read',
       'session-ingest:sessions.share',

@@ -15,7 +15,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isResourceTokenIssuanceEnabled: jest.fn(),
 }));
 jest.mock('@/lib/organizations/organization-auth', () => ({
-  getAuthorizedOrgContext: mockGetAuthorizedOrgContext,
+  getAuthorizedOrgContext: (...args: unknown[]) => mockGetAuthorizedOrgContext(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
   createAuditLog: jest.fn(),

@@ -9,7 +9,7 @@ import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuth: mockGetUserFromAuth,
+  getUserFromAuth: (...args: unknown[]) => mockGetUserFromAuth(...args),
 }));
 jest.mock('@/lib/auth/resource-delegation', () => {
   const scopes = [

@@ -6,11 +6,11 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'https://app.kilo.ai',
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: mockBrowserSessionSetup,
-  decodeBrowserSessionCookie: mockDecodeBrowserSessionCookie,
+  browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
+  decodeBrowserSessionCookie: (...args: unknown[]) => mockDecodeBrowserSessionCookie(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
-  readBrowserAuthority: mockReadBrowserAuthority,
+  readBrowserAuthority: (...args: unknown[]) => mockReadBrowserAuthority(...args),
 }));
 
 import { mintBrowserResourceToken } from './browser-resource-token';

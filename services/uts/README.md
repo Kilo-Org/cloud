@@ -207,14 +207,13 @@ cd services/uts-feed && pnpm exec wrangler dev --env local --persist-to ../../.w
 curl -s http://localhost:8801/.well-known/jwks.json
 ```
 
-A development run reads its runtime secrets (Deploys, "Runtime secrets") and the rotation job's
-`UTS_HYPERDRIVE_SWITCH_TOKEN` from a local bundle in place of STS: `UTS_LOCAL_SECRETS`, a JSON
-object of those names to non-empty values, served through the same bundle client
-(`src/secrets.ts`). Put it in a 0600 env file that `wrangler dev --env-file` reads, as the
-end-to-end scripts do. Unset, the run holds no secret, so each method that needs one is `off` or
-`misconfigured`; a value that is not such an object makes every secret read fail with an error that
-names the var and quotes no part of the value. Only development reads it, and only while `STS` is
-not bound; staging and production read `STS` alone. The standalone sign-in run
+A development run reads its runtime secrets (Deploys, "Runtime secrets") from a local bundle in
+place of STS: `UTS_LOCAL_SECRETS`, a JSON object of those names to non-empty values, served through
+the same bundle client (`src/secrets.ts`). Put it in a 0600 env file that `wrangler dev --env-file`
+reads, as the end-to-end scripts do. Unset, the run holds no secret, so each method that needs one
+is `off` or `misconfigured`. Invalid JSON fails secret reads with an error that names the variable
+without quoting its value. Only development reads it, and only while `STS` is not bound; staging
+and production read `STS` alone. The standalone sign-in run
 (`scripts/signin-e2e.ts`) needs `DEVICE_USER_CODE_KEY` inside `UTS_LOCAL_SECRETS` for its device
 grant steps.
 
@@ -585,9 +584,11 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
 - **Broker exchange** (`src/exchange/`, `grant_type=urn:ietf:params:oauth:grant-type:token-exchange`
   at `/token`): Kilo MCP authenticates with an STS bearer (audience `uts`, workload `kilo-mcp`,
   scope `uts:token-exchange`). The STS token is checked through the `StsCallerVerifier` port. The
-  deployed entry wires none until `@kilocode/verify` is on this branch, so the grant answers
-  `unsupported_grant_type` there and the metadata does not list it. The development entry checks
-  tokens of a local fake STS key set (`DEV_STS_JWKS_URL`, `src/dev-clients.ts`).
+  deployed entry wires the check against this environment's STS key set, so UTS offers the broker
+  exchange grant and lists `token-exchange` in its metadata once the identity store is bound;
+  Kilo MCP itself does not use the grant until its `KILO_MCP_AUTHORIZATION_SERVER` switches from
+  `legacy` to `uts`. The development entry checks tokens of a local fake STS key set
+  (`DEV_STS_JWKS_URL`, `src/dev-clients.ts`).
 
   The subject token is verified against signer keys held in isolate memory (`keys.ts`): a 5-minute
   copy, a re-read for an unknown `kid` at most every 10 seconds, and a copy under 1 hour old kept
@@ -626,18 +627,18 @@ repository secrets. The wire contract is `ci.ts` in `@kilocode/uts-contracts`.
 
   ```json
   {
-    "name": "ci-kilocode-smoke-test",
+    "name": "ci-kilocode-docs-sync",
     "repository": "Kilo-Org/kilocode",
     "repositoryId": "946087422",
     "repositoryOwnerId": "201822503",
-    "environment": "smoke-test",
+    "environment": "agent",
     "refs": ["refs/heads/main"],
-    "jobWorkflowRefs": ["Kilo-Org/kilocode/.github/workflows/smoke-test.yml@refs/heads/main"],
-    "events": ["workflow_dispatch"],
+    "jobWorkflowRefs": ["Kilo-Org/kilocode/.github/workflows/docs-sync.yml@refs/heads/main"],
+    "events": ["schedule", "workflow_dispatch"],
     "legacySubject": true,
     "subject": "<UTS account id of the dedicated CI account>",
     "scopes": ["kilo-gateway:inference"],
-    "lifetimeSeconds": 3600
+    "lifetimeSeconds": 600
   }
   ```
 
@@ -647,10 +648,9 @@ repository secrets. The wire contract is `ci.ts` in `@kilocode/uts-contracts`.
   production; production accepts only `refs/heads/main`; `legacySubject` only for
   Kilo-Org/kilocode (decision Q62a). Every scope must be registered, PAT-eligible and need no
   organization claim, so a CI token never holds more than a PAT of the same account could.
-- **Subject.** Each policy names one UTS account, a dedicated CI account for that job, not an org
-  bot key. The token then has the claim profile of any user token, so a verifier needs no new
-  subject kind. The token carries `sub`, `client_id` (the policy name), `scope`, `aud`, `env`,
-  `jti` and the policy's lifetime (at most 1 hour), and no `sid`, `org`, `act` or refresh token.
+- **Subject.** Each policy names a dedicated UTS account, not an org bot. The token carries `sub`,
+  `client_id` (the policy name), `scope`, `aud`, `env`, `jti` and expiry; no `sid`, `org`, `act` or
+  refresh token is issued. Gateway CI inference has a separate admission rule below.
 - **Stopping CI tokens.** Removing a policy stops new CI tokens only: tokens already issued live
   until their expiry, up to 1 hour. The emergency stop is an access block of the CI account
   (subject operation `revoke`, reason `access_block`): its statement refuses every later exchange
@@ -681,44 +681,53 @@ repository secrets. The wire contract is `ci.ts` in `@kilocode/uts-contracts`.
   picks. A token that names a policy's workflow but breaks a binding, or asks for a scope the
   policy lacks, writes a denied row at most once per policy and reason per minute in each isolate.
 
-A job uses it like this (production issuer shown; staging uses `https://uts-staging.kiloapps.io`
-for both the audience and the URL):
+### Gateway CI inference (off by default)
 
-```yaml
-jobs:
-  smoke-test:
-    runs-on: ubuntu-latest
-    environment: smoke-test # the policy's `environment`
-    permissions:
-      contents: read
-      id-token: write # lets the job request its OIDC token
-    steps:
-      - name: Get a Kilo CI token
-        run: |
-          set -euo pipefail
-          oidc=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https%3A%2F%2Futs.kiloapps.io" | jq -r .value)
-          echo "::add-mask::$oidc"
-          token=$(curl -sS --fail-with-body https://uts.kiloapps.io/token \
-            --data-urlencode grant_type=urn:ietf:params:oauth:grant-type:token-exchange \
-            --data-urlencode subject_token_type=urn:ietf:params:oauth:token-type:id_token \
-            --data-urlencode "subject_token=$oidc" \
-            --data-urlencode scope=kilo-gateway:inference \
-            --data-urlencode resource=urn:kilo:service:kilo-gateway | jq -r .access_token)
-          echo "::add-mask::$token"
-          echo "KILO_API_KEY=$token" >> "$GITHUB_ENV"
-```
+The only CI inference policies are `ci-kilocode-docs-sync` (schedule and dispatch) and
+`ci-kilocode-v2-port-tracker` (push and dispatch). Each pins its same-named workflow file, the
+`agent` GitHub environment, `refs/heads/main`, and the Kilo-Org/kilocode repository and owner IDs
+in the example above. The caller workflow must be that exact file: if GitHub also supplies a job
+workflow ref, the two refs must match. The name-only GitHub subject remains available for this
+repository via `legacySubject`, with both immutable IDs required. Each policy needs a distinct
+dedicated subject and grants only `kilo-gateway:inference` for 600 seconds.
 
-The token lives for the policy's lifetime and cannot be refreshed; a longer job runs the step again
-for a fresh OIDC token and a new CI token.
+The Gateway only accepts these credentials on `POST /api/v1/chat/completions`. In addition to
+its normal UTS acceptance and feed, it requires the server-only `KILO_GATEWAY_CI_INFERENCE`
+JSON object with `organizationId` (UUID) and `subjects` (a map from the exact enabled policy
+names to their distinct dedicated Web user IDs, matching the UTS account IDs). Missing or invalid
+config admits no CI credentials. The server selects the organization; the request can omit the
+organization header or supply that same value only. The Gateway checks the active user and its
+effective organization membership, then applies the ordinary organization inference policy.
+
+The credential broker in the workflow must obtain GitHub OIDC with the exact UTS issuer as
+audience, exchange it at the same issuer's `/token` with resource `urn:kilo:service:kilo-gateway`
+and scope `kilo-gateway:inference`, and send `Authorization: Bearer <access_token>` only to the
+configured Gateway chat origin. The broker can keep a token in memory until a bounded renewal
+window shortly before expiry. It must fetch fresh GitHub OIDC for each renewal, with no refresh
+token or long-lived key fallback. Keep GitHub's OIDC-request capability and both tokens in the
+broker, not in the agent process, its filesystem, argv, outputs, or environment. A long-lived
+agent uses an isolated chat transport to the broker; rerunning an earlier step cannot renew a
+credential held by an already-running agent. The broker must stop when the job ends.
+
+Activation is separate: verify the current payer and provision the dedicated subjects in UTS and
+Web with access to that same organization; deploy the environment's authenticated feed and
+Gateway configuration first, then the matching mint policies, then the reviewed client transport.
+To stop acceptance, remove the Gateway CI mapping and deploy and promote a Gateway build without
+it, then retire every older deployment that still takes traffic; a running deployment keeps the
+mapping it started with. Remove the mint policies to stop further issuance. The emergency stop for
+already-issued tokens is the existing UTS subject block (subject operation `revoke`, reason
+`access_block`), which the revocation feed publishes to every Gateway. Remove the old mapping and
+drain or revoke outstanding tokens before changing the payer; use new dedicated subject IDs for
+the new binding.
 
 ## Bot-token mint
 
-A workload that runs as an internal bot account (`bot-internal-<slug>`), such as the bouncer watch
-or the auto-routing benchmark, gets one short-lived UTS access token for that account at
-`POST /internal/bot-tokens` (`src/bot-token/`; design 5.3 and 6.5). It replaces the web app's
-`/api/internal/bot-token` and its shared `BOT_TOKEN_MINT_SECRET`. The wire contract is
-`bot-token.ts` in `@kilocode/uts-contracts`.
+A workload that runs as a bot account gets one short-lived UTS access token for that account at
+`POST /internal/bot-tokens` (`src/bot-token/`; design 5.3 and 6.5). The account is either an
+internal bot (`bot-internal-<slug>`, such as the bouncer watch or the auto-routing benchmark) or a
+per-organization product bot (`bot-webhook-<organization uuid>`, the id the webhook ingest creates
+for an organization). It replaces the web app's `/api/internal/bot-token` and its shared
+`BOT_TOKEN_MINT_SECRET`. The wire contract is `bot-token.ts` in `@kilocode/uts-contracts`.
 
 - **Switch and allow-list.** The policies are the Worker var `BOT_TOKEN_POLICIES`, a JSON array
   per environment in `wrangler.jsonc`. Absent or `[]`: the route answers `404 not_found`. A value
@@ -745,9 +754,10 @@ or the auto-routing benchmark, gets one short-lived UTS access token for that ac
   (`botTokenCallers` in `src/sts-callers.ts`). A valid token from a workload with no policy gets a
   bare `403 insufficient_scope`. The development entry takes the stand-in bearer
   `uts-dev-sts:<workload>:uts:bot-token.mint`.
-- **Request.** JSON `{ "account": "bot-internal-…", "audience": "kilo-gateway",
-  "scope": "kilo-gateway:inference" }`: one audience and one scope of it per call. A workload that
-  calls two services mints one token per audience.
+- **Request.** JSON `{ "account": "bot-internal-bouncer-watch", "audience": "kilo-gateway",
+  "scope": "kilo-gateway:inference" }`: one account, one audience and one scope of it per call.
+  The account is an internal bot id or a product bot id (`bot-webhook-<organization uuid>`). A
+  workload that calls two services mints one token per audience.
 - **Answer.** `200 { access_token, token_type: "Bearer", expires_in, audience, scope }`, no refresh
   token. The token carries `sub` (the bot account), `client_id` and `req` (the workload), `org`
   (the policy's organization), `scope`, `aud`, `env`, `jti` and `bot_user: true`; no `sid`,
@@ -769,8 +779,9 @@ or the auto-routing benchmark, gets one short-lived UTS access token for that ac
   `test/db/bot-token.test.ts` proves the block's entries.
 - **Audit and cost.** Refusals before the statement (caller, body, account, scope) write a
   `uts.bot_token.refused` or `uts.internal.workload_refused` log line and cost no statement.
-  Otherwise one statement, `uts.mint_bot_token` (migration 0026), reads the account and its
-  membership (two primary-key probes) and writes `ai.kilo.uts.bot_token.issued` (with the token
+  Otherwise one statement, `uts.mint_bot_token` (migration 0026; migration 0038 widened its
+  account-id check to the product bot), reads the account and its membership (two primary-key
+  probes) and writes `ai.kilo.uts.bot_token.issued` (with the token
   id, organization, role, scope and lifetime) or `ai.kilo.uts.bot_token.denied`
   (`account_inactive`, or `membership_denied` for anything but an active `owner` or `member`), with
   the calling workload as actor; then one `signMany` call signs the token in the signer its `jti`
@@ -1399,8 +1410,10 @@ proof names one). The web app calls `POST <issuer>/internal/...` with an STS tok
 - `/internal/app-events/read` and `/ack`: `uts:app-events.read`.
 
 Production admits the web app on exactly the two identity-import scopes above
-(`uts:accounts.import`, `uts:accounts.read`); every other `/internal/` route stays closed there,
-and production offers no exchange.
+(`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.
+The existing gates are unchanged: guided migration for the web app on its own scopes, web
+authority admission, and the bot-token policy allowlist. Its only exchange caller is the broker
+(`kilo-mcp`, scope `uts:token-exchange`), in every environment.
 
 The deployed token check uses `@kilocode/verify`. A missing identity-store binding or unavailable
 dependency is not a negative account check. The local development entry also accepts a stand-in
@@ -1950,7 +1963,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 |---|---|
 | `migrations/` | Ordered SQL migrations, `NNNN_name.sql` |
 | `scripts/migrator.ts` | Applies the migrations and records each file's SHA-256 |
-| `scripts/migrate.ts` | Command-line entry point for the migrator |
+| `scripts/migrate.sh` | Production migration launcher |
 | `scripts/connection.ts` | Connection rules for the admin login: plaintext to loopback only, otherwise verified TLS |
 | `scripts/platform-access.ts`, `scripts/check-platform-access.ts` | Deploy-time check of the platform roles |
 | `scripts/local-db.sh` | Local Postgres 17 container for development and tests |
@@ -2085,18 +2098,15 @@ are app (`IDENTITY_STORE`, `uts_app_a/b`), pat (`IDENTITY_STORE_PAT`, `uts_pat_a
   environment) and warns (`uts.login_rotation.retry`); a refusal waits 1 hour and logs an error
   (`uts.login_rotation.refused`).
 
-Secrets (decision Q88; nothing is provisioned before the rotation phase):
-
-| Name | Where | Value | Provisioned by |
-|---|---|---|---|
-| `UTS_HYPERDRIVE_SWITCH_TOKEN` | UTS STS bundle (`/workloads/uts`, policy `services/sts/policy/uts.yaml`, binding `STS` with caller `uts`) | Cloudflare API token of a dedicated account member, Hyperdrive edit only | A secret admin, per environment |
-| `uts_app_a` … `uts_reader_b` | `/db-switch/uts`, one secret per login | The first password of that login | Provisioning, per environment |
-
-Only `uts-rotation-<environment>` reads the seeds, through `ManagerClient.readLoginSeed`, with
-`readValue` on `/db-switch/uts` and nowhere else; the rotation phase grants it. No STS policy reads
-that folder (the `/db-switch` convention of design M8). The switch token stays in the STS bundle:
-the job sends it on every Cloudflare API call, the bundle is how a Worker gets its secrets, and
-moving it would widen the rotation identity's read grant beyond the seeds.
+When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_SEED_APP_A`,
+`UTS_DB_LOGIN_SEED_APP_B`, `UTS_DB_LOGIN_SEED_PAT_A`, `UTS_DB_LOGIN_SEED_PAT_B`,
+`UTS_DB_LOGIN_SEED_READER_A` and `UTS_DB_LOGIN_SEED_READER_B`. Put those seeds and the dedicated
+`UTS_HYPERDRIVE_SWITCH_TOKEN` only in the environment's `/workloads/uts-login-rotation` bundle.
+`STS_ROTATION` is a Worker-wide binding: the UTS Worker can read the bundle as `uts-login-rotation`.
+Only the rotation object uses that binding in code; the `uts` runtime bundle does not grant these
+credentials. This separates the STS policies, not the rotation object from the rest of the Worker.
+Rotation remains off. The manager login only submits rotation copies and checks their approval
+without reading back a value.
 
 The object reads a login's seed only when it holds no password for that login, or for a `lost`
 login. A secret admin deletes each seed once the job has rotated that login (the
@@ -2119,20 +2129,15 @@ rotated that login.
    config under load, with no failed query, must pass first (design trial check 4).
 3. **The switch token.** At provisioning, check the token with `GET /user/tokens/verify` and its
    policies: Hyperdrive edit only. The permission covers every Hyperdrive config in the account,
-   which is why the origins are pinned. With the real `uts-rotation-<environment>` identity, also
-   check the seed read: `GET /api/v4/secrets/<login>?projectId=<project>&environment=<slug>&secretPath=/db-switch/uts&viewSecretValue=true&expandSecretReferences=false&includeImports=false`
-   answers 200 with `secret.secretValue` for a seed that exists and 404 for one that does not, and
-   the same read of any other folder is refused.
+   which is why the origins are pinned. Check that `STS_ROTATION` can read the provisioned names
+   and that the normal `uts` bundle cannot read them. Never log the returned values.
 4. **The origins.** Pin the environment's direct host, port and database for each pool in
    `ORIGIN_PINS`.
 
-The job reads the switch token through the `STS` binding that `wrangler.jsonc` sets in both
-environments (Deploys, "Runtime secrets"); until `services/sts/policy/uts.yaml` lists the token,
-STS refuses the read and a run reports it.
-
 `pnpm exec tsx scripts/rotation-e2e.ts` runs the full a -> b -> a rotation locally: the mint Worker
 under `wrangler dev`, a stand-in manager and Cloudflare API on loopback (`UTS_E2E_PORT`, default
-9560, and +1 to +3), and a local Postgres (`UTS_E2E_ADMIN_URL`). Clients that loop queries must see
+9560, and +1 to +3), and a local Postgres (`UTS_E2E_ADMIN_URL`). It injects a synthetic rotation
+bundle through development-only `UTS_LOCAL_ROTATION_SECRETS`. Clients that loop queries must see
 no failure.
 
 ### Platform roles
@@ -2455,8 +2460,8 @@ passwords are synthetic, and the tests give the UTS logins a random password on 
 
 ```sh
 pnpm test                        # the suites that need no database
-pnpm db:up                       # start the container; prints UTS_MIGRATION_DATABASE_URL
-UTS_MIGRATION_DATABASE_URL=... pnpm db:migrate
+pnpm db:up                       # start the container
+pnpm db:migrate:local --apply    # omit --apply to inspect the pending list without writing
 pnpm test:postgres               # migrates a template database, then clones it per test file
 pnpm db:down
 ```
@@ -2476,15 +2481,47 @@ port.
 
 Migrations are plain SQL, not generated by drizzle-kit, because the identity store needs roles,
 grants, a partitioned table, an `xid8` column and stored functions, which drizzle-kit cannot
-express. The migrator runs each file in its own transaction as the database's admin login, over a
-connection made directly or through the Supabase session pooler (session mode, port 5432), never
-through Hyperdrive or the transaction pooler, and always with `sslmode=verify-full` and the Supabase
-CA (`Supabase Root 2021 CA`). It records each file with its SHA-256, and refuses to continue when
-an applied file changed, disappeared, or a new file sorts before an applied one. Add new files at
-the end; never edit an applied file.
+express. The migrator runs each file in its own transaction as the database's admin login. It
+records each file with its SHA-256, and refuses to continue when an applied file changed,
+disappeared, or a new file sorts before an applied one. Add new files at the end; never edit an
+applied file.
 
 An operator runs the migrator (design section 5.2): a break-glass read of the admin login's password
 from `/admin/identity-store`, approved by a secret admin, and a run that raises the same alert as
-SQL-editor use. The migrator and the access check refuse a host other than loopback unless the URL
-carries `sslmode=verify-full` and `sslrootcert=<Supabase CA file>`, and they accept no other URL
-parameter (`scripts/connection.ts`).
+SQL-editor use. The only supported production entry point is `scripts/migrate.sh` in the approved
+release checkout. Install the repository's pinned Node release (see `.nvmrc`) at the fixed,
+administrator-managed path `/usr/local/libexec/kilo/uts-migration-node`, and install the checkout's
+locked dependencies before running. The secure runner injects `UTS_MIGRATION_DATABASE_URL` without
+printing it. The launcher starts Node with a fixed executable and a clean environment containing
+only the credential and a fixed `PATH`; do not invoke the TypeScript module or a package runner
+directly in production. The URL must use the direct identity-store endpoint on port 5432, with
+`sslmode=verify-full` and `sslrootcert=<Supabase Root 2021 CA file>`. Do not use a pooler or
+Hyperdrive.
+
+Run the launcher from a fresh login shell on the operator machine.
+
+Before running, provision `~/.config/kilo/uts-migration-target.json` in the OS account's home
+directory, outside the checkout. The account must own the file and its parent directories under
+the home directory, and they must not be group- or world-writable. Do not use symlinks. The
+command does not accept a policy path override. Store `projectRef` and `caSha256` in this JSON
+file. Obtain the production identity-store project reference and root CA file from the provider's
+project settings, and record the lowercase SHA-256 of the exact PEM file bytes. Provision these
+pins independently of the credential URL; never derive them from it.
+
+First read the live ledger from the pinned database. `--status` is read-only, verifies the applied
+prefix against the release checkout, and prints each applied filename and SHA-256, then the ordered
+pending filenames. Stop on any mismatch. Approve the exact pending list for the window; use a
+reviewed release checkout ending at the approved migration, not one containing later changes.
+
+```sh
+./services/uts/scripts/migrate.sh --status
+./services/uts/scripts/migrate.sh --expect="$expected_migrations"
+./services/uts/scripts/migrate.sh --expect="$expected_migrations" --apply
+```
+
+The second command is a dry run. Dry run and apply both require the exact ordered pending list
+(`--expect=` for an empty list). Apply rechecks it under the migration lock and verifies the
+resulting ledger before printing applied names. Run `--status` again to record the final ledger.
+Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
+earlier migrations can have committed. Read the live ledger again and get approval for the new
+pending list before retrying; do not remove ledger rows or run unreviewed down SQL.

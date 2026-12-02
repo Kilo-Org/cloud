@@ -6,6 +6,12 @@ import { requests, triggerConfig } from '../../src/db/sqlite-schema';
 import type { TriggerDO } from '../../src/dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
 import { validateWebhookBody } from '@kilocode/worker-utils/webhook-body-validation';
+import { MAX_REQUESTS } from '../../src/util/constants';
+import {
+  requestHistoryRow,
+  seedTerminalRequestHistory,
+  webhookRequest,
+} from './request-history-fixtures';
 
 async function expectSandboxAllocation(
   stub: DurableObjectStub<TriggerDO>,
@@ -47,6 +53,60 @@ describe('TriggerDO', () => {
   const testTriggerId = 'test-trigger';
   const testUserNamespace = `user/${testUserId}`;
   const testOrgNamespace = `org/${testOrgId}`;
+
+  it.each(['webhook', 'scheduled'] as const)(
+    'retains active requests and the newest terminal rows during %s capture',
+    async activationMode => {
+      const triggerId = `prune-${activationMode}`;
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'model-1',
+        promptTemplate: 'Run now',
+        activationMode,
+        ...(activationMode === 'scheduled' ? { cronExpression: '* * * * *' } : {}),
+      });
+      await runInDurableObject(stub, (_instance, state) => {
+        drizzle(state.storage)
+          .insert(requests)
+          .values([
+            requestHistoryRow('old-captured', 1, 'captured'),
+            requestHistoryRow('old-inprogress', 2, 'inprogress'),
+          ])
+          .run();
+        seedTerminalRequestHistory(state.storage);
+      });
+
+      const capture = await (activationMode === 'scheduled'
+        ? stub.invokeScheduled()
+        : stub.captureRequest(webhookRequest));
+      if (!capture.success) throw new Error('Expected request capture to succeed');
+
+      await runInDurableObject(stub, (_instance, state) => {
+        const rows = drizzle(state.storage).select().from(requests).all();
+        const active = rows.filter(
+          row => row.process_status === 'captured' || row.process_status === 'inprogress'
+        );
+        expect(active.map(row => [row.id, row.process_status])).toEqual(
+          expect.arrayContaining([
+            ['old-captured', 'captured'],
+            ['old-inprogress', 'inprogress'],
+            [capture.requestId, 'captured'],
+          ])
+        );
+        expect(active).toHaveLength(3);
+        const terminal = rows.filter(
+          row => row.process_status === 'success' || row.process_status === 'failed'
+        );
+        expect(terminal).toHaveLength(MAX_REQUESTS);
+        expect(terminal.map(row => row.id)).not.toContain('terminal-1');
+        expect(terminal.map(row => row.id)).not.toContain('terminal-0');
+      });
+    }
+  );
 
   describe('configure', () => {
     it.each(['webhook', 'scheduled'] as const)(

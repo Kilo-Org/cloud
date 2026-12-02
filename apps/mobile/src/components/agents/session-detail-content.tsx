@@ -5,6 +5,7 @@ import {
   type PreparationAttempt,
   type StoredMessage,
 } from '@kilocode/cloud-agent-sdk';
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import {
   type Href,
@@ -430,6 +431,7 @@ export function SessionDetailContent({
   // still a load in progress or a loaded run.
   const hasFailedPreparation = preparationAttempts.some(attempt => attempt.status === 'failed');
   const canSend = useAtomValue(manager.atoms.canSend);
+  const canInterrupt = useAtomValue(manager.atoms.canInterrupt);
   const isReadOnly = useAtomValue(manager.atoms.isReadOnly);
   // A failed row offers Retry only when this session can accept the re-send now.
   // A read-only stored transcript has no transport send at all, and a remote
@@ -2341,7 +2343,7 @@ export function SessionDetailContent({
     cloudStatusType: cloudStatus?.type,
     hasInProgressTranscriptPreparation,
     shouldShowFooterWorking,
-    hasStatusIndicator: !cachedMetadataRefresh && footerStatusIndicator !== null,
+    statusIndicatorMessage: cachedMetadataRefresh ? undefined : footerStatusIndicator?.message,
     hasSendReason: sendDisabledReason !== null && !isReadOnlySession,
     messageCount: messages.length,
   });
@@ -3461,6 +3463,9 @@ export function SessionDetailContent({
                 sendDisabled={!canSend}
                 sendDisabledReason={sendDisabledReason}
                 isStreaming={isStreaming}
+                canRetryStop={
+                  canInterrupt && statusIndicator?.message === WORKSPACE_STOP_RETRY_MESSAGE
+                }
                 placeholder={composerPlaceholder}
                 modeControl={{
                   mode: currentMode,

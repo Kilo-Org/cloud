@@ -1,4 +1,6 @@
 import {
+  STS_AI_ATTRIBUTION_ADMIN_READ,
+  STS_AI_ATTRIBUTION_ADMIN_WRITE,
   STS_ENVIRONMENTS,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
@@ -169,6 +171,7 @@ const WEB_PRODUCTION_SECRETS = [
 const WEB_PRODUCTION_AUDIENCES = [
   'usage-ingest',
   'o11y',
+  'byok-kms',
   'bouncer',
   'code-review',
   'user-data-export',
@@ -182,10 +185,15 @@ const WEB_PRODUCTION_AUDIENCES = [
   'auto-routing',
   'auto-routing-benchmark',
   'kilo-chat',
+  'cloud-agent-next',
   'uts',
+  'ai-attribution',
+  'uts-feed',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
+  'byok-kms:envelope.create',
+  'byok-kms:envelope.decrypt',
   'bouncer:decide',
   'bouncer:usage.write',
   'bouncer:signup.decide',
@@ -209,8 +217,22 @@ const WEB_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:admin.write',
   'auto-routing-benchmark:routing-tables.read',
   'kilo-chat:messages.post-as-user',
+  'cloud-agent-next:session.prepare',
+  'cloud-agent-next:session.cleanup',
+  'cloud-agent-next:balance.bypass',
+  'cloud-agent-next:code-review-billing.read',
+  'cloud-agent-next:container-billing.read',
+  'cloud-agent-next:byoc-enrollment.read',
+  'cloud-agent-next:byoc-runtime-identity.read',
+  'cloud-agent-next:byoc-snapshot-build.start',
+  'cloud-agent-next:byoc-snapshot-build.cleanup',
+  'cloud-agent-next:streams.close',
+  'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'ai-attribution:admin.read',
+  'ai-attribution:admin.write',
+  'uts-feed:revocation.read',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production. */
@@ -218,6 +240,7 @@ const GATEWAY_PRODUCTION_AUDIENCES = [
   'usage-ingest',
   'o11y',
   'ai-gateway-secure-proxy',
+  'byok-kms',
   'bouncer',
   'web',
   'auto-routing',
@@ -227,6 +250,8 @@ const GATEWAY_PRODUCTION_AUDIENCES = [
 ];
 const GATEWAY_PRODUCTION_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
+  'byok-kms:envelope.create',
+  'byok-kms:envelope.decrypt',
   'bouncer:decide',
   'bouncer:usage.write',
   'web:usage.region-handoff.record',
@@ -1386,6 +1411,20 @@ secrets: [APP_TWO_SECRET]
     });
     expect(policyFor('staging', 'ai-gateway')?.audiences).not.toContain('uts-feed');
   });
+
+  it.each([
+    ['staging', ['web']],
+    ['production', ['ai-gateway', 'web']],
+  ] as const)(
+    'grants the UTS feed read to exactly the expected workloads in %s',
+    (environment, expected) => {
+      const policies = policyIndex.forEnvironment(environment);
+      const audiences = policies.filter(policy => policy.audiences.includes('uts-feed'));
+      const scopes = policies.filter(policy => policy.scopes.includes('uts-feed:revocation.read'));
+      expect(audiences.map(policy => policy.workload).sort()).toEqual(expected);
+      expect(scopes.map(policy => policy.workload).sort()).toEqual(expected);
+    }
+  );
 });
 
 describe('dual-accept grants of the shipped policies', () => {
@@ -1490,15 +1529,16 @@ describe('database URL grants of the shipped policies (decision D67)', () => {
 
 describe('phase 2 C1 grants of the shipped policies', () => {
   /**
-   * Each phase 2 C1 scope and its senders (its docblock in scopes.ts). Every scope has one
-   * sender except auto-routing-benchmark:routing-tables.read, whose docblock names three.
+   * Each phase 2 C1 scope and its exact senders, as documented in scopes.ts.
    */
   const SENDERS: Readonly<Record<string, readonly string[]>> = {
     'web:compute-balance-alert.send': ['container-usage-meter'],
     'web:scim.sync': ['cloudflare-scim-sync'],
     'web:user-data-exports.ready': ['user-data-export'],
+    'web:security-notifications.dispatch': ['cloudflare-security-sync'],
     'web:security-notifications.lifecycle': ['security-auto-analysis'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
+    'web:models-health.read': ['models-health-check'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
     'web:auto-routing.production-profile.read': ['auto-routing-benchmark'],
     'web:usage.benchmark-grader.record': ['auto-routing-benchmark'],
@@ -1516,6 +1556,18 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'security-auto-analysis:analysis.callback': ['cloud-agent-next'],
     'security-auto-analysis:remediation.callback': ['cloud-agent-next'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
+    'cloud-agent-next:session.prepare': ['kilo-code-review-worker', 'web'],
+    'cloud-agent-next:session.update': ['kilo-code-review-worker'],
+    'cloud-agent-next:session.cleanup': ['web'],
+    'cloud-agent-next:balance.bypass': ['kilo-code-review-worker', 'web'],
+    'cloud-agent-next:code-review-billing.read': ['web'],
+    'cloud-agent-next:container-billing.read': ['web'],
+    'cloud-agent-next:byoc-enrollment.read': ['web'],
+    'cloud-agent-next:byoc-runtime-identity.read': ['web'],
+    'cloud-agent-next:byoc-snapshot-build.start': ['web'],
+    'cloud-agent-next:byoc-snapshot-build.cleanup': ['web'],
+    'cloud-agent-next:streams.close': ['web'],
+    'cloud-agent-next:widget-approval-key.read': ['web'],
     'code-review:review.dispatch': ['web'],
     'code-review:review.status-read': ['web'],
     'code-review:review.cancel': ['web'],
@@ -1542,12 +1594,18 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:client-eval.execute': ['auto-routing'],
     'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
     'web:bot-token.watch.mint': ['bouncer-watch'],
+    'byok-kms:envelope.create': ['ai-gateway', 'web'],
+    'byok-kms:envelope.decrypt': ['ai-gateway', 'web'],
+    'ai-attribution:admin.read': ['web'],
+    'ai-attribution:admin.write': ['web'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
   const ACTIVATED = [
     'container-usage-meter',
     'cloudflare-scim-sync',
     'user-data-export',
+    'cloudflare-security-sync',
+    'models-health-check',
     'security-auto-analysis',
     'auto-routing-benchmark',
     'auto-routing',
@@ -1591,27 +1649,15 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
-  const CLOUD_AGENT_NEXT_UNGRANTED =
-    'registered for C1 rows 36/47; the web and kilo-code-review-worker grants land with the cloud-agent-next receiver (p4) and senders (p2); binding callers stay under held row 34';
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
-    'ai-attribution:admin.read': 'receiver contract only; the Web grant is separate',
-    'ai-attribution:admin.write': 'receiver contract only; the Web grant is separate',
-    'web:security-notifications.dispatch':
-      'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
-    'cloud-agent-next:session.prepare': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:session.update': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:session.cleanup': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:balance.bypass': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:code-review-billing.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:container-billing.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-enrollment.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-runtime-identity.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-snapshot-build.start': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-snapshot-build.cleanup': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:streams.close': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:widget-approval-key.read': CLOUD_AGENT_NEXT_UNGRANTED,
+    'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
+    'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
   };
+
+  it('addresses Security Sync notification dispatch only to Web', () => {
+    expect(policyFor('production', 'cloudflare-security-sync')?.audiences).toEqual(['web']);
+  });
 
   it('classifies every registered scope as a C1 grant, intentionally ungranted, or not C1', () => {
     const registered = Object.values(STS_SCOPE_REGISTRY).flatMap(entry => entry.scopes);
@@ -1619,11 +1665,11 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       scope =>
         !STS_RESERVED_SCOPES.includes(scope) &&
         !Object.hasOwn(SENDERS, scope) &&
-        !Object.hasOwn(UNGRANTED, scope) &&
-        !Object.hasOwn(NOT_C1, scope)
+        !Object.hasOwn(NOT_C1, scope) &&
+        !Object.hasOwn(UNGRANTED, scope)
     );
     expect(unclassified).toEqual([]);
-    const listed = [...Object.keys(SENDERS), ...Object.keys(UNGRANTED), ...Object.keys(NOT_C1)];
+    const listed = [...Object.keys(SENDERS), ...Object.keys(NOT_C1), ...Object.keys(UNGRANTED)];
     expect(listed.filter(scope => !registered.includes(scope))).toEqual([]);
     expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(SENDERS, scope))).toEqual([]);
     expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(NOT_C1, scope))).toEqual([]);
@@ -1688,6 +1734,22 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   });
 });
 
+describe('MCP catalog token mint grants of the shipped policies', () => {
+  it.each(STS_ENVIRONMENTS)('grants the CI scope only to the catalog jobs in %s', environment => {
+    expect(
+      policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('web:mcp-catalog-token.mint'))
+        .map(policy => policy.workload)
+        .sort()
+    ).toEqual(
+      environment === 'production'
+        ? ['ci-cloud-catalog-merge', 'ci-kilo-app-changelog-history', 'ci-kilo-app-release-notes']
+        : []
+    );
+  });
+});
+
 describe('Bouncer Watch credentials', () => {
   it('grants only the Watch Worker its production bot mint scopes and replica URL, with no lease', () => {
     const mintScopes = ['uts:bot-token.mint', 'web:bot-token.watch.mint'];
@@ -1714,6 +1776,22 @@ describe('Bouncer Watch credentials', () => {
         expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
       }
     }
+  });
+});
+
+describe('the shipped kilo-mcp policy', () => {
+  it('grants exactly the broker exchange in production: no secret, no dynamic grant, no staging', () => {
+    expect(policyFor('production', 'kilo-mcp')).toEqual({
+      workload: 'kilo-mcp',
+      environments: ['production'],
+      identity: { kind: 'worker-binding' },
+      secrets: [],
+      audiences: ['uts'],
+      scopes: ['uts:token-exchange'],
+      dynamic: [],
+      environmentGrants: {},
+    });
+    expect(policyFor('staging', 'kilo-mcp')).toBeNull();
   });
 });
 
@@ -1761,6 +1839,59 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       expect(staging?.audiences ?? []).not.toContain('uts');
       expect(staging?.scopes ?? []).not.toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
     }
+  });
+});
+
+describe('AI Attribution admin grants of the shipped web policy', () => {
+  const ADMIN_SCOPES = [STS_AI_ATTRIBUTION_ADMIN_READ.scope, STS_AI_ATTRIBUTION_ADMIN_WRITE.scope];
+  const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;
+
+  it('registers the two admin scopes under the ai-attribution audience and no other', () => {
+    expect(STS_AI_ATTRIBUTION_ADMIN_READ.audience).toBe('ai-attribution');
+    expect(STS_AI_ATTRIBUTION_ADMIN_WRITE.audience).toBe('ai-attribution');
+    expect(STS_SCOPE_REGISTRY['ai-attribution'].scopes).toEqual(ADMIN_SCOPES);
+  });
+
+  it('grants exactly the two admin scopes to web under their audience in production', () => {
+    const production = policyFor('production', 'web');
+    expect(production?.audiences).toContain('ai-attribution');
+    expect(production?.scopes.filter(scope => scope.startsWith('ai-attribution:'))).toEqual(
+      ADMIN_SCOPES
+    );
+  });
+
+  it('grants the audience and both admin scopes to web alone in production', () => {
+    const production = policyIndex.forEnvironment('production');
+    expect(
+      production
+        .filter(policy => policy.audiences.includes('ai-attribution'))
+        .map(policy => policy.workload)
+    ).toEqual(['web']);
+    for (const scope of ADMIN_SCOPES) {
+      expect(
+        production.filter(policy => policy.scopes.includes(scope)).map(policy => policy.workload)
+      ).toEqual(['web']);
+    }
+  });
+
+  it.each(STS_ENVIRONMENTS.filter(environment => environment !== 'production'))(
+    'grants neither the audience nor the admin scopes in %s',
+    environment => {
+      const policies = policyIndex.forEnvironment(environment);
+      expect(policies.filter(policy => policy.audiences.includes('ai-attribution'))).toEqual([]);
+      for (const scope of ADMIN_SCOPES) {
+        expect(policies.filter(policy => policy.scopes.includes(scope))).toEqual([]);
+      }
+    }
+  );
+
+  it('keeps every other Web target on the staging grant, which names neither', () => {
+    for (const environment of ['preview', WEB_PREVIEW] as const) {
+      expect(vercelStsEnvironments(environment)).toEqual(['staging']);
+    }
+    const staging = policyFor('staging', 'web');
+    expect(staging?.audiences ?? []).not.toContain('ai-attribution');
+    expect(staging?.scopes.filter(scope => scope.startsWith('ai-attribution:'))).toEqual([]);
   });
 });
 

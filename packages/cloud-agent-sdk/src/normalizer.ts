@@ -228,7 +228,7 @@ export type ServiceEvent =
       commitMessageTruncated?: boolean | undefined;
       timestamp?: string | undefined;
     }
-  | { type: 'cloud.status'; cloudStatus: CloudStatus }
+  | { type: 'cloud.status'; cloudStatus: CloudStatus | null }
   | { type: 'bootstrap.complete' }
   | {
       type: 'connected';
@@ -246,6 +246,7 @@ export type ServiceEvent =
     }
   | { type: 'worktree.changes.ready'; cloudSessionId: string; revision: number }
   | { type: 'workspace.artifacts.changed'; cloudSessionId: string; revision: number }
+  | { type: 'workspace.preparation.settled'; cloudSessionId: string }
   | {
       type: 'cloud.message.queued';
       messageId: string;
@@ -780,6 +781,10 @@ export function normalize(raw: CloudAgentEvent): NormalizedEvent | null {
       cloudSessionId: raw.sessionId,
       revision: r.data.revision,
     };
+  }
+
+  if (raw.streamEventType === 'cloud.workspace.preparation.settled') {
+    return { type: 'workspace.preparation.settled', cloudSessionId: raw.sessionId };
   }
 
   let eventType = raw.streamEventType;

@@ -27,7 +27,7 @@ import {
 } from '@/lib/integrations/oauth/app-shell-flow';
 import { APP_SHELL_PREFIX, buildAppShellIntegrationPath } from '@/lib/app-shell/shell-paths';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
-import { bindAppShellSession } from '@/lib/app-shell/session';
+import type { AppShellSession } from '@/lib/app-shell/session';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import type { Owner } from '@/lib/integrations/core/types';
 
@@ -54,7 +54,7 @@ type GitLabOAuthConnectOptions = {
 type GitLabConnectCaller = {
   user: AuthenticatedOAuthUser;
   /** The app shell supplies its own session, and every redirect stays on its page. */
-  appShell?: boolean;
+  shellSession?: AppShellSession;
 };
 
 /**
@@ -94,17 +94,17 @@ export async function handleGitLabOAuthConnect(request: NextRequest) {
 /**
  * Starts the GitLab dance for an already-identified caller. The web entry point
  * supplies the web session's user; the app shell supplies its own session and
- * `appShell`, which pins the callback to the shell page.
+ * that session pins the callback to the shell page.
  */
 export async function startGitLabOAuthConnect(
   request: NextRequest,
-  { user, appShell }: GitLabConnectCaller
+  { user, shellSession }: GitLabConnectCaller
 ): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
   const organizationId = searchParams.get('organizationId');
   const instanceUrl = searchParams.get('instanceUrl') || undefined;
   const returnToParam = searchParams.get('returnTo') || undefined;
-  const returnTo = appShell
+  const returnTo = shellSession
     ? buildAppShellIntegrationPath(PLATFORM.GITLAB, organizationId ?? undefined)
     : returnToParam
       ? validateReturnPath(returnToParam)
@@ -114,15 +114,15 @@ export async function startGitLabOAuthConnect(
     organizationId,
     instanceUrl,
     returnTo,
-    appShell,
+    appShell: shellSession !== undefined,
   });
 
   const response = NextResponse.redirect(url);
-  if (appShell) {
+  if (shellSession) {
     response.cookies.set(
       APP_SHELL_FLOW_COOKIE,
       await createAppShellFlowToken({
-        session: bindAppShellSession(user.id, user.web_session_pepper),
+        session: shellSession,
         state,
       }),
       appShellFlowCookieOptions()
@@ -183,7 +183,7 @@ export async function handleGitLabOAuthConnectPost(request: NextRequest): Promis
  */
 export async function startGitLabOAuthConnectPost(
   request: NextRequest,
-  { user, appShell }: GitLabConnectCaller
+  { user, shellSession }: GitLabConnectCaller
 ): Promise<Response> {
   let organizationId: string | null = null;
   let hasCustomCredentials = false;
@@ -199,7 +199,7 @@ export async function startGitLabOAuthConnectPost(
     const { instanceUrl, clientId, clientSecret, returnTo: rawReturnTo } = parsedBody.data;
     organizationId = parsedBody.data.organizationId ?? null;
     hasCustomCredentials = Boolean(clientId && clientSecret);
-    const returnTo = appShell
+    const returnTo = shellSession
       ? buildAppShellIntegrationPath(PLATFORM.GITLAB, organizationId ?? undefined)
       : rawReturnTo
         ? validateReturnPath(rawReturnTo)
@@ -211,15 +211,15 @@ export async function startGitLabOAuthConnectPost(
       clientId,
       clientSecret,
       returnTo,
-      appShell,
+      appShell: shellSession !== undefined,
     });
 
     const response = NextResponse.json({ url });
-    if (appShell) {
+    if (shellSession) {
       response.cookies.set(
         APP_SHELL_FLOW_COOKIE,
         await createAppShellFlowToken({
-          session: bindAppShellSession(user.id, user.web_session_pepper),
+          session: shellSession,
           state,
         }),
         appShellFlowCookieOptions()

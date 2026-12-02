@@ -100,6 +100,7 @@ const SWITCHES = [
   'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
   'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
   'KILO_API_BEARER_ACCEPT',
+  'MODELS_HEALTH_RECEIVER_AUTH',
   'SCIM_SYNC_RECEIVER_AUTH',
   'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
   'USAGE_RECEIPTS_RECEIVER_AUTH',
@@ -536,6 +537,22 @@ describe('per-edge scopes and workloads', () => {
       ),
       403
     );
+  });
+
+  it('restricts the model health route to the dedicated workload and never reads the old key in STS mode', async () => {
+    process.env.MODELS_HEALTH_RECEIVER_AUTH = 'sts';
+    const probe = { workload: 'models-health-check', scope: 'web:models-health.read' };
+    expect(await authorize('models_health', await bearer(probe))).toEqual({
+      result: { credential: 'sts', scope: probe.scope },
+      legacyCalls: 0,
+    });
+    await expectRefused(
+      await authorize('models_health', await bearer({ ...probe, workload: 'web' })),
+      403
+    );
+    const legacy = await authorize('models_health', { authorization: 'Bearer old-probe' });
+    await expectRefused(legacy, 401);
+    expect(legacy.legacyCalls).toBe(0);
   });
 });
 

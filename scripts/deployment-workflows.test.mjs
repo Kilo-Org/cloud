@@ -4521,15 +4521,53 @@ test('the STS twins name the right STS for each target environment', () => {
   assert.equal(production.jobs['deploy-workers'].with.target_environment, undefined);
 });
 
-/** The deployable Workers deploy-workers.yml discovers, with their production and staging names. */
-function deployableWorkers() {
+/**
+ * Workers kept out of automatic deployment (deploy-workers.yml EXCLUDED) but eligible for a pinned
+ * production deploy and the production deploy token. Manual-only eligibility is separate from the
+ * automatic list so staging and change detection keep their existing scope.
+ */
+const PRODUCTION_MANUAL_ONLY_WORKERS = ['kiloclaw', 'user-data-export'];
+
+/** The services directories deploy-workers.yml excludes from automatic deployment. */
+function excludedWorkerDirs() {
   const detect = workers.jobs['detect-changes'].steps.find(step => step.id === 'set-matrix').run;
   const excluded = [
     ...detect
       .slice(detect.indexOf('EXCLUDED=('), detect.indexOf(')\n', detect.indexOf('EXCLUDED=(')))
-      .matchAll(/^\s+(services\/[a-z0-9-]+)/gm),
+      .matchAll(/^\s+(services\/[a-z0-9-/]+)/gm),
   ].map(match => match[1]);
   assert.ok(excluded.includes('services/migration-proxy'), 'the exclusion list was read');
+  return excluded;
+}
+
+/**
+ * Runs deploy-workers.yml's real EXCLUDED list and filter loop over a fixed Worker set, with a
+ * stand-in for the `find` that discovers wrangler.jsonc files. Returns the survivors.
+ */
+function filteredDeployableWorkers(workerDirs) {
+  const detect = workers.jobs['detect-changes'].steps.find(step => step.id === 'set-matrix').run;
+  const startMarker = '# Workers excluded from automatic deployment:';
+  const endMarker = '# A worker redeploys when its own files change';
+  const start = detect.indexOf(startMarker);
+  const end = detect.indexOf(endMarker, start);
+  assert.ok(start !== -1 && end > start, 'the exclusion filter was found');
+  const script = `find() {
+    while IFS= read -r dir; do printf '%s/wrangler.jsonc\\n' "$dir"; done <<< "$DEPLOYABLE_TEST_WORKERS"
+  }
+${detect.slice(start, end)}
+printf '%s\\n' "\${DEPLOYABLE[@]}"`;
+  const result = spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    encoding: 'utf8',
+    env: { ...process.env, DEPLOYABLE_TEST_WORKERS: workerDirs.join('\n') },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.split('\n').filter(Boolean);
+}
+
+/** The deployable Workers deploy-workers.yml discovers, with their production and staging names. */
+function deployableWorkers() {
+  const excluded = excludedWorkerDirs();
   // The same set as the workflow's `find services -name wrangler.jsonc -not -path
   // "*/node_modules/*" -not -path "*/test/fixtures/*"`.
   const root = new URL('../', import.meta.url);
@@ -4567,7 +4605,10 @@ function deployableWorkers() {
 test('the STS deploy policies intend exactly the Workers deploy-workers.yml can deploy', () => {
   const deployable = deployableWorkers();
   for (const [policy, names] of [
-    ['ci-deploy-cloud', deployable.map(worker => worker.production)],
+    [
+      'ci-deploy-cloud',
+      [...deployable.map(worker => worker.production), ...PRODUCTION_MANUAL_ONLY_WORKERS],
+    ],
     ['ci-deploy-cloud-staging', deployable.map(worker => worker.staging).filter(Boolean)],
   ]) {
     const source = load(
@@ -4587,6 +4628,135 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
   }
 });
 
+test('the automatic deploy filter drops the manual-only Worker and keeps a control', () => {
+  assert.deepEqual(filteredDeployableWorkers(['services/user-data-export', 'services/sts']), [
+    'services/sts',
+  ]);
+});
+
+test('production manual-only Workers stay out of automatic and staging deployment', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const excluded = excludedWorkerDirs();
+  const deployable = deployableWorkers();
+  const automatic = deployable.map(worker => worker.production);
+  const stagingPolicy = load(
+    readFileSync(
+      new URL('../services/sts/policy/ci-deploy-cloud-staging.yaml', import.meta.url),
+      'utf8'
+    )
+  );
+  const [stagingGrant] = stagingPolicy.dynamic;
+  for (const worker of PRODUCTION_MANUAL_ONLY_WORKERS) {
+    const dir = `services/${worker}`;
+    assert.ok(excluded.includes(dir), `${dir} stays out of automatic deployment`);
+    assert.ok(!automatic.includes(worker), `${worker} is not an automatic production deploy`);
+    assert.ok(!stagingGrant.intendedScripts.includes(worker), `${worker} has no staging grant`);
+    const config = JSON.parse(
+      jsoncToJson(readFileSync(new URL(`../${dir}/wrangler.jsonc`, import.meta.url), 'utf8'))
+    );
+    assert.equal(config.name, worker, `${dir} deploys the ${worker} production name`);
+    // deploy-workers.yml's manual staging preflight rejects a Worker without env.staging.
+    const preflight = spawnSync(
+      'node',
+      ['scripts/has-named-environment.mjs', `${dir}/wrangler.jsonc`, 'staging'],
+      { cwd: root, encoding: 'utf8' }
+    );
+    assert.notEqual(preflight.status, 0, `${worker} must have no staging environment to deploy`);
+  }
+  const control = deployable.find(worker => worker.staging !== undefined);
+  assert.ok(control, 'a staging-configured Worker is available as a preflight control');
+  const accepted = spawnSync(
+    'node',
+    ['scripts/has-named-environment.mjs', `${control.dir}/wrangler.jsonc`, 'staging'],
+    { cwd: root, encoding: 'utf8' }
+  );
+  assert.equal(accepted.status, 0, `${control.dir} passes the staging preflight`);
+});
+
+test('KiloClaw production manual deploys require the serving image before deciding the bundle', () => {
+  for (const job of ['deploy-manual', 'deploy-manual-sts']) {
+    const { steps } = workers.jobs[job];
+    const preserve = steps.findIndex(
+      step => step.run === 'node scripts/ci/preserve-kiloclaw-image.mjs'
+    );
+    const bundle = steps.findIndex(step => step.id === 'bundle');
+    assert.ok(preserve >= 0 && preserve < bundle, `${job} preserves the image before hashing`);
+    assert.equal(steps[preserve]['continue-on-error'], undefined);
+    assert.equal(
+      steps[preserve].if,
+      "inputs.worker == 'services/kiloclaw' && inputs.target_environment == 'production'"
+    );
+  }
+});
+
+test('KiloClaw pin never deploys when the pinned Worker has a different image', () => {
+  const pin = workers.jobs['deploy-pinned-version'].steps.find(step => step.id === 'pin');
+  const directory = mkdtempSync(join(tmpdir(), 'kiloclaw-pin-'));
+  try {
+    const bin = join(directory, 'services/sts/node_modules/.bin');
+    const calls = join(directory, 'calls');
+    const standIn = join(directory, 'cloudflare.mjs');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, 'wrangler'),
+      `#!/bin/bash
+case "$1 $2" in
+  'versions view') printf '{"id":"%s"}\\n' "$VERSION_ID" ;;
+  'versions deploy') printf '%s\\n' "$3" >> "$CALLS" ;;
+  'deployments status') printf '{"versions":[{"version_id":"%s","percentage":100}]}\\n' "$VERSION_ID" ;;
+  *) exit 1 ;;
+esac
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      standIn,
+      `
+globalThis.fetch = async url => {
+  const serving = '11111111-1111-4111-8111-111111111111';
+  if (url.endsWith('/deployments')) {
+    return Response.json({ success: true, result: { deployments: [{ versions: [{ version_id: serving, percentage: 100 }] }] } });
+  }
+  const id = url.split('/').at(-1);
+  if (id !== serving && id !== process.env.VERSION_ID) throw new Error('Unexpected request');
+  const tag = id === serving || process.env.PIN_MATCH === 'yes' ? 'img-abcdef012345' : 'img-012345abcdef';
+  const bindings = Object.entries({ FLY_IMAGE_TAG: tag, FLY_IMAGE_DIGEST: 'sha256:' + 'a'.repeat(64), OPENCLAW_VERSION: '2026.8.10' })
+    .map(([name, text]) => ({ name, text, type: 'plain_text' }));
+  return Response.json({ success: true, result: { id, resources: { bindings } } });
+};
+`
+    );
+    const version = '22222222-2222-4222-8222-222222222222';
+    const run = match =>
+      spawnSync('bash', ['-eo', 'pipefail', '-c', pin.run], {
+        cwd: fileURLToPath(new URL('..', import.meta.url)),
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          GITHUB_WORKSPACE: directory,
+          RUNNER_TEMP: directory,
+          CLOUDFLARE_API_TOKEN: 'fixture-token',
+          NODE_OPTIONS: `--import=${standIn}`,
+          WORKER: 'kiloclaw',
+          VERSION_ID: version,
+          RUN_URL: 'https://example.test/run/1',
+          REASON: 'Restore a Worker version',
+          CALLS: calls,
+          PIN_MATCH: match,
+        },
+      });
+    const rejected = run('no');
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.match(rejected.stderr, /Pinned KiloClaw version differs.*FLY_IMAGE_TAG/);
+    assert.equal(existsSync(calls), false);
+    const accepted = run('yes');
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(readFileSync(calls, 'utf8'), `${version}@100%\n`);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('pinned Worker dispatch uses the existing protected production STS job', () => {
   const events = pinnedWorker.on;
   assert.deepEqual(Object.keys(events), ['workflow_dispatch']);
@@ -4594,9 +4764,10 @@ test('pinned Worker dispatch uses the existing protected production STS job', ()
   assert.equal(worker.type, 'choice');
   assert.deepEqual(
     [...worker.options].sort(),
-    deployableWorkers()
-      .map(entry => entry.production)
-      .sort()
+    [
+      ...deployableWorkers().map(entry => entry.production),
+      ...PRODUCTION_MANUAL_ONLY_WORKERS,
+    ].sort()
   );
   assert.equal(worker.required, true);
   for (const input of [version_id, reason]) {
@@ -4772,6 +4943,7 @@ test('pinned Worker validation runs before mint and rejects invalid dispatch inp
 const ROUTE_ZONE_IDS = {
   'kiloapps.io': '9f7103cbcadbe93a052c120f231e8507',
   'kiloapps.ai': '1417bcc629d528e478b1da6615ea3799',
+  'kiloclaw.ai': '3edc43fcb932d0f7678af035a2dc1faf',
   'kilosessions.ai': '947a49e543b03ac79e48ac4d37159165',
   'kilousercontent.com': 'c37507f74abf24160449831e998a03cc',
 };
@@ -4781,7 +4953,15 @@ test('ci-deploy-cloud covers exactly the zones of production routes and custom d
     readFileSync(new URL('../services/sts/policy/ci-deploy-cloud.yaml', import.meta.url), 'utf8')
   );
   const [grant] = policy.dynamic;
-  const routes = deployableWorkers().flatMap(({ config }) => [
+  const configs = deployableWorkers().map(({ config }) => config);
+  for (const worker of PRODUCTION_MANUAL_ONLY_WORKERS) {
+    const source = readFileSync(
+      new URL(`../services/${worker}/wrangler.jsonc`, import.meta.url),
+      'utf8'
+    );
+    configs.push(JSON.parse(jsoncToJson(source)));
+  }
+  const routes = configs.flatMap(config => [
     ...(config.routes ?? []),
     ...(config.route === undefined ? [] : [config.route]),
   ]);

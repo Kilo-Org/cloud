@@ -350,7 +350,9 @@ function createIngestChunker(
   let eligible = observeStructure;
   let candidate: { receipt: string; version: string } | undefined;
   let itemIndex = 0;
-  let finalDiff: { item: Extract<SessionDataItem, { type: 'session_diff' }>; index: number } | undefined;
+  let finalDiff:
+    | { item: Extract<SessionDataItem, { type: 'session_diff' }>; index: number }
+    | undefined;
   let replayableDiffs = false;
 
   const flushChunkToSessionDO = async (): Promise<void> => {

@@ -76,7 +76,9 @@ export async function lockScopedUploadAccess(
     )
     .where(and(eq(organizations.id, organizationId), liveOrganizationCondition(organizations)))
     .for('share');
-  return inherited === undefined ? false : { personalDiffEligible: false, revision: session.revision };
+  return inherited === undefined
+    ? false
+    : { personalDiffEligible: false, revision: session.revision };
 }
 
 export function stripScopedUploadMutations(item: SessionDataItem): void {

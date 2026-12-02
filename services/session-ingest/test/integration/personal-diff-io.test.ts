@@ -31,9 +31,13 @@ vi.mock('@kilocode/db/client', () => {
   };
   const tx = {
     select,
-    insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {
-      if (policy.moveOnPublication) policy.revision = 'moved';
-    } }) }),
+    insert: () => ({
+      values: () => ({
+        onConflictDoUpdate: async () => {
+          if (policy.moveOnPublication) policy.revision = 'moved';
+        },
+      }),
+    }),
   };
   return {
     getWorkerDb: () => ({
@@ -182,7 +186,14 @@ it('refuses a changed session revision after the scoped publication commits', as
   policy.moveOnPublication = true;
   try {
     const received = await stub.ingestScoped(
-      [{ type: 'session_diff', data: [file] }], kiloUserId, id, 1, Date.now(), null, undefined, true
+      [{ type: 'session_diff', data: [file] }],
+      kiloUserId,
+      id,
+      1,
+      Date.now(),
+      null,
+      undefined,
+      true
     );
     expect(received).toMatchObject({ accepted: false, reason: 'scope_changed' });
     expect(await stub.readPersonalSessionDiff()).toBeNull();
@@ -196,10 +207,12 @@ it('refuses a changed session revision after the scoped publication commits', as
 it('keeps the certified final diff when an upload with more than one diff is delivered again', async () => {
   const id = sessionId('multi-diff-replay');
   const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
-  const upload = JSON.stringify({ data: [
-    { type: 'session_diff', orgId: null, data: [{ ...file, file: 'superseded.ts' }] },
-    { type: 'session_diff', orgId: null, data: [file] },
-  ] });
+  const upload = JSON.stringify({
+    data: [
+      { type: 'session_diff', orgId: null, data: [{ ...file, file: 'superseded.ts' }] },
+      { type: 'session_diff', orgId: null, data: [file] },
+    ],
+  });
   const ingestedAt = Date.now();
   await deliverQueued(id, upload, ingestedAt);
   expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });

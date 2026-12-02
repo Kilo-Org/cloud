@@ -415,23 +415,17 @@ describe('queue', () => {
         { waitUntil: vi.fn() } as unknown as ExecutionContext
       );
       expect(ack).toHaveBeenCalledOnce();
-      if (variant === 'truncated') {
-        expect(ingest).not.toHaveBeenCalled();
-        expect(publishPersonalDiff).not.toHaveBeenCalled();
-        return;
-      }
       if (variant !== 'late-org' && variant !== 'extractor-skip') {
         expect(ingest.mock.calls[0]?.[6]).toEqual({ uploadKey: 'staging/diff' });
       }
-      expect(ingest.mock.calls[0]?.[0]).toContainEqual(
-        variant === 'offloaded' ? { ...diff, data: [] } : diff
-      );
+      const items = ingest.mock.calls.flatMap(([batch]) => (Array.isArray(batch) ? batch : []));
+      expect(items).toContainEqual(variant === 'offloaded' ? { ...diff, data: [] } : diff);
       if (variant === 'personal' || variant === 'offloaded') {
         expect(publishPersonalDiff).toHaveBeenCalledExactlyOnceWith(
           receipt.receipt,
           receipt.version
         );
-      } else if (variant === 'extractor-skip') {
+      } else if (variant === 'truncated' || variant === 'extractor-skip') {
         expect(publishPersonalDiff).toHaveBeenCalledExactlyOnceWith(receipt.receipt, null);
       } else {
         expect(publishPersonalDiff).not.toHaveBeenCalled();

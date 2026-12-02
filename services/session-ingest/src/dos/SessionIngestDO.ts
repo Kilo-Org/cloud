@@ -766,10 +766,16 @@ export class SessionIngestDO extends DurableObject<Env> {
           r2References,
           expectedOrganizationId,
           published.personalDiffEligible ? personalUpload : undefined,
-          apply => db.transaction(async tx => {
-            const current = await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId);
-            return current !== false && current.revision === published.revision && apply();
-          })
+          apply =>
+            db.transaction(async tx => {
+              const current = await lockScopedUploadAccess(
+                tx,
+                kiloUserId,
+                sessionId,
+                expectedOrganizationId
+              );
+              return current !== false && current.revision === published.revision && apply();
+            })
         )
       : { accepted: false, reason: 'scope_changed', changes: [] };
 
@@ -898,11 +904,14 @@ export class SessionIngestDO extends DurableObject<Env> {
     // The stored rows and the running cost total commit together. A request that fails after
     // storing rows must not leave their contributions missing from the total: a retried batch
     // replaces identical rows, so it moves nothing, and a total that exists is never re-seeded.
-    const applyLiveRows = () => this.ctx.storage.transactionSync(() => {
-      if (this.isDeleted()) return false;
+    const writeLiveRows = () => {
+      if (withLiveWriteLock && this.isDeleted()) return false;
       writeIngestMetaIfChanged(this.db, { key: 'kiloUserId', incomingValue: kiloUserId });
       writeIngestMetaIfChanged(this.db, { key: 'sessionId', incomingValue: sessionId });
-      writeIngestMetaIfChanged(this.db, { key: 'ingestVersion', incomingValue: String(ingestVersion) });
+      writeIngestMetaIfChanged(this.db, {
+        key: 'ingestVersion',
+        incomingValue: String(ingestVersion),
+      });
       let sawOrgHint = false;
       for (const item of payload) {
         const { item_id, item_type } = getItemIdentity(item);
@@ -1226,10 +1235,15 @@ export class SessionIngestDO extends DurableObject<Env> {
         writeIngestMetaNumber(this.db, 'replayCleanupAt', Date.now() + REPLAY_CLEANUP_DELAY_MS);
       }
       return true;
-    });
+    };
+    const applyLiveRows = () => this.ctx.storage.transactionSync(writeLiveRows);
     const applied = withLiveWriteLock ? await withLiveWriteLock(applyLiveRows) : applyLiveRows();
     if (!applied) {
-      return { accepted: false, reason: this.isDeleted() ? 'deleted' : 'scope_changed', changes: [] };
+      return {
+        accepted: false,
+        reason: this.isDeleted() ? 'deleted' : 'scope_changed',
+        changes: [],
+      };
     }
 
     // Lifecycle side effects (metrics alarm, open/close meta) run before any incoming

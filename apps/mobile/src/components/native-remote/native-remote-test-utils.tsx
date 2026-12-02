@@ -8,7 +8,9 @@ import { type NativeRemoteClient } from '@/lib/native-remote/use-native-inventor
 import { useOpenPartDetail } from '@/components/agents/open-part-detail-context';
 import { type PersonalSessionDiff } from '@/lib/session-ingest-diff';
 
-const diffStoreRead = vi.hoisted(() => vi.fn<(sessionId: string) => Promise<PersonalSessionDiff>>());
+const diffStoreRead = vi.hoisted(() =>
+  vi.fn<(sessionId: string) => Promise<PersonalSessionDiff>>()
+);
 export { diffStoreRead };
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: 'fixture-account' }) }));
 vi.mock('@/lib/session-ingest-diff', () => ({
@@ -102,7 +104,11 @@ export async function mount(
     created.push(
       TestRenderer.create(
         <QueryClientProvider client={queryClient}>
-          <NativeRemoteDemo client={client} organizationID={organizationID} onViewChanges={onViewChanges} />
+          <NativeRemoteDemo
+            client={client}
+            organizationID={organizationID}
+            onViewChanges={onViewChanges}
+          />
         </QueryClientProvider>
       )
     );

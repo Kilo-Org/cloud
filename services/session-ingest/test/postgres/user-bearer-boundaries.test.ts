@@ -246,7 +246,10 @@ it('does not treat a tenant round trip as the same live publication revision', a
   if (!original) throw new Error('fixture could not acquire the personal session');
   await reclassify(id);
   expect(await lock()).toBe(false);
-  await client.db.update(cli_sessions_v2).set({ organization_id: null }).where(eq(cli_sessions_v2.session_id, id));
+  await client.db
+    .update(cli_sessions_v2)
+    .set({ organization_id: null })
+    .where(eq(cli_sessions_v2.session_id, id));
   const moved = await lock();
   if (!moved) throw new Error('fixture could not reacquire the personal session');
   expect(moved.personalDiffEligible).toBe(true);

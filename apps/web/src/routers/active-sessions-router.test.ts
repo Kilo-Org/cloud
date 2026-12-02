@@ -968,6 +968,7 @@ describe('active-sessions-router', () => {
           user_id: regularUser.id,
           family: 'uts',
           generation: randomUUID(),
+          expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         },
       });
     });
@@ -1107,6 +1108,66 @@ describe('active-sessions-router', () => {
     it('fails closed when this deployment has no browser-session setup', async () => {
       process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockBrowserSessionSetup.mockReturnValue(null);
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('refuses a minted token that outlives the browser session', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      const now = Math.floor(Date.now() / 1000);
+      mockReadBrowserAuthority.mockResolvedValue({
+        kind: 'current',
+        credential: `${HANDLE}.none`,
+        authority: {
+          user_id: regularUser.id,
+          family: 'uts',
+          generation: randomUUID(),
+          expires_at: new Date((now + 60) * 1000).toISOString(),
+        },
+      });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: await instancesToken({ exp: now + 600 }),
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('reports a refused scope or target as BAD_GATEWAY', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'failed',
+        reason: 'refused',
+        error: 'invalid_target',
+        httpStatus: 400,
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('keeps a failed upstream mint retryable', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'failed',
+        reason: 'upstream_error',
+        error: null,
+        httpStatus: 503,
+      });
       const fetchSpy = jest.spyOn(global, 'fetch');
 
       const caller = await utsCaller();

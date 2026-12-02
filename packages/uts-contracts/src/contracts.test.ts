@@ -146,7 +146,7 @@ describe('the account-wide instance roster scope', () => {
     const entry = utsScopeEntry(SESSION_INGEST_INSTANCES_READ_SCOPE);
     expect(entry).toMatchObject({
       audience: 'session-ingest',
-      allowedClients: ['kilo-cli', 'kilo-web'],
+      allowedClients: ['kilo-web'],
       requiresSession: true,
       requiresOrgClaim: false,
       patEligible: false,

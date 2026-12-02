@@ -276,6 +276,10 @@ function instancesReadUnavailable(): TRPCError {
   });
 }
 
+function invalidInstanceReadToken(): TRPCError {
+  return new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid instance read token' });
+}
+
 function accessTokenClaims(token: string) {
   try {
     // UTS returned this over its pinned transport; the checks below are shape and binding.
@@ -331,9 +335,14 @@ async function mintInstancesReadToken(ctx: {
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
   if (mint.kind === 'retryable') throw instancesReadUnavailable();
   if (mint.kind !== 'ok') {
-    throw mint.httpStatus === 403
-      ? new TRPCError({ code: 'FORBIDDEN', message: 'Instance roster read denied' })
-      : instancesReadUnavailable();
+    // A refusal of the scope or the target is final; a transient mint failure stays retryable.
+    if (mint.httpStatus === 403) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Instance roster read denied' });
+    }
+    if (mint.httpStatus === 400) {
+      throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Instance roster read refused' });
+    }
+    throw instancesReadUnavailable();
   }
 
   const claims = accessTokenClaims(mint.value);
@@ -350,7 +359,13 @@ async function mintInstancesReadToken(ctx: {
     claims.req !== undefined ||
     claims.bot_user !== undefined
   ) {
-    throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid instance read token' });
+    throw invalidInstanceReadToken();
+  }
+  // The token must not outlive the browser session that minted it. UTS caps `exp` at the
+  // session deadline; this local check refuses a mint from a UTS that does not yet.
+  const sessionDeadlineMs = Date.parse(authority.authority.expires_at);
+  if (!Number.isFinite(sessionDeadlineMs) || claims.exp * 1000 > sessionDeadlineMs) {
+    throw invalidInstanceReadToken();
   }
   return mint.value;
 }

@@ -490,6 +490,7 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
         'session-ingest:sessions.write',
         'session-ingest:sessions.share',
         'session-ingest:instances.read',
+        'session-ingest:live.connect',
       ],
     });
     expect(reads()).toBe(0);
@@ -544,6 +545,7 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
         'session-ingest:sessions.write',
         'session-ingest:sessions.share',
         'session-ingest:instances.read',
+        'session-ingest:live.connect',
         'session-ingest:dev-connections.manage',
       ],
     });

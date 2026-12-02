@@ -84,23 +84,44 @@ describe('CLI websocket authentication rejection', () => {
     expect(warn).toHaveBeenCalledWith('cli websocket rejected', { reason: 'invalid-token' });
   });
 
-  it('closes a CLI websocket with a personal UTS live token before entering the account socket', async () => {
+  it.each([
+    ['the deployed scope', 'production', 'session-ingest:live.connect'],
+    ['the development fixture scope', 'development', 'session-ingest:dev-connections.manage'],
+  ] as const)(
+    'admits a personal UTS %s token into the CLI relay socket',
+    async (_name, environment, scope) => {
+      const fixture = await createUtsFixture(environment);
+      const token = await fixture.mint({ aud: SESSION_INGEST_AUDIENCE, scope });
+      const response = await app.fetch(
+        new Request(`http://local/api/user/cli?token=${token}`, { headers: { Upgrade: 'websocket' } }),
+        {
+          ...env,
+          USER_BEARER_ACCEPT: 'legacy-and-uts',
+          WORKER_ENV: environment,
+          UTS_FEED: fixture.feed,
+        }
+      );
+
+      // The address is a dead port: an admitted socket fails the user lookup retryably, never 4401.
+      expect(response.status).toBe(503);
+      expect(response.webSocket).toBeNull();
+    }
+  );
+
+  it('closes a CLI websocket whose UTS token holds another personal scope with 4401', async () => {
     const fixture = await createUtsFixture();
     const token = await fixture.mint({
       aud: SESSION_INGEST_AUDIENCE,
-      scope: 'session-ingest:live.connect',
+      scope: 'session-ingest:sessions.read',
     });
-    const response = await app.fetch(
-      new Request(CLI_URL, {
-        headers: { Authorization: `Bearer ${token}`, Upgrade: 'websocket' },
-      }),
-      {
-        ...env,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
-        WORKER_ENV: 'development',
-        UTS_FEED: fixture.feed,
-      }
-    );
+    const response = await app.fetch(new Request(`${CLI_URL}?token=${token}`, {
+      headers: { Upgrade: 'websocket' },
+    }), {
+      ...env,
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      WORKER_ENV: 'development',
+      UTS_FEED: fixture.feed,
+    });
 
     await expect(receivedClose(response)).resolves.toEqual({ code: 4401, reason: 'unauthorized' });
   });

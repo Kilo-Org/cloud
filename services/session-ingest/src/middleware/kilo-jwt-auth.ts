@@ -48,7 +48,7 @@ export type KiloJwtAuthVariables = {
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
 
-type SessionIngestUserRoute = 'read' | 'write' | 'share' | 'instances' | 'ingest';
+type SessionIngestUserRoute = 'read' | 'write' | 'share' | 'instances' | 'ingest' | 'connect';
 
 const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
   audience: SESSION_INGEST_AUDIENCE,
@@ -62,6 +62,9 @@ const userGateConfig: UtsUserGateConfig<SessionIngestUserRoute> = {
       requiresSession: true,
       org: 'forbidden',
     },
+    // The CLI relay socket (`/api/user/cli`). A personal grant: the socket advertises and
+    // commands only the caller's own sessions, and no organization token can act for it.
+    connect: { scope: 'session-ingest:live.connect', requiresSession: true, org: 'forbidden' },
   },
 };
 const userGate = createUtsUserGate(userGateConfig);
@@ -90,15 +93,51 @@ export function userBearerMetadata(env: Env): Response | null {
   return response.ok ? response : null;
 }
 
-export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
-  const method = route === 'read' || route === 'instances' || route === 'dev-cli' ? 'GET' : 'POST';
+export function selectUtsUserRoute(route: NonNullable<SessionIngestUserRoute>) {
+  const method = route === 'read' || route === 'instances' ? 'GET' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     if (route === 'ingest' && c.env.SESSION_INGEST_UTS_INGEST !== 'legacy-and-uts') return next();
-    if (route === 'dev-cli' && c.env.WORKER_ENV !== 'development') return next();
     const mode = c.env.USER_BEARER_ACCEPT;
     if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
     return next();
   });
+}
+
+/**
+ * The CLI relay socket's verifier route. A WebSocket cannot set an Authorization header, so the
+ * CLI sends its UTS bearer as `?token=`. The unverified scope only picks which route verifies the
+ * token: in development a fixture grant keeps its dedicated route, every other grant uses the
+ * deployed `live.connect` scope. Both routes below verify only their own exact scope.
+ */
+export function selectUtsCliRoute() {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    const mode = c.env.USER_BEARER_ACCEPT;
+    if (
+      !mode ||
+      mode === 'legacy-only' ||
+      c.req.raw.method !== 'GET' ||
+      c.req.header('Upgrade') !== 'websocket'
+    ) {
+      return next();
+    }
+    const token = extractBearerToken(c.req.header('Authorization')) ?? c.req.query('token');
+    const fixture =
+      c.env.WORKER_ENV === 'development' &&
+      unverifiedScope(token) === SESSION_INGEST_DEV_CONNECTIONS_MANAGE_SCOPE;
+    c.set('utsRoute', fixture ? 'dev-cli' : 'connect');
+    return next();
+  });
+}
+
+/** The unverified `scope` of a UTS-shaped bearer, read only to pick the verifier route. */
+function unverifiedScope(token: string | undefined): string | null {
+  if (!token || !isUtsFamily(token)) return null;
+  try {
+    const claims = decodeJwt(token);
+    return typeof claims.scope === 'string' ? claims.scope : null;
+  } catch {
+    return null;
+  }
 }
 
 const SESSION_LEAF_DELETE_PATH = /^\/api\/session\/[^/]+$/;
@@ -200,6 +239,10 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
   let token = extractBearerToken(c.req.header('Authorization'));
   const route = c.get('utsRoute');
+  // The CLI relay socket cannot send an Authorization header: its UTS bearer is the query token.
+  if (token === null && websocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
+    token = c.req.query('token') ?? null;
+  }
   if (route !== undefined && (route !== 'ingest' || (token && isUtsFamily(token)))) {
     const ctx = requestContext(c);
     const bearerEnv = userBearerEnv(c.env);

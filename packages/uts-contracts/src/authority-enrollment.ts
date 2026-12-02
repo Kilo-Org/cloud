@@ -94,7 +94,10 @@ export type AuthorityBootstrapReceipt = z.infer<typeof AuthorityBootstrapReceipt
 
 export async function authorityEvidenceDigest(value: unknown): Promise<string> {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  let hex = '';
+  for (const byte of hash) hex += byte.toString(16).padStart(2, '0');
+  return hex;
 }
 
 export function bootstrapReceiptDigest(receipt: Omit<AuthorityBootstrapReceipt, 'receiptDigest'>) {

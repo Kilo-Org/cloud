@@ -241,7 +241,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   const email = parseArgs(args);
 
-
   const normalizedEmail = normalizeSeedEmail(email);
   assertLocalSeedDatabase('app:transcript-markers');
   const db = getSeedDb();

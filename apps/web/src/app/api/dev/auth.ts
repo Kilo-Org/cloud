@@ -23,7 +23,10 @@ import { z } from 'zod';
 const loopbackHosts = ['localhost', '127.0.0.1', '[::1]'];
 
 const amountSchema = z.object({
-  dollarAmount: z.number().positive().refine(amount => Number.isSafeInteger(Math.ceil(amount * 1_000_000))),
+  dollarAmount: z
+    .number()
+    .positive()
+    .refine(amount => Number.isSafeInteger(Math.ceil(amount * 1_000_000))),
 });
 
 export async function readDevCreditAmount(request: Request) {
@@ -31,16 +34,22 @@ export async function readDevCreditAmount(request: Request) {
 }
 
 export async function authorizeDevFixture(request: Request) {
-  const forbidden = () => NextResponse.json({ error: 'Development fixture access denied' }, { status: 403 });
-  const stale = () => NextResponse.json({ error: 'Sign in again to use development fixtures' }, { status: 401 });
+  const forbidden = () =>
+    NextResponse.json({ error: 'Development fixture access denied' }, { status: 403 });
+  const stale = () =>
+    NextResponse.json({ error: 'Sign in again to use development fixtures' }, { status: 401 });
   const unavailable = (retryAfter: number | null = null) =>
     NextResponse.json(
       { error: 'Development session verification unavailable' },
-      { status: 503, headers: retryAfter === null ? undefined : { 'Retry-After': String(retryAfter) } }
+      {
+        status: 503,
+        headers: retryAfter === null ? undefined : { 'Retry-After': String(retryAfter) },
+      }
     );
   if (process.env.NODE_ENV !== 'development') return forbidden();
   const setup = browserSessionSetup(undefined, undefined, 'existing');
-  if (setup?.environment !== 'development' || !isAppOriginSubmission(setup, request)) return forbidden();
+  if (setup?.environment !== 'development' || !isAppOriginSubmission(setup, request))
+    return forbidden();
   if (request.headers.has('authorization') || request.headers.has('dpop')) return stale();
 
   try {
@@ -61,7 +70,8 @@ export async function authorizeDevFixture(request: Request) {
 
   const auth = await getUserFromSessionForCredentialIssuance();
   if (!auth.user) {
-    if (auth.sessionCheckUnavailable) return unavailable(auth.sessionCheckUnavailable.retryAfterSeconds);
+    if (auth.sessionCheckUnavailable)
+      return unavailable(auth.sessionCheckUnavailable.retryAfterSeconds);
     return auth.authFailedResponse.status === 403 ? forbidden() : stale();
   }
   if (
@@ -69,10 +79,12 @@ export async function authorizeDevFixture(request: Request) {
     auth.webSessionId === undefined ||
     auth.webSessionPepper === undefined ||
     auth.user.id !== selected.authority.user_id
-  ) return stale();
+  )
+    return stale();
 
   const credential = decodeBrowserSessionCookie(selected.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper)) return stale();
+  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper))
+    return stale();
 
   const mint = await setup.client.mintAccountToken(credential.handle, { scope });
   if (mint.kind === 'invalid_session') return stale();
@@ -93,7 +105,8 @@ export async function authorizeDevFixture(request: Request) {
       claims.act !== undefined ||
       claims.req !== undefined ||
       claims.bot_user !== undefined
-    ) return unavailable();
+    )
+      return unavailable();
   } catch {
     return unavailable();
   }

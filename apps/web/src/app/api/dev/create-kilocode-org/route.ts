@@ -16,7 +16,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
   try {
     await db.transaction(async tx => {
-      await tx.delete(organization_memberships).where(eq(organization_memberships.organization_id, DEV_ORG_ID));
+      await tx
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, DEV_ORG_ID));
       await tx.delete(organizations).where(eq(organizations.id, DEV_ORG_ID));
       await tx.insert(organizations).values({
         id: DEV_ORG_ID,
@@ -45,6 +47,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     });
   } catch (error) {
     console.error('Error creating development organization:', error);
-    return NextResponse.json({ error: 'Failed to create Kilocode dev organization' }, { status: 500 });
+    return NextResponse.json(
+      { error: 'Failed to create Kilocode dev organization' },
+      { status: 500 }
+    );
   }
 }

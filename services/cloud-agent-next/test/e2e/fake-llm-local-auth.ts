@@ -18,7 +18,7 @@ const adminGate = createVerifier({
 const inferenceScope = 'kilo-gateway:inference';
 const userGate = createUtsUserGate({
   audience: 'kilo-gateway',
-  resourceOriginOf: environment => environment === 'development' ? 'http://localhost:8812' : null,
+  resourceOriginOf: environment => (environment === 'development' ? 'http://localhost:8812' : null),
   routes: {
     personal: { scope: inferenceScope, requiresSession: true, org: 'forbidden' },
     organization: { scope: inferenceScope, requiresSession: true, org: 'required' },
@@ -45,8 +45,13 @@ export async function verifyLocalFakeInference(
   waitUntil: (promise: Promise<unknown>) => void
 ): Promise<Response | null> {
   const token = authorization?.match(/^Bearer ([^\s]+)$/i)?.[1] ?? null;
-  const decision = await userGate.decide(token, { mode: 'uts-only', environment: 'development', feed },
-    organization === undefined ? 'personal' : 'organization', waitUntil, organization);
+  const decision = await userGate.decide(
+    token,
+    { mode: 'uts-only', environment: 'development', feed },
+    organization === undefined ? 'personal' : 'organization',
+    waitUntil,
+    organization
+  );
   if (decision.kind === 'refused') return decision.response;
   return decision.kind === 'uts' ? null : new Response(null, { status: 401 });
 }

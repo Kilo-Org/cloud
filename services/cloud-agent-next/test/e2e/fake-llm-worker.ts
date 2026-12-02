@@ -292,9 +292,14 @@ export class FakeLlmState extends DurableObject<FakeLlmWorkerEnv> {
   async fetch(request: Request): Promise<Response> {
     const emit = createWorkerEmit(request);
     const handler = handleFakeLlmRequest(
-      toFakeRequest(request), emit, this.core,
+      toFakeRequest(request),
+      emit,
+      this.core,
       this.env.LOCAL_DEV_STS === 'true'
-        ? { verifyAdmin: authorization => verifyLocalFakeControl(authorization, promise => this.ctx.waitUntil(promise)) }
+        ? {
+            verifyAdmin: authorization =>
+              verifyLocalFakeControl(authorization, promise => this.ctx.waitUntil(promise)),
+          }
         : { adminToken: this.env.FAKE_LLM_ADMIN_TOKEN }
     );
     // No unobserved rejections: the dispatcher never rejects, `persist` gets its
@@ -338,7 +343,9 @@ export default {
       if (env.LOCAL_DEV_STS === 'true') {
         const organization = /^\/api\/organizations\/([^/]+)\//.exec(url.pathname)?.[1];
         const result = await verifyLocalFakeInference(
-          request.headers.get('authorization'), organization, env.UTS_FEED,
+          request.headers.get('authorization'),
+          organization,
+          env.UTS_FEED,
           promise => ctx.waitUntil(promise)
         );
         if (result !== null) return result;

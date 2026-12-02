@@ -28,7 +28,11 @@ import {
   type SandboxProviderConfiguration,
 } from '../../src/sandbox-control/provider.js';
 import { workerAccessHeaders } from './worker-access.js';
-import { LOCAL_E2E_AUDIENCE, LOCAL_E2E_AUTHORIZATION, localE2eScope } from '../../src/e2e-surface/local-sts';
+import {
+  LOCAL_E2E_AUDIENCE,
+  LOCAL_E2E_AUTHORIZATION,
+  localE2eScope,
+} from '../../src/e2e-surface/local-sts';
 import { localDriverToken, usesLocalFixture } from './local-workload';
 
 export type AllocationInspection = {
@@ -56,13 +60,18 @@ export type SurfaceRequestOptions = {
   signal?: AbortSignal;
 };
 
-async function surfaceHeaders(options: SurfaceRequestOptions, method: string, url: string): Promise<Record<string, string>> {
+async function surfaceHeaders(
+  options: SurfaceRequestOptions,
+  method: string,
+  url: string
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = { ...workerAccessHeaders(options.surfaceUrl) };
   if (options.bearerToken !== undefined) headers.Authorization = `Bearer ${options.bearerToken}`;
   if (usesLocalFixture(url, ['cloud-agent-next-http'])) {
     const scope = localE2eScope(method, new URL(url).pathname);
     if (scope === null) throw new Error('No local E2E scope for this route');
-    headers[LOCAL_E2E_AUTHORIZATION] = `Bearer ${await localDriverToken(LOCAL_E2E_AUDIENCE, scope)}`;
+    headers[LOCAL_E2E_AUTHORIZATION] =
+      `Bearer ${await localDriverToken(LOCAL_E2E_AUDIENCE, scope)}`;
   } else {
     if (!options.internalApiSecret) throw new Error('Missing deployed E2E API credential');
     headers['x-internal-api-key'] = options.internalApiSecret;
@@ -319,15 +328,12 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
           // Cleanup runs after the scenario, so it must not inherit the
           // scenario signal (which may already be aborted); bound it separately.
           const url = `${base}/__e2e/callbacks/${encodeURIComponent(minted.token)}`;
-          const response = await fetch(
-            url,
-            {
-              method: 'DELETE',
-              headers: await surfaceHeaders(options, 'DELETE', url),
-              redirect: 'manual',
-              signal: AbortSignal.timeout(CLOSE_TIMEOUT_MS),
-            }
-          );
+          const response = await fetch(url, {
+            method: 'DELETE',
+            headers: await surfaceHeaders(options, 'DELETE', url),
+            redirect: 'manual',
+            signal: AbortSignal.timeout(CLOSE_TIMEOUT_MS),
+          });
           // An expired token is already gone; cleanup is not a scenario step.
           if (!response.ok && response.status !== 404) {
             throw new Error(`callback delete failed: ${response.status} ${response.statusText}`);

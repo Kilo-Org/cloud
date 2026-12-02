@@ -470,8 +470,6 @@ export function resolveDeletionMockSessionEnv(args: {
   return sessionEnv;
 }
 
-
-
 function stripJsonComments(text: string): string {
   let result = '';
   let i = 0;
@@ -616,21 +614,40 @@ function buildServiceDefs(): ServiceDef[] {
   for (const [name, meta] of Object.entries(serviceMeta)) {
     if (name === 'local-secret-manager') {
       defs.push({
-        name, type: 'process', dir: '.', port: Number(new URL(managerOrigin).port),
-        dependsOn: meta.dependsOn, group: meta.group,
+        name,
+        type: 'process',
+        dir: '.',
+        port: Number(new URL(managerOrigin).port),
+        dependsOn: meta.dependsOn,
+        group: meta.group,
         command: ['tsx', 'dev/local/auth/manager.ts'],
       });
       continue;
     }
-    const issuer = name === 'sts' ? stsOrigin : name === 'uts' ? utsOrigin : name === 'uts-feed' ? feedOrigin : undefined;
+    const issuer =
+      name === 'sts'
+        ? stsOrigin
+        : name === 'uts'
+          ? utsOrigin
+          : name === 'uts-feed'
+            ? feedOrigin
+            : undefined;
     if (issuer !== undefined) {
       const port = Number(new URL(issuer).port);
       defs.push({
-        name, type: 'worker', dir: meta.dir ?? name, port,
-        dependsOn: meta.dependsOn, group: meta.group,
+        name,
+        type: 'worker',
+        dir: meta.dir ?? name,
+        port,
+        dependsOn: meta.dependsOn,
+        group: meta.group,
         command: [
           ...(name === 'uts' ? ['bash', '../../dev/local/auth/identity-db.sh', '&&'] : []),
-          'pnpm', 'run', 'dev', '--inspector-port', String(port + 10000),
+          'pnpm',
+          'run',
+          'dev',
+          '--inspector-port',
+          String(port + 10000),
         ],
       });
       continue;
@@ -732,7 +749,15 @@ function buildServiceDefs(): ServiceDef[] {
         dir: meta.dir ?? name,
         port: fakeLlmPort,
         dependsOn: meta.dependsOn,
-        command: ['env', 'LOCAL_DEV_STS=true', `PORT=${fakeLlmPort}`, 'pnpm', 'exec', 'tsx', 'fake-llm-server.ts'],
+        command: [
+          'env',
+          'LOCAL_DEV_STS=true',
+          `PORT=${fakeLlmPort}`,
+          'pnpm',
+          'exec',
+          'tsx',
+          'fake-llm-server.ts',
+        ],
         group: meta.group,
       });
       continue;

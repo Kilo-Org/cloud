@@ -760,7 +760,9 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
   ]);
   const captureServices = serviceNames.filter(n => captureServiceSet.has(n));
   const authServices = serviceNames.filter(name => getService(name).group === 'local-auth');
-  const otherServices = serviceNames.filter(n => !captureServiceSet.has(n) && !authServices.includes(n));
+  const otherServices = serviceNames.filter(
+    n => !captureServiceSet.has(n) && !authServices.includes(n)
+  );
   const startedServices: string[] = [];
   let kiloclawTunnelCaptured = true;
 

@@ -21,7 +21,7 @@ function printUsage(): void {
   console.log(`Usage: pnpm dev:seed app:api-token ${usage}`);
   console.log('');
   console.log('Mints one local UTS access token for a synthetic local user. The token is');
-  console.log('issued by the worktree\'s local UTS stack for exactly one scope and its own');
+  console.log("issued by the worktree's local UTS stack for exactly one scope and its own");
   console.log('service audience; it is not a legacy Kilo API token.');
   console.log('');
   console.log('The helper enrolls the synthetic account in the local identity store and');

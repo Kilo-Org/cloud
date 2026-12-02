@@ -103,11 +103,13 @@ export function createVercelStsSecretReader(requiredNames?: ReadonlySet<string>)
       createHttpSecrets({
         stsUrl: stsIssuer,
         requiredNames,
-        getIdentityToken: localStsIdentity(stsIssuer) ?? vercelIdentity({
-          stsAudience: stsIssuer,
-          // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
-          cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
-        }),
+        getIdentityToken:
+          localStsIdentity(stsIssuer) ??
+          vercelIdentity({
+            stsAudience: stsIssuer,
+            // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
+            cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
+          }),
       }),
     waitUntil,
   });

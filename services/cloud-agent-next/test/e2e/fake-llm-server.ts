@@ -217,7 +217,10 @@ export async function startFakeLlmServer(opts?: {
     // Node streams chunks as they are written, so the callback must not await
     // the handler; the core owns all failure paths (it never rejects).
     const auth = scoped
-      ? { verifyAdmin: (authorization: string | undefined) => verifyLocalFakeControl(authorization, () => {}) }
+      ? {
+          verifyAdmin: (authorization: string | undefined) =>
+            verifyLocalFakeControl(authorization, () => {}),
+        }
       : { adminToken };
     void handleFakeLlmRequest(toFakeRequest(req), emit, state, auth).catch(error => {
       emit.fail(error);

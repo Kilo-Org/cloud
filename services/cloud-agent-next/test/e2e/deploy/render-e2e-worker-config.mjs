@@ -4,7 +4,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { parse } from 'jsonc-parser';
 
-
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const sourceConfigPath = join(packageDir, 'wrangler.jsonc');
 const targetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-test.jsonc');
@@ -20,7 +19,6 @@ const fakeLlmTargetConfigPath = join(
   '.wrangler',
   'wrangler.fake-llm.jsonc'
 );
-
 
 const CALLBACK_QUEUE = 'cloud-agent-next-callback-queue';
 const CALLBACK_QUEUE_E2E = 'cloud-agent-next-callback-queue-e2e-test';
@@ -449,7 +447,12 @@ export function buildLocalE2eWorkerConfig(sourceConfig) {
     };
     dev.services = [
       ...(dev.services ?? []).filter(binding => binding.binding !== 'STS'),
-      { binding: 'STS', service: 'sts-local', entrypoint: 'SecretsBroker', props: { caller: 'cloud-agent-next' } },
+      {
+        binding: 'STS',
+        service: 'sts-local',
+        entrypoint: 'SecretsBroker',
+        props: { caller: 'cloud-agent-next' },
+      },
     ];
     dev.secrets_store_secrets = [];
   }

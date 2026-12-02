@@ -2476,9 +2476,10 @@ export async function handleFakeLlmRequest(
     }
 
     if (pathname.startsWith('/test/')) {
-      const authorized = options.verifyAdmin === undefined
-        ? isAdminAuthorized(request.headers.authorization, options.adminToken)
-        : await options.verifyAdmin(request.headers.authorization);
+      const authorized =
+        options.verifyAdmin === undefined
+          ? isAdminAuthorized(request.headers.authorization, options.adminToken)
+          : await options.verifyAdmin(request.headers.authorization);
       if (!authorized) {
         emit.json(401, { error: 'admin authorization required' });
         return;

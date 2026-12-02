@@ -418,7 +418,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   const email = parseArgs(args);
 
-
   const normalizedEmail = normalizeSeedEmail(email);
   assertLocalSeedDatabase('app:paged-history');
   const db = getSeedDb();

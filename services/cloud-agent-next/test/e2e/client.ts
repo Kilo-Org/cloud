@@ -198,12 +198,19 @@ export async function trpcCall<T>(
   const method = opts?.method ?? 'POST';
   const url = new URL(`/trpc/${procedure}`, config.workerUrl);
   const scoped = usesLocalFixture(url.href, ['cloud-agent-next-http']);
-  const internal = procedure === 'prepareSession' ? 'cloud-agent-next:session.prepare'
-    : procedure === 'updateSession' ? 'cloud-agent-next:session.update' : null;
-  const bearer = scoped && internal !== null ? await localDriverToken('cloud-agent-next', internal)
-    : config.getBearerToken ? await config.getBearerToken()
-    : (config.bearerToken ??
-      mintApiToken(config.user, config.nextAuthSecret, 60 * 60, config.kilocodeOrganizationId));
+  const internal =
+    procedure === 'prepareSession'
+      ? 'cloud-agent-next:session.prepare'
+      : procedure === 'updateSession'
+        ? 'cloud-agent-next:session.update'
+        : null;
+  const bearer =
+    scoped && internal !== null
+      ? await localDriverToken('cloud-agent-next', internal)
+      : config.getBearerToken
+        ? await config.getBearerToken()
+        : (config.bearerToken ??
+          mintApiToken(config.user, config.nextAuthSecret, 60 * 60, config.kilocodeOrganizationId));
   const headers: Record<string, string> = {
     ...workerAccessHeaders(url.href),
     'Content-Type': 'application/json',
@@ -215,7 +222,8 @@ export async function trpcCall<T>(
     // LLM performs no billable inference.
     headers['x-skip-balance-check'] = 'true';
     if (scoped) {
-      headers[BALANCE_BYPASS_AUTHORIZATION_HEADER] = `Bearer ${await localDriverToken('cloud-agent-next', 'cloud-agent-next:balance.bypass')}`;
+      headers[BALANCE_BYPASS_AUTHORIZATION_HEADER] =
+        `Bearer ${await localDriverToken('cloud-agent-next', 'cloud-agent-next:balance.bypass')}`;
     } else if (config.internalApiSecret) {
       headers['x-internal-api-key'] = config.internalApiSecret;
     }
@@ -993,7 +1001,9 @@ export async function deleteSession(
   return trpcCall<{ success: boolean }>(config, 'deleteSession', { sessionId }, { signal });
 }
 
-async function fakeControlInit(url: string): Promise<{ headers: Record<string, string>; redirect: 'manual' }> {
+async function fakeControlInit(
+  url: string
+): Promise<{ headers: Record<string, string>; redirect: 'manual' }> {
   const token = (await localFakeControlToken(url)) ?? resolveFakeAdminToken();
   return {
     headers: { ...workerAccessHeaders(url), Authorization: `Bearer ${token}` },

@@ -34,7 +34,11 @@ export function localIdentityFiles() {
 }
 
 const webJwkSchema = z.strictObject({
-  crv: z.literal('Ed25519'), kty: z.literal('OKP'), x: z.string(), d: z.string(), kid: z.string(),
+  crv: z.literal('Ed25519'),
+  kty: z.literal('OKP'),
+  x: z.string(),
+  d: z.string(),
+  kid: z.string(),
 });
 
 export function localWebJwk() {
@@ -52,7 +56,10 @@ export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, 
   for (const spec of LOCAL_ENVELOPE_KEY_SPECS) {
     vars[spec.keyIdEnv] = spec.keyId;
     if (!includePublicKey) continue;
-    const path = privateFile(`git-token-service-dev.${spec.privateKeyEnv}`, () => generateEnvelopeKeypair().privateKey);
+    const path = privateFile(
+      `git-token-service-dev.${spec.privateKeyEnv}`,
+      () => generateEnvelopeKeypair().privateKey
+    );
     const privateKey = Buffer.from(readFileSync(path, 'utf8'), 'base64').toString('utf8');
     const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' });
     vars[spec.publicKeyEnv] = Buffer.from(publicKey).toString('base64');
@@ -62,7 +69,8 @@ export function localGitEnvelopeVars(includePublicKey: boolean): Record<string, 
 
 function syntheticValue(name: string): string {
   if (name === 'UTS_KILO_WEB_CLIENT_KEY') return JSON.stringify(localWebJwk());
-  if (LOCAL_ENVELOPE_KEY_SPECS.some(spec => spec.privateKeyEnv === name)) return generateEnvelopeKeypair().privateKey;
+  if (LOCAL_ENVELOPE_KEY_SPECS.some(spec => spec.privateKeyEnv === name))
+    return generateEnvelopeKeypair().privateKey;
   if (name === 'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY') return randomBytes(32).toString('base64');
   if (name.endsWith('_PRIVATE_KEY')) {
     return generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({
@@ -83,7 +91,10 @@ export function localFixtureValues(
       Object.fromEntries(
         secrets.map(name => [
           name,
-          readFileSync(privateFile(`${workload}.${name}`, () => syntheticValue(name)), 'utf8'),
+          readFileSync(
+            privateFile(`${workload}.${name}`, () => syntheticValue(name)),
+            'utf8'
+          ),
         ])
       ),
     ])

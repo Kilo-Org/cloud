@@ -11,7 +11,8 @@ export const LOCAL_E2E_SCOPES = [
 ] as const;
 
 export function localE2eScope(method: string, pathname: string) {
-  if (method === 'GET' && /^\/__e2e\/inspect\/allocation\/[^/]+$/.test(pathname)) return LOCAL_E2E_SCOPES[0];
+  if (method === 'GET' && /^\/__e2e\/inspect\/allocation\/[^/]+$/.test(pathname))
+    return LOCAL_E2E_SCOPES[0];
   if (method === 'POST' && pathname === '/__e2e/callbacks') return LOCAL_E2E_SCOPES[1];
   if (/^\/__e2e\/callbacks\/[^/]+$/.test(pathname)) {
     if (method === 'GET') return LOCAL_E2E_SCOPES[2];
@@ -31,10 +32,16 @@ const verifier = createVerifier({
   },
 });
 
-export async function verifyLocalFixture(request: Request, waitUntil: (promise: Promise<unknown>) => void): Promise<boolean> {
+export async function verifyLocalFixture(
+  request: Request,
+  waitUntil: (promise: Promise<unknown>) => void
+): Promise<boolean> {
   const scope = localE2eScope(request.method, new URL(request.url).pathname);
   const credential = request.headers.get(LOCAL_E2E_AUTHORIZATION);
-  if (scope === null || credential === null || request.headers.has('x-internal-api-key')) return false;
+  if (scope === null || credential === null || request.headers.has('x-internal-api-key'))
+    return false;
   const decision = await verifier.verify(credential, { issuer: 'sts', scope }, { waitUntil });
-  return decision.ok && decision.caller.kind === 'service' && decision.caller.workload === 'dev-stack';
+  return (
+    decision.ok && decision.caller.kind === 'service' && decision.caller.workload === 'dev-stack'
+  );
 }

@@ -25,11 +25,13 @@ function clientFor(issuer: string): ServiceTokens {
   if (held !== undefined) return held;
   const client = createHttpServiceTokens({
     stsUrl: issuer,
-    getIdentityToken: localStsIdentity(issuer) ?? vercelIdentity({
-      stsAudience: issuer,
-      // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
-      cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
-    }),
+    getIdentityToken:
+      localStsIdentity(issuer) ??
+      vercelIdentity({
+        stsAudience: issuer,
+        // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
+        cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
+      }),
   });
   clients.set(issuer, client);
   return client;

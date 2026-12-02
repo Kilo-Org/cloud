@@ -194,9 +194,7 @@ function standInToken(input: {
   scope: string;
   exp: number;
 }): string {
-  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' })).toString(
-    'base64url'
-  );
+  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' })).toString('base64url');
   const payload = Buffer.from(
     JSON.stringify({
       sub: input.sub,
@@ -395,9 +393,7 @@ test('a 503 refresh fails the call instead of re-authorizing', async () => {
       { account: ACCOUNT, scope: READ },
       optionsFor(standIn, paths, new Map())
     );
-    const authorizations = standIn.captures.filter(
-      capture => capture.path === '/authorize'
-    ).length;
+    const authorizations = standIn.captures.filter(capture => capture.path === '/authorize').length;
 
     await assert.rejects(
       () =>
@@ -502,17 +498,25 @@ test('refuses a Web workload identity file another user can read', async () => {
 });
 
 test('the seed scopes are exactly the local receiver operations', () => {
-  assert.deepEqual([...LOCAL_UTS_SCOPES], [
-    'session-ingest:sessions.read',
-    'session-ingest:sessions.write',
-    'session-ingest:sessions.share',
-    'session-ingest:live.connect',
-    'session-sync:grants.exchange',
-  ]);
+  assert.deepEqual(
+    [...LOCAL_UTS_SCOPES],
+    [
+      'session-ingest:sessions.read',
+      'session-ingest:sessions.write',
+      'session-ingest:sessions.share',
+      'session-ingest:live.connect',
+      'session-sync:grants.exchange',
+    ]
+  );
 });
 
 test('only reserved synthetic domains are accepted', () => {
-  for (const email of ['a@example.com', 'a@sub.example.com', 'a@example.test', 'a@x.example.test']) {
+  for (const email of [
+    'a@example.com',
+    'a@sub.example.com',
+    'a@example.test',
+    'a@x.example.test',
+  ]) {
     assert.equal(isSyntheticLocalEmail(email), true, email);
   }
   for (const email of ['a@kilocode.ai', 'a@example.org', 'A@example.com', 'a@sub.example.com.']) {

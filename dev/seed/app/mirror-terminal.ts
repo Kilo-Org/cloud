@@ -289,7 +289,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   }
   const { email } = parseArgs(args);
 
-
   const normalizedEmail = normalizeSeedEmail(email);
   assertLocalSeedDatabase('app:mirror-terminal');
   const db = getSeedDb();
@@ -328,7 +327,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     account: { userId: user.userId, email: user.email },
     scope: 'session-ingest:sessions.read',
   });
-
 
   const serviceStatus = parseSessionIngestServiceStatus(readSessionIngestStatusJson());
   if (serviceStatus.status !== 'up') {

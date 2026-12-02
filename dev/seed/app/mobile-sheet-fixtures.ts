@@ -214,7 +214,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   const email = parseArgs(args.filter(arg => arg !== '--child-performance'));
   const performanceFixtures = childPerformance ? buildChildPerformanceFixtures() : [];
 
-
   const normalizedEmail = normalizeSeedEmail(email);
   assertLocalSeedDatabase('app:mobile-sheet-fixtures');
   const db = getSeedDb();

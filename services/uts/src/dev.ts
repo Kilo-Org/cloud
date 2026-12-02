@@ -198,12 +198,18 @@ export const developmentHandoff: AuthorizationHandoff = async (request, pending)
   };
 };
 
-export type DevEnv = Env & IssuanceFixtureEnv & {
-  UTS_DEV_REAL_STS?: string;
-  UTS_DEV_FIXTURE_HANDOFF?: string;
-};
+export type DevEnv = Env &
+  IssuanceFixtureEnv & {
+    UTS_DEV_REAL_STS?: string;
+    UTS_DEV_FIXTURE_HANDOFF?: string;
+  };
 
-async function localStackRequest(request: Request, env: DevEnv, ctx: ExecutionContext, config: UtsConfig) {
+async function localStackRequest(
+  request: Request,
+  env: DevEnv,
+  ctx: ExecutionContext,
+  config: UtsConfig
+) {
   const url = new URL(request.url);
   if (url.origin !== config.endpoints.issuer) return new Response(null, { status: 403 });
   if (url.pathname.startsWith('/__dev/')) return new Response(null, { status: 404 });
@@ -217,23 +223,44 @@ async function localStackRequest(request: Request, env: DevEnv, ctx: ExecutionCo
       const account = authorization.headers.get('x-kilo-local-account');
       if (account === null) return await signInPages(authorization, pending);
       const email = z.email().safeParse(authorization.headers.get('x-kilo-local-email'));
-      const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization.headers.get('authorization') ?? '')?.[1];
+      const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(
+        authorization.headers.get('authorization') ?? ''
+      )?.[1];
       const key = env.UTS_DEV_FIXTURE_HANDOFF;
-      if (!token || !key || key.length !== 43 || !timingSafeEqual(Buffer.from(token), Buffer.from(key)) ||
-          !email.success || !/@(?:[a-z0-9-]+\.)*example\.(?:com|test)$/i.test(email.data) ||
-          pending.client.kind === 'third_party' || pending.orgHint != null) {
+      if (
+        !token ||
+        !key ||
+        key.length !== 43 ||
+        !timingSafeEqual(Buffer.from(token), Buffer.from(key)) ||
+        !email.success ||
+        !/@(?:[a-z0-9-]+\.)*example\.(?:com|test)$/i.test(email.data) ||
+        pending.client.kind === 'third_party' ||
+        pending.orgHint != null
+      ) {
         return { status: 'denied' };
       }
       const binding = identityStoreBinding(env);
       if (binding.kind !== 'ready') return { status: 'denied' };
-      const registered = await withIdentityStore(binding.connectionString, ctx, store => store.maybeOne(
-        { text: 'SELECT kilo_dev_fixture.active_account_matches($1, $2) AS matches', values: [account, email.data] },
-        z.object({ matches: z.boolean() })
-      ));
+      const registered = await withIdentityStore(binding.connectionString, ctx, store =>
+        store.maybeOne(
+          {
+            text: 'SELECT kilo_dev_fixture.active_account_matches($1, $2) AS matches',
+            values: [account, email.data],
+          },
+          z.object({ matches: z.boolean() })
+        )
+      );
       if (!registered?.matches) return { status: 'denied' };
       return {
         status: 'approved',
-        approval: { accountId: account, browserSessionId: null, authTime: new Date(), amr: ['passkey'], orgId: null, clientKind: 'first_party' },
+        approval: {
+          accountId: account,
+          browserSessionId: null,
+          authTime: new Date(),
+          amr: ['passkey'],
+          orgId: null,
+          clientKind: 'first_party',
+        },
       };
     },
   });

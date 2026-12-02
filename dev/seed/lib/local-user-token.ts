@@ -183,7 +183,12 @@ export async function localUtsAccessToken(
   let token = stored === null ? null : await refreshGrant(stored, issuer);
   if (token === null) {
     await ensureUtsAccount(account, issuer, localSts, options.identityFile);
-    const authorized = await authorizeAccount(account, scope, issuer, readEntrypointKey(options.tokenFile));
+    const authorized = await authorizeAccount(
+      account,
+      scope,
+      issuer,
+      readEntrypointKey(options.tokenFile)
+    );
     writeGrant(grantPath, authorized.grant);
     token = authorized.token;
   }
@@ -345,9 +350,7 @@ async function ensureUtsAccount(
     verified_identities: [
       {
         provider: 'google',
-        provider_subject: createHash('sha256')
-          .update(`local-seed:${account.email}`)
-          .digest('hex'),
+        provider_subject: createHash('sha256').update(`local-seed:${account.email}`).digest('hex'),
         verified_email: null,
         workos_connection_id: null,
         linked_at: '2025-01-01T00:00:00Z',
@@ -373,7 +376,8 @@ async function ensureUtsAccount(
     const outcome = answer.kind === 'json' ? answer.value.outcome : undefined;
     if (response.ok && (outcome === 'imported' || outcome === 'already_imported')) return;
 
-    const retryable = response.status === 503 || (response.status === 409 && outcome === 'retry_later');
+    const retryable =
+      response.status === 503 || (response.status === 409 && outcome === 'retry_later');
     if (retryable && attempt === 0) {
       await sleep(retryAfterSeconds(response, answer, 1));
       continue;
@@ -522,7 +526,10 @@ async function authorizeAccount(
   };
 }
 
-async function refreshGrant(grant: StoredGrant, issuer: string): Promise<LocalUtsAccessToken | null> {
+async function refreshGrant(
+  grant: StoredGrant,
+  issuer: string
+): Promise<LocalUtsAccessToken | null> {
   const dpop = importDpopKey(grant.dpop);
   const response = await fetch(new URL('/token', issuer), {
     method: 'POST',
@@ -541,7 +548,11 @@ async function refreshGrant(grant: StoredGrant, issuer: string): Promise<LocalUt
   });
   if (!response.ok) {
     const answer = await readJson(response);
-    if (response.status === 400 && answer.kind === 'json' && answer.value.error === 'invalid_grant') {
+    if (
+      response.status === 400 &&
+      answer.kind === 'json' &&
+      answer.value.error === 'invalid_grant'
+    ) {
       return null;
     }
     throw new Error(`UTS refresh answered ${response.status}${describeAnswer(answer)}`);
@@ -617,7 +628,9 @@ function appendDpopHeader(url: URL, dpop: DpopKey): void {
   url.searchParams.set(
     'dpop_jkt',
     createHash('sha256')
-      .update(JSON.stringify({ crv: dpop.publicJwk.crv, kty: dpop.publicJwk.kty, x: dpop.publicJwk.x }))
+      .update(
+        JSON.stringify({ crv: dpop.publicJwk.crv, kty: dpop.publicJwk.kty, x: dpop.publicJwk.x })
+      )
       .digest('base64url')
   );
 }

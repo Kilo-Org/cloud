@@ -139,7 +139,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   }
   const { email } = parseArgs(args);
 
-
   const normalizedEmail = normalizeSeedEmail(email);
   assertLocalSeedDatabase('app:stopped-response-fixture');
   const db = getSeedDb();
@@ -198,7 +197,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     account: { userId: user.userId, email: user.email },
     scope: 'session-ingest:sessions.read',
   });
-
 
   const startedAt = Date.now();
   const items: SessionIngestItem[] = [

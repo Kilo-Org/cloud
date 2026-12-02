@@ -380,8 +380,9 @@ export async function exchange(
   request: Request,
   env: AuthEnv,
   ctx?: SecretsExecutionContext,
-  gate: UtsUserGate<SessionSyncUserRoute> =
-    env.ENVIRONMENT === 'development' ? developmentUserGate : sessionSyncUserGate
+  gate: UtsUserGate<SessionSyncUserRoute> = env.ENVIRONMENT === 'development'
+    ? developmentUserGate
+    : sessionSyncUserGate
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return failure(405, 'method_not_allowed', 'Use POST for credential exchange');

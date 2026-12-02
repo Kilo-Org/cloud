@@ -14,19 +14,18 @@ import { MANAGER_JWKS_PATH, readConfig, type Env } from './env';
 import { bundleResponse, handleRequest, mintResponse, readCappedText } from './http';
 import { loadPolicies } from './policy/load';
 
-export {
-  DenialDO,
-  DeployTokenDO,
-  LeaseDO,
-  SignerDO,
-  TokenKeySetDO,
-  TokenSignerDO,
-} from './index';
+export { DenialDO, DeployTokenDO, LeaseDO, SignerDO, TokenKeySetDO, TokenSignerDO } from './index';
 
 const scopes = {
   ...STS_SCOPE_REGISTRY,
-  'fake-llm': { scopes: workloads['dev-stack'].scopes.filter(scope => scopeAudience(scope) === 'fake-llm') },
-  'cloud-agent-e2e': { scopes: workloads['dev-stack'].scopes.filter(scope => scopeAudience(scope) === 'cloud-agent-e2e') },
+  'fake-llm': {
+    scopes: workloads['dev-stack'].scopes.filter(scope => scopeAudience(scope) === 'fake-llm'),
+  },
+  'cloud-agent-e2e': {
+    scopes: workloads['dev-stack'].scopes.filter(
+      scope => scopeAudience(scope) === 'cloud-agent-e2e'
+    ),
+  },
 };
 
 const policies = loadPolicies(
@@ -71,7 +70,8 @@ function localCaller(request: Request, env: LocalEnv): string | null {
   );
   if (!match) return null;
   for (const [caller, key] of Object.entries(credentials)) {
-    if (match[1] === caller && timingSafeEqual(Buffer.from(match[2]), Buffer.from(key))) return caller;
+    if (match[1] === caller && timingSafeEqual(Buffer.from(match[2]), Buffer.from(key)))
+      return caller;
   }
   return null;
 }
@@ -82,7 +82,10 @@ export default {
     if (url.origin !== LOCAL_STS_ISSUER || env.STS_ISSUER !== LOCAL_STS_ISSUER) {
       return new Response(null, { status: 403 });
     }
-    if (request.method === 'GET' && [MANAGER_JWKS_PATH, '/.well-known/jwks.json'].includes(url.pathname)) {
+    if (
+      request.method === 'GET' &&
+      [MANAGER_JWKS_PATH, '/.well-known/jwks.json'].includes(url.pathname)
+    ) {
       return await handleRequest(request, env, ctx, authority);
     }
     if (request.method !== 'POST' || !['/v1/token', '/v1/bundle'].includes(url.pathname)) {
@@ -105,6 +108,8 @@ export default {
     }
     const parsed = BundleRequestSchema.safeParse(body);
     if (!parsed.success) return new Response(null, { status: 400 });
-    return bundleResponse(await serveWorkerCall(env, config, caller, parsed.data, waitUntil, policies));
+    return bundleResponse(
+      await serveWorkerCall(env, config, caller, parsed.data, waitUntil, policies)
+    );
   },
 } satisfies ExportedHandler<LocalEnv>;

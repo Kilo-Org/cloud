@@ -10,7 +10,9 @@ describe('development scope overlay', () => {
   it('adds the local seed client to the share scope only through the overlay', () => {
     const developed = developmentScopeEntry('session-ingest:sessions.share');
     expect(developed?.allowedClients).toEqual(['kilo-web', 'kilo-cli']);
-    expect(utsScopeEntry('session-ingest:sessions.share')?.allowedClients).not.toContain('kilo-cli');
+    expect(utsScopeEntry('session-ingest:sessions.share')?.allowedClients).not.toContain(
+      'kilo-cli'
+    );
   });
 
   it('admits the web preview only in the development Session Sync registry', () => {

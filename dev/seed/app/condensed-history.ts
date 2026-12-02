@@ -338,7 +338,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
 
   const { email, legacyRuntime } = parseArgs(args);
 
-
   assertLocalSeedDatabase('app:condensed-history');
   const normalizedEmail = normalizeSeedEmail(email);
   const db = getSeedDb();

@@ -14,14 +14,24 @@ const claimsSchema = z.object({
   exp: z.number().int(),
 });
 const keysetSchema = z.object({
-  keys: z.array(z.object({ kid: z.string(), kty: z.literal('EC'), crv: z.literal('P-256'), x: z.string(), y: z.string() })),
+  keys: z.array(
+    z.object({
+      kid: z.string(),
+      kty: z.literal('EC'),
+      crv: z.literal('P-256'),
+      x: z.string(),
+      y: z.string(),
+    })
+  ),
 });
 
 async function verifyLogin(jwt: string): Promise<boolean> {
   const [header, payload, signature, extra] = jwt.split('.');
   if (!header || !payload || !signature || extra !== undefined) return false;
   try {
-    const protectedHeader = headerSchema.parse(JSON.parse(Buffer.from(header, 'base64url').toString()));
+    const protectedHeader = headerSchema.parse(
+      JSON.parse(Buffer.from(header, 'base64url').toString())
+    );
     const claims = claimsSchema.parse(JSON.parse(Buffer.from(payload, 'base64url').toString()));
     if (claims.exp <= Date.now() / 1000) return false;
     const response = await fetch(`${stsOrigin}/manager-auth/.well-known/jwks.json`, {
@@ -29,12 +39,17 @@ async function verifyLogin(jwt: string): Promise<boolean> {
       signal: AbortSignal.timeout(3000),
     });
     if (!response.ok) return false;
-    const key = keysetSchema.parse(await response.json()).keys.find(k => k.kid === protectedHeader.kid);
-    return key !== undefined && verify(
-      'sha256',
-      Buffer.from(`${header}.${payload}`),
-      { key: createPublicKey({ key, format: 'jwk' }), dsaEncoding: 'ieee-p1363' },
-      Buffer.from(signature, 'base64url')
+    const key = keysetSchema
+      .parse(await response.json())
+      .keys.find(k => k.kid === protectedHeader.kid);
+    return (
+      key !== undefined &&
+      verify(
+        'sha256',
+        Buffer.from(`${header}.${payload}`),
+        { key: createPublicKey({ key, format: 'jwk' }), dsaEncoding: 'ieee-p1363' },
+        Buffer.from(signature, 'base64url')
+      )
     );
   } catch {
     return false;
@@ -76,17 +91,27 @@ createServer(async (request, response) => {
         chunks.push(bytes);
       }
       const body = loginSchema.safeParse(JSON.parse(Buffer.concat(chunks).toString()));
-      if (!body.success || !(await verifyLogin(body.data.jwt))) return json(401, { error: 'invalid_login' });
+      if (!body.success || !(await verifyLogin(body.data.jwt)))
+        return json(401, { error: 'invalid_login' });
       if (session.expiresAt < Date.now() + 60_000) {
         session = { token: randomBytes(32).toString('base64url'), expiresAt: Date.now() + 600_000 };
       }
-      return json(200, { accessToken: session.token, expiresIn: Math.floor((session.expiresAt - Date.now()) / 1000) });
+      return json(200, {
+        accessToken: session.token,
+        expiresIn: Math.floor((session.expiresAt - Date.now()) / 1000),
+      });
     }
     if (request.method === 'GET' && url.pathname === '/api/v4/secrets') {
-      if (session.expiresAt <= Date.now() || request.headers.authorization !== `Bearer ${session.token}`) {
+      if (
+        session.expiresAt <= Date.now() ||
+        request.headers.authorization !== `Bearer ${session.token}`
+      ) {
         return json(401, { error: 'invalid_login' });
       }
-      if (url.searchParams.get('projectId') !== 'kilo-local' || url.searchParams.get('environment') !== 'local') {
+      if (
+        url.searchParams.get('projectId') !== 'kilo-local' ||
+        url.searchParams.get('environment') !== 'local'
+      ) {
         return json(404, { error: 'not_found' });
       }
       const folder = url.searchParams.get('secretPath');

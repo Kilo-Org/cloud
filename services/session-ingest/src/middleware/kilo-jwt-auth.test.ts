@@ -1,3 +1,4 @@
+import { testSts } from '../sts-test-fixture';
 import { Hono } from 'hono';
 import { SignJWT } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -91,9 +92,7 @@ function makeTicketStore(): TicketStore {
 }
 
 type TestEnv = {
-  NEXTAUTH_SECRET_PROD: {
-    get: () => Promise<string | null>;
-  };
+  STS: ReturnType<typeof testSts>;
   HYPERDRIVE: {
     connectionString: string;
   };
@@ -105,9 +104,7 @@ type TestEnv = {
 
 function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketStore()): TestEnv {
   return {
-    NEXTAUTH_SECRET_PROD: {
-      get: async () => secret,
-    },
+    STS: testSts(secret === null ? {} : { NEXTAUTH_SECRET: secret }),
     HYPERDRIVE: { connectionString: 'postgres://test' },
     CONNECTION_TICKET_DO: ticketStore.namespace,
   };
@@ -282,7 +279,7 @@ describe('kiloJwtAuthMiddleware', () => {
     });
     const env = {
       ...makeEnv(null),
-      NEXTAUTH_SECRET_PROD: { get: legacySecret },
+      STS: testSts({ NEXTAUTH_SECRET: legacySecret }),
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
@@ -390,12 +387,10 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(await response.json()).toEqual({ user_id: 'usr_123', deletionAudience: false });
   });
 
-  it('returns a retryable 503 when the secret store fails', async () => {
+  it('returns a retryable 503 when the STS read fails', async () => {
     const token = await signUserToken('pepper-current');
     const env = makeEnv(TEST_JWT_SECRET);
-    env.NEXTAUTH_SECRET_PROD.get = async () => {
-      throw new Error('secrets store unavailable');
-    };
+    env.STS = { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) };
 
     const res = await makeApp().fetch(
       new Request('http://local/api/me', { headers: { Authorization: `Bearer ${token}` } }),
@@ -462,15 +457,13 @@ describe('kiloJwtAuthMiddleware', () => {
     [
       'rejects',
       async (env: TestEnv) => {
-        env.NEXTAUTH_SECRET_PROD.get = async () => {
-          throw new Error('secrets store unavailable');
-        };
+        env.STS = { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) };
       },
     ],
     [
       'returns no secret',
       async (env: TestEnv) => {
-        env.NEXTAUTH_SECRET_PROD.get = async () => null;
+        env.STS = testSts({});
       },
     ],
   ])(
@@ -928,17 +921,15 @@ describe('kiloJwtAuthMiddleware', () => {
   // become valid. These failures keep their HTTP status so the CLI keeps retrying.
   it.each([
     [
-      'the secret store rejects',
+      'the STS read fails',
       (env: TestEnv) => {
-        env.NEXTAUTH_SECRET_PROD.get = async () => {
-          throw new Error('secrets store unavailable');
-        };
+        env.STS = { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) };
       },
     ],
     [
       'the secret is missing',
       (env: TestEnv) => {
-        env.NEXTAUTH_SECRET_PROD.get = async () => null;
+        env.STS = testSts({});
       },
     ],
     [

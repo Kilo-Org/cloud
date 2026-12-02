@@ -1657,6 +1657,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
+    'session-ingest:account-erasure.delete-leaf': 'dormant receiver; the Web grant is separate',
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',

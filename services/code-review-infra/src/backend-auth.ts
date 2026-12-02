@@ -17,9 +17,8 @@ import {
 } from '@kilocode/verify';
 import { backendAuthMiddleware } from '@kilocode/worker-utils';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import type { Context, MiddlewareHandler, Next } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import { matchedRoutes } from 'hono/route';
-import { secretsComparison, type SecretsCompareEnv } from './secrets-compare';
 
 /**
  * The credential of the review routes (design 6.5, D59: web's shared `BACKEND_AUTH_TOKEN` bearer
@@ -168,7 +167,7 @@ type MaybePromise<T> = T | Promise<T>;
  * `/health` and unmatched paths keep the original `backendAuthMiddleware` check: no scope names
  * them.
  */
-export function createBackendAuth<E extends { Bindings: BackendCredentialEnv & SecretsCompareEnv }>(
+export function createBackendAuth<E extends { Bindings: BackendCredentialEnv }>(
   getSecret: (c: Context<E>) => MaybePromise<string | undefined>
 ): MiddlewareHandler<E> {
   // The original check and counter label.
@@ -177,23 +176,6 @@ export function createBackendAuth<E extends { Bindings: BackendCredentialEnv & S
     route: COUNTER_ROUTE,
   });
   const verifiers = new Map<string, Verifier<false>>();
-
-  /**
-   * Runs `next`, then starts the one shadow comparison after an admitted review request. It reads
-   * no credential itself and never waits for the comparison; a refusal stops before `next`, so it
-   * starts nothing. Only a registered review route reaches this wrapper (the top of the guard sends
-   * every other path to the original check).
-   */
-  async function admitted(c: Context<E>, next: Next): Promise<void> {
-    await next();
-    secretsComparison.admitted(c.env, () => {
-      try {
-        return c.executionCtx;
-      } catch {
-        return undefined;
-      }
-    });
-  }
 
   function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
     const key = `${environment}|${issuer}`;
@@ -253,7 +235,7 @@ export function createBackendAuth<E extends { Bindings: BackendCredentialEnv & S
     if ('error' in config) return misconfigured(config.error);
     const refused = await stsCheck(c, route, c.req.header('Authorization') ?? null, config);
     if (refused !== null) return refused;
-    return admitted(c, next);
+    return next();
   };
 }
 

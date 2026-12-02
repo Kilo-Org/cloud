@@ -26,7 +26,6 @@ import { withDORetry, createErrorHandler, createNotFoundHandler } from '@kilocod
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { doNameForAttempt } from './do-name';
 import { readCodeReviewInfraSecret } from './secrets';
-import { runCallbackSecretCopy } from './callback-secret-copy';
 import {
   REVIEW_ROUTES,
   RESOURCE_METADATA_PATH,
@@ -313,9 +312,5 @@ export default {
     return exportSecrets(request, env, 'workers/kilo-code-review-worker').then(
       response => response ?? app.fetch(request, env, ctx)
     );
-  },
-  async scheduled(controller, env) {
-    controller.noRetry();
-    console.log(JSON.stringify(await runCallbackSecretCopy(controller, env)));
   },
 } satisfies ExportedHandler<Env>;

@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
 import { clearSecretCacheForTest, signModernKiloToken } from '@kilocode/worker-utils';
@@ -39,9 +40,6 @@ const notifySessionRenamed = vi.fn(async () => ({ delivered: true }));
 const sessionAccess = vi.fn();
 const invalidateOrganization = vi.fn();
 const secretRead = vi.fn(async () => fixtureKey);
-const serviceSecretRead = vi.fn(async () => {
-  throw new Error('unexpected shared-secret read');
-});
 
 let signer: TestSigner;
 let userBearer: string;
@@ -148,8 +146,7 @@ function env(mode?: string, extra: object = {}) {
     SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: mode,
     STS_ENVIRONMENT: 'production',
     HYPERDRIVE: { connectionString: 'postgres://fixture.invalid' },
-    NEXTAUTH_SECRET_PROD: { get: secretRead },
-    INTERNAL_API_SECRET_PROD: { get: serviceSecretRead },
+    STS: testSts({ NEXTAUTH_SECRET: secretRead }),
     ...extra,
   };
 }
@@ -344,7 +341,6 @@ describe.each(routes)('$method $path', route => {
     }
     expect(secretRead).not.toHaveBeenCalled();
     expect(getUserConnectionDO).not.toHaveBeenCalled();
-    expect(serviceSecretRead).not.toHaveBeenCalled();
   });
 
   it('requires the same admitted user when STS succeeds', async () => {

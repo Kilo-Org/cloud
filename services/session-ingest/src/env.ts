@@ -1,6 +1,7 @@
 import type { O11YBinding } from './o11y-binding.js';
 import type { NotificationsBinding } from './notifications-binding.js';
 import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import type { BundleBinding } from '@kilocode/secrets-client';
 
 export type Env = Omit<
   Cloudflare.Env,
@@ -9,7 +10,9 @@ export type Env = Omit<
   | 'DIRECT_INGEST_PERCENT'
   | 'DIRECT_INGEST_MAX_BYTES'
   | 'SESSION_SHARE_TOKEN_MIN_IAT'
+  | 'STS'
 > & {
+  STS?: BundleBinding;
   O11Y: O11YBinding;
   NOTIFICATIONS: NotificationsBinding;
   DIRECT_INGEST_PERCENT: string;
@@ -29,6 +32,8 @@ export type Env = Omit<
   SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
   /** The STS environment for the service credential. */
   STS_ENVIRONMENT?: string;
+  SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT?: string;
+  STS_RESOURCE_ORIGIN?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
   STS_ISSUER?: string;
 };

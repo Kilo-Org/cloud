@@ -11,7 +11,6 @@ import {
   type ReviewRouteName,
 } from '../../src/backend-auth';
 import type { Env } from '../../src/types';
-import { secretsComparison } from '../../src/secrets-compare';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
 
 const ISSUER = STS_ISSUERS.production;
@@ -386,43 +385,6 @@ describe('the review routes', () => {
       resource: 'http://localhost:8789',
       authorization_servers: ['http://localhost:8825'],
     });
-  });
-});
-
-describe('secrets comparison hook', () => {
-  it('starts no comparison for /health or a refused review request', async () => {
-    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-    const { env: testEnv } = makeEnv({
-      STS_ENVIRONMENT: 'production',
-      SECRETS_COMPARE_ENABLED: 'true',
-    });
-
-    const health = await app.request(
-      '/health',
-      { headers: { Authorization: `Bearer ${SECRET}` } },
-      testEnv
-    );
-    expect(health.status).toBe(200);
-    expect(admitted).not.toHaveBeenCalled();
-
-    const refused = await call(app, 'dispatch', testEnv, { Authorization: 'Bearer wrong' });
-    expect(refused.status).toBe(401);
-    expect(admitted).not.toHaveBeenCalled();
-  });
-
-  it('starts a comparison after a review request is admitted', async () => {
-    stubFetch();
-    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-    const { env: testEnv } = makeEnv({
-      STS_ENVIRONMENT: 'production',
-      SECRETS_COMPARE_ENABLED: 'true',
-    });
-
-    const response = await call(app, 'dispatch', testEnv, {
-      Authorization: `Bearer ${await token()}`,
-    });
-    expect(response.status).toBe(REQUESTS.dispatch.admitted);
-    expect(admitted).toHaveBeenCalledExactlyOnceWith(testEnv, expect.any(Function));
   });
 });
 

@@ -12,10 +12,12 @@ import type workloads from './workloads.json';
 
 const root = resolve(import.meta.dirname, '../../..');
 const varsSchema = z.record(z.string(), z.unknown());
+const devPortSchema = z.looseObject({ port: z.number() });
+const servicePortConfigSchema = z.looseObject({ dev: devPortSchema.optional() });
 const configSchema = z.looseObject({
   main: z.string(),
   name: z.string(),
-  dev: z.looseObject({ port: z.number() }).optional(),
+  dev: devPortSchema.optional(),
   vars: varsSchema.optional(),
   env: z.record(z.string(), varsSchema).optional(),
   services: z.array(z.looseObject({ binding: z.string(), service: z.string() })).optional(),
@@ -45,6 +47,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
       BENCHMARK_ROUTING_TABLES_SENDER_AUTH: 'sts',
       BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts',
+      AUTO_ROUTING_DENIED_MODELS_SENDER_AUTH: 'legacy',
     },
   },
   'auto-routing-benchmark': {
@@ -58,10 +61,17 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   },
   'code-review-infra': {
     caller: 'kilo-code-review-worker',
-    vars: { BACKEND_CREDENTIAL_ACCEPT: 'sts-only' },
+    vars: {
+      BACKEND_CREDENTIAL_ACCEPT: 'sts-only',
+      CLOUD_AGENT_NEXT_CALLER_AUTH: 'legacy',
+    },
   },
   'event-service': { feed: true },
-  'git-token-service': { caller: 'git-token-service-dev', profile: 'dev' },
+  'git-token-service': {
+    caller: 'git-token-service-dev',
+    profile: 'dev',
+    vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
+  },
   'kilo-chat': {
     caller: 'kilo-chat-local',
     profile: 'local',
@@ -177,7 +187,7 @@ export function renderLocalWorker(
   const localPort = isAuthWorker ? port : port + portOffset;
   const origin = `http://localhost:${localPort}`;
   const servicePort = (name: string) => {
-    const candidate = configSchema.parse(
+    const candidate = servicePortConfigSchema.parse(
       parseJsonc(readFileSync(join(root, 'services', name, 'wrangler.jsonc'), 'utf8'))
     );
     if (candidate.dev === undefined) throw new Error(`Missing dev.port for ${name}`);

@@ -54,7 +54,7 @@ function makeTestEnv(overrides?: Partial<Env>): Env {
     ...STS_ENV,
     STS: stsBundle({
       O11Y_KILO_GATEWAY_CLIENT_SECRET: TEST_CLIENT_SECRET,
-      O11Y_CF_AE_API_TOKEN: 'test-ae-token',
+      CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token',
       O11Y_SLACK_WEBHOOK_PAGE: 'https://hooks.slack.com/test-page',
       O11Y_SLACK_WEBHOOK_TICKET: 'https://hooks.slack.com/test-ticket',
     }),

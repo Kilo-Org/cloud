@@ -180,7 +180,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
         workload: 'session-sync',
         configPath: 'services/session-sync/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'SESSION_SYNC_SECRET', 'INTERNAL_API_SECRET'],
-        read: readSessionSyncSecret,
+        read: (env, name) => readSessionSyncSecret({ ...env, ENVIRONMENT: 'staging' }, name),
       })),
       ...(await proveWorker({
         workload: 'user-data-export',
@@ -212,7 +212,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
         configPath: 'services/ai-attribution/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'AI_ATTRIBUTION_ADMIN_SECRET'],
         additionalGrants: ['ADMIN_SECRET'],
-        read: readAiAttributionSecret,
+        read: (env, name) => readAiAttributionSecret({ ...env, ENVIRONMENT: 'development' }, name),
       })),
       ...(await proveWorker({
         workload: 'auto-routing',

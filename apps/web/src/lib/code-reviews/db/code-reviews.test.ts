@@ -47,6 +47,7 @@ import {
   recordCodeReviewAttemptPublicationStatus,
   claimCodeReviewAttemptPublicationOutcome,
   getCodeReviewAttemptPublicationStatus,
+  failCodeReviewAttemptAndParentForMissingPublication,
 } from './code-reviews';
 
 const REPO = `test-org/session-continuation-${Date.now()}`;
@@ -3093,6 +3094,230 @@ describe('claimCodeReviewAttemptPublicationOutcome', () => {
       })
     ).resolves.toBe('write_failed');
     await expect(getCodeReviewAttemptPublicationStatus(attemptId)).resolves.toBeNull();
+  });
+});
+
+describe('failCodeReviewAttemptAndParentForMissingPublication', () => {
+  async function createReviewAndAttempt(
+    overrides: {
+      reviewStatus?: string;
+      reviewTerminalReason?: string | null;
+      attemptSessionId?: string | null;
+      attemptCliSessionId?: string | null;
+    } = {}
+  ): Promise<{ reviewId: string; attemptId: string }> {
+    const user = await insertTestUser();
+    const [integration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_user_id: user.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: `missing-publication-${Date.now()}-${Math.random()}`,
+        platform_account_id: 'missing-publication-account',
+        platform_account_login: 'missing-publication-account',
+        repository_access: 'all',
+        integration_status: 'active',
+      })
+      .returning({ id: platform_integrations.id });
+    if (!integration) throw new Error('Expected missing-publication integration');
+
+    const repoFullName = `${REPO}-missing-publication-${Math.random()}`;
+    const reviewId = await createCodeReview({
+      owner: { type: 'user', id: user.id, userId: user.id },
+      platformIntegrationId: integration.id,
+      repoFullName,
+      prNumber: 44,
+      prUrl: `https://github.com/${repoFullName}/pull/44`,
+      prTitle: 'missing publication',
+      prAuthor: 'octocat',
+      baseRef: 'main',
+      headRef: 'feature/missing-publication',
+      headSha: `missing-publication-${Math.random()}`,
+      platform: 'github',
+    });
+
+    await db
+      .update(cloud_agent_code_reviews)
+      .set({
+        status: overrides.reviewStatus ?? 'running',
+        terminal_reason: overrides.reviewTerminalReason ?? null,
+      })
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+
+    const attempt = await createCodeReviewAttempt({
+      codeReviewId: reviewId,
+      status: 'running',
+      sessionId: overrides.attemptSessionId ?? undefined,
+      cliSessionId: overrides.attemptCliSessionId ?? undefined,
+    });
+
+    return { reviewId, attemptId: attempt.id };
+  }
+
+  const SENTENCE = 'The review finished, but its summary was not published to the merge request.';
+
+  it('fails the parent and the accepted attempt with a write-once missing publication', async () => {
+    const { reviewId, attemptId } = await createReviewAndAttempt({
+      attemptSessionId: 'agent-1',
+    });
+
+    await expect(
+      failCodeReviewAttemptAndParentForMissingPublication({
+        codeReviewId: reviewId,
+        attemptId,
+        sessionId: 'agent-1',
+        errorMessage: SENTENCE,
+      })
+    ).resolves.toBe('applied');
+
+    const [review] = await db
+      .select()
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+    expect(review?.status).toBe('failed');
+    expect(review?.terminal_reason).toBe('review_summary_not_published');
+    expect(review?.error_message).toBe(SENTENCE);
+
+    const attempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attemptId),
+    });
+    expect(attempt?.status).toBe('failed');
+    expect(attempt?.terminal_reason).toBe('review_summary_not_published');
+    expect(attempt?.publication_status).toBe('missing');
+  });
+
+  it('returns terminal without mutation when the parent is already terminal', async () => {
+    const { reviewId, attemptId } = await createReviewAndAttempt({ reviewStatus: 'failed' });
+
+    await expect(
+      failCodeReviewAttemptAndParentForMissingPublication({
+        codeReviewId: reviewId,
+        attemptId,
+        errorMessage: SENTENCE,
+      })
+    ).resolves.toBe('terminal');
+
+    const attempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attemptId),
+    });
+    expect(attempt?.status).toBe('running');
+    expect(attempt?.publication_status).toBeNull();
+  });
+
+  it('returns stale without mutation when the explicit attempt id is not the latest', async () => {
+    const { reviewId } = await createReviewAndAttempt();
+
+    await expect(
+      failCodeReviewAttemptAndParentForMissingPublication({
+        codeReviewId: reviewId,
+        attemptId: '00000000-0000-0000-0000-0000000000ff',
+        errorMessage: SENTENCE,
+      })
+    ).resolves.toBe('stale');
+
+    const [review] = await db
+      .select({ status: cloud_agent_code_reviews.status })
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+    expect(review?.status).toBe('running');
+  });
+
+  it('returns stale without mutation when the stored session has moved', async () => {
+    const { reviewId, attemptId } = await createReviewAndAttempt({ attemptSessionId: 'agent-1' });
+
+    await expect(
+      failCodeReviewAttemptAndParentForMissingPublication({
+        codeReviewId: reviewId,
+        attemptId,
+        sessionId: 'agent-2',
+        errorMessage: SENTENCE,
+      })
+    ).resolves.toBe('stale');
+
+    const [review] = await db
+      .select({ status: cloud_agent_code_reviews.status })
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+    expect(review?.status).toBe('running');
+  });
+
+  it('returns stale without mutation when the stored CLI session has moved', async () => {
+    const { reviewId, attemptId } = await createReviewAndAttempt({ attemptCliSessionId: 'cli-1' });
+
+    await expect(
+      failCodeReviewAttemptAndParentForMissingPublication({
+        codeReviewId: reviewId,
+        attemptId,
+        cliSessionId: 'cli-2',
+        errorMessage: SENTENCE,
+      })
+    ).resolves.toBe('stale');
+
+    const [review] = await db
+      .select({ status: cloud_agent_code_reviews.status })
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+    expect(review?.status).toBe('running');
+  });
+
+  it('returns terminal without mutation when the latest attempt is already terminal', async () => {
+    const { reviewId, attemptId } = await createReviewAndAttempt();
+    await db
+      .update(cloud_agent_code_review_attempts)
+      .set({ status: 'failed' })
+      .where(eq(cloud_agent_code_review_attempts.id, attemptId));
+
+    await expect(
+      failCodeReviewAttemptAndParentForMissingPublication({
+        codeReviewId: reviewId,
+        attemptId,
+        errorMessage: SENTENCE,
+      })
+    ).resolves.toBe('terminal');
+
+    const [review] = await db
+      .select({ status: cloud_agent_code_reviews.status })
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+    expect(review?.status).toBe('running');
+
+    const attempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attemptId),
+    });
+    expect(attempt?.publication_status).toBeNull();
+  });
+
+  it('rolls the parent CAS back when the guarded publication write matches no row', async () => {
+    const { reviewId, attemptId } = await createReviewAndAttempt();
+    await db
+      .update(cloud_agent_code_review_attempts)
+      .set({ publication_status: CodeReviewPublicationStatus.Published })
+      .where(eq(cloud_agent_code_review_attempts.id, attemptId));
+
+    await expect(
+      failCodeReviewAttemptAndParentForMissingPublication({
+        codeReviewId: reviewId,
+        attemptId,
+        errorMessage: SENTENCE,
+      })
+    ).resolves.toBe('write_failed');
+
+    const [review] = await db
+      .select({
+        status: cloud_agent_code_reviews.status,
+        reason: cloud_agent_code_reviews.terminal_reason,
+      })
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, reviewId));
+    expect(review?.status).toBe('running');
+    expect(review?.reason).toBeNull();
+
+    const attempt = await db.query.cloud_agent_code_review_attempts.findFirst({
+      where: eq(cloud_agent_code_review_attempts.id, attemptId),
+    });
+    expect(attempt?.status).toBe('running');
+    expect(attempt?.publication_status).toBe('published');
   });
 });
 

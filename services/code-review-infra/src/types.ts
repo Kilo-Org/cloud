@@ -55,6 +55,8 @@ export interface SessionInput {
   bitbucketExpectedHeadSha?: string;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
+  /** GitLab merge request IID the review must publish its summary to. */
+  gitlabMergeRequestIid?: number;
   envVars?: Record<string, string>;
   mcpServers?: Record<string, MCPServerConfig>;
   /** Gate threshold — when not 'off', the agent should report gateResult in its callback */

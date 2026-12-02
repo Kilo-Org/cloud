@@ -63,12 +63,13 @@ export async function GET(
       .update(body)
       .digest('base64url');
     const etag = `"${digest}"`;
-    const headers = new Headers({ 'Cache-Control': cacheControl, ETag: etag });
+    const headers = new Headers({ 'Cache-Control': `${cacheControl}, no-transform`, ETag: etag });
     if (request.headers.get('If-None-Match') === etag) {
       return new Response(null, { status: 304, headers });
     }
 
-    headers.set('Content-Type', 'application/json');
+    // Vercel's CDN can compress application/json and weaken the ETag even with no-transform.
+    headers.set('Content-Type', 'application/vnd.kilo.permission-policy+json');
     return new Response(body, { headers });
   } catch (error) {
     if (error instanceof TRPCError) {

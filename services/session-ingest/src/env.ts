@@ -19,6 +19,7 @@ export type Env = Omit<
   SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
   /** The scoped personal user API defaults to `legacy-only`. */
   USER_BEARER_ACCEPT?: string;
+  SESSION_INGEST_UTS_INGEST?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**

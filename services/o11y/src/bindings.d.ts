@@ -5,6 +5,7 @@ import type { BundleBinding } from '@kilocode/secrets-client';
 declare global {
   interface Env {
     STS: Service & BundleBinding;
+    O11Y_ENVIRONMENT?: 'local';
   }
 }
 

@@ -16,7 +16,7 @@ function makeAeEnv(): AeQueryEnv {
   return {
     ...STS_ENV,
     O11Y_CF_ACCOUNT_ID: 'test-account-id',
-    STS: stsBundle({ O11Y_CF_AE_API_TOKEN: 'test-ae-token' }),
+    STS: stsBundle({ CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token' }),
   };
 }
 
@@ -122,7 +122,7 @@ describe('baseline route validation', () => {
       O11Y_CF_ACCOUNT_ID: 'test-account-id',
       STS: stsBundle({
         O11Y_KILO_GATEWAY_CLIENT_SECRET: 'test-admin-token',
-        O11Y_CF_AE_API_TOKEN: 'test-ae-token',
+        CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token',
       }),
     } as unknown as Env;
   }

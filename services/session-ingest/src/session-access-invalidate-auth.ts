@@ -49,7 +49,7 @@ const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
 };
 
 /** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
-const LOCAL_ORIGIN = 'http://localhost:8800';
+const LOCAL_ORIGIN = 'http://localhost:8821';
 
 /** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';

@@ -940,7 +940,9 @@ describe('staff grants', () => {
       session: { sessionId, authTime, amr: ['oauth'] },
     });
     await expect(issue()).resolves.toEqual({ outcome: 'invalid_session' });
-    await expect(issue('192.0.2.4', newHandle)).resolves.toEqual({ outcome: 'staff_proof_required' });
+    await expect(issue('192.0.2.4', newHandle)).resolves.toEqual({
+      outcome: 'staff_proof_required',
+    });
   });
 
   it('accepts only the configured active WorkOS pair, even when another pair is active', async () => {

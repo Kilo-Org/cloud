@@ -225,9 +225,7 @@ async function resolveUtsBrowserSession(
 ): Promise<UtsBrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const environment =
-    scoped === undefined
-      ? utsBrowserSessionEnvironment()
-      : utsBrowserSessionServingEnvironment();
+    scoped === undefined ? utsBrowserSessionEnvironment() : utsBrowserSessionServingEnvironment();
   if (environment === null) return null;
   const cookieHeader =
     scoped === undefined

@@ -675,7 +675,9 @@ describe('staff authority', () => {
     const rotatedCookie = `${binding}; ${rotated[0].split(';')[0]}`;
     requestWith(rotatedCookie);
     const rotatedCtx = await createTRPCContext({
-      req: new Request('http://localhost:3000/api/trpc/' + route, { headers: { cookie: rotatedCookie } }),
+      req: new Request('http://localhost:3000/api/trpc/' + route, {
+        headers: { cookie: rotatedCookie },
+      }),
     });
     expect(rotatedCtx.webSessionId).toBe(ctx.webSessionId);
     authorizeGrant();
@@ -684,7 +686,9 @@ describe('staff authority', () => {
       cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
     });
     await addProof(newGeneration);
-    await expect(replacement.admin.users.resetAPIKey({ userId })).resolves.toEqual({ accepted: true });
+    await expect(replacement.admin.users.resetAPIKey({ userId })).resolves.toEqual({
+      accepted: true,
+    });
     await db.update(kilocode_users).set({ is_admin: false }).where(eq(kilocode_users.id, admin.id));
     await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
       message: 'Admin access required',

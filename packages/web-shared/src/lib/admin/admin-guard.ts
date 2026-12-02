@@ -35,7 +35,9 @@ export function staffProofSessionId(request: {
   webSessionId?: string | null;
   staffBrowser?: StaffBrowserAuthority;
 }): string | null | undefined {
-  return request.credential === 'uts_session' ? request.staffBrowser?.generation : request.webSessionId;
+  return request.credential === 'uts_session'
+    ? request.staffBrowser?.generation
+    : request.webSessionId;
 }
 
 export function assertStaffAdmissionCurrent(admission: StaffAdmission): void {
@@ -197,7 +199,12 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
   if (proof.kind !== 'request') {
     return {
       ok: true,
-      admission: { user: current, staffGrantExpiresAt, stepUp: ADMIN_STEP_UP_ABSENT, decision: null },
+      admission: {
+        user: current,
+        staffGrantExpiresAt,
+        stepUp: ADMIN_STEP_UP_ABSENT,
+        decision: null,
+      },
     };
   }
 

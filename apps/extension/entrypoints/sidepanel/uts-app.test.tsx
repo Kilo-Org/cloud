@@ -51,7 +51,7 @@ vi.mock('#imports', () => ({
 
 vi.mock('@/src/shared/auth', () => ({
   clearStoredAuth: () => state.clearStoredAuth(),
-  loadStoredAuth: () => state.loadStoredAuth(),
+  loadStoredAuth: state.loadStoredAuth,
 }));
 
 vi.mock('./account-state', () => ({

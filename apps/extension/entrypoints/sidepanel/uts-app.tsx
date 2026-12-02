@@ -96,12 +96,19 @@ function classifyOwnership({
   return legacyOwnership(legacyToken, subject);
 }
 
-const endedState = (status: UtsSessionStatus): AccountState =>
-  status.kind === 'signedOut'
-    ? { kind: 'signedOut', ...(status.reason === undefined ? {} : { reason: status.reason }) }
-    : status.kind === 'revocationPending'
-      ? { kind: 'revocationPending' }
-      : { canSignOut: true, kind: 'unavailable' };
+const endedState = (status: UtsSessionStatus): AccountState => {
+  switch (status.kind) {
+    case 'signedOut': {
+      return { kind: 'signedOut', ...(status.reason === undefined ? {} : { reason: status.reason }) };
+    }
+    case 'revocationPending': {
+      return { kind: 'revocationPending' };
+    }
+    default: {
+      return { canSignOut: true, kind: 'unavailable' };
+    }
+  }
+};
 
 const signedInGrantId = (state: ViewState): string =>
   state.kind === 'signedIn' ? state.grant.grantId : '';
@@ -131,7 +138,9 @@ function signedOutDetail(
   legacyDetected: boolean
 ): string | undefined {
   if (reason !== undefined) {
-    return failureText[reason as UtsAuthFailure] ?? reason;
+    return Object.hasOwn(failureText, reason)
+      ? failureText[reason as UtsAuthFailure]
+      : reason;
   }
   return legacyDetected
     ? 'Your old sign-in no longer works. Reconnect with your Kilo account.'
@@ -145,7 +154,8 @@ function cleaningHeading(reason: CleanupReason): string {
     case 'absent': {
       return 'Signing out of Kilo';
     }
-    default: {
+    case 'legacy-different':
+    case 'switch': {
       return 'Switching Kilo accounts';
     }
   }
@@ -303,7 +313,7 @@ export function UtsApp({
       update(next ?? { kind: 'signedOut' });
       return true;
     },
-    [queryClient, target]
+    [queryClient, target, update]
   );
 
   const retryCleanup = useCallback((): void => {
@@ -374,10 +384,14 @@ export function UtsApp({
         } else if (ownership === 'unknown' && legacyRef.current) {
           // The returning account cannot be identified without sending its credential: keep the
           // data, under a key no signed-in surface reads.
-          if ((await runCleanup('switch', '', null)) === false) {
+          update({ kind: 'cleaning', reason: 'switch', retry: signedInState(status) });
+          await Promise.resolve(markCleanup(storage, ''));
+          try {
+            await isolateAccountStorage(storage, status.subject);
+            await clearCleanupMarker(storage);
+          } catch {
             return;
           }
-          await isolateAccountStorage(storage, status.subject);
           await claimGrant(storage, grant);
           update(signedInState(status));
           return;
@@ -408,7 +422,7 @@ export function UtsApp({
       }
       update(status as AccountState);
     },
-    [retireLegacy, runCleanup]
+    [retireLegacy, runCleanup, update]
   );
 
   const run = useCallback(
@@ -448,7 +462,7 @@ export function UtsApp({
         }
       })();
     },
-    [commit, runCleanup, target]
+    [commit, runCleanup, target, update]
   );
 
   /* A background recheck never unmounts a working panel; a rejection still releases the latch. */

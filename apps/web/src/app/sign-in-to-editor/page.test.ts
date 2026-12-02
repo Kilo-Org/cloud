@@ -150,8 +150,8 @@ describe('RedirectPage with EDITOR_DEEPLINK_TOKEN_ISSUER=uts', () => {
       url: 'kilo://open?handoff=ide-enrollment',
       ideName: 'VS Code',
       logoSrc: '/vscode.svg',
-      kiloToken: undefined,
     });
+    expect(props?.kiloToken).toBeUndefined();
     const url = String(props?.url);
     expect(url).not.toContain('token=');
     expect(url).not.toContain('eyJ');

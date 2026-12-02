@@ -74,11 +74,13 @@ describe('custom LLM credentials encryption', () => {
         readCustomLlmCredentials(testCustomLlmCredentialsEnvelope('not json'))
       ).resolves.toEqual({ ok: true, value: null });
 
+      // An envelope no earlier read opened, so no cached data key answers in place of the KMS.
+      const uncached = await encryptCustomLlmCredentials({ credentials, actorUserId });
       kms.fail('/decrypt', 503);
-      const failed = await readCustomLlmCredentials(envelope);
+      const failed = await readCustomLlmCredentials(uncached);
 
       expect(failed).toMatchObject({ ok: false, failure: { retryable: true } });
-      await expect(decryptCustomLlmCredentials(envelope)).rejects.toThrow();
+      await expect(decryptCustomLlmCredentials(uncached)).rejects.toThrow();
     });
   });
 });

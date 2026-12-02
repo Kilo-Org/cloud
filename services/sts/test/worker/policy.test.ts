@@ -1784,13 +1784,30 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
     );
   });
 
-  it.each(STS_ENVIRONMENTS)('grants the audience to web alone in %s', environment => {
-    const holders = policyIndex
-      .forEnvironment(environment)
-      .filter(policy => policy.audiences.includes('ai-attribution'))
-      .map(policy => policy.workload);
-    expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+  it('grants the audience and both admin scopes to web alone in production', () => {
+    const production = policyIndex.forEnvironment('production');
+    expect(
+      production
+        .filter(policy => policy.audiences.includes('ai-attribution'))
+        .map(policy => policy.workload)
+    ).toEqual(['web']);
+    for (const scope of ADMIN_SCOPES) {
+      expect(
+        production.filter(policy => policy.scopes.includes(scope)).map(policy => policy.workload)
+      ).toEqual(['web']);
+    }
   });
+
+  it.each(STS_ENVIRONMENTS.filter(environment => environment !== 'production'))(
+    'grants neither the audience nor the admin scopes in %s',
+    environment => {
+      const policies = policyIndex.forEnvironment(environment);
+      expect(policies.filter(policy => policy.audiences.includes('ai-attribution'))).toEqual([]);
+      for (const scope of ADMIN_SCOPES) {
+        expect(policies.filter(policy => policy.scopes.includes(scope))).toEqual([]);
+      }
+    }
+  );
 
   it('keeps every other Web target on the staging grant, which names neither', () => {
     for (const environment of ['preview', WEB_PREVIEW] as const) {

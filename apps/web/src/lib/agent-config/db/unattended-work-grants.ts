@@ -144,16 +144,9 @@ export async function lockWorkGrantIntegration(
   platform: string,
   purpose: Purpose
 ) {
-  const [match] = await tx
-    .select({
-      integration: platform_integrations,
-      repositories: github_app_installations.repositories,
-    })
+  const [integration] = await tx
+    .select()
     .from(platform_integrations)
-    .leftJoin(
-      github_app_installations,
-      eq(github_app_installations.id, platform_integrations.github_installation_id)
-    )
     .where(
       and(
         eq(platform_integrations.id, integrationId),
@@ -164,24 +157,34 @@ export async function lockWorkGrantIntegration(
         isNull(platform_integrations.github_disconnected_at),
         owner.type === 'org'
           ? eq(platform_integrations.owned_by_organization_id, owner.id)
-          : eq(platform_integrations.owned_by_user_id, owner.id),
-        platform !== 'github'
-          ? undefined
-          : purpose === 'code-review'
-            ? reviewWorkflowGitHubConnection()
-            : and(
-                activeCanonicalGitHubInstallation(),
-                owner.type === 'org'
-                  ? organizationWorkflowGitHubConnectionSql()
-                  : eq(platform_integrations.github_connection_role, 'workflow')
-              )
+          : eq(platform_integrations.owned_by_user_id, owner.id)
       )
     )
-    .for('update', { of: platform_integrations });
-  if (!match) return null;
-  return platform === 'github'
-    ? { ...match.integration, repositories: match.repositories }
-    : match.integration;
+    .for('update');
+  if (!integration || platform !== 'github') return integration ?? null;
+
+  // After a lock wait, a new statement sees the repository snapshot committed by the writer.
+  const [canonical] = await tx
+    .select({ repositories: github_app_installations.repositories })
+    .from(platform_integrations)
+    .innerJoin(
+      github_app_installations,
+      eq(github_app_installations.id, platform_integrations.github_installation_id)
+    )
+    .where(
+      and(
+        eq(platform_integrations.id, integration.id),
+        purpose === 'code-review'
+          ? reviewWorkflowGitHubConnection()
+          : and(
+              activeCanonicalGitHubInstallation(),
+              owner.type === 'org'
+                ? organizationWorkflowGitHubConnectionSql()
+                : eq(platform_integrations.github_connection_role, 'workflow')
+            )
+      )
+    );
+  return canonical ? { ...integration, repositories: canonical.repositories } : null;
 }
 
 /** Reconcile only the caller's root family while holding the row lock. */

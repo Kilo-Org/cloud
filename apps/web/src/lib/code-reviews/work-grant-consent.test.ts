@@ -24,7 +24,7 @@ import {
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual<typeof BrowserSession>('@kilocode/web-shared/lib/uts-bff/browser-session'),
@@ -38,16 +38,7 @@ function repository(id: number) {
   return { id, name: `repo-${id}`, full_name: `fixture/repo-${id}`, private: true };
 }
 
-it.each([
-  { title: 'preserves unrelated active consent', disconnected: false },
-  { title: 'does not restore missing consent on the unchanged installation', disconnected: true },
-])('$title when another installation changes scope', async ({ disconnected }) => {
-  // Import the enrollment boundary after Jest replaces its browser issuer client.
-  const { reviewWorkGrantConsent } = await import('./work-grant-consent');
-  const user = await insertTestUser();
-  const orgId = randomUUID();
-  await db.insert(organizations).values({ id: orgId, name: 'Consent fixtures' });
-  const owner = { type: 'org' as const, id: orgId };
+async function reviewBrowserContext(user: TRPCContext['user']) {
   const cookie = (await createBrowserBinding(false)).split(';')[0];
   const initial = await readBrowserAuthority(cookie, false);
   if (initial.kind !== 'initial') throw new Error('Missing test browser binding');
@@ -79,6 +70,20 @@ it.each([
     interactiveUtsBrowser: true,
     headersList: new Headers({ cookie: publication.map(value => value.split(';')[0]).join('; ') }),
   };
+  return { ctx, bindingHash: initial.authority.binding_hash };
+}
+
+it.each([
+  { title: 'preserves unrelated active consent', disconnected: false },
+  { title: 'does not restore missing consent on the unchanged installation', disconnected: true },
+])('$title when another installation changes scope', async ({ disconnected }) => {
+  // Import the enrollment boundary after Jest replaces its browser issuer client.
+  const { reviewWorkGrantConsent } = await import('./work-grant-consent');
+  const user = await insertTestUser();
+  const orgId = randomUUID();
+  await db.insert(organizations).values({ id: orgId, name: 'Consent fixtures' });
+  const owner = { type: 'org' as const, id: orgId };
+  const { ctx, bindingHash } = await reviewBrowserContext(user);
   const primary = randomUUID();
   const secondary = randomUUID();
   const installIds = [randomUUID(), randomUUID()];
@@ -200,7 +205,7 @@ it.each([
     await db.delete(organizations).where(eq(organizations.id, orgId));
     await db
       .delete(web_browser_authorities)
-      .where(eq(web_browser_authorities.binding_hash, initial.authority.binding_hash));
+      .where(eq(web_browser_authorities.binding_hash, bindingHash));
   }
 });
 
@@ -262,5 +267,113 @@ it('refuses Review consent for a canonically bound roleless organization install
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
   } finally {
     env.restore();
+  }
+});
+
+it('refuses to enable Review for a repository removed while enrollment waits for the association lock', async () => {
+  // Load the writers after Jest replaces the browser issuer client.
+  const { reviewWorkGrantConsent } = await import('./work-grant-consent');
+  const { setAgentEnabledForOwner } = await import('../agent-config/db/agent-configs');
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const { ctx, bindingHash } = await reviewBrowserContext(user);
+  const installationId = randomUUID();
+  const integrationId = randomUUID();
+  const configId = randomUUID();
+  const released = Promise.withResolvers<void>();
+  const locked = Promise.withResolvers<number>();
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+  });
+  let removal: Promise<void> | undefined;
+  let enabled: Promise<unknown> | undefined;
+  try {
+    const repositories = [repository(401), repository(402)];
+    await db.insert(github_app_installations).values({
+      id: installationId,
+      installation_id: '876500401',
+      github_app_type: 'standard',
+      lifecycle_state: 'active',
+      repositories,
+    });
+    const association = eq(platform_integrations.id, integrationId);
+    await db.insert(platform_integrations).values({
+      id: integrationId,
+      owned_by_user_id: user.id,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      github_connection_role: 'workflow',
+      github_app_type: 'standard',
+      github_installation_id: installationId,
+      platform_installation_id: '876500401',
+      repositories,
+    });
+    const config = eq(agent_configs.id, configId);
+    await db.insert(agent_configs).values({
+      id: configId,
+      owned_by_user_id: user.id,
+      platform: 'github',
+      agent_type: 'code_review',
+      created_by: user.id,
+      is_enabled: false,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [401] },
+    });
+
+    // The removal writer changes the canonical list, updates its association, then fences roots.
+    removal = db.transaction(async tx => {
+      const remaining = [repository(402)];
+      await tx
+        .update(github_app_installations)
+        .set({ repositories: remaining })
+        .where(eq(github_app_installations.id, installationId));
+      await tx.update(platform_integrations).set({ repositories: remaining }).where(association);
+      await fenceInstallationWorkGrants(tx, [integrationId], ['401']);
+      const {
+        rows: [backend],
+      } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      locked.resolve(backend.pid);
+      await released.promise;
+    });
+    const pid = await Promise.race([
+      locked.promise,
+      removal.then(() => {
+        throw new Error('Removal did not take the lock');
+      }),
+    ]);
+    const consent = reviewWorkGrantConsent(ctx, owner, 'github', 'enable');
+    if (!consent) throw new Error('Missing Review consent fixture');
+    enabled = setAgentEnabledForOwner(owner, 'code_review', 'github', true, consent).then(
+      () => null,
+      (error: unknown) => error
+    );
+    let blocked = false;
+    for (let i = 0; i < 2000 && !blocked; i++) {
+      const { rows } = await db.execute(sql`SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND ${pid} = ANY(pg_blocking_pids(pid))`);
+      blocked = rows.length > 0;
+    }
+    expect(blocked).toBe(true);
+    released.resolve();
+    await removal;
+    expect(await enabled).toMatchObject({ code: 'PRECONDITION_FAILED' });
+    const saved = await db.query.agent_configs.findFirst({ where: config });
+    expect(saved).toMatchObject({ is_enabled: false });
+    expect(
+      workGrantRuntimeSchema.parse(saved?.runtime_state ?? {})[workGrantRuntimeKeys.active]
+    ).toEqual({});
+  } finally {
+    released.resolve();
+    await Promise.allSettled([removal, enabled]);
+    env.restore();
+    await db.delete(agent_configs).where(eq(agent_configs.id, configId));
+    await db.delete(platform_integrations).where(eq(platform_integrations.id, integrationId));
+    await db
+      .delete(github_app_installations)
+      .where(eq(github_app_installations.id, installationId));
+    await db
+      .delete(web_browser_authorities)
+      .where(eq(web_browser_authorities.binding_hash, bindingHash));
   }
 });

@@ -627,8 +627,8 @@ describe('scheduled export maintenance isolation', () => {
       pendingOutbox: vi
         .fn()
         .mockResolvedValue([{ id: 'outbox-id', export_id: 'export-id', generation: 2 }]),
-      markOutboxSent: vi.fn(),
-      recordOutboxFailure: vi.fn(),
+      claimOutboxGeneration: vi.fn().mockResolvedValue(true),
+      releaseOutboxClaim: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: {
@@ -646,8 +646,7 @@ describe('scheduled export maintenance isolation', () => {
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({ exportId: 'export-id', generation: 2 })
     );
-    expect(state.markOutboxSent).toHaveBeenCalledWith('outbox-id');
-    expect(state.recordOutboxFailure).not.toHaveBeenCalled();
+    expect(state.releaseOutboxClaim).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
@@ -660,8 +659,8 @@ describe('scheduled export maintenance isolation', () => {
         .mockResolvedValue([{ id: 'failed-id', multipart_upload_id: 'upload-id' }]),
       clearMultipartUpload: vi.fn(),
       pendingOutbox: vi.fn().mockResolvedValue([]),
-      markOutboxSent: vi.fn(),
-      recordOutboxFailure: vi.fn(),
+      claimOutboxGeneration: vi.fn(),
+      releaseOutboxClaim: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: {
@@ -691,8 +690,8 @@ describe('scheduled export maintenance isolation', () => {
       pendingOutbox: vi
         .fn()
         .mockResolvedValue([{ id: 'outbox-id', export_id: 'export-id', generation: 2 }]),
-      markOutboxSent: vi.fn(),
-      recordOutboxFailure: vi.fn(),
+      claimOutboxGeneration: vi.fn().mockResolvedValue(true),
+      releaseOutboxClaim: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: {
@@ -710,8 +709,7 @@ describe('scheduled export maintenance isolation', () => {
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({ exportId: 'export-id', generation: 2 })
     );
-    expect(state.markOutboxSent).toHaveBeenCalledWith('outbox-id');
-    expect(state.recordOutboxFailure).not.toHaveBeenCalled();
+    expect(state.releaseOutboxClaim).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 
@@ -730,8 +728,8 @@ describe('scheduled export maintenance isolation', () => {
         { id: 'outbox-1', export_id: 'export-1', generation: 1 },
         { id: 'outbox-2', export_id: 'export-2', generation: 2 },
       ]),
-      markOutboxSent: vi.fn(),
-      recordOutboxFailure: vi.fn(),
+      claimOutboxGeneration: vi.fn().mockResolvedValue(true),
+      releaseOutboxClaim: vi.fn(),
     };
     const env = {
       EXPORT_BUCKET: { delete: vi.fn(), resumeMultipartUpload: vi.fn() },
@@ -740,8 +738,13 @@ describe('scheduled export maintenance isolation', () => {
 
     await processScheduledExportWork(env, state);
 
-    expect(state.recordOutboxFailure).toHaveBeenCalledWith('outbox-1');
-    expect(state.markOutboxSent).toHaveBeenCalledWith('outbox-2');
+    expect(state.releaseOutboxClaim).toHaveBeenCalledExactlyOnceWith('export-1', 1);
+    expect(send).toHaveBeenLastCalledWith({
+      version: 1,
+      operation: 'generate',
+      exportId: 'export-2',
+      generation: 2,
+    });
     warn.mockRestore();
   });
 });

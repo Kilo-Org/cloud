@@ -258,27 +258,21 @@ export function createStateDb(binding: HyperdriveBinding) {
         input.caller.kind === 'service'
           ? sql`TRUE`
           : input.caller.personalOnly === true
-            ? sql`exports.subject_type = 'user' AND exports.kilo_user_id = ${input.caller.kiloUserId}`
+            ? sql`user_data_exports.subject_type = 'user' AND user_data_exports.kilo_user_id = ${input.caller.kiloUserId}`
             : callerMayAccess(input.caller.kiloUserId);
       const rows = await db.execute<{ id: string }>(sql`
-        WITH target AS (
-          SELECT outbox.id
-          FROM user_data_export_outbox outbox
-          INNER JOIN user_data_exports exports
-            ON exports.id = outbox.export_id
-            AND exports.dispatch_generation = outbox.generation
-            AND exports.status IN ('queued', 'processing', 'finalizing')
-          WHERE outbox.export_id = ${input.exportId}
-            AND outbox.generation = ${input.generation}
-            AND outbox.operation = ${input.operation}
-            AND outbox.sent_at IS NULL
-            AND outbox.available_at <= now()
-            AND ${owner}
-        )
         UPDATE user_data_export_outbox outbox
         SET sent_at = now(), updated_at = now()
-        FROM target
-        WHERE outbox.id = target.id
+        FROM user_data_exports
+        WHERE user_data_exports.id = outbox.export_id
+          AND user_data_exports.dispatch_generation = outbox.generation
+          AND user_data_exports.status IN ('queued', 'processing', 'finalizing')
+          AND outbox.export_id = ${input.exportId}
+          AND outbox.generation = ${input.generation}
+          AND outbox.operation = ${input.operation}
+          AND outbox.sent_at IS NULL
+          AND outbox.available_at <= now()
+          AND ${owner}
         RETURNING outbox.id
       `);
       return rows.rows.length === 1;

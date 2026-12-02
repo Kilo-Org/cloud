@@ -1,4 +1,4 @@
-import { jwtVerify } from 'jose';
+import { SignJWT, jwtVerify } from 'jose';
 import { z } from 'zod';
 
 /**
@@ -34,6 +34,23 @@ export type ExportDispatchTargetClaims = z.infer<typeof ExportDispatchTargetClai
 /** The legacy assertion's clock limit: `iat` at most 30 s ahead. */
 const MAX_FUTURE_IAT_SECONDS = 30;
 
+type DispatchTarget = Pick<ExportDispatchTargetClaims, 'kiloUserId' | 'exportId' | 'generation'>;
+
+export function mintExportDispatchTarget({
+  kiloUserId,
+  exportId,
+  generation,
+  secret,
+  nowSeconds = Math.floor(Date.now() / 1000),
+}: DispatchTarget & { secret: string; nowSeconds?: number }): Promise<string> {
+  return new SignJWT({ kiloUserId, exportId, generation })
+    .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+    .setAudience(EXPORT_DISPATCH_TARGET_AUDIENCE)
+    .setIssuedAt(nowSeconds)
+    .setExpirationTime(nowSeconds + EXPORT_DISPATCH_TARGET_TTL_SECONDS)
+    .sign(new TextEncoder().encode(secret));
+}
+
 /**
  * Whether the signed target binding authorizes this caller for this exact export generation.
  *
@@ -42,23 +59,19 @@ const MAX_FUTURE_IAT_SECONDS = 30;
  * generation: the sending server signs the target next to the proof, and a request whose body
  * names another export or generation is refused before any export state is read.
  */
-export async function verifyExportDispatchTarget(input: {
-  token: string | null;
-  secret: string;
-  kiloUserId: string;
-  exportId: string;
-  generation: number;
-  nowSeconds?: number;
-}): Promise<boolean> {
+export async function verifyExportDispatchTarget(
+  input: DispatchTarget & { token: string | null; secret: string; nowSeconds?: number }
+): Promise<boolean> {
   if (input.token === null) return false;
+  const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
   try {
     const { payload } = await jwtVerify(input.token, new TextEncoder().encode(input.secret), {
       audience: EXPORT_DISPATCH_TARGET_AUDIENCE,
       algorithms: ['HS256'],
+      currentDate: new Date(now * 1000),
     });
     const claims = ExportDispatchTargetClaimsSchema.safeParse(payload).data;
     if (claims === undefined) return false;
-    const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
     if (
       claims.iat > now + MAX_FUTURE_IAT_SECONDS ||
       claims.exp <= now ||

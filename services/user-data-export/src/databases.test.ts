@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { databaseTypeParsers } from '@kilocode/db/client';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
@@ -9,6 +9,8 @@ vi.mock('@kilocode/db/client', async importOriginal => {
   const actual = await importOriginal<{ databaseTypeParsers: typeof databaseTypeParsers }>();
   return { ...actual, getWorkerDb: () => ({ execute }) };
 });
+
+beforeEach(() => execute.mockReset());
 
 it('claims one generation with the owner, subject kind and pending status in the same statement', async () => {
   const state = createStateDb({ connectionString: 'postgres://state.invalid/export_fixture' });
@@ -59,14 +61,19 @@ it('claims one generation with the owner, subject kind and pending status in the
   // pending, and for a user caller the export theirs.
   for (const query of [personal, service, organizer]) {
     expect(query.sql).toContain('AND outbox.sent_at IS NULL');
-    expect(query.sql).toContain('exports.dispatch_generation = outbox.generation');
-    expect(query.sql).toContain("exports.status IN ('queued', 'processing', 'finalizing')");
+    expect(query.sql).toContain('user_data_exports.dispatch_generation = outbox.generation');
+    expect(query.sql).toContain(
+      "user_data_exports.status IN ('queued', 'processing', 'finalizing')"
+    );
     expect(query.sql).toContain('UPDATE user_data_export_outbox');
   }
-  expect(personal.sql).toContain("exports.subject_type = 'user' AND exports.kilo_user_id = $4");
+  expect(personal.sql).toContain(
+    "user_data_exports.subject_type = 'user' AND user_data_exports.kilo_user_id = $4"
+  );
   expect(personal.sql).not.toContain('organization_id');
   expect(service.sql).toContain('TRUE');
   expect(service.sql).not.toContain('kilo_user_id');
+  expect(service.params).toEqual(['export-id', 8, 'generate']);
   expect(organizer.sql).toContain('organization_id');
   expect(personal.params).toEqual(['export-id', 7, 'generate', 'owner-id']);
 });

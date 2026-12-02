@@ -82,6 +82,7 @@ export {
   EXPORT_DISPATCH_TARGET_HEADER,
   EXPORT_DISPATCH_TARGET_TTL_SECONDS,
   ExportDispatchTargetClaimsSchema,
+  mintExportDispatchTarget,
   verifyExportDispatchTarget,
 } from './export-dispatch-target.js';
 export type { ExportDispatchTargetClaims } from './export-dispatch-target.js';

@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { SignJWT, decodeJwt } from 'jose';
+import { decodeJwt } from 'jose';
 import {
   KILO_WEB_CLIENT_ID,
   UtsAccessTokenClaimsSchema,
@@ -22,11 +22,7 @@ import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-brows
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
-import {
-  EXPORT_DISPATCH_TARGET_AUDIENCE,
-  EXPORT_DISPATCH_TARGET_HEADER,
-  EXPORT_DISPATCH_TARGET_TTL_SECONDS,
-} from '@kilocode/worker-utils';
+import { EXPORT_DISPATCH_TARGET_HEADER, mintExportDispatchTarget } from '@kilocode/worker-utils';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import {
   USER_DATA_EXPORT_ASSERTION_TTL_SECONDS,
@@ -170,17 +166,11 @@ async function mintDispatchTarget(
   target: { exportId: string; generation: number }
 ): Promise<string | null> {
   try {
-    const issuedAt = Math.floor(Date.now() / 1000);
-    return await new SignJWT({
+    return await mintExportDispatchTarget({
       kiloUserId,
-      exportId: target.exportId,
-      generation: target.generation,
-    })
-      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
-      .setAudience(EXPORT_DISPATCH_TARGET_AUDIENCE)
-      .setIssuedAt(issuedAt)
-      .setExpirationTime(issuedAt + EXPORT_DISPATCH_TARGET_TTL_SECONDS)
-      .sign(new TextEncoder().encode(await readNextAuthSecret()));
+      ...target,
+      secret: await readNextAuthSecret(),
+    });
   } catch {
     return null;
   }

@@ -13,11 +13,7 @@ import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-servi
 import type { ExportEnv } from './worker';
 import worker, { __test__ } from './index';
 import { USER_DATA_EXPORT_UTS_ROUTES } from './uts-route';
-import {
-  EXPORT_DISPATCH_TARGET_AUDIENCE,
-  EXPORT_DISPATCH_TARGET_HEADER,
-  EXPORT_DISPATCH_TARGET_TTL_SECONDS,
-} from '@kilocode/worker-utils';
+import { EXPORT_DISPATCH_TARGET_HEADER, mintExportDispatchTarget } from '@kilocode/worker-utils';
 
 const { claimOutboxGeneration, releaseOutboxClaim, readyObject } = vi.hoisted(() => ({
   claimOutboxGeneration: vi.fn(),
@@ -226,19 +222,8 @@ describe('export service and user credentials', () => {
       });
       return token;
     }
-    async function dispatchTarget(
-      kiloUserId: string,
-      generation: number,
-      targetExportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c'
-    ): Promise<string> {
-      const issuedAt = Math.floor(Date.now() / 1000);
-      return new SignJWT({ kiloUserId, exportId: targetExportId, generation })
-        .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
-        .setAudience(EXPORT_DISPATCH_TARGET_AUDIENCE)
-        .setIssuedAt(issuedAt)
-        .setExpirationTime(issuedAt + EXPORT_DISPATCH_TARGET_TTL_SECONDS)
-        .sign(new TextEncoder().encode(nextAuth));
-    }
+    const dispatchTarget = (kiloUserId: string, exportId: string, generation: number) =>
+      mintExportDispatchTarget({ kiloUserId, exportId, generation, secret: nextAuth });
     const sharedKey = 'synthetic-shared-key';
     const legacyRead = vi.fn().mockResolvedValue(sharedKey);
     const env = exportEnv({
@@ -290,6 +275,7 @@ describe('export service and user credentials', () => {
     });
     return {
       assertion,
+      dispatchTarget,
       nextAuth,
       legacyRead,
       webDispatch,
@@ -417,8 +403,8 @@ describe('export service and user credentials', () => {
     expect(legacyRead).not.toHaveBeenCalled();
   });
 
-  it('dispatches the signed UTS owner only against a personal export, never with its own grant', async () => {
-    const { send, webDispatch, legacyRead } = await fixture();
+  it('dispatches only for the signed UTS owner of a personal export', async () => {
+    const { send, webDispatch, legacyRead, dispatchTarget } = await fixture();
     const uts = await createUtsFixture();
     const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
     const message = { version: 1, operation: 'generate', exportId, generation: 0 };
@@ -454,7 +440,7 @@ describe('export service and user credentials', () => {
 
     const wrong = await send('dispatch', 'sts-only', webDispatch, await token('other'), {
       ...options,
-      headers: { [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget('other', 0) },
+      headers: { [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget('other', exportId, 0) },
     });
     expect(wrong.status).toBe(404);
     expect(claimOutboxGeneration).toHaveBeenLastCalledWith({
@@ -467,7 +453,7 @@ describe('export service and user credentials', () => {
 
     const right = await send('dispatch', 'sts-only', webDispatch, await token('uts-owner'), {
       ...options,
-      headers: { [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget('uts-owner', 0) },
+      headers: { [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget('uts-owner', exportId, 0) },
     });
     expect(right.status).toBe(202);
     expect(claimOutboxGeneration).toHaveBeenLastCalledWith({
@@ -481,7 +467,7 @@ describe('export service and user credentials', () => {
   });
 
   it('refuses a UTS dispatch whose signed target names another generation before any state read', async () => {
-    const { send, webDispatch } = await fixture();
+    const { send, webDispatch, dispatchTarget } = await fixture();
     const uts = await createUtsFixture();
     const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
     const now = Math.floor(Date.now() / 1000);
@@ -494,7 +480,7 @@ describe('export service and user credentials', () => {
       exp: now + 300,
     });
     // One signed proof, kept fixed while the request body names other targets.
-    const fixed = await dispatchTarget('uts-owner', 4);
+    const fixed = await dispatchTarget('uts-owner', exportId, 4);
     const env = {
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: uts.environment,

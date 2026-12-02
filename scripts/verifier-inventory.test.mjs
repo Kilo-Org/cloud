@@ -507,6 +507,21 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
     pins: ['x-infisical-signature'],
   },
+  'services/sts/src/local.ts': {
+    reason: 'Local STS entrypoint checks a generated development workload identity',
+    signals: { primitive: 1 },
+    pins: ['url.origin !== LOCAL_STS_ISSUER', 'env.STS_ISSUER !== LOCAL_STS_ISSUER'],
+  },
+  'services/uts/src/dev.ts': {
+    reason: 'Local UTS entrypoint checks a fixture handoff against a synthetic account',
+    signals: { primitive: 1 },
+    pins: [
+      "config.environment !== 'development'",
+      "env.UTS_DEV_REAL_STS === 'true'",
+      'url.origin !== config.endpoints.issuer',
+      'kilo_dev_fixture.active_account_matches',
+    ],
+  },
   'services/sts/proof/vercel-exchange/lib/exchange.ts': {
     reason:
       'STS proof harness for the Vercel OIDC exchange (design section 4.4): gated by a temporary proof-project key, not a product credential',

@@ -24,6 +24,12 @@ import { computeEngineIdentity } from './run';
 import { countCurrentProfilesByStatus, listCurrentPlatformProfileStatuses } from './db';
 import { saveBenchmarkConfig } from './config';
 import { app } from './index';
+import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
+
+beforeEach(async () => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+  await warmStsVerifier();
+});
 
 const CONFIG: BenchmarkConfig = {
   router: 'efficient',
@@ -1178,12 +1184,13 @@ describe('custom router tables and statuses (real SQLite)', () => {
       status, run_id, requested_at, updated_at)
       VALUES ('frontier', 'other/model', 'high', 'older', 1, 'ready', 'frontier-ready', 'a', 'a')`);
     const env = {
+      ...STS_ENV,
       BENCH_DB: db,
       INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
     } as unknown as Env;
     const response = await app.request(
       `https://bench.test${PLATFORM_MEASUREMENTS_PATH}?router=efficient`,
-      { headers: { authorization: 'Bearer test-secret' } },
+      { headers: { authorization: `Bearer ${await stsBearer('GET', PLATFORM_MEASUREMENTS_PATH)}` } },
       env
     );
     expect(response.status).toBe(200);
@@ -1201,12 +1208,13 @@ describe('custom router tables and statuses (real SQLite)', () => {
       status, run_id, requested_at, updated_at)
       VALUES ('efficient', 'kilo-auto/free', '', 'older', 1, 'ready', 'virtual-ready', 'a', 'a')`);
     const env = {
+      ...STS_ENV,
       BENCH_DB: db,
       INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
     } as unknown as Env;
     const response = await app.request(
       `https://bench.test${PLATFORM_MEASUREMENTS_PATH}?router=efficient`,
-      { headers: { authorization: 'Bearer test-secret' } },
+      { headers: { authorization: `Bearer ${await stsBearer('GET', PLATFORM_MEASUREMENTS_PATH)}` } },
       env
     );
     expect(response.status).toBe(200);
@@ -1797,6 +1805,7 @@ describe('inert pending rows are not queue work (real migrated SQLite)', () => {
       userRequested: false,
     });
     const env = {
+      ...STS_ENV,
       BENCH_DB: db,
       INTERNAL_API_SECRET_PROD: { get: async () => 'test-secret' },
       KILO_WEB_API_BASE_URL: 'https://app.test',
@@ -1805,7 +1814,10 @@ describe('inert pending rows are not queue work (real migrated SQLite)', () => {
       `https://bench.test${CUSTOM_ROUTER_STATUS_PATH}`,
       {
         method: 'POST',
-        headers: { authorization: 'Bearer test-secret', 'content-type': 'application/json' },
+        headers: {
+          authorization: `Bearer ${await stsBearer('POST', CUSTOM_ROUTER_STATUS_PATH)}`,
+          'content-type': 'application/json',
+        },
         body: JSON.stringify(statusContext),
       },
       env

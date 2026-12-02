@@ -15,6 +15,7 @@ import {
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
 import { app } from './index';
+import { STS_ENV, stsBearer, stsOnlyFetch, warmStsVerifier } from './test-support/sts-request-auth';
 import type * as DbModule from './db';
 import type * as ExecutableModelsModule from './executable-models';
 import type * as ProfilesModule from './profiles';
@@ -237,6 +238,7 @@ function schedulerDatabase(db: DatabaseSync): D1Database {
 }
 
 const env = {
+  ...STS_ENV,
   INTERNAL_API_SECRET_PROD: { get: tokenGet },
   BOT_TOKEN_MINT_SECRET: { get: async () => 'mint-secret' },
   BENCH_DB: undefined,
@@ -261,23 +263,28 @@ function request(path: string, init: RequestInit = {}) {
   return app.request(`https://bench.example.com${path}`, init, env, executionCtx);
 }
 
-function authedGet(path: string) {
-  return request(path, { headers: { authorization: 'Bearer bench-token' } });
+async function authedGet(path: string) {
+  return request(path, {
+    headers: { authorization: `Bearer ${await stsBearer('GET', path.split('?')[0] ?? path)}` },
+  });
 }
 
-function authedPost(path: string, body: unknown) {
+async function authedPost(path: string, body: unknown) {
   return request(path, {
     method: 'POST',
-    headers: { authorization: 'Bearer bench-token', 'content-type': 'application/json' },
+    headers: {
+      authorization: `Bearer ${await stsBearer('POST', path.split('?')[0] ?? path)}`,
+      'content-type': 'application/json',
+    },
     body: JSON.stringify(body),
   });
 }
 
-function authedPut(path: string, body: unknown, extraHeaders: Record<string, string> = {}) {
+async function authedPut(path: string, body: unknown, extraHeaders: Record<string, string> = {}) {
   return request(path, {
     method: 'PUT',
     headers: {
-      authorization: 'Bearer bench-token',
+      authorization: `Bearer ${await stsBearer('PUT', path.split('?')[0] ?? path)}`,
       'content-type': 'application/json',
       ...extraHeaders,
     },
@@ -290,7 +297,9 @@ afterEach(() => {
   sqlite.close();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+  await warmStsVerifier();
   vi.clearAllMocks();
   sqlite = new DatabaseSync(':memory:');
   // The real migration set, not a hand-written subset: the save path drains a queue that

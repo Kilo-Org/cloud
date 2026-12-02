@@ -5,7 +5,7 @@ import {
   CUSTOM_ROUTER_EVAL_RESULT_PATH,
   PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH,
 } from '@kilocode/auto-routing-contracts';
-import { STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -236,7 +236,7 @@ describe('POST /internal/case-admit', () => {
       scopes_supported: Object.values(ROUTE_CONTRACTS).map(contract => contract.scope),
     });
 
-    const staging = makeEnv({ STS_ENVIRONMENT: 'staging' });
+    const staging = makeEnv({ STS_ENVIRONMENT: 'staging', STS_ISSUER: LOCAL_STS_ISSUER });
     const stagingMetadata = await call(
       workerApp,
       { method: 'GET', path: '/.well-known/oauth-protected-resource' },

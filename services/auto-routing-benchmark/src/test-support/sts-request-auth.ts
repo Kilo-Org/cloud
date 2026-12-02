@@ -2,9 +2,11 @@
 // auth.test.ts; these helpers let a suite reach a governed route as the production sender does.
 
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { Hono } from 'hono';
 import {
   AUTO_ROUTING_BENCHMARK_STS_AUDIENCE,
   ROUTE_CONTRACTS,
+  authMiddleware,
   routeFamily,
 } from '../auth';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
@@ -26,6 +28,31 @@ export async function stsJwks(input: RequestInfo | URL): Promise<Response | unde
   const url = input instanceof Request ? input.url : String(input);
   if (url !== STS_JWKS_URL) return undefined;
   return Response.json((await signer()).jwks);
+}
+
+/** A fetch stub that serves the test key set and refuses everything else. */
+export async function stsOnlyFetch(input: RequestInfo | URL): Promise<Response> {
+  return (await stsJwks(input)) ?? new Response('unexpected', { status: 599 });
+}
+
+/**
+ * Warm this module's auth verifier with the test key set, so a suite's own fetch stubs never
+ * have to answer the issuer. Call from `beforeEach` after `vi.stubGlobal('fetch', stsOnlyFetch)`.
+ */
+export async function warmStsVerifier(): Promise<void> {
+  const hono = new Hono<{ Bindings: Env }>();
+  hono.use('*', authMiddleware);
+  hono.get('/admin/runs', c => c.json({ ok: true }));
+  await hono.request(
+    'https://bench.example.com/admin/runs',
+    { headers: { authorization: `Bearer ${await stsBearer('GET', '/admin/runs')}` } },
+    STS_ENV as unknown as Env,
+    {
+      waitUntil() {},
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext
+  );
 }
 
 /** A valid service token for the governed `method path`, or undefined when it is ungoverned. */

@@ -4,9 +4,7 @@ import {
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
-import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { requireAdmin } from '../src/admin-middleware';
 import { queryContainerAllocations } from '../src/alerting/container-allocations';
 import { sendAlertNotification, type SloAlertPayload } from '../src/alerting/notify';
 import { queryErrorRates } from '../src/alerting/query';
@@ -157,51 +155,10 @@ describe('every o11y secret read site over the STS source', () => {
     vi.restoreAllMocks();
   });
 
-  it('checks the admin token against the bundle value', async () => {
-    const { env, reads } = stsOnlyEnv();
-    const app = new Hono<{ Bindings: Env }>().get('/admin', requireAdmin('alertingRead'), c =>
-      c.text('ok')
-    );
-    const executionCtx = { waitUntil() {}, passThroughOnException() {}, props: {} };
-
-    const allowed = await app.request(
-      '/admin',
-      { headers: { 'X-O11Y-ADMIN-TOKEN': 'bundle-O11Y_KILO_GATEWAY_CLIENT_SECRET' } },
-      env,
-      executionCtx
-    );
-    const refused = await app.request(
-      '/admin',
-      { headers: { 'X-O11Y-ADMIN-TOKEN': 'store-O11Y_KILO_GATEWAY_CLIENT_SECRET' } },
-      env,
-      executionCtx
-    );
-
-    expect(allowed.status).toBe(200);
-    expect(refused.status).toBe(401);
-    expect(reads).toEqual([]);
-  });
-
-  it('refuses an empty admin header when the bundle value is empty', async () => {
+  it('reports an empty bound value when no bundle supplies the name', async () => {
     const name = 'O11Y_KILO_GATEWAY_CLIENT_SECRET';
     const { env: store } = storeEnv({ [name]: '' });
-    const { binding } = stsBinding(bundle({ [name]: '' }));
-    const env = { ...store, STS: binding } as unknown as Env;
-    const app = new Hono<{ Bindings: Env }>().get('/admin', requireAdmin('alertingRead'), c =>
-      c.text('ok')
-    );
-    const executionCtx = { waitUntil() {}, passThroughOnException() {}, props: {} };
-
-    const withEmpty = await app.request(
-      '/admin',
-      { headers: { 'X-O11Y-ADMIN-TOKEN': '' } },
-      env,
-      executionCtx
-    );
-    const withoutHeader = await app.request('/admin', {}, env, executionCtx);
-
-    expect(withEmpty.status).toBe(401);
-    expect(withoutHeader.status).toBe(401);
+    const env = { ...store } as unknown as Env;
     await expect(readO11ySecret(env, name)).rejects.toThrow(SecretNotConfiguredError);
     await expect(readO11ySecret(env, name)).rejects.toThrow(`${name} secret is not configured`);
   });

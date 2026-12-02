@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -38,6 +38,7 @@ vi.mock('./dos/UserConnectionDO', () => ({
 }));
 
 import { app } from './index';
+import { STS_ENV, invalidateBearer, stsOnlyFetch } from './test-support/sts-request-auth';
 import { getWorkerDb } from '@kilocode/db/client';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
@@ -76,7 +77,12 @@ function makeDbFakes() {
   return { db, selectResult, selectCondition: () => whereCondition };
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 const defaultEnv: TestBindings = {
+  ...STS_ENV,
   HYPERDRIVE: { connectionString: 'postgres://test' },
   SESSION_INGEST_DO: {},
   SESSION_ACCESS_CACHE_DO: {},
@@ -92,6 +98,7 @@ const defaultEnv: TestBindings = {
 describe('session access invalidation route', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.stubGlobal('fetch', stsOnlyFetch);
   });
 
   it('rejects invalidation without the internal secret', async () => {
@@ -164,7 +171,7 @@ describe('session access invalidation route', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'X-Internal-Secret': 'internal-secret',
+          Authorization: `Bearer ${await invalidateBearer()}`,
         },
         body: JSON.stringify({
           kiloUserId: 'usr_removed',
@@ -199,7 +206,7 @@ describe('session access invalidation route', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'X-Internal-Secret': 'internal-secret',
+          Authorization: `Bearer ${await invalidateBearer()}`,
         },
         body: JSON.stringify({
           kiloUserId: 'usr_removed',

@@ -510,6 +510,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
         headRef: pullRequest.source.branch,
         headSha: pullRequest.source.sha,
         platform: 'bitbucket',
+        providerRepositoryId: selectedRepository.uuid,
         triggerSource: 'webhook',
       });
       await completeBitbucketWebhookEventInTransaction(tx, event, observation);

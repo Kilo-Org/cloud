@@ -1613,22 +1613,38 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
+  /** Registered scopes that no shipped policy grants, with the reason for each omission. */
+  const UNGRANTED: Readonly<Record<string, string>> = {
+    'ai-attribution:admin.read': 'receiver contract only; the Web grant is separate',
+    'ai-attribution:admin.write': 'receiver contract only; the Web grant is separate',
+  };
 
   it('addresses Security Sync notification dispatch only to Web', () => {
     expect(policyFor('production', 'cloudflare-security-sync')?.audiences).toEqual(['web']);
   });
 
-  it('classifies every registered scope as a C1 grant or not C1', () => {
+  it('classifies every registered scope as a C1 grant, intentionally ungranted, or not C1', () => {
     const registered = Object.values(STS_SCOPE_REGISTRY).flatMap(entry => entry.scopes);
     const unclassified = registered.filter(
       scope =>
         !STS_RESERVED_SCOPES.includes(scope) &&
         !Object.hasOwn(SENDERS, scope) &&
-        !Object.hasOwn(NOT_C1, scope)
+        !Object.hasOwn(NOT_C1, scope) &&
+        !Object.hasOwn(UNGRANTED, scope)
     );
     expect(unclassified).toEqual([]);
-    const listed = [...Object.keys(SENDERS), ...Object.keys(NOT_C1)];
+    const listed = [...Object.keys(SENDERS), ...Object.keys(NOT_C1), ...Object.keys(UNGRANTED)];
     expect(listed.filter(scope => !registered.includes(scope))).toEqual([]);
+    expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(SENDERS, scope))).toEqual([]);
+    expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(NOT_C1, scope))).toEqual([]);
+  });
+
+  it.each(Object.keys(UNGRANTED))('grants the ungranted C1 scope %s to no policy', scope => {
+    for (const environment of STS_ENVIRONMENTS) {
+      expect(
+        policyIndex.forEnvironment(environment).filter(policy => policy.scopes.includes(scope))
+      ).toEqual([]);
+    }
   });
 
   it.each(Object.entries(SENDERS))(

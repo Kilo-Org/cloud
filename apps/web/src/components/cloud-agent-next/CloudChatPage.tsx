@@ -639,8 +639,15 @@ export default function CloudChatPage({
     if (target?.isConnected) target.focus({ preventScroll: true });
   }, [changesViewOpen]);
 
-  const [modelCatalogRequested, setModelCatalogRequested] = useState(false);
-  const requestModelCatalog = useCallback(() => setModelCatalogRequested(true), []);
+  const selectedRuntimeAgent = composerSettings?.runtimeAgents?.find(
+    agent => agent.slug === composerSettings?.mode
+  );
+  const agentModelOverride = selectedRuntimeAgent?.model?.trim() || undefined;
+  const agentVariantOverride = agentModelOverride
+    ? selectedRuntimeAgent?.variant?.trim() || undefined
+    : undefined;
+  const modelPickerLocked =
+    (activeSessionType === 'cloud-agent' || localComposer !== null) && !!agentModelOverride;
 
   const sessionModels = useSessionModels({
     activeSessionType,
@@ -659,9 +666,30 @@ export default function CloudChatPage({
     sessionIdFromParams,
     knownModels,
     currentUserId,
-    loadGatewayCatalog: modelCatalogRequested,
+    pinnedGatewayModel: modelPickerLocked ? agentModelOverride : undefined,
   });
-  const { modelOptions, isLoadingModels } = sessionModels;
+  const { modelOptions, isLoadingModels, gatewaySelectionAvailability, refreshGatewayCatalog } =
+    sessionModels;
+  const modelCheck = activeSessionType === 'cloud-agent' ? gatewaySelectionAvailability : undefined;
+  const modelBlocksSend = modelCheck !== undefined && modelCheck !== 'available';
+  const modelError =
+    modelCheck === 'unavailable'
+      ? modelPickerLocked
+        ? 'This agent’s model is no longer available. Select a different agent.'
+        : 'This model is no longer available. Select a different model.'
+      : modelCheck === 'catalog-error'
+        ? 'The model list did not load. Retry to check the selected model.'
+        : null;
+
+  useEffect(() => {
+    if (
+      activeSessionType === 'cloud-agent' &&
+      statusIndicator?.type === 'error' &&
+      statusIndicator.code === 'selected-model-unavailable'
+    ) {
+      void refreshGatewayCatalog();
+    }
+  }, [activeSessionType, refreshGatewayCatalog, statusIndicator]);
 
   useEffect(() => {
     if (sessionModels.source !== 'remote-legacy-gateway' || isLoadingModels) return;
@@ -766,6 +794,7 @@ export default function CloudChatPage({
 
   const handleSendMessage = useCallback(
     async (prompt: string, attachments?: CloudAgentAttachments, onOptimisticSend?: () => void) => {
+      if (modelBlocksSend) return false;
       // Sending takes the position over only once the send is accepted: end a
       // resume that is still looking for its anchor, or its effect re-pauses
       // follow and cancels this scroll when the message lands. A rejected send
@@ -806,6 +835,7 @@ export default function CloudChatPage({
     },
     [
       manager,
+      modelBlocksSend,
       scheduleScrollToBottom,
       sessionConfig,
       sessionModels.selectedValue,
@@ -841,6 +871,7 @@ export default function CloudChatPage({
 
   const handleSendSlashCommand = useCallback(
     async (command: string, args: string, attachments?: CloudAgentAttachments) => {
+      if (modelBlocksSend) return false;
       // A command send takes the position over exactly as a message send does,
       // and only once it is accepted: end a resume still looking for its anchor,
       // or the effect re-pauses follow and cancels the scroll for this
@@ -875,6 +906,7 @@ export default function CloudChatPage({
     },
     [
       manager,
+      modelBlocksSend,
       scheduleScrollToBottom,
       sessionConfig,
       sessionModels.selectedValue,
@@ -1343,15 +1375,6 @@ export default function CloudChatPage({
   // reflect + lock that value. The agent's `variant` is only meaningful when
   // it also pins a model (variants are model-specific, validated at write
   // time in AgentConfigSchema), so we surface it alongside the locked model.
-  const selectedRuntimeAgent = composerSettings?.runtimeAgents?.find(
-    a => a.slug === composerSettings?.mode
-  );
-  const agentModelOverride = selectedRuntimeAgent?.model?.trim() || undefined;
-  const agentVariantOverride = agentModelOverride
-    ? selectedRuntimeAgent?.variant?.trim() || undefined
-    : undefined;
-  const modelPickerLocked =
-    (activeSessionType === 'cloud-agent' || localComposer !== null) && !!agentModelOverride;
   const displayModel = modelPickerLocked ? agentModelOverride : sessionModels.selectedValue;
   const lockTooltip = modelPickerLocked
     ? `Locked by agent "${selectedRuntimeAgent?.name}"`
@@ -1521,11 +1544,14 @@ export default function CloudChatPage({
       : null;
 
   const sessionErrorMessage =
-    transcriptPhase !== 'opening' && !billingFailure && statusIndicator?.type === 'error'
+    transcriptPhase !== 'opening' &&
+    !billingFailure &&
+    statusIndicator?.type === 'error' &&
+    !(modelError && statusIndicator.code === 'selected-model-unavailable')
       ? readableSessionError(statusIndicator.message)
       : null;
   const failedMessageRetry =
-    sessionErrorMessage !== null && !isReadOnly && canSend
+    sessionErrorMessage !== null && !isReadOnly && canSend && !modelBlocksSend
       ? failedMessageRetryTarget(shownMessages, shownTranscript.pendingMessages)
       : null;
   const failedPreparationAttemptId =
@@ -2127,6 +2153,24 @@ export default function CloudChatPage({
                                     />
                                   </div>
                                 )}
+                                {modelError && !isReadOnly && transcriptPhase !== 'opening' && (
+                                  <div className="-mb-2 px-[max(1rem,calc(50%_-_27rem))]">
+                                    <SessionErrorNotice
+                                      message={modelError}
+                                      actions={
+                                        modelCheck === 'catalog-error' ? (
+                                          <Button
+                                            type="button"
+                                            size="sm"
+                                            onClick={() => void refreshGatewayCatalog()}
+                                          >
+                                            Retry
+                                          </Button>
+                                        ) : undefined
+                                      }
+                                    />
+                                  </div>
+                                )}
                                 <CloudComposer
                                   inputRef={composerInputRef}
                                   onSend={handleSendMessage}
@@ -2143,6 +2187,7 @@ export default function CloudChatPage({
                                   conversationKey={sessionIdFromParams ?? 'new'}
                                   disabled={
                                     !canSend ||
+                                    modelBlocksSend ||
                                     isLoading ||
                                     transcriptPhase === 'opening' ||
                                     activeSessionType === null
@@ -2154,10 +2199,15 @@ export default function CloudChatPage({
                                         : 'Creating session…'
                                       : chatOpening
                                         ? 'Loading session…'
-                                        : undefined
+                                        : (modelError ??
+                                          (modelCheck === 'checking'
+                                            ? 'Checking model availability…'
+                                            : undefined))
                                   }
                                   textareaDisabled={composerTextareaDisabled}
-                                  toolbarDisabled={localComposer ? isReadOnly : undefined}
+                                  toolbarDisabled={
+                                    localComposer || modelBlocksSend ? isReadOnly : undefined
+                                  }
                                   isStreaming={
                                     (isStreaming || activity.type === 'retrying') &&
                                     !activeSuggestion
@@ -2169,7 +2219,6 @@ export default function CloudChatPage({
                                   model={displayModel}
                                   modelOptions={modelOptions}
                                   isLoadingModels={isLoadingModels}
-                                  onModelPickerIntent={requestModelCatalog}
                                   onModeChange={handleModeChange}
                                   onModelChange={handleModelChange}
                                   variant={displayVariant}

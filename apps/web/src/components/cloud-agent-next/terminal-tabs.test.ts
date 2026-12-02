@@ -17,6 +17,7 @@ import type { WorkspaceArtifactsView } from './WorkspaceArtifacts';
 import type { ConversationMessages } from './assistant-ui/test-renderers';
 import type { StoredMessage, StoredSession } from './types';
 import type { SessionCommit } from '@kilocode/cloud-agent-sdk';
+import type { UseSessionModelsResult } from './hooks/useSessionModels';
 import type { useWorktreeReview } from './useWorktreeReview';
 import type { WorktreeReviewDialog } from './WorktreeReviewDialog';
 import type { WorktreeReviewComment } from './worktree-review';
@@ -83,11 +84,14 @@ const mockSetAtom = jest.fn();
 const mockOpenSession = jest.fn();
 const mockRequestOlderMessages = jest.fn();
 let mockChatInput: Record<string, unknown> | null = null;
+let mockGatewayAvailability: UseSessionModelsResult['gatewaySelectionAvailability'];
+const mockRefreshGatewayCatalog = jest.fn(async () => {});
 const mockManager = {
   atoms: new Proxy({}, { get: (_target, key) => key }),
   switchSession: jest.fn(),
   destroy: jest.fn(),
   send: jest.fn(async () => true),
+  setCloudAgentModelOverride: jest.fn(),
 };
 const mockQueryClient = { invalidateQueries: jest.fn(), query: jest.fn() };
 const mockUploadEndpoint = { mutationOptions: () => ({}) };
@@ -220,6 +224,8 @@ jest.mock('@/hooks/useCliSessionPresence', () => ({ useCliSessionPresence: jest.
 jest.mock('./hooks/useSessionModels', () => ({
   useSessionModels: () => ({
     modelOptions: [],
+    gatewaySelectionAvailability: mockGatewayAvailability,
+    refreshGatewayCatalog: mockRefreshGatewayCatalog,
     gatewayContextLengthByModelId: new Map(),
     remoteContextLengthByProviderAndModel: new Map(),
   }),
@@ -616,6 +622,10 @@ describe('CloudChatPage terminal ownership across navigation', () => {
     mockParentQuery.mockClear();
     mockPreviewOptions.mockClear();
     mockParentQueryOptions.mockClear();
+    mockGatewayAvailability = undefined;
+    mockRefreshGatewayCatalog.mockClear();
+    mockManager.send.mockClear();
+    mockManager.setCloudAgentModelOverride.mockClear();
     mockAtomValues = {
       sessionId: 'workspace_recent',
       fetchedSessionData: {
@@ -1595,6 +1605,71 @@ describe('CloudChatPage terminal ownership across navigation', () => {
       })
     );
   });
+
+  it.each(['missing before send', 'removed at send'])(
+    'requires a replacement for a model %s',
+    async scenario => {
+      const isRemovedAtSend = scenario === 'removed at send';
+      const draft = 'Review the changes';
+      mockAtomValues.canSend = true;
+      mockAtomValues.isReadOnly = false;
+      mockAtomValues.sessionConfig = { mode: 'code', model: 'test/saved' };
+      mockGatewayAvailability = isRemovedAtSend ? 'available' : 'unavailable';
+      render();
+
+      const submit = () => {
+        if (typeof mockChatInput?.onSend !== 'function') throw new Error('Composer missing');
+        return mockChatInput.onSend(draft);
+      };
+      if (isRemovedAtSend) {
+        mockManager.send.mockResolvedValueOnce(false);
+        await expect(submit()).resolves.toBe(false);
+        expect(mockManager.send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            payload: expect.objectContaining({ model: 'test/saved', prompt: draft }),
+          })
+        );
+        mockAtomValues.statusIndicator = {
+          type: 'error',
+          code: 'selected-model-unavailable',
+          message: 'Select another model.',
+        };
+        render();
+        expect(mockRefreshGatewayCatalog).toHaveBeenCalledTimes(1);
+        mockGatewayAvailability = 'unavailable';
+        render();
+        mockManager.send.mockClear();
+      }
+
+      expect(mockChatInput).toMatchObject({
+        disabled: true,
+        textareaDisabled: false,
+        toolbarDisabled: false,
+      });
+      expect(dom.container.textContent).toContain('Select a different model.');
+      await expect(submit()).resolves.toBe(false);
+      expect(mockManager.send).not.toHaveBeenCalled();
+
+      if (typeof mockChatInput?.onModelChange !== 'function')
+        throw new Error('Model picker missing');
+      mockChatInput.onModelChange('test/replacement');
+      expect(mockManager.setCloudAgentModelOverride).toHaveBeenCalledWith({
+        model: 'test/replacement',
+        variant: undefined,
+      });
+      mockAtomValues.sessionConfig = { mode: 'code', model: 'test/replacement' };
+      mockGatewayAvailability = 'available';
+      render();
+      expect(mockChatInput).toMatchObject({ disabled: false });
+      await expect(submit()).resolves.toBe(true);
+      expect(mockManager.send).toHaveBeenCalledTimes(1);
+      expect(mockManager.send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({ model: 'test/replacement', prompt: draft }),
+        })
+      );
+    }
+  );
 
   it('carries a pinned runtime-agent model and variant when a slash command is sent', async () => {
     mockAtomValues.sessionConfig = {

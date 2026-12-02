@@ -62,7 +62,7 @@ type UseSessionModelsInput = Omit<
   sessionIdFromParams: string | null;
   knownModels: readonly KnownModel[];
   currentUserId?: string;
-  loadGatewayCatalog?: boolean;
+  pinnedGatewayModel?: string;
 };
 
 type SessionModels = {
@@ -77,6 +77,8 @@ type SessionModels = {
 };
 
 type UseSessionModelsResult = SessionModels & {
+  gatewaySelectionAvailability?: 'checking' | 'available' | 'unavailable' | 'catalog-error';
+  refreshGatewayCatalog: () => Promise<unknown>;
   gatewayContextLengthByModelId: ReadonlyMap<string, number>;
   remoteContextLengthByProviderAndModel?: ContextLengthByProviderAndModel;
 };
@@ -122,16 +124,24 @@ export function useSessionModels(input: UseSessionModelsInput): UseSessionModels
   );
   const usesGateway = activeSessionType !== 'remote' || remoteModelState.protocol === 'legacy';
   const usesComposerModel = activeSessionType !== 'remote';
-  // Only the selected, known model may stand in for the owning account's catalog.
-  const requestCatalog =
-    input.loadGatewayCatalog !== false ||
-    !usesComposerModel ||
-    !knownModels.some(model => model.id === gatewayModelId);
+  const selectedModel = usesComposerModel
+    ? (input.pinnedGatewayModel ?? gatewayModelId)?.trim() || undefined
+    : undefined;
   const gatewayModels = useOrganizationModels(
     gatewayOrganization.organizationId,
-    usesGateway && gatewayOrganization.resolved && requestCatalog
+    usesGateway && gatewayOrganization.resolved,
+    selectedModel
   );
   const catalogLoaded = gatewayOrganization.resolved && gatewayModels.hasLoadedModels;
+  const gatewaySelectionAvailability = !selectedModel
+    ? undefined
+    : catalogLoaded && gatewayModels.cloudAgentModelAvailable !== undefined
+      ? gatewayModels.cloudAgentModelAvailable
+        ? 'available'
+        : 'unavailable'
+      : gatewayOrganization.resolved && gatewayModels.catalogFailed
+        ? 'catalog-error'
+        : 'checking';
   // A remote session's model comes from its CLI, not from the composer settings.
   const catalog = useMemo(
     () =>
@@ -209,6 +219,8 @@ export function useSessionModels(input: UseSessionModelsInput): UseSessionModels
 
   return {
     ...models,
+    gatewaySelectionAvailability,
+    refreshGatewayCatalog: gatewayModels.refreshCatalog,
     gatewayContextLengthByModelId: catalog.contextLengthByModelId,
     remoteContextLengthByProviderAndModel,
   };

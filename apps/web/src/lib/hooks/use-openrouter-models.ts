@@ -113,18 +113,23 @@ export function useModelSelectorList(
   organizationId: string | undefined,
   enabled = true,
   audience: OrganizationModelAudience = 'member',
-  cacheOptions?: { staleTime: number; gcTime: number }
+  cacheOptions?: { staleTime: number; gcTime: number },
+  cloudAgentSelectedModel?: string
 ) {
   const trpc = useTRPC();
   const query = useQuery({
     ...cacheOptions,
-    ...trpc.models.selectorList.queryOptions({ organizationId, audience }, { enabled }),
+    ...trpc.models.selectorList.queryOptions(
+      { organizationId, audience, cloudAgentSelectedModel },
+      { enabled }
+    ),
   });
 
   return {
     data: query.data,
     isLoading: query.isLoading,
     error: query.error,
+    refetch: query.refetch,
   };
 }
 

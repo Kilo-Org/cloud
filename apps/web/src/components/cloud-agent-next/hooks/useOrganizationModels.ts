@@ -17,6 +17,9 @@ type UseOrganizationModelsReturn = {
   /** Whether models are still loading */
   isLoadingModels: boolean;
   hasLoadedModels: boolean;
+  catalogFailed: boolean;
+  cloudAgentModelAvailable?: boolean;
+  refreshCatalog: () => Promise<unknown>;
   /** Context windows keyed by exact catalog model ID */
   contextLengthByModelId: ReadonlyMap<string, number>;
 };
@@ -31,14 +34,21 @@ type UseOrganizationModelsReturn = {
  */
 export function useOrganizationModels(
   organizationId?: string,
-  enabled = true
+  enabled = true,
+  cloudAgentSelectedModel?: string
 ): UseOrganizationModelsReturn {
   // Fetch models for the model selector
-  const { data: openRouterModels, isLoading: isLoadingOpenRouter } = useModelSelectorList(
+  const {
+    data: openRouterModels,
+    isLoading: isLoadingOpenRouter,
+    error,
+    refetch,
+  } = useModelSelectorList(
     organizationId,
     enabled,
     'member',
-    { staleTime: CLOUD_AGENT_METADATA_STALE_TIME, gcTime: CLOUD_AGENT_METADATA_STALE_TIME }
+    { staleTime: CLOUD_AGENT_METADATA_STALE_TIME, gcTime: CLOUD_AGENT_METADATA_STALE_TIME },
+    cloudAgentSelectedModel
   );
 
   // Format models for the combobox
@@ -64,6 +74,9 @@ export function useOrganizationModels(
     modelOptions,
     isLoadingModels: enabled && isLoadingOpenRouter,
     hasLoadedModels: openRouterModels !== undefined,
+    catalogFailed: Boolean(error),
+    cloudAgentModelAvailable: openRouterModels?.cloudAgentModelAvailable,
+    refreshCatalog: refetch,
     contextLengthByModelId,
   };
 }

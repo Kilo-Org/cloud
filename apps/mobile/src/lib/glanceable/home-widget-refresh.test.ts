@@ -155,16 +155,12 @@ beforeEach(() => {
 });
 
 describe('syncHomeWidgetRefresh', () => {
-  it('renews a legacy widget for the incumbent only until cutover', async () => {
+  it('never configures a legacy widget credential in a hosted build', async () => {
     mocks.hosted = true;
     setActiveToken('fixture-incumbent', null);
     await syncHomeWidgetRefresh(CONTEXT);
-    expect(mocks.configure).toHaveBeenCalledTimes(1);
-    bumpAuthEpoch();
-    clearActiveToken();
-    await syncHomeWidgetRefresh(CONTEXT);
-    expect(mocks.configure).toHaveBeenCalledTimes(1);
-    expect(mocks.widgetCredential).toHaveBeenCalledTimes(1);
+    expect(mocks.configure).not.toHaveBeenCalled();
+    expect(mocks.widgetCredential).not.toHaveBeenCalled();
   });
   it('asks once for a refused credential and breadcrumbs it once until the session changes', async () => {
     mocks.widgetCredential.mockRejectedValue(

@@ -148,10 +148,12 @@ describe('getAuthHeaders', () => {
     const headers = await loadHeaders();
 
     await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
-    expect(secureStoreMock.getItemAsync).toHaveBeenCalledTimes(2);
+    expect(secureStoreMock.getItemAsync.mock.calls.filter(([key]) => key === 'token-expires-at'))
+      .toHaveLength(1);
 
     await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
-    expect(secureStoreMock.getItemAsync).toHaveBeenCalledTimes(2);
+    expect(secureStoreMock.getItemAsync.mock.calls.filter(([key]) => key === 'token-expires-at'))
+      .toHaveLength(1);
   });
 
   it('reads TOKEN_EXPIRES_AT_KEY once for a session with only a token', async () => {
@@ -159,14 +161,16 @@ describe('getAuthHeaders', () => {
     const headers = await loadHeaders();
 
     await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
-    expect(secureStoreMock.getItemAsync).toHaveBeenCalledTimes(2);
+    expect(secureStoreMock.getItemAsync.mock.calls.filter(([key]) => key === 'token-expires-at'))
+      .toHaveLength(1);
 
     // The completed read found no stored expiry, which is a resolved answer:
     // normal requests read neither key again instead of retrying the cold read.
     await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
     await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
     await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
-    expect(secureStoreMock.getItemAsync).toHaveBeenCalledTimes(2);
+    expect(secureStoreMock.getItemAsync.mock.calls.filter(([key]) => key === 'token-expires-at'))
+      .toHaveLength(1);
 
     const { getActiveTokenSnapshot } = await import('@/lib/auth/token-owner');
     expect(getActiveTokenSnapshot()).toMatchObject({

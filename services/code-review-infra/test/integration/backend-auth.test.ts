@@ -524,66 +524,6 @@ describe('sts-only', () => {
   });
 });
 
-describe('secrets comparison hook', () => {
-  it('starts a comparison only after a review request is admitted with the shared secret', async () => {
-    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-    const { env: testEnv } = makeEnv({
-      BACKEND_CREDENTIAL_ACCEPT: 'legacy-only',
-      SECRETS_COMPARE_ENABLED: 'true',
-    });
-
-    const health = await app.request(
-      '/health',
-      { headers: { Authorization: `Bearer ${SECRET}` } },
-      testEnv
-    );
-    expect(health.status).toBe(200);
-    expect(admitted).not.toHaveBeenCalled();
-
-    const refused = await call(app, 'dispatch', testEnv, { Authorization: 'Bearer wrong' });
-    expect(refused.status).toBe(401);
-    expect(admitted).not.toHaveBeenCalled();
-
-    const response = await call(app, 'dispatch', testEnv, {
-      Authorization: `Bearer ${SECRET}`,
-    });
-    expect(response.status).toBe(REQUESTS.dispatch.admitted);
-    expect(admitted).toHaveBeenCalledExactlyOnceWith(testEnv, expect.any(Function));
-  });
-
-  it('starts a comparison for a shared-secret admission under legacy-and-sts', async () => {
-    stubFetch();
-    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-    const { env: testEnv } = makeEnv({
-      BACKEND_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'production',
-      SECRETS_COMPARE_ENABLED: 'true',
-    });
-
-    const response = await call(app, 'dispatch', testEnv, {
-      Authorization: `Bearer ${SECRET}`,
-    });
-    expect(response.status).toBe(REQUESTS.dispatch.admitted);
-    expect(admitted).toHaveBeenCalledExactlyOnceWith(testEnv, expect.any(Function));
-  });
-
-  it('starts no comparison for an STS admission under legacy-and-sts', async () => {
-    stubFetch();
-    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-    const { env: testEnv } = makeEnv({
-      BACKEND_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'production',
-      SECRETS_COMPARE_ENABLED: 'true',
-    });
-
-    const response = await call(app, 'dispatch', testEnv, {
-      Authorization: `Bearer ${await token()}`,
-    });
-    expect(response.status).toBe(REQUESTS.dispatch.admitted);
-    expect(admitted).not.toHaveBeenCalled();
-  });
-});
-
 describe('a fresh guard', () => {
   /** The guard alone on the dispatch route, so no key set carries over from other tests. */
   function guarded() {

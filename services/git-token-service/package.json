@@ -16,6 +16,7 @@
     "@kilocode/encryption": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/session-ingest-contracts": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@octokit/auth-app": "catalog:",
     "@octokit/rest": "22.0.1",

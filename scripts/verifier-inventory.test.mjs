@@ -379,6 +379,11 @@ const EXCEPTIONS = {
     reason: sharedWorker,
     signals: { 'helper-call': 1 },
   },
+  'packages/worker-utils/src/git-token-assertion.ts': {
+    reason: 'The shared proof format signs in Web and verifies only at the Git Token receiver.',
+    signals: { 'helper-call': 1, primitive: 1, 'auth-library-import': 1 },
+    pins: ['export async function verifyGitUserAssertion(', "algorithms: ['EdDSA']"],
+  },
   'packages/worker-utils/src/internal-service-receiver.ts': {
     reason:
       'The shared internal-route STS receiver and bearer-scope hint use @kilocode/verify; the hint only selects a receiver, and that receiver verifies the token. Adopting Workers are the verification surfaces.',

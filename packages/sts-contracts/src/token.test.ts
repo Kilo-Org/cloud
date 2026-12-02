@@ -31,6 +31,7 @@ import {
   STS_CODE_REVIEW_STATUS_READ,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
+  STS_GIT_TOKEN_SERVICE_ROUTES,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
@@ -330,6 +331,18 @@ describe('STS scope registry', () => {
           'session-ingest:session-rename.notify',
         ],
       },
+      'git-token-service': {
+        scopes: [
+          'git-token-service:github-user-authorizations.disconnect',
+          'git-token-service:github-user-authorizations.token',
+          'git-token-service:gitlab-credentials.resolve',
+          'git-token-service:bitbucket.repositories.read',
+          'git-token-service:bitbucket.workspace-access-token',
+          'git-token-service:bitbucket.pull-request.read',
+          'git-token-service:bitbucket.webhooks.ensure',
+          'git-token-service:bitbucket.webhooks.delete',
+        ],
+      },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
       'session-sync': { scopes: ['session-sync:internal.call'] },
       notifications: {
@@ -485,6 +498,46 @@ describe('STS scope registry', () => {
     ['code-review:review.retry-fresh', 'code-review', STS_CODE_REVIEW_RETRY_FRESH],
     ['user-data-export:internal.dispatch', 'user-data-export', STS_USER_DATA_EXPORT_DISPATCH],
     ['user-data-export:internal.download', 'user-data-export', STS_USER_DATA_EXPORT_DOWNLOAD],
+    [
+      'git-token-service:github-user-authorizations.disconnect',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/github-user-authorizations/disconnect'],
+    ],
+    [
+      'git-token-service:github-user-authorizations.token',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/github-user-authorizations/token'],
+    ],
+    [
+      'git-token-service:gitlab-credentials.resolve',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/gitlab/credentials'],
+    ],
+    [
+      'git-token-service:bitbucket.repositories.read',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/repositories'],
+    ],
+    [
+      'git-token-service:bitbucket.workspace-access-token',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/workspace-access-token'],
+    ],
+    [
+      'git-token-service:bitbucket.pull-request.read',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/code-review/pull-request'],
+    ],
+    [
+      'git-token-service:bitbucket.webhooks.ensure',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/code-review/webhooks/ensure'],
+    ],
+    [
+      'git-token-service:bitbucket.webhooks.delete',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_ROUTES['/internal/bitbucket/code-review/webhooks/delete'],
+    ],
     [
       'session-ingest:session-access.invalidate',
       'session-ingest',

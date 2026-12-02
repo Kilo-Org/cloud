@@ -40,7 +40,7 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions';
+type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' | 'deleteWorktree';
 
 function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(({ ctx, next, path }) => {
@@ -52,9 +52,11 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
     }
     const scopedUserId =
       path === utsPath
-        ? utsPath === 'getSandboxSelectionOptions'
-          ? ctx.utsAllocationOffersUserId
-          : ctx.utsSessionReaderUserId
+        ? utsPath === 'deleteWorktree'
+          ? ctx.utsSoleWorktreeDeleteUserId
+          : utsPath === 'getSandboxSelectionOptions'
+            ? ctx.utsAllocationOffersUserId
+            : ctx.utsSessionReaderUserId
         : undefined;
     if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
@@ -68,6 +70,7 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
 
 export const protectedProcedure = customerProcedure();
 export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
+export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
 export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
   'getSandboxSelectionOptions'
 );

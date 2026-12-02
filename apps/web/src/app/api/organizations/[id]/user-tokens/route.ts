@@ -185,11 +185,7 @@ async function issueUtsOrganizationResourceToken(
   });
   if (minted.kind === 'refused') {
     const status =
-      minted.reason === 'no_session'
-        ? 401
-        : minted.reason === 'unavailable'
-          ? 503
-          : 403;
+      minted.reason === 'no_session' ? 401 : minted.reason === 'unavailable' ? 503 : 403;
     return NextResponse.json(
       { error: minted.error },
       {

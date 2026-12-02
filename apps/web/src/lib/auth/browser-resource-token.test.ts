@@ -154,10 +154,22 @@ it('refuses a request without a live UTS authority of the same account', async (
 it('maps a UTS refusal without falling back', async () => {
   const cases = [
     [{ kind: 'invalid_session' }, { reason: 'no_session' }],
-    [{ kind: 'retryable', reason: 'rate_limited', retryAfterSeconds: 30 }, { reason: 'unavailable' }],
-    [{ kind: 'failed', reason: 'refused', error: 'org_denied', httpStatus: 403 }, { reason: 'denied' }],
-    [{ kind: 'failed', reason: 'refused', error: 'invalid_scope', httpStatus: 400 }, { reason: 'invalid_request' }],
-    [{ kind: 'failed', reason: 'upstream_error', error: null, httpStatus: 502 }, { reason: 'unavailable' }],
+    [
+      { kind: 'retryable', reason: 'rate_limited', retryAfterSeconds: 30 },
+      { reason: 'unavailable' },
+    ],
+    [
+      { kind: 'failed', reason: 'refused', error: 'org_denied', httpStatus: 403 },
+      { reason: 'denied' },
+    ],
+    [
+      { kind: 'failed', reason: 'refused', error: 'invalid_scope', httpStatus: 400 },
+      { reason: 'invalid_request' },
+    ],
+    [
+      { kind: 'failed', reason: 'upstream_error', error: null, httpStatus: 502 },
+      { reason: 'unavailable' },
+    ],
   ] as const;
   for (const [answer, expected] of cases) {
     const mint = jest.fn(async () => answer);

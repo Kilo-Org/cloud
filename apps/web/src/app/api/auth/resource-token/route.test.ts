@@ -29,7 +29,10 @@ jest.mock('@/lib/auth/resource-delegation', () => {
       typeof value === 'string' && scopes.includes(value),
     isDelegableResource: (value: string) =>
       ['api', 'gateway', 'attribution', 'pages', 'pages-dev'].includes(value),
-    createDelegatedResourceToken: jest.fn(async () => ({ token: 'delegated', expiresAt: 'expiry' })),
+    createDelegatedResourceToken: jest.fn(async () => ({
+      token: 'delegated',
+      expiresAt: 'expiry',
+    })),
   };
 });
 jest.mock('@/lib/auth/browser-resource-token', () => ({
@@ -102,23 +105,22 @@ describe('UTS issuer', () => {
     process.env.PERSONAL_RESOURCE_TOKEN_ISSUER = 'uts';
   });
 
-  it.each([
-    'kilo-api:notifications.read',
-    'kilo-api:auto-routing.write',
-    'kilo-gateway:inference',
-  ])('mints exactly %s with no organization and no legacy signer', async scope => {
-    const response = await POST(
-      request(JSON.stringify({ scope }), { cookie: 'kilo-web-authority=abc' })
-    );
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ token: 'uts-token', expiresAt: 'expiry', scope });
-    expect(mintBrowserResourceToken).toHaveBeenCalledWith({
-      user,
-      scope,
-      cookieHeader: 'kilo-web-authority=abc',
-    });
-    expect(createDelegatedResourceToken).not.toHaveBeenCalled();
-  });
+  it.each(['kilo-api:notifications.read', 'kilo-api:auto-routing.write', 'kilo-gateway:inference'])(
+    'mints exactly %s with no organization and no legacy signer',
+    async scope => {
+      const response = await POST(
+        request(JSON.stringify({ scope }), { cookie: 'kilo-web-authority=abc' })
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ token: 'uts-token', expiresAt: 'expiry', scope });
+      expect(mintBrowserResourceToken).toHaveBeenCalledWith({
+        user,
+        scope,
+        cookieHeader: 'kilo-web-authority=abc',
+      });
+      expect(createDelegatedResourceToken).not.toHaveBeenCalled();
+    }
+  );
 
   it('keeps the organization off a personal mint even for an organization-bound session', async () => {
     const response = await POST(request(JSON.stringify({ scope: 'kilo-api:organizations.read' })));
@@ -189,9 +191,33 @@ describe('UTS issuer', () => {
   });
 
   it.each([
-    [{ kind: 'refused', reason: 'no_session', error: 'uts_session_stale', retryAfterSeconds: null }, 401],
-    [{ kind: 'refused', reason: 'invalid_request', error: 'invalid_scope', retryAfterSeconds: null }, 400],
-    [{ kind: 'refused', reason: 'denied', error: 'resource_token_denied', retryAfterSeconds: null }, 403],
+    [
+      {
+        kind: 'refused',
+        reason: 'no_session',
+        error: 'uts_session_stale',
+        retryAfterSeconds: null,
+      },
+      401,
+    ],
+    [
+      {
+        kind: 'refused',
+        reason: 'invalid_request',
+        error: 'invalid_scope',
+        retryAfterSeconds: null,
+      },
+      400,
+    ],
+    [
+      {
+        kind: 'refused',
+        reason: 'denied',
+        error: 'resource_token_denied',
+        retryAfterSeconds: null,
+      },
+      403,
+    ],
     [
       {
         kind: 'refused',

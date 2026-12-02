@@ -14,15 +14,11 @@ import {
   type ForwardedAuth,
   type ProtectedRequestsApi,
 } from './types';
+import { isMcpDelegatedReadPath } from './uts/paths';
 
 /** JSON-RPC error codes (see https://www.jsonrpc.org/specification). */
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32000;
-
-export const MCP_DELEGATED_READ_PATHS = {
-  'models.preferred': true,
-  'models.providerNames': true,
-};
 
 /**
  * The one refusal a scoped grant gets for a denied call: a bad authority
@@ -374,12 +370,14 @@ export async function fetchCatalogCall(options: {
   fetchImpl?: typeof fetch;
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
+  // A UTS read consent reaches only the two global model reads; an invoke consent reaches every
+  // ordinary catalog row (query or mutation) with one target-bound exchange. Guarded admin and
+  // debug rows stay on the protected `call_protected`/`submit_otp` surface, which a UTS grant
+  // never has, so neither consent can call them.
   if (
     auth.credential === 'uts' &&
-    (row.kind !== 'query' ||
-      !Object.hasOwn(MCP_DELEGATED_READ_PATHS, row.path) ||
-      isGuardedRow(row) ||
-      input !== undefined)
+    (isGuardedRow(row) ||
+      (!auth.canInvoke && (row.kind !== 'query' || !isMcpDelegatedReadPath(row.path))))
   ) {
     throw new JsonRpcFailure(-32001, 'This connection cannot call that procedure.');
   }
@@ -390,10 +388,13 @@ export async function fetchCatalogCall(options: {
   if (row.kind === 'query' && sendInput) {
     url.searchParams.set('input', JSON.stringify(input));
   }
+  const utsTarget = isMcpDelegatedReadPath(row.path) ? undefined : row.path;
   const headers: Record<string, string> = {
     Accept: 'application/json',
     Authorization:
-      auth.credential === 'uts' ? await auth.kiloApiAuthorization() : auth.authorization,
+      auth.credential === 'uts'
+        ? await auth.kiloApiAuthorization(utsTarget)
+        : auth.authorization,
   };
   if (auth.organizationId) {
     headers[ORGANIZATION_ID_HEADER] = auth.organizationId;

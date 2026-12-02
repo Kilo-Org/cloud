@@ -97,6 +97,7 @@ import {
   type BrowserAuthorityFamily,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
+  KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
   type UtsEnvironment,
@@ -1495,7 +1496,8 @@ async function resolveKiloApiBearer(
     );
   }
   const { subject, org, actor } = verified.caller;
-  const mcpDelegation = uts.scope === KILO_API_MCP_READ_SCOPE;
+  const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
+  const mcpDelegation = mcpCall || uts.scope === KILO_API_MCP_READ_SCOPE;
   const actorAllowed = mcpDelegation
     ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
       actor.client_id === undefined &&
@@ -1504,6 +1506,18 @@ async function resolveKiloApiBearer(
     : actor === null;
   if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
+  }
+  // A call token names exactly the one procedure the policy resolved from this request; a read
+  // token names none. The issuer signs the target, so a batch, another path or a raw actor value
+  // can never substitute one.
+  if (
+    mcpCall
+      ? typeof verified.claims.target !== 'string' ||
+        uts.target === undefined ||
+        verified.claims.target !== uts.target
+      : verified.claims.target !== undefined
+  ) {
+    return utsInsufficientScope('target_not_allowed', verifierState.resource, uts.scope);
   }
   // The receiver's own client allow-list, after verification and before any account read. Only
   // the receivers that name one enforce it; the shared verifier does not, because a scope's
@@ -1516,6 +1530,21 @@ async function resolveKiloApiBearer(
   // header can repeat the checked org but cannot substitute or add one.
   const signedOrganizationId = org === null ? null : canonicalOrganizationId(org);
   const organizationId = mcpDelegation ? signedOrganizationId : routeOrganizationId;
+  // An org-bound invoke token acts only in its own tenant: a procedure whose own input names
+  // another organization is refused before any database read. A personal token keeps the
+  // procedure's live membership check.
+  const requestOrganizationId =
+    uts.requestOrganizationId === undefined
+      ? null
+      : canonicalOrganizationId(uts.requestOrganizationId);
+  if (
+    mcpCall &&
+    signedOrganizationId !== null &&
+    requestOrganizationId !== null &&
+    signedOrganizationId !== requestOrganizationId
+  ) {
+    return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
+  }
   const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
   if (
     signedOrganizationId !== organizationId ||

@@ -6,6 +6,7 @@ import {
 } from '@kilocode/service-token-client';
 import {
   KILO_MCP_AUDIENCE,
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   UTS_ENDPOINTS,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
@@ -100,7 +101,7 @@ export function utsMetadata(request: Request, env: McpUtsEnv): Response {
     {
       resource: config.resource,
       authorization_servers: [config.issuer],
-      scopes_supported: [KILO_MCP_CATALOG_READ_SCOPE],
+      scopes_supported: [KILO_MCP_CATALOG_READ_SCOPE, KILO_MCP_CATALOG_INVOKE_SCOPE],
       bearer_methods_supported: ['header'],
     },
     { headers: { 'cache-control': 'no-store' } }
@@ -140,7 +141,11 @@ export function utsChallenge(request: Request, env: McpUtsEnv, response: Respons
   return new Response(response.body, { status: response.status, headers });
 }
 
-export function delegationRefusalResponse(request: Request, refusal: DelegationRefusal): Response {
+export function delegationRefusalResponse(
+  request: Request,
+  refusal: DelegationRefusal,
+  presentedScope: string = KILO_MCP_CATALOG_READ_SCOPE
+): Response {
   const headers = new Headers({ 'cache-control': 'no-store' });
   if (refusal.reason === 'unavailable') {
     headers.set('retry-after', String(refusal.retryAfterSeconds));
@@ -148,7 +153,7 @@ export function delegationRefusalResponse(request: Request, refusal: DelegationR
   }
   const refresh = refusal.reason === 'invalid_grant';
   const error = refresh ? 'invalid_token' : 'insufficient_scope';
-  const scope = refresh ? '' : `, scope="${KILO_MCP_CATALOG_READ_SCOPE}"`;
+  const scope = refresh ? '' : `, scope="${presentedScope}"`;
   headers.set(
     'www-authenticate',
     `Bearer error="${error}"${scope}, resource_metadata="${resourceMetadataUrlOf(request.url)}"`

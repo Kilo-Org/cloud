@@ -83,7 +83,14 @@ const handler = async (req: Request): Promise<Response> => {
     router: rootRouter,
     createContext: async opts => {
       try {
-        const ctx = await createTRPCContext({ ...opts, uts: kiloApiUtsProcedurePolicy(opts.info) });
+        const ctx = await createTRPCContext({
+          ...opts,
+          uts: kiloApiUtsProcedurePolicy({
+            ...opts.info,
+            method: req.method,
+            methodOverride: req.headers.get('x-http-method-override'),
+          }),
+        });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;
         }

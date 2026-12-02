@@ -1,5 +1,8 @@
 import {
+  KILO_API_MCP_CALL_SCOPE,
   KILO_MCP_AUDIENCE,
+  UTS_TOKEN_EXCHANGE_TARGET_PARAM,
+  UtsProcedureTargetSchema,
   type TokenExchangeResponse,
   type TokenExchangeSlowDown,
   type UtsAccessTokenClaims,
@@ -196,6 +199,8 @@ export async function handleTokenExchange(
   const requestedType = params.one('requested_token_type');
   const resource = one(params, 'resource');
   const scope = one(params, 'scope');
+  const targetParam = params.one(UTS_TOKEN_EXCHANGE_TARGET_PARAM);
+  const target = targetParam.status === 'present' ? targetParam.value : null;
   if (
     subjectToken === null ||
     one(params, 'subject_token_type') !== UTS_ACCESS_TOKEN_TYPE_URN ||
@@ -217,6 +222,19 @@ export async function handleTokenExchange(
   }
   if (resourceOriginOf(config.environment, audienceOfScope(scope)) !== resource) {
     return oauthError('invalid_target', 400, 'resource must be the exact resource of the scope');
+  }
+  // The one call scope names exactly one procedure; every other scope names none. The issuer
+  // checks only the bounded shape — the receiver matches the value against its own router.
+  if (scope === KILO_API_MCP_CALL_SCOPE) {
+    if (target === null || !UtsProcedureTargetSchema.safeParse(target).success) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'the call scope requires one well-formed target procedure'
+      );
+    }
+  } else if (targetParam.status !== 'absent') {
+    return oauthError('invalid_request', 400, 'only the call scope accepts a target');
   }
 
   // 3. The subject token.
@@ -306,6 +324,7 @@ export async function handleTokenExchange(
     ...(claims.org === undefined ? {} : { org: claims.org }),
     act: { sub: actor },
     req: actor,
+    ...(target === null ? {} : { target }),
     sid: claims.sid,
     ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
     ...(claims.amr === undefined ? {} : { amr: claims.amr }),

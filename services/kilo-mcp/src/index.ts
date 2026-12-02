@@ -1,4 +1,8 @@
 import {
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+} from '@kilocode/uts-contracts';
+import {
   ENVIRONMENT_SETUP_INSTRUCTIONS,
   ENVIRONMENT_SETUP_TOOL_NAMES,
   environmentSetupTools,
@@ -30,9 +34,10 @@ import {
   callCatalogEndpoint,
   executeProtectedCall,
   MAX_RESULT_BYTES,
-  MCP_DELEGATED_READ_PATHS,
   requestProtectedCall,
 } from './call';
+import { MCP_DELEGATED_READ_PATHS } from './uts/paths';
+import { isGuardedRow } from './search';
 import { createDefaultHandler } from './oauth/consent';
 import { fetchUserIsAdmin } from './oauth/kilo-pairing';
 import { onError, tokenExchangeCallback } from './oauth/provider-hooks';
@@ -104,10 +109,13 @@ import {
 
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
 const catalog = catalogJson as unknown as Catalog;
-const utsCatalog: Catalog = {};
-for (const path of Object.keys(MCP_DELEGATED_READ_PATHS)) {
-  const row = catalog[path];
-  if (row?.kind === 'query') utsCatalog[path] = row;
+/** A read consent sees only the two model reads; an invoke consent sees the ordinary catalog. */
+const utsReadCatalog: Catalog = {};
+const utsInvokeCatalog: Catalog = {};
+for (const [path, row] of Object.entries(catalog)) {
+  if (isGuardedRow(row)) continue;
+  utsInvokeCatalog[path] = row;
+  if (path in MCP_DELEGATED_READ_PATHS && row.kind === 'query') utsReadCatalog[path] = row;
 }
 
 /** JSON-RPC 2.0 error codes (https://www.jsonrpc.org/specification). */
@@ -947,7 +955,13 @@ export function createMcpHandler(deps: McpHandlerDeps) {
       return await handleRpcMessage(parsed.data, auth, deps);
     } catch (error) {
       if (auth.credential === 'uts' && error instanceof DelegationRefused) {
-        return withCorsHeaders(delegationRefusalResponse(request, error.refusal));
+        return withCorsHeaders(
+          delegationRefusalResponse(
+            request,
+            error.refusal,
+            auth.canInvoke ? KILO_MCP_CATALOG_INVOKE_SCOPE : KILO_MCP_CATALOG_READ_SCOPE
+          )
+        );
       }
       throw error;
     }
@@ -1210,7 +1224,10 @@ async function serve(
     const auth = await readUtsRequest(request, env, ctx);
     if (auth instanceof Response) return withCorsHeaders(auth);
     if (auth !== null) {
-      return createMcpHandler({ catalog: utsCatalog, webBaseUrl: env.WEB_BASE_URL })(request, auth);
+      return createMcpHandler({
+        catalog: auth.canInvoke ? utsInvokeCatalog : utsReadCatalog,
+        webBaseUrl: env.WEB_BASE_URL,
+      })(request, auth);
     }
     const response = await fetchWithProvider(request, env, ctx);
     return response.status === 401

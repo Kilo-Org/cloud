@@ -140,6 +140,18 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
  */
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
 /**
+ * Use the ordinary Kilo API catalog through Kilo MCP: every query and mutation the MCP catalog
+ * publishes except the guarded admin and debug rows. Kilo MCP exchanges it per call for
+ * {@link KILO_API_MCP_CALL_SCOPE}, bound to that one procedure path.
+ */
+export const KILO_MCP_CATALOG_INVOKE_SCOPE = 'kilo-mcp:catalog.invoke';
+/**
+ * The Kilo API call a `kilo-mcp:catalog.invoke` consent delegates to. One token names one exact
+ * procedure path in its signed `target`, with no user, organization, usage or billing data beyond
+ * what that procedure itself reads.
+ */
+export const KILO_API_MCP_CALL_SCOPE = 'kilo-api:mcp.call';
+/**
  * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
  * origin, and that service takes it on every chat read and write.
  */
@@ -152,6 +164,13 @@ export const PAGES_DEV_TOOLS_USE_SCOPE = 'pages-dev:tools.use';
  */
 export const KILO_MCP_CATALOG_CONSENT_TEXT =
   "Read your Kilo tool catalog and Kilo's global preferred models and model provider names through Kilo MCP";
+/**
+ * The consent line of `kilo-mcp:catalog.invoke`. It covers ordinary catalog calls through Kilo MCP,
+ * one procedure per call, and excludes the guarded admin and debug calls. A later capability needs
+ * a new line and a new consent.
+ */
+export const KILO_MCP_CATALOG_INVOKE_CONSENT_TEXT =
+  "Use Kilo's ordinary tool catalog as you through Kilo MCP, including its reads and changes (admin and debug actions excluded)";
 
 /** The audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
 export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
@@ -476,6 +495,43 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   },
   // Only the broker exchange mints it, from a `kilo-mcp:catalog.read` token of the same client.
   [KILO_API_MCP_READ_SCOPE]: {
+    audience: KILO_API_AUDIENCE,
+    maxLifetimeSeconds: SHORT_LIFETIME_SECONDS,
+    allowedClients: [THIRD_PARTY_CLIENTS, CLI],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: true,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: false,
+    requiresOrgClaim: false,
+    delegable: true,
+    issuance: 'token_exchange',
+    delegatesTo: [],
+    consentText: null,
+  },
+  // The ordinary catalog calls. A separate consent from the two model reads above, so its
+  // already-issued consent is never read as covering changes.
+  [KILO_MCP_CATALOG_INVOKE_SCOPE]: {
+    audience: KILO_MCP_AUDIENCE,
+    maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    allowedClients: [THIRD_PARTY_CLIENTS, CLI],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: true,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: false,
+    requiresOrgClaim: false,
+    delegable: false,
+    issuance: 'grant',
+    // It also covers the two model reads, so an invoke connection never loses them.
+    delegatesTo: [KILO_API_MCP_CALL_SCOPE, KILO_API_MCP_READ_SCOPE],
+    consentText: KILO_MCP_CATALOG_INVOKE_CONSENT_TEXT,
+  },
+  // Only the broker exchange mints it, from a `kilo-mcp:catalog.invoke` token of the same client,
+  // and only with one exact procedure target.
+  [KILO_API_MCP_CALL_SCOPE]: {
     audience: KILO_API_AUDIENCE,
     maxLifetimeSeconds: SHORT_LIFETIME_SECONDS,
     allowedClients: [THIRD_PARTY_CLIENTS, CLI],

@@ -15,7 +15,7 @@ import * as z from 'zod';
 import { encryptCustomLlmCredentials } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/credentials-encryption';
 import { DirectUserByokInferenceProviderIdSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { isFreeModelId } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isUpstreamUrlPolicyEnforced } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy';
 import {
   addAdminAuditMetadata,
@@ -28,12 +28,9 @@ function badRequest(message: string): never {
   throw new TRPCError({ code: 'BAD_REQUEST', message });
 }
 
-/**
- * The gateway treats a model with a free id as free, so Kilo must never charge for one. A model
- * only listed in the configured `free_models` keeps its pricing, so delisting it restores billing.
- */
-function assertPricingMatchesPublicId(publicId: string, definition: CustomLlmDefinition) {
-  if (isFreeModelId(publicId) && definition.pricing) {
+/** The gateway treats a model with a free id as free, so Kilo must never charge for one. */
+async function assertPricingMatchesPublicId(publicId: string, definition: CustomLlmDefinition) {
+  if ((await isFreeModel(publicId)) && definition.pricing) {
     badRequest(`public_id "${publicId}" is a free model id, so pricing must not be set`);
   }
 }
@@ -149,7 +146,7 @@ export const adminCustomLlmRouter = createTRPCRouter({
     })
     .input(UpsertCustomLlmSchema)
     .mutation(async ({ ctx, input }) => {
-      assertPricingMatchesPublicId(input.public_id, input.definition);
+      await assertPricingMatchesPublicId(input.public_id, input.definition);
       assertBaseUrlUsesHttps(input.definition);
       const existing = await db.query.custom_llm2.findFirst({
         where: eq(custom_llm2.public_id, input.public_id),
@@ -235,7 +232,7 @@ export const adminCustomLlmRouter = createTRPCRouter({
       if (source.definition.partner) {
         badRequest('A partner custom LLM cannot be copied');
       }
-      assertPricingMatchesPublicId(input.public_id, source.definition);
+      await assertPricingMatchesPublicId(input.public_id, source.definition);
       await assertPublicIdIsClaimable(input.public_id);
 
       const [inserted] = await db

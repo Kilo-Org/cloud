@@ -5,7 +5,6 @@ import {
   hasBestEffortGuessDataCollectionRequirement,
   isDeniedByProviderPrivacy,
   isFreeModel,
-  isFreeModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   customLlmDefinition,
@@ -96,11 +95,6 @@ describe('isFreeModel', () => {
       ' acme/promo-model',
     ])('matches whole ids, so %s is not free', async model => {
       await expect(isFreeModel(model)).resolves.toBe(false);
-    });
-
-    test('isFreeModelId ignores the configured free models', () => {
-      expect(isFreeModelId('acme/promo-model')).toBe(false);
-      expect(isFreeModelId('acme/x:free')).toBe(true);
     });
 
     test('still applies the built-in id rules', async () => {

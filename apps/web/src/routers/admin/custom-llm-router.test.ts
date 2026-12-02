@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach } from '@jest/globals';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
-import { ai_gateway_config, custom_llm2, type User } from '@kilocode/db/schema';
+import { custom_llm2, type User } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
@@ -412,21 +412,6 @@ describe('adminCustomLlmRouter', () => {
           definition: { ...validDefinition, pricing: pricingTiers },
         })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    });
-
-    it('keeps accepting pricing for a custom LLM listed in the configured free models', async () => {
-      await db
-        .insert(ai_gateway_config)
-        .values({ custom_pricing: { free_models: ['kilo-internal/test-model-promo'] } });
-      const caller = await createSessionCallerForUser(admin.id);
-
-      const result = await caller.admin.customLlm.upsert({
-        public_id: 'kilo-internal/test-model-promo',
-        definition: { ...validDefinition, pricing: pricingTiers },
-        credentials,
-      });
-
-      expect(result.definition.pricing).toEqual(pricingTiers);
     });
 
     it('rejects copying a priced custom LLM to a free model id', async () => {

@@ -1078,6 +1078,8 @@ app.use(
       cloudAgentAuthority: c.get('cloudAgentAuthority'),
       utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
       utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
+      utsWriteBearer: c.get('utsWriteBearer'),
+      utsAdmittedModelId: c.get('utsAdmittedModelId'),
       utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),
       utsAllocationOffersOrganizationId: c.get('utsAllocationOffersOrganizationId'),
       utsSoleWorktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),

@@ -711,6 +711,8 @@ export type RequiredPermissions = {
   singleLegacyAudience?: boolean;
   // Derive from an actual Request URL or fixed route path, never a request header.
   requestPathname?: string;
+  /** Narrow legacy bearer admission to the credential used for account policy reads. */
+  accountPolicyCredential?: true;
   /** The actual Request method when the caller has one; preferred over headers. */
   requestMethod?: string;
   requestHeaders?: Headers;
@@ -1295,13 +1297,16 @@ const accountBearerClaimNames: ReadonlySet<string> = new Set([
   ...accountOnlyClaimNames,
 ]);
 
-export async function getUserFromAccountBearer(requestHeaders: Headers): Promise<GetAuthResponse> {
+export async function getUserFromAccountBearer(
+  requestHeaders: Headers,
+  profileScope?: { organizationHeader: string | null; singleLegacyAudience: boolean }
+): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
   if (auth === 'unavailable') return authError(503, 'Token verification unavailable', '?');
   if (!auth) return authError(401, 'Unauthorized', '?');
 
   const { userId, claims, claimNames } = auth;
-  const { tokenPurpose, deviceSessionId, organizationId, credentialExchange } = claims;
+  const { tokenPurpose, deviceSessionId, credentialExchange } = claims;
   if (
     claims.env !== process.env.NODE_ENV ||
     claims.apiTokenPepper === undefined ||
@@ -1314,15 +1319,22 @@ export async function getUserFromAccountBearer(requestHeaders: Headers): Promise
   ) {
     return authError(401, 'Unauthorized', userId);
   }
+  if (profileScope?.singleLegacyAudience && Array.isArray(claims.aud) && claims.aud.length > 1) {
+    return legacyMultipleAudiencesRefused();
+  }
 
   const user = await findUserById(userId, db);
   if (!user || user.is_bot || !isKiloUserCredentialPepperCurrent(claims, user.api_token_pepper)) {
     return authError(401, 'Unauthorized', userId);
   }
+  const organizationId = profileScope
+    ? requestOrganizationId(claims.organizationId, profileScope.organizationHeader)
+    : claims.organizationId;
   const result = await validateUserAuthorization({
     kiloUserId: userId,
     user,
     opts: { adminOnly: false },
+    organizationId: profileScope ? organizationId : undefined,
   });
   if (!result.user) return result;
 
@@ -1341,7 +1353,7 @@ export async function getUserFromAccountBearer(requestHeaders: Headers): Promise
     }
   }
 
-  // The caller authorizes the requested organization against this signed binding, not a header.
+  // Without a profile scope the caller authorizes the route against the signed binding.
   return { ...result, organizationId };
 }
 
@@ -1666,6 +1678,15 @@ function mayCarryBrowserSessionCookie(cookieHeader: string | null): boolean {
   });
 }
 
+function legacyMultipleAudiencesRefused(): GetAuthResponse {
+  return bearerGateRefusal(
+    401,
+    'legacy_multiple_audiences',
+    { error: 'invalid_token' },
+    { 'www-authenticate': bearerChallenge('error="invalid_token"', null) }
+  );
+}
+
 async function resolveUserFromAuth(
   opts: RequiredPermissions,
   headersList: Awaited<ReturnType<typeof headers>>
@@ -1681,6 +1702,12 @@ async function resolveUserFromAuth(
       const resolved = await resolveKiloApiBearer(opts, opts.uts, headersList, rawAuthorization);
       if (typeof resolved !== 'string') return resolved;
       dualMode = resolved === 'legacy-and-uts';
+    }
+    if (opts.accountPolicyCredential) {
+      return getUserFromAccountBearer(headersList, {
+        organizationHeader: headersList.get(ORGANIZATION_ID_HEADER),
+        singleLegacyAudience: dualMode || opts.singleLegacyAudience === true,
+      });
     }
     const bearer = extractBearerToken(rawAuthorization);
     let decoded: ReturnType<typeof jwt.decode>;
@@ -1732,12 +1759,7 @@ async function resolveUserFromAuth(
       // context sends as a rejected token. Every other refusal, a wrong audience included, keeps
       // the legacy 401 and its re-sign-in contract.
       if (authorizationValidationResult.multipleAudiencesRefused === true) {
-        return bearerGateRefusal(
-          401,
-          'legacy_multiple_audiences',
-          { error: 'invalid_token' },
-          { 'www-authenticate': bearerChallenge('error="invalid_token"', null) }
-        );
+        return legacyMultipleAudiencesRefused();
       }
       return authError(401, authorizationValidationResult.error, '?', {
         credentialsRejected: isRejectedCredentialReason(authorizationValidationResult.reason),

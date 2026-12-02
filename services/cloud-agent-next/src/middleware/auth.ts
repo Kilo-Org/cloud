@@ -1,8 +1,10 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
+import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import {
   createUtsUserGate,
   userBearerAcceptance,
@@ -18,12 +20,21 @@ import { logger } from '../logger.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
+import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 
 /** The organization a request names, the same header the Web API reads. */
 const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
 
 function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRoute {
   return { scope, requiresSession: true, org };
+}
+
+/** The personal or organization-bound route name for one forwarded operation. */
+function operationRouteName(
+  operation: 'sessions.read' | 'sessions.write',
+  organization: boolean
+): keyof typeof kiloApiOperationRoutes {
+  return organization ? `${operation}.org` : operation;
 }
 
 /**
@@ -49,6 +60,44 @@ const cloudAgentOperationGate = createUtsUserGate({
   routes: cloudAgentOperationRoutes,
 });
 
+/**
+ * The Web receivers forward the caller's `kilo-api` grant, not a Worker token. These are the only
+ * two `kilo-api` scopes the Worker admits, and only on the Cloud Agent procedures they name; every
+ * other route stays on the `cloud-agent-next` gate.
+ */
+const kiloApiOperationRoutes = {
+  'sessions.read': operationRoute('kilo-api:cloud-agent.sessions.read', 'forbidden'),
+  'sessions.write': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+  'sessions.read.org': operationRoute('kilo-api:cloud-agent.sessions.read', 'required'),
+  'sessions.write.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
+} as const satisfies Record<string, UtsUserRoute>;
+
+const kiloApiOperationGate = createUtsUserGate({
+  audience: 'kilo-api',
+  routes: kiloApiOperationRoutes,
+});
+
+const routingClaims = z.object({
+  aud: z.union([z.string(), z.array(z.string())]).optional(),
+  org: z.uuid().optional(),
+  scope: z.string().optional(),
+});
+
+function readRoutingClaims(token: string) {
+  try {
+    const parsed = routingClaims.safeParse(decodeJwt(token));
+    if (!parsed.success) return undefined;
+    const { aud, org, scope } = parsed.data;
+    return {
+      audience: typeof aud === 'string' ? aud : aud?.length === 1 ? aud[0] : undefined,
+      org,
+      scope,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 const pendingInteractionsRead = {
   scope: 'cloud-agent-next:pending-interactions.read',
   requiresSession: true,
@@ -59,6 +108,12 @@ const allocationOffersRead = {
   scope: 'cloud-agent-next:allocation-offers.read',
   requiresSession: true,
   org: 'required',
+} as const;
+
+const soleWorktreeDelete = {
+  scope: 'cloud-agent-next:worktrees.delete-sole-session',
+  requiresSession: true,
+  org: 'forbidden',
 } as const;
 
 /**
@@ -85,13 +140,6 @@ function canonicalOrganizationId(value: string): string | null {
   const parsed = z.uuid().safeParse(value.toLowerCase());
   return parsed.success ? parsed.data : null;
 }
-
-const soleWorktreeDelete = {
-  scope: 'cloud-agent-next:worktrees.delete-sole-session',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
-
 const pendingInteractionsReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { getPendingInteractions: pendingInteractionsRead },
@@ -107,20 +155,13 @@ const soleWorktreeDeleteReaderGate = createUtsUserGate({
   routes: { deleteWorktree: soleWorktreeDelete },
 });
 
-function acceptsPendingInteractions(env: HonoContext['Bindings']): boolean {
-  return env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
-}
-
-function acceptsAllocationOffersRead(env: HonoContext['Bindings']): boolean {
-  return env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
-}
-
 function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
   return (
     env.UTS_SOLE_WORKTREE_DELETE_ACCEPT === 'true' && env.USER_BEARER_ACCEPT === 'legacy-and-uts'
   );
 }
 
+/** The scopes this deployment dispatches, so the metadata advertises only what a token can use. */
 function readerMetadataGate(env: HonoContext['Bindings']) {
   const routes: Record<string, UtsUserRoute> = {
     'sessions.read': cloudAgentOperationRoutes['sessions.read'],
@@ -129,7 +170,7 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
     routes.getPendingInteractions = pendingInteractionsRead;
   }
-  if (acceptsAllocationOffersRead(env)) {
+  if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
     routes.getSandboxSelectionOptions = allocationOffersRead;
   }
   if (acceptsSoleWorktreeDelete(env)) {
@@ -180,6 +221,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const mode = c.env.USER_BEARER_ACCEPT;
       const acceptance = userBearerAcceptance(mode);
       const utsEnabled = acceptance !== null && acceptance.uts;
+      if (utsEnabled && authHeader !== undefined && authHeader.length > MAX_AUTHORIZATION_LENGTH) {
+        return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
+      }
       const token = extractBearerToken(authHeader ?? null);
       // A deployment that does not accept UTS keeps the legacy path untouched: it never classifies
       // the bearer family nor validates the organization header.
@@ -194,29 +238,99 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const readRoute = readRouteOf(pathname, c.env, requestOrg ?? undefined);
       const pendingInteractionsReadRoute =
         pathname === '/trpc/getPendingInteractions' &&
-        acceptsPendingInteractions(c.env);
+        c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
       const offersRead =
         pathname === '/trpc/getSandboxSelectionOptions' &&
-        acceptsAllocationOffersRead(c.env);
+        c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
+      // A forwarded `kilo-api` grant names its organization, or is personal and follows the
+      // request's organization through the handler's membership and ownership checks.
+      const kiloApiReadOperation =
+        c.req.method === 'GET' && readRoute !== null ? 'sessions.read' : null;
+      const utsWriteEnabled = c.env.UTS_KILO_API_WRITE_ACCEPT === 'true';
+      const kiloApiWriteOperation =
+        utsWriteEnabled &&
+        c.req.method === 'POST' &&
+        procedureName !== null &&
+        pathname === `/trpc/${procedureName}` &&
+        kiloApiWriteSessionKey(procedureName) !== undefined
+          ? 'sessions.write'
+          : null;
       const scopedDelete =
         c.req.method === 'POST' &&
         pathname === '/trpc/deleteWorktree' &&
         url.search === '' &&
         acceptsSoleWorktreeDelete(c.env);
+      const claims =
+        family === 'uts' && token !== null && (kiloApiWriteOperation || kiloApiReadOperation)
+          ? readRoutingClaims(token)
+          : undefined;
+      const audience = claims?.audience;
+      const signedOrg = claims?.org;
+      const kiloApiOperation =
+        audience === 'kilo-api' ? (kiloApiWriteOperation ?? kiloApiReadOperation) : null;
+      // sendMessage may look up the model through getSession before submitting a new turn.
+      const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | null =
+        kiloApiOperation === 'sessions.read' &&
+        utsWriteEnabled &&
+        pathname === '/trpc/getSession' &&
+        claims?.scope === 'kilo-api:cloud-agent.sessions.write'
+          ? 'sessions.write'
+          : kiloApiOperation;
+      if (audience === 'kilo-api' && kiloApiBaseRoute !== null && signedOrg !== undefined) {
+        if (requestOrg !== undefined && requestOrg !== signedOrg) {
+          return buildTrpcErrorResponse(
+            403,
+            'Organization does not match the credential',
+            procedureName ?? undefined
+          );
+        }
+      }
+      const kiloApiRoute =
+        kiloApiBaseRoute === null
+          ? null
+          : operationRouteName(kiloApiBaseRoute, signedOrg !== undefined);
+      const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;
       if (
         (acceptance === null || acceptance.uts) &&
-        (scopedDelete ||
-          (c.req.method === 'GET' && (readRoute !== null || pendingInteractionsReadRoute || offersRead)))
+        (kiloApiRoute !== null ||
+          scopedDelete ||
+          (c.req.method === 'GET' &&
+            (readRoute !== null || pendingInteractionsReadRoute || offersRead)))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
-        const decision = scopedDelete
-          ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
-          : offersRead
-            ? await allocationOffersReaderGate.decide(token, env, 'getSandboxSelectionOptions', waitUntil)
-            : readRoute !== null
-              ? await cloudAgentOperationGate.decide(token, env, readRoute.route, waitUntil, readRoute.requestOrg)
-              : await pendingInteractionsReaderGate.decide(token, env, 'getPendingInteractions', waitUntil);
+        const decision =
+          kiloApiRoute !== null
+            ? await kiloApiOperationGate.decide(
+                token,
+                env,
+                kiloApiRoute,
+                waitUntil,
+                kiloApiRequestOrg
+              )
+            : scopedDelete
+              ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
+              : offersRead
+                ? await allocationOffersReaderGate.decide(
+                    token,
+                    env,
+                    'getSandboxSelectionOptions',
+                    waitUntil
+                  )
+                : readRoute !== null
+                  ? await cloudAgentOperationGate.decide(
+                      token,
+                      env,
+                      readRoute.route,
+                      waitUntil,
+                      readRoute.requestOrg
+                    )
+                  : await pendingInteractionsReaderGate.decide(
+                      token,
+                      env,
+                      'getPendingInteractions',
+                      waitUntil
+                    );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
@@ -247,8 +361,17 @@ export const authMiddleware = createMiddleware<HonoContext>(
           } else if (scopedDelete) {
             c.set('utsSoleWorktreeDeleteUserId', userId);
           } else {
+            // The handlers act for this user. The UTS token is never ctx.authToken: it is not a
+            // Kilo credential, and code that verifies one must not receive it.
+            c.set('userId', userId);
             c.set('utsSessionReaderUserId', userId);
-            if (org !== null) c.set('utsSessionReaderOrganizationId', org);
+            const authorizedOrganization = org ?? requestOrg ?? undefined;
+            if (authorizedOrganization !== undefined) {
+              c.set('utsSessionReaderOrganizationId', authorizedOrganization);
+            }
+            if (kiloApiWriteOperation !== null && kiloApiRoute !== null && token !== null) {
+              c.set('utsWriteBearer', token);
+            }
           }
           return next();
         }

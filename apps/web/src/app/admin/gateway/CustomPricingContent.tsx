@@ -55,7 +55,7 @@ export function CustomPricingContent() {
         void queryClient.invalidateQueries({
           queryKey: trpc.admin.customPricing.get.queryKey(),
         });
-        toast.success(result.config ? 'Custom pricing saved' : 'Custom pricing cleared');
+        toast.success(result.config ? 'Free models saved' : 'Free models cleared');
       },
       onError: error => {
         toast.error(formatZodError(error));
@@ -95,27 +95,22 @@ export function CustomPricingContent() {
     <div className="flex w-full flex-col gap-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Custom Pricing</CardTitle>
+          <CardTitle>Free Models</CardTitle>
           <CardDescription>
-            Replaces the inference cost Kilo bills for paid, non-BYOK requests to these models.
-            Prices are USD per million tokens; the first tier starts at context length 0 and only it
-            is shown in the catalog. A <code>null</code> cache price bills cache tokens at the
-            prompt price. <code>discountPercentage</code> only labels the model name.{' '}
-            <code>fallbackOnly</code> prices apply only when the upstream reports no cost and are
-            not shown in the catalog. Latest aliases (<code>~</code> model IDs) are billed at their
-            target model&apos;s custom pricing and cannot have entries of their own. Changes apply
-            within about a minute.
+            Exact model IDs in <code>free_models</code> are treated as free, in addition to the
+            built-in free model ID rules such as a <code>:free</code> suffix. Kilo bills nothing for
+            them. Changes apply within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {!hasStoredConfig && (
             <p className="text-muted-foreground text-sm">
-              No configuration stored. The gateway applies no custom pricing.
+              No configuration stored. Only the built-in free model ID rules apply.
             </p>
           )}
           <div className="border-input overflow-hidden rounded-md border">
             <Editor
-              height="560px"
+              height="320px"
               defaultLanguage="json"
               value={json}
               onChange={(value: string | undefined) => {
@@ -132,7 +127,7 @@ export function CustomPricingContent() {
                 automaticLayout: true,
                 tabSize: 2,
                 formatOnPaste: true,
-                ariaLabel: 'Custom pricing configuration JSON',
+                ariaLabel: 'Free models configuration JSON',
               }}
             />
           </div>

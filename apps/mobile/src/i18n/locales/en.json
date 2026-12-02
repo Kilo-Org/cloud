@@ -335,7 +335,7 @@
     "signInCodeAccessibility": "Sign in code: {{code}}",
     "openSignInPageInBrowser": "Open sign-in page in browser",
     "reconnectThisAccount": "Reconnect this account",
-    "reconnectWrongAccount": "Choose the same account in your browser. You are still signed in here.",
+    "reconnectWrongAccount": "This browser is signed in to a different Kilo account. Clear the cookies for the Kilo sign-in site in your browser, then try again.",
     "copySignInLink": "Copy sign-in link",
     "cancelSignIn": "Cancel sign in",
     "startingSignIn": "Starting sign in…",

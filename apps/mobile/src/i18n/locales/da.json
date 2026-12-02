@@ -233,7 +233,7 @@
     "signInCodeAccessibility": "Loginkode: {{code}}",
     "openSignInPageInBrowser": "Åbn loginsiden i browseren",
     "reconnectThisAccount": "Tilslut denne konto igen",
-    "reconnectWrongAccount": "Vælg den samme konto i browseren. Du er stadig logget ind her.",
+    "reconnectWrongAccount": "Du er logget ind på en anden Kilo-konto i denne browser. Slet kun cookies for Kilos loginwebsted i browseren, og prøv derefter igen.",
     "copySignInLink": "Kopiér loginlink",
     "cancelSignIn": "Annullér login",
     "startingSignIn": "Starter login…",

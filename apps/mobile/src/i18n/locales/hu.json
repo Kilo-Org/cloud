@@ -233,7 +233,7 @@
     "signInCodeAccessibility": "Bejelentkezési kód: {{code}}",
     "openSignInPageInBrowser": "Bejelentkezési oldal megnyitása böngészőben",
     "reconnectThisAccount": "Ennek a fióknak az újracsatlakoztatása",
-    "reconnectWrongAccount": "Válaszd ugyanazt a fiókot a böngészőben. Itt továbbra is be vagy jelentkezve.",
+    "reconnectWrongAccount": "Ebben a böngészőben egy másik Kilo-fiókba vagy bejelentkezve. Töröld a böngészőben a Kilo bejelentkezési webhelyéhez tartozó sütiket, majd próbáld újra.",
     "copySignInLink": "Bejelentkezési hivatkozás másolása",
     "cancelSignIn": "Bejelentkezés megszakítása",
     "startingSignIn": "Bejelentkezés indítása…",

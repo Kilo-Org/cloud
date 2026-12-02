@@ -233,7 +233,7 @@
     "signInCodeAccessibility": "შესვლის კოდი: {{code}}",
     "openSignInPageInBrowser": "შესვლის გვერდის გახსნა ბრაუზერში",
     "reconnectThisAccount": "ამ ანგარიშის ხელახლა დაკავშირება",
-    "reconnectWrongAccount": "ბრაუზერში იგივე ანგარიში აირჩიე. აქ ისევ შესული ხარ.",
+    "reconnectWrongAccount": "ამ ბრაუზერში Kilo-ს სხვა ანგარიშით ხარ შესული. ბრაუზერში წაშალე Kilo-ს შესვლის ვებსაიტის ქუქი-ფაილები და ხელახლა სცადე.",
     "copySignInLink": "შესვლის ბმულის კოპირება",
     "cancelSignIn": "შესვლის გაუქმება",
     "startingSignIn": "შესვლის პროცესი იწყება…",

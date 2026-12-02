@@ -233,7 +233,7 @@
     "signInCodeAccessibility": "Aanmeldkode: {{code}}",
     "openSignInPageInBrowser": "Maak die aanmeldbladsy in die blaaier oop",
     "reconnectThisAccount": "Koppel dié rekening weer",
-    "reconnectWrongAccount": "Kies dieselfde rekening in jou blaaier. Jy is steeds hier aangemeld.",
+    "reconnectWrongAccount": "Jy is in hierdie blaaier by ’n ander Kilo-rekening aangemeld. Vee net die koekies vir Kilo se aanmeldwebwerf in jou blaaier uit en probeer dan weer.",
     "copySignInLink": "Kopieer aanmeldskakel",
     "cancelSignIn": "Kanselleer aanmelding",
     "startingSignIn": "Aanmelding begin…",

@@ -234,7 +234,7 @@
     "signInCodeAccessibility": "Cod de autentificare: {{code}}",
     "openSignInPageInBrowser": "Deschide pagina de autentificare în browser",
     "reconnectThisAccount": "Reconectează acest cont",
-    "reconnectWrongAccount": "Alege același cont în browser. Sesiunea ta rămâne activă aici.",
+    "reconnectWrongAccount": "În acest browser ești conectat la un alt cont Kilo. Șterge din browser doar cookie-urile site-ului de autentificare Kilo, apoi încearcă din nou.",
     "copySignInLink": "Copiază linkul de autentificare",
     "cancelSignIn": "Anulează autentificarea",
     "startingSignIn": "Se începe autentificarea…",

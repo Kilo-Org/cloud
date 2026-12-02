@@ -20,9 +20,8 @@ import {
 } from '../../../modules/home-widget-refresh/bridge';
 import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/live-update';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
-import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
+import { isSignOutTeardownActive, usesManagedMobileCredential } from '@/lib/auth/token-owner';
 import { API_BASE_URL } from '@/lib/config';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
 import { trpcClient } from '@/lib/trpc';
@@ -167,7 +166,7 @@ export async function syncHomeWidgetRefresh(context: {
   userId: string;
   organizationId: string | null;
 }): Promise<void> {
-  if (MOBILE_USES_UTS || HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
+  if (usesManagedMobileCredential() || HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
     return;
   }
   if (clearPromise !== null) {

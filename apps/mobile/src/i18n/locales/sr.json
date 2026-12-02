@@ -234,7 +234,7 @@
     "signInCodeAccessibility": "Kod za prijavu: {{code}}",
     "openSignInPageInBrowser": "Otvori stranicu za prijavu u pregledaču",
     "reconnectThisAccount": "Ponovo poveži ovaj nalog",
-    "reconnectWrongAccount": "Izaberi isti nalog u pregledaču. Ovde si i dalje prijavljen na isti nalog.",
+    "reconnectWrongAccount": "U ovom pregledaču si prijavljen na drugi Kilo nalog. U pregledaču obriši samo kolačiće sajta za prijavu na Kilo, pa pokušaj ponovo.",
     "copySignInLink": "Kopiraj link za prijavu",
     "cancelSignIn": "Otkaži prijavu",
     "startingSignIn": "Pokretanje prijave…",

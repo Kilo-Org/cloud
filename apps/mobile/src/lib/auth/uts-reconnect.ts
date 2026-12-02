@@ -5,6 +5,8 @@ import { fetch } from 'expo/fetch';
 import { z } from 'zod';
 
 import { API_BASE_URL, WEB_BASE_URL } from '@/lib/config';
+import { buildClientMetadataHeaders } from '@/lib/client-metadata';
+import { getDevicePushTokenOutcome } from '@/lib/notifications';
 import { buildAuthHeaders } from './auth-header';
 import { PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
@@ -22,7 +24,7 @@ function accountClient(origin: string, token: string) {
       httpLink({
         url: `${origin}/api/trpc`,
         methodOverride: 'POST',
-        headers: () => buildAuthHeaders(token),
+        headers: () => ({ ...buildAuthHeaders(token), ...buildClientMetadataHeaders() }),
         fetch: async (input, init) => {
           const response = await fetch(requestUrlSchema.parse(input), {
             method: init?.method,
@@ -77,6 +79,24 @@ export async function verifyReconnectAccount(
   }
   return {
     userId,
+    unregisterIncumbentPush: async () => {
+      await withDeadline(
+        CONTROL_PLANE_DEADLINE_MS,
+        async cleanupSignal => {
+          const outcome = await getDevicePushTokenOutcome();
+          if (outcome.kind === 'lookup-failed') {
+            throw new MobileUtsError('push_cleanup_unavailable');
+          }
+          if (outcome.kind === 'token') {
+            await incumbent.user.unregisterPushToken.mutate(
+              { token: outcome.token },
+              { signal: cleanupSignal }
+            );
+          }
+        },
+        signal
+      );
+    },
     revokeIncumbent: async () => {
       await withDeadline(CONTROL_PLANE_DEADLINE_MS, async revokeSignal => {
         await incumbent.user.revokeCurrentDeviceSession.mutate(undefined, { signal: revokeSignal });

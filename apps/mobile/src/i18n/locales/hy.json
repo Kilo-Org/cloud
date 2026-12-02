@@ -233,7 +233,7 @@
     "signInCodeAccessibility": "Մուտքի կոդը՝ {{code}}",
     "openSignInPageInBrowser": "Բացել մուտքի էջը դիտարկիչում",
     "reconnectThisAccount": "Կրկին կապել այս հաշիվը",
-    "reconnectWrongAccount": "Դիտարկիչում ընտրիր նույն հաշիվը։ Այստեղ դեռ մուտք գործած ես։",
+    "reconnectWrongAccount": "Այս դիտարկիչում մուտք ես գործել Kilo-ի մեկ այլ հաշիվ։ Դիտարկիչում ջնջիր Kilo-ի մուտքի կայքի քուքիները, ապա նորից փորձիր։",
     "copySignInLink": "Պատճենել մուտքի հղումը",
     "cancelSignIn": "Չեղարկել մուտքը",
     "startingSignIn": "Սկսվում է մուտքը…",

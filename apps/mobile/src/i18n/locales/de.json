@@ -233,7 +233,7 @@
     "signInCodeAccessibility": "Anmeldecode: {{code}}",
     "openSignInPageInBrowser": "Anmeldeseite im Browser öffnen",
     "reconnectThisAccount": "Dieses Konto erneut verbinden",
-    "reconnectWrongAccount": "Wähle im Browser dasselbe Konto aus. Du bist hier weiterhin angemeldet.",
+    "reconnectWrongAccount": "Du bist in diesem Browser mit einem anderen Kilo-Konto angemeldet. Lösche in deinem Browser nur die Cookies der Kilo-Anmeldewebsite und versuche es dann erneut.",
     "copySignInLink": "Anmeldelink kopieren",
     "cancelSignIn": "Anmeldung abbrechen",
     "startingSignIn": "Anmeldung wird gestartet …",

@@ -7,7 +7,7 @@ import { isSignOutTeardownActive } from './auth-transition-state';
 import { readStoredValueWithRetry } from './secure-store-read';
 import { deleteStoredValue, writeStoredValue } from './secure-store-value';
 import { MOBILE_GUIDED_RECONNECT } from './token-issuer';
-import { MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
+import { MOBILE_SCOPES, mobileUtsConfig, mobileUtsRecordKey, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import {
   readScopedTokens,
@@ -63,7 +63,7 @@ export function setMobileGrantRefusedHandler(
 }
 
 function storeKey(): string {
-  return `mobile.uts.credentials.v1.${mobileUtsConfig().environment}`;
+  return mobileUtsRecordKey(mobileUtsConfig().environment);
 }
 
 async function readRecord() {
@@ -168,13 +168,15 @@ function assertSignInNotCancelled(signal: AbortSignal): void {
 export async function persistReconnectedMobileGrant(
   session: MobileUtsSession,
   boundUserId: string,
-  assertIncumbent: () => void
+  commit: { prepare: () => Promise<void>; assertIncumbent: () => void }
 ): Promise<void> {
   const previous = await readRecord();
   if (previous !== null || active || session.subject.userId !== boundUserId) {
     throw new MobileUtsError('superseded');
   }
-  assertIncumbent();
+  commit.assertIncumbent();
+  await commit.prepare();
+  commit.assertIncumbent();
   const { key, refreshToken } = session;
   await writeRecord({ kind: 'grant', key, refreshToken, boundUserId, legacyRetired: true });
 }

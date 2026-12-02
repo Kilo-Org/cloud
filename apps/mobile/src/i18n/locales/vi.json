@@ -233,7 +233,7 @@
     "signInCodeAccessibility": "Mã đăng nhập: {{code}}",
     "openSignInPageInBrowser": "Mở trang đăng nhập trong trình duyệt",
     "reconnectThisAccount": "Kết nối lại tài khoản này",
-    "reconnectWrongAccount": "Hãy chọn đúng tài khoản này trong trình duyệt. Bạn vẫn đang đăng nhập ở đây.",
+    "reconnectWrongAccount": "Trình duyệt này đang đăng nhập vào một tài khoản Kilo khác. Hãy chỉ xóa cookie của trang web đăng nhập Kilo trong trình duyệt rồi thử lại.",
     "copySignInLink": "Sao chép liên kết đăng nhập",
     "cancelSignIn": "Hủy đăng nhập",
     "startingSignIn": "Đang bắt đầu đăng nhập…",

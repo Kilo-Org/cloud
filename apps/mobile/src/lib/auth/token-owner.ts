@@ -1,4 +1,5 @@
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { getRetiredLegacyRecordKey } from '@/lib/auth/legacy-retirement';
 import { readStoredValueWithRetry } from '@/lib/auth/secure-store-read';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { AUTH_TOKEN_KEY } from '@/lib/storage-keys';
@@ -94,7 +95,11 @@ export function clearActiveToken(): void {
 }
 
 export function hasReconnectLegacyOwner(): boolean {
-  return MOBILE_GUIDED_RECONNECT && getActiveToken() !== null;
+  return MOBILE_GUIDED_RECONNECT && activeToken !== null && isCurrentAuthEpoch(activeToken.epoch);
+}
+
+export function usesManagedMobileCredential(): boolean {
+  return MOBILE_USES_UTS && !hasReconnectLegacyOwner();
 }
 
 /**
@@ -131,6 +136,9 @@ export async function getAuthTokenForRequest(): Promise<string | null> {
   let token: string | null = null;
   try {
     token = await readStoredValueWithRetry(AUTH_TOKEN_KEY);
+    if (token && (await getRetiredLegacyRecordKey()) !== null) {
+      return null;
+    }
   } catch (error) {
     // The device can lock while the read is in flight, between its retries:
     // the read then refuses to call the keychain and rejects. That refusal is

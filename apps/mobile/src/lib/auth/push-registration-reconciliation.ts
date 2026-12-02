@@ -4,6 +4,7 @@ import * as Application from 'expo-application';
 import * as Notifications from 'expo-notifications';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { registerPushAtEpoch } from './push-registration-queue';
 import {
   attemptLogoutReconciliation,
   awaitLogoutReconciliationSettled,
@@ -166,11 +167,13 @@ async function runReconciliation(locale: string): Promise<PushRegistrationOutcom
   }
 
   try {
-    await trpcClient.user.registerPushToken.mutate({
-      token,
-      platform: getPlatform(),
-      appVersion: appVersion ?? undefined,
-      locale,
+    await registerPushAtEpoch(epoch, async () => {
+      await trpcClient.user.registerPushToken.mutate({
+        token,
+        platform: getPlatform(),
+        appVersion: appVersion ?? undefined,
+        locale,
+      });
     });
   } catch {
     return { kind: 'register-failed' };

@@ -3,7 +3,7 @@ import { appScreenLayout } from '@/components/app-screen-layout';
 import { useEffect, useRef } from 'react';
 import { Platform, useWindowDimensions } from 'react-native';
 
-import { UserWebConnectionProvider } from '@/components/agents/user-web-connection-provider';
+import { MobileSessionShell } from '@/components/managed-session-shell';
 import { EventServiceProvider } from '@/components/event-service-provider';
 import { PickerLaunchRestoreMount } from '@/components/agents/picker-launch-restore-mount';
 import { BriefingSyncMount } from '@/components/agent-briefing/briefing-sync-mount';
@@ -160,7 +160,7 @@ export default function AppLayout() {
   useGlanceableOrgFence();
 
   return (
-    <UserWebConnectionProvider>
+    <MobileSessionShell>
       <ActiveSessionsLiveSyncMount />
       <ArtifactMirrorSyncMount />
       <SystemSearchIndexMount />
@@ -312,6 +312,6 @@ export default function AppLayout() {
           </Stack>
         </TabBarLabelContext>
       </EventServiceProvider>
-    </UserWebConnectionProvider>
+    </MobileSessionShell>
   );
 }

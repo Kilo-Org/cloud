@@ -233,7 +233,7 @@
     "signInCodeAccessibility": "Aanmeldcode: {{code}}",
     "openSignInPageInBrowser": "Aanmeldpagina openen in de browser",
     "reconnectThisAccount": "Dit account opnieuw koppelen",
-    "reconnectWrongAccount": "Kies hetzelfde account in je browser. Je bent hier nog steeds aangemeld.",
+    "reconnectWrongAccount": "Je bent in deze browser aangemeld met een ander Kilo-account. Verwijder in je browser alleen de cookies van de aanmeldsite van Kilo en probeer het daarna opnieuw.",
     "copySignInLink": "Aanmeldlink kopiëren",
     "cancelSignIn": "Aanmelden annuleren",
     "startingSignIn": "Aanmelden starten…",

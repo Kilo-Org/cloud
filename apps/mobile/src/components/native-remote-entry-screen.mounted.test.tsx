@@ -152,6 +152,17 @@ describe('native remote entry', () => {
     });
   });
 
+  it('preserves organization relay for the incumbent in a hosted-enabled app', () => {
+    mocks.hosted = true;
+    mocks.organizationId = 'org-owned';
+    mount();
+    expect(mocks.demo).toHaveBeenLastCalledWith(
+      expect.objectContaining({ organizationID: 'org-owned' }),
+      undefined
+    );
+    expect(mocks.redirect).not.toHaveBeenCalled();
+  });
+
   it('accepts the hosted session without a legacy token and refuses an organization-bound relay', () => {
     mocks.hosted = true;
     mocks.token = undefined;

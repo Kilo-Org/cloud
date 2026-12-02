@@ -1,10 +1,10 @@
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { performRefresh, REFRESH_MARGIN_MS } from '@/lib/auth/credentials';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import {
   getActiveToken,
   getAuthTokenForRequest,
   isSignOutTeardownActive,
+  usesManagedMobileCredential,
 } from '@/lib/auth/token-owner';
 import { mobileSessionSyncCredential } from '@/lib/auth/uts-session-sync';
 
@@ -16,7 +16,7 @@ export async function nativeRemoteCredential(epoch: number): Promise<string> {
     }
   };
   assertOwner();
-  if (MOBILE_USES_UTS) {
+  if (usesManagedMobileCredential()) {
     const token = await mobileSessionSyncCredential(epoch);
     assertOwner();
     return token;

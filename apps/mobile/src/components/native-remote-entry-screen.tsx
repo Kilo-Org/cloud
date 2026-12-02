@@ -10,7 +10,6 @@ import { TabScreenScrollView } from '@/components/tab-screen';
 import { SectionHeaderSkeleton } from '@/components/ui/section-header-skeleton';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useAuth } from '@/lib/auth/auth-context';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { SESSION_SYNC_URL } from '@/lib/config';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import {
@@ -109,7 +108,7 @@ export function NativeRemoteEntryScreen() {
   // The hosted credential is personal. The organization-bound exchange needs a grant bound to
   // that organization, which this sign-in does not request, so refuse rather than exchange a
   // personal token for an organization grant.
-  if (MOBILE_USES_UTS && organizationId != null) {
+  if (utsUserId != null && organizationId != null) {
     return <Redirect href="/" />;
   }
   return (

@@ -233,7 +233,7 @@
     "signInCodeAccessibility": "Oturum açma kodu: {{code}}",
     "openSignInPageInBrowser": "Oturum açma sayfasını tarayıcıda aç",
     "reconnectThisAccount": "Bu hesabı yeniden bağla",
-    "reconnectWrongAccount": "Tarayıcıda aynı hesabı seç. Burada oturumun hâlâ açık.",
+    "reconnectWrongAccount": "Bu tarayıcıda başka bir Kilo hesabıyla oturum açmışsın. Tarayıcında yalnızca Kilo oturum açma sitesine ait çerezleri temizle ve tekrar dene.",
     "copySignInLink": "Oturum açma bağlantısını kopyala",
     "cancelSignIn": "Oturum açmayı iptal et",
     "startingSignIn": "Oturum açma başlatılıyor…",

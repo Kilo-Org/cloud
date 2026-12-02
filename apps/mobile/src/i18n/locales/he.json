@@ -234,7 +234,7 @@
     "signInCodeAccessibility": "קוד כניסה: {{code}}",
     "openSignInPageInBrowser": "פתיחת דף הכניסה בדפדפן",
     "reconnectThisAccount": "חיבור מחדש של החשבון הזה",
-    "reconnectWrongAccount": "בחר באותו חשבון בדפדפן. אתה עדיין מחובר כאן.",
+    "reconnectWrongAccount": "בדפדפן הזה אתה מחובר לחשבון Kilo אחר. מחק מהדפדפן רק את קובצי ה-Cookie של אתר ההתחברות של Kilo, ואז נסה שוב.",
     "copySignInLink": "העתקת קישור הכניסה",
     "cancelSignIn": "ביטול הכניסה",
     "startingSignIn": "הכניסה מתחילה…",

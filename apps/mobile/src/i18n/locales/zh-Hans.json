@@ -232,7 +232,7 @@
     "signInCodeAccessibility": "登录验证码：{{code}}",
     "openSignInPageInBrowser": "在浏览器中打开登录页面",
     "reconnectThisAccount": "重新连接此账号",
-    "reconnectWrongAccount": "请在浏览器中选择同一个账号。你在这里仍处于登录状态。",
+    "reconnectWrongAccount": "此浏览器已登录另一个 Kilo 账号。请在浏览器中仅清除 Kilo 登录网站的 Cookie，然后重试。",
     "copySignInLink": "复制登录链接",
     "cancelSignIn": "取消登录",
     "startingSignIn": "正在启动登录流程…",

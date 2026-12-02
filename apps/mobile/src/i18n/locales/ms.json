@@ -232,7 +232,7 @@
     "signInCodeAccessibility": "Kod log masuk: {{code}}",
     "openSignInPageInBrowser": "Buka halaman log masuk dalam penyemak imbas",
     "reconnectThisAccount": "Sambungkan semula akaun ini",
-    "reconnectWrongAccount": "Pilih akaun yang sama dalam penyemak imbas anda. Anda masih log masuk di sini.",
+    "reconnectWrongAccount": "Anda telah log masuk ke akaun Kilo yang lain dalam penyemak imbas ini. Padam kuki untuk laman web log masuk Kilo sahaja dalam penyemak imbas anda, kemudian cuba lagi.",
     "copySignInLink": "Salin pautan log masuk",
     "cancelSignIn": "Batalkan log masuk",
     "startingSignIn": "Memulakan log masuk…",

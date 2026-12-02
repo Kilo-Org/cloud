@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { Lock } from '@/components/ui/icons';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
@@ -49,9 +50,11 @@ export function ReconnectAccountRow() {
     <ConfigureRow
       icon={Lock}
       title={t('login.reconnectThisAccount')}
-      subtitle={t(busy ? 'login.startingSignIn' : 'login.openSignInPageInBrowser')}
+      subtitle={t('login.openSignInPageInBrowser')}
       subtitleNumberOfLines={2}
       disabled={busy}
+      accessibilityLabel={busy ? t('login.startingSignIn') : undefined}
+      trailing={<ActivityIndicator animating={busy} />}
       variant="action"
       onPress={() => {
         void reconnect();

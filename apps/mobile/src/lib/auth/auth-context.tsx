@@ -39,12 +39,15 @@ import { exchangeLegacyToken } from '@/lib/auth/exchange-legacy-token';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   IOS_BEARER_SECURE_STORE_OPTIONS,
+  isLegacyReconnectRefused,
   performRefresh,
   persistSignInCredentialsAtEpoch,
   REFRESH_MARGIN_MS,
   withRecordedRefusal,
   writeCredentials,
 } from '@/lib/auth/credentials';
+import { getRetiredLegacyRecordKey } from '@/lib/auth/legacy-retirement';
+import { PUSH_REGISTRATION_QUEUE } from '@/lib/auth/push-registration-queue';
 import {
   clearActiveToken,
   getActiveToken,
@@ -126,9 +129,12 @@ import { beginAuthenticatedOwner, markRestoredAuthenticatedOwner } from '@/lib/c
 // bootstrap read below, not settle as "nothing stored", so the retry helper —
 // not this preload — owns the failure outcome (it reports the exhausted read at
 // warning level with the stable read fingerprint).
-export const preloadedAuthToken = MOBILE_USES_UTS
+const rawPreloadedAuthToken = MOBILE_USES_UTS
   ? Promise.resolve(null)
   : readStoredValue(AUTH_TOKEN_KEY);
+export const preloadedAuthToken = rawPreloadedAuthToken.then(async token =>
+  token && (await getRetiredLegacyRecordKey()) !== null ? null : token
+);
 const preloadedRefreshToken = MOBILE_USES_UTS
   ? Promise.resolve(null)
   : readStoredValue(REFRESH_TOKEN_KEY);
@@ -320,11 +326,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // the incumbent only after the managed store proved it was absent.
           firstAttempt = undefined;
         }
-        const stored = await readStoredValueWithRetry(
-          AUTH_TOKEN_KEY,
-          undefined,
-          firstAttempt?.token
-        );
+        let stored = await readStoredValueWithRetry(AUTH_TOKEN_KEY, undefined, firstAttempt?.token);
+        if (!MOBILE_USES_UTS && stored && (await getRetiredLegacyRecordKey()) !== null) {
+          stored = null;
+        }
         const storedRefresh = MOBILE_USES_UTS
           ? null
           : await readStoredValueWithRetry(REFRESH_TOKEN_KEY, undefined, firstAttempt?.refresh);
@@ -482,7 +487,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     // and root-boundary Retry remounts must read current credentials rather than the snapshot
     // from before sign-in or a credential change.
     const preload = authPreloadAvailable
-      ? { token: preloadedAuthToken, refresh: preloadedRefreshToken }
+      ? { token: rawPreloadedAuthToken, refresh: preloadedRefreshToken }
       : undefined;
     authPreloadAvailable = false;
     void load(preload);
@@ -553,6 +558,15 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         clearActiveToken();
         // Clear behind any in-flight hint write before persisting new credentials.
         if (credential.kind === 'legacy') {
+          const retired = await getRetiredLegacyRecordKey();
+          if (retired !== null) {
+            await writeCredentials(async () => {
+              await deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
+              await deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
+              await deleteStoredValue(TOKEN_EXPIRES_AT_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
+              await deleteStoredValue(retired, IOS_BEARER_SECURE_STORE_OPTIONS);
+            });
+          }
           await deleteAccountMetadata(ACTIVE_USER_ID_KEY);
           await deleteAccountMetadata(ORGANIZATION_PERSONAL_STORAGE_KEY);
           await deleteAccountMetadata(CHAT_BACKENDS_KEY);
@@ -692,6 +706,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         sequence !== restoreSequence.current ||
         !isCurrentAuthEpoch(epoch) ||
         isSignOutActive() ||
+        isLegacyReconnectRefused(epoch) ||
         !hasReconnectLegacyOwner()
       ) {
         throw new MobileUtsError('superseded');
@@ -717,40 +732,46 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (!incumbent) {
         throw new MobileUtsError('superseded');
       }
-      const { userId, revokeIncumbent } = await verifyReconnectAccount(
+      const { userId, revokeIncumbent, unregisterIncumbentPush } = await verifyReconnectAccount(
         incumbent.token,
         candidate,
         signal
       );
       const store = await import('@/lib/auth/uts-session');
       await chainSave('auth-transition', async () => {
-        await store.persistReconnectedMobileGrant(candidate, userId, () => {
-          assertIncumbent();
-          if (getActiveToken()?.token !== incumbent.token) {
-            throw new MobileUtsError('superseded');
-          }
-        });
-        transition.committed = true;
-        bumpAuthEpoch();
-        beginAuthenticatedOwner();
-        clearActiveToken();
-        queryClient.clear();
-        store.publishMobileGrant(candidate, currentAuthEpoch());
-        setCurrentDeepLinkUserId(userId);
-        setAuthEpoch(currentAuthEpoch());
-        setToken(undefined);
-        setUtsUserId(userId);
-        setBlockedAccountExplanation(null);
+        await chainSave(PUSH_REGISTRATION_QUEUE, async () => {
+          await store.persistReconnectedMobileGrant(candidate, userId, {
+            prepare: unregisterIncumbentPush,
+            assertIncumbent: () => {
+              assertIncumbent();
+              if (getActiveToken()?.token !== incumbent.token) {
+                throw new MobileUtsError('superseded');
+              }
+            },
+          });
+          transition.committed = true;
+          bumpAuthEpoch();
+          beginAuthenticatedOwner();
+          clearActiveToken();
+          writeSignedOutSnapshotAndEnd();
+          queryClient.clear();
+          store.publishMobileGrant(candidate, currentAuthEpoch());
+          setCurrentDeepLinkUserId(userId);
+          setAuthEpoch(currentAuthEpoch());
+          setToken(undefined);
+          setUtsUserId(userId);
+          setBlockedAccountExplanation(null);
 
-        // Only the verified incumbent's device session may be revoked. The
-        // managed record already prevents legacy restore even if cleanup fails.
-        void revokeIncumbent().catch(() => undefined);
-        await writeCredentials(async () => {
-          await Promise.allSettled([
-            deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
-            deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
-            deleteStoredValue(TOKEN_EXPIRES_AT_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
-          ]);
+          // Only the verified incumbent's device session may be revoked. The
+          // managed record already prevents legacy restore even if cleanup fails.
+          void revokeIncumbent().catch(() => undefined);
+          await writeCredentials(async () => {
+            await Promise.allSettled([
+              deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
+              deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
+              deleteStoredValue(TOKEN_EXPIRES_AT_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
+            ]);
+          });
         });
       });
     } finally {

@@ -232,7 +232,7 @@
     "signInCodeAccessibility": "サインインコード：{{code}}",
     "openSignInPageInBrowser": "ブラウザーでサインインページを開く",
     "reconnectThisAccount": "このアカウントを再接続する",
-    "reconnectWrongAccount": "ブラウザーで同じアカウントを選択してください。こちらでは引き続きサインインしています。",
+    "reconnectWrongAccount": "このブラウザーでは、別のKiloアカウントにサインインしています。ブラウザーでKiloのサインインサイトのCookieを削除してから、もう一度お試しください。",
     "copySignInLink": "サインインリンクをコピー",
     "cancelSignIn": "サインインをキャンセル",
     "startingSignIn": "サインインを開始中…",

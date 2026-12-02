@@ -235,7 +235,7 @@
     "signInCodeAccessibility": "Kod logowania: {{code}}",
     "openSignInPageInBrowser": "Otwórz stronę logowania w przeglądarce",
     "reconnectThisAccount": "Połącz ponownie to konto",
-    "reconnectWrongAccount": "Wybierz to samo konto w przeglądarce. Nadal masz tu aktywną sesję.",
+    "reconnectWrongAccount": "W tej przeglądarce jesteś zalogowany na inne konto Kilo. Usuń w przeglądarce pliki cookie tylko witryny logowania Kilo, a następnie spróbuj ponownie.",
     "copySignInLink": "Skopiuj link do logowania",
     "cancelSignIn": "Anuluj logowanie",
     "startingSignIn": "Rozpoczynanie logowania…",

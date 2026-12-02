@@ -15,11 +15,13 @@ import {
 import { deleteStoredValue, writeStoredValue } from '@/lib/auth/secure-store-value';
 import {
   hasReconnectLegacyOwner,
+  getActiveToken,
   isSignOutTeardownActive,
   setActiveToken,
 } from '@/lib/auth/token-owner';
 import { sendRefreshRequest } from '@/lib/auth/refresh-request';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
+import { getRetiredLegacyRecordKey } from '@/lib/auth/legacy-retirement';
 import { chainSave } from '@/lib/hooks/save-chain';
 import { isProtectedDataAvailable } from '@/lib/protected-data';
 import { AUTH_TOKEN_KEY, REFRESH_TOKEN_KEY, TOKEN_EXPIRES_AT_KEY } from '@/lib/storage-keys';
@@ -126,6 +128,12 @@ export type RefreshOutcome =
  * sign-in or sign-out moves the epoch, which retires the record.
  */
 let recordedRefusal: RefreshRefused | null = null;
+
+let reconnectRefusedEpoch: number | undefined = undefined;
+
+export function isLegacyReconnectRefused(epoch: number): boolean {
+  return reconnectRefusedEpoch === epoch;
+}
 
 /**
  * The outcome a handler that ends sessions acts on: an `unreadable` refresh in
@@ -409,6 +417,16 @@ async function doRefresh(): Promise<RefreshOutcome> {
       return { kind: 'unreadable' };
     }
 
+    if (
+      !MOBILE_USES_UTS &&
+      getActiveToken() === null &&
+      (await getRetiredLegacyRecordKey()) !== null
+    ) {
+      return { kind: 'unreadable' };
+    }
+    if (superseded()) {
+      return { kind: 'superseded' };
+    }
     // Bound the whole exchange — the request and its body — at the control-plane
     // deadline, so a hung backend can never leave the refresh (or a sign-out
     // queueing behind its credential write) waiting forever, and an abandoned
@@ -475,6 +493,9 @@ async function doRefresh(): Promise<RefreshOutcome> {
         body: refusalBody,
       });
       if (classified.kind === 'terminal') {
+        if (hasReconnectLegacyOwner()) {
+          reconnectRefusedEpoch = sessionVersion;
+        }
         // Report before the awaited clear: this refusal belongs to the epoch
         // that was current when it was classified, and a sign-in that bumps
         // the epoch while the credential deletion is pending must not have its

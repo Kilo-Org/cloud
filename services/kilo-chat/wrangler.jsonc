@@ -119,9 +119,7 @@
         "R2_BUCKET_NAME": "kilo-chat-media",
         "KEY_PREFIX": "",
       },
-      "r2_buckets": [
-        { "binding": "MEDIA_BUCKET", "bucket_name": "kilo-chat-media", "remote": true },
-      ],
+      "r2_buckets": [{ "binding": "MEDIA_BUCKET", "bucket_name": "kilo-chat-media" }],
       "durable_objects": {
         "bindings": [
           { "name": "CONVERSATION_DO", "class_name": "ConversationDO" },
@@ -137,6 +135,12 @@
         },
       ],
       "services": [
+        {
+          "binding": "STS",
+          "service": "sts-local",
+          "entrypoint": "SecretsBroker",
+          "props": { "caller": "kilo-chat-local" },
+        },
         { "binding": "KILOCLAW", "service": "kiloclaw" },
         { "binding": "EVENT_SERVICE", "service": "event-service" },
         {

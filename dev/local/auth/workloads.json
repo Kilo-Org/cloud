@@ -40,7 +40,16 @@
     ],
     "scopes": []
   },
-  "kilo-chat-local": { "secrets": [], "scopes": [] },
+  "kilo-chat-local": {
+    "secrets": [
+      "NEXTAUTH_SECRET",
+      "GATEWAY_TOKEN_SECRET",
+      "R2_ACCESS_KEY_ID",
+      "R2_SECRET_ACCESS_KEY",
+      "INTERNAL_API_SECRET"
+    ],
+    "scopes": []
+  },
   "kilo-mcp": { "secrets": [], "scopes": ["uts:token-exchange"] },
   "kiloclaw-billing": { "secrets": [], "scopes": [] },
   "security-auto-analysis": { "secrets": [], "scopes": ["web:security-notifications.lifecycle"] },

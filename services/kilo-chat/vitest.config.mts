@@ -1,5 +1,11 @@
 import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
 import { defineConfig } from 'vitest/config';
+import { testStsWorker } from '../sts/test/worker-bundle-fixture';
+
+const sts = testStsWorker('kilo-chat', {
+  R2_ACCESS_KEY_ID: 'AKIA-TEST',
+  R2_SECRET_ACCESS_KEY: 'SECRET-TEST',
+});
 
 // Self-referencing symbol: miniflare resolves this to the current (runner) worker,
 // letting the destroy-sandbox test call the RPC method on our own entrypoint.
@@ -18,12 +24,14 @@ export default defineConfig({
         // support RPC and cause intermittent workerd "Failed to get handler
         // to worker" errors.
         serviceBindings: {
+          ...sts.serviceBindings,
           KILOCLAW: 'kiloclaw-stub',
           EVENT_SERVICE: 'event-service-stub',
           NOTIFICATIONS: 'notifications-stub',
           KILO_CHAT_SELF: kCurrentWorker,
         },
         workers: [
+          ...sts.workers,
           {
             name: 'kiloclaw-stub',
             modules: true,

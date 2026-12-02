@@ -102,7 +102,10 @@ type AccountTokenTarget =
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
-  | { scope: 'cloud-agent-next:sessions.read'; org?: never }
+  | {
+      scope: 'cloud-agent-next:sessions.read' | 'cloud-agent-next:pending-interactions.read';
+      org?: never;
+    }
   | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never };
 
 export type KiloWebClient = {
@@ -399,6 +402,7 @@ export function createKiloWebClient(config: {
             resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
             break;
           case 'cloud-agent-next:sessions.read':
+          case 'cloud-agent-next:pending-interactions.read':
             resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
             break;
           case USER_DATA_EXPORT_DOWNLOAD_SCOPE:

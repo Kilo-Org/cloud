@@ -2,7 +2,6 @@ import type {
   AutoRouter,
   BenchmarkKind,
   BenchmarkModelSummary,
-  BenchmarkProfileFailureClass,
   BenchmarkProfileStatus,
   BenchmarkRegistryFailedEntry,
   BenchmarkRun,

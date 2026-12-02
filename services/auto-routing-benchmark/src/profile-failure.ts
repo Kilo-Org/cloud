@@ -204,7 +204,9 @@ export function parseProfileState(row: ProfileStateRow): ProfileState {
       ? {
           failureClass: parseFailureClass(row.failure_class),
           attempts:
-            row.status === 'unavailable' ? Math.max(row.failure_attempts, 1) : row.failure_attempts,
+            row.status === 'failed' && row.failure_class === 'server_misconfigured'
+              ? row.failure_attempts
+              : Math.max(row.failure_attempts, 1),
           firstFailedAt: row.first_failed_at ?? lastFailedAt,
         }
       : null;

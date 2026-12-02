@@ -509,7 +509,7 @@ export async function settleProfileRunAttempts(
             .update(benchmarkProfiles)
             .set({
               status: 'failed',
-              failure_class: attempt.failure.failureClass,
+              failure_class: 'server_misconfigured',
               failure_reason: attempt.failure.reason.slice(
                 0,
                 BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH
@@ -558,6 +558,7 @@ export async function settleProfileRunAttempts(
           .set({
             ...profileFailureResetAssignments,
             ...profileFailureAssignments(attempt.failure, nowIso, 0),
+            ...(attempt.gatewayMisconfigured ? { failure_class: 'server_misconfigured' } : {}),
           })
           .where(ownedProfile())
       );

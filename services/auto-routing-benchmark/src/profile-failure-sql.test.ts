@@ -751,7 +751,7 @@ describe('settled run classification (production migrations and real SQLite)', (
       {
         model: 'lane/configuration',
         status: 'failed',
-        failure_class: 'unknown',
+        failure_class: 'server_misconfigured',
         failure_attempts: previousAttempts,
         model_failure_attempts: previousAttempts,
       },
@@ -795,6 +795,7 @@ describe('settled run classification (production migrations and real SQLite)', (
     });
     expect(failed.find(row => row.model === 'lane/configuration')?.failure).toMatchObject({
       kind: 'retryable',
+      failureClass: 'unknown',
       attempts: previousAttempts,
       reason: 'The benchmark Gateway receiver is misconfigured.',
     });

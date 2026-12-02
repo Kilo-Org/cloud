@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { readGmailPushSecret } from './secrets';
+import { kiloclawAuth, type KiloClawAuth } from './kiloclaw-auth';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const MAX_RETRIES = 6;
@@ -25,7 +25,7 @@ async function reportHistoryId(
   userId: string,
   pubSubBody: string,
   env: AppEnv,
-  internalSecret: string
+  auth: KiloClawAuth
 ): Promise<void> {
   try {
     const envelope = PubSubEnvelopeSchema.safeParse(JSON.parse(pubSubBody));
@@ -37,9 +37,10 @@ async function reportHistoryId(
     const res = await env.KILOCLAW.fetch(
       new Request('https://kiloclaw/api/platform/gmail-history-id', {
         method: 'POST',
+        redirect: auth.redirect,
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': internalSecret,
+          ...auth.headers,
         },
         body: JSON.stringify({ userId, historyId: decoded.data.historyId }),
       })
@@ -101,13 +102,12 @@ async function processMessage(
   }
 
   try {
-    const internalSecret = await readGmailPushSecret(env, 'INTERNAL_API_SECRET', ctx);
+    const auth = await kiloclawAuth(env, ctx);
+    if (!auth) throw new Error('KiloClaw authentication unavailable');
 
     // Look up machine status via service binding
     const statusRes = await env.KILOCLAW.fetch(
-      new Request(`https://kiloclaw/api/platform/status?userId=${encodeURIComponent(userId)}`, {
-        headers: { 'x-internal-api-key': internalSecret },
-      })
+      new Request(`https://kiloclaw/api/platform/status?userId=${encodeURIComponent(userId)}`, auth)
     );
 
     if (!statusRes.ok) {
@@ -142,7 +142,7 @@ async function processMessage(
     const tokenRes = await env.KILOCLAW.fetch(
       new Request(
         `https://kiloclaw/api/platform/gateway-token?userId=${encodeURIComponent(userId)}`,
-        { headers: { 'x-internal-api-key': internalSecret } }
+        auth
       )
     );
 
@@ -171,7 +171,7 @@ async function processMessage(
 
     if (controllerRes.ok) {
       message.ack();
-      await reportHistoryId(userId, pubSubBody, env, internalSecret);
+      await reportHistoryId(userId, pubSubBody, env, auth);
       return;
     }
 

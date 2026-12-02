@@ -3,7 +3,8 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import type { HonoContext } from '../types';
 import { validateOidcToken } from '../auth/oidc';
-import { readGmailPushSecret, secretsSource } from '../secrets';
+import { kiloclawAuth } from '../kiloclaw-auth';
+import { secretsSource } from '../secrets';
 
 const PubSubMessageIdSchema = z.looseObject({
   message: z.looseObject({
@@ -31,7 +32,7 @@ function requestContext(c: {
 // Return 200 to Pub/Sub — a non-2xx would cause redelivery, but we handle
 // retries ourselves via the CF Queue consumer with custom exponential backoff.
 // Returning 200 on auth failures, bad payloads, etc. just means "stop retrying".
-// The one exception is KiloClaw refusing the STS-served key, below.
+// Retry when KiloClaw authentication is unavailable so the push is not lost during rollout.
 pushRoute.post('/user/:userId', async c => {
   const userId = c.req.param('userId');
 
@@ -39,20 +40,21 @@ pushRoute.post('/user/:userId', async c => {
   // This prevents cross-project forgery: an attacker with their own GCP project
   // can get Google-signed tokens with a matching audience, but not with the
   // victim's service account email.
-  const internalSecret = await readGmailPushSecret(c.env, 'INTERNAL_API_SECRET', requestContext(c));
+  const auth = await kiloclawAuth(c.env, requestContext(c));
+  if (!auth) return c.json({ ok: false }, 503);
   const emailRes = await c.env.KILOCLAW.fetch(
     new Request(
       `https://kiloclaw/api/platform/gmail-oidc-email?userId=${encodeURIComponent(userId)}`,
-      { headers: { 'x-internal-api-key': internalSecret } }
+      auth
     )
   );
 
   if (!emailRes.ok) {
     console.error(`[gmail-push] OIDC email lookup failed for user ${userId}: ${emailRes.status}`);
-    // KiloClaw answers 403 to a key it does not hold. In production that is the STS bundle's key,
-    // so answer non-2xx and let Pub/Sub redeliver the push instead of dropping it; the read never
-    // falls back to the Secrets Store. Every other lookup failure is still acknowledged.
-    if (emailRes.status === 403 && secretsSource(c.env) === 'sts') {
+    const retryAuthFailure = auth.mode === 'sts'
+      ? [401, 403, 503].includes(emailRes.status)
+      : emailRes.status === 403 && secretsSource(c.env) === 'sts';
+    if (retryAuthFailure) {
       return c.json({ ok: false }, 503);
     }
     return c.json({ ok: true }, 200);

@@ -1,4 +1,5 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
 import type { GmailPushIdempotency } from './idempotency';
 
 export interface GmailPushQueueMessage {
@@ -13,9 +14,8 @@ export interface GmailPushQueueMessage {
 export type AppEnv = Env & {
   GMAIL_PUSH_QUEUE: Queue<GmailPushQueueMessage>;
   IDEMPOTENCY: DurableObjectNamespace<GmailPushIdempotency>;
-  // `wrangler types` has not run for the SecretsBroker binding yet; this is its RPC shape
-  // (packages/secrets-client `BundleBinding`). Absent until the binding deploys.
-  STS?: BundleBinding;
+  STS?: BundleBinding & MintBinding;
+  KILOCLAW_SENDER_AUTH?: string;
   WORKER_ENV?: string;
 };
 

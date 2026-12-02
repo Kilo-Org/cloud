@@ -1,4 +1,5 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
 
 export type InboundEmailQueueMessage = {
   instanceId: string;
@@ -13,8 +14,7 @@ export type InboundEmailQueueMessage = {
 
 export type AppEnv = Env & {
   INBOUND_EMAIL_QUEUE: Queue<InboundEmailQueueMessage>;
-  // worker-configuration.d.ts predates the SecretsBroker binding and WORKER_ENV; this is the
-  // binding's RPC shape (packages/secrets-client `BundleBinding`).
-  STS?: BundleBinding;
+  STS?: BundleBinding & MintBinding;
+  KILOCLAW_SENDER_AUTH?: string;
   WORKER_ENV?: string;
 };

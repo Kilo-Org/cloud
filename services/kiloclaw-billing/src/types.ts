@@ -1,3 +1,6 @@
+import type { BundleBinding } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
+
 export const BILLING_HOURLY_CRON = '0 * * * *';
 export const INSTANCE_DESTRUCTION_QUARTER_HOURLY_CRON = '5,20,35,50 * * * *';
 
@@ -194,6 +197,8 @@ export type BillingWorkerEnv = {
   HYPERDRIVE: { connectionString: string };
   LIFECYCLE_QUEUE: Queue<LifecycleProducerQueueMessage>;
   KILOCLAW: ServiceFetcher;
+  STS?: BundleBinding & MintBinding;
+  KILOCLAW_SENDER_AUTH?: string;
   KILOCODE_BACKEND_BASE_URL: string;
   STRIPE_KILOCLAW_2026_03_19_STANDARD_INTRO_PRICE_ID: string;
   STRIPE_KILOCLAW_2026_03_19_STANDARD_PRICE_ID: string;

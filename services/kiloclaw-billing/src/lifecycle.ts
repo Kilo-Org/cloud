@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { addMonths, format } from 'date-fns';
+import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
 
 import type { WorkerDb } from '@kilocode/db';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
@@ -1053,17 +1054,25 @@ async function requestKiloClaw<T>(
   env: BillingWorkerEnv,
   context: SweepExecutionContext,
   path: string,
-  init?: RequestInit,
+  init: Pick<RequestInit, 'method' | 'body'>,
   entityFields: BillingEntityFields = {},
   options: { handledErrorStatuses?: readonly number[] } = {}
 ): Promise<T> {
-  const internalApiSecret = await readKiloclawBillingSecret(
-    env,
-    'INTERNAL_API_SECRET',
-    context.ctx
-  );
-  if (!internalApiSecret) {
-    throw new Error('INTERNAL_API_SECRET is not configured');
+  const mode = senderAuth(env.KILOCLAW_SENDER_AUTH);
+  if (!mode) throw new Error('Invalid KiloClaw sender auth mode');
+  const headers = new Headers({ 'content-type': 'application/json' });
+  if (mode === 'sts') {
+    const result = await readStsToken(
+      env.STS,
+      { audience: 'kiloclaw', scope: 'kiloclaw:billing.lifecycle' },
+      context.ctx
+    );
+    if (result.kind !== 'token') throw new Error(`KiloClaw token unavailable: ${result.reason}`);
+    headers.set('authorization', `Bearer ${result.token}`);
+  } else {
+    const internalApiSecret = await readKiloclawBillingSecret(env, 'INTERNAL_API_SECRET', context.ctx);
+    if (!internalApiSecret) throw new Error('INTERNAL_API_SECRET is not configured');
+    headers.set('x-internal-api-key', internalApiSecret);
   }
 
   const billingCallId = crypto.randomUUID();
@@ -1082,9 +1091,6 @@ async function requestKiloClaw<T>(
       },
     },
     async () => {
-      const headers = new Headers(init?.headers);
-      headers.set('content-type', 'application/json');
-      headers.set('x-internal-api-key', internalApiSecret);
       const correlationHeaders = createBillingCorrelationHeaders(callContext);
       for (const key of Object.keys(correlationHeaders)) {
         const value = correlationHeaders[key];
@@ -1094,6 +1100,7 @@ async function requestKiloClaw<T>(
       const response = await env.KILOCLAW.fetch(
         new Request(`https://kiloclaw${path}`, {
           ...init,
+          redirect: mode === 'sts' ? 'manual' : 'follow',
           headers,
         })
       );
@@ -1107,7 +1114,7 @@ async function requestKiloClaw<T>(
           log('error', 'Kiloclaw platform call failed', {
             event: 'downstream_call',
             outcome: 'failed',
-            action: init?.method ?? 'GET',
+            action: init.method,
             path,
             statusCode: response.status,
             durationMs,

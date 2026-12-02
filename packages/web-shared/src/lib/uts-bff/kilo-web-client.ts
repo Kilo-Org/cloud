@@ -1,5 +1,7 @@
 import 'server-only';
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_DEV_FIXTURES_WRITE_SCOPE,
   BrowserSessionEndSchema,
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
@@ -114,6 +116,8 @@ type AccountTokenTarget =
         | 'session-ingest:sessions.share';
       org?: never;
     }
+  | { scope: 'session-sync:grants.exchange'; org?: string }
+  | { scope: typeof KILO_API_DEV_FIXTURES_WRITE_SCOPE; org?: never }
   /** One tenant's allocation offers; the grant names that organization and only that one. */
   | { scope: 'cloud-agent-next:allocation-offers.read'; org: string }
   | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never }
@@ -385,6 +389,18 @@ export function createKiloWebClient(config: {
         case 'session-ingest:sessions.read':
         case 'session-ingest:sessions.share':
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
+          break;
+        case 'session-sync:grants.exchange':
+          resource =
+            config.environment === 'development'
+              ? resourceOriginOf(config.environment, 'session-sync')
+              : null;
+          break;
+        case KILO_API_DEV_FIXTURES_WRITE_SCOPE:
+          resource =
+            config.environment === 'development'
+              ? resourceOriginOf(config.environment, KILO_API_AUDIENCE)
+              : null;
           break;
         case USER_DATA_EXPORT_DOWNLOAD_SCOPE:
           resource = resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE);

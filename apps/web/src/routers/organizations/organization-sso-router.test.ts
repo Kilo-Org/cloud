@@ -38,6 +38,7 @@ import { createOrganization } from '@kilocode/web-shared/lib/organizations/organ
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { planSsoAuthorityEffect } from '@/lib/organizations/held-sso-mutation';
 
 const { mockWorkOSInstance } = jest.requireMock('@workos-inc/node') as {
   mockWorkOSInstance: {
@@ -720,5 +721,56 @@ describe('organization SSO router', () => {
       await expect(readSsoDomain(target.id)).resolves.toBeNull();
       await expect(readDomainAudits(target.id)).resolves.toEqual([]);
     });
+  });
+});
+
+describe('held SSO provider plan', () => {
+  const actor = 'user:fixture';
+
+  test('refuses a provider that no longer matches the durable binding', () => {
+    expect(() =>
+      planSsoAuthorityEffect({
+        mode: 'policy',
+        actor,
+        targetDomain: null,
+        durableProvider: 'org_old',
+        observed: { id: 'org_new', connectionIds: ['conn_new'], verifiedDomains: [] },
+      })
+    ).toThrow('SSO changes are paused');
+  });
+
+  test('releases a domain-only configuration from the durable predecessor', () => {
+    expect(
+      planSsoAuthorityEffect({
+        mode: 'delete',
+        actor,
+        targetDomain: null,
+        durableProvider: 'org_gone',
+        observed: null,
+      })
+    ).toEqual({
+      localRelease: true,
+      providerPredecessor: 'org_gone',
+      effect: {
+        kind: 'sync',
+        actor,
+        workos_organization_id: 'org_gone',
+        workos_connection_ids: [],
+        verified_domains: [],
+        enforcement: 'off',
+      },
+    });
+  });
+
+  test('refuses a delete with neither a live provider nor a durable mapping', () => {
+    expect(() =>
+      planSsoAuthorityEffect({
+        mode: 'delete',
+        actor,
+        targetDomain: null,
+        durableProvider: null,
+        observed: null,
+      })
+    ).toThrow('SSO changes are paused');
   });
 });

@@ -22,6 +22,80 @@ type SsoMutation<Result> = {
   apply: (tx: DrizzleTransaction) => Promise<Result>;
 };
 
+type SsoProviderPlan = {
+  effect: OrganizationAuthorityEffect;
+  providerPredecessor: string | null;
+  localRelease: boolean;
+};
+
+/**
+ * Decides the receiver effect from one provider observation and the durable
+ * binding it must match. Pure so the refusal and release shapes are testable
+ * without a provider.
+ */
+export function planSsoAuthorityEffect(input: {
+  mode: 'policy' | 'bootstrap' | 'delete';
+  actor: string;
+  targetDomain: string | null;
+  durableProvider: string | null;
+  observed: WorkosAuthority | null;
+  externalId?: string;
+}): SsoProviderPlan {
+  const { mode, actor, targetDomain, durableProvider, observed } = input;
+  // A domain-only delete releases the recorded Web domain after its WorkOS
+  // organization is already gone; the durable predecessor mapping is the exact
+  // provider that was settled, so the local release is still tied to it.
+  const localRelease = mode === 'delete' && !observed && durableProvider !== null;
+  if (mode !== 'bootstrap' && !observed && !localRelease) {
+    throw new WebOrganizationAuthorityHoldUnavailable();
+  }
+  // A provider delete/recreate that settled after the observation would carry a
+  // different WorkOS organization into an older source version.
+  if (observed && durableProvider !== null && observed.id !== durableProvider) {
+    throw new WebOrganizationAuthorityHoldUnavailable();
+  }
+  if (input.externalId !== undefined && observed?.id !== input.externalId) {
+    throw new WebOrganizationAuthorityHoldUnavailable();
+  }
+  if (targetDomain && !observed?.verifiedDomains.includes(targetDomain)) {
+    throw new TRPCError({
+      code: 'PRECONDITION_FAILED',
+      message: 'Verify the SSO domain before changing sign-in.',
+    });
+  }
+  if (mode === 'bootstrap') {
+    return { effect: { kind: 'bootstrap', actor }, providerPredecessor: null, localRelease };
+  }
+  if (localRelease) {
+    if (!durableProvider) throw new WebOrganizationAuthorityHoldUnavailable();
+    return {
+      effect: {
+        kind: 'sync',
+        actor,
+        workos_organization_id: durableProvider,
+        workos_connection_ids: [],
+        verified_domains: [],
+        enforcement: 'off',
+      },
+      providerPredecessor: durableProvider,
+      localRelease,
+    };
+  }
+  if (!observed) throw new WebOrganizationAuthorityHoldUnavailable();
+  return {
+    effect: {
+      kind: 'sync',
+      actor,
+      workos_organization_id: observed.id,
+      workos_connection_ids: mode === 'delete' ? [] : observed.connectionIds,
+      verified_domains: targetDomain ? [targetDomain] : [],
+      enforcement: mode === 'delete' ? 'off' : targetDomain ? 'required' : 'optional',
+    },
+    providerPredecessor: observed.id,
+    localRelease,
+  };
+}
+
 export async function runHeldSsoMutation<Result>(input: SsoMutation<Result>) {
   try {
     // The provider observation is only meaningful for one source version and one
@@ -33,49 +107,15 @@ export async function runHeldSsoMutation<Result>(input: SsoMutation<Result>) {
     const durableProvider = binding.workosOrganizationId;
 
     let observed = input.mode === 'bootstrap' ? null : await lookupSso(input.organizationId);
-    // A domain-only delete releases the recorded Web domain after its WorkOS
-    // organization is already gone; the durable predecessor mapping is the exact
-    // provider that was settled, so the local release is still tied to it.
-    const localRelease = input.mode === 'delete' && !observed && durableProvider !== null;
-    if (input.mode !== 'bootstrap' && !observed && !localRelease)
-      throw new WebOrganizationAuthorityHoldUnavailable();
-    if (observed && durableProvider !== null && observed.id !== durableProvider) {
-      throw new WebOrganizationAuthorityHoldUnavailable();
-    }
-    if (input.externalId !== undefined && observed?.id !== input.externalId) {
-      throw new WebOrganizationAuthorityHoldUnavailable();
-    }
-    const providerPredecessor = observed?.id ?? durableProvider;
-    if (input.targetDomain && !observed?.verifiedDomains.includes(input.targetDomain)) {
-      throw new TRPCError({
-        code: 'PRECONDITION_FAILED',
-        message: 'Verify the SSO domain before changing sign-in.',
-      });
-    }
-    let effect: OrganizationAuthorityEffect;
-    if (input.mode === 'bootstrap') {
-      effect = { kind: 'bootstrap', actor: input.actor };
-    } else if (localRelease) {
-      if (!durableProvider) throw new WebOrganizationAuthorityHoldUnavailable();
-      effect = {
-        kind: 'sync',
-        actor: input.actor,
-        workos_organization_id: durableProvider,
-        workos_connection_ids: [],
-        verified_domains: [],
-        enforcement: 'off',
-      };
-    } else {
-      if (!observed) throw new WebOrganizationAuthorityHoldUnavailable();
-      effect = {
-        kind: 'sync',
-        actor: input.actor,
-        workos_organization_id: observed.id,
-        workos_connection_ids: input.mode === 'delete' ? [] : observed.connectionIds,
-        verified_domains: input.targetDomain ? [input.targetDomain] : [],
-        enforcement: input.mode === 'delete' ? 'off' : input.targetDomain ? 'required' : 'optional',
-      };
-    }
+    const planned = planSsoAuthorityEffect({
+      mode: input.mode,
+      actor: input.actor,
+      targetDomain: input.targetDomain,
+      durableProvider,
+      observed,
+      externalId: input.externalId,
+    });
+    const { effect, providerPredecessor, localRelease } = planned;
     return await runHeldWebAuthorityMutation({
       organizationId: input.organizationId,
       async plan(tx) {

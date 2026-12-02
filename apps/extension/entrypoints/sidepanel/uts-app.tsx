@@ -129,6 +129,10 @@ const endedState = (status: UtsSessionStatus): AccountState => {
   }
 };
 
+type OwnerRead =
+  | { readonly kind: 'grant'; readonly owner: AccountGrant | null }
+  | { readonly kind: 'unreadable' };
+
 const signedInGrantId = (state: ViewState): string =>
   state.kind === 'signedIn' ? state.grant.grantId : '';
 
@@ -456,14 +460,14 @@ export function UtsApp({
       }
 
       const ownerRead = await readOwner(storage).then(
-        (owner): { ok: true; owner: AccountGrant | null } => ({ ok: true, owner }),
-        (): { ok: false } => ({ ok: false })
+        (owner): OwnerRead => ({ kind: 'grant', owner }),
+        (): OwnerRead => ({ kind: 'unreadable' })
       );
-      if (!ownerRead.ok) {
+      if (ownerRead.kind === 'unreadable') {
         update({ canSignOut: true, kind: 'unavailable' });
         return;
       }
-      const { owner: storedOwner } = ownerRead;
+      const storedOwner = ownerRead.owner;
       const hadGrant = previous.kind === 'signedIn' || storedOwner !== null;
       const reason: CleanupReason =
         status.kind === 'signedOut' && status.reason === 'expired' ? 'expired' : 'absent';

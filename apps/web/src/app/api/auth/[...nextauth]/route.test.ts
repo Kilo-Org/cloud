@@ -341,6 +341,11 @@ test('a non-serving deployment only parks a fresh verified email callback on the
 });
 
 describe('POST /api/auth/[...nextauth]', () => {
+  beforeEach(() => {
+    // A one-shot implementation left by an earlier route test must never answer this delegation.
+    mockNextAuthHttpHandler.mockReset();
+  });
+
   test.each(['email', 'passkey'])('delegates credentials callback %s unchanged', async provider => {
     const request = new NextRequest(`https://app.kilo.ai/api/auth/callback/${provider}`, {
       method: 'POST',

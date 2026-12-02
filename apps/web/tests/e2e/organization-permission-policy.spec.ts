@@ -1,6 +1,7 @@
 import { expect, test } from '@chromatic-com/playwright';
 import type { Browser, BrowserContext, Locator, Page, TestInfo } from '@playwright/test';
 import type { PermissionPolicyExecutionOs } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { permissionPolicyTest } from './organization-permission-policy-fixture';
 
@@ -17,6 +18,17 @@ test.describe('organization permission policy API', () => {
     expect(response.status()).toBe(401);
     expect(response.headers()['cache-control']).toBe('private, no-store');
     expect(response.headers().etag).toBeUndefined();
+  });
+});
+
+test.describe('profile client context API', () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test('requires authentication for opt-in client context', async ({ request }) => {
+    const response = await request.get('/api/profile?client_context=v1', { maxRedirects: 0 });
+
+    expect(response.status()).toBe(401);
+    expect(response.headers()['cache-control']).toBe('private, no-store');
   });
 });
 
@@ -144,6 +156,7 @@ async function createNamedPolicy(
         disable_telemetry: z.boolean().optional(),
         hide_session_dollar_values: z.boolean().optional(),
         disable_client_byok: z.boolean().optional(),
+        restrict_to_organization: z.boolean().optional(),
       })
       .strict()
       .parse(document);
@@ -152,6 +165,7 @@ async function createNamedPolicy(
       ['Disable telemetry', flags.disable_telemetry],
       ['Hide session costs', flags.hide_session_dollar_values],
       ['Disable client BYOK', flags.disable_client_byok],
+      ['Block other organizations and personal profiles', flags.restrict_to_organization],
     ] as const) {
       await drawer.getByRole('checkbox', { name: new RegExp(`^${label}`) }).setChecked(!!checked);
     }
@@ -192,10 +206,15 @@ async function expectPolicyAttachments(
     .toEqual(attachmentKeys(expected));
 }
 
+type PolicyRequestOptions = { etag?: string; encoding?: 'identity' | 'br' };
+
 type MemberPolicyClient = {
   context: BrowserContext;
   contextPage: Page;
-  getPolicy: (os?: PermissionPolicyExecutionOs, etag?: string) => Promise<Response>;
+  getPolicy: (
+    os?: PermissionPolicyExecutionOs,
+    options?: PolicyRequestOptions
+  ) => Promise<Response>;
 };
 
 async function createMemberPolicyClient(params: {
@@ -226,10 +245,13 @@ async function createMemberPolicyClient(params: {
   expect(credential.status).toBe(200);
   const { token } = z.object({ token: z.string().min(1) }).parse(await credential.json());
 
-  function getPolicy(os?: PermissionPolicyExecutionOs, etag?: string) {
+  function getPolicy(
+    os?: PermissionPolicyExecutionOs,
+    { etag, encoding = 'br' }: PolicyRequestOptions = {}
+  ) {
     const url = new URL('policy/permission', organizationApi);
     if (os) url.searchParams.set('os', os);
-    const headers = new Headers({ Authorization: `Bearer ${token}` });
+    const headers = new Headers({ Authorization: `Bearer ${token}`, 'Accept-Encoding': encoding });
     if (etag) headers.set('If-None-Match', etag);
     return fetch(url, {
       headers,
@@ -241,6 +263,44 @@ async function createMemberPolicyClient(params: {
   return { context, contextPage, getPolicy };
 }
 
+function expectPolicyResponseHeaders(response: Response) {
+  expect(response.status).toBe(200);
+  expect(response.headers.get('cache-control')).toBe('private, no-store, no-transform');
+  expect(response.headers.get('content-type')).toBe('application/vnd.kilo.permission-policy+json');
+  expect(response.headers.get('content-encoding')).toBeNull();
+  return z
+    .string()
+    .regex(/^"[^"]+"$/)
+    .parse(response.headers.get('etag'));
+}
+
+async function expectPolicyNotModified(response: Response, etag: string) {
+  expect(response.status).toBe(304);
+  expect(response.headers.get('etag')).toBe(etag);
+  expect(response.headers.get('cache-control')).toBe('private, no-store, no-transform');
+  expect(response.headers.get('content-encoding')).toBeNull();
+  expect((await response.arrayBuffer()).byteLength).toBe(0);
+}
+
+async function expectPolicyRevalidation(client: MemberPolicyClient, brEtag: string) {
+  const identity = await client.getPolicy('linux', { encoding: 'identity' });
+  expect(expectPolicyResponseHeaders(identity)).toBe(brEtag);
+  await identity.arrayBuffer();
+
+  for (const encoding of ['identity', 'br'] as const) {
+    await expectPolicyNotModified(
+      await client.getPolicy('linux', { etag: brEtag, encoding }),
+      brEtag
+    );
+  }
+
+  for (const etag of [`W/${brEtag}`, '"different-permission-policy"']) {
+    const response = await client.getPolicy('linux', { etag, encoding: 'br' });
+    expect(expectPolicyResponseHeaders(response)).toBe(brEtag);
+    await response.arrayBuffer();
+  }
+}
+
 async function expectMemberPolicyResponse(params: {
   response: Response;
   organization: { id: string };
@@ -248,8 +308,7 @@ async function expectMemberPolicyResponse(params: {
   layers: unknown[];
   clientConfiguration?: unknown;
 }) {
-  expect(params.response.status).toBe(200);
-  expect(params.response.headers.get('cache-control')).toBe('private, no-store');
+  const etag = expectPolicyResponseHeaders(params.response);
   const body = await params.response.json();
   expect(body).toMatchObject({
     schema_version: 1,
@@ -267,14 +326,109 @@ async function expectMemberPolicyResponse(params: {
   } else {
     expect(body.policy).not.toHaveProperty('client_configuration');
   }
-  return {
-    body,
-    etag: z
-      .string()
-      .regex(/^"[^"]+"$/)
-      .parse(params.response.headers.get('etag')),
-  };
+  return { body, etag };
 }
+
+permissionPolicyTest.describe('Enterprise organization lock API', () => {
+  permissionPolicyTest.use({ storageState: { cookies: [], origins: [] } });
+  permissionPolicyTest.skip(
+    process.env.E2E_ORGANIZATION_PERMISSION_POLICY !== 'true',
+    'Requires the isolated Enterprise permission policy E2E invocation.'
+  );
+
+  permissionPolicyTest(
+    'reports organization locks only for opted-in profiles and recovers after clearing a lock',
+    async ({ baseURL, permissionFixture }) => {
+      permissionPolicyTest.setTimeout(90_000);
+      if (!baseURL) throw new Error('Playwright baseURL is required.');
+      const { member, managed, disabled } = permissionFixture;
+
+      // Keep the device code and bearer out of Playwright's HTTP traces.
+      const deviceCode = await permissionFixture.seedApprovedMemberDeviceCode();
+      const exchange = await fetch(new URL('/api/device-auth/token', baseURL), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceCode }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(30_000),
+      });
+      expect(exchange.status).toBe(200);
+      const credential = z
+        .object({ token: z.string().min(1), status: z.literal('approved') })
+        .safeParse(await exchange.json());
+      if (!credential.success) throw new Error('Expected an approved device bearer');
+
+      const getProfile = (path: string) =>
+        fetch(new URL(path, baseURL), {
+          headers: { Authorization: `Bearer ${credential.data.token}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(30_000),
+        });
+      async function readPlainProfile(): Promise<unknown> {
+        const response = await getProfile('/api/profile');
+        expect(response.status).toBe(200);
+        return response.json();
+      }
+      const plainProfile = await readPlainProfile();
+      expect(plainProfile).toHaveProperty('user.id', member.id);
+      expect(plainProfile).toHaveProperty('hasPersonalAccount', true);
+      expect(plainProfile).not.toHaveProperty('clientContext');
+
+      const optedInProfileSchema = z.looseObject({
+        clientContext: z.strictObject({
+          status: z.literal('available'),
+          lockedOrganizationId: z.uuid().nullable(),
+          organizations: z.array(z.strictObject({ id: z.uuid(), managed: z.boolean() })),
+        }),
+      });
+      async function expectClientContext(
+        lockedOrganizationId: string | null,
+        bothManaged: boolean
+      ) {
+        const response = await getProfile('/api/profile?client_context=v1');
+        expect(response.status).toBe(200);
+        expect(response.headers.get('cache-control')).toBe('private, no-store');
+        const { clientContext, ...profile } = optedInProfileSchema.parse(await response.json());
+        expect(
+          isDeepStrictEqual(profile, plainProfile),
+          'legacy profile fields are unchanged'
+        ).toBe(true);
+        expect(clientContext.lockedOrganizationId).toBe(lockedOrganizationId);
+        expect(clientContext.organizations).toHaveLength(2);
+        expect(clientContext.organizations).toEqual(
+          expect.arrayContaining([
+            { id: managed.id, managed: true },
+            { id: disabled.id, managed: bothManaged },
+          ])
+        );
+      }
+
+      const clearManagedLock = await permissionFixture.attachOrganizationLock(managed.id);
+      const clearSecondLock = await permissionFixture.attachOrganizationLock(disabled.id);
+      await expectClientContext(managed.id, false);
+      expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
+
+      await permissionFixture.allowPermissionPolicyForDisabledOrganization();
+      const conflict = await getProfile('/api/profile?client_context=v1');
+      expect(conflict.status).toBe(409);
+      expect(conflict.headers.get('cache-control')).toBe('private, no-store');
+      expect(
+        isDeepStrictEqual(await conflict.json(), {
+          code: 'ORGANIZATION_LOCK_CONFLICT',
+          error:
+            'More than one organization restricts this account to exclusive use. Leave an organization or ask an org admin to remove its restriction.',
+        }),
+        'conflict contains only the public code and recovery message'
+      ).toBe(true);
+      expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
+
+      await clearSecondLock();
+      await expectClientContext(managed.id, true);
+      await clearManagedLock();
+      await expectClientContext(null, true);
+    }
+  );
+});
 
 permissionPolicyTest.describe('Enterprise named permission policy editor', () => {
   permissionPolicyTest.use({ storageState: { cookies: [], origins: [] } });
@@ -941,6 +1095,9 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await expect(
         drawer.getByRole('checkbox', { name: /^Disable client BYOK/ })
       ).not.toBeChecked();
+      await expect(
+        drawer.getByRole('checkbox', { name: /^Block other organizations and personal profiles/ })
+      ).not.toBeChecked();
       await expect(drawer.getByText(/usage and diagnostic telemetry/)).toBeVisible();
       await expect(
         drawer.getByText(/cannot loosen the enforced permission settings/)
@@ -956,12 +1113,15 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await button(page, 'Edit Client configuration').click();
       await drawer.getByRole('checkbox', { name: /^Hide session costs/ }).check();
       await drawer.getByRole('checkbox', { name: /^Disable client BYOK/ }).check();
+      await drawer
+        .getByRole('checkbox', { name: /^Block other organizations and personal profiles/ })
+        .check();
       await saveGroup(page);
       expect(
         (await permissionFixture.readNamedPolicies()).find(
           policy => policy.name === 'Client configuration'
         )?.document
-      ).toEqual({ disable_auto_approve: true, ...privacyDocument });
+      ).toEqual({ disable_auto_approve: true, ...privacyDocument, restrict_to_organization: true });
 
       const groupName = 'Draft and save group';
       const revision = await permissionFixture.readRevision();
@@ -1505,7 +1665,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             });
             const linux = await expectMemberPolicyResponse({
               ...expected([browserAskLayer, browserAllowLayer]),
-              response: await client.getPolicy('linux'),
+              response: await client.getPolicy('linux', { encoding: 'br' }),
             });
             const other = await expectMemberPolicyResponse({
               ...expected([browserAskLayer, browserAllowLayer]),
@@ -1519,19 +1679,15 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             expect(linux.body.policy).toEqual(omitted.body.policy);
             expect(windows.etag).not.toBe(linux.etag);
 
-            const linuxAgain = await client.getPolicy('linux', linux.etag);
-            expect(linuxAgain.status).toBe(304);
-            expect(linuxAgain.headers.get('etag')).toBe(linux.etag);
-            expect(linuxAgain.headers.get('cache-control')).toBe('private, no-store');
-            expect(await linuxAgain.text()).toBe('');
-
-            const windowsAgain = await client.getPolicy('windows', windows.etag);
-            expect(windowsAgain.status).toBe(304);
-            expect(windowsAgain.headers.get('etag')).toBe(windows.etag);
+            await expectPolicyRevalidation(client, linux.etag);
+            await expectPolicyNotModified(
+              await client.getPolicy('windows', { etag: windows.etag }),
+              windows.etag
+            );
 
             const linuxFromWindowsEtag = await expectMemberPolicyResponse({
               ...expected([browserAskLayer, browserAllowLayer]),
-              response: await client.getPolicy('linux', windows.etag),
+              response: await client.getPolicy('linux', { etag: windows.etag }),
             });
             expect(linuxFromWindowsEtag.etag).toBe(linux.etag);
 
@@ -1540,7 +1696,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             await button(drawer, 'Configure client configuration policy').click();
             await drawer.getByRole('checkbox', { name: /^Disable client BYOK/ }).uncheck();
             await button(drawer, 'Apply').click();
-            expect((await client.getPolicy('linux', linux.etag)).status).toBe(304);
+            expect((await client.getPolicy('linux', { etag: linux.etag })).status).toBe(304);
 
             await saveGroup(page);
             const cleared = await expectMemberPolicyResponse({
@@ -1548,10 +1704,34 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
               revision: revision + 1,
               layers: [browserAskLayer, browserAllowLayer],
               clientConfiguration: combinedClientFlags,
-              response: await client.getPolicy('linux', linux.etag),
+              response: await client.getPolicy('linux', { etag: linux.etag }),
             });
             expect(cleared.etag).not.toBe(linux.etag);
-            expect((await client.getPolicy('linux', cleared.etag)).status).toBe(304);
+            expect((await client.getPolicy('linux', { etag: cleared.etag })).status).toBe(304);
+          } finally {
+            await client.context.close();
+          }
+        }
+      );
+
+      await permissionPolicyTest.step(
+        'Verify unlisted organization ETags across encodings',
+        async () => {
+          const client = await createMemberPolicyClient({
+            browser,
+            baseURL,
+            email: member.email,
+            pagePath: groupsPath(disabled),
+            organization: disabled,
+          });
+          try {
+            const response = await client.getPolicy('linux', { encoding: 'br' });
+            const etag = expectPolicyResponseHeaders(response);
+            const { organization_id } = z
+              .object({ organization_id: z.uuid(), managed: z.literal(false) })
+              .parse(await response.json());
+            expect(organization_id).toBe(disabled.id);
+            await expectPolicyRevalidation(client, etag);
           } finally {
             await client.context.close();
           }

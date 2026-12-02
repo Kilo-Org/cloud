@@ -243,7 +243,7 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
             </PolicySection>
             <PolicySection title="Client configuration" icon={Monitor}>
               <p className="type-label text-muted-foreground">
-                Checked settings are enforced by Cloud.
+                Checked settings apply to this member in supported Kilo clients.
               </p>
               <div className="grid gap-3">
                 {clientConfigurationFields.map(field => (
@@ -253,7 +253,9 @@ export function PermissionPolicyDiagnostics({ organizationId }: { organizationId
                   >
                     <Checkbox
                       checked={
-                        inspection.response.policy.client_configuration?.[field.key] === true
+                        field.key === 'restrict_to_organization'
+                          ? inspection.restrictsToOrganization
+                          : inspection.response.policy.client_configuration?.[field.key] === true
                       }
                       disabled
                       className="mt-0.5 shrink-0 disabled:opacity-100"

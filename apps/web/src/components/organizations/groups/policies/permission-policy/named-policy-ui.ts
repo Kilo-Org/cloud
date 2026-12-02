@@ -43,6 +43,11 @@ export const clientConfigurationFields = [
     label: 'Disable client BYOK',
     description: 'Disallow bring-your-own-key (BYOK) use in Kilo clients.',
   },
+  {
+    key: 'restrict_to_organization',
+    label: 'Block other organizations and personal profiles',
+    description: 'Members covered by this policy can only use this organization.',
+  },
 ] as const;
 
 function nextPolicyName(kind: NamedPolicyKind, policies: readonly { name: string }[]) {

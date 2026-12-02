@@ -16,6 +16,10 @@ import {
   organization_named_policies,
   organizations,
 } from '@kilocode/db/schema';
+import {
+  isOrganizationFeatureEnabled,
+  readOrganizationFeatures,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -23,7 +27,7 @@ import {
   lockOrganizationGroupPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 import { TRPCError } from '@trpc/server';
-import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import {
   EffectiveNamedClientConfigurationSchema,
@@ -276,6 +280,81 @@ export async function getNamedPolicyMemberSnapshot(params: {
       });
     }
     return { managed: validated.data.managed, policyRevision, policy: validated.data.policy };
+  }, snapshot);
+}
+
+export async function getNamedPolicyClientContext(kiloUserId: string) {
+  return await db.transaction(async tx => {
+    const memberships = await tx
+      .select({ id: organizations.id, plan: organizations.plan })
+      .from(organization_memberships)
+      .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+      .where(
+        and(eq(organization_memberships.kilo_user_id, kiloUserId), isNull(organizations.deleted_at))
+      )
+      .orderBy(asc(organizations.id));
+    const features = memberships.some(({ plan }) => plan === 'enterprise')
+      ? await readOrganizationFeatures(tx)
+      : undefined;
+    const enrollment = memberships.map(({ id, plan }) => ({
+      id,
+      managed:
+        plan === 'enterprise' &&
+        features !== undefined &&
+        isOrganizationFeatureEnabled(features, 'org_permission_policy', id),
+    }));
+    const managedIds = enrollment.filter(row => row.managed).map(row => row.id);
+    if (managedIds.length === 0) return { enrollment, lockedOrganizationIds: [] };
+
+    const defaultLink = tx
+      .select({ id: organization_default_policy_links.policy_id })
+      .from(organization_default_policy_links)
+      .where(
+        and(
+          eq(
+            organization_default_policy_links.organization_id,
+            organization_named_policies.organization_id
+          ),
+          eq(organization_default_policy_links.policy_id, organization_named_policies.id)
+        )
+      );
+    const memberGroupLink = tx
+      .select({ id: organization_group_policy_links.policy_id })
+      .from(organization_group_policy_links)
+      .innerJoin(
+        organization_group_memberships,
+        and(
+          eq(
+            organization_group_memberships.organization_id,
+            organization_group_policy_links.organization_id
+          ),
+          eq(organization_group_memberships.group_id, organization_group_policy_links.group_id)
+        )
+      )
+      .where(
+        and(
+          eq(organization_group_memberships.kilo_user_id, kiloUserId),
+          eq(
+            organization_group_policy_links.organization_id,
+            organization_named_policies.organization_id
+          ),
+          eq(organization_group_policy_links.policy_id, organization_named_policies.id)
+        )
+      );
+    const locks = await tx
+      .selectDistinct({ id: organization_named_policies.organization_id })
+      .from(organization_named_policies)
+      .where(
+        and(
+          inArray(organization_named_policies.organization_id, managedIds),
+          eq(organization_named_policies.kind, 'client_configuration'),
+          eq(organization_named_policies.schema_version, NAMED_POLICY_SCHEMA_VERSION),
+          sql`${organization_named_policies.document}->'restrict_to_organization' = 'true'::jsonb`,
+          or(exists(defaultLink), exists(memberGroupLink))
+        )
+      )
+      .limit(2);
+    return { enrollment, lockedOrganizationIds: locks.map(({ id }) => id) };
   }, snapshot);
 }
 
@@ -717,6 +796,7 @@ export type NamedPolicySource = { id: string; name: string; kind: PolicyKind };
 
 export type NamedPolicyDiagnostics = {
   response: z.infer<typeof NamedMemberPermissionPolicySchema>;
+  restrictsToOrganization: boolean;
   sources: {
     defaultPolicies: NamedPolicySource[];
     groups: { groupId: string; groupName: string; policies: NamedPolicySource[] }[];
@@ -811,6 +891,11 @@ export async function getNamedPolicyDiagnostics(
 
     return {
       response: validated.data,
+      restrictsToOrganization: policies.some(
+        policy =>
+          policy.kind === 'client_configuration' &&
+          policy.document.restrict_to_organization === true
+      ),
       sources: {
         defaultPolicies,
         groups: [...groupSources.entries()].map(([groupId, linked]) => ({

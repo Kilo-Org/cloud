@@ -27,6 +27,7 @@ const clientConfigurationDocument = z.strictObject({
   disable_telemetry: z.boolean().optional(),
   hide_session_dollar_values: z.boolean().optional(),
   disable_client_byok: z.boolean().optional(),
+  restrict_to_organization: z.boolean().optional(),
 });
 
 export const EffectiveNamedClientConfigurationSchema = z.strictObject({

@@ -37,7 +37,7 @@ import { getRefresherStub, getSignerStub, getTokenKeySetStub } from './dos/stubs
 import type { ManagerJwks } from './dos/SignerDO';
 import type { TokenKeySetRead } from './dos/TokenKeySetDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env, type StsConfig } from './env';
-import { JWKS_SNAPSHOT_PATH, signJwksSnapshot } from './jwks-snapshot';
+import { JWKS_SNAPSHOT_PATH } from './jwks-snapshot';
 import {
   IdentityVerifier,
   type DeniedReason,
@@ -323,21 +323,20 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
     return new Response('not found', { status: 404, headers: { 'cache-control': 'no-store' } });
   }
 
-  const issuedAt = Date.now();
-  const keys = await tokenKeySetKeys(env, config);
-  if (keys === null) return unavailableResponse();
-  const jws = await signJwksSnapshot({
-    issuer: config.issuer,
-    keyVersion,
-    issuedAt,
-    keys,
-    signingKeyPkcs8: env.JWKS_SNAPSHOT_SIGNING_KEY_PKCS8,
-  });
-  if (jws === null) {
-    console.warn('sts: jwks snapshot signing key is unavailable');
+  const result = await callWithDeadline(
+    () =>
+      withDORetry(
+        () => getTokenKeySetStub(env, config),
+        stub => stub.signSnapshot(keyVersion, config.revokedTokenKids),
+        'sts.signJwksSnapshot'
+      ),
+    TOKEN_KEY_SET_DEADLINE_MS
+  );
+  if (result.status !== 'answered' || result.value.jws === null) {
+    console.warn('sts: jwks snapshot is unavailable');
     return unavailableResponse();
   }
-  return new Response(jws, {
+  return new Response(result.value.jws, {
     status: 200,
     headers: { 'content-type': 'application/jose', 'cache-control': 'no-store' },
   });

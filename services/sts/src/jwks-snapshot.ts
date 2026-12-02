@@ -1,5 +1,5 @@
 import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
-import { CompactSign, importPKCS8 } from 'jose';
+import { CompactSign } from 'jose';
 import type { TokenJwk } from './tokens/key-ring';
 
 /** The public, signed copy of the service-token key set. */
@@ -23,45 +23,18 @@ export type JwksSnapshotPayload = {
 };
 
 /**
- * The imported key of the last secret this isolate saw. A Worker secret does not change under a
- * running isolate, so the source string only guards against a test or a redeploy presenting
- * another key. A failed import is cached too: a bad secret answers 503 without retrying the parse
- * on every request.
- */
-let signingKeyCache: { source: string; key: CryptoKey | null } | null = null;
-
-/** The dedicated Ed25519 signing key, or null when the secret is absent or not a PKCS#8 key. */
-async function snapshotSigningKey(source: string | undefined): Promise<CryptoKey | null> {
-  if (source === undefined || source.length === 0) return null;
-  const cached = signingKeyCache;
-  if (cached !== null && cached.source === source) return cached.key;
-  let key: CryptoKey | null = null;
-  try {
-    const imported = await importPKCS8(source, ACCESS_TOKEN_ALGORITHM);
-    key = imported instanceof CryptoKey ? imported : null;
-  } catch {
-    // Never log the secret or the parser's error: either could carry key material.
-    key = null;
-  }
-  signingKeyCache = { source, key };
-  return key;
-}
-
-/**
  * Signs `keys` as a compact JWS: `alg` EdDSA, `typ` the snapshot type, protected `kid` the key
  * version, and the payload carrying the issuer, version, issue and expiry times and the key set.
  * `issued_at` is fixed by the caller before it reads the keys, and `expires_at` is exactly
- * `JWKS_SNAPSHOT_LIFETIME_MS` later. Returns null when the key is absent or invalid.
+ * `JWKS_SNAPSHOT_LIFETIME_MS` later. Returns null if signing fails.
  */
 export async function signJwksSnapshot(input: {
   issuer: string;
   keyVersion: string;
   issuedAt: number;
   keys: readonly TokenJwk[];
-  signingKeyPkcs8: string | undefined;
+  signingKey: CryptoKey;
 }): Promise<string | null> {
-  const key = await snapshotSigningKey(input.signingKeyPkcs8);
-  if (key === null) return null;
   const payload: JwksSnapshotPayload = {
     issuer: input.issuer,
     key_version: input.keyVersion,
@@ -76,7 +49,7 @@ export async function signJwksSnapshot(input: {
         typ: JWKS_SNAPSHOT_TYPE,
         kid: input.keyVersion,
       })
-      .sign(key);
+      .sign(input.signingKey);
   } catch {
     return null;
   }

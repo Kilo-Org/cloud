@@ -46,6 +46,7 @@ describe('appShell.mintHandoff', () => {
     expect(mockMint).toHaveBeenCalledWith({
       userId: 'user-1',
       targetPath: '/app-shell/integrations/slack',
+      utsSessionId: null,
     });
   });
 
@@ -78,6 +79,7 @@ describe('appShell.mintHandoff', () => {
     expect(mockMint).toHaveBeenCalledWith({
       userId: 'user-1',
       targetPath: `/app-shell/organizations/${ORGANIZATION_ID}/sso`,
+      utsSessionId: null,
     });
   });
 

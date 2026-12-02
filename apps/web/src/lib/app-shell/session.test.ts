@@ -14,8 +14,10 @@ jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: jest.fn(),
-  cookieValues: jest.fn(),
   decodeBrowserSessionCookie: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
+  cookieValues: jest.fn(),
 }));
 
 // This repo's transform does not hoist `jest.mock` above the static imports, so
@@ -28,11 +30,13 @@ const { findUserById } = jest.requireMock<typeof FindUserById>(
 const { isUserBlacklistedByDomain } = jest.requireMock<typeof DomainGates>(
   '@kilocode/web-shared/lib/user/domain-gates'
 );
-const { browserSessionSetup, cookieValues, decodeBrowserSessionCookie } = jest.requireMock<{
+const { browserSessionSetup, decodeBrowserSessionCookie } = jest.requireMock<{
   browserSessionSetup: jest.Mock;
-  cookieValues: jest.Mock;
   decodeBrowserSessionCookie: jest.Mock;
 }>('@kilocode/web-shared/lib/uts-bff/browser-session');
+const { cookieValues } = jest.requireMock<{ cookieValues: jest.Mock }>(
+  '@kilocode/web-shared/lib/uts-bff/browser-session-config'
+);
 const {
   APP_SHELL_SESSION_COOKIE,
   APP_SHELL_SESSION_TTL_SECONDS,
@@ -258,9 +262,7 @@ describe('UTS-bound shell sessions', () => {
   const UTS_SESSION_ID = '1be016e1-bc7b-46a9-b54c-4ca712177c4a';
 
   function liveUtsSession(sessionId = UTS_SESSION_ID, subject = 'user-1') {
-    mockHeaders.mockResolvedValue(
-      new Headers({ cookie: 'kilo-web-session=handle.binding' })
-    );
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'kilo-web-session=handle.binding' }));
     browserSessionSetup.mockReturnValue({
       cookies: { session: 'kilo-web-session' },
       client: {
@@ -276,11 +278,7 @@ describe('UTS-bound shell sessions', () => {
 
   test('accepts a shell session while the request carries the same live UTS session', async () => {
     requestWithCookies({
-      [APP_SHELL_SESSION_COOKIE]: await shellTokenWithUts(
-        'user-1',
-        'pepper-1',
-        UTS_SESSION_ID
-      ),
+      [APP_SHELL_SESSION_COOKIE]: await shellTokenWithUts('user-1', 'pepper-1', UTS_SESSION_ID),
     });
     mockFindUserById.mockResolvedValue({ ...shellUser('user-1'), web_session_pepper: 'pepper-1' });
     liveUtsSession();
@@ -318,6 +316,7 @@ describe('UTS-bound shell sessions', () => {
       [APP_SHELL_SESSION_COOKIE]: await shellTokenWithUts('user-1', null, UTS_SESSION_ID),
     });
     mockFindUserById.mockResolvedValue(shellUser('user-1'));
+    liveUtsSession();
     cookieValues.mockReturnValue([]);
 
     await expect(requireAppShellUser()).resolves.toBeNull();

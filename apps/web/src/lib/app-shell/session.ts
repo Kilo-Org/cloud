@@ -8,9 +8,9 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import { IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import {
   browserSessionSetup,
-  cookieValues,
   decodeBrowserSessionCookie,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 import { APP_SHELL_PREFIX } from './shell-paths';
 
@@ -180,6 +180,9 @@ export async function loadAppShellUser(
     let current = options.currentUtsSessionId;
     if (current === undefined) {
       const carried = await readRequestUtsBrowserSession((await headers()).get('cookie'));
+      if (carried !== null && carried.subject !== session.userId) {
+        return { status: 'revoked' };
+      }
       current = carried?.sessionId ?? null;
     }
     if (current !== session.utsSessionId) return { status: 'revoked' };

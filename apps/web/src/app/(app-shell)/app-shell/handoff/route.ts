@@ -56,7 +56,10 @@ export async function GET(request: NextRequest) {
     handoff.webSessionPepper,
     handoff.utsSessionId
   );
-  const lookup = await loadAppShellUser(session, { currentUtsSessionId });
+  const lookup =
+    handoff.utsSessionId === null
+      ? await loadAppShellUser(session)
+      : await loadAppShellUser(session, { currentUtsSessionId });
   if (lookup.status === 'restricted') {
     return noStore(appShellRedirect(APP_SHELL_ACCOUNT_UNAVAILABLE_PATH));
   }

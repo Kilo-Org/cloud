@@ -21,7 +21,10 @@ import {
   type UtsEnvironment,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
-import { KILO_CHAT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  KILO_CHAT_AUDIENCE,
+  USER_DATA_EXPORT_AUDIENCE,
+} from '@kilocode/worker-utils/internal-service-token-audiences';
 import { z } from 'zod';
 import {
   signClientAssertion,
@@ -90,11 +93,15 @@ export type KiloWebOutcome<T> =
       httpStatus: number | null;
     };
 
+export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
+  `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
+
 type AccountTokenTarget =
   | { scope: typeof UTS_PATS_MANAGE_SCOPE; org?: never }
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
-  | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never };
+  | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
+  | { scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE; org?: never };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -384,12 +391,14 @@ export function createKiloWebClient(config: {
 
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
-        // Account credentials name the issuer; the Kilo Chat credential names that service's
-        // canonical origin, which this deployment's environment table owns.
-        const resource =
+        const audience =
           target.scope === KILO_CHAT_USE_SCOPE
-            ? resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE)
-            : config.issuer;
+            ? KILO_CHAT_AUDIENCE
+            : target.scope === USER_DATA_EXPORT_DOWNLOAD_SCOPE
+              ? USER_DATA_EXPORT_AUDIENCE
+              : null;
+        const resource =
+          audience === null ? config.issuer : resourceOriginOf(config.environment, audience);
         if (resource === null) {
           return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
         }

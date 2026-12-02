@@ -122,6 +122,9 @@ import { generateKiloSessionId } from '../utils/kilo-session-id.js';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { assertKiloModelAvailable } from '../model-validation.js';
 import { modelValidationAudience } from '../model-validation-audience.js';
+import { BOT_SESSION_ID, authorizeBotSession, botDependencyUnavailable, botGrantDenied, type BotWorkGrant } from '../bot-work-grant.js';
+import { dispatchedKilocodeModelId } from '../persistence/model-utils.js';
+import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { initialAdmissionFailure } from './admission-failure.js';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
@@ -246,6 +249,7 @@ export type SessionRegistrationContext = {
   executionCtx?: SecretsExecutionContext;
   userId: string;
   authToken: string;
+  botWorkGrant?: BotWorkGrant;
   botId?: string;
 };
 
@@ -309,6 +313,7 @@ type NewSessionAllocation = SessionRegistrationResult & {
   credentialContainment: CredentialContainment;
   rollbackCliSession: () => Promise<void>;
   runtimeAuthorization?: DelegatedRuntimeTokens & { seal: string };
+  botRuntimeToken?: string;
   builtinAgents?: RuntimeBuiltinAgents;
 };
 
@@ -1140,6 +1145,23 @@ async function allocateNewSession(
   }
   const initialTurn = input.initialTurn ? acceptInitialTurn(input.initialTurn) : undefined;
   const cloudAgentSessionId = generateSessionId();
+  let botRuntimeToken: string | undefined;
+  if (ctx.botWorkGrant) {
+    const sessionId = BOT_SESSION_ID.parse(cloudAgentSessionId);
+    const modelId = dispatchedKilocodeModelId(input.agent.model);
+    if (initialTurn?.type !== 'prompt' || !modelId) throw botGrantDenied();
+    const grant = ctx.botWorkGrant;
+    await authorizeBotSession({ env: ctx.env, ctx: ctx.executionCtx, binding: grant.binding, sessionId, phase: 'prepare', modelId });
+    const lifetime = runtimeAuthorizationLifetime(ctx.env).lifetimeMs ?? runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next');
+    const result = await withDORetry(
+      () => getSandboxSessionStub(ctx.env, ctx.userId, sessionId),
+      stub => stub.reserveBotRuntime({ binding: grant.binding, sessionId, deadline: Math.floor((Date.now() + lifetime) / 1000) }, grant.token),
+      'reserveBotRuntime'
+    );
+    if (result.kind === 'denied') throw botGrantDenied();
+    if (result.kind === 'unavailable') throw botDependencyUnavailable();
+    botRuntimeToken = result.token;
+  }
   const sandboxAllocation = resolveNewSessionSandboxAllocation({
     env: ctx.env,
     orgId,
@@ -1165,11 +1187,8 @@ async function allocateNewSession(
     ? cloudAgentWorktreeIdSchema.parse(`worktree_${cloudAgentSessionId.slice('workspace_'.length)}`)
     : undefined;
   const generatedBranch = `kilo/${await generateBranchSlugFromSeed(worktreeId ?? cloudAgentSessionId)}`;
-  const runtimeAuthorization = await issueSessionRuntimeAuthorization(
-    input,
-    ctx,
-    cloudAgentSessionId,
-    initialTurn
+  const runtimeAuthorization = ctx.botWorkGrant ? undefined : await issueSessionRuntimeAuthorization(
+    input, ctx, cloudAgentSessionId, initialTurn
   );
   const builtinAgents = await filterUnavailableBuiltinAgentModels(
     input.profile?.resolved?.builtinAgents,
@@ -1457,6 +1476,7 @@ async function allocateNewSession(
       }
     },
     ...(runtimeAuthorization ? { runtimeAuthorization } : {}),
+    ...(botRuntimeToken === undefined ? {} : { botRuntimeToken }),
   };
 }
 
@@ -1620,7 +1640,7 @@ function buildSessionRegistrationCommand(
 ) {
   return {
     generatedBranch: allocation.generatedBranch,
-    allowSubagentSessions: ctx.botId === undefined && isPolicyBearingAuthToken(ctx.authToken),
+    allowSubagentSessions: ctx.botWorkGrant === undefined && ctx.botId === undefined && isPolicyBearingAuthToken(ctx.authToken),
     parentCloudAgentSessionId: input.parentCloudAgentSessionId,
     ...(input.parentWorktreeId === undefined ? {} : { parentWorktreeId: input.parentWorktreeId }),
     identity: {
@@ -1635,7 +1655,7 @@ function buildSessionRegistrationCommand(
       kiloSessionId: allocation.kiloSessionId,
       ...(allocation.runtimeAuthorization
         ? issuedRuntimeTokenAuth(allocation.runtimeAuthorization)
-        : { kilocodeToken: ctx.authToken }),
+        : { kilocodeToken: allocation.botRuntimeToken ?? ctx.authToken }),
     },
     ...(allocation.runtimeAuthorization
       ? { runtimeAuthorizationSeal: allocation.runtimeAuthorization.seal }

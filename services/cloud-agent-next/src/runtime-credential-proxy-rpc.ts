@@ -36,6 +36,8 @@ export type RuntimeProxyAuthorizationDenial = {
 
 export type RuntimeProxyGrantIssuance = string | RuntimeProxyAuthorizationDenial | null;
 
+export type RuntimeProxyBacking = Pick<RuntimeAuthorization, 'id' | 'userId' | 'resourceId' | 'state' | 'delegationExpiresAt'>;
+
 export type RuntimeProxyCredential = {
   token: string;
   organizationId?: string;
@@ -180,7 +182,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
   ctx?: SecretsExecutionContext;
   storage: Storage;
   metadata: SessionMetadata | null;
-  authorization: RuntimeAuthorization | null;
+  authorization: RuntimeProxyBacking | null;
   fence: RuntimeProxyFence | null;
   token: string | null;
   mode: RuntimeProxyGrant['mode'];
@@ -250,7 +252,7 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   storage: Storage;
   handle: string;
   metadata: () => Promise<SessionMetadata | null>;
-  authorization: () => Promise<RuntimeAuthorization | null>;
+  authorization: () => Promise<RuntimeProxyBacking | null>;
   fence: () => Promise<RuntimeProxyFence | null>;
   token: (secret: string, beforeRenew: () => Promise<boolean>) => Promise<string | null>;
   now?: number;

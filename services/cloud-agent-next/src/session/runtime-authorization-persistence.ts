@@ -148,8 +148,15 @@ export function runtimeTokenFitsDestination(
   return isKiloResourceAudienceAllowed(aud, { audience: destination, mode: 'allow-legacy' });
 }
 
+export function hasBotRuntimeAuthorization(metadata: SessionMetadata): boolean {
+  const token = metadata.auth.kilocodeToken;
+  const claims = token ? jwt.decode(token) : null;
+  return typeof claims === 'object' && claims !== null && claims.workflow_grant === true &&
+    typeof claims.workflow_root === 'string' && claims.aud === 'kilo-gateway';
+}
 export function hasModernRuntimeAuthorization(metadata: SessionMetadata): boolean {
   const token = metadata.auth.kilocodeToken;
+  if (hasBotRuntimeAuthorization(metadata)) return true;
   if (!token) return false;
   const decoded = jwt.decode(token);
   return (

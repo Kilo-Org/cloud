@@ -58,6 +58,8 @@ import type { DurableAdmissionAck } from '../../execution/types.js';
 import { getSandboxProviderBinding } from '../../persistence/session-metadata.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { logger } from '../../logger.js';
+import type { BotGrantBinding, BotReservation } from '../../bot-work-grant.js';
+import { createBotSessionRuntime } from '../../session/bot-session-runtime.js';
 import type { WrapperPty } from '../../terminal/types.js';
 import type { OperationResult } from '../../persistence/types.js';
 import {
@@ -73,6 +75,7 @@ import {
   resolvePersistedRuntimeProxyCredential,
   runtimeProxyAuthorizationDenial,
   type RuntimeProxyAuthorizationDenial,
+  type RuntimeProxyBacking,
   type RuntimeProxyCredential,
   type RuntimeProxyGrantIssuance,
   type RuntimeProxyGrantResolution,
@@ -82,6 +85,7 @@ import type { ScopeHandleResolution } from '../sandbox/accepted-handles.js';
 import type { AllocationView } from '../sandbox/allocation.js';
 import {
   getRuntimeAuthorizationRecoveryState as readRuntimeAuthorizationRecoveryState,
+  hasBotRuntimeAuthorization,
   issuedRuntimeTokenAuth,
   RUNTIME_AUTHORIZATION_KEY,
   renewStoredRuntimeAuthorization,
@@ -849,6 +853,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /** Present only after the transactional wipe of an issuer with accepted handles. */
   private wipeLocator: WipeLocator | null = null;
   private runtimeAuthorization: RuntimeAuthorization | undefined;
+  private readonly botRuntime;
   private messages: SessionMessage[] = [];
   private route: ControlPlaneRouteView = { state: 'unknown' };
   private workspaceStop: WorkspaceStopState = { epoch: 0, at: 0, attempts: [] };
@@ -902,6 +907,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sessionId = sessionIdFromDoName(ctx.id.name ?? ctx.id.toString()) as SessionId;
+    this.botRuntime = createBotSessionRuntime(ctx, env, this.sessionId);
     this.db = drizzle(ctx.storage, { logger: false });
     this.eventQueries = createSessionEventQueries(this.db, ctx.storage);
     this.partText = createPartTextBuffer({
@@ -1448,6 +1454,37 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return this.admissionAck(message.messageId);
   }
 
+  async reserveBotRuntime(reservation: BotReservation, launchToken: string) {
+    await this.initialized;
+    return this.enqueue(() => this.botRuntime.reserve(reservation, launchToken, this.metadata !== null));
+  }
+
+  async hasLiveBotRuntime(binding: BotGrantBinding): Promise<boolean> {
+    await this.initialized;
+    if (!this.metadata || !hasBotRuntimeAuthorization(this.metadata) || !(await this.botRuntime.matches(binding))) return false;
+    try {
+      return typeof (await this.botRuntime.getToken()) === 'string';
+    } catch (error) {
+      if (error instanceof RuntimeAuthorizationExpiredError || error instanceof RuntimeAuthorizationRevokedError) return false;
+      throw error;
+    }
+  }
+
+  private async runtimeProxyBacking(): Promise<RuntimeProxyBacking | null> {
+    if (this.metadata && hasBotRuntimeAuthorization(this.metadata)) {
+      const bot = await this.botRuntime.read();
+      return bot && {
+        id: bot.lease.delegationId,
+        resourceId: this.sessionId,
+        userId: bot.reservation.binding.subject,
+        state: bot.lease.state,
+        delegationExpiresAt: new Date(bot.reservation.deadline * 1000).toISOString(),
+      };
+    }
+    const parsed = RuntimeAuthorizationSchema.safeParse(await this.ctx.storage.get(RUNTIME_AUTHORIZATION_KEY));
+    return parsed.success ? parsed.data : null;
+  }
+
   /**
    * Sibling register RPC (H3): the DO builds the registration from grouped
    * metadata so no caller has to. No message is admitted.
@@ -1506,6 +1543,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const sealed = await this.unsealAuthorization(runtimeAuthorizationSeal, metadata);
     if (sealed.type === 'failure') {
       return { ...sealed.failure, rejectionReason: sealed.rejectionReason };
+    }
+    if (hasBotRuntimeAuthorization(metadata)) {
+      const bot = await this.botRuntime.read();
+      if (!bot || bot.reservation.binding.subject !== metadata.identity.userId ||
+        bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
+        bot.lease.state !== 'active' || bot.lease.token !== metadata.auth.kilocodeToken ||
+        runtimeAuthorizationSeal !== undefined) {
+        return { ...createFailure('BAD_REQUEST', 'Bot runtime reservation denied'), rejectionReason: 'invalid_input' };
+      }
     }
     await this.enqueue(async () => {
       // Finish seeding before metadata can make a registration retry return success.
@@ -1597,22 +1643,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // reflect the latest state at issuance time (parity with the legacy
     // `SandboxSession.ts` token-then-fence read order). Only its expiry is read,
     // and every destination's token shares it.
-    const token = await this.getRuntimeToken('kilo-api').catch((error: unknown) => {
+    const destination = this.metadata && hasBotRuntimeAuthorization(this.metadata) ? 'kilo-gateway' : 'kilo-api';
+    const token = await this.getRuntimeToken(destination).catch((error: unknown) => {
       const denial = runtimeProxyAuthorizationDenial(error);
       if (denial) return denial;
       throw error;
     });
     if (token !== null && typeof token !== 'string') return token;
     const metadata = await this.getMetadata();
-    const authorization = RuntimeAuthorizationSchema.safeParse(
-      await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
-    );
+    const authorization = await this.runtimeProxyBacking();
     return issuePersistedRuntimeProxyGrant({
       env: this.env,
       ctx: this.ctx,
       storage: this.ctx.storage,
       metadata,
-      authorization: authorization.success ? authorization.data : null,
+      authorization,
       fence,
       token,
       mode: 'contained',
@@ -1627,10 +1672,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async resolveRuntimeCredentialProxyGrant(
     handle: string,
     originProof?: string,
-    destination?: RuntimeTokenDestination
+    destination?: RuntimeTokenDestination | 'session-sync'
   ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
-    const target = RuntimeTokenDestinationSchema.optional().parse(destination);
+    const target = destination === 'session-sync'
+      ? this.metadata && hasBotRuntimeAuthorization(this.metadata) ? 'kilo-gateway' : 'session-ingest'
+      : RuntimeTokenDestinationSchema.optional().parse(destination);
     let local: RuntimeProxyCredential | null = null;
     let localScopeView: ScopeGrantView | undefined;
     let localDenial: RuntimeProxyAuthorizationDenial | null = null;
@@ -1641,12 +1688,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       storage: this.ctx.storage,
       handle,
       metadata: () => this.getMetadata(),
-      authorization: async () => {
-        const parsed = RuntimeAuthorizationSchema.safeParse(
-          await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
-        );
-        return parsed.success ? parsed.data : null;
-      },
+      authorization: () => this.runtimeProxyBacking(),
     };
     try {
       local = await resolvePersistedRuntimeProxyCredential({
@@ -1831,6 +1873,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     beforeRenew?: () => Promise<boolean>
   ) {
     const metadata = await this.getMetadata();
+    if (metadata && hasBotRuntimeAuthorization(metadata)) {
+      return destination === 'kilo-gateway' ? this.botRuntime.getToken(beforeRenew) : null;
+    }
     return renewStoredRuntimeAuthorization({
       metadata,
       beforeRenew,
@@ -3456,6 +3501,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     workspaceSessionId?: string;
   }> {
     await this.initialized;
+    if (this.metadata && hasBotRuntimeAuthorization(this.metadata)) {
+      const bot = await this.botRuntime.read();
+      return { state: bot?.lease.state === 'active' && bot.reservation.deadline > Date.now() / 1000 ? 'active' : 'revoked' };
+    }
     const status = await readRuntimeAuthorizationRecoveryState({
       metadata: this.metadata,
       getAuthorization: () => this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY),

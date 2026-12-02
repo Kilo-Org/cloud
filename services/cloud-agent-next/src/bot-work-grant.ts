@@ -1,0 +1,267 @@
+import { TRPCError } from '@trpc/server';
+import { decodeJwt } from 'jose';
+import { z } from 'zod';
+import {
+  feedReaderSources,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  TokenExchangeResponseSchema,
+  UTS_ENDPOINTS,
+} from '@kilocode/uts-contracts';
+import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kilocode/verify';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import { userBearerFamily, utsEnvironmentOf } from '@kilocode/worker-uts-auth';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { Env } from './types.js';
+import { WEB_PRODUCTION_ORIGINS } from './web-internal-auth.js';
+import { DEFAULT_BACKEND_URL } from './constants.js';
+
+const workerAudience = 'cloud-agent-next';
+const platformScopes = {
+  slack: { platform: 'slack', purpose: 'slack-bot' },
+  'github-bot': { platform: 'github', purpose: 'github-bot' },
+  discord: { platform: 'discord', purpose: 'discord-bot' },
+} as const;
+const scopePattern = /^cloud-agent-next:(slack|github-bot|discord)\.(session\.launch|session\.continue)$/;
+const platformScope = z.enum(['slack', 'github-bot', 'discord']);
+const grantClaims = z.object({
+  workflow_grant: z.literal(true),
+  workflow_root: z.undefined().optional(),
+  client_id: z.literal('kilo-web'),
+  target: z.templateLiteral(['installation:', z.uuid()]),
+  act: z.strictObject({ sub: z.literal('web') }),
+  req: z.literal('web'),
+  sid: z.uuid(),
+  sub: z.string().min(1),
+  org: z.uuid().optional(),
+});
+const grantBindingSchema = z.strictObject({
+  grantId: z.uuid(),
+  subject: z.string().min(1),
+  target: grantClaims.shape.target,
+  organizationId: z.uuid().nullable(),
+  purpose: z.enum(['slack-bot', 'github-bot', 'discord-bot']),
+});
+export type BotGrantBinding = z.infer<typeof grantBindingSchema>;
+export type BotWorkGrant = {
+  binding: BotGrantBinding;
+  platform: 'slack' | 'github' | 'discord';
+  token: string;
+};
+export const BOT_SESSION_ID = z.templateLiteral(['workspace_', z.uuid()]);
+export const botReservationSchema = z.strictObject({
+  binding: grantBindingSchema,
+  sessionId: BOT_SESSION_ID,
+  deadline: z.number().int().positive(),
+});
+export type BotReservation = z.infer<typeof botReservationSchema>;
+export const botLeaseSchema = z.strictObject({
+  delegationId: z.uuid(),
+  token: z.string().min(1),
+  expiresAt: z.number().int().positive(),
+  state: z.enum(['active', 'revoked']),
+});
+export type BotLease = z.infer<typeof botLeaseSchema>;
+
+const verifiers = new Map<string, Verifier<false>>();
+function verifierFor(env: Env, audience: string): Verifier<false> {
+  const environment = utsEnvironmentOf(env.ENVIRONMENT);
+  if (!environment || !env.UTS_FEED) throw botDependencyUnavailable();
+  const key = `${environment}:${audience}`;
+  const cached = verifiers.get(key);
+  if (cached) return cached;
+  const sources = feedReaderSources(env.UTS_FEED);
+  const verifier = createVerifier({
+    audience,
+    environment,
+    uts: {
+      issuer: UTS_ENDPOINTS[environment].issuer,
+      jwks: sources.jwks,
+      bootstrap: sources.bootstrap,
+      revocation: sources.feed,
+      scopeRegistry: (aud, scope) => {
+        const known =
+          aud === KILO_GATEWAY_AUDIENCE
+            ? scope === KILO_GATEWAY_INFERENCE_SCOPE
+            : aud === workerAudience && scopePattern.test(scope);
+        return known ? { requiresSession: true, patEligible: false } : null;
+      },
+    },
+  });
+  verifiers.set(key, verifier);
+  return verifier;
+}
+
+export function botGrantDenied(): TRPCError {
+  return new TRPCError({ code: 'FORBIDDEN', message: 'Bot work grant denied' });
+}
+
+export function botDependencyUnavailable(): TRPCError {
+  return new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Bot authorization unavailable' });
+}
+
+export async function verifyBotWorkGrant(
+  env: Env,
+  token: string,
+  operation: 'session.launch' | 'session.continue',
+  ctx: SecretsExecutionContext | undefined
+): Promise<BotWorkGrant> {
+  if (token.length > MAX_AUTHORIZATION_LENGTH || userBearerFamily(token) !== 'uts') {
+    throw botGrantDenied();
+  }
+  // Unverified claims select one of six fixed scopes; only the verifier's signed claims grant access.
+  let scope: unknown;
+  try {
+    scope = decodeJwt(token).scope;
+  } catch {
+    throw botGrantDenied();
+  }
+  if (typeof scope !== 'string') throw botGrantDenied();
+  const match = scopePattern.exec(scope);
+  const platformClaim = platformScope.safeParse(match?.[1]);
+  if (!platformClaim.success || match?.[2] !== operation) {
+    throw botGrantDenied();
+  }
+  const result = await verifierFor(env, workerAudience).verify(
+    `Bearer ${token}`,
+    { issuer: 'uts', scope, requiresSession: true },
+    { waitUntil: promise => ctx?.waitUntil(promise) }
+  );
+  if (!result.ok) {
+    if (result.status === 503) throw botDependencyUnavailable();
+    throw botGrantDenied();
+  }
+  if (result.credential !== 'access_token') throw botGrantDenied();
+  const parsed = grantClaims.safeParse(result.claims);
+  if (!parsed.success) throw botGrantDenied();
+  const { sub, sid, org, target } = parsed.data;
+  const { platform, purpose } = platformScopes[platformClaim.data];
+  return { binding: { grantId: sid, subject: sub, target, organizationId: org ?? null, purpose }, platform, token };
+}
+
+export function sameBotGrant(left: BotGrantBinding, right: BotGrantBinding): boolean {
+  return (
+    left.grantId === right.grantId &&
+    left.subject === right.subject &&
+    left.target === right.target &&
+    left.organizationId === right.organizationId &&
+    left.purpose === right.purpose
+  );
+}
+
+async function post(
+  env: Env,
+  ctx: SecretsExecutionContext | undefined,
+  url: URL,
+  audience: 'web' | 'uts',
+  scope: string,
+  body: object
+): Promise<Response> {
+  const auth = await readStsToken(env.STS, { audience, scope }, ctx);
+  if (auth.kind !== 'token') throw botDependencyUnavailable();
+  return fetch(url, {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(4_000),
+    headers: { authorization: `Bearer ${auth.token}`, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }).catch(() => {
+    throw botDependencyUnavailable();
+  });
+}
+
+export async function authorizeBotSession(input: {
+  env: Env;
+  ctx?: SecretsExecutionContext;
+  binding: BotGrantBinding;
+  sessionId: string;
+  phase: 'prepare' | 'initiate' | 'continue';
+  modelId?: string;
+}): Promise<void> {
+  const { env } = input;
+  const url = new URL('/api/internal/work-grants/authorize-cloud-agent-bot', env.KILOCODE_BACKEND_BASE_URL ?? DEFAULT_BACKEND_URL);
+  const development = env.ENVIRONMENT === 'development' &&
+    url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if ((!development && !WEB_PRODUCTION_ORIGINS.includes(url.origin)) || url.username || url.password) {
+    throw botDependencyUnavailable();
+  }
+  const response = await post(env, input.ctx, url, 'web', 'web:cloud-agent-bot.authorize', {
+    ...input.binding,
+    phase: input.phase,
+    cloudAgentSessionId: input.sessionId,
+    ...(input.modelId === undefined ? {} : { modelId: input.modelId }),
+  });
+  if (response.status === 204) return;
+  if (response.status === 402) {
+    throw new TRPCError({ code: 'PAYMENT_REQUIRED', message: 'Insufficient credits' });
+  }
+  if (response.status === 403) throw botGrantDenied();
+  throw botDependencyUnavailable();
+}
+
+const runtimeResponseSchema = TokenExchangeResponseSchema.extend({
+  scope: z.literal(KILO_GATEWAY_INFERENCE_SCOPE),
+  delegation_id: z.uuid().optional(),
+});
+const runtimeClaimsSchema = z.object({
+  workflow_grant: z.literal(true),
+  workflow_root: z.uuid(),
+  client_id: z.literal('kilo-web'),
+  target: BOT_SESSION_ID,
+  act: z.strictObject({ sub: z.literal(workerAudience) }),
+  req: z.literal(workerAudience),
+  sid: z.uuid(),
+  sub: z.string().min(1),
+  org: z.uuid().optional(),
+  exp: z.number().int(),
+});
+
+export async function requestBotRuntime(input: {
+  env: Env;
+  ctx?: SecretsExecutionContext;
+  reservation: BotReservation;
+  request: { launchToken: string } | { delegationId: string };
+}): Promise<BotLease> {
+  const { env, ctx, reservation, request } = input;
+  const environment = utsEnvironmentOf(env.ENVIRONMENT);
+  if (!environment) throw botDependencyUnavailable();
+  const issue = 'launchToken' in request;
+  const response = await post(
+    env,
+    ctx,
+    new URL(issue ? '/internal/work-grants/runtime' : '/internal/delegations/renew', UTS_ENDPOINTS[environment].issuer),
+    'uts',
+    issue ? 'uts:work-grant.runtime' : 'uts:delegation-renew',
+    issue
+      ? { launch_token: request.launchToken, session_id: reservation.sessionId, session_deadline: reservation.deadline }
+      : { delegation_id: request.delegationId }
+  );
+  if (response.status === 400) {
+    const error = z.object({ error: z.literal('invalid_grant') }).safeParse(await response.json().catch(() => null));
+    if (error.success) throw botGrantDenied();
+  }
+  if (response.status !== 200) throw botDependencyUnavailable();
+  const envelope = runtimeResponseSchema.safeParse(await response.json().catch(() => null));
+  if (!envelope.success) throw botDependencyUnavailable();
+  const delegationId = issue ? envelope.data.delegation_id : request.delegationId;
+  if (delegationId === undefined || (!issue && envelope.data.delegation_id !== undefined)) {
+    throw botDependencyUnavailable();
+  }
+  const result = await verifierFor(env, KILO_GATEWAY_AUDIENCE).verify(
+    `Bearer ${envelope.data.access_token}`,
+    { issuer: 'uts', scope: KILO_GATEWAY_INFERENCE_SCOPE, requiresSession: true },
+    { waitUntil: promise => ctx?.waitUntil(promise) }
+  );
+  if (!result.ok || result.credential !== 'access_token') throw botDependencyUnavailable();
+  const parsed = runtimeClaimsSchema.safeParse(result.claims);
+  if (
+    !parsed.success ||
+    parsed.data.sid !== delegationId ||
+    parsed.data.workflow_root !== reservation.binding.grantId ||
+    parsed.data.target !== reservation.sessionId ||
+    parsed.data.sub !== reservation.binding.subject ||
+    (parsed.data.org ?? null) !== reservation.binding.organizationId ||
+    parsed.data.exp > reservation.deadline
+  ) throw botDependencyUnavailable();
+  return { delegationId, token: envelope.data.access_token, expiresAt: parsed.data.exp, state: 'active' };
+}

@@ -6,6 +6,7 @@ import {
   createUtsUserGate,
   type UserBearerEnv,
   type UtsUserRoute,
+  userBearerFamily,
 } from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
@@ -15,6 +16,8 @@ import { logger } from '../logger.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
+import { verifyBotWorkGrant, type BotWorkGrant } from '../bot-work-grant.js';
+import { TRPCError } from '@trpc/server';
 
 const personalSessionRead = {
   scope: 'cloud-agent-next:sessions.read',
@@ -125,6 +128,24 @@ export const authMiddleware = createMiddleware<HonoContext>(
     const url = new URL(c.req.url);
     const { pathname } = url;
     const procedureName = extractProcedureName(pathname);
+    const botOperation =
+      pathname === '/trpc/sendMessageV2' ? 'session.continue' :
+      pathname === '/trpc/prepareSession' || pathname === '/trpc/initiateFromKilocodeSessionV2' ? 'session.launch' : null;
+    if (c.env.UTS_BOT_WORK_GRANT_ACCEPT === 'true' && c.req.method === 'POST' && url.search === '' && botOperation) {
+      const bearer = extractBearerToken(authHeader ?? null);
+      if (bearer && userBearerFamily(bearer) === 'uts') {
+        let grant: BotWorkGrant;
+        try {
+          grant = await verifyBotWorkGrant(c.env, bearer, botOperation, executionCtx);
+        } catch (error) {
+          const denied = error instanceof TRPCError && error.code === 'FORBIDDEN';
+          return buildTrpcErrorResponse(denied ? 403 : 503, denied ? 'Bot work grant denied' : 'Bot authorization unavailable', procedureName ?? undefined);
+        }
+        c.set('userId', grant.binding.subject);
+        c.set('botWorkGrant', grant);
+        return next();
+      }
+    }
     const cloudAgentAuthorityAllowed =
       procedureName === 'prepareSession' ||
       (procedureName !== null && isCloudAgentManagementPath(procedureName));

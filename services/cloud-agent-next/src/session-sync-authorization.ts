@@ -51,7 +51,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
     const credential = await withDORetry(
       () => getSandboxSessionStub(this.env, claims.userId, claims.sessionId),
       // The token is not forwarded: this reads only the grant's identity.
-      async stub => stub.resolveRuntimeCredentialProxyGrant(handle, originProof, 'session-ingest'),
+      async stub => stub.resolveRuntimeCredentialProxyGrant(handle, originProof, 'session-sync'),
       'resolveSessionSyncUploadAuthorization',
       retryConfig
     );

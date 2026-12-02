@@ -1075,6 +1075,7 @@ app.use(
       codeReviewBindingAction: c.get('codeReviewBindingAction'),
       userId: c.get('userId'),
       authToken: c.get('authToken'),
+      botWorkGrant: c.get('botWorkGrant'),
       cloudAgentAuthority: c.get('cloudAgentAuthority'),
       utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
       utsAllocationOffersUserId: c.get('utsAllocationOffersUserId'),

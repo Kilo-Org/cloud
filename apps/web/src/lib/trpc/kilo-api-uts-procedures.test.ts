@@ -4,6 +4,7 @@ import {
   KILO_API_UTS_MIXED_SCOPES,
   KILO_API_UTS_SCOPES,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { rootRouter } from '@/routers/root-router';
 import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
@@ -15,7 +16,7 @@ import {
 
 type Kind = 'query' | 'mutation';
 
-const calls = (type: Kind, ...paths: string[]) => ({
+const calls = (type: Kind, ...paths: string[]): ControlPlaneRequestInfo => ({
   type,
   method: type === 'query' ? 'GET' : 'POST',
   isBatchCall: paths.length > 1,
@@ -23,7 +24,12 @@ const calls = (type: Kind, ...paths: string[]) => ({
   calls: paths.map(path => ({ path })),
 });
 
-const single = (type: Kind, path: string, input?: unknown, overrides = {}) => ({
+const single = (
+  type: Kind,
+  path: string,
+  input?: unknown,
+  overrides: Partial<ControlPlaneRequestInfo> = {}
+): ControlPlaneRequestInfo => ({
   type,
   method: type === 'query' ? 'GET' : 'POST',
   isBatchCall: false,
@@ -120,6 +126,24 @@ describe('kiloApiUtsProcedurePolicy', () => {
   test('a path that only resembles an approved one is unlisted', () => {
     expect(kiloApiUtsProcedurePolicy(single('query', 'toString'))).toBeUndefined();
     expect(kiloApiUtsProcedurePolicy(single('query', 'user.getMe.extra'))).toBeUndefined();
+  });
+
+  test('a call token prefers its target even for a listed procedure', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(single('query', 'user.getMe'), KILO_API_INVOKE_PROCEDURES, KILO_API_MCP_CALL_SCOPE)
+    ).toEqual({ scope: KILO_API_MCP_CALL_SCOPE, target: 'user.getMe', requiresSession: true });
+  });
+
+  test('a legacy bearer keeps an unlisted procedure out of the call scope', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(single('query', 'models.list'), KILO_API_INVOKE_PROCEDURES, null)
+    ).toBeUndefined();
+  });
+
+  test('a legacy bearer keeps a listed procedure on its own scope', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(single('query', 'user.getMe'), KILO_API_INVOKE_PROCEDURES, null)
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.profileRead });
   });
 
   test('the procedure input organization is the policy tenant', () => {

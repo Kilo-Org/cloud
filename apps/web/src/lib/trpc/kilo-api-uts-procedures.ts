@@ -67,6 +67,39 @@ function routerProcedureKinds(router: { _def?: unknown }): ReadonlyMap<string, P
 
 export const KILO_API_INVOKE_PROCEDURES = routerProcedureKinds(rootRouter);
 
+/**
+ * The `scope` an unverified UTS access token names, or null for any other bearer (a legacy token,
+ * a PAT, or a malformed value). It only selects which scope the request is checked against; the
+ * verifier re-checks every claim against the signature.
+ */
+export function presentedUtsScope(authorization: string | null): string | null {
+  const token = /^Bearer (\S+)$/i.exec(authorization ?? '')?.[1];
+  if (token === undefined) return null;
+  const segments = token.split('.');
+  if (segments.length !== 3 || segments[0] === undefined || segments[1] === undefined) return null;
+  try {
+    const header: unknown = JSON.parse(Buffer.from(segments[0], 'base64url').toString('utf8'));
+    if (
+      typeof header !== 'object' ||
+      header === null ||
+      !('alg' in header) ||
+      header.alg !== 'EdDSA' ||
+      !('typ' in header) ||
+      header.typ !== 'at+jwt'
+    ) {
+      return null;
+    }
+    const payload: unknown = JSON.parse(Buffer.from(segments[1], 'base64url').toString('utf8'));
+    return typeof payload === 'object' && payload !== null && 'scope' in payload
+      ? typeof payload.scope === 'string'
+        ? payload.scope
+        : null
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 const OrganizationInputSchema = z.object({
   organizationId: z.string().min(1).optional(),
   orgId: z.string().min(1).optional(),
@@ -109,11 +142,16 @@ function invokeTarget(
  */
 export function kiloApiUtsProcedurePolicy(
   info: ControlPlaneRequestInfo | undefined,
-  procedures: ReadonlyMap<string, ProcedureKind> = KILO_API_INVOKE_PROCEDURES
+  procedures: ReadonlyMap<string, ProcedureKind> = KILO_API_INVOKE_PROCEDURES,
+  presentedScope: string | null | undefined = undefined
 ): KiloApiUtsPolicy | undefined {
   const calls = info?.calls ?? [];
+  // A legacy bearer keeps the pre-invoke table exactly; only a UTS bearer can opt a request in
+  // to the target-bound call scope.
+  const uts = presentedScope !== null;
+  const preferInvoke = presentedScope === KILO_API_MCP_CALL_SCOPE;
   const singleInvokeTarget =
-    info !== undefined && calls.length === 1 && calls[0] !== undefined
+    uts && info !== undefined && calls.length === 1 && calls[0] !== undefined
       ? invokeTarget(info, calls[0].path, procedures)
       : null;
 
@@ -124,7 +162,11 @@ export function kiloApiUtsProcedurePolicy(
       ? KILO_API_UTS_PROCEDURE_SCOPES[path]
       : undefined;
     if (next === KILO_API_MCP_READ_SCOPE && info?.type !== 'query') next = undefined;
-    if (next === undefined && singleInvokeTarget !== null && path === singleInvokeTarget) {
+    if (
+      singleInvokeTarget !== null &&
+      path === singleInvokeTarget &&
+      (next === undefined || preferInvoke)
+    ) {
       next = KILO_API_MCP_CALL_SCOPE;
     }
     if (next === undefined) {

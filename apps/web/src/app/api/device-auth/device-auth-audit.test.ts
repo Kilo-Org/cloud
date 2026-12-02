@@ -22,7 +22,7 @@ import { createDeviceAuthRequest } from '@/lib/device-auth/device-auth';
 import { createDeviceAuthViewerToken } from '@/lib/device-auth/device-auth-viewer-token';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
 import { POST as approve } from './tokens/route';
-import { DELETE as denyOrCancel } from './codes/[code]/route';
+import { DELETE as denyOrCancel, GET as poll } from './codes/[code]/route';
 import { POST as redeem } from './token/route';
 
 const mockSession = jest.mocked(getUserFromSessionForCredentialIssuance);
@@ -249,6 +249,51 @@ describe('device authorization audit rows', () => {
       .from(auth_audit_logs)
       .where(eq(auth_audit_logs.action, 'auth.device_auth.cancel'));
   }
+
+  it('keeps existing device codes readable and redeemable only after approval', async () => {
+    const user = await signedInUser();
+    const pending = await createDeviceAuthRequest({});
+    const approvedPoll = await createDeviceAuthRequest({});
+    const approvedPost = await createDeviceAuthRequest({});
+    expect((await approve(approveRequest(approvedPoll.userCode))).status).toBe(200);
+    expect((await approve(approveRequest(approvedPost.userCode))).status).toBe(200);
+
+    const pollFromDevice = (code: string) =>
+      poll(new Request(`${APP_URL}/api/device-auth/codes/${code}`), {
+        params: Promise.resolve({ code }),
+      });
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      RETIRE_LEGACY_DEVICE_ISSUANCE: 'on',
+    });
+    try {
+      const approval = approveRequest(pending.userCode);
+      expect((await approve(approval)).status).toBe(410);
+      expect(approval.bodyUsed).toBe(false);
+      const status = await pollFromDevice(pending.code);
+      expect(status.status).toBe(202);
+      expect(await status.text()).toBe('{"status":"pending"}');
+      expect((await cancelFromDevice(pending.code)).status).toBe(200);
+
+      const legacyPoll = await pollFromDevice(approvedPoll.code);
+      expect(legacyPoll.status).toBe(200);
+      expect(await legacyPoll.json()).toMatchObject({
+        status: 'approved',
+        userId: user.id,
+        token: expect.any(String),
+      });
+      const legacyPost = await redeem(
+        new Request(`${APP_URL}/api/device-auth/token`, {
+          method: 'POST',
+          body: JSON.stringify({ deviceCode: approvedPost.deviceCode }),
+        })
+      );
+      expect(legacyPost.status).toBe(200);
+      expect(await legacyPost.json()).toMatchObject({ token: expect.any(String) });
+    } finally {
+      env.restore();
+    }
+  });
 
   it('keeps a device cancel out of the table, as one log line, and records nothing for a repeat', async () => {
     const pairing = await createDeviceAuthRequest({ ipAddress: '198.51.100.24' });

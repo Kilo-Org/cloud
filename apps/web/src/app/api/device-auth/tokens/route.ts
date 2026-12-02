@@ -1,3 +1,4 @@
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { NextResponse } from 'next/server';
 import {
   approveDeviceAuthRequest,
@@ -87,6 +88,9 @@ export const POST = withRestTiming('/api/device-auth/tokens', async (request: Re
 });
 
 async function approve(request: Request, attempt: AuthAuditAttempt): Promise<Response> {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) return refusal;
+
   const origin = request.headers.get('origin');
   if (origin !== new URL(APP_URL).origin) {
     attempt.failureReason = 'invalid_origin';

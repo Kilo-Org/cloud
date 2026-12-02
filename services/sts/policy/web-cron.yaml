@@ -45,7 +45,6 @@ scopes:
   - web:cron.dispatch-bouncer-credit-event-outbox
   - web:cron.dispatch-bouncer-usage-event-outbox
   - web:cron.process-user-deletions
-  - web:cron.process-kiloclaw-stripe-renewals
   - web:cron.user-deletion-attention-summary
   - web:cron.dispatch-pending-code-reviews
   - web:cron.reap-stale-code-reviews

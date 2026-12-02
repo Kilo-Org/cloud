@@ -158,10 +158,6 @@ export const WEB_CRON_JOBS = {
     schedule: '* * * * *',
     path: '/api/cron/process-user-deletions',
   },
-  'process-kiloclaw-stripe-renewals': {
-    schedule: '*/10 * * * *',
-    path: '/api/cron/process-kiloclaw-stripe-renewals',
-  },
   'user-deletion-attention-summary': {
     schedule: '0 12 * * *',
     path: '/api/cron/user-deletion-attention-summary',

@@ -22,13 +22,20 @@ describe('apps/web/vercel.json schedules', () => {
     expect(schedules.map(schedule => schedule.path)).not.toContain('/api/cron/uts-account-import');
   });
 
-  it('preserves every existing route and UTC cadence in the STS scheduler', () => {
+  it('keeps the native renewal schedule and preserves the remaining UTC cadences in the Worker', () => {
+    const { 'process-kiloclaw-stripe-renewals': renewal, ...migrated } = vercelConfig.schedules;
+    expect(renewal).toEqual({
+      schedule: '*/10 * * * *',
+      path: '/api/cron/process-kiloclaw-stripe-renewals',
+      requestMethod: 'GET',
+    });
+
     const worker = Object.fromEntries(
       Object.entries(WEB_CRON_JOBS).map(([job, config]) => [
         job,
         { ...config, requestMethod: 'GET' },
       ])
     );
-    expect(worker).toEqual(vercelConfig.schedules);
+    expect(worker).toEqual(migrated);
   });
 });

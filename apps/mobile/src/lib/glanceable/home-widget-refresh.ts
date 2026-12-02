@@ -56,16 +56,6 @@ let pendingSync: Promise<void> | null = null;
 let refusal: { scopeKey: string; authEpoch: number; orgEpoch: number } | undefined = undefined;
 let lastClearedOrgEpoch = 0;
 
-/** Test seam: forget this process's credential and configuration state. */
-export function _resetHomeWidgetRefreshForTests(): void {
-  configurationEpoch = 0;
-  clearPromise = null;
-  syncRevision = 0;
-  pendingSync = null;
-  refusal = undefined;
-  lastClearedOrgEpoch = 0;
-}
-
 async function clearNativeRefresh(): Promise<void> {
   try {
     configurationEpoch =

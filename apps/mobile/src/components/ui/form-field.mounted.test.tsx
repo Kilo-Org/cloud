@@ -56,9 +56,9 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 }
 
 describe('FormField errors known from elsewhere', () => {
-  const label = i18n.t('login.emailAddress');
-  const ownError = i18n.t('login.pleaseEnterEmail');
-  const submittedError = i18n.t('authErrors.invalidEmail');
+  const label = i18n.t('common.email');
+  const ownError = 'Enter an email address';
+  const submittedError = 'Use a different email address';
 
   function mount(props: { error?: string }) {
     act(() => {
@@ -115,8 +115,8 @@ describe('FormField errors known from elsewhere', () => {
 });
 
 describe('FormField validation while typing', () => {
-  const label = i18n.t('login.emailAddress');
-  const ownError = i18n.t('authErrors.invalidEmail');
+  const label = i18n.t('common.email');
+  const ownError = 'Enter a valid email address';
   const validEmail = 'dev@example.com';
 
   function mount(props: { validateWhileTyping?: boolean } = {}) {
@@ -193,7 +193,7 @@ describe('FormField direction-aware content alignment', () => {
   function mountInput(props: { style?: { textAlign: 'center' }; textAlign?: 'center' } = {}) {
     act(() => {
       renderer = TestRenderer.create(
-        createElement(FormField, { label: i18n.t('login.emailAddress'), ...props })
+        createElement(FormField, { label: i18n.t('common.email'), ...props })
       );
     });
     if (!renderer) {
@@ -259,7 +259,7 @@ describe('FormField multiline accessible name', () => {
   });
 
   it('appends the required and error state to the name, never the example', () => {
-    const rawError = i18n.t('login.pleaseEnterEmail');
+    const rawError = i18n.t('profiles.nameRequired');
     const error = i18n.t('common.error', { error: rawError });
     const input = mountMultiline({ required: true, error: rawError });
 
@@ -276,7 +276,7 @@ describe('FormField label-to-input gap', () => {
     act(() => {
       renderer = TestRenderer.create(
         createElement(FormField, {
-          label: i18n.t('login.emailAddress'),
+          label: i18n.t('common.email'),
           ...(gapClassName === undefined ? {} : { gapClassName }),
         })
       );

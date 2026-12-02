@@ -4,11 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { publishMobileGrant } from '@/lib/auth/uts-session';
-import {
-  _resetHomeWidgetRefreshForTests,
-  clearHomeWidgetRefresh,
-  syncHomeWidgetRefresh,
-} from './home-widget-refresh';
+import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
 
 const mocks = vi.hoisted(() => ({
   configure: vi.fn<(json: string) => Promise<boolean>>(),
@@ -112,7 +108,6 @@ function configuredPayload(): string {
 
 beforeEach(() => {
   vi.stubGlobal('__DEV__', true);
-  _resetHomeWidgetRefreshForTests();
   bumpAuthEpoch();
   publishMobileGrant(
     {

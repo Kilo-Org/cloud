@@ -37,14 +37,11 @@ describe('formFieldA11y', () => {
     expect(formFieldA11y({ label: 'Email', required: true, error: '' })).toBe('Email, required');
   });
 
-  // The list conjunction reads the field's state as a second item the reader is
-  // offered ("Anmeldecode und erforderlich", "Code de connexion et obligatoire"),
-  // which is not what a field name followed by its state means.
   it.each(['de', 'fr', 'ar'] as const)(
     'never joins the field name and its state with the %s list conjunction',
     async language => {
       await i18n.changeLanguage(language);
-      const label = i18n.t('login.signInCodeField');
+      const label = i18n.t('profiles.nameLabel');
       const required = i18n.t('common.required');
       const detail = 'ABC';
       const error = i18n.t('common.error', { error: detail });

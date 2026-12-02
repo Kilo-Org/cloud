@@ -39,6 +39,7 @@ on:
           - usage-ingest
           - uts
           - uts-feed
+          - web-cron
           # Manual-only: deploy-workers.yml keeps it out of automatic deployment.
           - user-data-export
       version_id:

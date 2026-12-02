@@ -4,7 +4,13 @@ import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/or
 import { simHash64 } from '@kilocode/web-shared/lib/bouncer/simhash';
 import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
-import { agent_briefing_snapshots, api_request_log_2, type User } from '@kilocode/db/schema';
+import {
+  agent_briefing_snapshots,
+  api_request_log_2,
+  organization_memberships,
+  organizations,
+  type User,
+} from '@kilocode/db/schema';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
 import { REPLACED_ANSWER_HEADER } from '@kilocode/web-shared/lib/ai-gateway/replaced-answer-header';
 import type {
@@ -166,8 +172,10 @@ import {
 } from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   UTS_FEED_AUDIENCE,
   UTS_FEED_READ_SCOPE,
+  utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { isGatewayAccountRateLimited } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import type * as GatewayAccountRateLimitModule from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
@@ -771,12 +779,12 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         expiresAt: Math.floor(Date.now() / 1000) + SERVICE_TOKEN_LIFETIME_SECONDS,
       })),
     }));
-    const scopeRegistry = jest.fn((audience: string, scope: string) =>
-      audience === target.aud && scope === target.scope
-        ? { requiresSession: false, patEligible: true }
-        : null
-    );
-    let fixture: UtsFixture;
+    const scopeRegistry = jest.fn((audience: string, scope: string) => {
+      const entry = utsScopeEntry(scope);
+      return entry?.audience === audience
+        ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
+        : null;
+    });
     let user: User;
 
     beforeAll(async () => {
@@ -906,6 +914,97 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
         } finally {
           globalThis.__kilocodeServerSecretRead = originalSigner;
         }
+      });
+    });
+
+    it('checks the balance and charges personal delegated inference to the subject', async () => {
+      await runWithDualMode(async () => {
+        mockedGetProvider.mockResolvedValue(
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          client_id: 'kilo-web',
+          act: { sub: 'cloud-agent-next' },
+        });
+        const response = await handleLlmProxyRequest(
+          makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+        );
+        expect(response.status).toBe(200);
+        expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
+          undefined,
+          expect.objectContaining({ id: user.id }),
+          readDb
+        );
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: user.id,
+          organizationId: undefined,
+          is_free: false,
+        });
+      });
+    });
+
+    it('bills an org-bound delegation only to its matching organization and only for members', async () => {
+      const organizationId = randomUUID();
+      await db.insert(organizations).values({ id: organizationId, name: 'Delegated payer fixture' });
+      await runWithDualMode(async () => {
+        mockedGetProvider.mockResolvedValue(
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        const token = await fixture.token({
+          ...target,
+          sub: user.id,
+          act: { sub: 'cloud-agent-next' },
+          org: organizationId,
+        });
+        const infer = (org?: string) =>
+          handleLlmProxyRequest(
+            makeRequest(makeBody(), {
+              authorization: `Bearer ${token}`,
+              ...(org ? { 'x-kilocode-organizationid': org } : {}),
+            })
+          );
+
+        expect((await infer(organizationId)).status).toBe(403);
+        await db.insert(organization_memberships).values({
+          organization_id: organizationId,
+          kilo_user_id: user.id,
+          role: 'member',
+        });
+        expect((await infer()).status).toBe(403);
+        expect((await infer(randomUUID())).status).toBe(403);
+        expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+        expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+
+        expect((await infer(organizationId.toUpperCase())).status).toBe(200);
+        expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
+          organizationId,
+          expect.objectContaining({ id: user.id }),
+          readDb
+        );
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: user.id,
+          organizationId,
+          is_free: false,
+        });
+      });
+    });
+
+    it.each([
+      { act: { sub: 'another-workload' } },
+      { act: { sub: 'cloud-agent-next' }, scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE },
+      { act: { sub: 'cloud-agent-next' }, req: 'cloud-agent-next' },
+      { org: '9d278969-5453-4ae3-a51f-a8d2274a7b56' },
+    ])('refuses inference with disallowed claims %j', async claims => {
+      await runWithDualMode(async () => {
+        const token = await fixture.token({ ...target, sub: user.id, ...claims });
+        const response = await handleLlmProxyRequest(
+          makeRequest(makeBody(), { authorization: `Bearer ${token}` })
+        );
+        expect(response.status).toBe(403);
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
       });
     });
 

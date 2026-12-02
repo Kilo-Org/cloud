@@ -254,8 +254,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
         pathname === '/trpc/getPendingInteractions' &&
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
       const previewOptionsReadRoute =
-        pathname === '/trpc/getPreviewOptions' &&
-        c.env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true';
+        pathname === '/trpc/getPreviewOptions' && c.env.UTS_PREVIEW_OPTIONS_READ_ACCEPT === 'true';
       const offersRead =
         pathname === '/trpc/getSandboxSelectionOptions' &&
         c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';

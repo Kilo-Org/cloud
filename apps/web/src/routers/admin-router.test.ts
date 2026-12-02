@@ -6,6 +6,7 @@ import {
   admin_action_audit_logs,
   kilo_pass_subscriptions,
   kilocode_users,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   session_step_up_proofs,
@@ -644,10 +645,10 @@ describe('admin.users.releaseEmailAddress', () => {
       `Release email SSO ${crypto.randomUUID()}`,
       admin.id
     );
-    await db
-      .update(organizations)
-      .set({ sso_domain: 'sso-release.example.com' })
-      .where(eq(organizations.id, organization.id));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: 'sso-release.example.com',
+    });
     const target = await insertTestUser({
       google_user_email: 'member@sso-release.example.com',
       normalized_email: 'member@sso-release.example.com',

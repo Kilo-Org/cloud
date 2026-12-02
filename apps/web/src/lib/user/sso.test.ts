@@ -22,13 +22,16 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
   skipCustomerSourceSurveyForOrgJoin: jest.fn(async () => {}),
 }));
 
-jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
-  resolveSsoAuthorityForDomain: jest.fn(async () => ({
-    status: 'required',
-    domain: 'example.com',
-    sourceOrganizationId: 'org-local',
-  })),
-}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const domains = new Set(['example.com', 'second.example.com']);
+  return {
+    resolveSsoAuthorityForDomain: jest.fn(async (domain: string) =>
+      domains.has(domain)
+        ? { status: 'required', domain, sourceOrganizationId: 'org-local' }
+        : { status: 'not_required', domain }
+    ),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
   createAuditLog: jest.fn(async () => {}),
@@ -148,6 +151,27 @@ describe('processSSOUserLogin', () => {
       'impact-click-123',
       trackingContext
     );
+    expect(mockAddSsoUserToOrganization).toHaveBeenCalledWith('org-local', 'user-workos', {
+      isNewUser: true,
+    });
+  });
+
+  it('provisions a user whose second claimed domain resolves to the authority', async () => {
+    getMockListOrganizations().mockResolvedValue({
+      data: [{ id: 'workos-org-second', name: 'Example Org', externalId: 'org-local' }],
+    });
+
+    await expect(
+      processSSOUserLogin({
+        google_user_email: 'new-user@second.example.com',
+        google_user_name: 'New User',
+        google_user_image_url: '',
+        hosted_domain: 'second.example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-user-second',
+      })
+    ).resolves.toBe(true);
+
     expect(mockAddSsoUserToOrganization).toHaveBeenCalledWith('org-local', 'user-workos', {
       isNewUser: true,
     });

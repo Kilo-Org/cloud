@@ -47,8 +47,8 @@ export const DirectoryOrganizationUpsertSchema = z.strictObject({
   /**
    * `data.domains[].domain` — the domains the organization has captured in
    * WorkOS, which our administrators gate on intake. The first one that is not
-   * already claimed by another organization becomes the organization's
-   * `sso_domain`, which is what authorizes taking over an existing account on
+   * already claimed by another organization becomes one of the organization's
+   * SSO domains, which is what authorizes taking over an existing account on
    * that domain.
    *
    * Optional, and an empty list is normal: a directory can exist before a

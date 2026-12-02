@@ -4,6 +4,7 @@ import {
   github_review_repository_assignments,
   kilocode_users,
   organization_audit_logs,
+  organization_sso_domains,
   organization_membership_removals,
   organization_memberships,
   organizations,
@@ -225,11 +226,24 @@ async function seedOrganizationWithDomain(domain: string): Promise<string> {
   // (`.specs/organization-sso.md`, rule 14). A suite that captured a domain
   // before seeding a user keeps it, so a later helper cannot silently move the
   // authority its assertions were written against.
-  await db
-    .update(organizations)
-    .set({ sso_domain: domain })
-    .where(and(eq(organizations.id, organizationId), isNull(organizations.sso_domain)));
+  const existing = await db
+    .select({ id: organization_sso_domains.id })
+    .from(organization_sso_domains)
+    .where(eq(organization_sso_domains.organization_id, organizationId))
+    .limit(1);
+  if (existing.length === 0) {
+    await db.insert(organization_sso_domains).values({ organization_id: organizationId, domain });
+  }
   return organizationId;
+}
+
+async function readSsoDomains(organizationId: string): Promise<string[]> {
+  const rows = await db
+    .select({ domain: organization_sso_domains.domain })
+    .from(organization_sso_domains)
+    .where(eq(organization_sso_domains.organization_id, organizationId))
+    .orderBy(organization_sso_domains.domain);
+  return rows.map(row => row.domain);
 }
 
 async function backendPid(tx: DrizzleTransaction): Promise<number> {
@@ -589,7 +603,7 @@ describe('upsertDirectoryOrganization', () => {
       expect(row.directory_id).toBe(state === 'rebound' ? reboundDirectoryId : originalDirectoryId);
       expect(row.parent_organization_id).toBe(newParentId);
       expect(row.deleted_at !== null).toBe(state === 'tombstoned');
-      expect(row.sso_domain).toBeNull();
+      await expect(readSsoDomains(organizationId)).resolves.toEqual([]);
       await expect(
         db
           .select({ id: organization_audit_logs.id })
@@ -610,8 +624,7 @@ describe('upsertDirectoryOrganization', () => {
 
     const organizationId = trackOrganization((await upsert()).id);
 
-    const [row] = await db.select().from(organizations).where(eq(organizations.id, organizationId));
-    expect(row.sso_domain).toBe(domain);
+    await expect(readSsoDomains(organizationId)).resolves.toEqual([domain]);
 
     // A human capture writes this action; directory sync writes it with a null
     // actor, which is how a system-initiated organization change is recorded.
@@ -655,17 +668,8 @@ describe('upsertDirectoryOrganization', () => {
       ).id
     );
 
-    const [incumbentRow] = await db
-      .select({ ssoDomain: organizations.sso_domain })
-      .from(organizations)
-      .where(eq(organizations.id, incumbent));
-    const [challengerRow] = await db
-      .select({ ssoDomain: organizations.sso_domain })
-      .from(organizations)
-      .where(eq(organizations.id, challenger));
-
-    expect(incumbentRow.ssoDomain).toBe(domain);
-    expect(challengerRow.ssoDomain).toBeNull();
+    await expect(readSsoDomains(incumbent)).resolves.toEqual([domain]);
+    await expect(readSsoDomains(challenger)).resolves.toEqual([]);
   });
 
   test('an event without domains does not clear a captured domain', async () => {
@@ -687,11 +691,7 @@ describe('upsertDirectoryOrganization', () => {
       name: `SCIM Org ${suffix}`,
     });
 
-    const [row] = await db
-      .select({ ssoDomain: organizations.sso_domain })
-      .from(organizations)
-      .where(eq(organizations.id, organizationId));
-    expect(row.ssoDomain).toBe(domain);
+    await expect(readSsoDomains(organizationId)).resolves.toEqual([domain]);
   });
 
   test('replays an unchanged binding while its domain key is locked', async () => {
@@ -735,7 +735,7 @@ describe('upsertDirectoryOrganization', () => {
       ).id
     );
 
-    // `data.domains[]` promises no order, and `sso_domain` decides who must
+    // `data.domains[]` promises no order, and the SSO domains decide who must
     // authenticate through SSO and which addresses a takeover may claim, so a
     // later activation listing the domains differently must not shift it.
     await upsertDirectoryOrganization(directoryId, {
@@ -744,28 +744,23 @@ describe('upsertDirectoryOrganization', () => {
       capturedDomains: [secondary, primary],
     });
 
-    const [row] = await db
-      .select({ ssoDomain: organizations.sso_domain })
-      .from(organizations)
-      .where(eq(organizations.id, organizationId));
-    expect(row.ssoDomain).toBe(primary);
+    await expect(readSsoDomains(organizationId)).resolves.toEqual([primary]);
 
     // And a domain the administrator set is never replaced either.
     await db
-      .update(organizations)
-      .set({ sso_domain: `admin-${suffix}.test` })
-      .where(eq(organizations.id, organizationId));
+      .delete(organization_sso_domains)
+      .where(eq(organization_sso_domains.organization_id, organizationId));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: `admin-${suffix}.test`,
+    });
     await upsertDirectoryOrganization(directoryId, {
       workOSOrganizationId,
       name: `SCIM Org ${suffix}`,
       capturedDomains: [secondary],
     });
 
-    const [afterAdmin] = await db
-      .select({ ssoDomain: organizations.sso_domain })
-      .from(organizations)
-      .where(eq(organizations.id, organizationId));
-    expect(afterAdmin.ssoDomain).toBe(`admin-${suffix}.test`);
+    await expect(readSsoDomains(organizationId)).resolves.toEqual([`admin-${suffix}.test`]);
   });
 });
 
@@ -1022,13 +1017,13 @@ describe('upsertDirectoryUser', () => {
   });
 
   test('creates a user at a second domain the organization verified', async () => {
-    // The enterprise runs several mail domains through one directory, and only
-    // one of them can be the SSO authority (Policy Resolution rules 4 and 6).
-    // A verified domain is the organization proving it owns the others.
+    // The enterprise runs several mail domains through one directory. An
+    // organization may claim several of them as SSO domains, and a verified
+    // domain is the organization proving it owns the others.
     //
     // `upsertDirectoryUser` is called directly rather than through
     // `seedUser()`: that helper captures the fixture address's own domain as
-    // `sso_domain`, which satisfies the gate on its no-network fast path and
+    // an SSO domain, which satisfies the gate on its no-network fast path and
     // leaves the verified-domain lookup unreached.
     await seedOrganizationWithDomain(`primary-${suffix}.test`);
     verifiedDomains.listVerifiedDomains.mockResolvedValueOnce(['example.test']);
@@ -1049,7 +1044,7 @@ describe('upsertDirectoryUser', () => {
   });
 
   test('creates a user at a verified domain when the organization has no SSO domain', async () => {
-    // No `sso_domain`, so the Effective SSO policy is `not_required`.
+    // No SSO domains, so the Effective SSO policy is `not_required`.
     // Verification is itself the proof of ownership and does not depend on
     // which domain is the SSO authority, so the bind is allowed — rule 13.
     await seedOrganization();
@@ -1220,10 +1215,10 @@ describe('upsertDirectoryUser', () => {
   test('takes over an existing account when the organization captured its domain', async () => {
     const organizationId = await seedOrganization();
     const domain = `captured-${suffix}.test`;
-    await db
-      .update(organizations)
-      .set({ sso_domain: domain })
-      .where(eq(organizations.id, organizationId));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
 
     // A personal account on the captured domain, holding a non-SSO login and a
     // live browser session.
@@ -1279,10 +1274,10 @@ describe('upsertDirectoryUser', () => {
 
   test('refuses to take over an account whose domain the organization never captured', async () => {
     const organizationId = await seedOrganization();
-    await db
-      .update(organizations)
-      .set({ sso_domain: `captured-${suffix}.test` })
-      .where(eq(organizations.id, organizationId));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: `captured-${suffix}.test`,
+    });
 
     const foreignEmail = `holder-${suffix}@unrelated-${suffix}.test`;
     const priorHolder = await createOrUpdateUser(
@@ -1368,10 +1363,10 @@ describe('upsertDirectoryUser', () => {
   test('takes over a case-variant address without creating a second account', async () => {
     const organizationId = await seedOrganization();
     const domain = `captured-${suffix}.test`;
-    await db
-      .update(organizations)
-      .set({ sso_domain: domain })
-      .where(eq(organizations.id, organizationId));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
 
     // Stored with capitals; the directory delivers the same mailbox lowercased.
     const storedEmail = `Holder.${suffix}@${domain}`;
@@ -1424,10 +1419,10 @@ describe('upsertDirectoryUser', () => {
   test('refuses to rebind an account that already belongs to another directory user', async () => {
     const organizationId = await seedOrganization();
     const domain = `captured-${suffix}.test`;
-    await db
-      .update(organizations)
-      .set({ sso_domain: domain })
-      .where(eq(organizations.id, organizationId));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
 
     const sharedEmail = `shared-${suffix}@${domain}`;
     const first = await upsertDirectoryUser(`directory_user_A_${suffix}`, {
@@ -1456,10 +1451,10 @@ describe('upsertDirectoryUser', () => {
 
   test('keeps the refused address out of the error it returns', async () => {
     const organizationId = await seedOrganization();
-    await db
-      .update(organizations)
-      .set({ sso_domain: `captured-${suffix}.test` })
-      .where(eq(organizations.id, organizationId));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: `captured-${suffix}.test`,
+    });
 
     const foreignEmail = `holder-${suffix}@unrelated-${suffix}.test`;
     const priorHolder = await createOrUpdateUser(
@@ -1502,10 +1497,10 @@ describe('upsertDirectoryUser', () => {
     const directoryB = `directory_other_${suffix}`;
 
     const organizationA = await seedOrganization();
-    await db
-      .update(organizations)
-      .set({ sso_domain: domainA })
-      .where(eq(organizations.id, organizationA));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationA,
+      domain: domainA,
+    });
 
     const organizationB = trackOrganization(
       (
@@ -1554,10 +1549,10 @@ describe('upsertDirectoryUser', () => {
     // A subdomain, so the registrable-domain write is distinguishable from the
     // full host: `email_domain` holds eTLD+1 on the insert path.
     const domain = `mail.captured-${suffix}.test`;
-    await db
-      .update(organizations)
-      .set({ sso_domain: domain })
-      .where(eq(organizations.id, organizationId));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
 
     const created = await upsertDirectoryUser(externalId, {
       directoryId,
@@ -1607,10 +1602,10 @@ describe('upsertDirectoryUser', () => {
   test('a name-only change leaves sessions and the address alone', async () => {
     const organizationId = await seedOrganization();
     const domain = `captured-${suffix}.test`;
-    await db
-      .update(organizations)
-      .set({ sso_domain: domain })
-      .where(eq(organizations.id, organizationId));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
 
     const created = await upsertDirectoryUser(externalId, {
       directoryId,
@@ -1640,10 +1635,10 @@ describe('upsertDirectoryUser', () => {
   test('refuses to move a bound user onto a domain the organization never captured', async () => {
     const organizationId = await seedOrganization();
     const domain = `captured-${suffix}.test`;
-    await db
-      .update(organizations)
-      .set({ sso_domain: domain })
-      .where(eq(organizations.id, organizationId));
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain,
+    });
 
     const created = await upsertDirectoryUser(externalId, {
       directoryId,

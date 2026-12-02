@@ -3887,6 +3887,34 @@ export const organizations = pgTable(
 
 export type Organization = typeof organizations.$inferSelect;
 
+/**
+ * The mail domains whose users must authenticate through the owning
+ * organization's SSO. `organizations.sso_domain` is deprecated: it holds the
+ * single pre-migration value and is no longer read or written.
+ */
+export const organization_sso_domains = pgTable(
+  'organization_sso_domains',
+  {
+    id: idPrimaryKeyColumn,
+    organization_id: uuid()
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    domain: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    created_by_kilo_user_id: text(),
+  },
+  table => [
+    unique('UQ_organization_sso_domains_domain').on(table.domain),
+    index('IDX_organization_sso_domains_organization_id').on(table.organization_id),
+    check(
+      'organization_sso_domains_normalized_check',
+      sql`${table.domain} = lower(btrim(${table.domain})) AND length(${table.domain}) > 0`
+    ),
+  ]
+);
+
+export type OrganizationSsoDomain = typeof organization_sso_domains.$inferSelect;
+
 export const kilo_pass_org_term_versions = pgTable(
   'kilo_pass_org_term_versions',
   {

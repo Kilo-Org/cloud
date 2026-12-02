@@ -633,21 +633,21 @@ export function useGetCustomerPortalUrl() {
 
 /// SSO DOMAIN HOOKS ///
 
-export function useUpdateOrganizationSsoDomain() {
+export function useAddOrganizationSsoDomain() {
   const trpc = useTRPC();
   const onSuccess = useInvalidateOrganizationAndMembers();
   return useMutation(
-    trpc.organizations.sso.updateSsoDomain.mutationOptions({
+    trpc.organizations.sso.addSsoDomain.mutationOptions({
       onSuccess,
     })
   );
 }
 
-export function useClearOrganizationSsoDomain() {
+export function useRemoveOrganizationSsoDomain() {
   const trpc = useTRPC();
   const onSuccess = useInvalidateOrganizationAndMembers();
   return useMutation(
-    trpc.organizations.sso.clearSsoDomain.mutationOptions({
+    trpc.organizations.sso.removeSsoDomain.mutationOptions({
       onSuccess,
     })
   );

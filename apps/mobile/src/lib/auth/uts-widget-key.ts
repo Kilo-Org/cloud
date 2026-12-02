@@ -7,10 +7,8 @@ import { MobileUtsError } from './uts-error';
 const widgetModule = () =>
   requireOptionalNativeModule<HomeWidgetRefreshModule>('HomeWidgetRefresh');
 
+/** The widget takes the UTS grant whenever the parent session runs UTS and the native module can hold the key. */
 export function widgetGrantOptedIn(): boolean {
-  if (process.env.EXPO_PUBLIC_MOBILE_UTS_HOME_WIDGET !== 'true') {
-    return false;
-  }
   const module = widgetModule();
   return Boolean(
     module?.createUtsWidgetKey &&

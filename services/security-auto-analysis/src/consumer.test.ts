@@ -449,12 +449,43 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(message.retry).not.toHaveBeenCalled();
   });
 
-  it('settles a declared permanent start failure once without requeueing it', async () => {
+  it.each([
+    {
+      error: 'Cloud Agent credit admission was refused',
+      classification: { failureCode: 'PERMISSION_DENIED_PERMANENT' } as const,
+      expectedCode: 'PERMISSION_DENIED_PERMANENT',
+      settlementFailures: 0,
+    },
+    {
+      error: 'Session registration could not be confirmed.',
+      classification: { registrationUnconfirmed: true } as const,
+      expectedCode: 'START_CALL_AMBIGUOUS',
+      settlementFailures: 0,
+    },
+    {
+      error: 'Session registration could not be confirmed.',
+      classification: { registrationUnconfirmed: true } as const,
+      expectedCode: 'START_CALL_AMBIGUOUS',
+      settlementFailures: 1,
+    },
+    {
+      error: 'Session registration could not be confirmed.',
+      classification: { registrationUnconfirmed: true } as const,
+      expectedCode: 'START_CALL_AMBIGUOUS',
+      settlementFailures: 2,
+    },
+  ])('settles $expectedCode (write failures: $settlementFailures)', async testCase => {
+    const { error, classification, expectedCode, settlementFailures } = testCase;
+    for (let failure = 0; failure < settlementFailures; failure += 1) {
+      vi.mocked(transitionAnalysisStartLifecycle).mockRejectedValueOnce(
+        new Error('database timeout')
+      );
+    }
     vi.mocked(startSecurityAnalysis).mockResolvedValue({
       started: false,
-      error: 'Cloud Agent credit admission was refused',
+      error,
       failureNeedsLifecycleTransition: true,
-      failureCode: 'PERMISSION_DENIED_PERMANENT',
+      ...classification,
     });
     const message = {
       body: {
@@ -482,7 +513,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       } as unknown as CloudflareEnv
     );
 
-    expect(transitionAnalysisStartLifecycle).toHaveBeenCalledTimes(1);
+    expect(transitionAnalysisStartLifecycle).toHaveBeenCalledTimes(settlementFailures ? 2 : 1);
     expect(transitionAnalysisStartLifecycle).toHaveBeenCalledWith(
       {},
       expect.objectContaining({
@@ -494,15 +525,21 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         },
         outcome: {
           type: 'start-failed',
-          errorMessage: 'Cloud Agent credit admission was refused',
+          errorMessage: error,
           queueStatus: 'failed',
-          failureCode: 'PERMISSION_DENIED_PERMANENT',
+          failureCode: expectedCode,
           incrementAttempt: true,
           nextRetryAt: null,
         },
       })
     );
+    if (settlementFailures) {
+      expect(vi.mocked(transitionAnalysisStartLifecycle).mock.calls[1]).toEqual(
+        vi.mocked(transitionAnalysisStartLifecycle).mock.calls[0]
+      );
+    }
     expect(updateQueueFromPending).not.toHaveBeenCalled();
+    expect(startSecurityAnalysis).toHaveBeenCalledOnce();
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
   });

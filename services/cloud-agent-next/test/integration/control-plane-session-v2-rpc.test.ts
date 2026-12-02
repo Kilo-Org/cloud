@@ -30,6 +30,7 @@ import {
   type SessionMetadata,
 } from '../../src/persistence/session-metadata.js';
 import { getWorktreeWorkspacePath } from '../../src/workspace.js';
+import { withStackedWorkspaceInstruction } from '../../src/session/stacked-workspace-instruction.js';
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import type {
   PublishCloudAgentSessionStatusParams,
@@ -1238,20 +1239,21 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           workspace: { ...registered.workspace, egressAudit: changed },
         };
         const changedSelection = { ...input.sandboxSelection, egressAudit: changed };
-        const expected =
-          (changed ?? false) === (egressAudit ?? false)
-            ? { success: true }
-            : {
-                success: false,
-                code: 'BAD_REQUEST',
-                failureBoundary: 'registration',
-                rejectionReason: 'intent_mismatch',
-              };
         for (const replay of [
           { metadata: changedMetadata, sandboxSelection: changedSelection },
           { metadata: registered, sandboxSelection: changedSelection },
           { metadata: changedMetadata, sandboxSelection: input.sandboxSelection },
         ]) {
+          const expected =
+            (changed ?? false) === (egressAudit ?? false) &&
+            replay.sandboxSelection.egressAudit === egressAudit
+              ? { success: true }
+              : {
+                  success: false,
+                  code: 'BAD_REQUEST',
+                  failureBoundary: 'registration',
+                  rejectionReason: 'intent_mismatch',
+                };
           await expect(stub.registerSessionFromMetadata(replay)).resolves.toMatchObject(expected);
         }
       }
@@ -1764,7 +1766,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       for (const changed of [undefined, ['other.example.com']]) {
         const changedSelection = { ...input.sandboxSelection, egressAllowlist: changed };
         const expected =
-          (egressAllowlist?.length ?? 0) === 0 && changed === undefined
+          egressAllowlist === undefined && changed === undefined
             ? { success: true }
             : { success: false, code: 'BAD_REQUEST', failureBoundary: 'registration' };
         const result = await stub.registerSessionFromMetadata({
@@ -1788,7 +1790,11 @@ describe('SandboxSessionV2 worker RPC surface', () => {
             },
             sandboxSelection: { ...input.sandboxSelection, egressAllowlist: [] },
           })
-        ).resolves.toEqual({ success: true });
+        ).resolves.toMatchObject(
+          egressAllowlist === undefined
+            ? { success: false, rejectionReason: 'intent_mismatch' }
+            : { success: true }
+        );
       }
       for (const egressMode of [undefined, 'unrestricted'] as const) {
         const changedMetadata = {
@@ -1891,7 +1897,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     ).resolves.toMatchObject({ success: false, code: 'BAD_REQUEST' });
   });
 
-  it('accepts explicit unrestricted on a non-container provider and equivalent omitted replays', async () => {
+  it('accepts explicit unrestricted on a non-container provider and rejects an omitted selection', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);
     const stub = sessions.getByName(sessionId);
@@ -1916,7 +1922,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         metadata: { ...registered, workspace: { ...registered.workspace, egressMode: undefined } },
         sandboxSelection: { provider: 'cloudflare' },
       })
-    ).resolves.toEqual({ success: true });
+    ).resolves.toMatchObject({ success: false, rejectionReason: 'intent_mismatch' });
   });
 
   it('records the Worker selection, carries it to the sandbox pin, and admits the turn', async () => {
@@ -2424,6 +2430,230 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       rejectionReason: 'authorization_already_installed',
     });
     expect(await reloaded.getMetadata()).toBeNull();
+  });
+
+  it('replays a committed split registration on a fresh stub without admitting the initial turn', async () => {
+    const sessionId = newSessionId();
+    const stub = sessions.getByName(sessionId);
+    type RegisterInput = Parameters<typeof stub.registerSessionFromMetadata>[0];
+    const authorization = authorizationFor(sessionId);
+    const secret = 'test-nextauth-secret';
+    await runInDurableObject(stub, instance => {
+      instance.env.NEXTAUTH_SECRET = secret;
+    });
+    const initialMessage = {
+      id: messageId(),
+      prompt: 'Initial prompt',
+      turn: { type: 'prompt' as const, prompt: 'Initial prompt' },
+    };
+    const suppliedPrompt = 'Keep the examples short.';
+    const agent = {
+      mode: 'code',
+      model: 'test/model',
+      variant: 'low',
+      appendSystemPrompt: withStackedWorkspaceInstruction(
+        suppliedPrompt,
+        'main',
+        'kilo/test-branch'
+      ),
+    };
+    const environment = {
+      environmentId: crypto.randomUUID(),
+      owner: { type: 'organization', id: ORG_ID },
+      repository: { platform: 'github', repoFullName: 'acme/widgets' },
+      configurationRevision: 1,
+    } as const;
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    const sandboxId = await generateSandboxId(sessionId);
+    const billing = {
+      sandboxId,
+      subject: { type: 'org', id: ORG_ID },
+      actor: { type: 'user', id: USER_ID },
+      metadata: { origin: 'fixture', route: 'fixture' },
+    } as const;
+    const input = {
+      metadata: {
+        ...metadata({
+          sessionId,
+          kiloSessionId: kiloSessionId(),
+          sandboxId,
+          worktreeId,
+          workspacePath: getWorktreeWorkspacePath(ORG_ID, USER_ID, worktreeId),
+          repository: { type: 'github', repo: 'acme/widgets', baseBranch: 'main' },
+        }),
+        initialMessage,
+        agent,
+        environment,
+        finalization: { autoCommit: false, condenseOnComplete: true },
+        profile: {
+          builtinAgents: { code: { model: 'test/model' } },
+          envVars: { FIXTURE: 'example-1' },
+        },
+      },
+      sandboxSelection: {
+        provider: 'cloudflare-containers' as const,
+        configuration: {
+          provider: 'cloudflare-containers' as const,
+          instance: 'standard-3' as const,
+        },
+        billing,
+      },
+      runtimeAuthorizationSeal: await sealRuntimeAuthorization(authorization, secret),
+    } satisfies RegisterInput;
+
+    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
+    const registration = await readStoredRegistration(stub);
+    expect(registration).toMatchObject({
+      sandboxId: input.metadata.workspace?.sandboxId,
+      environment,
+    });
+    await evictAllDurableObjects();
+    const freshStub = sessions.getByName(sessionId);
+    const assertReplay = async (
+      stub: typeof freshStub,
+      name: string,
+      replay: RegisterInput,
+      accepted: boolean
+    ) => {
+      const storedRegistration = await readStoredRegistration(stub);
+      const storedMetadata = await stub.getMetadata();
+      expect(storedRegistration).toBeDefined();
+      expect(storedMetadata).not.toBeNull();
+      await expect(stub.registerSessionFromMetadata(replay), name).resolves.toMatchObject(
+        accepted ? { success: true } : { success: false, rejectionReason: 'intent_mismatch' }
+      );
+      await expect(readStoredRegistration(stub)).resolves.toEqual(storedRegistration);
+      await expect(stub.getMetadata()).resolves.toEqual(storedMetadata);
+      await expect(
+        runInDurableObject(stub, (_instance, state) => state.storage.get('runtime_authorization'))
+      ).resolves.toEqual(authorization);
+      await expect(stub.getSession()).resolves.toMatchObject({ type: 'found', messages: [] });
+    };
+    await assertReplay(freshStub, 'exact input', input, true);
+    await assertReplay(
+      freshStub,
+      'rebuilt authorization, lifecycle and commands',
+      {
+        ...input,
+        metadata: {
+          ...input.metadata,
+          auth: { ...input.metadata.auth, kilocodeToken: 'fixture-refreshed-token' },
+          lifecycle: { version: 2, timestamp: 2 },
+        },
+        runtimeAuthorizationSeal: 'unused-replay-seal',
+        initialCommands: { commands: [] },
+      },
+      true
+    );
+    await assertReplay(
+      freshStub,
+      'rebuilt profile',
+      {
+        ...input,
+        metadata: {
+          ...input.metadata,
+          profile: {
+            builtinAgents: { code: { model: 'test/other-model' } },
+            envVars: { FIXTURE: 'example-2' },
+          },
+        },
+      },
+      true
+    );
+    await assertReplay(
+      freshStub,
+      'reordered billing fields',
+      {
+        ...input,
+        sandboxSelection: {
+          ...input.sandboxSelection,
+          billing: { ...billing, metadata: { route: 'fixture', origin: 'fixture' } },
+        },
+      },
+      true
+    );
+
+    const changedSettings = {
+      initialMessageId: { initialMessage: { ...initialMessage, id: messageId() } },
+      prompt: {
+        initialMessage: {
+          ...initialMessage,
+          prompt: 'Changed prompt',
+          turn: { type: 'prompt', prompt: 'Changed prompt' },
+        },
+      },
+      model: { agent: { ...agent, model: 'test/other-model' } },
+      variant: { agent: { ...agent, variant: 'high' } },
+      mode: { agent: { ...agent, mode: 'ask' } },
+      appendSystemPrompt: { agent: { ...agent, appendSystemPrompt: 'Additional instruction' } },
+      finalization: { finalization: { autoCommit: true } },
+      environment: { environment: { ...environment, configurationRevision: 2 } },
+    } satisfies Record<string, Partial<SessionMetadata>>;
+    for (const [setting, change] of Object.entries(changedSettings)) {
+      await assertReplay(
+        freshStub,
+        setting,
+        { ...input, metadata: { ...input.metadata, ...change } },
+        false
+      );
+    }
+    const changedSelections = {
+      provider: { provider: 'cloudflare' },
+      configuration: {
+        ...input.sandboxSelection,
+        configuration: { provider: 'cloudflare-containers', instance: 'standard-4' },
+      },
+      billing: { ...input.sandboxSelection, billing: { ...billing, enforcementRequested: true } },
+    } satisfies Record<string, RegisterInput['sandboxSelection']>;
+    for (const [setting, sandboxSelection] of Object.entries(changedSelections)) {
+      await assertReplay(freshStub, setting, { ...input, sandboxSelection }, false);
+    }
+
+    const adoptedBase = { baseBranch: 'release', baseSha: 'a'.repeat(40) };
+    await expect(
+      freshStub.adoptWorktreeBase({ expectedWorktreeId: worktreeId, ...adoptedBase })
+    ).resolves.toEqual({ ok: true });
+    const adoptedMetadata = await freshStub.getMetadata();
+    expect(adoptedMetadata).toMatchObject({ repository: adoptedBase });
+    expect(adoptedMetadata?.agent?.appendSystemPrompt).toContain('stacked on `release`');
+    await assertReplay(freshStub, 'original input after base adoption', input, true);
+    if (!adoptedMetadata) throw new Error('Expected adopted metadata');
+    await assertReplay(
+      freshStub,
+      'rebuilt input after base adoption',
+      { ...input, metadata: adoptedMetadata },
+      true
+    );
+
+    const callbackTarget = { url: 'https://example.com/updated-callback' };
+    await expect(freshStub.tryUpdate({ callbackTarget })).resolves.toEqual({ success: true });
+    await expect(freshStub.getMetadata()).resolves.toMatchObject({
+      callback: { target: callbackTarget },
+    });
+    await assertReplay(freshStub, 'original input after callback update', input, true);
+    await assertReplay(
+      freshStub,
+      'different callback in replay',
+      {
+        ...input,
+        metadata: {
+          ...input.metadata,
+          callback: { target: { url: 'https://example.com/other-callback' } },
+        },
+      },
+      true
+    );
+
+    const adoptedRegistration = await readStoredRegistration(freshStub);
+    await runInDurableObject(freshStub, (_instance, state) =>
+      state.storage.put('control_plane_session', {
+        ...adoptedRegistration,
+        sandboxSelection: undefined,
+        environment: undefined,
+      })
+    );
+    await evictAllDurableObjects();
+    await assertReplay(sessions.getByName(sessionId), 'legacy registration', input, true);
   });
 
   it('stores a runtime authorization seal and resolves unknown handles to null (H4)', async () => {

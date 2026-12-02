@@ -127,7 +127,7 @@ describe('account storage on sign-out', () => {
     });
 
     await migrateAccountStorage(storage, 'user-2');
-    expect(Object.keys(local).sort()).toStrictEqual([
+    expect([...local.keys()].sort()).toStrictEqual([
       'kiloAgentConversation:user-1',
       'kiloAgentConversations:user-1',
       'kiloAgentDrafts:user-1',

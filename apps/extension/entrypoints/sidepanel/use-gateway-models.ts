@@ -5,6 +5,7 @@ import type { StoredAuth } from '@/src/shared/auth';
 import { fetchKiloGatewayModels } from '@/src/shared/kilo-api-client';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { getGatewayModelsQueryKey } from '@/src/shared/side-panel-query-options';
+import { useAccountCredential } from './account-credential-context';
 
 const apiBaseUrl = getKiloApiBaseUrl();
 const emptyModelOptions: KiloGatewayModelOption[] = [];
@@ -27,15 +28,16 @@ export const useGatewayModels = ({
   auth: StoredAuth;
   organizationId: string | undefined;
 }): UseGatewayModelsResult => {
+  const credential = useAccountCredential();
   const query = useQuery({
     enabled: auth.token !== '',
-    queryFn: ({ signal }) =>
+    queryFn: async ({ signal }) =>
       fetchKiloGatewayModels({
         apiBaseUrl,
         fetch: fetchFromWindow,
         organizationId,
         signal,
-        token: auth.token,
+        token: await credential.tokenFor('kilo-gateway:inference'),
       }),
     queryKey: getGatewayModelsQueryKey({ organizationId, token: auth.token }),
   });

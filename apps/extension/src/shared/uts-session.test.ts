@@ -1,10 +1,11 @@
 import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import type { TestContext } from 'vitest';
-import { checkUtsSession, signInUts, signOutUts } from './uts-session';
+import { checkUtsSession, signInUts, signOutUts, utsAccessToken } from './uts-session';
 import type { UtsSessionStatus } from './uts-session';
 import { generateDeviceKey } from './uts-auth-wire';
 import type { readSession, writeSession } from './uts-session-store';
+import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 import { UTS_TARGETS } from './uts-target';
 
 const store = vi.hoisted(() => ({
@@ -31,17 +32,21 @@ const identity = {
   },
 };
 
-function accessToken(environment = 'development', sid: string = crypto.randomUUID()): string {
+function accessToken(
+  environment = 'development',
+  sid: string = crypto.randomUUID(),
+  tokenScope: string = scope
+): string {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
-    aud: 'kilo-api',
+    aud: tokenScope.slice(0, tokenScope.indexOf(':')),
     client_id: 'kilo-extension',
     env: environment,
     exp: now + 600,
     iat: now,
     iss: issuer,
     jti: crypto.randomUUID(),
-    scope,
+    scope: tokenScope,
     sid,
     sub: subject,
   };
@@ -53,15 +58,23 @@ function tokenResponse(
   refreshToken: string | undefined,
   sid: string = crypto.randomUUID()
 ): Response {
-  const token = {
-    access_token: accessToken('development', sid),
+  const issued = EXTENSION_UTS_SCOPE_LIST.map(tokenScope => ({
+    access_token: accessToken('development', sid, tokenScope),
+    audience: tokenScope.slice(0, tokenScope.indexOf(':')),
     expires_in: 600,
-    scope,
-    token_type: 'Bearer',
-  };
+    scope: tokenScope,
+    token_type: 'Bearer' as const,
+  }));
+  const [first] = issued;
+  if (first === undefined) {
+    throw new Error('the extension requests at least one scope');
+  }
   return Response.json({
-    ...token,
-    issued_tokens: [{ ...token, audience: 'kilo-api' }],
+    access_token: first.access_token,
+    expires_in: 600,
+    issued_tokens: issued,
+    scope: first.scope,
+    token_type: 'Bearer',
     ...(refreshToken === undefined
       ? {}
       : { refresh_token: refreshToken, refresh_token_expires_in: 3600 }),

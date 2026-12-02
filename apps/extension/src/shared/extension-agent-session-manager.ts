@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- factory function assembles all SDK callbacks; splitting would scatter related transport logic across files */
-import type { createTRPCClient } from '@trpc/client';
+import type { CreateTRPCClient } from '@trpc/client';
 import { z } from 'zod';
 import { createBrowserLifecycleHooks, createSessionManager } from '@kilocode/cloud-agent-sdk';
 import type {
@@ -17,6 +17,7 @@ import type {
   UserWebConnection,
 } from '@kilocode/cloud-agent-sdk';
 import type { MobileRouter, inferRouterOutputs } from '@kilocode/trpc/mobile';
+import type { ExtensionUtsScope } from './uts-scopes';
 import { rememberToolImage } from './agent-tool-images';
 import { getCloudAgentWsUrl } from './cloud-agent-config';
 
@@ -51,7 +52,7 @@ const ACTIVE_HISTORY_LIVENESS_GRACE_READS = 3;
 
 const skipBatchOptions = { context: { skipBatch: true } } as const;
 
-type TrpcClient = ReturnType<typeof createTRPCClient<MobileRouter>>;
+type TrpcClient = CreateTRPCClient<MobileRouter>;
 
 /** Shape of the paged `getSessionMessagesPage` query result. */
 type SessionMessagesPageResult = Awaited<
@@ -465,7 +466,7 @@ interface CreateExtensionAgentSessionManagerOptions {
   /** Organization context. `null` = personal, a UUID = that organization. */
   organizationId: string | null;
   /** Token getter for auth headers. Returns the current Bearer token. */
-  getToken: () => string | undefined;
+  getToken: (scope: ExtensionUtsScope) => Promise<string>;
   /** Kilo API base URL (injected so tests can provide a test origin). */
   apiBaseUrl: string;
   userWebConnection: UserWebConnection;
@@ -648,7 +649,7 @@ export function createExtensionAgentSessionManager({
     getTicket: async (
       sessionId: CloudAgentSessionId
     ): Promise<{ ticket: string; expiresAt: number }> => {
-      const token = getToken();
+      const token = await getToken('kilo-api:cloud-agent.sessions.read');
       const body = {
         cloudAgentSessionId: sessionId,
         ...(organizationId === null ? {} : { organizationId }),

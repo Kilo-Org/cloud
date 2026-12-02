@@ -1,7 +1,11 @@
 import { createTRPCClient, httpLink } from '@trpc/client';
+import type { CreateTRPCClient } from '@trpc/client';
 import type { MobileRouter } from '@kilocode/trpc/mobile';
 import { trpcScopeFor } from './account-credential';
 import type { AccountCredential } from './account-credential';
+
+/** The client type the panel's Agents surface consumes. */
+export type ExtensionTrpcClient = CreateTRPCClient<MobileRouter>;
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 
@@ -19,7 +23,7 @@ export const createExtensionTrpcClient = ({
 }: {
   readonly apiBaseUrl: string;
   readonly credential: AccountCredential;
-}): ReturnType<typeof createTRPCClient<MobileRouter>> => {
+}): ExtensionTrpcClient => {
   const trpcUrl = `${trimTrailingSlash(apiBaseUrl)}/api/trpc`;
 
   return createTRPCClient<MobileRouter>({

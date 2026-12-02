@@ -50,8 +50,26 @@ const CLOUD_AGENT_READ_PROCEDURES: Readonly<Record<string, true>> = {
   'cloudAgentNext.refreshWorktreeChanges': true,
 };
 
+const MODEL_PREFERENCE_WRITE_PROCEDURES: Readonly<Record<string, true>> = {
+  'modelPreferences.addFavorite': true,
+  'modelPreferences.clearLastSelected': true,
+  'modelPreferences.removeFavorite': true,
+  'modelPreferences.setFavorites': true,
+  'modelPreferences.setLastSelected': true,
+};
+
 export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
   return CLOUD_AGENT_READ_PROCEDURES[path.replace(/^organizations\./, '')] === true
     ? 'kilo-api:cloud-agent.sessions.read'
     : 'kilo-api:cloud-agent.sessions.write';
+}
+
+/** The scope of one `/api/trpc` procedure the extension calls. */
+export function trpcScopeFor(path: string): ExtensionUtsScope {
+  if (path.startsWith('modelPreferences.')) {
+    return MODEL_PREFERENCE_WRITE_PROCEDURES[path] === true
+      ? 'kilo-api:model-preferences.write'
+      : 'kilo-api:model-preferences.read';
+  }
+  return cloudAgentScopeFor(path);
 }

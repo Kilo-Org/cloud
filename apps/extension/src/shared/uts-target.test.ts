@@ -5,6 +5,7 @@ import {
   UTS_TARGETS,
   acceptsCallback,
   extensionUtsTarget,
+  isE2eBuild,
   isReleaseBuild,
   resolveUtsTarget,
 } from './uts-target';

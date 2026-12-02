@@ -22,7 +22,7 @@ const packageManifest = z
   .parse(JSON.parse(readFileSync(resolvePath(extensionRoot, 'package.json'), 'utf8')));
 const firefoxZipPath = resolvePath(
   extensionRoot,
-  `.output/kilo-extension-${packageManifest.version}-firefox.zip`
+  `.output-e2e/kilo-extension-${packageManifest.version}-firefox.zip`
 );
 const waitMs = 15_000;
 
@@ -3277,7 +3277,7 @@ const main = async (): Promise<void> => {
       }
     );
 
-    const firefoxManifestPath = resolvePath(extensionRoot, '.output/firefox-mv3-e2e/manifest.json');
+    const firefoxManifestPath = resolvePath(extensionRoot, '.output-e2e/firefox-mv3-e2e/manifest.json');
     const firefoxManifest = z
       .object({ permissions: z.array(z.string()).optional() })
       .parse(JSON.parse(readFileSync(firefoxManifestPath, 'utf8')));

@@ -222,6 +222,7 @@ export const SignedInView = ({
         >
           <ExtensionAgentsProvider
             auth={auth}
+            credential={credential}
             isActive={mode === 'agents'}
             key={`${auth.token}:${selectedOrganizationId}`}
             organizationId={agentsOrgId}

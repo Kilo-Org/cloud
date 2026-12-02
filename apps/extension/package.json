@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "wxt --port 3001",
     "dev:firefox": "wxt -b firefox --mv3",
-    "debug:chrome": "pnpm run build && tsx scripts/debug-chrome.ts",
+    "debug:chrome": "NODE_ENV=production wxt build --mode e2e && tsx scripts/debug-chrome.ts",
     "capture:sidepanel-proof": "tsx scripts/capture-sidepanel-proof.ts",
     "build": "wxt build",
     "build:firefox": "wxt build -b firefox --mv3",

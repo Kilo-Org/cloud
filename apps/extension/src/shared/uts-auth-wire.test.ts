@@ -8,9 +8,11 @@ import {
   authorizationCode,
   authorize,
   generateDeviceKey,
-  mintProfileToken,
+  mintTokens,
   revokeGrant,
+  targetResources,
 } from './uts-auth-wire';
+import { EXTENSION_UTS_SCOPE_LIST } from './uts-scopes';
 import type { UtsTarget } from './uts-target';
 import { UTS_TARGETS } from './uts-target';
 
@@ -49,21 +51,24 @@ async function authorizationUrl(target: UtsTarget, redirect: string) {
   return { launch, result, sent };
 }
 
+const audienceOf = (scope: string): string => scope.slice(0, scope.indexOf(':'));
+
 function accessToken(
   target: UtsTarget,
   environment = target.environment,
-  override: { aud?: string; env?: string; iss?: string; scope?: string } = {}
+  override: { aud?: string; env?: string; iss?: string; scope?: string } = {},
+  scope: string = 'kilo-api:profile.read'
 ): string {
   const now = Math.floor(Date.now() / 1000);
   const claims = {
-    aud: 'kilo-api',
+    aud: audienceOf(scope),
     client_id: 'kilo-extension',
     env: environment,
     exp: now + 600,
     iat: now,
     iss: target.issuer,
     jti: crypto.randomUUID(),
-    scope: 'kilo-api:profile.read',
+    scope,
     sid: crypto.randomUUID(),
     sub: subject,
     ...override,
@@ -72,16 +77,27 @@ function accessToken(
   return `header.${payload}.signature`;
 }
 
-function tokenBody(target: UtsTarget, withRefreshToken = false, jwt = accessToken(target)) {
-  const token = {
-    access_token: jwt,
-    expires_in: 600,
-    scope: 'kilo-api:profile.read',
-    token_type: 'Bearer',
-  };
+function tokenBody(target: UtsTarget, withRefreshToken = false, jwt?: string) {
+  const issued = EXTENSION_UTS_SCOPE_LIST.map(scope => {
+    const token = accessToken(target, target.environment, {}, scope);
+    return {
+      access_token: token,
+      audience: audienceOf(scope),
+      expires_in: 600,
+      scope,
+      token_type: 'Bearer' as const,
+    };
+  });
+  const [first] = issued;
+  if (first === undefined) {
+    throw new Error('the extension requests at least one scope');
+  }
   return {
-    ...token,
-    issued_tokens: [{ ...token, audience: 'kilo-api' }],
+    access_token: jwt ?? first.access_token,
+    expires_in: 600,
+    issued_tokens: issued,
+    scope: first.scope,
+    token_type: 'Bearer',
     ...(withRefreshToken ? { refresh_token: canonical, refresh_token_expires_in: 3600 } : {}),
   };
 }
@@ -161,17 +177,19 @@ describe('browser authorization', () => {
     const nonceMatcher: unknown = expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u);
     expect(launch).toHaveBeenCalledWith({ interactive: true, url: sent.href });
     expect(`${sent.origin}${sent.pathname}`).toBe(`${dev.issuer}/authorize`);
-    expect(Object.fromEntries(sent.searchParams)).toStrictEqual({
+    expect(
+      Object.fromEntries([...sent.searchParams].filter(([name]) => name !== 'resource'))
+    ).toStrictEqual({
       client_id: 'kilo-extension',
       code_challenge: encodeBase64Url(new Uint8Array(challenge)),
       code_challenge_method: 'S256',
       dpop_jkt: nonceMatcher,
       redirect_uri: chrome,
-      resource: 'http://localhost:3000',
       response_type: 'code',
-      scope: 'kilo-api:profile.read',
+      scope: EXTENSION_UTS_SCOPE_LIST.join(' '),
       state: nonceMatcher,
     });
+    expect(sent.searchParams.getAll('resource')).toStrictEqual([...targetResources(dev)]);
     expect(sent.searchParams.get('state')).not.toBe(result.code_verifier);
     expect(result).toMatchObject({ code, redirect_uri: chrome });
   });
@@ -181,7 +199,7 @@ describe('browser authorization', () => {
     const { sent } = await authorizationUrl(production, redirect);
     expect(`${sent.origin}${sent.pathname}`).toBe(`${production.issuer}/authorize`);
     expect(sent.searchParams.get('redirect_uri')).toBe(redirect);
-    expect(sent.searchParams.get('resource')).toBe('https://app.kilo.ai');
+    expect(sent.searchParams.getAll('resource')).toStrictEqual([...targetResources(production)]);
   });
 
   it('refuses the other environment’s callback identity before launching a browser', async () => {
@@ -254,15 +272,22 @@ function installIssuer() {
 describe('token exchange per environment', () => {
   it('mints a development grant only at the development issuer', async () => {
     const issuer = installIssuer();
-    const minted = await mintProfileToken(dev, await generateDeviceKey(), {
-      code,
-      code_verifier: 'v'.repeat(43),
-      grant_type: 'authorization_code',
-      redirect_uri: chrome,
-    });
+    const minted = await mintTokens(
+      dev,
+      await generateDeviceKey(),
+      {
+        code,
+        code_verifier: 'v'.repeat(43),
+        grant_type: 'authorization_code',
+        redirect_uri: chrome,
+      },
+      EXTENSION_UTS_SCOPE_LIST
+    );
     expect(minted.account.subject).toBe(subject);
+    expect([...minted.tokens.keys()]).toStrictEqual([...EXTENSION_UTS_SCOPE_LIST]);
     expect(issuer.requests.map(request => request.url)).toStrictEqual([`${dev.issuer}/token`]);
-    expect(issuer.requests[0]?.body.get('resource')).toBe(dev.resource);
+    expect(issuer.requests[0]?.body.getAll('resource')).toStrictEqual([...targetResources(dev)]);
+    expect(issuer.requests[0]?.body.get('scope')).toBe(EXTENSION_UTS_SCOPE_LIST.join(' '));
   });
 
   it.each([
@@ -273,19 +298,40 @@ describe('token exchange per environment', () => {
     const jwt = accessToken(production, production.environment, override);
     vi.stubGlobal('fetch', () => Promise.resolve(Response.json(tokenBody(production, false, jwt))));
     await expect(
-      mintProfileToken(production, await generateDeviceKey(), {
-        grant_type: 'refresh_token',
-        refresh_token: canonical,
-      })
+      mintTokens(
+        production,
+        await generateDeviceKey(),
+        { grant_type: 'refresh_token', refresh_token: canonical },
+        EXTENSION_UTS_SCOPE_LIST
+      )
+    ).rejects.toMatchObject({ reason: 'issuer' });
+  });
+
+  it('refuses a response that omits a requested scope', async () => {
+    const body = tokenBody(production);
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(
+        Response.json({ ...body, issued_tokens: body.issued_tokens.slice(0, -1) })
+      )
+    );
+    await expect(
+      mintTokens(
+        production,
+        await generateDeviceKey(),
+        { grant_type: 'refresh_token', refresh_token: canonical },
+        EXTENSION_UTS_SCOPE_LIST
+      )
     ).rejects.toMatchObject({ reason: 'issuer' });
   });
 
   it('refreshes and revokes against the target environment only', async () => {
     const issuer = installIssuer();
-    await mintProfileToken(production, await generateDeviceKey(), {
-      grant_type: 'refresh_token',
-      refresh_token: canonical,
-    });
+    await mintTokens(
+      production,
+      await generateDeviceKey(),
+      { grant_type: 'refresh_token', refresh_token: canonical },
+      EXTENSION_UTS_SCOPE_LIST
+    );
     await revokeGrant(production, canonical);
     await revokeGrant(dev, canonical);
     expect(issuer.requests.map(request => request.url)).toStrictEqual([
@@ -293,6 +339,8 @@ describe('token exchange per environment', () => {
       `${production.issuer}/revoke`,
       `${dev.issuer}/revoke`,
     ]);
-    expect(issuer.requests[0]?.body.get('resource')).toBe(production.resource);
+    expect(issuer.requests[0]?.body.getAll('resource')).toStrictEqual([
+      ...targetResources(production),
+    ]);
   });
 });

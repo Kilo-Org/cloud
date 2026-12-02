@@ -63,6 +63,7 @@ import {
   updateStoredConversationSettings,
   useStoredAgentConversations,
 } from './agent-conversation-storage';
+import { useAccountCredential } from './account-credential-context';
 import { AgentFooterControls } from './agent-footer-controls';
 import { ContextDonut } from './context-donut';
 import { runDangerousLlmTurn, runSafeLlmTurn } from './agent-turn-runners';
@@ -297,6 +298,7 @@ export const AgentChatPanel = ({
   organizationId: string | undefined;
 }): JSX.Element | null => {
   const store = useStore();
+  const credential = useAccountCredential();
   const [conversationStore, setConversationStore, isConversationStoreLoaded] =
     useStoredAgentConversations(emptyDefaultConversationEvents);
   const { memories } = useAgentMemories();
@@ -407,7 +409,7 @@ export const AgentChatPanel = ({
           keepRecentExchanges,
           model: runModel,
           organizationId,
-          token: auth.token,
+          token: await credential.tokenFor('kilo-gateway:inference'),
         });
 
         if (compacted !== undefined) {
@@ -431,7 +433,7 @@ export const AgentChatPanel = ({
     // Compaction is a single short gateway call; no abort wiring until it proves slow.
     // eslint-disable-next-line react-hooks/exhaustive-deps — isModelInCatalog is a component-scope helper reading modelOptions from the render closure; modelOptions is listed so the callback re-captures it when the catalog changes.
     [
-      auth.token,
+      credential,
       isConversationStoreLoaded,
       modelOptions,
       organizationId,
@@ -839,6 +841,8 @@ export const AgentChatPanel = ({
         mode: runMode,
       });
       const runTurn = runMode === 'dangerous' ? runDangerousLlmTurn : runSafeLlmTurn;
+      const gatewayToken = await credential.tokenFor('kilo-gateway:inference');
+      const webSearchToken = await credential.tokenFor('kilo-api:exa.search');
 
       captureEvent(MESSAGE_SENT_EVENT, { mode: runMode });
       await runTurn({
@@ -873,7 +877,8 @@ export const AgentChatPanel = ({
         thinkingEffort: runThinkingEffort,
         toRemoteMcpToolCallEvents: toolCalls =>
           toRemoteMcpToolCallEvents(toolCalls, remoteMcpRoutes),
-        token: auth.token,
+        token: gatewayToken,
+        webSearchToken,
         updateAssistantMessage: runState.updateRunAssistantMessage,
         updateThinkingBlock: runState.updateRunThinkingBlock,
         workflowToolContext: {

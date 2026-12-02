@@ -47,6 +47,24 @@ async function operate(
   }
 }
 
+/*
+ * A completed UTS sign-in retires the install's legacy device-code credential: it is never used
+ * again, so leaving it behind only keeps a dead secret on disk. Removal is retried on every
+ * signed-in check because a storage failure is not a reason to hide a working session.
+ */
+async function retireLegacyCredential(): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      await clearStoredAuth(storage);
+      return;
+    } catch {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 500);
+      await promise;
+    }
+  }
+}
+
 interface ActionButtonProps {
   children: string;
   onClick: () => void;

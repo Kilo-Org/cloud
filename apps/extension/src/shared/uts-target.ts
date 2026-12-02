@@ -58,9 +58,17 @@ export function isReleaseBuild(): boolean {
  * The UTS target this build signs in with, or null when this local build left the legacy
  * device-code sign-in in place.
  */
+/** The test suite's build: legacy fixtures, whatever selector the shell happens to export. */
+export function isE2eBuild(): boolean {
+  return import.meta.env.MODE === 'e2e';
+}
+
 export function extensionUtsTarget(): UtsTarget | null {
   if (isReleaseBuild()) {
     return UTS_TARGETS.production;
+  }
+  if (isE2eBuild()) {
+    return null;
   }
   return resolveUtsTarget(import.meta.env.VITE_EXTENSION_UTS_TARGET);
 }

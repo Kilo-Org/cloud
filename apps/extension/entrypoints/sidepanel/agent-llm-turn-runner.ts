@@ -58,6 +58,7 @@ interface RunDangerousLlmTurnOptions {
   readonly supportsImages?: boolean;
   readonly thinkingEffort?: string | undefined;
   readonly token: string;
+  readonly webSearchToken: string;
   readonly updateAssistantMessage: (eventId: string, text: string) => void;
   readonly updateThinkingBlock: (eventId: string, text: string) => void;
   readonly onAssistantStreaming?: ((eventId: string | undefined) => void) | undefined;
@@ -95,7 +96,7 @@ export const runDangerousLlmTurn = ({
     fetch: options.fetch,
     organizationId: options.organizationId,
     signal: options.signal,
-    token: options.token,
+    token: options.webSearchToken,
   });
 
   // The fixed tool set never changes within a turn; WebMCP page tools are appended per-request by prepareTools.

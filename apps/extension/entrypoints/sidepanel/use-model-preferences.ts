@@ -20,6 +20,7 @@ import {
   runOptimisticFavoriteToggle,
 } from './model-preferences-state';
 import type { ModelPreferencesStatus } from './model-preferences-state';
+import { useAccountCredential } from './account-credential-context';
 
 const apiBaseUrl = getKiloApiBaseUrl();
 const fetchFromWindow = (input: string, init?: RequestInit): Promise<Response> =>
@@ -45,6 +46,7 @@ export const useModelPreferences = ({
   readonly organizationId: string | undefined;
 }): UseModelPreferencesResult => {
   const queryClient = useQueryClient();
+  const credential = useAccountCredential();
   const queryKey = useMemo(
     () => getModelPreferencesQueryKey({ organizationId, token: auth.token }),
     [auth.token, organizationId]
@@ -68,13 +70,13 @@ export const useModelPreferences = ({
   }
 
   const query = useQuery({
-    queryFn: ({ signal }) =>
+    queryFn: async ({ signal }) =>
       fetchModelPreferences({
         apiBaseUrl,
         fetch: fetchFromWindow,
         organizationId,
         signal,
-        token: auth.token,
+        token: await credential.tokenFor('kilo-api:model-preferences.read'),
       }),
     queryKey,
   });
@@ -121,27 +123,28 @@ export const useModelPreferences = ({
       /* Capture at enqueue: stale-guard UI; cache ops keep this query key. */
       const enqueuedFingerprint = keyFingerprint;
       const enqueuedQueryKey = [...queryKey];
-      const enqueuedToken = auth.token;
 
       void chainRef.current.enqueue(async () => {
         const cached = queryClient.getQueryData<{ favorites: readonly string[] }>(enqueuedQueryKey);
         const isFavorite = (cached?.favorites ?? []).includes(model.id);
         const result = await runOptimisticFavoriteToggle({
           modelId: model.id,
-          mutate: () =>
-            isFavorite
+          mutate: async () => {
+            const token = await credential.tokenFor('kilo-api:model-preferences.write');
+            return isFavorite
               ? removeModelFavorite({
                   apiBaseUrl,
                   fetch: fetchFromWindow,
                   model: model.id,
-                  token: enqueuedToken,
+                  token,
                 })
               : addModelFavorite({
                   apiBaseUrl,
                   fetch: fetchFromWindow,
                   model: model.id,
-                  token: enqueuedToken,
-                }),
+                  token,
+                });
+          },
           queryClient,
           queryKey: enqueuedQueryKey,
         });
@@ -177,7 +180,7 @@ export const useModelPreferences = ({
         setToggleError(next.toggleError);
       });
     },
-    [auth.token, keyFingerprint, queryClient, queryKey, status]
+    [auth.token, credential, keyFingerprint, queryClient, queryKey, status]
   );
 
   return {

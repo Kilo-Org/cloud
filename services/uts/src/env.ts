@@ -5,6 +5,7 @@ import {
   UtsEnvironmentSchema,
   type UtsEndpoints,
   type UtsEnvironment,
+  type WebhookRuntimeAdmissionBinding,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { AttestEnv } from './attest/config';
@@ -184,6 +185,7 @@ export type Env = {
   UTS_WORK_SOURCES?: string;
   UTS_BOT_RUNTIME_DELEGATIONS?: string;
   UTS_AUTOMATION_RUNTIME_DELEGATIONS?: string;
+  WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;

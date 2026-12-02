@@ -116,6 +116,12 @@
       "entrypoint": "SecretsBroker",
       "props": { "caller": "uts-login-rotation" },
     },
+    {
+      "binding": "WEBHOOK_RUNTIME_ADMISSION",
+      "service": "cloudflare-webhook-agent-ingest",
+      "entrypoint": "WebhookRuntimeAdmission",
+      "props": { "caller": "uts" },
+    },
   ],
   // Every minute: keep the 8 audit shard relays running, maintain audit partitions, OAuth rows and
   // sign-in rows, end long transactions, sweep notices, and check relay lag (src/scheduled.ts).

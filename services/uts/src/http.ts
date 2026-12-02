@@ -76,6 +76,7 @@ import { handleWorkSourceDerive, handleWorkSourceRevoke } from './workflow-grant
 import { workSources } from './workflow-grants/work-source-store';
 import {
   botRuntimeLinkValidator,
+  automationRuntimeLinkValidator,
   workGrantLinkValidator,
 } from './workflow-grants/security-principal';
 
@@ -295,17 +296,27 @@ export async function handleRequest(
       env.UTS_WORK_SOURCES === 'on' &&
       env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' &&
       config.environment !== 'staging';
-    if (botIssue && !botEnabled) return jsonResponse({ error: 'not_found' }, 404);
+    const automationEnabled =
+      env.UTS_WORK_SOURCES === 'on' &&
+      env.UTS_AUTOMATION_RUNTIME_DELEGATIONS === 'on' &&
+      config.environment !== 'staging';
+    const workspaceRuntimeEnabled = botEnabled || automationEnabled;
+    if (botIssue && !workspaceRuntimeEnabled) return jsonResponse({ error: 'not_found' }, 404);
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
     const needsBotStore =
-      config.environment !== 'staging' && (botEnabled || delegationOperation === 'revoke');
+      config.environment !== 'staging' && (workspaceRuntimeEnabled || delegationOperation === 'revoke');
     const binding = needsBotStore ? identityStoreBinding(env) : null;
     const botRuntime =
       binding?.kind === 'ready'
         ? {
             config,
             store: botRuntimeDelegations(binding.connectionString, ctx),
-            validateLink: botRuntimeLinkValidator(env.STS, config, ctx),
+            validateLink: botEnabled
+              ? botRuntimeLinkValidator(env.STS, config, ctx)
+              : async () => 'invalid' as const,
+            ...(automationEnabled ? {
+              validateAutomation: automationRuntimeLinkValidator(env.STS, config, ctx, env.WEBHOOK_RUNTIME_ADMISSION),
+            } : {}),
             publish: feedPublisher(env, config, ctx),
             sign: oauth.deps.sign,
           }
@@ -319,6 +330,7 @@ export async function handleRequest(
       return await issueBotRuntime(request, botRuntime, {
         callers: mint.serviceTokens,
         keys,
+        allowBot: botEnabled,
         pepper: runtime.pepper,
         now: Date.now,
         windows: delegationWindows.issue,
@@ -330,7 +342,7 @@ export async function handleRequest(
         callers: mint.runtimeDelegationCallers,
         runtime,
         ...(botRuntime === undefined ? {} : { botRuntime }),
-        botRenewalEnabled: botEnabled,
+        botRenewalEnabled: workspaceRuntimeEnabled,
         sign: oauth.deps.sign,
         now: Date.now,
         windows: delegationWindows[delegationOperation],

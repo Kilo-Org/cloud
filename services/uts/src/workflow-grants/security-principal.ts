@@ -1,6 +1,9 @@
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import {
   BotRuntimeLinkResultSchema,
+  UTS_AUTOMATION_RUNTIME_ADMISSION_PATH,
+  BotRuntimeSessionIdSchema,
+  type WebhookRuntimeAdmissionBinding,
   UTS_BOT_LINK_PATH,
   UTS_BOT_LINK_SCOPE,
   SecurityPrincipalResponseSchema,
@@ -12,7 +15,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { UtsConfig } from '../env';
-import type { ValidateBotRuntimeLink } from '../exchange/bot-runtime';
+import type { BotRuntime, ValidateBotRuntimeLink } from '../exchange/bot-runtime';
 import type {
   SecurityPrincipalResolver,
   WorkGrantLinkValidator,
@@ -125,6 +128,40 @@ export function botRuntimeLinkValidator(
       const parsed = BotRuntimeLinkResultSchema.safeParse(await response.json());
       if (!parsed.success) return 'unavailable';
       return parsed.data.valid ? 'valid' : 'invalid';
+    } catch {
+      return 'unavailable';
+    }
+  };
+}
+
+export function automationRuntimeLinkValidator(
+  binding: Partial<PrincipalMintBinding> | undefined,
+  config: UtsConfig,
+  ctx: ExecutionContext,
+  webhook: WebhookRuntimeAdmissionBinding | undefined
+): NonNullable<BotRuntime['validateAutomation']> {
+  return async (source, cloudAgentSessionId, phase) => {
+    try {
+      if ('requestId' in source) {
+        if (!webhook) return 'unavailable';
+        const valid = await webhook.authorizeDispatch({
+          source,
+          cloudAgentSessionId: BotRuntimeSessionIdSchema.parse(cloudAgentSessionId),
+          phase,
+        });
+        return valid ? 'valid' : 'invalid';
+      }
+      const response = await requestWorkGrantWeb(
+        binding,
+        config,
+        ctx,
+        UTS_AUTOMATION_RUNTIME_ADMISSION_PATH,
+        UTS_WORK_GRANT_LINK_SCOPE,
+        { source, cloudAgentSessionId, phase }
+      );
+      await response?.body?.cancel();
+      if (response?.status === 204) return 'valid';
+      return response?.status === 403 ? 'invalid' : 'unavailable';
     } catch {
       return 'unavailable';
     }

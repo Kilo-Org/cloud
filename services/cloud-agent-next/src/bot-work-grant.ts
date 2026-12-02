@@ -271,6 +271,17 @@ export async function authorizeBotSession(input: {
   repository?: AutomationRepository;
 }): Promise<void> {
   const { env } = input;
+  if ('requestId' in input.binding) {
+    const binding = env.WEBHOOK_RUNTIME_ADMISSION;
+    if (!binding) throw botDependencyUnavailable();
+    const allowed = await binding.authorizeDispatch({
+      source: input.binding,
+      cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
+      phase: input.phase,
+      ...(input.repository === undefined ? {} : { repository: input.repository }),
+    }).catch(() => { throw botDependencyUnavailable(); });
+    if (!allowed) throw botGrantDenied();
+  }
   const automation = 'scope' in input.binding;
   const url = new URL(
     automation

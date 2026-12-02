@@ -165,6 +165,8 @@ SET search_path = pg_catalog, pg_temp
 AS $$
   WITH live AS MATERIALIZED (
     SELECT lease.* FROM uts.bot_runtime_delegations AS lease
+    JOIN uts.runtime_delegation_pepper_generations AS pepper
+      ON pepper.environment = lease.environment AND pepper.generation = lease.pepper_generation
     WHERE lease.id = p_id AND lease.environment = p_environment
       AND lease.revoked_at IS NULL AND lease.deadline > clock_timestamp()
       AND NOT EXISTS (SELECT FROM uts.runtime_delegation_revoked_keys WHERE kid = lease.launch_kid)

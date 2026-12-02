@@ -46,8 +46,10 @@ type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' |
 function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(({ ctx, next, path }) => {
     if (ctx.botWorkGrant && path === 'initiateFromKilocodeSessionV2') return next({ ctx });
-    if (path === 'getAnalysisCreditAdmission' && ctx.botWorkGrant?.platform === 'security-agent')
-      return next({ ctx });
+    if (
+      (path === 'getAnalysisCreditAdmission' && ctx.botWorkGrant?.platform === 'security-agent') ||
+      (path === 'getSessionHealth' && ctx.botWorkGrant?.platform === 'code-review')
+    ) return next({ ctx });
     if (ctx.cloudAgentAuthority) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -88,12 +90,6 @@ export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
 function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (ctx.botWorkGrant && path === 'sendMessageV2') return next({ ctx });
-    if (
-      ctx.botWorkGrant &&
-      'scope' in ctx.botWorkGrant.binding &&
-      (path === 'interruptSession' ||
-        (path === 'getSessionHealth' && ctx.botWorkGrant.platform === 'code-review'))
-    ) return next({ ctx });
     if (ctx.cloudAgentAuthority) {
       await assertCloudAgentManagementRequest({
         env: ctx.env,

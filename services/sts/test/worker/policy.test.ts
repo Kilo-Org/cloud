@@ -1543,6 +1543,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:user-data-exports.ready': ['user-data-export'],
     'web:security-notifications.dispatch': ['cloudflare-security-sync'],
     'web:security-notifications.lifecycle': ['security-auto-analysis'],
+    'session-ingest:security-analysis.result.read': ['security-auto-analysis'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
     'web:models-health.read': ['models-health-check'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],

@@ -23,6 +23,40 @@ import {
 } from '../../src/dos/session-metrics-window';
 import { INGEST_CHUNK_MAX_BYTES, MAX_INGEST_ITEM_BYTES } from '../../src/util/ingest-limits';
 import type { SessionMetricsParamsInput } from '@kilocode/worker-utils';
+import { SESSION_INGEST_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
+import { finalizeCompletedAnalysisCallbackFromEnv } from '../../../security-auto-analysis/src/callbacks';
+
+const analysisCallbackFixture = vi.hoisted(() => ({
+  getFinding: vi.fn(),
+  getActiveClaim: vi.fn(),
+  getActor: vi.fn(),
+  settle: vi.fn(),
+}));
+
+vi.mock('../../../security-auto-analysis/src/db/queries', () => ({
+  getSecurityFindingById: analysisCallbackFixture.getFinding,
+  getActiveAnalysisAttemptToken: analysisCallbackFixture.getActiveClaim,
+  getAnalysisActorById: analysisCallbackFixture.getActor,
+}));
+vi.mock('../../../security-auto-analysis/src/analysis-start-lifecycle', () => ({
+  transitionAnalysisCallbackLifecycle: analysisCallbackFixture.settle,
+}));
+vi.mock('../../../security-auto-analysis/src/extraction', () => ({
+  extractSandboxAnalysis: async ({ rawMarkdown }: { rawMarkdown: string }) => ({
+    rawMarkdown,
+    extractionStatus: 'succeeded',
+  }),
+}));
+vi.mock('../../../security-auto-analysis/src/auto-dismiss', () => ({
+  maybeAutoDismissCompletedAnalysis: async () => undefined,
+}));
+vi.mock('../../../security-auto-analysis/src/posthog', () => ({
+  trackSecurityAnalysisCompleted: async () => undefined,
+}));
+vi.mock('../../../security-auto-analysis/src/remediation', () => ({
+  maybeAdmitAutoRemediationForCompletedAnalysis: async () => undefined,
+  dispatchSecurityLifecycleEventForFinding: async () => undefined,
+}));
 
 const encoder = new TextEncoder();
 
@@ -88,6 +122,235 @@ describe('SessionIngestDO integration', () => {
       } finally {
         await stub.clear();
       }
+    });
+  });
+
+  describe('latest assistant result', () => {
+    it('uses only the newest assistant text in ingest order across stored part layouts', async () => {
+      const stub = getStub(kiloUserId, 'ses_assistant_result_fixture01');
+      await runInDurableObject(stub, (_instance, { storage }) => {
+        const rows: Array<[string, string, object, number]> = [
+          ['message/msg_old', 'message', { role: 'assistant' }, 1],
+          ['msg_old/part_old', 'part', { type: 'text', text: 'Older turn' }, 2],
+          ['message/msg_result', 'message', { role: 'assistant' }, 3],
+          ['part/msg_result/part_b', 'part', { type: 'text', text: 'result' }, 5],
+          ['msg_result/part_a', 'part', { type: 'text', text: 'Final ' }, 4],
+          ['message/msg_tool', 'message', { role: 'assistant' }, 6],
+          ['part/msg_tool/part_tool', 'part', { type: 'tool', text: 'Unrelated tool' }, 7],
+          ['message/msg_user', 'message', { role: 'user' }, 8],
+          ['part/msg_user/part_user', 'part', { type: 'text', text: 'Unrelated prompt' }, 9],
+          ['session_diff', 'session_diff', { patch: 'Unrelated workspace diff' }, 10],
+        ];
+        for (const [id, type, data, at] of rows) {
+          storage.sql.exec(
+            'INSERT INTO ingest_items (item_id, item_type, item_data, ingested_at) VALUES (?, ?, ?, ?)',
+            id,
+            type,
+            JSON.stringify(data),
+            at
+          );
+        }
+      });
+      await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+        kind: 'value',
+        text: 'Final result',
+      });
+    });
+
+    it('reads the final answer without loading the offloaded tool result beside it', async () => {
+      const sessionId = 'ses_assistant_result_fixture03';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_tool';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      await env.SESSION_INGEST_R2.put(
+        key,
+        JSON.stringify({ type: 'tool', output: 'x'.repeat(2 * 1024 * 1024) })
+      );
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_tool', messageID: 'msg_result', type: 'other' } },
+            {
+              type: 'part',
+              data: {
+                id: 'part_text',
+                messageID: 'msg_result',
+                type: 'text',
+                text: 'Final result',
+              },
+            },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+          kind: 'value',
+          text: 'Final result',
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
+    it('recovers offloaded text whose kind was omitted by an earlier writer', async () => {
+      const sessionId = 'ses_assistant_result_fixture04';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_text';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      await env.SESSION_INGEST_R2.put(key, JSON.stringify({ type: 'text', text: 'Final result' }));
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_older', role: 'assistant' } },
+            {
+              type: 'part',
+              data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' },
+            },
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_text', messageID: 'msg_result' } },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+          kind: 'value',
+          text: 'Final result',
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
+    it('uses the legacy transcript for an existing attempt with an oversized unclassified part', async () => {
+      const sessionId = 'ses_assistant_result_fixture05';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_large';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      const origin = SESSION_INGEST_PRODUCTION_ORIGIN;
+      const findingId = crypto.randomUUID();
+      const claim = crypto.randomUUID();
+      const cloudAgentSessionId = 'agent_fixture';
+      await env.SESSION_INGEST_R2.put(
+        key,
+        JSON.stringify({ id: 'part_large', type: 'tool', output: 'x'.repeat(2 * 1024 * 1024) })
+      );
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_large', messageID: 'msg_result' } },
+            {
+              type: 'part',
+              data: {
+                id: 'part_text',
+                messageID: 'msg_result',
+                type: 'text',
+                text: 'Final result',
+              },
+            },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({ kind: 'unavailable' });
+        analysisCallbackFixture.getFinding.mockResolvedValue({
+          id: findingId,
+          session_id: cloudAgentSessionId,
+          cli_session_id: sessionId,
+          ignored_reason: null,
+          analysis_status: 'running',
+          analysis: { triggeredByUserId: kiloUserId, analyzedAt: new Date().toISOString() },
+        });
+        analysisCallbackFixture.getActiveClaim.mockResolvedValue(claim);
+        analysisCallbackFixture.getActor.mockResolvedValue({
+          id: kiloUserId,
+          api_token_pepper: null,
+        });
+        analysisCallbackFixture.settle.mockResolvedValue({ status: 'completed' });
+        const mintTokens = vi.fn(async () => {
+          throw new Error('Legacy results do not mint STS');
+        });
+        const fetchExport = vi.fn(async (url: string) => {
+          expect(url).toBe(`${origin}/api/session/${sessionId}/export`);
+          return new Response(await stub.getAllStream());
+        });
+        vi.stubGlobal('fetch', fetchExport);
+        const callbackEnv = {
+          HYPERDRIVE: { connectionString: 'postgres://postgres@127.0.0.1:5432/postgres' },
+          ENVIRONMENT: 'development',
+          NEXTAUTH_SECRET: { get: async () => crypto.randomUUID() },
+          SECURITY_ANALYSIS_RESULT_READ_AUTH: 'sts',
+          SESSION_INGEST_WORKER_URL: origin,
+          STS: { mintTokens },
+        } as unknown as Parameters<typeof finalizeCompletedAnalysisCallbackFromEnv>[0]['env'];
+        await expect(
+          finalizeCompletedAnalysisCallbackFromEnv({
+            env: callbackEnv,
+            findingId,
+            attemptToken: claim,
+            payload: {
+              sessionId,
+              cloudAgentSessionId,
+              kiloSessionId: sessionId,
+              executionId: 'exec_fixture',
+              status: 'completed',
+            },
+          })
+        ).resolves.toEqual({ status: 'completed-finalized' });
+        expect(analysisCallbackFixture.settle).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({
+            findingId,
+            attemptToken: claim,
+            outcome: {
+              type: 'completed',
+              analysis: expect.objectContaining({ rawMarkdown: 'Final result' }),
+            },
+          })
+        );
+        expect(fetchExport).toHaveBeenCalledOnce();
+        expect(mintTokens).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
+    it('refuses an over-limit UTF-8 result rather than returning a partial or older turn', async () => {
+      const stub = getStub(kiloUserId, 'ses_assistant_result_fixture02');
+      await stub.ingest(
+        [
+          { type: 'message', data: { id: 'msg_older', role: 'assistant' } },
+          {
+            type: 'part',
+            data: { id: 'part_older', messageID: 'msg_older', type: 'text', text: 'Old' },
+          },
+          { type: 'message', data: { id: 'msg_later', role: 'assistant' } },
+          {
+            type: 'part',
+            data: {
+              id: 'part_later',
+              messageID: 'msg_later',
+              type: 'text',
+              text: 'é'.repeat(128 * 1024 + 1),
+            },
+          },
+        ],
+        kiloUserId,
+        'ses_assistant_result_fixture02',
+        1
+      );
+      await expect(stub.readLatestAssistantResult()).resolves.toEqual({ kind: 'too_large' });
     });
   });
 

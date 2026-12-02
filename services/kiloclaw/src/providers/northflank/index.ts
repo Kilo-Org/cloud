@@ -526,7 +526,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async getRoutingTarget({ env, state }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     const ingressHost = providerState.ingressHost;
     if (!ingressHost) {
@@ -542,7 +542,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async ensureProvisioningResources({ env, state, region }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const names = await getProvisioningNames(state);
     const providerState = getNorthflankProviderState(state);
     const targetRegion = region ?? providerState.region ?? config.region;
@@ -569,7 +569,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async ensureStorage({ env, state }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const names = await getProvisioningNames(state);
     let providerState = getNorthflankProviderState(state);
     const targetRegion = providerState.region ?? config.region;
@@ -602,7 +602,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async startRuntime({ env, state, runtimeSpec, onProviderResult }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const names = await getProvisioningNames(state);
     let providerState = getNorthflankProviderState(state);
     const projectId = providerState.projectId;
@@ -726,7 +726,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async stopRuntime({ env, state }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     if (!providerState.projectId || !providerState.serviceId) {
       return { providerState };
@@ -744,7 +744,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async restartRuntime({ env, state, runtimeSpec, onProviderResult }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const names = await getProvisioningNames(state);
     let providerState = getNorthflankProviderState(state);
     if (!providerState.projectId || !providerState.serviceId) {
@@ -839,7 +839,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async resizeRuntime({ env, state, targetTier }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     if (!providerState.projectId || !providerState.serviceId) {
       throw new Error('Northflank resize requires an existing deployment service');
@@ -893,7 +893,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async inspectRuntime({ env, state }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     if (!providerState.projectId || !providerState.serviceId) {
       return {
@@ -929,7 +929,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async destroyRuntime({ env, state }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     if (!providerState.projectId) return { providerState };
 
@@ -962,7 +962,7 @@ export const northflankProviderAdapter: InstanceProviderAdapter = {
   },
 
   async destroyStorage({ env, state }) {
-    const config = northflankClientConfig(env);
+    const config = await northflankClientConfig(env);
     const providerState = getNorthflankProviderState(state);
     if (!providerState.projectId) return { providerState };
 

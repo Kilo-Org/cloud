@@ -33,6 +33,7 @@
     "WORKER_ENV": "production",
     "KILO_WEB_API_BASE_URL": "https://app.kilo.ai",
     "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://notifications.kiloapps.io",
     // APNs auth for Live Activity push. The topic is the iOS bundle id; the
@@ -44,6 +45,11 @@
     "APNS_TOPIC": "com.kilocode.kiloapp",
     "APNS_TEAM_ID": "X96D76J65Z",
     "APNS_KEY_ID": "KRYMZL626P",
+    // The bearer families the user routes accept. `legacy-and-uts` keeps every
+    // legacy bearer admitted and adds UTS access tokens for the routes whose
+    // contract names a scope (src/auth.ts). The feed binding below is what
+    // verifies them.
+    "USER_BEARER_ACCEPT": "legacy-and-uts",
   },
 
   "routes": [
@@ -102,6 +108,14 @@
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
+      "props": { "caller": "notifications" },
+    },
+    // The UTS revocation feed and key set. `props.caller` is the Worker's own
+    // deployed name; services/uts-feed/src/reader.ts admits it in production.
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
       "props": { "caller": "notifications" },
     },
   ],

@@ -68,6 +68,7 @@ import {
   type WorkspaceStamp,
 } from './workspace-stamp.js';
 import {
+  LOCAL_GIT_TIMEOUT_MS,
   SETUP_COMMAND_HARD_TIMEOUT_MS,
   SETUP_COMMAND_INACTIVITY_TIMEOUT_MS,
   createRepositoryPreparation,
@@ -193,9 +194,9 @@ type PreparedRoute = {
 };
 
 type PreparingRoute = {
+  attemptId: string | undefined;
   promise: Promise<void>;
-  released: boolean;
-  skillInstallController?: AbortController;
+  controller: AbortController;
   /** `runtimeKey(spec)` captured before the first await, for last-route release. */
   runtimeKey: string;
   /** A credentials frame that arrived before the route was prepared. */
@@ -431,12 +432,15 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
   async function withinStep<T>(
     step: ControlPlanePreparationStep,
     timeoutMs: number,
+    preparationSignal: AbortSignal,
     operation: (signal: AbortSignal) => Promise<T>
   ): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error(`${step} timed out`)), timeoutMs);
     try {
-      return await withTimeoutAndAbort(operation(controller.signal), {
+      const signal = AbortSignal.any([preparationSignal, controller.signal]);
+      signal.throwIfAborted();
+      return await withTimeoutAndAbort(operation(signal), {
         timeoutMs,
         timeoutMessage: `${step} timed out`,
         abortMessage: `${step} aborted`,
@@ -762,7 +766,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     env: Record<string, string>,
     redact: (text: string) => string,
     setStep: (step: ControlPlanePreparationStep) => void,
-    restoreBudget: StepBudget
+    restoreBudget: StepBudget,
+    preparationSignal: AbortSignal
   ): Promise<void> {
     const { spec, directory } = root;
     const git = spec.git;
@@ -776,7 +781,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       );
     }
     await restoreBudget.spend(remainingMs =>
-      withinStep('restore', remainingMs, async signal => {
+      withinStep('restore', remainingMs, preparationSignal, async signal => {
         emitProgress(
           spec.sessionId,
           'restore',
@@ -838,6 +843,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     env: Record<string, string>,
     redact: (text: string) => string,
     setStep: (step: ControlPlanePreparationStep) => void,
+    signal: AbortSignal,
     onReplacementWorkspace?: () => Promise<boolean>,
     /**
      * The roots the stored prepared route already prepared, when this
@@ -918,7 +924,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       if (sessionInspection === 'same' || sessionStamp?.allocationId === deps.allocationId)
         return { outcome: 'same', deferredStamps: null, commandFailures: [] };
       emitProgress(spec.sessionId, 'restore', 'Using workspace snapshot');
-      await withinStep('restore', timers.restoreMs, async signal => {
+      await withinStep('restore', timers.restoreMs, signal, async stepSignal => {
         for (const root of roots) {
           if (!root.spec.git) continue;
           await configureGitAuthor(
@@ -926,7 +932,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             (args, options) =>
               runGit(args, { ...options, cwd: root.directory, env, inheritEnv: false }),
             root.spec.git.author,
-            signal
+            stepSignal
           );
         }
       });
@@ -938,7 +944,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         deferredStamps: [
           {
             directory: spec.directory,
-            commit: await headCommit(spec.directory, env),
+            commit: await headCommit(spec.directory, env, signal),
             ...(sessionStamp?.workspacePrepared === false ? { workspacePrepared: false } : {}),
           },
         ],
@@ -952,21 +958,23 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const cloneBudget = createStepBudget(timers.cloneMs);
     const reconciled = await reconcileRoots(roots, {
       inspect: async root => {
+        signal.throwIfAborted();
         const { inspection } = await inspectWorkspace(root.directory);
         return inspection;
       },
-      adopt: root => adoptWorkspace(root, env, redact, setStep, restoreBudget),
+      adopt: root => adoptWorkspace(root, env, redact, setStep, restoreBudget, signal),
       hasGit,
       clone: root => {
         setStep('clone');
         return cloneBudget.spend(remainingMs =>
-          withinStep('clone', remainingMs, signal =>
-            cloneWorkspace(root, env, redact, signal, () => setStep('checkout'))
+          withinStep('clone', remainingMs, signal, stepSignal =>
+            cloneWorkspace(root, env, redact, stepSignal, () => setStep('checkout'))
           )
         );
       },
       log,
     });
+    signal.throwIfAborted();
     log(
       `control-plane workspace inspect session=${spec.sessionId} inspection=${reconciled.inspections.join(',')} elapsedMs=${Date.now() - inspectStartedAt}`
     );
@@ -1026,9 +1034,18 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         'session_setup',
         env,
         redact,
-        commandFailures
+        commandFailures,
+        signal
       );
-      await runPreparationCommands(spec, startCommands, 'start', env, redact, commandFailures);
+      await runPreparationCommands(
+        spec,
+        startCommands,
+        'start',
+        env,
+        redact,
+        commandFailures,
+        signal
+      );
     }
     // The callback reports whether the recovery steps actually applied. A clone
     // with no `.git` yet, or a surviving workspace, never runs it.
@@ -1040,7 +1057,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       reconciled.kind === 'same' ? 'same' : adopted ? 'adopted' : 'cloned';
     const stamps: Array<{ directory: string; commit: string }> = [];
     for (const root of roots) {
-      stamps.push({ directory: root.directory, commit: await headCommit(root.directory, env) });
+      stamps.push({
+        directory: root.directory,
+        commit: await headCommit(root.directory, env, signal),
+      });
     }
     // Recovery requested but not applied: defer the current-allocation stamp until
     // after the deferred import, so a crash in between cannot leave a stamp that
@@ -1079,7 +1099,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     kind: ControlPlaneSetupCommandKind,
     env: Record<string, string>,
     redact: (text: string) => string,
-    failures: ControlPlaneCommandFailure[]
+    failures: ControlPlaneCommandFailure[],
+    signal: AbortSignal
   ): Promise<void> {
     if (commands.length === 0) return;
     // The setup events create the kind-specific preparation phase; a generic
@@ -1091,7 +1112,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       directory: spec.directory,
       env,
       redact,
-      signal: new AbortController().signal,
+      signal,
       continueOnFailure: true,
       onEvent: event =>
         deps.emit({ type: 'session.events', sessionId: spec.sessionId, events: [event] }),
@@ -1174,7 +1195,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       if (sessionId !== excludeSessionId && route.key === key) return true;
     }
     for (const [sessionId, record] of preparing) {
-      if (sessionId === excludeSessionId || record.released) continue;
+      if (sessionId === excludeSessionId || record.controller.signal.aborted) continue;
       if (record.runtimeKey === key) return true;
     }
     return false;
@@ -1187,7 +1208,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
    */
   function callerKeepsRuntime(sessionId: string, key: string): boolean {
     const record = preparing.get(sessionId);
-    if (record && !record.released && record.runtimeKey === key) return true;
+    if (record && !record.controller.signal.aborted && record.runtimeKey === key) return true;
     const route = prepared.get(sessionId);
     return route?.key === key && !deps.runtimes.isUnavailable(key);
   }
@@ -1311,6 +1332,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     preparedRoots: readonly RouteRoot[] = []
   ): Promise<void> {
     const sessionId = spec.sessionId;
+    const signal = owner.controller.signal;
     let currentStep: ControlPlanePreparationStep = 'kilo_runtime';
     const kiloConfig = spec.kilo;
     // Spec §6: behind the runtime credential proxy the wrapper talks to the
@@ -1408,32 +1430,32 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       const ensureRuntimeAndSession = async (restoreFiles: boolean): Promise<void> => {
         const installsSkills = spec.runtimeSkills?.some(skill => skill.source !== undefined);
         currentStep = installsSkills ? 'setup' : 'kilo_runtime';
-        owner.skillInstallController = new AbortController();
+        signal.throwIfAborted();
         await profileMaterializer.materialize(home, spec, {
           run: (command, args, options) =>
             (deps.runSkillInstall ?? runProcess)(command, args, {
               ...options,
               spawn: deps.spawnSetup,
             }),
-          signal: owner.skillInstallController.signal,
+          signal,
           onProgress: detail => {
-            if (!owner.released) emitProgress(sessionId, 'setup', detail);
+            if (!signal.aborted) emitProgress(sessionId, 'setup', detail);
           },
         });
-        if (owner.released) return;
+        if (signal.aborted) return;
         currentStep = 'kilo_runtime';
         emitProgress(sessionId, 'kilo_runtime');
         runtimeWasReused = !deps.runtimes.isUnavailable(key);
         const client = await withRuntimeStartRetry(
           key,
           () =>
-            withinStep('kilo_runtime', timers.kiloRuntimeStartMs, () =>
+            withinStep('kilo_runtime', timers.kiloRuntimeStartMs, signal, () =>
               deps.runtimes.ensure({ key, directory, env: builtEnv })
             ),
-          () => !owner.released
+          () => !signal.aborted
         );
         if (!runtimeWasReused) commitWorkspaceMcpGrant(key, cloudAgentMcp);
-        if (owner.released) return;
+        if (signal.aborted) return;
         currentStep = 'kilo_session';
         emitProgress(sessionId, 'kilo_session');
         await settleReleaseCleanup({
@@ -1442,6 +1464,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           directory,
           kiloSessionId: spec.kiloSessionId,
         });
+        signal.throwIfAborted();
         await withOneRetry(
           async attempt => {
             const snapshotRestore: NonNullable<Parameters<Harness['open']>[0]['snapshotRestore']> =
@@ -1449,14 +1472,14 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             let failed = false;
             let final = false;
             try {
-              await withinStep('kilo_session', timers.kiloSessionMs, async signal => {
+              await withinStep('kilo_session', timers.kiloSessionMs, signal, async stepSignal => {
                 await Promise.all([
                   resolveKiloSession(
                     spec,
                     directory,
                     builtEnv,
                     client,
-                    signal,
+                    stepSignal,
                     restoreFiles,
                     // A V2 route sends each restored diff to the root that contains it.
                     hasEnvironmentRoots(roots)
@@ -1467,7 +1490,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                       : undefined,
                     snapshotRestore
                   ),
-                  workspaceHistory.preload(client, spec, builtEnv, signal),
+                  workspaceHistory.preload(client, spec, builtEnv, stepSignal),
                 ]);
               });
             } catch (error) {
@@ -1480,7 +1503,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                   const result =
                     snapshotRestore.result ??
                     ({
-                      outcome: owner.released ? 'cancelled' : 'failed',
+                      outcome: signal.aborted ? 'cancelled' : 'failed',
                       reason: 'restore_error',
                     } as const);
                   deps.emit({
@@ -1492,7 +1515,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                       snapshotRestore.durationMs ??
                       Math.round(performance.now() - snapshotRestore.startedAt),
                     ...result,
-                    willRetry: failed && !final && !owner.released && attempt < STEP_RETRY_ATTEMPTS,
+                    willRetry: failed && !final && !signal.aborted && attempt < STEP_RETRY_ATTEMPTS,
                   });
                 } catch {
                   // Diagnostic delivery must not change preparation's result.
@@ -1500,10 +1523,11 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               }
             }
           },
-          () => !owner.released
+          () => !signal.aborted
         );
       };
       await withWorkspaceLock(directory, async () => {
+        signal.throwIfAborted();
         if (!needsWorkspace) {
           await mkdir(directory);
           return;
@@ -1518,9 +1542,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           step => {
             currentStep = step;
           },
+          signal,
           async () => {
             replacementWorkspace = true;
-            if (!recovery || owner.released) return false;
+            if (!recovery || signal.aborted) return false;
             currentStep = 'restore';
             try {
               emitProgress(sessionId, 'restore', 'Restoring saved worktree changes');
@@ -1529,7 +1554,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                 roots: routeRoots(spec),
                 recovery,
                 env: builtEnv,
-                signal: AbortSignal.timeout(30_000),
+                signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
                 restore: deps.recoverWorktree ?? restoreWorktreeRecovery,
                 onRoot: (rootDirectory, recovered) => {
                   if (recovered) recoveredRoots.add(rootDirectory);
@@ -1547,6 +1572,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
               if (incomplete) emitProgress(sessionId, 'restore', incomplete.message);
               return localRecoveryApplied;
             } catch {
+              signal.throwIfAborted();
               log(`local worktree recovery session=${sessionId} failed; continuing`);
               emitProgress(
                 sessionId,
@@ -1562,20 +1588,29 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         workspaceCommandFailures = preparedWorkspace.commandFailures;
         if (spec.git) {
           for (const root of roots) {
+            signal.throwIfAborted();
             const origin = await normalizeOriginCredential({
-              git: args => runGit(args, { cwd: root.directory, env: builtEnv, inheritEnv: false }),
+              git: args =>
+                runGit(args, {
+                  cwd: root.directory,
+                  env: builtEnv,
+                  inheritEnv: false,
+                  timeoutMs: LOCAL_GIT_TIMEOUT_MS,
+                  signal,
+                }),
               directory: root.directory,
             });
+            signal.throwIfAborted();
             if (origin === 'failed') {
               log(`control-plane Git origin normalization failed session=${sessionId}`);
             }
           }
         }
-        if (preparedWorkspace.deferredStamps === null || owner.released) return;
+        if (preparedWorkspace.deferredStamps === null || signal.aborted) return;
         // Recovery import completes under the workspace lock before stamping.
         deferredRuntimeStarted = true;
         await ensureRuntimeAndSession(restoreFilesFor());
-        if (!owner.released) {
+        if (!signal.aborted) {
           for (const stamp of preparedWorkspace.deferredStamps) {
             await writeStamp(stamp.directory, {
               allocationId: deps.allocationId,
@@ -1585,7 +1620,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           }
         }
       });
-      if (owner.released) {
+      if (signal.aborted) {
         return;
       }
       if (recovery && !replacementWorkspace) {
@@ -1594,7 +1629,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       if (!deferredRuntimeStarted) {
         await ensureRuntimeAndSession(restoreFilesFor());
       }
-      if (owner.released) return;
+      if (signal.aborted) return;
       if (!needsWorkspace) {
         await withWorkspaceLock(directory, async () => {
           if (await readStamp(directory)) return;
@@ -1613,14 +1648,14 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           const stamp = await readStamp(directory);
           await writeStamp(directory, {
             allocationId: deps.allocationId,
-            commit: await headCommit(directory, builtEnv),
+            commit: await headCommit(directory, builtEnv, signal),
             workspaceId: spec.kilo?.scopeId,
             directory,
             ...(stamp?.workspacePrepared === false ? { workspacePrepared: false } : {}),
           });
         });
       }
-      if (owner.released) return;
+      if (signal.aborted) return;
       prepared.set(sessionId, {
         key,
         spec,
@@ -1657,7 +1692,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           );
         }
       }
-      if (owner.released) return;
+      if (signal.aborted) return;
       deps.onPreparedRoute?.(spec);
       emitSessionReadyNative(sessionId);
       deps.emit({
@@ -1670,7 +1705,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       });
       log(`control-plane prepare ready session=${sessionId} directory=${directory}`);
     } catch (error) {
-      if (owner.released) return;
+      if (signal.aborted) return;
       log(
         `control-plane prepare failed session=${sessionId} step=${currentStep} error=${redactSecrets(
           error instanceof Error ? error.message : String(error),
@@ -1689,7 +1724,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const route = prepared.get(credentials.sessionId);
     if (!route) {
       const preparation = preparing.get(credentials.sessionId);
-      if (preparation && !preparation.released) preparation.pendingCredentials = credentials;
+      if (preparation && !preparation.controller.signal.aborted)
+        preparation.pendingCredentials = credentials;
       return;
     }
     await applyCredentialsFor(credentials, workspaceMcpGrant(route.key, credentials.cloudAgentMcp));
@@ -1702,7 +1738,8 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     const route = prepared.get(credentials.sessionId);
     if (!route) {
       const preparation = preparing.get(credentials.sessionId);
-      if (preparation && !preparation.released) preparation.pendingCredentials = credentials;
+      if (preparation && !preparation.controller.signal.aborted)
+        preparation.pendingCredentials = credentials;
       return;
     }
     const nextEnv = withRuntimeProfileEnvironment(
@@ -1757,16 +1794,24 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     },
     prepare: function prepare(spec, credentials) {
       const existing = preparing.get(spec.sessionId);
-      if (existing && !existing.released) return existing.promise;
+      if (
+        existing &&
+        !existing.controller.signal.aborted &&
+        existing.attemptId === spec.attemptId
+      ) {
+        return existing.promise;
+      }
       if (existing) {
+        existing.controller.abort();
         const owner: PreparingRoute = {
+          attemptId: spec.attemptId,
           promise: Promise.resolve(),
-          released: false,
+          controller: new AbortController(),
           runtimeKey: runtimeKey(spec),
         };
         owner.promise = existing.promise
           .then(() => {
-            if (owner.released) return;
+            if (owner.controller.signal.aborted) return;
             preparing.delete(spec.sessionId);
             // A frame buffered on this owner would be lost when the re-entrant
             // prepare creates a fresh owner for the same session.
@@ -1783,8 +1828,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         return owner.promise;
       }
       const owner: PreparingRoute = {
+        attemptId: spec.attemptId,
         promise: Promise.resolve(),
-        released: false,
+        controller: new AbortController(),
         runtimeKey: runtimeKey(spec),
       };
       const route = prepared.get(spec.sessionId);
@@ -1852,7 +1898,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                 );
               }
             }
-            if (!owner.released) {
+            if (!owner.controller.signal.aborted) {
               deps.onPreparedRoute?.(spec);
               emitSessionReadyNative(spec.sessionId);
               deps.emit({ type: 'session.ready', sessionId: spec.sessionId, workspace: 'same' });
@@ -1872,10 +1918,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     },
     release(sessionId) {
       const preparation = preparing.get(sessionId);
-      if (preparation) {
-        preparation.released = true;
-        preparation.skillInstallController?.abort();
-      }
+      preparation?.controller.abort();
       const route = prepared.get(sessionId);
       if (!route) return;
       prepared.delete(sessionId);

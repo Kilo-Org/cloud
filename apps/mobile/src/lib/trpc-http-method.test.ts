@@ -7,7 +7,6 @@
  */
 import { afterAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
-
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.example.com',
   WEB_BASE_URL: 'http://localhost:3000',

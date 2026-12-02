@@ -16,10 +16,7 @@ import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/li
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
 
-import {
-  getTerminalBlankEpoch,
-  isGlanceableOrgLost,
-} from './cleanup';
+import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
 import { isGlanceableFixtureHeld } from './fixture-hold';
 import { getHomeWidgetCopy } from './home-widget-copy';
 import {

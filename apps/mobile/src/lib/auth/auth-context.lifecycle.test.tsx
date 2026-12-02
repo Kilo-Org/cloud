@@ -8,11 +8,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type * as AuthContextModule from './auth-context';
 import type * as UtsLoginModule from './uts-login';
 import type * as UtsProtocolModule from './uts-protocol';
-import {
-  AUTH_TOKEN_KEY,
-  REFRESH_TOKEN_KEY,
-  TOKEN_EXPIRES_AT_KEY,
-} from '@/lib/storage-keys';
+import { AUTH_TOKEN_KEY, REFRESH_TOKEN_KEY, TOKEN_EXPIRES_AT_KEY } from '@/lib/storage-keys';
 import { PROFILE_SCOPE } from './uts-config';
 import { type AuthSignOutCause } from './sign-out-telemetry';
 

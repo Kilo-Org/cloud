@@ -50,10 +50,7 @@ import {
   rememberActivityRecovery,
   retireReconnectActivityTokens,
 } from './reconnect-activity-retirement';
-import {
-  deleteActivityTokens,
-  unionTokens,
-} from './unregister-session';
+import { deleteActivityTokens, unionTokens } from './unregister-session';
 import { canRegisterActivityTokenKind } from './live-activity-switch';
 import {
   type GlanceableActivity,

@@ -71,12 +71,12 @@ beforeAll(async () => {
   });
   userBearer = `Bearer ${token}`;
   utsFixture = await createUtsFixture('development');
-  utsRenameBearer = await utsFixture.mint({
+  utsRenameBearer = `Bearer ${await utsFixture.mint({
     aud: 'session-ingest',
     scope: 'session-ingest:sessions.rename-notify',
     client_id: 'kilo-web',
     sub: USER_ID,
-  });
+  })}`;
 });
 
 const dialect = new PgDialect();

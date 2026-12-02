@@ -1,19 +1,27 @@
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import { cli_sessions_v2, kilocode_users, organizations } from '@kilocode/db/schema';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   createUtsFixture,
   FIXTURE_REVOKED_SESSION,
   type UtsFixture,
 } from '@kilocode/worker-uts-auth/testing';
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { app } from '../../src/app';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import type { Env } from '../../src/env';
 import { applyMetadataChanges } from '../../src/ingest/metadata';
 import { UserConnectionDO as UserConnection } from '../../src/dos/UserConnectionDO';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '../../src/sts-token.test-fixture';
 
 vi.mock('cloudflare:workers', () => {
   class WorkerBase {
@@ -106,6 +114,12 @@ const diffItem = {
 let client: DrizzleClient;
 let connectionString: string;
 let fixture: UtsFixture;
+let stsSigner: TestSigner;
+const jwksFetch = vi.fn(async (input: RequestInfo | URL) => {
+  const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+  expect(url).toBe(`${STS_ISSUERS.production}/.well-known/jwks.json`);
+  return Response.json(stsSigner.jwks);
+});
 let legacyBearer: string;
 let readBearer: string;
 let writeBearer: string;
@@ -134,6 +148,7 @@ beforeAll(async () => {
     VALUES (${orgId}, ${userId}, 'owner'), (${otherOrgId}, ${userId}, 'owner');
   `);
   fixture = await createUtsFixture('development');
+  stsSigner = await testSigner();
   ({ token: legacyBearer } = await signKiloToken({
     userId,
     pepper: 'r9a-pepper',
@@ -173,7 +188,10 @@ beforeEach(() => {
   clearSecretCacheForTest();
   vi.clearAllMocks();
   cache.clear();
+  vi.stubGlobal('fetch', jwksFetch);
 });
+
+afterEach(() => vi.unstubAllGlobals());
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
   return {
@@ -210,9 +228,15 @@ async function seedSession(
   return id;
 }
 
-function request(path: string, bearer: string | null, init: RequestInit = {}, env = makeEnv()) {
+function request(
+  path: string,
+  bearer: string | null,
+  init: RequestInit & { service?: string } = {},
+  env = makeEnv()
+) {
   const headers = new Headers(init.headers);
   if (bearer !== null) headers.set('Authorization', `Bearer ${bearer}`);
+  if (init.service !== undefined) headers.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, init.service);
   return app.request(`http://localhost:8821${path}`, { ...init, headers }, env);
 }
 
@@ -277,7 +301,20 @@ function mutationBearer(scope: string, overrides: Record<string, unknown> = {}) 
 }
 
 const rename = (title: string) => ({ method: 'POST', body: JSON.stringify({ title }) });
-const renameEnv = () => makeEnv({ SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts' });
+const renameEnv = () =>
+  makeEnv({ SESSION_INGEST_UTS_RENAME_NOTIFY: 'legacy-and-uts', STS_ENVIRONMENT: 'production' });
+
+async function renameServiceBearer(scope = 'session-ingest:session-rename.notify') {
+  return `Bearer ${await signToken(
+    stsSigner,
+    serviceClaims({
+      issuer: STS_ISSUERS.production,
+      workload: 'web',
+      audience: 'session-ingest',
+      scope,
+    })
+  )}`;
+}
 
 describe('Session Ingest personal rename relay', () => {
   it('advertises and admits the rename scope only while its receiver selector is enabled', async () => {
@@ -299,10 +336,30 @@ describe('Session Ingest personal rename relay', () => {
 
     const id = await seedSession();
     const renameBearer = await mutationBearer('session-ingest:sessions.rename-notify');
+    const service = await renameServiceBearer();
     const path = `/api/session/${id}/rename-notify`;
     expect((await request(path, renameBearer, rename('T'))).status).toBe(401);
-    expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(200);
-    expect((await request(path, shareBearer, rename('T'), renameEnv())).status).toBe(403);
+    // Selected arm without the STS workload proof refuses before touching the session.
+    expect((await request(path, renameBearer, rename('T'), renameEnv())).status).toBe(401);
+    expect(
+      (
+        await request(
+          path,
+          renameBearer,
+          {
+            ...rename('T'),
+            service: await renameServiceBearer('session-ingest:active-sessions.read'),
+          },
+          renameEnv()
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (await request(path, shareBearer, { ...rename('T'), service }, renameEnv())).status
+    ).toBe(403);
+    expect(
+      (await request(path, renameBearer, { ...rename('T'), service }, renameEnv())).status
+    ).toBe(200);
   });
 
   it('relays only the committed personal title to the verified user’s CLI', async () => {
@@ -349,8 +406,14 @@ describe('Session Ingest personal rename relay', () => {
     notifyPersonalSessionRenamed.mockImplementation(
       connection.notifyPersonalSessionRenamed.bind(connection)
     );
+    const service = await renameServiceBearer();
     const notify = (sessionId: string, currentTitle = title, bearer = renameBearer) =>
-      request(`/api/session/${sessionId}/rename-notify`, bearer, rename(currentTitle), env);
+      request(
+        `/api/session/${sessionId}/rename-notify`,
+        bearer,
+        { ...rename(currentTitle), service },
+        env
+      );
 
     expect((await notify(id, title, shareBearer)).status).toBe(403);
     expect((await notify(id, 'Uncommitted title')).status).toBe(404);

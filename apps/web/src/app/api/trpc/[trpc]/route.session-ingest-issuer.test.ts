@@ -33,6 +33,40 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
   SESSION_INGEST_WORKER_URL: 'http://localhost:8821',
 }));
+// The dual-credential assembly itself is proven in session-ingest-web-request.test.ts; this suite
+// isolates the router's commit/mint/notify ordering, so it stands in for the sender transport.
+const mockScopedRequests: Array<{ path: string; token: string }> = [];
+jest.mock('@/lib/session-ingest-web-request', async () => {
+  // A jest factory is hoisted above the module graph, so the real token signer cannot be a
+  // static import here; loading it inside the factory keeps the fixture token a real JWT.
+  const { generateBoundedInternalServiceToken } = await import('@/lib/auth/kilo-token-signing');
+  return {
+    sessionIngestWebRequest: async (path: string, userId: string) => ({
+      url: `http://localhost:8821${path}`,
+      init: {
+        headers: {
+          Authorization: `Bearer ${await generateBoundedInternalServiceToken(userId, {
+            audience: 'session-ingest',
+            expiresIn: 60 * 60,
+          })}`,
+        },
+      },
+    }),
+    sessionIngestWebRequestWithUserBearer: async (path: string, token: string) => {
+      mockScopedRequests.push({ path, token });
+      return {
+        url: `http://localhost:8821${path}`,
+        init: {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'x-kilo-service-authorization': 'Bearer fixture-sts-service',
+          },
+          redirect: 'error' as const,
+        },
+      };
+    },
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: jest.fn(),
@@ -106,6 +140,7 @@ beforeEach(async () => {
   delete process.env[shareFlag];
   delete process.env[renameFlag];
   mockAfterCallbacks.length = 0;
+  mockScopedRequests.length = 0;
   issuerScopes.length = 0;
   workerCalls.length = 0;
   claimsOverrides = {};
@@ -512,6 +547,9 @@ it('commits the rename before mint or relay and never undoes it on refusal', asy
     scope: 'session-ingest:sessions.rename-notify',
     redirect: 'error',
   });
+  // The notification carries the minted browser bearer; the transport adds the workload proof.
+  expect(mockScopedRequests).toHaveLength(1);
+  expect(mockScopedRequests[0]?.token.split('.')).toHaveLength(3);
   expect(await committedTitle(personal)).toBe('Renamed from web');
 });
 

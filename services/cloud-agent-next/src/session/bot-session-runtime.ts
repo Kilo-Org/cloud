@@ -45,13 +45,13 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
 
   async function stop(
     cancelLocalWork: (workspaceCancellationPending: boolean) => Promise<boolean>
-  ): Promise<boolean> {
+  ): Promise<'confirmed' | 'completed-retry' | 'retry'> {
     const [saved, status, localStatus] = await Promise.all([
       ctx.storage.get(RESERVATION),
       ctx.storage.get(STOP),
       ctx.storage.get(LOCAL_STOP),
     ]);
-    if (saved === undefined) return true;
+    if (saved === undefined) return 'confirmed';
     const reservation = botReservationSchema.parse(saved);
     if (status === undefined) await ctx.storage.put(STOP, 'pending');
     let localStopped = localStatus === 'confirmed';
@@ -59,16 +59,20 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
       localStopped = await cancelLocalWork(localStatus === 'workspace-pending');
       if (localStopped) await ctx.storage.put(LOCAL_STOP, 'confirmed');
     }
-    if (status === 'revoked') return localStopped;
-    try {
-      await revokeBotRuntime(env, ctx, reservation.sessionId);
-    } catch (error) {
-      if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') return false;
-      throw error;
+    if (status !== 'revoked') {
+      try {
+        await revokeBotRuntime(env, ctx, reservation.sessionId);
+      } catch (error) {
+        if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') return 'retry';
+        throw error;
+      }
+      await ctx.storage.delete(LEASE);
+      await ctx.storage.put(STOP, 'revoked');
     }
-    await ctx.storage.delete(LEASE);
-    await ctx.storage.put(STOP, 'revoked');
-    return localStopped;
+    if (!localStopped) return 'retry';
+    return status === 'pending' || localStatus === 'workspace-pending'
+      ? 'completed-retry'
+      : 'confirmed';
   }
 
   async function recordPendingWorkspaceCancellation(): Promise<void> {

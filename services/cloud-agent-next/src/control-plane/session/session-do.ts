@@ -2306,7 +2306,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       interrupted = result.interrupted;
       return true;
     });
-    return stopped ? { interrupted } : { state: 'workspace-stop-retry' };
+    if (stopped === 'retry') return { state: 'workspace-stop-retry' };
+    return { interrupted: interrupted || stopped === 'completed-retry' };
   }
 
   private async stopRegisteredWork(bot?: {

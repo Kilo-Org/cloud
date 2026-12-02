@@ -719,7 +719,7 @@ describe('Session Ingest personal browser deletion', () => {
           SELECT 1
           FROM pg_locks
           WHERE locktype = 'advisory'
-            AND objsubid = 2
+            AND objsubid = 1
             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
             AND (classid::bigint << 32 | objid::bigint) = hashtextextended(
               jsonb_build_array('session-retirement', ${userId}::text, ${child}::text)::text,

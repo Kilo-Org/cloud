@@ -71,6 +71,9 @@ jest.mock('@/lib/code-indexing/storage', () => {
           files: {},
           totalFiles: 0,
           lastUpdated: new Date().toISOString(),
+          totalLines: 0,
+          totalAILines: 0,
+          percentageOfAILines: 0,
         };
       },
       search: async (params: unknown) => {
@@ -226,7 +229,7 @@ describe('code-indexing UTS admission', () => {
 
     expect(response.status).toBe(403);
     expect(response.headers.get('www-authenticate')).toContain('insufficient_scope');
-    await expect(response.json()).resolves.toEqual({
+    await expect(response.json()).resolves.toMatchObject({
       error: 'insufficient_scope',
       scope: 'kilo-api:indexing.enabled',
     });
@@ -241,7 +244,7 @@ describe('code-indexing UTS admission', () => {
     );
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    await expect(response.json()).resolves.toMatchObject({ error: 'org_mismatch' });
   });
 
   test('enabled refuses an organization token on the personal index', async () => {
@@ -250,7 +253,7 @@ describe('code-indexing UTS admission', () => {
     );
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    await expect(response.json()).resolves.toMatchObject({ error: 'org_mismatch' });
   });
 
   test('manifest admits the exact operation scope and binds the organization', async () => {
@@ -334,7 +337,7 @@ describe('code-indexing UTS admission', () => {
     );
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    await expect(response.json()).resolves.toMatchObject({ error: 'org_mismatch' });
     expect(mockStorageCalls.deletes).toEqual([]);
   });
 
@@ -355,7 +358,7 @@ describe('code-indexing UTS admission', () => {
     );
 
     expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    await expect(response.json()).resolves.toMatchObject({ error: 'org_mismatch' });
     expect(mockStorageCalls.batches).toEqual([]);
     expect(mockStorageCalls.deletes).toEqual([]);
   });

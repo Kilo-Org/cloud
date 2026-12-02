@@ -11,10 +11,10 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 /**
  * D136 cohort routing for fresh browser sign-ins (design 5.5, rollout I1a).
  *
- * `UTS_BROWSER_SESSION_COHORT` widens which new sign-ins the app starts through the UTS browser
- * BFF instead of the legacy NextAuth form: `staff` first, then `canary` (10% of browsers), then
- * `all`. It is off unless set, and only takes effect where `UTS_BROWSER_SESSIONS` already serves
- * browser sessions, so a deployment that has not enabled UTS is unchanged.
+ * New sign-ins start through the UTS browser BFF: `UTS_BROWSER_SESSION_COHORT` defaults to
+ * `all`, and the explicit `staff` and `canary` (10% of stable browsers) values narrow the stage;
+ * `off` pauses fresh selection. It only takes effect where the deployment serves UTS browser
+ * sessions, so a preview deployment is unchanged.
  *
  * The assignment is a stable random browser id, signed with the Web-only cohort key and kept in an
  * HTTP-only cookie; a client cannot invent an id or pick its bucket. Staff eligibility is a verified
@@ -58,15 +58,16 @@ export async function browserSessionCohortSecret(): Promise<string | null> {
 }
 
 /**
- * The rollout stage this deployment serves. Unset, unknown and malformed values are `off`, and a
- * deployment without UTS browser sessions never serves a stage at all.
+ * The rollout stage this deployment serves. `all` unless the deployment narrows it to `staff` or
+ * `canary` or pauses fresh selection with `off`; an unknown value serves `all`, and a deployment
+ * without UTS browser sessions never serves a stage at all.
  */
 export function browserSessionCohortStage(
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): BrowserSessionCohortStage {
   if (utsBrowserSessionEnvironment(runtime) === null) return 'off';
   const value = runtime.UTS_BROWSER_SESSION_COHORT;
-  return value === 'staff' || value === 'canary' || value === 'all' ? value : 'off';
+  return value === 'staff' || value === 'canary' || value === 'off' ? value : 'all';
 }
 
 function hostCookie(secure: boolean, name: string): string {

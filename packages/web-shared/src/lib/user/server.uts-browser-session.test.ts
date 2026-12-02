@@ -62,7 +62,7 @@ import {
 } from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
-const SWITCH_VARIABLES = ['UTS_BROWSER_SESSIONS', 'UTS_KILO_WEB_CLIENT_KEY'] as const;
+const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;
 const READ_PATH = '/account/browser-sessions/read';
 const DAY_SECONDS = 24 * 60 * 60;
 
@@ -75,13 +75,13 @@ beforeEach(async () => {
   mockRedirect.mockClear();
   const key = await generateKiloWebTestKey();
   uts = createFakeUts(key);
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_KILO_WEB_CLIENT_KEY = key.privateJwk;
   fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
 });
 
 afterEach(() => {
   for (const name of SWITCH_VARIABLES) delete process.env[name];
+  delete process.env.VERCEL_TARGET_ENV;
   jest.restoreAllMocks();
 });
 
@@ -165,12 +165,12 @@ function legacySession(user: User, token: { exp?: number; isAdmin?: boolean } = 
   );
 }
 
-describe('switch off and NextAuth-only browsers', () => {
-  test('with the switch off the UTS cookie is ignored and NextAuth is read as before', async () => {
+describe('a non-serving deployment and NextAuth-only browsers', () => {
+  test('with a non-serving deployment the UTS cookie is ignored and NextAuth is read as before', async () => {
     const bffUser = await insertTestUser();
     const legacyUser = await insertTestUser();
     const cookie = await signInThroughUts(bffUser);
-    delete process.env.UTS_BROWSER_SESSIONS;
+    process.env.VERCEL_TARGET_ENV = 'preview';
     fetchSpy.mockClear();
     requestWith(`${cookie}; next-auth.session-token=x`);
     legacySession(legacyUser);

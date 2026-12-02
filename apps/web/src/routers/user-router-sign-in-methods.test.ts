@@ -545,9 +545,8 @@ describe('user.linkAuthProvider', () => {
       const prior = process.env;
       process.env = {
         ...prior,
-        UTS_BROWSER_SESSIONS: flag,
         VERCEL_ENV: 'development',
-        VERCEL_TARGET_ENV: 'development',
+        VERCEL_TARGET_ENV: flag === 'on' ? 'development' : 'preview',
       };
       delete process.env.VERCEL;
       try {

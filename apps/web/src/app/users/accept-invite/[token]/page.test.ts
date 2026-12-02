@@ -58,7 +58,7 @@ const TOKEN = 'invite-token';
 const SIGN_IN_URL = '/users/sign_in?callbackPath=%2Fusers%2Faccept-invite%2Finvite-token';
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
 const READ_PATH = '/account/browser-sessions/read';
-const SWITCH_VARIABLES = ['UTS_BROWSER_SESSIONS', 'UTS_KILO_WEB_CLIENT_KEY'] as const;
+const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;
 
 let uts: FakeUts;
 let fetchSpy: jest.SpyInstance;
@@ -74,13 +74,13 @@ beforeEach(async () => {
     .mockResolvedValue({ success: false, error: 'Invitation has expired' });
   const key = await generateKiloWebTestKey();
   uts = createFakeUts(key);
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_KILO_WEB_CLIENT_KEY = key.privateJwk;
   fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
 });
 
 afterEach(() => {
   for (const name of SWITCH_VARIABLES) delete process.env[name];
+  delete process.env.VERCEL_TARGET_ENV;
   jest.restoreAllMocks();
 });
 
@@ -157,9 +157,9 @@ function utsReads() {
   return uts.calls.filter(call => call.path === READ_PATH).length;
 }
 
-describe('UTS browser sessions off', () => {
+describe('a non-serving deployment', () => {
   beforeEach(() => {
-    delete process.env.UTS_BROWSER_SESSIONS;
+    process.env.VERCEL_TARGET_ENV = 'preview';
   });
 
   test.each([

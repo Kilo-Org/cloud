@@ -123,7 +123,6 @@ function live() {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_BROWSER_COHORT_KEY = SECRET;
   delete process.env.UTS_BROWSER_SESSION_COHORT;
   delete process.env.VERCEL;
@@ -136,12 +135,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  delete process.env.UTS_BROWSER_SESSIONS;
   delete process.env.UTS_BROWSER_SESSION_COHORT;
   delete process.env.UTS_BROWSER_COHORT_KEY;
 });
 
 test('with no cohort stage a direct launch behaves exactly as before', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'off';
   const response = await start(navigation('?callbackPath=%2Fprofile'));
   expect(response.status).toBe(303);
   expect(storeBrowserContinuation).toHaveBeenCalledWith(

@@ -27,7 +27,7 @@ beforeEach(() => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
     NEXTAUTH_URL: origin,
-    UTS_BROWSER_SESSIONS: 'off',
+    VERCEL_TARGET_ENV: 'preview',
   });
   readSecret.mockClear();
   installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));

@@ -75,10 +75,11 @@ async function cohortLaunch(
 
 /**
  * Starts a UTS browser sign-in (design 5.5): a new PKCE transaction in an HTTP-only cookie, then a
- * 303 to the environment's UTS authorization endpoint. 404 wherever `UTS_BROWSER_SESSIONS` is
- * off. Only a navigation the app started (or a typed URL) on the origin of the registered callback
- * may start one, since the transaction cookie must come back to that callback. `callbackPath` names
- * the app page to return to; anything that is not a page path returns to `/`.
+ * 303 to the environment's UTS authorization endpoint. 404 wherever the deployment does not
+ * serve UTS browser sessions. Only a navigation the app started (or a typed URL) on the origin
+ * of the registered callback may start one, since the transaction cookie must come back to that
+ * callback. `callbackPath` names the app page to return to; anything that is not a page path
+ * returns to `/`.
  */
 export async function GET(request: NextRequest): Promise<Response> {
   const reauth = request.nextUrl.searchParams.getAll('reauth');

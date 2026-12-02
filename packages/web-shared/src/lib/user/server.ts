@@ -282,7 +282,7 @@ type UtsBrowserSessionResolution = {
 };
 
 /**
- * The UTS browser session (design 5.5) of a request where `UTS_BROWSER_SESSIONS=on`. Null when
+ * The UTS browser session (design 5.5) of a request in a deployment that serves them. Null when
  * the request carries no UTS session cookie: the NextAuth session then decides, as before.
  * Otherwise the cookie is selected: the request belongs to the UTS family and this answer is
  * final. An ended, malformed, duplicate, unbound or refused UTS cookie is never replaced by a
@@ -571,8 +571,8 @@ async function resolveScopedBrowserSession(
 }
 
 /**
- * The request's browser session as the server decides it, for the app's own pages where
- * `UTS_BROWSER_SESSIONS` is on. A UTS session cookie makes the UTS family answer, and no NextAuth
+ * The request's browser session as the server decides it, for the app's own pages in a deployment
+ * that serves UTS browser sessions. A UTS session cookie makes the UTS family answer, and no NextAuth
  * session of the same browser ever does; otherwise the NextAuth session answers, read without
  * re-signing its cookie. `signed_out` and `ended` mean the request's session cookies hold no
  * session; an `ended` UTS cookie whose `retirement` is `pending` still holds a handle, and is

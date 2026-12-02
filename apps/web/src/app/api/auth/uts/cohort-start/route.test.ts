@@ -63,7 +63,6 @@ function navigation(query: string, cookie?: string) {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_BROWSER_COHORT_KEY = SECRET;
   delete process.env.UTS_BROWSER_SESSION_COHORT;
   delete process.env.VERCEL;
@@ -77,12 +76,12 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  delete process.env.UTS_BROWSER_SESSIONS;
   delete process.env.UTS_BROWSER_SESSION_COHORT;
   delete process.env.UTS_BROWSER_COHORT_KEY;
 });
 
 test('with no stage it forwards to the start route unchanged', async () => {
+  process.env.UTS_BROWSER_SESSION_COHORT = 'off';
   const response = await cohortStart(navigation('?callbackPath=%2Fprofile'));
   expect(response.status).toBe(303);
   expect(response.headers.get('location')).toBe(

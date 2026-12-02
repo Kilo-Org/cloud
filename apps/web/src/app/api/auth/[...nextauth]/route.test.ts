@@ -40,7 +40,6 @@ import {
 import { GET, POST } from './route';
 
 const originalUtsEnvironment = {
-  sessions: process.env.UTS_BROWSER_SESSIONS,
   vercelEnv: process.env.VERCEL_ENV,
   vercelTarget: process.env.VERCEL_TARGET_ENV,
 };
@@ -139,15 +138,13 @@ describe('session reads where UTS browser sessions are on', () => {
   const context = { params: Promise.resolve({ nextauth: ['session'] }) };
 
   beforeEach(() => {
-    // The pinned process env carries VERCEL_ENV=preview; the fixture owns the exact deployment
-    // labels its assertions exercise and restores the originals afterwards.
-    process.env.UTS_BROWSER_SESSIONS = 'on';
+    // The pinned process env carries VERCEL_ENV=development; the fixture owns the exact
+    // deployment labels its assertions exercise and restores the originals afterwards.
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
   });
 
   afterEach(() => {
-    restoreEnv('UTS_BROWSER_SESSIONS', originalUtsEnvironment.sessions);
     restoreEnv('VERCEL_ENV', originalUtsEnvironment.vercelEnv);
     restoreEnv('VERCEL_TARGET_ENV', originalUtsEnvironment.vercelTarget);
   });
@@ -223,8 +220,8 @@ describe('session reads where UTS browser sessions are on', () => {
   });
 });
 
-test('flag-off binding-only discovery does not renew or fall back to an old unscoped session', async () => {
-  jest.replaceProperty(process, 'env', { ...process.env, UTS_BROWSER_SESSIONS: 'off' });
+test('a non-serving deployment binding-only discovery does not renew or fall back to an old unscoped session', async () => {
+  jest.replaceProperty(process, 'env', { ...process.env, VERCEL_TARGET_ENV: 'preview' });
   try {
     jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unavailable' });
     const cookie = 'kilo-web-binding-fixture=fixture; next-auth.session-token=old';
@@ -249,12 +246,11 @@ test('flag-off binding-only discovery does not renew or fall back to an old unsc
   }
 });
 
-test('flag-off only parks a fresh verified email callback on the original ended authority', async () => {
+test('a non-serving deployment only parks a fresh verified email callback on the original ended authority', async () => {
   jest.replaceProperty(process, 'env', {
     ...process.env,
     VERCEL_ENV: 'production',
-    VERCEL_TARGET_ENV: 'production',
-    UTS_BROWSER_SESSIONS: 'off',
+    VERCEL_TARGET_ENV: 'preview',
   });
   const app = 'https://app.kilo.ai';
   const context = { params: Promise.resolve({ nextauth: ['callback', 'email'] }) };

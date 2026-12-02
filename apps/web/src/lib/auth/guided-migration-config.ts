@@ -23,10 +23,15 @@ export function guidedPreviousSignInPath(flowId?: string) {
   return `/users/sign_in?${new URLSearchParams({ callbackPath: guidedPagePath(MOVE_ACCOUNT_PATH, flowId) })}`;
 }
 
+/**
+ * The environment whose UTS issuer serves the guided account migration. It is on wherever the
+ * deployment serves UTS browser sessions, unless the same-named pause is set; the matching UTS
+ * Worker switch must be live first.
+ */
 export function guidedMigrationEnvironment() {
-  return process.env.UTS_GUIDED_ACCOUNT_MIGRATION === 'on'
-    ? utsBrowserSessionServingEnvironment()
-    : null;
+  return process.env.UTS_GUIDED_ACCOUNT_MIGRATION === 'off'
+    ? null
+    : utsBrowserSessionServingEnvironment();
 }
 
 export function guidedResumeUrl(environment: UtsEnvironment): string {

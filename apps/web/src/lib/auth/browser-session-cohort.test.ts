@@ -18,10 +18,9 @@ const cookieName = browserCohortCookieName(SECURE);
 const SUBJECT = '2ad2e1dd-0a2b-4d71-8d33-6e6fb2a1c6f0';
 
 function stage(value?: string) {
-  return browserSessionCohortStage({
-    UTS_BROWSER_SESSIONS: 'on',
-    ...(value === undefined ? {} : { UTS_BROWSER_SESSION_COHORT: value }),
-  });
+  return browserSessionCohortStage(
+    value === undefined ? {} : { UTS_BROWSER_SESSION_COHORT: value }
+  );
 }
 
 function idInBucket(canary: boolean): string {
@@ -46,17 +45,15 @@ function assign(stageValue: string, cookieHeader: string | null, staff = false, 
   });
 }
 
-test('a stage needs both switches and only accepts the three rollout values', () => {
-  expect(browserSessionCohortStage({ UTS_BROWSER_SESSION_COHORT: 'all' })).toBe('off');
-  expect(stage()).toBe('off');
+test('a serving deployment defaults to all and only accepts the rollout values', () => {
+  expect(browserSessionCohortStage({ UTS_BROWSER_SESSION_COHORT: 'all' })).toBe('all');
+  expect(stage()).toBe('all');
   expect(stage('off')).toBe('off');
-  expect(stage('canary-50')).toBe('off');
+  expect(stage('canary-50')).toBe('all');
   expect(stage('staff')).toBe('staff');
   expect(stage('canary')).toBe('canary');
   expect(stage('all')).toBe('all');
-  expect(browserSessionCohortStage({ UTS_BROWSER_SESSIONS: 'on', VERCEL_ENV: 'preview' })).toBe(
-    'off'
-  );
+  expect(browserSessionCohortStage({ VERCEL_ENV: 'preview' })).toBe('off');
 });
 
 test('the bucket is stable, bounded and differs across browsers', () => {
@@ -79,10 +76,8 @@ test('an assignment is a signed id and a forged or edited value is refused', () 
   expect(readBrowserCohortId(cookie(cookieName, idInBucket(true)), SECURE, SECRET)).toBeNull();
 });
 
-test('off and unset stages leave the browser untouched and on the legacy route', () => {
-  for (const value of [undefined, 'off']) {
-    expect(assign(value ?? 'off', null, true, true)).toEqual({ cohort: 'legacy', id: null });
-  }
+test('an off stage leaves the browser untouched and on the legacy route', () => {
+  expect(assign('off', null, true, true)).toEqual({ cohort: 'legacy', id: null });
 });
 
 test('every stage assigns a stable server-side id exactly once', () => {

@@ -70,10 +70,9 @@ let stored: Map<string, BrowserContinuation>;
 beforeEach(() => {
   jest.resetAllMocks();
   stored = new Map();
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_BROWSER_COHORT_KEY = 'synthetic-cohort-secret';
-  delete process.env.UTS_BROWSER_SESSION_COHORT;
-  delete process.env.UTS_GUIDED_ACCOUNT_MIGRATION;
+  process.env.UTS_BROWSER_SESSION_COHORT = 'off';
+  process.env.UTS_GUIDED_ACCOUNT_MIGRATION = 'off';
   delete process.env.VERCEL;
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;

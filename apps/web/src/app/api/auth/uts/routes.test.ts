@@ -52,15 +52,14 @@ let uts: FakeUts;
 beforeEach(async () => {
   const key = await generateKiloWebTestKey();
   uts = createFakeUts(key);
-  process.env.UTS_BROWSER_SESSIONS = 'on';
   process.env.UTS_KILO_WEB_CLIENT_KEY = key.privateJwk;
   jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
   mockHeaders.mockReset();
 });
 
 afterEach(() => {
-  delete process.env.UTS_BROWSER_SESSIONS;
   delete process.env.UTS_KILO_WEB_CLIENT_KEY;
+  delete process.env.VERCEL_TARGET_ENV;
   delete process.env.UTS_BROWSER_SESSION_COHORT;
   delete process.env.UTS_BROWSER_COHORT_KEY;
   jest.restoreAllMocks();
@@ -172,8 +171,8 @@ function commitEnd(cookie: string, receipt: string) {
 }
 
 describe('UTS browser session routes', () => {
-  test('every route is absent while the switch is off', async () => {
-    delete process.env.UTS_BROWSER_SESSIONS;
+  test('every route is absent outside a serving deployment', async () => {
+    process.env.VERCEL_TARGET_ENV = 'preview';
     expect((await start(navigation(`${APP}/api/auth/uts/start`))).status).toBe(404);
     expect((await callback(new NextRequest(`${REDIRECT_URI}?code=x&state=y`))).status).toBe(404);
     expect((await session()).status).toBe(404);

@@ -1476,12 +1476,16 @@ describe('the discovery challenge needs a request that presented no session', ()
   });
 
   describe('a UTS session cookie this deployment did not read', () => {
+    beforeEach(() => {
+      process.env.VERCEL_TARGET_ENV = 'preview';
+    });
+
     afterEach(() => {
-      delete process.env.UTS_BROWSER_SESSIONS;
+      delete process.env.VERCEL_TARGET_ENV;
     });
 
     test.each(['kilo-web-session=handle', '__Host-kilo-web-session=handle'])(
-      'with the switch off (%j) keeps the plain 401',
+      'outside a serving deployment (%j) keeps the plain 401',
       async cookie => {
         mockHeaders.mockResolvedValue(new Headers({ cookie }));
         mockGetServerSession.mockResolvedValue(null);
@@ -1502,7 +1506,7 @@ describe('the discovery challenge needs a request that presented no session', ()
     ])(
       'with its setup %s answers the retryable 503; a valid NextAuth session does not answer',
       async (_label, setup) => {
-        process.env.UTS_BROWSER_SESSIONS = 'on';
+        process.env.VERCEL_TARGET_ENV = 'development';
         mockBrowserSessionSetup.mockImplementation(setup);
         const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
         mockHeaders.mockResolvedValue(
@@ -1532,8 +1536,8 @@ describe('the discovery challenge needs a request that presented no session', ()
       }
     );
 
-    test('a request without one still gets the challenge with the switch on', async () => {
-      process.env.UTS_BROWSER_SESSIONS = 'on';
+    test('a request without one still gets the challenge in a serving deployment', async () => {
+      process.env.VERCEL_TARGET_ENV = 'development';
       mockHeaders.mockResolvedValue(new Headers({ cookie: 'theme=dark' }));
       mockGetServerSession.mockResolvedValue(null);
 

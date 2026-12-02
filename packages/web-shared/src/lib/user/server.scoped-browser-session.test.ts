@@ -89,7 +89,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_BROWSER_SESSIONS: 'off',
+    VERCEL_TARGET_ENV: 'preview',
     KILO_BROWSER_SESSIONS: undefined,
   });
 });

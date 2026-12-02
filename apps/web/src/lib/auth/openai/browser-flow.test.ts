@@ -208,7 +208,6 @@ beforeEach(() => {
   jest.resetAllMocks();
   process.env = {
     ...originalEnv,
-    UTS_BROWSER_SESSIONS: 'on',
     VERCEL_ENV: 'production',
     VERCEL: '1',
     VERCEL_TARGET_ENV: 'production',
@@ -939,8 +938,9 @@ test('an OpenAI JWT issuance is rejected outright on the scoped arm', async () =
   assertNoConnectionEffects();
 });
 
-test('flag-off keeps raw NextAuth options and the combined delegated sign-in', async () => {
-  process.env.UTS_BROWSER_SESSIONS = 'off';
+test('a non-serving deployment keeps raw NextAuth options and the combined delegated sign-in', async () => {
+  process.env.VERCEL_ENV = 'production';
+  process.env.VERCEL_TARGET_ENV = 'preview';
   const request = new NextRequest(
     `${app}/api/auth/signin/openai?scope=legacy&force_reconsent=true`,
     { method: 'POST', body: new URLSearchParams({ callbackUrl: '/profile' }) }

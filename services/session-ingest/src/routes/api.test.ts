@@ -493,7 +493,7 @@ describe('api routes', () => {
     expect(env.NOTIFICATIONS.sendSessionReadyNotification).not.toHaveBeenCalled();
   });
 
-  it('POST /session removes a newly created row when deletion begins after the preflight', async () => {
+  it('POST /session rolls back when a tombstone appears after preflight', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
@@ -531,7 +531,7 @@ describe('api routes', () => {
 
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ success: false, error: 'session_deleted' });
-    expect(fns.delete).toHaveBeenCalledTimes(1);
+    expect(fns.delete).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
     expect(sessionCache.putValidated).not.toHaveBeenCalled();
   });
@@ -613,7 +613,7 @@ describe('api routes', () => {
     }
   );
 
-  it('POST /session removes a newly created row when the final tombstone check fails', async () => {
+  it('POST /session does not compensate with a separate delete when the final probe fails', async () => {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
     fns.selectResult.mockResolvedValueOnce([{ blocked_at: null, blocked_reason: null }]);
@@ -659,7 +659,7 @@ describe('api routes', () => {
       consoleError.mockRestore();
     }
 
-    expect(fns.delete).toHaveBeenCalledTimes(1);
+    expect(fns.delete).not.toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
 

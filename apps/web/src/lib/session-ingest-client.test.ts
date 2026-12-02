@@ -295,27 +295,18 @@ describe('deleteSession', () => {
     );
   });
 
-  it('resolves successfully on 404 (idempotent delete)', async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 404,
-      statusText: 'Not Found',
-      text: () => Promise.resolve(''),
-    });
-
-    await expect(deleteSession('ses_nonexistent', 'user_123')).resolves.toBe('complete');
-    expect(mockCaptureException).not.toHaveBeenCalled();
-  });
-
-  it('propagates a scoped 404 instead of reporting an idempotent delete', async () => {
-    mockFetch.mockResolvedValue(
-      Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
-    );
-    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).rejects.toMatchObject({
-      code: 'NOT_FOUND',
-    });
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-  });
+  it.each(['user_123', { token: 'uts-token' }])(
+    'does not treat a worker 404 as confirmed deletion',
+    async credential => {
+      mockFetch.mockResolvedValue(
+        Response.json({ success: false, error: 'session_not_found' }, { status: 404 })
+      );
+      await expect(deleteSession('ses_abc123', credential)).rejects.toMatchObject({
+        code: 'NOT_FOUND',
+      });
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     'workspace_requires_root_session',

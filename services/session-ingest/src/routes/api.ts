@@ -110,9 +110,14 @@ function getRequestBodyStream(request: Request): ReadableStream<Uint8Array> {
 function notifyUserSessionEventFromContext(
   c: Context<ApiContext>,
   kiloUserId: string,
-  event: SessionEvent
+  event: SessionEvent,
+  retireSession?: true
 ): void {
   const executionContext = getOptionalExecutionContext(c);
+  if (retireSession) {
+    notifyUserSessionEvent(c.env, kiloUserId, event, executionContext, retireSession);
+    return;
+  }
   if (executionContext) {
     notifyUserSessionEvent(c.env, kiloUserId, event, executionContext);
     return;
@@ -134,21 +139,27 @@ function notifySessionDeleted(
     | 'git_branch'
     | 'created_on_platform'
   >,
-  deletedAt: string
+  deletedAt: string,
+  retireSession?: true
 ): void {
-  notifyUserSessionEventFromContext(c, kiloUserId, {
-    type: 'session.deleted',
-    data: {
-      source: 'v2',
-      sessionId: row.session_id,
-      parentSessionId: row.parent_session_id,
-      organizationId: row.organization_id,
-      gitUrl: row.git_url,
-      gitBranch: row.git_branch,
-      createdOnPlatform: row.created_on_platform,
-      deletedAt,
+  notifyUserSessionEventFromContext(
+    c,
+    kiloUserId,
+    {
+      type: 'session.deleted',
+      data: {
+        source: 'v2',
+        sessionId: row.session_id,
+        parentSessionId: row.parent_session_id,
+        organizationId: row.organization_id,
+        gitUrl: row.git_url,
+        gitBranch: row.git_branch,
+        createdOnPlatform: row.created_on_platform,
+        deletedAt,
+      },
     },
-  });
+    retireSession
+  );
 }
 
 function ownedSessionTree(kiloUserId: string, sessionId: string, maxDepth?: number) {
@@ -282,7 +293,7 @@ type PersonalDeleteOutcome =
   | { kind: 'workspace_conflict' }
   | { kind: 'deleted'; ids: string[]; rows: SessionDeletedRow[] };
 
-async function resumePersonalSessionErase(
+async function resumePersonalSessionEraseIfRetired(
   c: Context<ApiContext>,
   kiloUserId: string,
   sessionId: string
@@ -299,7 +310,7 @@ async function resumePersonalSessionErase(
     )
     .limit(1)
     .for('key share');
-  if (!retirement) return c.json({ success: false, error: 'session_not_found' }, 404);
+  if (!retirement) return null;
   return finishPersonalSessionErase(c, kiloUserId, retirement.rootSessionId);
 }
 
@@ -365,9 +376,12 @@ async function deletePersonalSessionTree(
     return c.json({ success: false, error: WORKSPACE_IDENTITY_CONFLICT }, 409);
   }
   if (deleted.kind === 'not_found') {
-    return resumePersonalSessionErase(c, kiloUserId, sessionId);
+    return (
+      (await resumePersonalSessionEraseIfRetired(c, kiloUserId, sessionId)) ??
+      c.json({ success: false, error: 'session_not_found' }, 404)
+    );
   }
-  notifyDeletedSessionRows(c, kiloUserId, deleted.ids, deleted.rows);
+  notifyDeletedSessionRows(c, kiloUserId, deleted.ids, deleted.rows, true);
   return finishPersonalSessionErase(c, kiloUserId, sessionId);
 }
 
@@ -375,13 +389,14 @@ function notifyDeletedSessionRows(
   c: Context<ApiContext>,
   kiloUserId: string,
   orderedSessionIds: string[],
-  deletedRows: SessionDeletedRow[]
+  deletedRows: SessionDeletedRow[],
+  retireSession?: true
 ): void {
   const deletedAt = new Date().toISOString();
   const deletedRowsBySessionId = new Map(deletedRows.map(row => [row.session_id, row]));
   for (const sessionId of orderedSessionIds) {
     const row = deletedRowsBySessionId.get(sessionId);
-    if (row) notifySessionDeleted(c, kiloUserId, row, deletedAt);
+    if (row) notifySessionDeleted(c, kiloUserId, row, deletedAt, retireSession);
   }
 }
 
@@ -514,6 +529,8 @@ const createSessionSchema = z.object({
 
 const ingestVersionSchema = z.coerce.number().int().nonnegative().catch(0);
 
+class SessionDeletedDuringCreate extends Error {}
+
 api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   const body = c.req.valid('json');
 
@@ -533,45 +550,54 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
       { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt: Date.now() + 2_000 } }
     );
 
-  const result = await db.transaction(async tx => {
-    const retirement = await sessionRetirementForCreation(tx, {
-      kiloUserId,
-      sessionId: body.sessionId,
-    });
-    if (retirement.kind === 'retired') return { status: 'session_retired' } as const;
-    if (await probeTombstone().catch(() => false)) return { status: 'session_deleted' } as const;
-    if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
-      return { status: 'not_admitted' } as const;
-    }
+  const result = await db
+    .transaction(async tx => {
+      const retirement = await sessionRetirementForCreation(tx, {
+        kiloUserId,
+        sessionId: body.sessionId,
+      });
+      if (retirement.kind === 'retired') return { status: 'session_retired' } as const;
+      if (await probeTombstone().catch(() => false)) return { status: 'session_deleted' } as const;
+      if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
+        return { status: 'not_admitted' } as const;
+      }
 
-    const [createdRow] = await tx
-      .insert(cli_sessions_v2)
-      .values({
-        session_id: body.sessionId,
-        kilo_user_id: kiloUserId,
-      })
-      .onConflictDoNothing({
-        target: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
-      })
-      .returning();
+      const [createdRow] = await tx
+        .insert(cli_sessions_v2)
+        .values({
+          session_id: body.sessionId,
+          kilo_user_id: kiloUserId,
+        })
+        .onConflictDoNothing({
+          target: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+        })
+        .returning();
 
-    if (personalOnly && !createdRow) {
-      const [personal] = await tx
-        .select({ id: cli_sessions_v2.session_id })
-        .from(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, body.sessionId),
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId),
-            isNull(cli_sessions_v2.organization_id)
+      if (personalOnly && !createdRow) {
+        const [personal] = await tx
+          .select({ id: cli_sessions_v2.session_id })
+          .from(cli_sessions_v2)
+          .where(
+            and(
+              eq(cli_sessions_v2.session_id, body.sessionId),
+              eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+              isNull(cli_sessions_v2.organization_id)
+            )
           )
-        )
-        .limit(1);
-      if (!personal) return { status: 'session_not_found' } as const;
-    }
+          .limit(1);
+        if (!personal) return { status: 'session_not_found' } as const;
+      }
 
-    return { status: 'admitted', createdRow } as const;
-  });
+      // A failed final probe rolls back the placeholder while the retirement fence
+      // is still held; a concurrent creator cannot adopt it before that decision.
+      if (await probeTombstone()) throw new SessionDeletedDuringCreate();
+      return { status: 'admitted', createdRow } as const;
+    })
+    .catch((error: unknown) => {
+      if (error instanceof SessionDeletedDuringCreate)
+        return { status: 'session_deleted' } as const;
+      throw error;
+    });
 
   if (result.status === 'session_retired' || result.status === 'session_deleted') {
     return c.json({ success: false, error: result.status }, 409);
@@ -584,39 +610,6 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
   }
 
   const { createdRow } = result;
-
-  // Worktree deletion writes this tombstone before deleting rows. Checking after
-  // insertion prevents a still-running runtime from recreating deleted history.
-  let ingestDeleted: boolean;
-  try {
-    ingestDeleted = await probeTombstone();
-  } catch (error) {
-    if (createdRow) {
-      await db
-        .delete(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, body.sessionId),
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
-          )
-        );
-    }
-    throw error;
-  }
-
-  if (ingestDeleted) {
-    if (createdRow) {
-      await db
-        .delete(cli_sessions_v2)
-        .where(
-          and(
-            eq(cli_sessions_v2.session_id, body.sessionId),
-            eq(cli_sessions_v2.kilo_user_id, kiloUserId)
-          )
-        );
-    }
-    return c.json({ success: false, error: 'session_deleted' }, 409);
-  }
 
   if (createdRow) {
     const session = mapSessionEventRow(createdRow);
@@ -699,6 +692,8 @@ api.delete('/session/:sessionId', async c => {
     if (existingRows[0]) {
       return c.json({ success: false, error: 'session_not_found' }, 404);
     }
+    const resumed = await resumePersonalSessionEraseIfRetired(c, kiloUserId, parsed.data);
+    if (resumed) return resumed;
     await clearSessionLocalState(c.env, kiloUserId, parsed.data);
     return c.json({ success: false, error: 'session_not_found', cleanup: 'done' }, 404);
   }
@@ -810,7 +805,12 @@ api.delete('/session/:sessionId', async c => {
     }
     throw error;
   }
-  if (!deleted) return c.json({ success: false, error: 'session_not_found' }, 404);
+  if (!deleted) {
+    return (
+      (await resumePersonalSessionEraseIfRetired(c, kiloUserId, parsed.data)) ??
+      c.json({ success: false, error: 'session_not_found' }, 404)
+    );
+  }
   await finishSessionTreeDeletion(c, kiloUserId, deleted.orderedSessionIds, deleted.deletedRows);
   return c.json({ success: true }, 200);
 });

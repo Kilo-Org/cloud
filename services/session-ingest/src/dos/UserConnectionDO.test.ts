@@ -31,6 +31,9 @@ vi.mock('cloudflare:workers', () => {
   return { DurableObject: WorkerBase, WorkerEntrypoint: WorkerBase };
 });
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
+vi.mock('../services/session-creation-fence', () => ({
+  readCommittedSessionRetirement: async () => false,
+}));
 vi.mock('../../../notifications/src/lib/expo-push', async importOriginal => ({
   ...(await importOriginal<typeof ExpoPushModule>()),
   sendPushNotifications: vi.fn(),
@@ -154,6 +157,7 @@ function createMockCtx() {
     },
     build() {
       return {
+        id: { name: 'usr_legacy' },
         getWebSockets(tag?: string): MockWS[] {
           if (!tag) return [...sockets];
           return sockets.filter(ws => ws._tags.includes(tag));
@@ -4678,7 +4682,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(subWeb.send).toHaveBeenCalledTimes(1);
       expect(parseSent(subWeb)).toEqual({
@@ -4709,7 +4713,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(parentWeb.send).toHaveBeenCalledTimes(1);
       expect(childWeb.send).toHaveBeenCalledTimes(1);
@@ -4741,7 +4745,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
     });
@@ -4762,7 +4766,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-child-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
       expect(parseSent(webWs)).toEqual({
@@ -4790,7 +4794,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-child-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).not.toHaveBeenCalled();
     });
@@ -4810,7 +4814,7 @@ describe('UserConnectionDO', () => {
         event: 'message.updated',
         data: { id: 'msg-1' },
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
       expect(parseSent(webWs)).toEqual({
@@ -4836,7 +4840,7 @@ describe('UserConnectionDO', () => {
         event: 'session.status',
         data: {},
       });
-      void doInstance.webSocketMessage(cliWs as never, eventMsg);
+      await doInstance.webSocketMessage(cliWs as never, eventMsg);
 
       const sent = parseSent(webWs);
       expect(sent).not.toHaveProperty('parentSessionId');
@@ -4906,7 +4910,7 @@ describe('UserConnectionDO', () => {
         event: 'test',
         data: {},
       });
-      void doInstance.webSocketMessage(cliWs as never, triggerMsg);
+      await doInstance.webSocketMessage(cliWs as never, triggerMsg);
 
       expect(webWs.send).toHaveBeenCalledTimes(1);
       expect(parseSent(webWs)).toMatchObject({

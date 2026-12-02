@@ -13,6 +13,7 @@ import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-a
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  cli_session_retirements,
   cli_sessions_v2,
   github_branch_pull_requests,
   kilocode_users,
@@ -2031,6 +2032,58 @@ describe('cli-sessions-v2-router', () => {
         session_id: sessionId,
         cleanup: 'pending',
       });
+    });
+
+    it.each([false, true])(
+      'checks root absence after a worker refusal (removed: %s)',
+      async removed => {
+        await db
+          .update(cli_sessions_v2)
+          .set({ cloud_agent_session_id: null })
+          .where(eq(cli_sessions_v2.session_id, sessionId));
+        fetchSpy.mockImplementationOnce(async () => {
+          if (removed)
+            await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+          return Response.json({ success: false, error: 'session_not_found' }, { status: 404 });
+        });
+        const caller = await createCallerForUser(regularUser.id);
+        const result = caller.cliSessionsV2.delete({ session_id: sessionId });
+        if (removed) {
+          await expect(result).resolves.toEqual({
+            success: true,
+            session_id: sessionId,
+            cleanup: 'pending',
+          });
+        } else {
+          await expect(result).rejects.toMatchObject({ code: 'NOT_FOUND' });
+        }
+      }
+    );
+
+    it('delegates a legacy retry for an owned retired root and preserves pending cleanup', async () => {
+      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, sessionId));
+      const owner = and(
+        eq(cli_session_retirements.kilo_user_id, regularUser.id),
+        eq(cli_session_retirements.session_id, sessionId)
+      );
+      await db.insert(cli_session_retirements).values({
+        kilo_user_id: regularUser.id,
+        session_id: sessionId,
+        erase_root_session_id: sessionId,
+      });
+      try {
+        fetchSpy.mockResolvedValueOnce(
+          Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+        );
+        const caller = await createCallerForUser(regularUser.id);
+        await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
+          success: true,
+          session_id: sessionId,
+          cleanup: 'pending',
+        });
+      } finally {
+        await db.delete(cli_session_retirements).where(owner);
+      }
     });
 
     it('continues idempotent ownership cleanup after a typed runtime NOT_FOUND', async () => {

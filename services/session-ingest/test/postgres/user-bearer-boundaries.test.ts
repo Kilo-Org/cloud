@@ -50,6 +50,7 @@ const {
     failClearFor: new Set<string>(),
     beforeErase: new Map<string, () => Promise<void>>(),
     failIsRetiredFor: new Set<string>(),
+    tombstoneProbes: new Map<string, () => Promise<boolean>>(),
   };
   return {
     cache,
@@ -67,8 +68,10 @@ const {
       deleted.add(`${kiloUserId}/${sessionId}`);
     }),
     clearSession: vi.fn(async () => undefined),
-    notifySessionEvent: vi.fn(async () => ({ delivered: 0 })),
+    notifySessionEvent: vi.fn(async (_event: unknown, _retireSession?: true) => ({ delivered: 0 })),
     isRetired: vi.fn(async (kiloUserId: string, sessionId: string) => {
+      const probe = ingestState.tombstoneProbes.get(sessionId);
+      if (probe) return probe();
       if (ingestState.failIsRetiredFor.has(sessionId)) throw new Error('probe unavailable');
       return deleted.has(`${kiloUserId}/${sessionId}`);
     }),
@@ -191,6 +194,7 @@ beforeEach(() => {
   ingestState.beforeErase.clear();
   ingestState.failIsRetiredFor.clear();
   ingestState.failClearFor.clear();
+  ingestState.tombstoneProbes.clear();
 });
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
@@ -402,6 +406,7 @@ describe('Session Ingest personal browser deletion', () => {
           type: 'session.deleted',
           data: expect.objectContaining({ sessionId }),
         }),
+        true,
       ])
     );
     // The rows are gone and the tombstone remains, so a retry answers success
@@ -777,6 +782,81 @@ describe('Session Ingest personal browser deletion', () => {
       );
   });
 
+  it('does not publish a placeholder during the mandatory probe or delete a concurrent Cloud Agent create', async () => {
+    const id = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const scopeId = `agent-${id}`;
+    const memberRoot = await seedSession(null, {
+      cloud_agent_session_id: scopeId,
+      cloud_agent_session_scope_id: scopeId,
+    });
+    const publicName = `public-${id}`;
+    const agentName = `agent-${id}`;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    ingestState.tombstoneProbes.set(
+      id,
+      vi
+        .fn<() => Promise<boolean>>(async () => {
+          entered.resolve();
+          await release.promise;
+          throw new Error('final tombstone probe unavailable');
+        })
+        .mockResolvedValueOnce(false)
+    );
+
+    const creating = request(
+      '/api/session',
+      legacyBearer,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: id }),
+      },
+      deletionEnvFor(publicName)
+    );
+    await Promise.race([
+      entered.promise,
+      creating.then(() => {
+        throw new Error('request did not reach final probe');
+      }),
+    ]);
+    const adopting = request(
+      '/internal/cloud-agent/v1/session',
+      legacyBearer,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-internal-secret': internalSecret,
+          [cloudAgentSessionScopeHeaders.protocolVersion]: '1',
+          [cloudAgentSessionScopeHeaders.cloudAgentSessionId]: scopeId,
+          [cloudAgentSessionScopeHeaders.rootKiloSessionId]: memberRoot,
+          [cloudAgentSessionScopeHeaders.trustedLineage]: '1',
+        },
+        body: JSON.stringify({ sessionId: id, parentSessionId: memberRoot }),
+      },
+      deletionEnvFor(agentName)
+    );
+
+    try {
+      expect(await publicIdOf(id)).toBeUndefined();
+      expect(await waitsForDelete(agentName, publicName, adopting)).toBe(true);
+    } finally {
+      release.resolve();
+      await Promise.all([creating, adopting]);
+    }
+    expect((await creating).status).toBe(500);
+    expect((await adopting).status).toBe(200);
+    const [row] = await client.db
+      .select()
+      .from(cli_sessions_v2)
+      .where(and(eq(cli_sessions_v2.session_id, id), eq(cli_sessions_v2.kilo_user_id, userId)));
+    expect(row).toMatchObject({
+      parent_session_id: memberRoot,
+      cloud_agent_session_scope_id: scopeId,
+    });
+  });
+
   it('does not let a stalled retirement fence hold another session create for the same user', async () => {
     const blocked = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
     const other = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
@@ -842,7 +922,7 @@ describe('Session Ingest personal browser deletion', () => {
     expect(clear.mock.calls.filter(([, id]) => id === root)).toHaveLength(2);
   });
 
-  it('keeps unfinished descendant cleanup after the root is cleared through the legacy route', async () => {
+  it('resumes the same scoped worklist for legacy retries, but keeps account erasure leaf-only', async () => {
     const root = await seedSession();
     const child = await seedSession(null, { parent_session_id: root });
     const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
@@ -853,10 +933,22 @@ describe('Session Ingest personal browser deletion', () => {
     expect(await publicIdOf(root)).toBeUndefined();
     expect(await publicIdOf(child)).toBeUndefined();
 
-    // A legacy delete of the now-missing root clears only the root's local state.
-    expect((await request(`/api/session/${root}`, legacyBearer, deletion, env)).status).toBe(404);
+    const { token: erasureBearer } = await signKiloToken({
+      userId,
+      secret: legacySecret,
+      expiresInSeconds: 600,
+      audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
+    });
+    const erase = await request(`/api/session/${root}`, erasureBearer, deletion, env);
+    expect(erase.status).toBe(404);
+    expect(await erase.json()).toMatchObject({ cleanup: 'done' });
+    expect(await isRetired(userId, child)).toBe(false);
 
-    const retry = await request(`/api/session/${root}`, deleteBearer, deletion, env);
+    ingestState.failClearFor.add(child);
+    const stillPending = await request(`/api/session/${root}`, legacyBearer, deletion, env);
+    expect(stillPending.status).toBe(202);
+    expect(await stillPending.json()).toEqual({ success: true, cleanup: 'pending' });
+    const retry = await request(`/api/session/${root}`, legacyBearer, deletion, env);
     expect(retry.status).toBe(200);
     expect(await retry.json()).toEqual({ success: true });
     expect(await isRetired(userId, child)).toBe(true);

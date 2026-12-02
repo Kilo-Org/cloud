@@ -67,3 +67,97 @@ describe('SessionIngestDO committed retirement', () => {
     }
   );
 });
+
+it('stops forwarding transcript events to an existing subscription while physical erase is held', async () => {
+  const { sessionId, stub } = makeDestination();
+  const other = makeDestination().sessionId;
+  const key = `items/${owner}/${sessionId}/session/1`;
+  await env.SESSION_INGEST_R2.put(key, '{}');
+  await stub.ingest(
+    [{ type: 'session', data: { title: 'Fixture transcript' } }],
+    owner,
+    sessionId,
+    1,
+    1,
+    { session: key }
+  );
+
+  const connection = env.USER_CONNECTION_DO.getByName(owner);
+  await runInDurableObject(connection, async (relay, state) => {
+    const cli = new WebSocketPair();
+    const viewer = new WebSocketPair();
+    state.acceptWebSocket(cli[1], ['cli']);
+    state.acceptWebSocket(viewer[1], ['web']);
+    cli[1].serializeAttachment({
+      role: 'cli',
+      connectionId: 'cli',
+      sessions: [],
+      kiloUserId: owner,
+    });
+    viewer[1].serializeAttachment({
+      role: 'web',
+      connectionId: 'viewer',
+      subscribedSessions: [sessionId, other],
+      kiloUserId: owner,
+    });
+    cli[0].accept();
+    viewer[0].accept();
+
+    const frames: string[] = [];
+    const before = Promise.withResolvers<void>();
+    const after = Promise.withResolvers<void>();
+    viewer[0].addEventListener('message', event => {
+      const msg = JSON.parse(String(event.data));
+      if (msg.type !== 'event') return;
+      frames.push(msg.data.id);
+      if (msg.data.id === 'before') before.resolve();
+      if (msg.data.id === 'after') after.resolve();
+    });
+    const send = (id: string, messageId: string) =>
+      relay.webSocketMessage(
+        cli[1],
+        JSON.stringify({
+          type: 'event',
+          sessionId: id,
+          event: 'message.updated',
+          data: { id: messageId },
+        })
+      );
+    await send(sessionId, 'before');
+    await before.promise;
+
+    retirement.mockImplementation(async (_env, user, id) => user === owner && id === sessionId);
+    try {
+      await send(sessionId, 'private-before-notice');
+      await relay.notifySessionEvent(
+        {
+          type: 'session.deleted',
+          data: {
+            source: 'v2',
+            sessionId,
+            parentSessionId: null,
+            organizationId: null,
+            gitUrl: null,
+            gitBranch: null,
+            createdOnPlatform: null,
+            deletedAt: new Date().toISOString(),
+          },
+        },
+        true
+      );
+      retirement.mockResolvedValue(false);
+      await send(sessionId, 'private-after-notice');
+      await send(other, 'after');
+      await after.promise;
+      expect(frames).toEqual(['before', 'after']);
+    } finally {
+      cli[0].close();
+      viewer[0].close();
+      retirement.mockResolvedValue(false);
+    }
+  });
+  // Neither the committed ledger nor the event notice performed the physical erase.
+  expect(await env.SESSION_INGEST_R2.head(key)).not.toBeNull();
+  await stub.clear({ kiloUserId: owner, sessionId });
+  expect(await env.SESSION_INGEST_R2.head(key)).toBeNull();
+});

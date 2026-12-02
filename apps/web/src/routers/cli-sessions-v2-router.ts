@@ -28,6 +28,7 @@ import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { captureException } from '@sentry/nextjs';
 import { TRPCClientError } from '@trpc/client';
 import {
+  cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_session_runs,
   cloud_agent_user_settings,
@@ -3080,9 +3081,37 @@ export const cliSessionsV2Router = createTRPCRouter({
           session.cloud_agent_worktree_id !== null)
           ? ctx.user.id
           : await sessionIngestUserCredential(ctx, session?.organization_id ?? null, 'delete');
-      // Only the owner-bound scoped receiver can resume a committed delete.
-      if (!session && typeof credential === 'string') throw sessionNotFound();
-      if ((await deleteSessionIngest(session_id, credential)) === 'pending') cleanup = 'pending';
+      if (!session && typeof credential === 'string') {
+        const [retirement] = await db
+          .select({ id: cli_session_retirements.session_id })
+          .from(cli_session_retirements)
+          .where(
+            and(
+              eq(cli_session_retirements.session_id, session_id),
+              eq(cli_session_retirements.kilo_user_id, ctx.user.id)
+            )
+          )
+          .limit(1);
+        if (!retirement) throw sessionNotFound();
+      }
+      const ingestCleanup = await deleteSessionIngest(session_id, credential).catch(
+        async (error: unknown) => {
+          if (!(error instanceof TRPCError) || error.code !== 'NOT_FOUND') throw error;
+          const [remaining] = await db
+            .select({ id: cli_sessions_v2.session_id })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, session_id),
+                eq(cli_sessions_v2.kilo_user_id, ctx.user.id)
+              )
+            )
+            .limit(1);
+          if (remaining) throw error;
+          return 'pending' as const;
+        }
+      );
+      if (ingestCleanup === 'pending') cleanup = 'pending';
     } catch (err) {
       // `deleteSession` raises its own `TRPCError` for the worker's workspace
       // conflicts (409). The client reads that code and message to cascade into

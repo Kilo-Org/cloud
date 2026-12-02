@@ -11,6 +11,7 @@ import {
   resolveAccessibleKiloSession,
   type AccessibleKiloSession,
 } from '../services/session-access';
+import { readCommittedSessionRetirement } from '../services/session-creation-fence';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
 import { errorClass } from '../util/error-class';
@@ -459,6 +460,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private ownerWaiters = new Map<string, Set<(owned: boolean) => void>>();
   // Which web sockets want events for a session
   private webSubscriptions = new Map<string, Set<WebSocket>>();
+  private readonly cliEventDeliveries = new WeakMap<WebSocket, Promise<void>>();
   // Live session snapshots from heartbeats and authoritative status notifications.
   private connectionSessions = new Map<string, HeartbeatSession[]>();
   // Protocol version per CLI connection (from heartbeat); absent = legacy CLI
@@ -674,7 +676,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     }
 
     if (attachment.role === 'cli') {
-      this.handleCliMessage(ws, attachment, parsed, raw, binaryByteCount);
+      await this.handleCliMessage(ws, attachment, parsed, raw, binaryByteCount);
     } else if (!attachment.replaced) {
       await this.handleWebMessage(ws, attachment, parsed);
     }
@@ -746,7 +748,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     parsed: unknown,
     raw: string,
     binaryByteCount: number | undefined
-  ): void {
+  ): void | Promise<void> {
     const result = CLIOutboundMessageSchema.safeParse(parsed);
     if (!result.success) {
       // Report the frame's size beside the byte count so a frame outside the
@@ -778,8 +780,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         );
         break;
       case 'event':
-        this.handleCliEvent(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
-        break;
+        return this.queueCliEvent(ws, attachment.kiloUserId, msg);
       case 'response':
         // Extend the DO lifetime for the async durable write (fix: reply
         // must persist before hibernation, but the surrounding handler stays
@@ -1139,6 +1140,42 @@ export class UserConnectionDO extends DurableObject<Env> {
         data: { sessionId: session.id, title: entry.title },
       });
     }
+  }
+
+  private queueCliEvent(
+    ws: WebSocket,
+    owner: string | undefined,
+    msg: { sessionId: string; parentSessionId?: string; event: string; data?: unknown }
+  ): Promise<void> | undefined {
+    const { sessionId, parentSessionId, event, data } = msg;
+    if (
+      !this.webSubscriptions.has(sessionId) &&
+      (!parentSessionId || !this.webSubscriptions.has(parentSessionId))
+    )
+      return;
+    const kiloUserId = owner ?? this.ctx.id.name;
+    if (!kiloUserId) return;
+    const deliver = async () => {
+      if (
+        this.isSessionDeleted(sessionId) ||
+        (parentSessionId && this.isSessionDeleted(parentSessionId))
+      )
+        return;
+      if (await readCommittedSessionRetirement(this.env, kiloUserId, sessionId, parentSessionId))
+        return;
+      this.handleCliEvent(sessionId, parentSessionId, event, data);
+    };
+    const previous = this.cliEventDeliveries.get(ws);
+    // Keep frames from the same CLI in order across the retirement lookup.
+    const delivery = (previous ? previous.then(deliver) : deliver()).catch(error => {
+      console.error('Unable to verify session retirement for live delivery', {
+        errorClass: errorClass(error),
+      });
+    });
+    this.cliEventDeliveries.set(ws, delivery);
+    return delivery.finally(() => {
+      if (this.cliEventDeliveries.get(ws) === delivery) this.cliEventDeliveries.delete(ws);
+    });
   }
 
   private handleCliEvent(
@@ -2482,9 +2519,15 @@ export class UserConnectionDO extends DurableObject<Env> {
    * Heartbeats have no status version: later heartbeats remain admissible, and
    * notifications retain their existing arrival-order semantics.
    */
-  async notifySessionEvent(event: SessionEventPayload): Promise<{ delivered: number }> {
+  async notifySessionEvent(
+    event: SessionEventPayload,
+    retireSession?: true
+  ): Promise<{ delivered: number }> {
     this.ensureState();
     const parsed = SessionEventPayloadSchema.parse(event);
+    if (retireSession && parsed.type === 'session.deleted') {
+      this.ctx.storage.kv.put(`deletedSession/${parsed.data.sessionId}`, true);
+    }
     const msg: WebInboundMessage = {
       type: 'system',
       event: parsed.type,

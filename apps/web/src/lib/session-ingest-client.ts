@@ -897,7 +897,6 @@ export async function deleteSession(
   });
 
   if (response.status === 404) {
-    if (typeof credential === 'string') return 'complete'; // Legacy idempotent delete.
     void response.body?.cancel().catch(() => undefined);
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

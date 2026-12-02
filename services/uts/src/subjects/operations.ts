@@ -9,6 +9,7 @@ import {
   AuthorityHoldReferenceSchema,
   type AuthorityKind,
   CredentialRemovalRequestSchema,
+  type GuidedImportEvidence,
   EmailSyncRequestSchema,
   type ImportReplayMode,
   MembershipSyncRequestSchema,
@@ -134,7 +135,12 @@ export async function runAccountImport(
   {
     enforceSsoPolicy = false,
     replayMode,
-  }: { enforceSsoPolicy?: boolean; replayMode?: ImportReplayMode } = {}
+    guidedImport,
+  }: {
+    enforceSsoPolicy?: boolean;
+    replayMode?: ImportReplayMode;
+    guidedImport?: GuidedImportEvidence;
+  } = {}
 ): Promise<ImportResult> {
   try {
     const row = await deps.subjects(store =>
@@ -145,6 +151,7 @@ export async function runAccountImport(
         rpId: deps.rpId,
         enforceSsoPolicy,
         replayMode,
+        ...(guidedImport === undefined ? {} : { guidedImport }),
       })
     );
     switch (row.outcome) {

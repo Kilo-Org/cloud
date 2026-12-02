@@ -9,6 +9,7 @@ import {
   AuthorityHoldStateSchema,
   type CredentialRemovalRequest,
   type ImportReplayMode,
+  type GuidedImportEvidence,
   type SubjectOperation,
   type UtsEnvironment,
   UTS_EXACT_MAILBOX_REPLAY,
@@ -56,6 +57,7 @@ export type ImportInput = Caller & {
   rpId: string;
   enforceSsoPolicy?: boolean;
   replayMode?: ImportReplayMode;
+  guidedImport?: GuidedImportEvidence;
 };
 
 export type ImportRow =
@@ -187,6 +189,7 @@ const ImportRowSchema = z.discriminatedUnion('outcome', [
       'email_taken',
       'passkey_taken',
       'sso_authority_mismatch',
+      'provider_continuity_mismatch',
       'unsupported_provider',
       'unverified_primary_email',
     ]),
@@ -299,7 +302,15 @@ export function identityStoreSubjects(
       }
     },
 
-    async importAccount({ environment, workload, request, rpId, enforceSsoPolicy, replayMode }) {
+    async importAccount({
+      environment,
+      workload,
+      request,
+      rpId,
+      enforceSsoPolicy,
+      replayMode,
+      guidedImport,
+    }) {
       // The bulk import statement admits only its baseline providers plus the configured
       // additions (`0032_bulk_import_readiness.sql`). Decide that before continuity probing, so a
       // tagged provider outside the allowlist never reads sign-in secrets; the mutating importer
@@ -321,12 +332,19 @@ export function identityStoreSubjects(
           ? { outcome: 'refused', error: 'unsupported_provider' }
           : { outcome: 'not_ready' };
       }
-      // Only the route-validated exact mailbox replay may omit a provider mailbox here; SQL 0035
-      // still attests the inbox and strongest evidence. Any other replay keeps the ordinary proof.
+      if (guidedImport !== undefined && (continuity === undefined || replayMode === undefined)) {
+        return { outcome: 'refused', error: 'provider_continuity_mismatch' };
+      }
       const admission = continuity
         ? await continuity.admits(
             request,
-            replayMode === UTS_EXACT_MAILBOX_REPLAY ? { exactMailboxReplay: true } : undefined
+            replayMode === undefined
+              ? undefined
+              : {
+                  guidedReplay: true,
+                  ...(guidedImport === undefined ? {} : { guidedImport }),
+                  ...(replayMode === UTS_EXACT_MAILBOX_REPLAY ? { exactMailboxReplay: true } : {}),
+                }
           )
         : 'admitted';
       if (admission === 'unavailable') return { outcome: 'unavailable' };
@@ -346,6 +364,14 @@ export function identityStoreSubjects(
       ];
       if (replayMode !== undefined) {
         values.push(enforceSsoPolicy ?? false, additionalBulkProviders ?? null, replayMode);
+        if (guidedImport !== undefined) {
+          values.push(JSON.stringify(guidedImport));
+          return await one(
+            'SELECT result.outcome, result.error FROM uts.import_bound_guided_account($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) AS result',
+            values,
+            ImportRowSchema
+          );
+        }
         return await one(
           'SELECT result.outcome, result.error FROM uts.import_account_attested($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) AS result',
           values,

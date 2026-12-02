@@ -1,6 +1,7 @@
 import {
   type AccountImportContinuity,
   type AccountImportRequest,
+  type GuidedImportEvidence,
   type ImportContinuityAttestation,
   ImportContinuityAttestationSchema,
   ImportContinuityProviderSchema,
@@ -14,6 +15,7 @@ import {
 import { z } from 'zod';
 import type { Env, UtsConfig } from '../env';
 import type { UtsSecrets } from '../secrets';
+import { guidedRegistrationCurrent } from '../signin/guided-registration';
 import { type ProviderConfig, type SignInEnv, signInConfigFor } from '../signin/providers/config';
 
 const AttestationsSchema = z.partialRecord(
@@ -64,13 +66,11 @@ function validPair(provider: ImportContinuityProvider, pair: ImportContinuityAtt
 
 export type ImportContinuityAdmission = 'admitted' | 'refused' | 'unavailable';
 
-/**
- * The write path's only extra evidence: an import the route admitted under the exact mailbox
- * replay header. SQL 0035 then judges the inbox and strongest-credential intent, so a scoped
- * snapshot without a provider mailbox may reach it. Every other admission keeps its proof.
- */
+/** Only the guided route can supply these; SQL must verify the underlying attempt and mailbox. */
 export type ImportAdmissionContext = {
+  guidedReplay?: true;
   exactMailboxReplay?: true;
+  guidedImport?: GuidedImportEvidence;
 };
 
 export type ImportContinuity = {
@@ -92,6 +92,15 @@ export function importContinuityFor(
   config: UtsConfig,
   secrets: () => Promise<UtsSecrets>
 ): ImportContinuity {
+  async function readSettings() {
+    const current = await secrets();
+    return signInConfigFor(
+      env,
+      current.status === 'read' && current.stale ? { status: 'unavailable' } : current,
+      config
+    );
+  }
+
   async function read(): Promise<AccountImportContinuity> {
     if (config.environment !== 'production') return {};
     const attestations = AttestationsSchema.safeParse(
@@ -153,10 +162,36 @@ export function importContinuityFor(
     context?: ImportAdmissionContext
   ): Promise<ImportContinuityAdmission> {
     let registrations: AccountImportContinuity | undefined;
+    let claimedAliases: Set<string> | undefined;
+    if (context?.guidedImport !== undefined) {
+      const settings = await readSettings();
+      claimedAliases = new Set();
+      for (const attempt of context.guidedImport.attempts) {
+        const configured =
+          attempt.provider === 'workos' ? settings.sso : settings.providers[attempt.provider];
+        if (configured.status === 'unavailable') return 'unavailable';
+        if (!guidedRegistrationCurrent(settings, attempt)) return 'refused';
+        claimedAliases.add(`${attempt.provider}\u0000${attempt.legacy_provider_subject}`);
+      }
+    }
     let scoped = false;
     for (const identity of request.verified_identities) {
       const provider = importContinuityProvider(identity.provider);
       const claim = identity.continuity;
+      if (context?.guidedReplay && identity.legacy_provider_subject !== undefined) {
+        if (claimedAliases?.has(`${identity.provider}\u0000${identity.legacy_provider_subject}`)) {
+          // The SQL import checks this exact reference before invoking the canonical importer.
+          if (claim === undefined) continue;
+        } else if (
+          claim === undefined ||
+          (provider !== 'openai' && provider !== 'anthropic') ||
+          identity.legacy_provider_subject !== `${claim.legacy.issuer}#${identity.provider_subject}`
+        ) {
+          // A portable identity can still carry the canonical Web prefix, but an arbitrary alias
+          // doesn't become portable just because the provider has historical registration proof.
+          return 'refused';
+        }
+      }
       if (claim === undefined) {
         if (provider === undefined || config.environment !== 'production') continue;
         // Keep the legacy GitLab path only before either registration setting names GitLab.

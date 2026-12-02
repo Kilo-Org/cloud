@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { SsoAuthoritySchema, SubjectSchema } from './subjects';
+import { AccountImportRequestSchema, SsoAuthoritySchema, SubjectSchema } from './subjects';
 
 export const UTS_GUIDED_START_PATH = '/internal/accounts/guided/start';
 export const UTS_GUIDED_CLAIM_PATH = '/internal/accounts/guided/claim';
@@ -33,16 +33,26 @@ const GuidedSsoAuthoritySchema = SsoAuthoritySchema.pick({
 });
 export type GuidedSsoAuthority = z.infer<typeof GuidedSsoAuthoritySchema>;
 
+const LegacyProviderSubjectSchema = z.string().min(1).max(512);
+export const GuidedImportBindingSchema = z.strictObject({
+  app_user_id: AccountImportRequestSchema.shape.app_user_id,
+  web_flow_id: z.uuid(),
+  legacy_provider_subject: LegacyProviderSubjectSchema,
+});
+export type GuidedImportBinding = z.infer<typeof GuidedImportBindingSchema>;
+
 export const GuidedStartRequestSchema = z.discriminatedUnion('provider', [
   IntentSchema.extend({
     provider: UtsGuidedProviderSchema.exclude(['workos']),
     flow_id: z.uuid().optional(),
+    import_binding: GuidedImportBindingSchema.optional(),
     expires_at: z.iso.datetime({ precision: 3 }),
   }),
   IntentSchema.extend({
     provider: z.literal('workos'),
     flow_id: z.uuid().optional(),
     expires_at: z.iso.datetime({ precision: 3 }),
+    import_binding: GuidedImportBindingSchema.optional(),
     sso_authority: GuidedSsoAuthoritySchema,
   }),
 ]);
@@ -68,6 +78,27 @@ export const GuidedLaunchFormSchema = z.strictObject({
 });
 
 const RegistrationSchema = z.string().min(1).max(512);
+
+export const GuidedImportEvidenceSchema = z.strictObject({
+  web_flow_id: z.uuid(),
+  attempts: z
+    .array(
+      IntentSchema.extend({
+        provider: UtsGuidedProviderSchema,
+        legacy_provider_subject: LegacyProviderSubjectSchema,
+        registration: RegistrationSchema,
+        issuer: z.url(),
+      })
+    )
+    .min(1)
+    .max(32),
+});
+export type GuidedImportEvidence = z.infer<typeof GuidedImportEvidenceSchema>;
+
+export const GuidedAccountImportRequestSchema = AccountImportRequestSchema.safeExtend({
+  guided_import: GuidedImportEvidenceSchema,
+});
+export type GuidedAccountImportRequest = z.infer<typeof GuidedAccountImportRequestSchema>;
 
 export const GuidedStartAnswerSchema = z.strictObject({
   launch_url: z.url(),

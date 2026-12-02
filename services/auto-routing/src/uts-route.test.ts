@@ -116,6 +116,7 @@ describe('the auto-routing protected-resource metadata', () => {
   });
 
   it('keeps the STS document when the two families name different resources', async () => {
+    const fixture = await createUtsFixture('production');
     const otherResource = Response.json({
       resource: 'https://elsewhere.example.com',
       authorization_servers: [UTS_ENDPOINTS.production.issuer],
@@ -123,16 +124,27 @@ describe('the auto-routing protected-resource metadata', () => {
       scopes_supported: ['other:scope'],
     });
     const response = await autoRoutingProtectedResourceMetadata(
-      bindings({ USER_BEARER_ACCEPT: 'legacy-and-uts', WORKER_ENV: 'production' }),
+      bindings({
+        ...STS_ENV,
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        WORKER_ENV: 'production',
+        UTS_FEED: fixture.feed,
+      }),
       otherResource
     );
     expect(response).toBe(otherResource);
   });
 
   it('keeps the STS document when either document leaves the published shape', async () => {
+    const fixture = await createUtsFixture('production');
     const malformed = Response.json({ resource: 'https://auto-routing.kiloapps.io' });
     const response = await autoRoutingProtectedResourceMetadata(
-      bindings({ USER_BEARER_ACCEPT: 'legacy-and-uts', WORKER_ENV: 'production' }),
+      bindings({
+        ...STS_ENV,
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        WORKER_ENV: 'production',
+        UTS_FEED: fixture.feed,
+      }),
       malformed
     );
     expect(response).toBe(malformed);

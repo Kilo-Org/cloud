@@ -19,6 +19,7 @@ import {
 import type * as DbModule from '@kilocode/db';
 import type { SQL } from 'drizzle-orm';
 import { signKiloToken, clearSecretCacheForTest } from '@kilocode/worker-utils';
+import type * as WorkerUtilsModule from '@kilocode/worker-utils';
 import type * as AccountAccessModule from '@kilocode/worker-utils/account-access';
 import type { OrganizationMemberBalanceRow } from '@kilocode/worker-utils/account-access';
 import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
@@ -34,9 +35,7 @@ import {
   FIXTURE_REVOKED_SUBJECT,
   type UtsFixture,
 } from '@kilocode/worker-uts-auth/testing';
-import { createUtsUserGate } from '@kilocode/worker-uts-auth';
-import { authenticateCaller, clearEmailDomainBlacklistCache } from './caller-auth';
-import { CUSTOM_ROUTER_UTS_ROUTES } from './uts-route';
+import { clearEmailDomainBlacklistCache } from './caller-auth';
 import {
   clearCustomRouterTableCache,
   customRouterTarget,
@@ -68,6 +67,8 @@ const dbRows = vi.hoisted(() => ({
   // The domains each blacklisted_domains lookup asked about.
   blacklistLookups: [] as string[][],
 }));
+/** Every legacy Kilo-token verification, so a UTS refusal proves it never fell back. */
+const verifyLegacyCalls = vi.hoisted(() => [] as unknown[][]);
 
 vi.mock('./custom-router-store', async importOriginal => ({
   ...(await importOriginal<typeof CustomRouterStoreModule>()),
@@ -102,6 +103,17 @@ vi.mock('@kilocode/worker-utils/organization-membership', async importOriginal =
   ...(await importOriginal<typeof OrganizationMembershipModule>()),
   findEffectiveOrganizationMemberRole,
 }));
+
+vi.mock('@kilocode/worker-utils', async importOriginal => {
+  const actual = await importOriginal<typeof WorkerUtilsModule>();
+  return {
+    ...actual,
+    verifyKiloTokenForResource: (...args: Parameters<typeof actual.verifyKiloTokenForResource>) => {
+      verifyLegacyCalls.push(args);
+      return actual.verifyKiloTokenForResource(...args);
+    },
+  };
+});
 
 vi.mock('@kilocode/db', async importOriginal => {
   const actual = await importOriginal<typeof DbModule>();
@@ -469,6 +481,7 @@ beforeEach(() => {
   dbRows.blacklistedDomains = [];
   dbRows.blacklistLookupError = null;
   dbRows.blacklistLookups = [];
+  verifyLegacyCalls.length = 0;
   findCustomRouter.mockReset().mockResolvedValue(customRouter());
   findServingCustomRouter.mockReset().mockImplementation(async () => {
     const router = await findCustomRouter();
@@ -2474,34 +2487,128 @@ describe('custom router user bearer acceptance', () => {
     }
   });
 
-  it('answers 503 with Retry-After while the feed is unavailable', async () => {
-    const unavailable = await createUtsFixture();
-    unavailable.setAvailable(false);
-    const gate = createUtsUserGate({
-      audience: AUTO_ROUTING_UTS_AUDIENCE,
-      routes: CUSTOM_ROUTER_UTS_ROUTES,
-    });
-    const caller = await authenticateCaller(
+  it('admits each eval route only with its own scope', async () => {
+    const target = utsEnv('legacy-and-uts');
+    const routes = [
       {
-        ...env,
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
-        WORKER_ENV: 'development',
-        UTS_FEED: unavailable.feed,
-      } as unknown as Env,
-      new Headers({
+        path: CUSTOM_ROUTER_EVAL_PLAN_PATH,
+        body: { routerId: ROUTER_ID },
+        scope: AUTO_ROUTING_UTS_SCOPES.evalPlan,
+      },
+      {
+        path: CUSTOM_ROUTER_EVAL_CASE_PATH,
+        body: { routerId: ROUTER_ID, caseId: 'case-1' },
+        scope: AUTO_ROUTING_UTS_SCOPES.evalCase,
+      },
+      {
+        path: CUSTOM_ROUTER_EVAL_RESULT_PATH,
+        body: {
+          routerId: ROUTER_ID,
+          engineIdentity: 'router:v3:abc',
+          entry: { kind: 'client', provider: 'ollama', model: 'qwen3:32b' },
+          variant: null,
+          caseId: 'case-1',
+          rep: 0,
+          output: 'done',
+          costUsd: 0,
+          durationMs: 1200,
+          exitCode: 0,
+          timedOut: false,
+        },
+        scope: AUTO_ROUTING_UTS_SCOPES.evalResult,
+      },
+    ] as const;
+
+    for (const [index, route] of routes.entries()) {
+      const before = benchmarkFetch.mock.calls.length;
+      benchmarkFetch.mockResolvedValueOnce(Response.json({ score: 1 }));
+      const own = await post(
+        route.path,
+        route.body,
+        { authorization: `Bearer ${await utsToken({ scope: route.scope })}` },
+        target
+      );
+      expect(own.status).toBe(200);
+      expect(benchmarkFetch.mock.calls.length).toBe(before + 1);
+
+      const sibling = routes[(index + 1) % routes.length]!.scope;
+      const refused = await post(
+        route.path,
+        route.body,
+        { authorization: `Bearer ${await utsToken({ scope: sibling })}` },
+        target
+      );
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({
+        error: 'insufficient_scope',
+        scope: route.scope,
+      });
+      const challenge = refused.headers.get('www-authenticate') ?? '';
+      expect(challenge).toContain('error="insufficient_scope"');
+      expect(challenge).toContain(`scope="${route.scope}"`);
+      expect(challenge).toContain('resource_metadata="http://localhost:8810/');
+      expect(benchmarkFetch.mock.calls.length).toBe(before + 1);
+      // A scoped refusal answers on its own: the legacy verifier never sees the token.
+      expect(verifyLegacyCalls).toHaveLength(0);
+    }
+    expect(findServingCustomRouter).not.toHaveBeenCalled();
+  });
+
+  it('refuses an oversized bearer before decoding its header', async () => {
+    const oversized = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;
+    // The default path keeps its behaviour: the legacy verifier answers an oversized token.
+    const legacyOnly = await post(
+      CUSTOM_ROUTER_DECIDE_PATH,
+      decideBody(),
+      { authorization: `Bearer ${oversized}` },
+      utsEnv(undefined)
+    );
+    expect(legacyOnly.status).toBe(401);
+    expect(await errorCode(legacyOnly)).toBe('unauthorized');
+    const before = verifyLegacyCalls.length;
+
+    const decode = vi.spyOn(globalThis, 'atob');
+    try {
+      const refused = await post(
+        CUSTOM_ROUTER_DECIDE_PATH,
+        decideBody(),
+        { authorization: `Bearer ${oversized}` },
+        utsEnv('legacy-and-uts')
+      );
+      expect(refused.status).toBe(401);
+      expect(await refused.json()).toEqual({ error: 'invalid_token' });
+      const challenge = refused.headers.get('www-authenticate') ?? '';
+      expect(challenge).toContain('error="invalid_token"');
+      expect(challenge).toContain('resource_metadata="http://localhost:8810/');
+      expect(decode).not.toHaveBeenCalled();
+    } finally {
+      decode.mockRestore();
+    }
+    expect(verifyLegacyCalls).toHaveLength(before);
+    expect(findServingCustomRouter).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 with Retry-After through the handler while the feed is unavailable', async () => {
+    // Production has no verifier yet in this isolate, so this request reads the feed cold.
+    const unavailable = await createUtsFixture('production');
+    unavailable.setAvailable(false);
+    const res = await post(
+      CUSTOM_ROUTER_DECIDE_PATH,
+      decideBody(),
+      {
         authorization: `Bearer ${await unavailable.mint({
           aud: AUTO_ROUTING_UTS_AUDIENCE,
           scope: AUTO_ROUTING_UTS_SCOPES.decide,
           sub: USER_ID,
         })}`,
-      }),
-      'decide',
-      undefined,
-      gate
+      },
+      utsEnv('legacy-and-uts', { WORKER_ENV: 'production', UTS_FEED: unavailable.feed })
     );
-    expect(caller).toBeInstanceOf(Response);
-    expect((caller as Response).status).toBe(503);
-    expect((caller as Response).headers.get('retry-after')).not.toBeNull();
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).not.toBeNull();
+    expect(await res.json()).toEqual({ error: 'temporarily_unavailable' });
+    expect(verifyLegacyCalls).toHaveLength(0);
+    expect(findServingCustomRouter).not.toHaveBeenCalled();
   });
 
   it('serves the UTS discovery document while the mode admits UTS', async () => {

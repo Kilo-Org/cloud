@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as runtime from '../src/index';
 import type { UserBearerDecision, UserBearerEnv } from '../src/index';
 import {
@@ -105,6 +105,34 @@ describe('bearer family', () => {
     expect(userBearerFamily('!!.e30.c2ln')).toBe('legacy');
     const eddsaWithoutType = `${btoa(JSON.stringify({ alg: 'EdDSA' }))}.e30.c2ln`;
     expect(userBearerFamily(eddsaWithoutType)).toBe('legacy');
+  });
+});
+
+describe('authorization length', () => {
+  // Two header-sized segments and a signature: classification would decode the first one.
+  const OVERSIZED = `${'a'.repeat(4_096)}.${'b'.repeat(4_096)}.c`;
+
+  it('refuses an oversized bearer before it reads the token header', async () => {
+    const { decide } = await setup();
+    const decode = vi.spyOn(globalThis, 'atob');
+    try {
+      const refused = await refusal(decide(OVERSIZED));
+      expect(refused.status).toBe(401);
+      expect(refused.reason).toBe('oversized');
+      expect(refused.body).toEqual({ error: 'invalid_token' });
+      expect(refused.headers.get('www-authenticate')).toBe(
+        'Bearer error="invalid_token", resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"'
+      );
+      expect(decode).not.toHaveBeenCalled();
+    } finally {
+      decode.mockRestore();
+    }
+  });
+
+  it('leaves the legacy-only default path untouched', async () => {
+    const { decide, fixture } = await setup('legacy-only');
+    expect(await decide(OVERSIZED)).toEqual({ kind: 'legacy' });
+    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
   });
 });
 

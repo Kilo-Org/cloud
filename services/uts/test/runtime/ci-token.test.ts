@@ -705,7 +705,10 @@ describe('Gateway CI inference', () => {
       kind: 'refused',
       reason: 'audience',
     });
-    expect(await verify(await oidc(docs), { payer })).toMatchObject({ kind: 'refused', status: 401 });
+    expect(await verify(await oidc(docs), { payer })).toMatchObject({
+      kind: 'refused',
+      status: 401,
+    });
     const legacy = await new SignJWT({ kiloUserId: subjects[docs] })
       .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
       .sign(new Uint8Array(32));
@@ -724,7 +727,10 @@ describe('Gateway CI inference', () => {
 
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.now() + 600_000);
-    expect(await verify(access_token, { payer })).toMatchObject({ kind: 'refused', reason: 'expired' });
+    expect(await verify(access_token, { payer })).toMatchObject({
+      kind: 'refused',
+      reason: 'expired',
+    });
   });
 });
 

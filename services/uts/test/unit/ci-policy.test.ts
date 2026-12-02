@@ -146,7 +146,9 @@ describe('CI trust policies', () => {
       { lifecycleSeconds: 600 },
       { lifetimeSeconds: 601 },
       { refs: ['refs/heads/main', 'refs/heads/next'] },
-      { jobWorkflowRefs: [GATEWAY_CI_INFERENCE.policies['ci-kilocode-v2-port-tracker'].workflowRef] },
+      {
+        jobWorkflowRefs: [GATEWAY_CI_INFERENCE.policies['ci-kilocode-v2-port-tracker'].workflowRef],
+      },
       { events: ['push', 'workflow_dispatch'] },
       { events: ['workflow_run'] },
       { scopes: ['kilo-gateway:inference', 'kilo-api:profile.read'] },
@@ -154,7 +156,9 @@ describe('CI trust policies', () => {
     ]) {
       expect(load([{ ...gatewayPolicy, ...override }], 'development').status).toBe('misconfigured');
     }
-    expect(load([policy, { ...gatewayPolicy, subject: policy.subject }]).status).toBe('misconfigured');
+    expect(load([policy, { ...gatewayPolicy, subject: policy.subject }]).status).toBe(
+      'misconfigured'
+    );
     expect(load([{ ...policy, scopes: gatewayPolicy.scopes }]).status).toBe('misconfigured');
   });
 });

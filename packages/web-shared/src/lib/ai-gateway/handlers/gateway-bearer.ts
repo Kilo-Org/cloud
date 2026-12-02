@@ -97,7 +97,9 @@ export function resolveGatewayBearer(
     authorization,
     token,
     acceptance.legacy,
-    route === 'ci-chat' ? { requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER) } : undefined
+    route === 'ci-chat'
+      ? { requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER) }
+      : undefined
   );
 }
 

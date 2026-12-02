@@ -32,7 +32,13 @@ function parseCiPayer(raw: string | undefined) {
 }
 
 function insufficientScope(reason: string) {
-  return { kind: 'refused', status: 403, error: 'insufficient_scope', reason, scope: SCOPE } as const;
+  return {
+    kind: 'refused',
+    status: 403,
+    error: 'insufficient_scope',
+    reason,
+    scope: SCOPE,
+  } as const;
 }
 
 export async function verifyGatewayUtsAccess(
@@ -82,7 +88,8 @@ export async function verifyGatewayUtsAccess(
     }
     return { kind: 'uts-ci', subject, organizationId: payer.organizationId } as const;
   }
-  if (!scopeEntry?.allowedClients.includes(clientId)) return insufficientScope('client_not_allowed');
+  if (!scopeEntry?.allowedClients.includes(clientId))
+    return insufficientScope('client_not_allowed');
   if (claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) return insufficientScope('lifetime');
   if (org !== null) {
     return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'org_in_token' } as const;

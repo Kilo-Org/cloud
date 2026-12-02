@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
-import { requireAppShellUser } from '@/lib/app-shell/session';
+import { readActiveAppShellSession } from '@/lib/app-shell/session';
 import { APP_SHELL_EXPIRED_PATH, APP_SHELL_PLATFORMS } from '@/lib/app-shell/shell-paths';
 import {
   handlePlatformOAuthConnectForAppShell,
@@ -33,13 +33,13 @@ export async function GET(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: 'Unsupported provider' }, { status: 404 });
   }
 
-  const user = await requireAppShellUser();
-  if (!user) {
+  const actor = await readActiveAppShellSession();
+  if (!actor) {
     return appShellRedirect(APP_SHELL_EXPIRED_PATH);
   }
 
   try {
-    return await handlePlatformOAuthConnectForAppShell(request, platform, user);
+    return await handlePlatformOAuthConnectForAppShell(request, platform, actor);
   } catch (error) {
     return respondToAppShellOAuthConnectFailure(request, platform, error, 'app_shell_connect');
   }
@@ -48,10 +48,10 @@ export async function GET(request: NextRequest, context: RouteContext) {
 /** The self-hosted GitLab form posts here instead of to the full app's route. */
 export async function POST(request: NextRequest, context: RouteContext) {
   const { platform } = await context.params;
-  const user = await requireAppShellUser();
-  if (!user) {
+  const actor = await readActiveAppShellSession();
+  if (!actor) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  return handlePlatformOAuthConnectPostForAppShell(request, platform, user);
+  return handlePlatformOAuthConnectPostForAppShell(request, platform, actor);
 }

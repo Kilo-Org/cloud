@@ -407,6 +407,7 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
           platform_integration_id: integration.id,
           pr_number: PULL_REQUEST_ID,
           head_sha: DEFAULT_HEAD_SHA,
+          provider_repository_id: REPOSITORY_UUID,
           status: 'pending',
           trigger_source: 'webhook',
         })

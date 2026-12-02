@@ -3,6 +3,7 @@ import type { EnvironmentBuild } from './environment-build/environment-build-do.
 import type { PreviewTunnel } from './preview-tunnel/preview-tunnel-do.js';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import type { BotWorkGrant } from './bot-work-grant.js';
 import type {
   GitHubBrokerRejectionProvenance,
   GitHubRepositoryAuthorizationFailureReason,
@@ -511,6 +512,7 @@ export type Env = {
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
+  UTS_BOT_WORK_GRANT_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
    * Where every runtime secret read goes: `secrets-store` (the bindings below) or `sts` (the
@@ -715,6 +717,7 @@ export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
 /** tRPC context passed to all procedures */
 export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
+  botWorkGrant?: BotWorkGrant;
   utsSessionReaderUserId?: string;
   /** Set only by the opted-in organization-scoped allocation-offers read. */
   utsAllocationOffersUserId?: string;

@@ -117,11 +117,7 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
         const retryOrdinal = ++grantAttempt;
         mark?.('grant_do_start', retryOrdinal);
         try {
-          return await stub.resolveRuntimeCredentialProxyGrant(
-            handle,
-            originProof,
-            'session-ingest'
-          );
+          return await stub.resolveRuntimeCredentialProxyGrant(handle, originProof, 'ingest-binding');
         } finally {
           mark?.('grant_do_done', retryOrdinal);
         }

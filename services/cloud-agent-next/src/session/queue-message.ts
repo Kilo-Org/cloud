@@ -134,6 +134,7 @@ export type QueueMessageContext = {
   userId: string;
   botId?: string;
   authToken?: string;
+  botModelAuthorized?: boolean;
 };
 
 /**
@@ -277,14 +278,16 @@ export async function preflightAndAdmitPromptMessage<T>(
     procedure,
   });
   await preflightRuntimeAuthorizationRecovery(input.cloudAgentSessionId, ctx);
-  await preflightExistingPromptModel({
-    env: ctx.env,
-    ctx: ctx.executionCtx,
-    userId: ctx.userId,
-    cloudAgentSessionId: input.cloudAgentSessionId,
-    requestedModel: input.agent?.model,
-    procedure,
-  });
+  if (!ctx.botModelAuthorized) {
+    await preflightExistingPromptModel({
+      env: ctx.env,
+      ctx: ctx.executionCtx,
+      userId: ctx.userId,
+      cloudAgentSessionId: input.cloudAgentSessionId,
+      requestedModel: input.agent?.model,
+      procedure,
+    });
+  }
   return admit(input, ctx);
 }
 

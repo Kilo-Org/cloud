@@ -85,12 +85,12 @@ const CREDENTIAL_FORMATS: { title: string; description: ReactNode; example: stri
     description: (
       <>
         Set the definition&apos;s <code className="text-foreground">base_url</code> to the
-        proxy&apos;s <code className="text-foreground">/api/proxy</code> URL.
+        proxy&apos;s <code className="text-foreground">/api/proxy</code> URL. The gateway
+        authenticates to the proxy automatically; only the upstream credentials go here.
       </>
     ),
     example: `{
   "type": "secure_proxy",
-  "proxy_secret": "KILO_AI_GATEWAY_SECURE_PROXY_SECRET value",
   "config": {
     "url": "https://upstream.example.com/v1",
     "extra_headers": { "Authorization": "Bearer YOUR_API_KEY" }

@@ -136,6 +136,7 @@ async function preloadAllowedLegacyToken(): Promise<string | null> {
   const token = await rawPreloadedAuthToken;
   return token && (await getRetiredLegacyRecordKey()) !== null ? null : token;
 }
+// oxlint-disable-next-line unicorn/prefer-top-level-await -- awaiting SecureStore at module load would block app startup
 export const preloadedAuthToken = preloadAllowedLegacyToken();
 const preloadedRefreshToken = MOBILE_USES_UTS
   ? Promise.resolve(null)

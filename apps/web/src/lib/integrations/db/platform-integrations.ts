@@ -525,7 +525,7 @@ export async function updateRepositoriesForIntegration(
       const [previous] = await tx
         .select({
           repositories: platform_integrations.repositories,
-          metadata: platform_integrations.metadata,
+          gitLabInstance: sql<string | null>`${platform_integrations.metadata} ->> 'gitlab_instance_url'`,
         })
         .from(platform_integrations)
         .where(eq(platform_integrations.id, integrationId))
@@ -546,11 +546,10 @@ export async function updateRepositoriesForIntegration(
       ) {
         let removed = removedWorkGrantRepositories(previous.repositories, repositories);
         if (identity.platform === PLATFORM.GITLAB) {
-          const instance = previous.metadata?.gitlab_instance_url;
           try {
             removed = removed.map(id =>
               buildGitLabPlatformRepositoryId({
-                instanceUrl: typeof instance === 'string' ? instance : undefined,
+                instanceUrl: previous.gitLabInstance ?? undefined,
                 projectId: Number(id),
               })
             );

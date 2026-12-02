@@ -235,10 +235,14 @@ export async function revokePendingWorkGrants(
   if (!setup) throw unavailable();
   const request = { audience: 'uts', scope: UTS_WORK_GRANT_REVOKE_SCOPE } as const;
   try {
-    const token =
-      setup.environment === 'development' && process.env.STS_URL
-        ? await stsServiceTokenFrom(process.env.STS_URL, request)
-        : await stsServiceToken(setup.environment, request);
+    let token: string;
+    if (setup.environment === 'development') {
+      const localSts = process.env.STS_URL;
+      if (!localSts) throw unavailable();
+      token = await stsServiceTokenFrom(localSts, request);
+    } else {
+      token = await stsServiceToken(setup.environment, request);
+    }
     for (const grant of pending) {
       const response = await fetch(`${setup.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
         method: 'POST',

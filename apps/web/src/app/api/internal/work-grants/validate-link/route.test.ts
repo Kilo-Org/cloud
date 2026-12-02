@@ -67,7 +67,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
 });
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: () => ({ environment: 'development', issuer: 'http://127.0.0.1:9417' }),
+  browserSessionSetup: () => ({ environment: 'staging', issuer: 'http://127.0.0.1:9417' }),
 }));
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceToken: () => Promise.resolve('fixture-service-token'),
@@ -100,7 +100,7 @@ const githubIntegrationId = randomUUID();
 const githubInstallationId = randomUUID();
 const orgIntegrationId = randomUUID();
 const nullRepositoryId = randomUUID();
-const gitlabRoot = `review-installation:${gitlabIntegrationId}`;
+const gitlabRoot: `review-installation:${string}` = `review-installation:${gitlabIntegrationId}`;
 const githubRoot = `review-installation:${githubIntegrationId}`;
 const orgRoot = `review-installation:${orgIntegrationId}`;
 const gitlabGrant = randomUUID();
@@ -394,9 +394,16 @@ beforeAll(async () => {
   });
   const { handleMergeRequestCodeReview } =
     await import('@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler');
-  jest
-    .mocked(fetchGitLabMergeRequest)
-    .mockResolvedValue({ ...mr, sha: 'fixture-sha-gitlab-ingress', web_url: url });
+  jest.mocked(fetchGitLabMergeRequest).mockResolvedValue({
+    ...mr,
+    state: 'opened',
+    id: 4100,
+    title: 'Fixture review',
+    description: null,
+    author: { id: 1, username: 'fixture', name: 'Fixture' },
+    sha: 'fixture-sha-gitlab-ingress',
+    web_url: url,
+  });
   const response = await handleMergeRequestCodeReview(
     MergeRequestPayloadSchema.parse({
       object_kind: 'merge_request',
@@ -424,7 +431,7 @@ beforeAll(async () => {
     }),
     gitlabIntegration,
     {
-      integration: gitlabIntegration,
+      integration: { ...gitlabIntegration, webhook_secret: 'fixture-webhook-secret' },
       instanceUrl: gitlabInstance,
       projectId: gitlabProject,
       claimDelivery: async () => true,

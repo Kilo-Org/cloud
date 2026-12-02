@@ -150,11 +150,20 @@ export type InternalServiceReceiver = {
     legacy: LegacyCheck,
     options: AdmitOptions
   ) => Promise<Response | null>;
+  /** Admits only scoped STS service tokens, without a legacy check or selector. */
+  admitSts: (
+    request: Request,
+    env: InternalReceiverEnv,
+    route: InternalRouteContract,
+    options: AdmitOptions
+  ) => Promise<Response | null>;
   /**
    * `GET` of `metadataPath`: the metadata the STS challenge names, only while the receiver admits
    * STS and its STS settings are valid; otherwise null (the Worker's 404).
    */
   protectedResourceMetadata: (env: InternalReceiverEnv) => Response | null;
+  /** Metadata for a strict receiver; returns null only for invalid STS configuration. */
+  stsProtectedResourceMetadata: (env: InternalReceiverEnv) => Response | null;
   /** The metadata route's path: `RESOURCE_METADATA_PATH`, plus `resourcePath` when set. */
   metadataPath: string;
 };
@@ -267,8 +276,35 @@ export function createInternalServiceReceiver(
     return null;
   }
 
+  async function admitSts(
+    request: Request,
+    env: InternalReceiverEnv,
+    route: InternalRouteContract,
+    options: AdmitOptions
+  ): Promise<Response | null> {
+    const sts = stsRouteConfig(env);
+    if ('error' in sts) return misconfigured(sts.error);
+    return stsCheck(request, route, sts, options);
+  }
+
+  function stsProtectedResourceMetadata(env: InternalReceiverEnv): Response | null {
+    const sts = stsRouteConfig(env);
+    if ('error' in sts) return null;
+    return Response.json(
+      {
+        resource: `${sts.origin}${resourcePath}`,
+        authorization_servers: [STS_ISSUERS[sts.environment]],
+        bearer_methods_supported: ['header'],
+        scopes_supported: [...new Set(config.routes.map(route => route.scope))],
+      },
+      { headers: { 'cache-control': 'public, max-age=300' } }
+    );
+  }
+
   return {
     metadataPath,
+    admitSts,
+    stsProtectedResourceMetadata,
 
     async admit(request, env, route, legacy, options) {
       const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
@@ -280,24 +316,12 @@ export function createInternalServiceReceiver(
       }
       // The STS bearer and the shared secret each have their own header.
       if (acceptance.legacy && !request.headers.has(authorizationHeader)) return legacy();
-      const sts = stsRouteConfig(env);
-      if ('error' in sts) return misconfigured(sts.error);
-      return stsCheck(request, route, sts, options);
+      return admitSts(request, env, route, options);
     },
 
     protectedResourceMetadata(env) {
       if (internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT)?.sts !== true) return null;
-      const sts = stsRouteConfig(env);
-      if ('error' in sts) return null;
-      return Response.json(
-        {
-          resource: `${sts.origin}${resourcePath}`,
-          authorization_servers: [STS_ISSUERS[sts.environment]],
-          bearer_methods_supported: ['header'],
-          scopes_supported: [...new Set(config.routes.map(route => route.scope))],
-        },
-        { headers: { 'cache-control': 'public, max-age=300' } }
-      );
+      return stsProtectedResourceMetadata(env);
     },
   };
 }

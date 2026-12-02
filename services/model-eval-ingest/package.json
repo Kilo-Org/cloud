@@ -13,8 +13,6 @@
   },
   "dependencies": {
     "@kilocode/db": "workspace:*",
-    "@kilocode/encryption": "workspace:*",
-    "@kilocode/secrets-client": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "drizzle-orm": "catalog:",

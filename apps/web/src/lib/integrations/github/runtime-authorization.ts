@@ -197,7 +197,8 @@ export async function assertGitHubInstallationRuntimeAuthorized(
   installationId: string,
   appType: GitHubAppType,
   expectedIntegrationId?: string,
-  purpose: GitHubRuntimePurpose = 'workflow'
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
 ): Promise<void> {
   const exactAssociationId =
     expectedIntegrationId && expectedIntegrationId.length > 0 ? expectedIntegrationId : undefined;
@@ -305,7 +306,8 @@ export async function assertGitHubInstallationRuntimeAuthorized(
     associations[0].integration.github_installation_id !== null
       ? await hasGitHubReviewRepositoryAssignmentForOrganization(
           associations[0].integration.github_installation_id,
-          associations[0].integration.owned_by_organization_id
+          associations[0].integration.owned_by_organization_id,
+          repositoryId
         )
       : false;
   const reason =

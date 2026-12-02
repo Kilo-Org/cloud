@@ -151,7 +151,14 @@ async function writeSecurityAgentConfigWithRevision(
     platform: string;
     isEnabled?: boolean;
   }
+<<<<<<< HEAD
 ) {
+=======
+): Promise<number> {
+  if (params.platform === 'github') {
+    await assertGitHubAutomationCanBeEnabled(params.owner, tx, 'security_agent');
+  }
+>>>>>>> 2d56936cad (fix(github): scope delegated code reviews per repository and family)
   const ownerValues = agentConfigOwnerValues(params.owner);
 
   if (params.expectedRevision === null) {

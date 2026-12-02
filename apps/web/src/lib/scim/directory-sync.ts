@@ -55,6 +55,7 @@ import { and, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm';
 
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
+import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import {
   invalidateMemberSessionAccess,
   removeUserFromOrganization,
@@ -456,6 +457,8 @@ export async function upsertDirectorySubOrganization(
     .limit(1);
 
   const existing = existingRows.at(0);
+  let leftFamily: { organizationId: string; previousRootOrganizationId: string | null } | null =
+    null;
   if (existing) {
     // Groups get renamed and reconnected, so name and IdP id are refreshed.
     // Rebinding changes the child's inherited policy. A child normally records
@@ -546,11 +549,18 @@ export async function upsertDirectorySubOrganization(
           parent_organization_id: newParent.id,
         })
         .where(eq(organizations.id, existing.id));
-      if (rowCount === 1) {
+      if (rowCount === 1 && child.parent_organization_id !== newParent.id) {
         await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(existing.id, tx);
+        leftFamily = {
+          organizationId: existing.id,
+          previousRootOrganizationId: child.parent_organization_id ?? existing.id,
+        };
       }
       return rowCount === 1;
     });
+    if (leftFamily) {
+      await disconnectLeavingFamilyReviewLinks(leftFamily);
+    }
     if (!updated) {
       throw new DirectorySyncConflictError(
         'sub_organization_not_found',
@@ -1576,7 +1586,12 @@ export async function deleteDirectoryOrganization(
 async function retireDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult | null> {
+<<<<<<< HEAD
   return withWebAuthorityWriter(async tx => {
+=======
+  const retiringOrganizationIds: string[] = [];
+  const result = await db.transaction(async tx => {
+>>>>>>> 2d56936cad (fix(github): scope delegated code reviews per repository and family)
     const ownerRows = await tx
       .select({ id: organizations.id })
       .from(organizations)
@@ -1640,6 +1655,7 @@ async function retireDirectoryOrganization(
       return null;
     }
     const stranded = children.filter(child => child.directoryGroupId === null);
+    retiringOrganizationIds.push(...retiring.map(organization => organization.id));
 
     await lockSsoDomainAuthorities(
       tx,
@@ -1662,6 +1678,15 @@ async function retireDirectoryOrganization(
 
     return { id: owner.id, deleted: true };
   });
+  if (result?.deleted) {
+    for (const organizationId of retiringOrganizationIds) {
+      await disconnectLeavingFamilyReviewLinks({
+        organizationId,
+        previousRootOrganizationId: result.id,
+      });
+    }
+  }
+  return result;
 }
 
 /** Soft-delete the sub-organization bound to a directory group. */
@@ -1680,6 +1705,15 @@ export async function deleteDirectorySubOrganization(
     return { id: '', deleted: false };
   }
 
+  const [row] = await db
+    .select({ parent_organization_id: organizations.parent_organization_id })
+    .from(organizations)
+    .where(eq(organizations.id, target.id))
+    .limit(1);
   await markOrganizationAsDeleted(target.id);
+  await disconnectLeavingFamilyReviewLinks({
+    organizationId: target.id,
+    previousRootOrganizationId: row?.parent_organization_id ?? target.id,
+  });
   return { id: target.id, deleted: true };
 }

@@ -120,14 +120,16 @@ export async function generateGitHubInstallationToken(
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string,
   purpose: GitHubRuntimePurpose = 'workflow',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  repositoryId?: number
 ): Promise<InstallationToken> {
   signal?.throwIfAborted();
   await assertGitHubInstallationRuntimeAuthorized(
     installationId,
     appType,
     expectedIntegrationId,
-    purpose
+    purpose,
+    repositoryId
   );
   signal?.throwIfAborted();
   return await generateGitHubInstallationTokenForMaintenance(installationId, appType, signal);
@@ -409,13 +411,16 @@ export async function fetchGitHubRepositories(
   installationId: string,
   appType: GitHubAppType = 'standard',
   expectedIntegrationId?: string,
-  purpose: GitHubRuntimePurpose = 'workflow'
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
 ): Promise<GitHubRepository[]> {
   const tokenData = await generateGitHubInstallationToken(
     installationId,
     appType,
     expectedIntegrationId,
-    purpose
+    purpose,
+    undefined,
+    repositoryId
   );
   return listInstallationRepositories(new Octokit({ auth: tokenData.token }));
 }

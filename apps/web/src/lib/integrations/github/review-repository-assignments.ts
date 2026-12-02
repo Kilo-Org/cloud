@@ -8,6 +8,8 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
+import type { PlatformIntegration } from '@kilocode/db/schema';
 
 type AssignmentDb = typeof db | DrizzleTransaction;
 
@@ -165,6 +167,7 @@ export async function findGitHubReviewRepositoryAssignment(
 export async function hasGitHubReviewRepositoryAssignmentForOrganization(
   githubInstallationId: string,
   organizationId: string,
+  repositoryId?: number,
   client: AssignmentDb = db
 ): Promise<boolean> {
   const [assignment] = await client
@@ -173,11 +176,127 @@ export async function hasGitHubReviewRepositoryAssignmentForOrganization(
     .where(
       and(
         eq(github_review_repository_assignments.github_installation_id, githubInstallationId),
-        eq(github_review_repository_assignments.organization_id, organizationId)
+        eq(github_review_repository_assignments.organization_id, organizationId),
+        repositoryId === undefined
+          ? undefined
+          : eq(github_review_repository_assignments.repository_id, repositoryId)
       )
     )
     .limit(1);
-  return assignment !== undefined;
+  if (assignment === undefined) return false;
+  return isOrganizationInGitHubReviewFamily(githubInstallationId, organizationId, client);
+}
+
+/**
+ * A healthy link the organization owns on one installation. Family membership
+ * is checked by the callers that admit a delegated link.
+ */
+export async function getHealthyOrganizationLinkForInstallation(
+  organizationId: string,
+  githubInstallationId: string,
+  client: AssignmentDb = db
+): Promise<PlatformIntegration | null> {
+  const [integration] = await client
+    .select()
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.owned_by_organization_id, organizationId),
+        eq(platform_integrations.platform, PLATFORM.GITHUB),
+        eq(platform_integrations.github_installation_id, githubInstallationId),
+        inArray(platform_integrations.github_connection_role, ['workflow', 'agent_only']),
+        platformIntegrationHealthSql()
+      )
+    )
+    .limit(1);
+  return integration ?? null;
+}
+
+export type ReviewRoutingResolution =
+  | { status: 'workflow' }
+  | { status: 'assigned'; integration: PlatformIntegration }
+  | { status: 'unavailable' };
+
+/**
+ * The integration a repository's Code Review runs as. An assignment on the
+ * installation names the organization that owns the review; without one the
+ * workflow holder keeps reviewing the repository. A stale assignment whose
+ * organization left the current holder's family is unavailable, never a
+ * fallback to the holder.
+ */
+export async function resolveReviewRoutingIntegration(
+  workflowIntegration: PlatformIntegration,
+  repositoryId: number,
+  client: AssignmentDb = db
+): Promise<ReviewRoutingResolution> {
+  if (
+    !workflowIntegration.github_installation_id ||
+    !workflowIntegration.owned_by_organization_id
+  ) {
+    return { status: 'workflow' };
+  }
+  const assignment = await findGitHubReviewRepositoryAssignment(
+    workflowIntegration.github_installation_id,
+    repositoryId,
+    client
+  );
+  if (!assignment || assignment.organization_id === workflowIntegration.owned_by_organization_id) {
+    return { status: 'workflow' };
+  }
+  const family = await getGitHubReviewOrganizationFamily(
+    workflowIntegration.owned_by_organization_id,
+    client
+  );
+  if (!family?.organizationIds.includes(assignment.organization_id)) {
+    return { status: 'unavailable' };
+  }
+  const integration = await getHealthyOrganizationLinkForInstallation(
+    assignment.organization_id,
+    workflowIntegration.github_installation_id,
+    client
+  );
+  return integration ? { status: 'assigned', integration } : { status: 'unavailable' };
+}
+
+export async function deleteGitHubReviewRepositoryAssignmentsForInstallation(
+  githubInstallationId: string,
+  client: AssignmentDb = db
+): Promise<void> {
+  await client
+    .delete(github_review_repository_assignments)
+    .where(eq(github_review_repository_assignments.github_installation_id, githubInstallationId));
+}
+
+/** The numeric repository id a review names, from the integration's cached list. */
+export async function findGitHubRepositoryIdForReview(
+  integration: PlatformIntegration,
+  repoFullName: string,
+  client: AssignmentDb = db
+): Promise<number | null> {
+  const cached = Array.isArray(integration.repositories)
+    ? integration.repositories.find(
+        repository => typeof repository?.id === 'number' && repository.full_name === repoFullName
+      )
+    : undefined;
+  if (cached) return cached.id as number;
+  if (!integration.github_installation_id) return null;
+  const [workflow] = await client
+    .select({ repositories: platform_integrations.repositories })
+    .from(platform_integrations)
+    .where(
+      and(
+        eq(platform_integrations.platform, PLATFORM.GITHUB),
+        eq(platform_integrations.github_installation_id, integration.github_installation_id),
+        eq(platform_integrations.github_connection_role, 'workflow')
+      )
+    )
+    .limit(1);
+  const match = Array.isArray(workflow?.repositories)
+    ? workflow.repositories.find(
+        repository => typeof repository?.id === 'number' && repository.full_name === repoFullName
+      )
+    : undefined;
+  return match ? (match.id as number) : null;
 }
 
 /**

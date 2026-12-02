@@ -92,6 +92,7 @@ import {
 import {
   assignGitHubReviewRepository,
   getGitHubReviewOrganizationFamily,
+  getHealthyOrganizationLinkForInstallation,
   getWorkflowGitHubIntegrationById,
   listGitHubReviewRepositoryAssignments,
   unassignGitHubReviewRepository,
@@ -154,6 +155,9 @@ async function requireReviewAssignmentAuthority(
   ctx: OrganizationAccessContext,
   input: ReviewAssignmentInput
 ) {
+  // Establish the caller's access to the page organization before any lookup
+  // can reveal whether an integration exists.
+  await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
   const integration = await getWorkflowGitHubIntegrationById(input.integrationId);
   if (
     !integration ||
@@ -182,7 +186,6 @@ async function requireReviewAssignmentAuthority(
     }
   }
 
-  await ensureOrganizationAccess(ctx, input.organizationId, ORGANIZATION_MANAGE_ROLES);
   const family = await getGitHubReviewOrganizationFamily(holderOrganizationId);
   if (!family) {
     throw new TRPCError({
@@ -970,12 +973,25 @@ export const githubAppsRouter = createTRPCRouter({
       }
       const repositories = requireNumericPlatformRepositories(integration.repositories) ?? [];
       if (
-        repositories.length > 0 &&
+        repositories.length === 0 ||
         !repositories.some(repository => repository.id === input.repositoryId)
       ) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Repository is not part of this GitHub installation',
+        });
+      }
+      if (
+        input.targetOrganizationId !== holderOrganizationId &&
+        !(await getHealthyOrganizationLinkForInstallation(
+          input.targetOrganizationId,
+          integration.github_installation_id as string
+        ))
+      ) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message:
+            'The target organization must connect this GitHub installation before repositories can be assigned to it',
         });
       }
 

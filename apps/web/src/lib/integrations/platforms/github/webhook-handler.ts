@@ -19,7 +19,6 @@ import {
 import {
   findConnectedIntegrationByInstallationId,
   findIntegrationByInstallationId,
-  getHealthyOrganizationIntegrationForInstallation,
   getIntegrationForOrganization,
 } from '@/lib/integrations/db/platform-integrations';
 import {
@@ -43,7 +42,6 @@ import {
   updateWebhookEvent,
 } from '@/lib/integrations/db/webhook-events';
 import type { Owner } from '@/lib/integrations/core/types';
-import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { GitHubAppType } from './app-selector';
 import { revokeStoredGitHubUserAuthorization } from './user-authorization';
 import { redactSensitiveHeaders } from '@kilocode/worker-utils/redact-headers';
@@ -61,7 +59,7 @@ import {
 } from '@/lib/integrations/db/github-installations';
 import { observeWatchPrWebhook } from '@/lib/cloud-agent/watch-pr-webhook';
 import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
-import { findGitHubReviewRepositoryAssignment } from '@/lib/integrations/github/review-repository-assignments';
+import { resolveReviewRoutingIntegration } from '@/lib/integrations/github/review-repository-assignments';
 import { observePrWebhook } from './pr-observations-webhook';
 import { isGitHubIpAllowListDenial } from './ip-allow-list';
 
@@ -89,7 +87,8 @@ async function isAvailableForDeferredGitHubDispatch(
     platform_installation_id: string | null;
     github_app_type: GitHubAppType | null;
   },
-  purpose: GitHubRuntimePurpose = 'workflow'
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
 ): Promise<boolean> {
   if (!integration.platform_installation_id) return false;
   try {
@@ -100,53 +99,14 @@ async function isAvailableForDeferredGitHubDispatch(
       integration.platform_installation_id,
       integration.github_app_type ?? 'standard',
       integration.id,
-      purpose
+      purpose,
+      repositoryId
     );
     return true;
   } catch (error) {
     if (error instanceof GitHubRuntimeAuthorizationError) return false;
     throw error;
   }
-}
-
-type AssignedReviewIntegration =
-  | { status: 'workflow' }
-  | { status: 'assigned'; integration: PlatformIntegration }
-  | { status: 'unavailable' };
-
-/**
- * The integration a repository's Code Review runs as. An assignment on the
- * installation names the organization that owns the review; without one the
- * workflow holder keeps reviewing the repository, as before.
- */
-async function resolveAssignedReviewIntegration(
-  workflowIntegration: PlatformIntegration,
-  repositoryId: number
-): Promise<AssignedReviewIntegration> {
-  if (
-    !workflowIntegration.github_installation_id ||
-    !workflowIntegration.owned_by_organization_id
-  ) {
-    return { status: 'workflow' };
-  }
-  const assignment = await findGitHubReviewRepositoryAssignment(
-    workflowIntegration.github_installation_id,
-    repositoryId
-  );
-  if (!assignment || assignment.organization_id === workflowIntegration.owned_by_organization_id) {
-    return { status: 'workflow' };
-  }
-  const assignedIntegration = await getHealthyOrganizationIntegrationForInstallation(
-    assignment.organization_id,
-    workflowIntegration.github_installation_id
-  );
-  if (
-    !assignedIntegration ||
-    !(await isAvailableForDeferredGitHubDispatch(assignedIntegration, 'code_review'))
-  ) {
-    return { status: 'unavailable' };
-  }
-  return { status: 'assigned', integration: assignedIntegration };
 }
 
 const UNCONFIGURED_SECRET_REPORT_INTERVAL_MS = 60_000;
@@ -802,14 +762,20 @@ export async function handleGitHubWebhook(
         });
       }
 
-      const assignedReview = await resolveAssignedReviewIntegration(
-        integration,
-        parseResult.data.repository.id
-      );
-      if (assignedReview.status === 'unavailable') {
+      const repositoryId = parseResult.data.repository.id;
+      const assignedReview = await resolveReviewRoutingIntegration(integration, repositoryId);
+      if (
+        assignedReview.status === 'unavailable' ||
+        (assignedReview.status === 'assigned' &&
+          !(await isAvailableForDeferredGitHubDispatch(
+            assignedReview.integration,
+            'code_review',
+            repositoryId
+          )))
+      ) {
         logExceptInTest('Assigned Code Review organization connection unavailable', {
           integration_id: integration.id,
-          repository_id: parseResult.data.repository.id,
+          repository_id: repositoryId,
         });
         return NextResponse.json(
           { message: 'Assigned Code Review organization connection unavailable' },
@@ -959,11 +925,24 @@ export async function handleGitHubWebhook(
       after(async () => {
         const handlersTriggered: string[] = [];
         try {
-          if (!(await isAvailableForDeferredGitHubDispatch(integration))) return;
+          const repositoryId = parseResult.data.repository.id;
+          const assignedReview = await resolveReviewRoutingIntegration(integration, repositoryId);
+          if (assignedReview.status === 'unavailable') return;
+          const reviewIntegration =
+            assignedReview.status === 'assigned' ? assignedReview.integration : integration;
+          if (
+            !(await isAvailableForDeferredGitHubDispatch(
+              reviewIntegration,
+              assignedReview.status === 'assigned' ? 'code_review' : 'workflow',
+              repositoryId
+            ))
+          ) {
+            return;
+          }
           try {
             const reviewMemoryResult = await handleGitHubReviewCommentReply({
               payload: parseResult.data,
-              integration,
+              integration: reviewIntegration,
               deliveryId: eventSignature,
             });
             if (reviewMemoryResult.recorded) handlersTriggered.push('review_memory_feedback');

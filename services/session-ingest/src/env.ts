@@ -23,6 +23,12 @@ export type Env = Omit<
   /** The scoped personal user API defaults to `legacy-only`. */
   USER_BEARER_ACCEPT?: string;
   SESSION_INGEST_UTS_INGEST?: string;
+  /**
+   * Dormant writer-owned live-roster registration. Unset, `off` or any unknown
+   * value leaves the legacy heartbeat path without session-row claims; only `on`
+   * claims a verified tenant socket's sessions.
+   */
+  SESSION_INGEST_LIVE_ROSTER?: string;
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**

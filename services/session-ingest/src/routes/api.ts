@@ -1573,6 +1573,11 @@ api.get('/user/cli', async c => {
   // The DO can't recover the user from its idFromName-derived id; it needs the
   // authenticated user for the session-ready push.
   wsUrl.searchParams.set('kiloUserId', kiloUserId);
+  // A client parameter can never name the socket's tenant. The verified
+  // `session-ingest:live.connect` admission is the only writer of this value;
+  // while it is not on this branch the socket stays an account-wide legacy
+  // socket and registers no live-roster claim.
+  wsUrl.searchParams.delete('liveRosterOrg');
 
   return stub.fetch(new Request(wsUrl.toString(), c.req.raw));
 });

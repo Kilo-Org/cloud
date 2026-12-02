@@ -1,3 +1,4 @@
+import type { BundleBinding } from '@kilocode/secrets-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('cloudflare:workers', () => ({
@@ -759,6 +760,7 @@ describe('proxy routing target usage', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   const sources = ['legacy', 'sts', 'missing', 'unavailable'] as const;
@@ -793,8 +795,10 @@ describe('proxy routing target usage', () => {
 
     const brokerKey = 'broker-gateway-fixture';
     const legacyKey = 'legacy-gateway-fixture';
-    const getBundle = vi.fn(async () => {
-      if (source === 'unavailable') throw new Error('Synthetic broker outage');
+    const getBundle = vi.fn<BundleBinding['getBundle']>(async () => {
+      if (source === 'unavailable') {
+        return { status: 'unavailable', reason: 'internal', retryAfterSeconds: 30 };
+      }
       return {
         status: 'ok',
         workload: 'kiloclaw',
@@ -808,7 +812,8 @@ describe('proxy routing target usage', () => {
       };
     });
 
-    const response = await app.fetch(
+    if (source === 'unavailable') vi.useFakeTimers();
+    const pendingResponse = app.fetch(
       new Request('https://example.com/i/550e8400-e29b-41d4-a716-446655440000/api/foo?bar=baz'),
       {
         NEXTAUTH_SECRET: 'nextauth-secret',
@@ -830,6 +835,8 @@ describe('proxy routing target usage', () => {
       } as never,
       { waitUntil: vi.fn() } as never
     );
+    if (source === 'unavailable') await vi.runAllTimersAsync();
+    const response = await pendingResponse;
 
     if (source === 'missing' || source === 'unavailable') {
       expect(response.status).toBe(503);

@@ -60,10 +60,13 @@ type StandIn = {
   close(): Promise<void>;
 };
 
-async function startStandIn(options: { importFailures?: number } = {}): Promise<StandIn> {
+async function startStandIn(
+  options: { importFailures?: number; refreshFailures?: number } = {}
+): Promise<StandIn> {
   const captures: Capture[] = [];
   const authorizeErrors: string[] = [];
   let importFailures = options.importFailures ?? 0;
+  let refreshFailures = options.refreshFailures ?? 0;
   let issuedScope = WRITE;
   let codeChallenge = '';
 
@@ -123,6 +126,12 @@ async function startStandIn(options: { importFailures?: number } = {}): Promise<
     if (url.pathname === '/token') {
       const form = new URLSearchParams(body);
       const verifier = form.get('code_verifier');
+      if (form.get('grant_type') === 'refresh_token' && refreshFailures > 0) {
+        refreshFailures -= 1;
+        response.writeHead(503, { 'content-type': 'application/json', 'retry-after': '1' });
+        response.end(JSON.stringify({ error: 'temporarily_unavailable' }));
+        return;
+      }
       if (form.get('grant_type') === 'authorization_code' && verifier !== null) {
         assert.equal(
           createHash('sha256').update(verifier).digest('base64url'),
@@ -131,8 +140,10 @@ async function startStandIn(options: { importFailures?: number } = {}): Promise<
         );
       }
       const scope = form.get('scope') ?? issuedScope;
+      const audience = scope.startsWith('session-sync:') ? 'session-sync' : 'session-ingest';
       const token = standInToken({
         sub: ACCOUNT.userId,
+        audience,
         scope,
         exp: Math.floor(Date.now() / 1000) + 600,
       });
@@ -148,7 +159,7 @@ async function startStandIn(options: { importFailures?: number } = {}): Promise<
               access_token: token,
               token_type: 'Bearer',
               expires_in: 600,
-              audience: 'session-ingest',
+              audience,
               scope,
             },
           ],
@@ -177,14 +188,19 @@ async function startStandIn(options: { importFailures?: number } = {}): Promise<
   };
 }
 
-function standInToken(input: { sub: string; scope: string; exp: number }): string {
+function standInToken(input: {
+  sub: string;
+  audience: string;
+  scope: string;
+  exp: number;
+}): string {
   const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' })).toString(
     'base64url'
   );
   const payload = Buffer.from(
     JSON.stringify({
       sub: input.sub,
-      aud: 'session-ingest',
+      aud: input.audience,
       scope: input.scope,
       iat: input.exp - 600,
       exp: input.exp,
@@ -371,6 +387,58 @@ test('retries the identity-store import once when it asks to retry', async () =>
   }
 });
 
+test('a 503 refresh fails the call instead of re-authorizing', async () => {
+  const standIn = await startStandIn({ refreshFailures: 1 });
+  const paths = worktree();
+  try {
+    await localUtsAccessToken(
+      { account: ACCOUNT, scope: READ },
+      optionsFor(standIn, paths, new Map())
+    );
+    const authorizations = standIn.captures.filter(
+      capture => capture.path === '/authorize'
+    ).length;
+
+    await assert.rejects(
+      () =>
+        localUtsAccessToken(
+          { account: ACCOUNT, scope: READ },
+          optionsFor(standIn, paths, new Map())
+        ),
+      /UTS refresh answered 503/
+    );
+    assert.equal(
+      standIn.captures.filter(capture => capture.path === '/authorize').length,
+      authorizations,
+      'a retryable refresh failure must not authorize a second grant'
+    );
+  } finally {
+    await standIn.close();
+    rmSync(paths.root, { recursive: true, force: true });
+  }
+});
+
+test('mints a session-sync token for the grants exchange scope', async () => {
+  const standIn = await startStandIn();
+  const paths = worktree();
+  try {
+    const token = await localUtsAccessToken(
+      { account: ACCOUNT, scope: 'session-sync:grants.exchange' },
+      optionsFor(standIn, paths, new Map())
+    );
+    assert.equal(token.audience, 'session-sync');
+    assert.equal(token.scope, 'session-sync:grants.exchange');
+
+    const authorize = standIn.captures.find(capture => capture.path === '/authorize');
+    assert.ok(authorize);
+    const authorizeUrl = new URL(`${standIn.url}${authorize.path}${authorize.search}`);
+    assert.equal(authorizeUrl.searchParams.get('scope'), 'session-sync:grants.exchange');
+  } finally {
+    await standIn.close();
+    rmSync(paths.root, { recursive: true, force: true });
+  }
+});
+
 test('refuses a non-loopback issuer before any request', async () => {
   const paths = worktree();
   try {
@@ -439,6 +507,7 @@ test('the seed scopes are exactly the local receiver operations', () => {
     'session-ingest:sessions.write',
     'session-ingest:sessions.share',
     'session-ingest:live.connect',
+    'session-sync:grants.exchange',
   ]);
 });
 

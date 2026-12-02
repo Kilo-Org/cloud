@@ -4,7 +4,6 @@ import { eq, or } from 'drizzle-orm';
 import { assertLocalSeedDatabase, getSeedDb } from '../lib/db';
 import { normalizeSeedEmail } from '../lib/email';
 import {
-  LOCAL_UTS_AUDIENCE,
   LOCAL_UTS_SCOPES,
   isLocalUtsScope,
   localUtsAccessToken,
@@ -22,8 +21,8 @@ function printUsage(): void {
   console.log(`Usage: pnpm dev:seed app:api-token ${usage}`);
   console.log('');
   console.log('Mints one local UTS access token for a synthetic local user. The token is');
-  console.log("issued by the worktree's local UTS stack for exactly one scope and the");
-  console.log(`"${LOCAL_UTS_AUDIENCE}" audience; it is not a legacy Kilo API token.`);
+  console.log('issued by the worktree\'s local UTS stack for exactly one scope and its own');
+  console.log('service audience; it is not a legacy Kilo API token.');
   console.log('');
   console.log('The helper enrolls the synthetic account in the local identity store and');
   console.log('runs the real authorization-code flow. Use the token only against this');

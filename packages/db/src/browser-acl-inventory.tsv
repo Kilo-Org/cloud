@@ -1367,7 +1367,7 @@ services/session-sync/test/integration/rate-limit.test.ts	5d70c4764b8c798d7957e5
 services/session-sync/test/integration/session-sync.test.ts	c53c1f8d928a87d4749a0f069a8f7fcbe9e878cb21112b621cc73dfa5862af7d	none
 services/session-sync/test/postgres/exchange.test.ts	b82032664d4e6cf6fa65a2b4eb53d377e9b57abe0f27a8e1dd333cf9b97d391c	none
 services/session-sync/wrangler.jsonc	d05deb97efbd4a0a704c4dfd1a63b638feea0e9657e266808a45c78881b5837f	none
-services/sts/README.md	5de78b5325c847bed91712d6b132d0618fd7551dd9cdd10429f818d3fb750275	none
+services/sts/README.md	c8c5ccf946599a2dd8d343a6fad1edab11b125c97af8ef5744001691caf77b63	none
 services/sts/drizzle.lease/0000_mighty_miss_america.sql	121377b59120fe388236ee84c77a6ec3c910d59f82bac077967c2a04b0ffde2a	none
 services/sts/drizzle.lease/meta/0000_snapshot.json	f79b3b3319e503d4f0b82c5826fc11eb44ab6654f79a93d597f405e12e965a74	none
 services/sts/drizzle.lease/meta/0001_snapshot.json	60179a47565d6c02aa9610fc21673afbccbd6be661357633c616db103f8e0ac1	none
@@ -1383,8 +1383,8 @@ services/sts/policy/ci-deploy-cloud-mcp-catalog.yaml	cfb2e53ab7fe148372a8436a8f7
 services/sts/policy/ci-deploy-cloud-runtime.yaml	1d44c909f54e5d21a0767dc21ceb9e38aefae3b48cd0f5b13effb8400625b82f	none
 services/sts/policy/ci-deploy-cloud-staging.yaml	ddbff6d36e38a39139403d582ddc656cbd0fe6a73059fe2933aa566ededa412a	none
 services/sts/policy/ci-deploy-cloud.yaml	3c33627a7724e5bc8fad932589d572eecd885f33b4b36c8e862086e42424e412	none
-services/sts/policy/ci-kilo-desktop-build.yaml	53a9fa8093df9bf06971ebc89036c460c92e74abfd097e2dedad336e3206b65e	none
-services/sts/policy/ci-kilo-desktop-release-preview.yaml	c2bdf444b0412af8efb2c586a61c88a61b8cdf1f68c72a14a3dbe9fa1852493e	none
+services/sts/policy/ci-kilo-desktop-build.yaml	21d17c72ca75e20f3d667a47a00537272b57311a5b36ee653f6bba205da12634	none
+services/sts/policy/ci-kilo-desktop-release-preview.yaml	150e75db882188d8cbcb241182ffd1617ab725de4a8606ef661df4cf10ca39aa	none
 services/sts/policy/ci-kilocode-opencode-watch.yaml	8d2a2d713985891748603ecf083f56464237f26de6e31d99c3197d4a51eccc7d	none
 services/sts/policy/cloud-agent-next.yaml	9fa5ec416a7049be6b6d171a2f4ea48fc693cce9b3173c0b980aeaa47ceb11aa	none
 services/sts/policy/git-token-service.yaml	7d5e05913f0d9a29c0b1d05dd2a0023e6767a75b53fa51f5b3b2a5e43b319f04	none
@@ -1438,7 +1438,7 @@ services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef8
 services/sts/test/worker/bundle-do.test.ts	4c38e1150ebab17a865f3be8a94cd24f86e53fa78af5c3a396abae082b234e12	none
 services/sts/test/worker/ci-cloud-policies.test.ts	872c7d77bd1270a78bdce6e8be3a54bc068a6c302fd69c1990dda1c95c0c1372	none
 services/sts/test/worker/ci-deploy-kilocode-landing.test.ts	0ad921b8d4d4cfd0266d7e8ffab737442c2335d63b39e47c8c32cc37152c1342	none
-services/sts/test/worker/ci-kilo-desktop-policies.test.ts	bd04553dcbedfa3a435b1badefa3e8bcab812fd0eccd618e31f69782d9afa97b	none
+services/sts/test/worker/ci-kilo-desktop-policies.test.ts	f02d63312d99a34c639721e17869f54b28a17f398b6f4a8fe6f847ff9b28bf09	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	d97c9f01767ae5ff4fd41fde072ae3fe6204bf729de1af9feae8e1e5d3a67c41	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	ee62549afe2a716ff6837ee6edba3d7360133688af11f22e93208080e0b2aef0	none
 services/sts/test/worker/deploy-token.test.ts	71cc4a20110cada2923f52475f0cbca40e61fdefd969252d24d5583b6d4b7a8a	none

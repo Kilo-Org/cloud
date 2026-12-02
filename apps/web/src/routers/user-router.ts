@@ -2461,7 +2461,7 @@ export const userRouter = createTRPCRouter({
               )
           : [],
       ]);
-      return { expo: expo[0] ?? null, activity };
+      return { expo: expo.at(0) ?? null, activity };
     }),
 
   // ─── Notification Preferences ──────────────────────────────────────

@@ -12,6 +12,7 @@ import {
 import { CLOUDFLARE_RUNTIME_RETIRED_MESSAGE } from '../persistence/session-metadata.js';
 import type { RuntimeTokenPreflightOutcome } from '../control-plane/session/session-do.js';
 import type { RuntimeTokenDestination } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { RuntimeAuthorizationExpiredError } from '@kilocode/worker-utils/runtime-authorization';
 
 vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: vi.fn(),
@@ -274,22 +275,41 @@ describe('modern preflight token renewal', () => {
     expect(assertKiloModelAvailable).not.toHaveBeenCalled();
   });
 
-  it.each(['delegation expired', 'issuer unavailable'])(
-    'preserves renewal failure: %s',
-    async reason => {
-      const failure = new Error(reason);
-      getRuntimeToken.mockRejectedValue(failure);
-      await expect(
-        preflightExistingPromptModel({
-          env,
-          userId: 'user-1',
-          cloudAgentSessionId: metadata.identity.sessionId,
-          procedure: 'send',
-        })
-      ).rejects.toBe(failure);
-      expect(assertKiloModelAvailable).not.toHaveBeenCalled();
-    }
-  );
+  it.each([
+    new RuntimeAuthorizationExpiredError(),
+    new Error('issuer unavailable'),
+    new Error('internal error'),
+  ])('preserves unrecognized renewal failure: %s', async failure => {
+    getRuntimeToken.mockRejectedValue(failure);
+    await expect(
+      preflightExistingPromptModel({
+        env,
+        userId: 'user-1',
+        cloudAgentSessionId: metadata.identity.sessionId,
+        procedure: 'send',
+      })
+    ).rejects.toBe(failure);
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
+
+  it('does not add backoff or another attempt on a deployment reset', async () => {
+    using backoff = vi.spyOn(globalThis, 'setTimeout');
+    getRuntimeToken.mockRejectedValue(
+      new Error('Durable Object reset because its code was updated.')
+    );
+
+    await expect(
+      preflightPreparedInitialPromptModel({
+        env,
+        userId: 'user-1',
+        cloudAgentSessionId: metadata.identity.sessionId,
+        procedure: 'initiateFromKilocodeSessionV2',
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(backoff).not.toHaveBeenCalled();
+    expect(getRuntimeToken).toHaveBeenCalledTimes(1);
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
+  });
 
   it('fails closed when the owning session returns no credential', async () => {
     getRuntimeToken.mockResolvedValue(null);

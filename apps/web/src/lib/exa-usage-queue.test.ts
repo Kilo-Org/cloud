@@ -202,7 +202,7 @@ describe('Exa usage fallback through the usage queue', () => {
     };
     await handleQueue(
       {
-        queue: 'usage-ingest-processing-eu',
+        queue: 'usage-ingest-enkrypt-eu',
         messages: [delivery],
         ackAll: jest.fn(),
         retryAll: jest.fn(),

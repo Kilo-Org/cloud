@@ -61,7 +61,7 @@ export async function postSecurityWorkerCommand(params: {
   // The credential (the internal API secret, or an STS token for the route's
   // scope) is checked there, inside the same budget.
   const { response, body } = await postSecurityWorkerJson({
-    url: `${SECURITY_SYNC_WORKER_URL}${params.path}`,
+    url: `${SECURITY_SYNC_WORKER_SENDER.url}${params.path}`,
     service: params.service,
     worker: SECURITY_SYNC_WORKER_SENDER,
     scope: params.scope,

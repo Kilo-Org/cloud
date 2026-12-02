@@ -1,0 +1,19 @@
+# kilocode-landing production deploy: the deploy job of deploy-production.yml in the GitHub
+# environment production-vercel-landing, which no other job names, so this bundle holds only this
+# project's token, read only from its own /ci folder and never from /shared. The reviewed bake is a
+# workflow_dispatch of an exact main SHA; an automatic push to main stays behind the workflow's own
+# production switch until that bake is verified.
+workload: ci-deploy-kilocode-landing
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode-landing
+  repositoryId: '1033243276'
+  repositoryOwnerId: '201822503'
+  environment: production-vercel-landing
+  refs: [refs/heads/main]
+  jobWorkflowRefs:
+    [Kilo-Org/kilocode-landing/.github/workflows/deploy-production.yml@refs/heads/main]
+  events: [push, workflow_dispatch]
+secrets: [VERCEL_TOKEN_KILOCODE_LANDING]
+localOnlySecrets: [VERCEL_TOKEN_KILOCODE_LANDING]

@@ -14,7 +14,12 @@ describe('model-eval-ingest wrangler.jsonc secrets', () => {
 
     expect(production.name).toBe('model-eval-ingest');
     expect(production.targetEnvironment).toBeUndefined();
-    expect(production.vars).toEqual({ ENVIRONMENT: 'production' });
+    expect(production.vars).toEqual({
+      ENVIRONMENT: 'production',
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: 'https://model-eval-ingest.engineering-e11.workers.dev',
+    });
     expect(production.services).toEqual([
       { binding: 'BENCH_DASHBOARD', service: 'kilo-bench-dashboard', entrypoint: 'Dashboard' },
       {

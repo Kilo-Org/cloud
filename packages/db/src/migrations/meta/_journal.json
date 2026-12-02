@@ -2815,6 +2815,41 @@
       "when": 1796133581887,
       "tag": "0401_drop_leaderboard_hourly_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 402,
+      "version": "7",
+      "when": 1796147322457,
+      "tag": "0402_uts_auth_method_proof",
+      "breakpoints": true
+    },
+    {
+      "idx": 403,
+      "version": "7",
+      "when": 1796147338119,
+      "tag": "0403_uts_auth_pending_handoff",
+      "breakpoints": true
+    },
+    {
+      "idx": 404,
+      "version": "7",
+      "when": 1796153198155,
+      "tag": "0404_desktop_poll_token_provenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 405,
+      "version": "7",
+      "when": 1796163973995,
+      "tag": "0405_uts_web_authority",
+      "breakpoints": true
+    },
+    {
+      "idx": 406,
+      "version": "7",
+      "when": 1796214499195,
+      "tag": "0406_worktree_deletion_sole_root",
+      "breakpoints": true
     }
   ]
 }

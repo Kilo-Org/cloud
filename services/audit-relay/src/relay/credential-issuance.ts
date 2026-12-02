@@ -1,10 +1,20 @@
-import { AuditEventSchema } from '@kilocode/sts-contracts';
+import {
+  AuditEventSchema,
+  CREDENTIAL_ISSUANCE_SOURCE,
+  CREDENTIAL_ISSUANCE_STREAM,
+  CREDENTIAL_ISSUANCE_TYPE,
+  WebCredentialIssuanceLabelsSchema,
+  webCredentialIssuanceReceipt,
+} from '@kilocode/sts-contracts';
 import { utsScopeEntry } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
-export const CREDENTIAL_ISSUANCE_TYPE = 'ai.kilo.user_credential.issued';
-export const CREDENTIAL_ISSUANCE_SOURCE = 'kilo:credential-issuance:';
-export const CREDENTIAL_ISSUANCE_STREAM = 'credential-issuance:';
+export {
+  CREDENTIAL_ISSUANCE_SOURCE,
+  CREDENTIAL_ISSUANCE_STREAM,
+  CREDENTIAL_ISSUANCE_TYPE,
+  webCredentialIssuanceReceipt,
+};
 
 const change = z.enum(['created', 'validity_extended']);
 const UtsLabels = z.strictObject({
@@ -22,15 +32,7 @@ const UtsLabels = z.strictObject({
   retry: z.enum(['initial', 'code_retry']).optional(),
 });
 
-const WebLabels = z.strictObject({
-  producer: z.literal('web'),
-  route: z.enum(['nextauth_session', 'uts_bff_browser']),
-  version: z.string().regex(/^dpl_[a-zA-Z0-9]{16,48}$/),
-  family: z.enum(['legacy', 'uts']),
-  kind: z.literal('browser_session'),
-  flow: z.enum(['sign_in', 'renewal']),
-  change,
-});
+const WebLabels = WebCredentialIssuanceLabelsSchema;
 
 const ReceiptSchema = AuditEventSchema.extend({
   type: z.literal(CREDENTIAL_ISSUANCE_TYPE),
@@ -39,7 +41,7 @@ const ReceiptSchema = AuditEventSchema.extend({
     activityId: z.union([z.literal(1), z.literal(3)]),
     outcome: z.literal('success'),
     actor: z.strictObject({ kind: z.literal('system'), id: z.enum(['web', 'uts']) }),
-    attributes: z.discriminatedUnion('producer', [WebLabels, UtsLabels]),
+    attributes: z.union([WebLabels, UtsLabels]),
   }),
 }).refine(({ data }) => {
   const { actor, attributes: labels, activityId } = data;
@@ -47,10 +49,7 @@ const ReceiptSchema = AuditEventSchema.extend({
     return false;
   }
   if (labels.producer === 'web') {
-    return (
-      labels.family === (labels.route === 'nextauth_session' ? 'legacy' : 'uts') &&
-      labels.change === (labels.flow === 'sign_in' ? 'created' : 'validity_extended')
-    );
+    return true;
   }
   return (
     (labels.scope !== undefined) === (labels.kind === 'access') &&

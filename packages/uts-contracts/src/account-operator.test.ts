@@ -73,3 +73,28 @@ describe('account import delivery', () => {
     expect(account.fetchImpl).not.toHaveBeenCalled();
   });
 });
+
+it('separates a temporary registration outage from invalid evidence and authenticated readback', async () => {
+  const busy = operator(() => new Response(null, { status: 503, headers: { 'Retry-After': '2' } }));
+  expect(await busy.readImportContinuity()).toEqual({ status: 'unavailable', retryAfterMs: 2000 });
+  const invalid = operator(() => Response.json({ openai: { status: 'not-a-registration' } }));
+  expect(await invalid.readImportContinuity()).toEqual({ status: 'invalid' });
+  const valid = operator(() => Response.json({ openai: { status: 'mismatch' } }));
+  expect(await valid.readImportContinuity()).toEqual({
+    status: 'read',
+    registrations: { openai: { status: 'mismatch' } },
+  });
+});
+
+it('returns on the scan deadline even while the service token mint is held', async () => {
+  const mint = Promise.withResolvers<string>();
+  const fetchImpl = vi.fn<typeof fetch>();
+  const account = createUtsAccountOperator({ issuer, mint: () => mint.promise, fetchImpl });
+  const deadline = new AbortController();
+  const reading = account.readImportContinuity(deadline.signal);
+  deadline.abort();
+  expect(await reading).toEqual({ status: 'unavailable', retryAfterMs: 0 });
+  mint.resolve('synthetic-token');
+  await mint.promise;
+  expect(fetchImpl).not.toHaveBeenCalled();
+});

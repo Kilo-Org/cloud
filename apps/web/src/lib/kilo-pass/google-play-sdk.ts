@@ -43,8 +43,7 @@ function parseGooglePlayServiceAccountCredentials(json: string): JWTInput {
 export async function createGooglePlayAndroidPublisherClient(): Promise<androidpublisher_v3.Androidpublisher> {
   const serviceAccountJson = requireEnv(
     'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
-    await readServerSecret(
-      'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
+    await readServerSecret('WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON', () =>
       getEnvVariable('GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON')
     )
   );

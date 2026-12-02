@@ -29,6 +29,11 @@ import {
   recordingFetch,
   uniqueStream,
 } from './helpers';
+import {
+  isCredentialIssuanceReceipt,
+  webCredentialIssuanceReceipt,
+} from '../src/relay/credential-issuance';
+import { streamRefusal } from '../src/relay/stream-producer';
 
 const WEB_QUEUE = 'kilo-audit-credential-issuance-web-local';
 const UTS_QUEUE = 'kilo-audit-credential-issuance-uts-local';
@@ -404,4 +409,150 @@ it('quarantines a malformed C4 marker on a legacy queue without retaining its wi
   if (stored === null) throw new Error('Missing legacy archive batch');
   expect(new Uint8Array(await stored.arrayBuffer())).toEqual(new Uint8Array(wire));
   expect(sink.requests.map(eventIds)).toEqual([[event.id]]);
+});
+
+it('admits encoded C4.5/C4.6 device and native Web receipts and refuses cross-arm labels', async () => {
+  const version = 'dpl_CredentialReceiptTest012345';
+  const receipt = (
+    labels: Parameters<typeof webCredentialIssuanceReceipt>[0]['labels'],
+    id: string
+  ) =>
+    webCredentialIssuanceReceipt({
+      environment: 'development',
+      labels,
+      time: '2026-12-01T00:00:00.000Z',
+      id,
+    });
+  const published = [
+    receipt(
+      {
+        producer: 'web',
+        route: 'device_auth_token',
+        version,
+        family: 'legacy',
+        kind: 'access',
+        flow: 'device_code',
+        change: 'created',
+      },
+      '11111111-1111-4111-8111-111111111111'
+    ),
+    receipt(
+      {
+        producer: 'web',
+        route: 'device_auth_token',
+        version,
+        family: 'legacy',
+        kind: 'refresh',
+        flow: 'device_code',
+        change: 'created',
+      },
+      '22222222-2222-4222-8222-222222222222'
+    ),
+    receipt(
+      {
+        producer: 'web',
+        route: 'device_auth_codes',
+        version,
+        family: 'legacy',
+        kind: 'access',
+        flow: 'device_code',
+        change: 'created',
+      },
+      '66666666-6666-4666-8666-666666666666'
+    ),
+    receipt(
+      {
+        producer: 'web',
+        route: 'native_token',
+        version,
+        family: 'legacy',
+        kind: 'access',
+        flow: 'native_sign_in',
+        change: 'created',
+      },
+      '33333333-3333-4333-8333-333333333333'
+    ),
+    receipt(
+      {
+        producer: 'web',
+        route: 'native_exchange',
+        version,
+        family: 'legacy',
+        kind: 'refresh',
+        flow: 'native_exchange',
+        change: 'created',
+      },
+      '44444444-4444-4444-8444-444444444444'
+    ),
+    receipt(
+      {
+        producer: 'web',
+        route: 'native_refresh',
+        version,
+        family: 'legacy',
+        kind: 'access',
+        flow: 'refresh_token',
+        change: 'validity_extended',
+      },
+      '55555555-5555-4555-8555-555555555555'
+    ),
+  ];
+  const encoded = await encodeAuditBatch({
+    schemaVersion: 1,
+    stream: WEB_STREAM,
+    fromSeq: 1,
+    toSeq: published.length,
+    events: published,
+  });
+  const decoded = await decodeAuditBatch(encoded);
+  expect(streamRefusal(decoded, WEB_QUEUE, 'local')).toBeNull();
+  expect(decoded.events.map(event => isCredentialIssuanceReceipt(event, 'web'))).toEqual([
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+  ]);
+  expect(decoded.events.every(event => !isCredentialIssuanceReceipt(event, 'uts'))).toBe(true);
+
+  const wrongActor: AuditEvent = {
+    ...published[0],
+    data: { ...published[0].data, actor: { kind: 'system', id: 'uts' } },
+  };
+  expect(isCredentialIssuanceReceipt(wrongActor, 'web')).toBe(false);
+  expect(streamRefusal({ ...decoded, events: [wrongActor] }, WEB_QUEUE, 'local')).toBe(
+    'invalid_credential_issuance_receipt'
+  );
+
+  const wrongFamily: AuditEvent = {
+    ...published[0],
+    data: {
+      ...published[0].data,
+      attributes: { ...published[0].data.attributes, family: 'uts' },
+    },
+  };
+  expect(isCredentialIssuanceReceipt(wrongFamily, 'web')).toBe(false);
+  expect(streamRefusal({ ...decoded, events: [wrongFamily] }, WEB_QUEUE, 'local')).toBe(
+    'invalid_credential_issuance_receipt'
+  );
+
+  const utsWithWebRoute: AuditEvent = {
+    ...published[0],
+    data: {
+      ...published[0].data,
+      actor: { kind: 'system', id: 'uts' },
+      attributes: { ...published[0].data.attributes, producer: 'uts' },
+    },
+  };
+  expect(isCredentialIssuanceReceipt(utsWithWebRoute, 'uts')).toBe(false);
+  expect(isCredentialIssuanceReceipt(utsWithWebRoute, 'web')).toBe(false);
+
+  const wrongEnvironment: AuditEvent = {
+    ...published[0],
+    source: 'kilo:credential-issuance:staging',
+  };
+  expect(streamRefusal({ ...decoded, events: [wrongEnvironment] }, WEB_QUEUE, 'local')).toBe(
+    'source_mismatch'
+  );
 });

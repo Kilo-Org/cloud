@@ -111,6 +111,7 @@ export async function serviceSenderHeaders(config: {
   variable: string;
   label: string;
   request: ServiceTokenRequest;
+  authorizationHeader?: string;
   legacyHeaders: () => Promise<Record<string, string>>;
 }): Promise<Record<string, string>> {
   const { sender } = config;
@@ -136,7 +137,7 @@ export async function serviceSenderHeaders(config: {
         console.error(`${config.label}: no STS token; request refused`, read.failure);
         throw new Error(`No STS service token for ${config.request.scope}; try again`);
       }
-      return { Authorization: `Bearer ${read.token}` };
+      return { [config.authorizationHeader ?? 'Authorization']: `Bearer ${read.token}` };
     }
   }
 }

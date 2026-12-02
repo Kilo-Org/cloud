@@ -5,6 +5,12 @@ import type {
   OrganizationSeatsPurchase,
 } from '@kilocode/db/schema';
 import {
+  enqueueSsoAuthority,
+  enqueueUserAuthorities,
+  membershipAuthorityEvent,
+  webAuthorityEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
   type OrganizationRole,
   type UserOrganizationWithSeats,
   type OrganizationMember,
@@ -38,6 +44,7 @@ import {
 } from '@kilocode/web-shared/lib/email-address';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { resolveEffectiveOrganizationSsoPolicy } from './organization-sso-policy';
+import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
 import {
   classifyOrganizationEntitlement,
   getOrganizationTrialEndDate,
@@ -346,6 +353,9 @@ export async function createOrganization(
       kilo_user_id: userId,
       role: 'owner',
     });
+    await enqueueUserAuthorities(tx, [
+      membershipAuthorityEvent(userId, org.id, 'owner', `user:${userId}`),
+    ]);
     return org;
   });
 
@@ -402,6 +412,14 @@ async function insertOrganizationMembership(
   // inserted.
   if (added) {
     await bumpOrganizationGroupPolicyRevision(tx, membership.organizationId, membership.userId);
+    await enqueueUserAuthorities(tx, [
+      membershipAuthorityEvent(
+        membership.userId,
+        membership.organizationId,
+        membership.role,
+        'system:membership-added'
+      ),
+    ]);
   }
   return added;
 }
@@ -542,6 +560,9 @@ export async function updateUserRoleInOrganization(
       );
 
     if (membershipUpdateResult.rowCount && membershipUpdateResult.rowCount > 0) {
+      await enqueueUserAuthorities(tx, [
+        membershipAuthorityEvent(userId, organizationId, role, 'system:membership-role'),
+      ]);
       return successResult({ updated: 'membership' as const });
     }
 
@@ -1319,11 +1340,22 @@ export async function markOrganizationAsDeleted(
 ): Promise<Organization['id'][]> {
   const execute = async (tx: DrizzleTransaction): Promise<Organization['id'][]> => {
     const [organization] = await tx
-      .select({ id: organizations.id })
+      .select({
+        id: organizations.id,
+        parent: organizations.parent_organization_id,
+        deletedAt: organizations.deleted_at,
+        domain: organizations.sso_domain,
+      })
       .from(organizations)
       .where(eq(organizations.id, organizationId))
       .for('update');
     if (!organization) return [];
+
+    // The soft delete removes the organization's own claim, if it records one,
+    // from the live authority set. A child's liveness is already serialized by
+    // this row lock, so a child with no domain needs no parent domain key: the
+    // delete moves no authority, only that child's own policy row.
+    await lockSsoDomainAuthorities(tx, [organization.domain]);
 
     const members = await tx
       .select({ id: organization_memberships.kilo_user_id })
@@ -1352,6 +1384,36 @@ export async function markOrganizationAsDeleted(
       .update(organizations)
       .set({ ...auto_deleted_at, anthropic_user_profile_id: null })
       .where(eq(organizations.id, organizationId));
+    if (webAuthorityEnabled() && !organization.deletedAt) {
+      const actor = 'system:organization-deleted';
+      const stranded = await tx
+        .select({
+          subject: organization_memberships.kilo_user_id,
+          organizationId: organization_memberships.organization_id,
+        })
+        .from(organization_memberships)
+        .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+        .where(
+          and(
+            eq(organizations.parent_organization_id, organizationId),
+            isNull(organizations.deleted_at)
+          )
+        );
+      await enqueueUserAuthorities(tx, [
+        ...members.map(member => membershipAuthorityEvent(member.id, organizationId, null, actor)),
+        ...stranded.map(row =>
+          membershipAuthorityEvent(row.subject, row.organizationId, null, actor)
+        ),
+      ]);
+      if (!organization.parent) {
+        await enqueueSsoAuthority(tx, organizationId, {
+          actor,
+          domain: organization.domain,
+          organizationDeleted: true,
+          released: true,
+        });
+      }
+    }
 
     return members.map(member => member.id);
   };

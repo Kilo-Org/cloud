@@ -20,7 +20,7 @@ import type { ScopeRegistry } from '../scopes/policy';
  *
  * Load rules, each failing the whole var:
  * - at most one policy per workload and bot account;
- * - every scope is registered, minted from a grant (not only by the broker exchange), needs no
+ * - every scope is registered, accepts bot mint (or is an eligible grant scope), needs no
  *   session (a bot token has no `sid`), needs no step-up, is not privileged, changes no
  *   credential, belongs to no staff list and is not a UTS account API scope.
  */
@@ -59,7 +59,7 @@ function botTokenPolicyProblems(
         problems.push(`${at}: a scope is not registered`);
       } else if (
         UTS_CREDENTIAL_SCOPES.includes(scope) ||
-        entry.issuance !== 'grant' ||
+        (entry.issuance !== 'grant' && entry.issuance !== 'bot_mint') ||
         entry.requiresSession ||
         entry.stepUp ||
         entry.privileged ||

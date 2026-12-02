@@ -651,6 +651,46 @@ export const kilocode_users = pgTable(
 
 export type User = typeof kilocode_users.$inferSelect;
 
+export const web_uts_authority_schema = pgSchema('web_uts_authority');
+
+export const uts_web_authority_versions = web_uts_authority_schema.table(
+  'uts_web_authority_versions',
+  {
+    stream: text().notNull(),
+    subject: text().notNull(),
+    source_version: bigint({ mode: 'number' }).notNull(),
+    workos_organization_id: text(),
+    deleted: boolean().notNull().default(false),
+  },
+  table => [primaryKey({ columns: [table.stream, table.subject] })]
+);
+
+export const uts_web_authority_outbox = web_uts_authority_schema.table(
+  'uts_web_authority_outbox',
+  {
+    operation_id: uuid().primaryKey(),
+    stream: text().notNull(),
+    subject: text().notNull(),
+    source_version: bigint({ mode: 'number' }).notNull(),
+    kind: text().notNull(),
+    body: jsonb().$type<Record<string, unknown>>().notNull(),
+    attempts: integer().notNull().default(0),
+    due_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+    lease_id: uuid(),
+    dead_reason: text(),
+  },
+  table => [
+    unique('uts_web_authority_outbox_stream_version').on(
+      table.stream,
+      table.subject,
+      table.source_version
+    ),
+    index('uts_web_authority_outbox_due_idx')
+      .on(table.due_at, table.operation_id)
+      .where(sql`${table.dead_reason} IS NULL`),
+  ]
+);
+
 /**
  * Durable control-plane state for an asynchronous user data export. Export
  * content is stored externally; this table intentionally stores only its
@@ -2687,6 +2727,7 @@ export const user_auth_provider = pgTable(
 
     display_name: text(),
     hosted_domain: text(),
+    uts_import_proof: jsonb(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   },
   table => [
@@ -2717,6 +2758,7 @@ export const pending_auth_links = pgTable(
     avatar_url: text().notNull(),
     display_name: text(),
     hosted_domain: text(),
+    uts_import_handoff_id: uuid(),
     email_code_allowed: boolean().notNull(),
     email_code_send_count: integer().default(0).notNull(),
     email_code_challenge_id: uuid(),
@@ -7200,6 +7242,9 @@ export const cloud_agent_worktrees = pgTable(
       .notNull()
       .default(sql`'[]'::jsonb`),
     deletion_manifest: jsonb().$type<unknown>(),
+    // The begin-only sole root that authorized this deletion, kept through the
+    // tombstone so a scoped replay can prove the same sole session.
+    deletion_sole_root_session_id: text(),
     deleted_session_ids: text()
       .array()
       .notNull()
@@ -7578,6 +7623,9 @@ export type CloudAgentFailureReason =
   | 'managed_provider_authentication'
   | 'managed_model_configuration'
   | 'model_catalog_unavailable'
+  | 'chatgpt_usage_limit'
+  | 'organization_unavailable'
+  | 'variant_unsupported'
   | 'provider_unavailable'
   | 'provider_disconnect'
   | 'gateway_unavailable'
@@ -7987,6 +8035,17 @@ export const device_auth_requests = pgTable(
 );
 
 export type DeviceAuthRequest = typeof device_auth_requests.$inferSelect;
+
+export const web_desktop_auth_schema = pgSchema('web_desktop_auth');
+
+export const desktop_poll_token_provenance = web_desktop_auth_schema.table(
+  'desktop_poll_token_provenance',
+  {
+    credential_hash: text().primaryKey(),
+    expires_at: timestamp({ withTimezone: true, mode: 'date' }).notNull(),
+  },
+  table => [index('IDX_desktop_poll_token_provenance_expires_at').on(table.expires_at)]
+);
 
 export const device_sessions = pgTable(
   'device_sessions',
@@ -13536,4 +13595,64 @@ export const uts_account_import_drain_state = web_uts_import_schema.table(
     next_dispatch_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
   table => [check('uts_import_drain_state_singleton_check', sql`${table.singleton}`)]
+);
+
+export const uts_auth_import_receipt_seq = web_uts_import_schema.sequence(
+  'uts_auth_import_receipt_seq'
+);
+
+export const uts_auth_import_handoffs = web_uts_import_schema.table(
+  'uts_auth_import_handoffs',
+  {
+    id: uuid().primaryKey(),
+    user_id: text(),
+    observation: jsonb(),
+    settlement: jsonb(),
+    settlement_attempted_at: timestamp({ withTimezone: true, mode: 'string' }),
+    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    cancelled: boolean().notNull().default(false),
+    receipt_provider: text().$type<AuthProviderId>(),
+    receipt_method: text(),
+    receipt_at: timestamp({ withTimezone: true, mode: 'string' }),
+    receipt_order: text(),
+    hold_until: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    index('IDX_uts_auth_import_handoffs_expiry').on(table.expires_at),
+    index('IDX_uts_auth_import_handoffs_settlement_sweep')
+      .on(sql`coalesce(${table.settlement_attempted_at}, ${table.expires_at})`, table.id)
+      .where(sql`${table.settlement} IS NOT NULL`),
+    index('IDX_uts_auth_import_handoffs_user').on(table.user_id),
+    index('IDX_uts_auth_import_handoffs_method').on(
+      table.receipt_provider,
+      table.receipt_method,
+      table.receipt_at
+    ),
+    foreignKey({
+      name: 'FK_uts_auth_import_handoffs_method',
+      columns: [table.receipt_provider, table.receipt_method],
+      foreignColumns: [user_auth_provider.provider, user_auth_provider.provider_account_id],
+    }).onDelete('cascade'),
+  ]
+);
+
+export const uts_mailbox_proof_corrections = web_uts_import_schema.table(
+  'uts_mailbox_proof_corrections',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    user_id: text().notNull(),
+    provider: text().notNull().$type<AuthProviderId>(),
+    provider_account_id: text().notNull(),
+    expected_verified_email: text().notNull(),
+    observed_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    index('IDX_uts_mailbox_proof_corrections_user').on(table.user_id),
+    index('IDX_uts_mailbox_proof_corrections_method').on(table.provider, table.provider_account_id),
+    foreignKey({
+      name: 'FK_uts_mailbox_proof_corrections_method',
+      columns: [table.provider, table.provider_account_id],
+      foreignColumns: [user_auth_provider.provider, user_auth_provider.provider_account_id],
+    }).onDelete('cascade'),
+  ]
 );

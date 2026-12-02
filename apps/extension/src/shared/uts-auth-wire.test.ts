@@ -1,31 +1,98 @@
-import { encodeBase64Url } from '@kilocode/uts-contracts';
+import {
+  KILO_EXTENSION_RELEASE_REDIRECT_URIS,
+  UTS_REFRESH_TOKEN_PREFIX,
+  encodeBase64Url,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { authorizationCode, authorize, generateDeviceKey } from './uts-auth-wire';
+import {
+  authorizationCode,
+  authorize,
+  generateDeviceKey,
+  mintProfileToken,
+  revokeGrant,
+} from './uts-auth-wire';
+import type { UtsTarget } from './uts-target';
+import { UTS_TARGETS } from './uts-target';
 
-const issuer = 'http://localhost:8800';
+const { dev, production } = UTS_TARGETS;
 const state = 'local-state';
 const code = 'A'.repeat(43);
 const chrome = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
 const firefox =
   'https://0123456789abcdef0123456789abcdef01234567.extensions.allizom.org/kilo-account';
-const params = new URLSearchParams({ code, iss: issuer, state });
+const release = KILO_EXTENSION_RELEASE_REDIRECT_URIS;
+const releaseChrome = release[0] ?? '';
+const params = new URLSearchParams({ code, iss: dev.issuer, state });
+const canonical = `${UTS_REFRESH_TOKEN_PREFIX}${'A'.repeat(65)}`;
+const subject = 'synthetic-browser-account';
 
-function matchingCallback({ url }: { url: string; interactive: boolean }): Promise<string> {
-  const authorization = new URL(url);
-  const returned = new URL(chrome);
-  returned.searchParams.set('state', String(authorization.searchParams.get('state')));
-  returned.searchParams.set('iss', issuer);
-  returned.searchParams.set('code', code);
-  return Promise.resolve(returned.href);
+function callbackFor(target: UtsTarget, redirect: string) {
+  return ({ url }: { url: string }): Promise<string> => {
+    const authorization = new URL(url);
+    const returned = new URL(redirect);
+    returned.searchParams.set('state', String(authorization.searchParams.get('state')));
+    returned.searchParams.set('iss', target.issuer);
+    returned.searchParams.set('code', code);
+    return Promise.resolve(returned.href);
+  };
+}
+
+async function authorizationUrl(target: UtsTarget, redirect: string) {
+  const launch = vi.fn(callbackFor(target, redirect));
+  const result = await authorize(
+    target,
+    { getRedirectURL: () => redirect, launchWebAuthFlow: launch },
+    await generateDeviceKey(),
+    new AbortController().signal
+  );
+  const sent = new URL(String(launch.mock.calls[0]?.[0].url));
+  return { launch, result, sent };
+}
+
+function accessToken(
+  target: UtsTarget,
+  environment = target.environment,
+  override: { aud?: string; env?: string; iss?: string; scope?: string } = {}
+): string {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    aud: 'kilo-api',
+    client_id: 'kilo-extension',
+    env: environment,
+    exp: now + 600,
+    iat: now,
+    iss: target.issuer,
+    jti: crypto.randomUUID(),
+    scope: 'kilo-api:profile.read',
+    sid: crypto.randomUUID(),
+    sub: subject,
+    ...override,
+  };
+  const payload = encodeBase64Url(new TextEncoder().encode(JSON.stringify(claims)));
+  return `header.${payload}.signature`;
+}
+
+function tokenBody(target: UtsTarget, withRefreshToken = false, jwt = accessToken(target)) {
+  const token = {
+    access_token: jwt,
+    expires_in: 600,
+    scope: 'kilo-api:profile.read',
+    token_type: 'Bearer',
+  };
+  return {
+    ...token,
+    issued_tokens: [{ ...token, audience: 'kilo-api' }],
+    ...(withRefreshToken ? { refresh_token: canonical, refresh_token_expires_in: 3600 } : {}),
+  };
 }
 
 describe('authorization response', () => {
   it('accepts a correlated Chrome callback', () => {
-    expect(authorizationCode(`${chrome}?${params}`, chrome, state)).toBe(code);
+    expect(authorizationCode(dev, `${chrome}?${params}`, chrome, state)).toBe(code);
   });
 
   it('accepts a correlated Firefox callback', () => {
-    expect(authorizationCode(`${firefox}?${params}`, firefox, state)).toBe(code);
+    expect(authorizationCode(dev, `${firefox}?${params}`, firefox, state)).toBe(code);
   });
 
   it('refuses wrong destinations, altered correlation and duplicate or ambiguous fields', () => {
@@ -33,22 +100,48 @@ describe('authorization response', () => {
       `${chrome}/?${params}`,
       `${chrome}?${params}#`,
       `${chrome}?${params}&state=${state}`,
-      `${chrome}?${params}&iss=${issuer}`,
+      `${chrome}?${params}&iss=${dev.issuer}`,
       `${chrome}?${params}&code=${code}`,
       `${chrome}?${params}&error=access_denied`,
-      `${chrome}?${new URLSearchParams({ code, iss: issuer, state: 'other' })}`,
+      `${chrome}?${new URLSearchParams({ code, iss: dev.issuer, state: 'other' })}`,
       `${chrome}?${new URLSearchParams({ code, iss: 'https://wrong.example', state })}`,
       `${chrome}?${new URLSearchParams({ code, state })}`,
       `https://foreign.example/kilo-account?${params}`,
     ]) {
-      expect(() => authorizationCode(callback, chrome, state)).toThrow('callback');
+      expect(() => authorizationCode(dev, callback, chrome, state)).toThrow('callback');
     }
   });
 
+  it('refuses a response from the other environment', () => {
+    const productionRedirect = releaseChrome;
+    const devResponseForProduction = new URLSearchParams({
+      code,
+      iss: production.issuer,
+      state,
+    });
+    expect(() =>
+      authorizationCode(dev, `${chrome}?${devResponseForProduction}`, chrome, state)
+    ).toThrow('callback');
+    const productionResponse = new URLSearchParams({ code, iss: production.issuer, state });
+    expect(
+      authorizationCode(
+        production,
+        `${productionRedirect}?${productionResponse}`,
+        productionRedirect,
+        state
+      )
+    ).toBe(code);
+    expect(() => authorizationCode(production, `${chrome}?${params}`, chrome, state)).toThrow(
+      'callback'
+    );
+  });
+
   it('acknowledges only a correlated denial', () => {
-    const denial = new URLSearchParams({ error: 'access_denied', iss: issuer, state });
-    expect(() => authorizationCode(`${chrome}?${denial}`, chrome, state)).toThrow('denied');
-    expect(() => authorizationCode(`${chrome}?${denial}`, chrome, 'different')).toThrow('callback');
+    const denial = new URLSearchParams({ error: 'access_denied', iss: dev.issuer, state });
+    expect(() => authorizationCode(dev, `${chrome}?${denial}`, chrome, state)).toThrow('denied');
+    expect(() => authorizationCode(dev, `${chrome}?${denial}`, chrome, 'different')).toThrow(
+      'callback'
+    );
   });
 });
 
@@ -59,22 +152,15 @@ describe('browser authorization', () => {
     await expect(crypto.subtle.exportKey('jwk', keys.privateKey)).rejects.toThrow(/extractable/u);
   });
 
-  it('launches S256 authorization bound to an extension-only key and one resource', async () => {
-    const keys = await generateDeviceKey();
-    const launchWebAuthFlow = vi.fn(matchingCallback);
-    const result = await authorize(
-      { getRedirectURL: () => chrome, launchWebAuthFlow },
-      keys,
-      new AbortController().signal
-    );
-    const sent = new URL(String(launchWebAuthFlow.mock.calls[0]?.[0].url));
+  it('launches S256 authorization bound to the development issuer and resource', async () => {
+    const { launch, result, sent } = await authorizationUrl(dev, chrome);
     const challenge = await crypto.subtle.digest(
       'SHA-256',
       new TextEncoder().encode(result.code_verifier)
     );
     const nonceMatcher: unknown = expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u);
-    expect(launchWebAuthFlow).toHaveBeenCalledWith({ interactive: true, url: sent.href });
-    expect(`${sent.origin}${sent.pathname}`).toBe(`${issuer}/authorize`);
+    expect(launch).toHaveBeenCalledWith({ interactive: true, url: sent.href });
+    expect(`${sent.origin}${sent.pathname}`).toBe(`${dev.issuer}/authorize`);
     expect(Object.fromEntries(sent.searchParams)).toStrictEqual({
       client_id: 'kilo-extension',
       code_challenge: encodeBase64Url(new Uint8Array(challenge)),
@@ -90,29 +176,123 @@ describe('browser authorization', () => {
     expect(result).toMatchObject({ code, redirect_uri: chrome });
   });
 
+  it('launches production authorization with the pinned issuer and resource', async () => {
+    const redirect = releaseChrome;
+    const { sent } = await authorizationUrl(production, redirect);
+    expect(`${sent.origin}${sent.pathname}`).toBe(`${production.issuer}/authorize`);
+    expect(sent.searchParams.get('redirect_uri')).toBe(redirect);
+    expect(sent.searchParams.get('resource')).toBe('https://app.kilo.ai');
+  });
+
+  it('refuses the other environment’s callback identity before launching a browser', async () => {
+    const launches = await Promise.all(
+      (
+        [
+          [dev, release[0]],
+          [dev, release[1]],
+          [production, chrome],
+          [production, firefox],
+          [production, 'https://evil.example/kilo-account'],
+        ] as const
+      ).map(async ([target, redirect]) => {
+        const launch = vi.fn<() => Promise<string>>();
+        await expect(
+          authorize(
+            target,
+            { getRedirectURL: () => String(redirect), launchWebAuthFlow: launch },
+            await generateDeviceKey(),
+            new AbortController().signal
+          )
+        ).rejects.toMatchObject({ reason: 'callback' });
+        return launch.mock.calls.length;
+      })
+    );
+    expect(launches).toStrictEqual([0, 0, 0, 0, 0]);
+  });
+
   it('reports browser cancellation', async () => {
-    const keys = await generateDeviceKey();
-    const launchWebAuthFlow = vi
-      .fn<() => Promise<string>>()
-      .mockRejectedValue(new Error('cancelled'));
+    const launch = vi.fn<() => Promise<string>>().mockRejectedValue(new Error('cancelled'));
     await expect(
       authorize(
-        { getRedirectURL: () => chrome, launchWebAuthFlow },
-        keys,
+        dev,
+        { getRedirectURL: () => chrome, launchWebAuthFlow: launch },
+        await generateDeviceKey(),
         new AbortController().signal
       )
     ).rejects.toMatchObject({ reason: 'browser' });
   });
 
   it('does not launch a browser window for an abandoned sign-in', async () => {
-    const keys = await generateDeviceKey();
-    const launchWebAuthFlow = vi.fn<() => Promise<string>>();
+    const launch = vi.fn<() => Promise<string>>();
     const flow = authorize(
-      { getRedirectURL: () => chrome, launchWebAuthFlow },
-      keys,
+      dev,
+      { getRedirectURL: () => chrome, launchWebAuthFlow: launch },
+      await generateDeviceKey(),
       AbortSignal.abort()
     );
     await expect(flow).rejects.toMatchObject({ name: 'AbortError' });
-    expect(launchWebAuthFlow).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+});
+
+function installIssuer() {
+  const requests: { body: URLSearchParams; url: string }[] = [];
+  const fetcher: typeof fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const body = new URLSearchParams(await request.text());
+    requests.push({ body, url: request.url });
+    if (new URL(request.url).pathname !== '/token') {
+      return new Response(null, { status: 200 });
+    }
+    const target = request.url === `${production.issuer}/token` ? production : dev;
+    return Response.json(tokenBody(target, body.get('grant_type') === 'authorization_code'));
+  };
+  vi.stubGlobal('fetch', fetcher);
+  return { requests };
+}
+
+describe('token exchange per environment', () => {
+  it('mints a development grant only at the development issuer', async () => {
+    const issuer = installIssuer();
+    const minted = await mintProfileToken(dev, await generateDeviceKey(), {
+      code,
+      code_verifier: 'v'.repeat(43),
+      grant_type: 'authorization_code',
+      redirect_uri: chrome,
+    });
+    expect(minted.account.subject).toBe(subject);
+    expect(issuer.requests.map(request => request.url)).toStrictEqual([`${dev.issuer}/token`]);
+    expect(issuer.requests[0]?.body.get('resource')).toBe(dev.resource);
+  });
+
+  it.each([
+    ['issuer', { iss: dev.issuer }],
+    ['environment', { env: dev.environment }],
+    ['audience', { aud: 'gateway', scope: 'gateway:profile.read' }],
+  ])('refuses a production grant whose %s claim names another target', async (_claim, override) => {
+    const jwt = accessToken(production, production.environment, override);
+    vi.stubGlobal('fetch', () => Promise.resolve(Response.json(tokenBody(production, false, jwt))));
+    await expect(
+      mintProfileToken(production, await generateDeviceKey(), {
+        grant_type: 'refresh_token',
+        refresh_token: canonical,
+      })
+    ).rejects.toMatchObject({ reason: 'issuer' });
+  });
+
+  it('refreshes and revokes against the target environment only', async () => {
+    const issuer = installIssuer();
+    await mintProfileToken(production, await generateDeviceKey(), {
+      grant_type: 'refresh_token',
+      refresh_token: canonical,
+    });
+    await revokeGrant(production, canonical);
+    await revokeGrant(dev, canonical);
+    expect(issuer.requests.map(request => request.url)).toStrictEqual([
+      `${production.issuer}/token`,
+      `${production.issuer}/revoke`,
+      `${dev.issuer}/revoke`,
+    ]);
+    expect(issuer.requests[0]?.body.get('resource')).toBe(production.resource);
   });
 });

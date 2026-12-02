@@ -69,9 +69,9 @@ export type UtsScopeEntry = {
    * How a token for it is minted. `grant`: from an authorization code, a refresh or a device
    * grant. `token_exchange`: only by the RFC 8693 broker exchange at `/token`, as a delegated token
    * whose `act` names the calling workload (design 5.9); `/authorize` and every grant mint refuse
-   * such a scope.
+   * such a scope. `bot_mint`: only through the STS-authenticated bot policy, never OAuth.
    */
-  issuance: 'grant' | 'token_exchange';
+  issuance: 'grant' | 'token_exchange' | 'bot_mint';
   /**
    * The `token_exchange` scopes that a token for this scope may be exchanged for. A consent to this
    * scope covers them: the consent row stores only this scope, and the exchange derives the
@@ -134,6 +134,11 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
  * or billing data. Minted only by the broker exchange, with `act` naming Kilo MCP.
  */
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
+/**
+ * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
+ * origin, and that service takes it on every chat read and write.
+ */
+export const KILO_CHAT_USE_SCOPE = 'kilo-chat:chat.use';
 /** Use the tools of the `pages-dev` deployment, the first-party Pages service. */
 export const PAGES_DEV_TOOLS_USE_SCOPE = 'pages-dev:tools.use';
 /**
@@ -152,6 +157,18 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
  * expansion is carried.
  */
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
+
+/** User operations on the auto-routing Worker, separate from its STS and Web API scopes. */
+export const AUTO_ROUTING_UTS_AUDIENCE = 'auto-routing';
+export const AUTO_ROUTING_UTS_SCOPES = {
+  decide: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.decide`,
+  evalPlan: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.eval-plan`,
+  evalCase: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.eval-case`,
+  evalResult: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.eval-result`,
+} as const;
+
+export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
+export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
 
 /** Scopes that change credentials. No PAT or bot key may carry one, so a PAT never makes a PAT. */
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
@@ -216,7 +233,16 @@ function firstPartyScope(
   };
 }
 
+function benchmarkCatalogScope(audience: string): UtsScopeEntry {
+  return {
+    ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: ['owner', 'member'] }),
+    issuance: 'bot_mint',
+  };
+}
+
 export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
+  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_GATEWAY_AUDIENCE),
+  [KILO_API_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_API_AUDIENCE),
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // The routes check that the caller is an owner or admin of the organization in the path.
   [UTS_BOT_KEYS_MANAGE_SCOPE]: ACCOUNT_API,
@@ -273,6 +299,19 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   'kilo-api:feedback.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
   'kilo-api:credits.redeem': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
+  // Only the CLI calls the Worker directly; Web CRUD and internal routing have separate paths.
+  [AUTO_ROUTING_UTS_SCOPES.decide]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
+  [AUTO_ROUTING_UTS_SCOPES.evalPlan]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
+  [AUTO_ROUTING_UTS_SCOPES.evalCase]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
+  [AUTO_ROUTING_UTS_SCOPES.evalResult]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
   // Phase 4 Batch B (2026-11-26): the caller's own sessions in session ingest. Each token comes
   // from a CLI or web grant, so it names its session in `sid`.
   'session-ingest:sessions.read': firstPartyScope('session-ingest', [CLI, BFF], {
@@ -288,6 +327,18 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
   }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
+  // The sandbox allocation offers one tenant is shown before saving a choice. The grant names
+  // that tenant: it is a preview read only, so it never reaches a build or a cost operation.
+  'cloud-agent-next:allocation-offers.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+    orgRoles: 'any',
+  }),
+  'cloud-agent-next:worktrees.delete-sole-session': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
@@ -334,7 +385,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
   }),
   // One chat credential serves the client's reads and writes.
-  'kilo-chat:chat.use': firstPartyScope('kilo-chat', [BFF], { requiresSession: true }),
+  [KILO_CHAT_USE_SCOPE]: firstPartyScope('kilo-chat', [BFF], { requiresSession: true }),
   // Pages (design 5.9): the `pages-dev` deployment's tools, for the web app's Pages exchange only.
   [PAGES_DEV_TOOLS_USE_SCOPE]: firstPartyScope('pages-dev', [BFF], {
     requiresSession: true,

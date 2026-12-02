@@ -269,6 +269,11 @@ describe('drizzle', () => {
 
     it('reads nothing at load, then fails the first use closed when STS fails', async () => {
       stsEnv();
+      Object.defineProperty(process.env, 'POSTGRES_URL', {
+        get(): never {
+          throw new Error('legacy primary database credential was read');
+        },
+      });
       const failure = new Error('STS denied the bundle request');
       const read = jest.fn(async (): Promise<string> => {
         throw failure;

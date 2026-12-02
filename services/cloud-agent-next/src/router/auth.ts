@@ -40,25 +40,40 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-// Auth middleware - validates customer token
-export const protectedProcedure = t.procedure.use(opts => {
-  if (opts.ctx.cloudAgentAuthority) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Cloud Agent authority only permits preparation',
-    });
-  }
-  if (!opts.ctx.userId || !opts.ctx.authToken) {
-    throw new TRPCError({
-      code: 'UNAUTHORIZED',
-      message: 'Authentication required',
-    });
-  }
+type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' | 'deleteWorktree';
 
-  return opts.next({
-    ctx: opts.ctx,
+function customerProcedure(utsPath?: UtsCustomerPath) {
+  return t.procedure.use(({ ctx, next, path }) => {
+    if (ctx.cloudAgentAuthority) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Cloud Agent authority only permits preparation',
+      });
+    }
+    const scopedUserId =
+      path === utsPath
+        ? utsPath === 'deleteWorktree'
+          ? ctx.utsSoleWorktreeDeleteUserId
+          : utsPath === 'getSandboxSelectionOptions'
+            ? ctx.utsAllocationOffersUserId
+            : ctx.utsSessionReaderUserId
+        : undefined;
+    if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
+      throw new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'Authentication required',
+      });
+    }
+    return next({ ctx });
   });
-});
+}
+
+export const protectedProcedure = customerProcedure();
+export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
+export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
+export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
+  'getSandboxSelectionOptions'
+);
 
 /**
  * Protected procedure that additionally accepts a Cloud Agent parent authority
@@ -66,7 +81,7 @@ export const protectedProcedure = t.procedure.use(opts => {
  * current canonical parent authorization, and the target child's lineage before
  * the handler runs.
  */
-function managedProcedure(utsPath?: 'getSession') {
+function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (ctx.cloudAgentAuthority) {
       await assertCloudAgentManagementRequest({
@@ -92,6 +107,8 @@ function managedProcedure(utsPath?: 'getSession') {
 
 export const cloudAgentManagedProcedure = managedProcedure();
 export const cloudAgentSessionReadProcedure = managedProcedure('getSession');
+export const cloudAgentPendingInteractionsReadProcedure =
+  managedProcedure('getPendingInteractions');
 
 export const cloudAgentAuthorityProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {

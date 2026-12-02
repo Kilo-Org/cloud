@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
+  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
 import { forwardClientEval } from './benchmark-origin';
 import type * as BenchmarkOrigin from './benchmark-origin';
+import { INTERNAL_TOKEN_WAIT_MS } from './internal-authorization';
 import type * as SecretsModule from './secrets';
 import type { AutoRoutingSecretName, AutoRoutingSecretsEnv } from './secrets';
 
@@ -199,14 +201,14 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     const startedAt = performance.now();
     await origin.fetchRoutingTableFromOrigin(env, 'efficient', ctx);
 
-    expect(performance.now() - startedAt).toBeLessThan(origin.ROUTING_TABLES_TOKEN_WAIT_MS);
+    expect(performance.now() - startedAt).toBeLessThan(INTERNAL_TOKEN_WAIT_MS);
     // The renewal starts behind the read, under `waitUntil`, and never answers.
     await vi.waitFor(() => expect(sts.mintTokens).toHaveBeenCalledTimes(2));
     expect(ctx.waitUntil).toHaveBeenCalled();
     expect(sentAuthorization(fetch, 1)).toBe('Bearer minted-token-1');
   });
 
-  it('stops waiting for a cold mint after ROUTING_TABLES_TOKEN_WAIT_MS and sends nothing', async () => {
+  it('stops waiting for a cold mint at the deadline and sends nothing', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { env, fetch, sts } = routingTablesEnv('sts');
     sts.mintTokens.mockImplementation(() => new Promise<MintResult>(() => {}));
@@ -214,7 +216,7 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
 
     const read = origin.fetchRoutingTableFromOrigin(env, 'efficient', ctx);
     const settled = expect(read).rejects.toThrow('token_deadline');
-    await vi.advanceTimersByTimeAsync(origin.ROUTING_TABLES_TOKEN_WAIT_MS);
+    await vi.advanceTimersByTimeAsync(INTERNAL_TOKEN_WAIT_MS);
     await settled;
 
     expect(ctx.waitUntil).toHaveBeenCalled();
@@ -251,11 +253,39 @@ describe('routing-table reads over BENCHMARK_SERVICE', () => {
     expect(readSecret).not.toHaveBeenCalled();
   });
 
-  it('keeps the internal secret on the client eval forward under sts', async () => {
+  it('keeps the client eval sender on legacy when only routing-table reads select STS', async () => {
     const { env, fetch, sts } = routingTablesEnv('sts');
     await origin.forwardClientEval(env, '/v1/eval/plan', { routerId: 'r' });
 
     expect(sts.mintTokens).not.toHaveBeenCalled();
     expect(sentAuthorization(fetch)).toBe('Bearer legacy-internal');
+  });
+
+  it('reuses the client eval token across requests without reading the legacy secret', async () => {
+    const { env, fetch, sts } = routingTablesEnv(undefined);
+    const selected = { ...env, BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'sts' };
+    const response = await origin.forwardClientEval(selected, '/v1/eval/plan', { routerId: 'r' });
+    expect(response.status).toBe(200);
+    await origin.forwardClientEval(selected, '/v1/eval/case', { routerId: 'r' });
+    expect(sts.mintTokens).toHaveBeenCalledTimes(1);
+    expect(sts.mintTokens).toHaveBeenCalledWith({
+      tokens: [STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL],
+    });
+    expect(fetch.mock.calls[0]?.[0]).toBe('https://auto-routing-benchmark/v1/eval/plan');
+    expect(fetch.mock.calls[1]?.[0]).toBe('https://auto-routing-benchmark/v1/eval/case');
+    expect(sentAuthorization(fetch)).toBe('Bearer minted-token-1');
+    expect(sentAuthorization(fetch, 1)).toBe('Bearer minted-token-1');
+    expect(readSecret).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing for an invalid client eval sender setting', async () => {
+    const { env, fetch, sts } = routingTablesEnv('sts');
+    const selected = { ...env, BENCHMARK_CLIENT_EVAL_SENDER_AUTH: 'invalid' };
+    await expect(origin.forwardClientEval(selected, '/v1/eval/plan', {})).rejects.toThrow(
+      'auth_misconfigured'
+    );
+    expect(fetch).not.toHaveBeenCalled();
+    expect(sts.mintTokens).not.toHaveBeenCalled();
+    expect(readSecret).not.toHaveBeenCalled();
   });
 });

@@ -6,6 +6,7 @@ import {
 import { PAID_CREDIT_EXPIRATION_EFFECTIVE_AT } from '@kilocode/web-shared/lib/config.server';
 import { getPaidCreditPolicyPresentation } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { enqueueUserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   assertUserCanBeSoftDeleted,
   checkAuthProviderUnlink,
@@ -1308,10 +1309,15 @@ export const userRouter = createTRPCRouter({
           })
           .where(eq(kilocode_users.id, ctx.user.id));
 
-        return revokeUserSessions(tx, ctx.user.id, {
+        const revoked = await revokeUserSessions(tx, ctx.user.id, {
           stepUp: 'api_key_reset',
           deviceSession: 'api_key_reset',
         });
+        await enqueueUserAuthority(tx, ctx.user.id, {
+          kind: 'revoke',
+          body: { actor: `user:${ctx.user.id}`, reason: 'account_reset' },
+        });
+        return revoked;
       });
 
       for (const sessionId of revokedSessionIds) {

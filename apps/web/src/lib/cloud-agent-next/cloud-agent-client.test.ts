@@ -23,7 +23,13 @@ import type {
 
 const mockCreateTRPCClient = jest.fn(() => ({}));
 const mockHttpLink =
-  jest.fn<(options: { url: string; headers: () => Record<string, string> }) => undefined>();
+  jest.fn<
+    (options: {
+      url: string;
+      headers: (input: { op: { path: string } }) => Promise<Record<string, string>>;
+      fetch: typeof fetch;
+    }) => undefined
+  >();
 const mockCaptureException = jest.fn();
 const mockGetWorktreeChanges =
   jest.fn<(input: { cloudAgentSessionId: string }) => Promise<unknown>>();
@@ -785,8 +791,11 @@ describe('createSkippedBalanceCheckCloudAgentNextClient', () => {
     expect(mockHttpLink).toHaveBeenCalledWith({
       url: 'http://cloud-agent-next/trpc',
       headers: expect.any(Function),
+      fetch: expect.any(Function),
     });
-    expect(await mockHttpLink.mock.calls[0]?.[0].headers()).toEqual({
+    expect(
+      await mockHttpLink.mock.calls[0]?.[0].headers({ op: { path: 'prepareSession' } })
+    ).toEqual({
       Authorization: `Bearer ${token}`,
       'x-skip-balance-check': 'true',
       'x-internal-api-key': 'test-secret',
@@ -1220,7 +1229,9 @@ describe('CloudAgentNextClient.deleteWorktree', () => {
         cleanup: 'complete',
       });
       expect(mutate).toHaveBeenCalledWith(input);
-      expect(await mockHttpLink.mock.calls[0]?.[0].headers()).toEqual({
+      expect(
+        await mockHttpLink.mock.calls[0]?.[0].headers({ op: { path: 'deleteWorktree' } })
+      ).toEqual({
         Authorization: 'Bearer auth-token',
         'x-internal-api-key': 'test-secret',
       });

@@ -115,6 +115,16 @@ export function retryAfterSeconds(at: number, now: number): number {
   return Math.max(1, Math.ceil((at - now) / 1000));
 }
 
+/** A source can attach a backoff hint to a rejection without coupling the port to its transport. */
+export function sourceRetryAfterMs(error: unknown): number | undefined {
+  if (!(error instanceof Error) || !('retryAfterSeconds' in error)) return undefined;
+  const seconds = error.retryAfterSeconds;
+  if (typeof seconds !== 'number' || !Number.isInteger(seconds) || seconds < 1 || seconds > 60) {
+    return undefined;
+  }
+  return seconds * 1000;
+}
+
 /**
  * The wait before the next call after `consecutive` failed ones: `baseMs`, doubled per further
  * failure, at most `capMs`.

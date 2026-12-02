@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
-import type {
-  CloudAgentWorktreeDeletionState,
-  CloudAgentWorktreeDeletionParams,
-  CloudAgentChildSessionLineage,
-  RecordCloudAgentWorktreeCleanupParams,
+import {
+  WORKTREE_MEMBERSHIP_CHANGED,
+  type CloudAgentWorktreeDeletionState,
+  type CloudAgentWorktreeDeletionParams,
+  type CloudAgentChildSessionLineage,
+  type RecordCloudAgentWorktreeCleanupParams,
 } from '@kilocode/session-ingest-contracts';
 import type { TRPCContext } from '../../types';
 import { router } from '../auth';
@@ -31,7 +33,7 @@ vi.mock('../../sandbox-control/stub', () => ({
 }));
 vi.mock('../../db/pg', () => ({ getPgDb: mocks.getDb }));
 
-const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
 const organizationId = '22222222-2222-4222-8222-222222222222';
 const userId = 'oauth/google:worktree-owner';
 const location = { sandboxId: 'usr-original-route', provider: 'cloudflare' as const };
@@ -615,18 +617,48 @@ describe('deleteWorktree authorization and completion', () => {
     expect(f.complete).not.toHaveBeenCalled();
   });
 
-  it('keeps a content deletion failure retryable and does not claim cleanup', async () => {
-    const f = fixture();
-    f.deleteContent.mockRejectedValueOnce(new Error('ingest unavailable'));
+  it.each([
+    ['57P01', '57P01'],
+    ['ECONNRESET', undefined],
+    [undefined, undefined],
+  ])(
+    'diagnoses pending content deletion with cause code %s without exposing error details',
+    async (code, sqlState) => {
+      const f = fixture();
+      const cause = Object.assign(new Error('database unavailable'), { code });
+      const error = new DrizzleQueryError(
+        'DELETE FROM example WHERE id = $1',
+        ['example-id'],
+        cause
+      );
+      f.deleteContent.mockRejectedValueOnce(error);
 
-    await expect(f.caller.deleteWorktree({ worktreeId })).rejects.toMatchObject({
-      code: 'INTERNAL_SERVER_ERROR',
-      cause: { error: 'WORKTREE_DELETION_PENDING', retryable: true },
-    });
-    expect(f.cleanup).not.toHaveBeenCalled();
-    expect(f.complete).not.toHaveBeenCalled();
-    expect(f.getState().manifest.sessions).toHaveLength(1);
-  });
+      await expect(f.caller.deleteWorktree({ worktreeId })).rejects.toMatchObject({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Worktree deletion is incomplete; retry the same worktree',
+        cause: { error: 'WORKTREE_DELETION_PENDING', retryable: true },
+      });
+      expect(mocks.diagnostic).toHaveBeenCalledWith(
+        'worktree_deletion',
+        expect.objectContaining({
+          phase: 'finished',
+          stage: 'content_deletion',
+          result: 'pending',
+          errorCode: 'WORKTREE_DELETION_PENDING',
+          errorClass: 'DrizzleQueryError',
+          sqlState,
+        }),
+        'warn'
+      );
+      const diagnostics = JSON.stringify(mocks.diagnostic.mock.calls);
+      for (const detail of [error.message, cause.message, error.query, ...error.params]) {
+        expect(diagnostics).not.toContain(detail);
+      }
+      expect(f.cleanup).not.toHaveBeenCalled();
+      expect(f.complete).not.toHaveBeenCalled();
+      expect(f.getState().manifest.sessions).toHaveLength(1);
+    }
+  );
 
   it('uses only the authenticated text owner and interprets omitted organization as personal', async () => {
     const f = fixture();
@@ -652,6 +684,46 @@ describe('deleteWorktree authorization and completion', () => {
       worktreeId,
       kiloUserId: userId,
       onlyIfSoleSessionId: kiloId(0),
+    });
+  });
+
+  it('only invokes the journal for a guarded personal request under the scoped owner', async () => {
+    const f = fixture();
+    const caller = router({ deleteWorktree }).createCaller({
+      ...f.ctx,
+      userId: '',
+      authToken: '',
+      utsSoleWorktreeDeleteUserId: userId,
+    });
+    await expect(caller.deleteWorktree({ worktreeId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(
+      caller.deleteWorktree({
+        worktreeId,
+        onlyIfSoleSessionId: kiloId(0),
+        kilocodeOrganizationId: organizationId,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(f.begin).not.toHaveBeenCalled();
+
+    const guarded = { worktreeId, onlyIfSoleSessionId: kiloId(0) };
+    f.begin.mockRejectedValueOnce(new Error(WORKTREE_MEMBERSHIP_CHANGED));
+    await expect(caller.deleteWorktree(guarded)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: WORKTREE_MEMBERSHIP_CHANGED,
+    });
+    expect(f.deleteContent).not.toHaveBeenCalled();
+
+    await expect(caller.deleteWorktree(guarded)).resolves.toEqual({
+      success: true,
+      deletedSessionIds: [kiloId(0)],
+      cleanup: 'complete',
+    });
+    expect(f.begin).toHaveBeenLastCalledWith({
+      ...guarded,
+      kiloUserId: userId,
+      requireSoleRootProof: true,
     });
   });
 

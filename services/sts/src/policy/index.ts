@@ -17,18 +17,22 @@ import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-cata
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
 import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
+import ciDeployKilocodeLandingPolicy from '../../policy/ci-deploy-kilocode-landing.yaml';
 import ciKiloAppChangelogHistoryPolicy from '../../policy/ci-kilo-app-changelog-history.yaml';
 import ciKiloAppReleaseNotesPolicy from '../../policy/ci-kilo-app-release-notes.yaml';
 import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
+import ciKiloDesktopBuildPolicy from '../../policy/ci-kilo-desktop-build.yaml';
+import ciKiloDesktopReleasePreviewPolicy from '../../policy/ci-kilo-desktop-release-preview.yaml';
+import ciKiloDesktopReleaseProductionPolicy from '../../policy/ci-kilo-desktop-release-production.yaml';
+import ciKiloDesktopSentryPreviewPolicy from '../../policy/ci-kilo-desktop-sentry-preview.yaml';
+import ciKiloDesktopSentryProductionPolicy from '../../policy/ci-kilo-desktop-sentry-production.yaml';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import ciKiloAppReleasePreflightPolicy from '../../policy/ci-kilo-app-release-preflight.yaml';
-import ciKiloclawDevPushPolicy from '../../policy/ci-kiloclaw-dev-push.yaml';
 import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
 import ciKilocodeAppKeyV2Policy from '../../policy/ci-kilocode-app-key-v2.yaml';
 import ciKilocodeCommunityPolicy from '../../policy/ci-kilocode-community.yaml';
 import ciKilocodeLandingReviewPolicy from '../../policy/ci-kilocode-landing-review.yaml';
 import ciKilocodeNotifyPolicy from '../../policy/ci-kilocode-notify.yaml';
-import ciKilocodeOpencodeWatchPolicy from '../../policy/ci-kilocode-opencode-watch.yaml';
 import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-jetbrains.yaml';
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
@@ -100,8 +104,12 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilo-app-release-preflight.yaml': ciKiloAppReleasePreflightPolicy,
   'ci-kilo-app-release-notes.yaml': ciKiloAppReleaseNotesPolicy,
   'ci-kilo-app-changelog-history.yaml': ciKiloAppChangelogHistoryPolicy,
+  'ci-kilo-desktop-build.yaml': ciKiloDesktopBuildPolicy,
+  'ci-kilo-desktop-release-preview.yaml': ciKiloDesktopReleasePreviewPolicy,
+  'ci-kilo-desktop-release-production.yaml': ciKiloDesktopReleaseProductionPolicy,
+  'ci-kilo-desktop-sentry-preview.yaml': ciKiloDesktopSentryPreviewPolicy,
+  'ci-kilo-desktop-sentry-production.yaml': ciKiloDesktopSentryProductionPolicy,
   'ci-auto-docs.yaml': ciAutoDocsPolicy,
-  'ci-kiloclaw-dev-push.yaml': ciKiloclawDevPushPolicy,
   'ci-db-migrate.yaml': ciDbMigratePolicy,
   'ci-db-migrate-staging.yaml': ciDbMigrateStagingPolicy,
   'ci-deploy-bouncer.yaml': ciDeployBouncerPolicy,
@@ -109,12 +117,12 @@ const sources: Record<PolicyFile, string> = {
   'ci-deploy-cloud-staging.yaml': ciDeployCloudStagingPolicy,
   'ci-deploy-cloud-runtime.yaml': ciDeployCloudRuntimePolicy,
   'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
+  'ci-deploy-kilocode-landing.yaml': ciDeployKilocodeLandingPolicy,
   'ci-kilocode-app-key.yaml': ciKilocodeAppKeyPolicy,
   'ci-kilocode-app-key-v2.yaml': ciKilocodeAppKeyV2Policy,
   'ci-kilocode-community.yaml': ciKilocodeCommunityPolicy,
   'ci-kilocode-landing-review.yaml': ciKilocodeLandingReviewPolicy,
   'ci-kilocode-notify.yaml': ciKilocodeNotifyPolicy,
-  'ci-kilocode-opencode-watch.yaml': ciKilocodeOpencodeWatchPolicy,
   'ci-kilocode-release-jetbrains.yaml': ciKilocodeReleaseJetbrainsPolicy,
   'ci-kilocode-release.yaml': ciKilocodeReleasePolicy,
   'ci-kilocode-scan-notify.yaml': ciKilocodeScanNotifyPolicy,

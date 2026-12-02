@@ -1452,7 +1452,7 @@ function bashScenario(args: string[], ctx: ScenarioContext): void {
   const id = `bash_${tag}`;
 
   if (hasToolResult(ctx.body, id)) {
-    const result =
+    const result: unknown =
       isRecord(ctx.body) && Array.isArray(ctx.body.messages)
         ? ctx.body.messages.find(
             message => isRecord(message) && message.role === 'tool' && message.tool_call_id === id

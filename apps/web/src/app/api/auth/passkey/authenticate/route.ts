@@ -26,6 +26,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
+import { recordAcceptedUtsAccountImport } from '@/lib/auth/uts-account-import';
 import {
   cookieValues,
   utsBrowserSessionEnvironment,
@@ -242,6 +243,12 @@ async function scopedPasskeyRequest(
           secure
         );
         published = response.ok;
+        if (published) {
+          await recordAcceptedUtsAccountImport(user.id, {
+            provider: 'passkey',
+            provider_account_id: user.id,
+          });
+        }
         return response;
       } finally {
         if (!published) await releaseBrowserAuthority(authority, body.receipt);

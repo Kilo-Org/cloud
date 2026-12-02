@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 import { stsStandIn } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
-it('starts the configured Worker entry in workerd', async () => {
+it('starts the production Worker in workerd with dual publish admission', async () => {
   const server = createTestHarness({
     workers: [
       {
@@ -23,6 +23,15 @@ it('starts the configured Worker entry in workerd', async () => {
     expect(response.status).toBe(405);
     expect(response.headers.get('Allow')).toBe('POST');
     expect((await fetch(new URL('/usage', url), { method: 'POST' })).status).toBe(401);
+    const metadata = await fetch(new URL('/.well-known/oauth-protected-resource', url));
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toEqual({
+      resource: 'https://usage-ingest.engineering-e11.workers.dev',
+      resource_name: 'Kilo usage ingest',
+      authorization_servers: ['https://sts.kiloapps.io'],
+      scopes_supported: ['usage-ingest:usage.publish'],
+      bearer_methods_supported: ['header'],
+    });
   } finally {
     await server.close();
   }

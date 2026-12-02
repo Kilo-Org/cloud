@@ -207,9 +207,6 @@ export const GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME = getEnvVariable(
 export const GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS = getEnvVariable(
   'GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS'
 );
-export const GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = getEnvVariable(
-  'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
-);
 
 // Bouncer: configurable signup and inference admission, plus payment and usage evidence. Bouncer
 // runs in production only, so a Vercel production deployment defaults to it and a Vercel preview
@@ -406,6 +403,9 @@ export const NOTIFICATIONS_SENDER_AUTH = getEnvVariable('NOTIFICATIONS_SENDER_AU
 // Session ingest worker (public share proxy)
 export const SESSION_INGEST_WORKER_URL = getEnvVariable('SESSION_INGEST_WORKER_URL') || '';
 export const SESSION_INGEST_SENDER_AUTH = getEnvVariable('SESSION_INGEST_SENDER_AUTH');
+export const SESSION_INGEST_WEB_ROUTES_SENDER_AUTH = getEnvVariable(
+  'SESSION_INGEST_WEB_ROUTES_SENDER_AUTH'
+);
 
 // Push-notifications worker (internal dispatch)
 export const NOTIFICATIONS_WORKER_URL = getEnvVariable('NOTIFICATIONS_WORKER_URL') || '';

@@ -50,6 +50,8 @@
     // The one `env` claim the STS canary verify route accepts; matches STS_URL's environment.
     "STS_ENVIRONMENT": "production",
     "WEB_STS_CANARY_URL": "https://app.kilo.ai/api/internal/sts-canary",
+    // Admit both credentials before either publisher switches. Keep the queue writer on legacy.
+    "USAGE_INGEST_PUBLISH_AUTH": "dual",
   },
   "queues": {
     "producers": [

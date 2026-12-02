@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   expiresAtMs: null as number | null,
   token: vi.fn(),
   refresh: vi.fn(),
+  hosted: false,
+  sessionSync: vi.fn(),
 }));
 vi.mock('@/lib/auth/auth-epoch', () => ({
   isCurrentAuthEpoch: (epoch: number) => epoch === mocks.epoch,
@@ -20,13 +22,23 @@ vi.mock('@/lib/auth/token-owner', () => ({
   getActiveToken: () => ({ expiresAtMs: mocks.expiresAtMs }),
   isSignOutTeardownActive: () => mocks.tearingDown,
 }));
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_USES_UTS() {
+    return mocks.hosted;
+  },
+}));
+vi.mock('@/lib/auth/uts-session-sync', () => ({
+  mobileSessionSyncCredential: mocks.sessionSync,
+}));
 
 beforeEach(() => {
   mocks.epoch = 1;
   mocks.tearingDown = false;
   mocks.expiresAtMs = null;
+  mocks.hosted = false;
   mocks.token.mockReset().mockResolvedValue('native-device-token');
   mocks.refresh.mockReset().mockResolvedValue({ kind: 'ok' });
+  mocks.sessionSync.mockReset().mockResolvedValue('session-sync-credential');
 });
 
 describe('native remote credential', () => {
@@ -80,5 +92,31 @@ describe('native remote credential', () => {
   it('refuses an absent credential', async () => {
     mocks.token.mockResolvedValueOnce(null);
     await expect(nativeRemoteCredential(1)).rejects.toThrow('requires sign-in');
+  });
+
+  it('sends the Session Sync token and no legacy credential when hosted sign-in is selected', async () => {
+    mocks.hosted = true;
+    mocks.expiresAtMs = Date.now() + 1000;
+    await expect(nativeRemoteCredential(1)).resolves.toBe('session-sync-credential');
+    expect(mocks.sessionSync).toHaveBeenCalledExactlyOnceWith(1);
+    expect(mocks.token).not.toHaveBeenCalled();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+  });
+
+  it('relays a Session Sync refusal instead of falling back to the legacy credential', async () => {
+    mocks.hosted = true;
+    mocks.sessionSync.mockRejectedValueOnce(new Error('resource_not_available'));
+    await expect(nativeRemoteCredential(1)).rejects.toThrow('resource_not_available');
+    expect(mocks.token).not.toHaveBeenCalled();
+  });
+
+  it('fences an account change while the hosted credential resolves', async () => {
+    mocks.hosted = true;
+    const pending = Promise.withResolvers<string>();
+    mocks.sessionSync.mockReturnValueOnce(pending.promise);
+    const request = nativeRemoteCredential(1);
+    mocks.epoch = 2;
+    pending.resolve('session-sync-credential');
+    await expect(request).rejects.toThrow('account changed');
   });
 });

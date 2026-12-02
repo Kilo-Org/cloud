@@ -3,6 +3,7 @@ import {
   MAX_AUTHORIZATION_LENGTH,
   createVerifier,
   failureResponse,
+  inspectBearerScope,
   type Route,
   type VerifyResult,
 } from '../src/index';
@@ -78,6 +79,24 @@ function table(cases: Case[]): void {
 }
 
 const uts: Partial<Route> = { issuer: 'uts' };
+
+describe('bearer scope inspection', () => {
+  it('binds the reused payload to the authorization bytes, not the hint object', async () => {
+    const authorized = bearer(await sign(h.sts, stsClaims()));
+    const other = bearer(await sign(h.sts, stsClaims({ scope: OTHER_SCOPE })));
+    const inspection = inspectBearerScope(authorized);
+    if (inspection === null) throw new Error('Expected a bearer inspection');
+    const route: Route = { issuer: 'sts', scope: SCOPE };
+
+    expect(inspection.scopeHint).toBe(SCOPE);
+    check(await h.verifier.verify(authorized, route, h.ctx, inspection), OK);
+    check(await h.verifier.verify(other, route, h.ctx, inspection), insufficient('scope_mismatch'));
+    check(
+      await h.verifier.verify(other, route, h.ctx, { scopeHint: SCOPE }),
+      insufficient('scope_mismatch')
+    );
+  });
+});
 
 describe('row 1: algorithm is EdDSA only, and the header names a kid', () => {
   table([

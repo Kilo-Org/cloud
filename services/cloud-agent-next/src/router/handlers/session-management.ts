@@ -14,6 +14,7 @@ import {
   internalApiProtectedProcedure,
   cloudAgentManagedProcedure,
   cloudAgentSessionReadProcedure,
+  cloudAgentPreparationReadProcedure,
 } from '../auth.js';
 import {
   sessionIdSchema,
@@ -801,16 +802,18 @@ export function createSessionManagementHandlers() {
       }),
 
     /** The preparation attempts a stream replay builds, so the first page can show them. */
-    getPreparationAttempts: protectedProcedure
+    getPreparationAttempts: cloudAgentPreparationReadProcedure
       .input(GetSessionInput)
       .query(async ({ input, ctx }) => {
         return withLogTags({ source: 'getPreparationAttempts' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
-          const { userId, env } = ctx;
+          const { env, utsSessionReaderUserId } = ctx;
+          const userId = utsSessionReaderUserId ?? ctx.userId;
           await requireCurrentSessionAccess({
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
           });
           const attempts: PreparationAttempt[] = await withDORetry(
             () => getSandboxSessionStub(env, userId, sessionId),

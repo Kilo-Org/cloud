@@ -231,7 +231,7 @@ export function signInPage(choices: SignInChoices): Response {
       choices.device === null
         ? ''
         : '<input type="hidden" id="email-device-code" name="device_code" value="">\n';
-    parts.push(`<form method="post" action="${UTS_EMAIL_START_PATH}">
+    parts.push(`<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-form">
 <input type="hidden" name="return_to" value="${returnTo}">
 ${deviceCode}<div class="field">
 <label for="email-address">Email address</label>
@@ -242,7 +242,7 @@ ${widget}<button type="submit">Email me a sign-in link and code</button>
   }
   if (choices.sso) {
     const ssoStyle = choices.email !== null ? ' class="button-outline"' : '';
-    parts.push(`<form method="post" action="${UTS_SSO_START_PATH}">
+    parts.push(`<form method="post" action="${UTS_SSO_START_PATH}" id="sso-form">
 <input type="hidden" name="return_to" value="${returnTo}">
 <div class="field">
 <label for="sso-email">Work email address</label>
@@ -355,7 +355,7 @@ export function deviceCodeEntryPage(message: string | null, handoff: string | nu
   return page(
     'Sign in on a device',
     message === null ? 'device-entry' : 'device-retry',
-    `${notice}<form method="post" action="${UTS_DEVICE_VERIFICATION_PATH}">
+    `${notice}<form method="post" action="${UTS_DEVICE_VERIFICATION_PATH}" id="device-code-form">
 <p id="linked-code-note" hidden>Check that this code matches the code on your device.</p>
 <input type="hidden" id="linked-code" name="linked_code" value="">
 <div class="field">
@@ -396,9 +396,9 @@ export function deviceApprovalPage(
     `<p class="notice notice-warning">Only approve this if you started the sign-in yourself and the code matches your device.</p>${linkNotice}
 <div class="account">
 <p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
-<form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}">
+<form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-out-form">
 <input type="hidden" name="approval_session" value="${escapedApprovalSession}">
-<button type="submit">Not you? Sign out</button>
+<button type="submit" id="device-sign-out">Not you? Sign out</button>
 </form>
 </div>
 <dl class="details">
@@ -409,7 +409,7 @@ export function deviceApprovalPage(
 <dt>Device</dt><dd>${escapeHtml(device.userAgent ?? 'unknown')}</dd>
 <dt>Access</dt><dd><ul>${scopes}</ul></dd>
 </dl>
-<div class="actions">
+<div class="actions" id="device-actions">
 ${approve}
 <button type="button" class="button-outline" id="device-deny">Deny</button>
 </div>`,
@@ -456,7 +456,7 @@ export function confirmAppPage(
     'confirm-app',
     `<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
 <p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p>
-${access}<form method="post">
+${access}<form method="post" id="confirm-app-form">
 <button type="submit" id="confirm-app">Continue</button>
 </form>`
   );
@@ -584,7 +584,7 @@ export function appsPage(
   const notice =
     message === null ? '' : `<p class="notice" role="status">${escapeHtml(message)}</p>\n`;
   const items = apps
-    .map(app => {
+    .map((app, index) => {
       const org =
         app.orgId === null ? '' : ` for organization <code>${escapeHtml(app.orgId)}</code>`;
       const lines = app.lines.map(line => `<li>${escapeHtml(line)}</li>`).join('');
@@ -592,7 +592,7 @@ export function appsPage(
 <p><strong>${escapeHtml(app.clientName)}</strong>${org}, allowed ${escapeHtml(app.grantedAt.toISOString())}</p>
 <p><code>${escapeHtml(app.clientId)}</code></p>
 <ul>${lines}</ul>
-<form method="post" action="${UTS_APPS_PAGE_PATH}">
+<form method="post" action="${UTS_APPS_PAGE_PATH}" id="withdraw-${index}">
 <input type="hidden" name="consent_id" value="${escapeHtml(app.consentId)}">
 <button type="submit">Withdraw access</button>
 </form>

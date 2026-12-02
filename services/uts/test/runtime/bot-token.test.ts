@@ -2,6 +2,8 @@ import { createExecutionContext } from 'cloudflare:test';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   BotTokenResponseSchema,
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
@@ -12,7 +14,11 @@ import {
 import { FEED_REFRESH_AFTER_MS, type JwksSource, createVerifier } from '@kilocode/verify';
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { type BotTokenPolicy, BotTokenPolicySchema } from '../../src/bot-token/policy';
+import {
+  type BotTokenPolicy,
+  BotTokenPolicySchema,
+  botTokenPolicies,
+} from '../../src/bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from '../../src/bot-token/route';
 import type { BotTokenAccess, BotTokenInput, BotTokenResult } from '../../src/bot-token/store';
 import { handleRequest } from '../../src/http';
@@ -166,6 +172,82 @@ describe('the bot-token mint', () => {
     expect(claims.exp - claims.iat).toBe(3600);
     expect(claims).not.toHaveProperty('sid');
     expect(claims).not.toHaveProperty('act');
+  });
+
+  it('mints for a per-organization product bot account the policy names exactly', async () => {
+    const account = `bot-webhook-${ORG}`;
+    const store = recordingStore();
+    const response = await handleBotTokenRequest(
+      mintRequest(
+        { account, audience: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+        await stsToken(WORKLOAD)
+      ),
+      deps({
+        mint: {
+          status: 'on',
+          policies: [{ ...policy, account }],
+          store: store.access,
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    const body = BotTokenResponseSchema.parse(await response.json());
+    expect(UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token)).sub).toBe(account);
+    expect(store.calls.map(call => call.accountId)).toEqual([account]);
+  });
+
+  it('serves the two Benchmark bot-only catalog policies but no inference', async () => {
+    const benchmark = 'auto-routing-benchmark';
+    const account = 'bot-internal-benchmark';
+    const scopes = [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE, KILO_API_BENCHMARK_CATALOG_SCOPE];
+    const configured = botTokenPolicies(
+      {
+        BOT_TOKEN_POLICIES: JSON.stringify([
+          { workload: benchmark, account, org: ORG, scopes, lifetimeSeconds: 600 },
+        ]),
+      },
+      utsScopeEntry
+    );
+    expect(configured.status).toBe('on');
+    if (configured.status !== 'on') throw new Error('Invalid fixture bot policy');
+    const store = recordingStore();
+    const route = deps({ mint: { ...configured, store: store.access } });
+    const token = await stsToken(benchmark);
+    for (const [audience, scope] of [
+      ['kilo-gateway', KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
+      ['kilo-api', KILO_API_BENCHMARK_CATALOG_SCOPE],
+    ] as const) {
+      const response = await handleBotTokenRequest(
+        mintRequest({ account, audience, scope }, token),
+        route
+      );
+      expect(response.status).toBe(200);
+      const body = BotTokenResponseSchema.parse(await response.json());
+      expect(body).toMatchObject({ audience, scope, expires_in: 600 });
+      expect(decodeJwt(body.access_token)).toMatchObject({
+        aud: audience,
+        scope,
+        sub: account,
+        org: ORG,
+        req: benchmark,
+        client_id: benchmark,
+        bot_user: true,
+      });
+    }
+    const inference = await handleBotTokenRequest(
+      mintRequest({ ...gatewayBody, account }, token),
+      route
+    );
+    expect(inference.status).toBe(400);
+    const otherWorkload = await handleBotTokenRequest(
+      mintRequest(
+        { account, audience: 'kilo-gateway', scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE },
+        await stsToken('web')
+      ),
+      route
+    );
+    expect(otherWorkload.status).toBe(403);
+    expect(store.calls).toHaveLength(2);
   });
 
   it('caps a scope that is not PAT-eligible at its registered lifetime', async () => {

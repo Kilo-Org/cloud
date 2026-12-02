@@ -1,9 +1,13 @@
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsers } from '@/lib/user/block';
+import {
+  enqueueUserAuthorities,
+  webAuthorityEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export type BulkBlockResponse = CustomResult<
   { updatedCount: number; alreadyBlockedCount: number; skippedCount: number },
@@ -100,21 +104,36 @@ export async function unblockBulkBlockedUsers(
     ? eq(kilocode_users.blocked_by_kilo_user_id, blockedByKiloUserId)
     : isNull(kilocode_users.blocked_by_kilo_user_id);
 
-  const rows = await db
-    .update(kilocode_users)
-    .set({
-      blocked_reason: null,
-      blocked_at: null,
-      blocked_by_kilo_user_id: null,
-    })
-    .where(
-      and(
-        eq(kilocode_users.blocked_reason, blocked_reason.trim()),
-        sql<boolean>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at})) = ${date}`,
-        blockedByCondition
+  const update = (executor: typeof db | DrizzleTransaction) =>
+    executor
+      .update(kilocode_users)
+      .set({
+        blocked_reason: null,
+        blocked_at: null,
+        blocked_by_kilo_user_id: null,
+      })
+      .where(
+        and(
+          eq(kilocode_users.blocked_reason, blocked_reason.trim()),
+          sql<boolean>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at})) = ${date}`,
+          blockedByCondition
+        )
       )
-    )
-    .returning({ id: kilocode_users.id });
+      .returning({ id: kilocode_users.id });
+  const rows = webAuthorityEnabled()
+    ? await db.transaction(async tx => {
+        const updated = await update(tx);
+        await enqueueUserAuthorities(
+          tx,
+          updated.map(({ id: subject }) => ({
+            kind: 'unblock',
+            subject,
+            body: { actor: 'system:bulk-unblock', reason: 'access_unblock' },
+          }))
+        );
+        return updated;
+      })
+    : await update(db);
 
   return { updatedCount: rows.length, unblockedUserIds: rows.map(row => row.id) };
 }

@@ -11,7 +11,5 @@ declare global {
      * sets it, so it is `legacy-only`.
      */
     EXECUTION_CALLBACK_CREDENTIAL_ACCEPT?: string;
-    /** The STS environment of accepted callback tokens; needed only by an STS accept mode. */
-    STS_ENVIRONMENT?: string;
   }
 }

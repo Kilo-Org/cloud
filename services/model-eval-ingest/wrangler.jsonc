@@ -31,6 +31,9 @@
     // STS bundle over the `STS` binding and never falls back; `development` (`env.dev`, which
     // local dev runs) reads the Secrets Store binding. Any other value refuses every read.
     "ENVIRONMENT": "production",
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://model-eval-ingest.engineering-e11.workers.dev",
   },
   "triggers": {
     "crons": ["*/15 * * * *"],

@@ -1,7 +1,9 @@
 import {
+  UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_TOKEN_PATH,
   UTS_PAT_PROBE_PATH,
+  UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -31,7 +33,14 @@ import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import type { SignInMailer } from './signin/email/mailer';
 import { handleGuidedInternalRequest } from './signin/guided-routes';
 import { mailSettingsFor } from './signin/providers/config';
+import {
+  BULK_HEARTBEAT_PATH,
+  BULK_READINESS_PATH,
+  bulkReadinessDeps,
+} from './subjects/bulk-readiness';
 import { subjectDeps } from './subjects/deps';
+import { organizationAuthorityHold } from './subjects/organization-authority-hold';
+import { importContinuityFor } from './subjects/import-continuity';
 import { handleInternalRequest } from './subjects/routes';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
@@ -179,7 +188,10 @@ export async function handleRequest(
 ): Promise<Response> {
   const config = readConfig(env);
   const { pathname } = new URL(request.url);
-  const mint = options ?? { ...DEPLOYED, ...deployedStsCallers(config, ctx) };
+  const mint = options ?? {
+    ...DEPLOYED,
+    ...deployedStsCallers(config, ctx, undefined, env.UTS_WEB_AUTHORITY_CALLERS === 'on'),
+  };
   if (pathname === MANAGER_JWKS_PATH) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
@@ -235,14 +247,31 @@ export async function handleRequest(
     );
     if (guided !== null) return guided;
   }
+  const importContinuity = importContinuityFor(env, config, secrets);
   const internal = await handleInternalRequest(request, pathname, {
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
     credentialRemovalEnabled: env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
+    authorityHoldEnabled: env.UTS_AUTHORITY_HOLD_MODE === 'on',
+    bulkRequested: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
+    readinessRequested:
+      env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on' ||
+      env.UTS_ORGANIZATION_AUTHORITY_HOLD_MODE === 'on',
+    organizationHold:
+      pathname === UTS_ORGANIZATION_AUTHORITY_HOLD_PATH
+        ? organizationAuthorityHold(env, ctx, config)
+        : undefined,
+    bulk:
+      pathname === UTS_ACCOUNT_IMPORT_PATH ||
+      pathname === BULK_READINESS_PATH ||
+      pathname === BULK_HEARTBEAT_PATH
+        ? bulkReadinessDeps(env, config, ctx, importContinuity)
+        : null,
     importSsoPolicyEnabled: env.UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE === 'on',
-    bulkImportEnabled: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
+    guidedReplayEnabled: config.guidedMigration !== undefined,
     serviceTokens: mint.serviceTokens,
     canary,
-    subjects: subjectDeps(env, ctx, config),
+    subjects: subjectDeps(env, ctx, config, importContinuity),
+    readImportContinuity: importContinuity.read,
   });
   if (internal !== null) return internal;
   const replica = env.IDENTITY_STORE_REPLICA;

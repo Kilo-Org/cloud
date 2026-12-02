@@ -4,6 +4,12 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+} from '@kilocode/uts-contracts';
+import {
   type BotTokenInput,
   type BotTokenStore,
   identityStoreBotTokens,
@@ -36,8 +42,8 @@ const ORG = randomUUID();
 const AuditRowSchema = z.object({ event_type: z.string(), event: z.unknown() });
 
 /** A bot account, an active member of `ORG` in `role` unless `role` is null. */
-async function insertBot(role: string | null = 'member'): Promise<string> {
-  const id = `bot-internal-test-${randomBytes(6).toString('hex')}`;
+async function insertBot(role: string | null = 'member', accountId?: string): Promise<string> {
+  const id = accountId ?? `bot-internal-test-${randomBytes(6).toString('hex')}`;
   await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
     id,
     `${randomBytes(4).toString('hex')}-internal-bot@example.com`,
@@ -100,6 +106,40 @@ describe('uts.mint_bot_token', () => {
         },
       });
     }
+  });
+
+  it.each([
+    [KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
+    [KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE],
+  ])(
+    'mints the %s benchmark catalog scope only for owners and members',
+    async (audience, scope) => {
+      for (const role of ['owner', 'member', 'admin', 'billing_manager']) {
+        const accountId = await insertBot(role);
+        const result = await store.mint(
+          input(accountId, { workload: 'auto-routing-benchmark', scope, lifetimeSeconds: 600 })
+        );
+        if (role === 'owner' || role === 'member') {
+          expect(result.outcome).toBe('issued');
+          const [row] = await auditRows(accountId);
+          expect(row.event.data.attributes).toMatchObject({
+            orgRole: role,
+            scopes: [scope],
+            audiences: [audience],
+          });
+        } else {
+          expect(result).toEqual({ outcome: 'membership_denied' });
+        }
+      }
+    }
+  );
+
+  it('issues for a per-organization product bot account as the webhook ingest creates it', async () => {
+    const accountId = await insertBot('member', `bot-webhook-${randomUUID()}`);
+    const result = await store.mint(input(accountId));
+    if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
+    const rows = await auditRows(accountId);
+    expect(rows.map(row => row.type)).toEqual(['ai.kilo.uts.bot_token.issued']);
   });
 
   it('refuses a blocked or missing account and writes bot_token.denied', async () => {
@@ -197,6 +237,7 @@ describe('uts.mint_bot_token', () => {
     expect(await sqlStateOf(call({ 4: 'Not A Scope' }))).toBe('22023');
     expect(await sqlStateOf(call({ 1: 'Bouncer Watch' }))).toBe('22023');
     expect(await sqlStateOf(call({ 2: 'oauth/test-human' }))).toBe('22023');
+    expect(await sqlStateOf(call({ 2: 'bot-webhook-not-a-uuid' }))).toBe('22023');
     expect(await sqlStateOf(call({ 3: null }))).toBe('22004');
     expect(await auditRows(accountId)).toEqual([]);
   });

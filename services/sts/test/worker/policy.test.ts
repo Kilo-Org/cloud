@@ -1,5 +1,6 @@
 import {
   STS_ENVIRONMENTS,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
@@ -13,7 +14,10 @@ import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { loadPolicies } from '../../src/policy/load';
 import { policyFor, policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
-import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
+import {
+  WEB_CUSTOM_STAGING_SECRET_NAMES,
+  WEB_PRODUCTION_SECRET_NAMES,
+} from '../../../../apps/web/src/production-secret-names';
 
 const REGISTRY = {
   gateway: { scopes: ['gateway:models.read', 'gateway:usage.write'] },
@@ -60,7 +64,13 @@ const DATABASE_URL_SECRETS = [
 
 /** Secrets shared by the web and ai-gateway policies in staging and production. */
 const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
-const WEB_STAGING_SECRETS = [...APP_SECRETS, 'UTS_KILO_WEB_CLIENT_KEY'];
+const WEB_CUSTOM_STAGING_SECRETS = [
+  ...APP_SECRETS,
+  'UTS_KILO_WEB_CLIENT_KEY',
+  ...WEB_CUSTOM_STAGING_SECRET_NAMES,
+];
+/** Staging STS serves the union of its Vercel targets; only the custom target grants the cohort key. */
+const WEB_STAGING_SECRETS = WEB_CUSTOM_STAGING_SECRETS;
 const WEB_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
   'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
@@ -148,6 +158,8 @@ const WEB_PRODUCTION_SECRETS = [
   'UPSTASH_REDIS_REST_TOKEN',
   'USER_DELETION_AUDIT_HMAC_KEY',
   'USER_DELETION_ENCRYPTION_KEY',
+  'UTS_BROWSER_COHORT_KEY',
+  'UTS_KILO_WEB_CLIENT_KEY',
   'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
   'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
   'WORKOS_API_KEY',
@@ -159,6 +171,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'o11y',
   'bouncer',
   'code-review',
+  'user-data-export',
   'session-ingest',
   'security-sync',
   'security-auto-analysis',
@@ -169,7 +182,9 @@ const WEB_PRODUCTION_AUDIENCES = [
   'auto-routing',
   'auto-routing-benchmark',
   'kilo-chat',
+  'cloud-agent-next',
   'uts',
+  'uts-feed',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -180,6 +195,8 @@ const WEB_PRODUCTION_SCOPES = [
   'code-review:review.status-read',
   'code-review:review.cancel',
   'code-review:review.retry-fresh',
+  'user-data-export:internal.dispatch',
+  'user-data-export:internal.download',
   'session-ingest:session-access.invalidate',
   'security-sync:manual-sync.enqueue',
   'security-sync:dismiss-finding.enqueue',
@@ -194,11 +211,23 @@ const WEB_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:admin.write',
   'auto-routing-benchmark:routing-tables.read',
   'kilo-chat:messages.post-as-user',
+  'cloud-agent-next:session.prepare',
+  'cloud-agent-next:session.cleanup',
+  'cloud-agent-next:balance.bypass',
+  'cloud-agent-next:code-review-billing.read',
+  'cloud-agent-next:container-billing.read',
+  'cloud-agent-next:byoc-enrollment.read',
+  'cloud-agent-next:byoc-runtime-identity.read',
+  'cloud-agent-next:byoc-snapshot-build.start',
+  'cloud-agent-next:byoc-snapshot-build.cleanup',
+  'cloud-agent-next:streams.close',
+  'cloud-agent-next:widget-approval-key.read',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts-feed:revocation.read',
 ];
 
-/** The shipped ai-gateway policy's audiences and scopes in production: Bouncer, then its C1 calls. */
+/** The shipped ai-gateway policy's audiences and scopes in production. */
 const GATEWAY_PRODUCTION_AUDIENCES = [
   'usage-ingest',
   'o11y',
@@ -208,6 +237,7 @@ const GATEWAY_PRODUCTION_AUDIENCES = [
   'auto-routing',
   'auto-routing-benchmark',
   'notifications',
+  'uts-feed',
 ];
 const GATEWAY_PRODUCTION_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
@@ -219,6 +249,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:routing-tables.read',
   'auto-routing-benchmark:case-inference',
   'notifications:low-balance.dispatch',
+  'uts-feed:revocation.read',
 ];
 const GATEWAY_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
@@ -1368,8 +1399,21 @@ secrets: [APP_TWO_SECRET]
       environmentGrants: {},
     });
     expect(policyFor('staging', 'ai-gateway')?.audiences).not.toContain('uts-feed');
-    expect(policyFor('production', 'ai-gateway')?.audiences).not.toContain('uts-feed');
   });
+
+  it.each([
+    ['staging', ['web']],
+    ['production', ['ai-gateway', 'web']],
+  ] as const)(
+    'grants the UTS feed read to exactly the expected workloads in %s',
+    (environment, expected) => {
+      const policies = policyIndex.forEnvironment(environment);
+      const audiences = policies.filter(policy => policy.audiences.includes('uts-feed'));
+      const scopes = policies.filter(policy => policy.scopes.includes('uts-feed:revocation.read'));
+      expect(audiences.map(policy => policy.workload).sort()).toEqual(expected);
+      expect(scopes.map(policy => policy.workload).sort()).toEqual(expected);
+    }
+  );
 });
 
 describe('dual-accept grants of the shipped policies', () => {
@@ -1425,6 +1469,31 @@ describe('dual-accept grants of the shipped policies', () => {
       WEB_PRODUCTION_SECRET_NAMES.toSorted()
     );
   });
+
+  it('grants the cohort key in production and only the staging custom target', () => {
+    expect(policyFor('production', 'web')?.secrets).toContain('UTS_BROWSER_COHORT_KEY');
+    expect(policyFor('production', 'web')?.secrets).toContain('UTS_KILO_WEB_CLIENT_KEY');
+    expect(
+      policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b')?.secrets
+    ).toEqual(WEB_CUSTOM_STAGING_SECRETS);
+    // The staging policy is its targets' union; the preview target grants nothing.
+    expect(policyFor('staging', 'web')?.secrets).toEqual(WEB_STAGING_SECRETS);
+    expect(policyIndex.get('staging', 'web', 'preview')).toBeNull();
+  });
+
+  it.each(
+    STS_ENVIRONMENTS.flatMap(environment =>
+      (['UTS_BROWSER_COHORT_KEY', 'UTS_KILO_WEB_CLIENT_KEY'] as const).map(
+        key => [key, environment] as const
+      )
+    )
+  )('grants %s to Web alone in %s', (key, environment) => {
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.secrets.includes(key))
+      .map(policy => policy.workload);
+    expect(holders).toEqual(['web']);
+  });
 });
 
 describe('database URL grants of the shipped policies (decision D67)', () => {
@@ -1449,13 +1518,13 @@ describe('database URL grants of the shipped policies (decision D67)', () => {
 
 describe('phase 2 C1 grants of the shipped policies', () => {
   /**
-   * Each phase 2 C1 scope and its senders (its docblock in scopes.ts). Every scope has one
-   * sender except auto-routing-benchmark:routing-tables.read, whose docblock names three.
+   * Each phase 2 C1 scope and its exact senders, as documented in scopes.ts.
    */
   const SENDERS: Readonly<Record<string, readonly string[]>> = {
     'web:compute-balance-alert.send': ['container-usage-meter'],
     'web:scim.sync': ['cloudflare-scim-sync'],
     'web:user-data-exports.ready': ['user-data-export'],
+    'web:security-notifications.dispatch': ['cloudflare-security-sync'],
     'web:security-notifications.lifecycle': ['security-auto-analysis'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
@@ -1475,10 +1544,24 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'security-auto-analysis:analysis.callback': ['cloud-agent-next'],
     'security-auto-analysis:remediation.callback': ['cloud-agent-next'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
+    'cloud-agent-next:session.prepare': ['kilo-code-review-worker', 'web'],
+    'cloud-agent-next:session.update': ['kilo-code-review-worker'],
+    'cloud-agent-next:session.cleanup': ['web'],
+    'cloud-agent-next:balance.bypass': ['kilo-code-review-worker', 'web'],
+    'cloud-agent-next:code-review-billing.read': ['web'],
+    'cloud-agent-next:container-billing.read': ['web'],
+    'cloud-agent-next:byoc-enrollment.read': ['web'],
+    'cloud-agent-next:byoc-runtime-identity.read': ['web'],
+    'cloud-agent-next:byoc-snapshot-build.start': ['web'],
+    'cloud-agent-next:byoc-snapshot-build.cleanup': ['web'],
+    'cloud-agent-next:streams.close': ['web'],
+    'cloud-agent-next:widget-approval-key.read': ['web'],
     'code-review:review.dispatch': ['web'],
     'code-review:review.status-read': ['web'],
     'code-review:review.cancel': ['web'],
     'code-review:review.retry-fresh': ['web'],
+    'user-data-export:internal.dispatch': ['web'],
+    'user-data-export:internal.download': ['web'],
     'session-ingest:session-access.invalidate': ['web'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
@@ -1496,12 +1579,16 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:admin.write': ['web'],
     'auto-routing-benchmark:routing-tables.read': ['ai-gateway', 'auto-routing', 'web'],
     'auto-routing-benchmark:case-inference': ['ai-gateway'],
+    'auto-routing-benchmark:client-eval.execute': ['auto-routing'],
+    'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
+    'web:bot-token.watch.mint': ['bouncer-watch'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
   const ACTIVATED = [
     'container-usage-meter',
     'cloudflare-scim-sync',
     'user-data-export',
+    'cloudflare-security-sync',
     'security-auto-analysis',
     'auto-routing-benchmark',
     'auto-routing',
@@ -1540,42 +1627,37 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
     'github-relay:migration-proxy.read': 'staging-only relay',
+    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope]: 'staging-only relay mint',
     [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
     'audit-relay:credential-issuance.publish': 'C4 receipt ingress; no mint grant until enrollment',
   };
-  /** Registered C1 scopes that no policy grants yet, each with the reason and what grants it. */
-  const CLOUD_AGENT_NEXT_UNGRANTED =
-    'registered for C1 rows 36/47; the web and kilo-code-review-worker grants land with the cloud-agent-next receiver (p4) and senders (p2); binding callers stay under held row 34';
+  /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
-    'web:security-notifications.dispatch':
-      'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
-    'cloud-agent-next:session.prepare': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:session.update': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:session.cleanup': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:balance.bypass': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:code-review-billing.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:container-billing.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-enrollment.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-runtime-identity.read': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-snapshot-build.start': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:byoc-snapshot-build.cleanup': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:streams.close': CLOUD_AGENT_NEXT_UNGRANTED,
-    'cloud-agent-next:widget-approval-key.read': CLOUD_AGENT_NEXT_UNGRANTED,
+    'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
+    'ai-attribution:admin.read': 'receiver contract only; the Web grant is separate',
+    'ai-attribution:admin.write': 'receiver contract only; the Web grant is separate',
+    'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
+    'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
   };
 
-  it('classifies every registered scope: a C1 grant, an ungranted C1 scope with a reason, or not C1', () => {
+  it('addresses Security Sync notification dispatch only to Web', () => {
+    expect(policyFor('production', 'cloudflare-security-sync')?.audiences).toEqual(['web']);
+  });
+
+  it('classifies every registered scope as a C1 grant, intentionally ungranted, or not C1', () => {
     const registered = Object.values(STS_SCOPE_REGISTRY).flatMap(entry => entry.scopes);
     const unclassified = registered.filter(
       scope =>
         !STS_RESERVED_SCOPES.includes(scope) &&
         !Object.hasOwn(SENDERS, scope) &&
-        !Object.hasOwn(UNGRANTED, scope) &&
-        !Object.hasOwn(NOT_C1, scope)
+        !Object.hasOwn(NOT_C1, scope) &&
+        !Object.hasOwn(UNGRANTED, scope)
     );
     expect(unclassified).toEqual([]);
-    const listed = [...Object.keys(SENDERS), ...Object.keys(UNGRANTED), ...Object.keys(NOT_C1)];
+    const listed = [...Object.keys(SENDERS), ...Object.keys(NOT_C1), ...Object.keys(UNGRANTED)];
     expect(listed.filter(scope => !registered.includes(scope))).toEqual([]);
     expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(SENDERS, scope))).toEqual([]);
+    expect(Object.keys(UNGRANTED).filter(scope => Object.hasOwn(NOT_C1, scope))).toEqual([]);
   });
 
   it.each(Object.keys(UNGRANTED))('grants the ungranted C1 scope %s to no policy', scope => {
@@ -1637,12 +1719,28 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   });
 });
 
+describe('MCP catalog token mint grants of the shipped policies', () => {
+  it.each(STS_ENVIRONMENTS)('grants the CI scope only to the catalog jobs in %s', environment => {
+    expect(
+      policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('web:mcp-catalog-token.mint'))
+        .map(policy => policy.workload)
+        .sort()
+    ).toEqual(
+      environment === 'production'
+        ? ['ci-cloud-catalog-merge', 'ci-kilo-app-changelog-history', 'ci-kilo-app-release-notes']
+        : []
+    );
+  });
+});
+
 describe('Bouncer Watch credentials', () => {
-  it('grants only the Watch Worker its production bot mint scope and replica URL, with no lease', () => {
-    const mintScope = 'uts:bot-token.mint';
+  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no lease', () => {
+    const mintScopes = ['uts:bot-token.mint', 'web:bot-token.watch.mint'];
     expect(policyFor('production', 'bouncer-watch')).toMatchObject({
-      audiences: ['uts'],
-      scopes: [mintScope],
+      audiences: ['uts', 'web'],
+      scopes: mintScopes,
       identity: { kind: 'worker-binding' },
       secrets: [
         'BOUNCER_WATCH_AXIOM_QUERY_TOKEN',
@@ -1655,11 +1753,13 @@ describe('Bouncer Watch credentials', () => {
     });
     expect(policyFor('staging', 'bouncer-watch')).toBeNull();
     for (const environment of STS_ENVIRONMENTS) {
-      const holders = policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes(mintScope))
-        .map(policy => policy.workload);
-      expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+      for (const scope of mintScopes) {
+        const holders = policyIndex
+          .forEnvironment(environment)
+          .filter(policy => policy.scopes.includes(scope))
+          .map(policy => policy.workload);
+        expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+      }
     }
   });
 });
@@ -1708,6 +1808,16 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       expect(staging?.audiences ?? []).not.toContain('uts');
       expect(staging?.scopes ?? []).not.toEqual(expect.arrayContaining(ACCOUNT_SCOPES));
     }
+  });
+});
+
+describe('GitHub relay installation mint', () => {
+  it.each(STS_ENVIRONMENTS)('grants only the staging migration proxy in %s', environment => {
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT.scope))
+      .map(policy => policy.workload);
+    expect(holders).toEqual(environment === 'staging' ? ['migration-proxy'] : []);
   });
 });
 

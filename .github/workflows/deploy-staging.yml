@@ -52,21 +52,45 @@ jobs:
       id-token: write
     uses: ./.github/workflows/decide-vercel-apps.yml
     with:
+      use_sts: ${{ vars.VERCEL_DECISION_SECRET_SOURCE == 'sts' }}
       target_environment: staging
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
-      VERCEL_APP_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
-      VERCEL_AI_GATEWAY_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}
+      VERCEL_APP_TOKEN: ${{ vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_TOKEN_APP || '' }}
+      VERCEL_AI_GATEWAY_TOKEN: ${{ vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_TOKEN_AI_GATEWAY || '' }}
 
-  # One checkout and one install gate both database checks: the startup probe
-  # runs first, so an unreachable database fails here before the migrations try
-  # the same connection.
-  db-gate:
+  # The selector reads the repository variable in a shell, where [ = ] is case-sensitive. GitHub
+  # expression equality folds case, so the switch is never compared in an if:; the one output is
+  # a nonsecret word. This job holds no secret and no OIDC token.
+  db-gate-selector:
     needs: check-changes
-    # Guard: this workflow_dispatch is reachable from a fork, and it deploys
-    # the web app to staging using repo secrets. Only the canonical repo may
-    # run it.
+    # Guard: this workflow_dispatch is reachable from a fork. Only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    outputs:
+      gate: ${{ steps.select.outputs.gate }}
+    steps:
+      - name: Select the database gate
+        id: select
+        env:
+          SWITCH: ${{ vars.STAGING_MIGRATION_PROXY_SWITCH }}
+        run: |
+          if [ "$SWITCH" = 'proxy' ]; then
+            echo 'gate=proxy' >> "$GITHUB_OUTPUT"
+          else
+            echo 'gate=legacy' >> "$GITHUB_OUTPUT"
+          fi
+
+  # The default path: the direct staging credential, the startup probe, then drizzle migrate. It
+  # holds no OIDC token and runs unless the selector chose the proxy.
+  db-gate-legacy:
+    needs: [check-changes, db-gate-selector]
+    # Guard: privileged workflow — only the canonical repo may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.db-gate-selector.outputs.gate != 'proxy'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     environment: staging
@@ -108,6 +132,78 @@ jobs:
       - name: Run Drizzle migrations
         run: NODE_ENV=production pnpm run drizzle migrate
 
+  # The opt-in path: the staging migration proxy attests this job's GitHub OIDC token against
+  # ci-db-migrate-staging. It holds no direct database secret and runs only when the selector
+  # chose the proxy.
+  db-gate-proxy:
+    needs: [check-changes, db-gate-selector]
+    # Guard: privileged workflow — only the canonical repo may run it.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.db-gate-selector.outputs.gate == 'proxy'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    # A run still going at the timeout continues on the proxy; the next deploy waits for it.
+    timeout-minutes: 15
+    environment: staging
+    # The only job in this workflow that mints a token for the migration proxy.
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      # The helper comes from this workflow's own revision; the selected target may predate it.
+      - name: Checkout migration proxy helper
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Apply migrations through the staging migration proxy
+        env:
+          MIGRATION_PROXY_URL: https://migration-proxy-staging.kiloapps.io
+          MIGRATION_PROXY_AUDIENCE: https://migration-proxy-staging.kiloapps.io
+          MIGRATION_PROXY_ENVIRONMENT: staging
+          TARGET_SHA: ${{ needs.check-changes.outputs.target_sha }}
+          MIGRATION_PROXY_BUDGET_SECONDS: '780'
+        run: bash scripts/migration-proxy-run.sh
+
+  # The single gate the downstream jobs need. It holds no secret and fails when the selected
+  # path failed or was cancelled; a skipped selector (nothing to deploy) passes, as the legacy
+  # gate did before.
+  db-gate:
+    needs: [db-gate-selector, db-gate-legacy, db-gate-proxy]
+    if: ${{ !cancelled() }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    steps:
+      - name: Check the selected database gate
+        env:
+          SELECTOR: ${{ needs.db-gate-selector.result }}
+          GATE: ${{ needs.db-gate-selector.outputs.gate }}
+          LEGACY: ${{ needs.db-gate-legacy.result }}
+          PROXY: ${{ needs.db-gate-proxy.result }}
+        run: |
+          if [ "$SELECTOR" = 'skipped' ]; then
+            echo 'the deployment gate did not run: nothing to deploy'
+            exit 0
+          fi
+          failed=0
+          case "$SELECTOR" in success) ;; *) failed=1 ;; esac
+          case "$LEGACY" in failure|cancelled) failed=1 ;; esac
+          case "$PROXY" in failure|cancelled) failed=1 ;; esac
+          if [ "$GATE" = 'proxy' ]; then
+            [ "$PROXY" = 'success' ] || failed=1
+          else
+            [ "$LEGACY" = 'success' ] || failed=1
+          fi
+          if [ "$failed" != '0' ]; then
+            echo "::error::the selected database gate did not succeed"
+            exit 1
+          fi
+
   # The Vercel CLI for both calls below, installed once without id-token.
   vercel-cli:
     needs: check-changes
@@ -148,6 +244,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
+      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE_STAGING == 'sts' && github.ref == 'refs/heads/main' }}
       target_environment: staging
       vercel_project: app
       vercel_project_id_var: VERCEL_PROJECT_ID_APP
@@ -155,7 +252,7 @@ jobs:
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
-      VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
+      VERCEL_PROJECT_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE_STAGING != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN_APP || '' }}
 
   deploy-ai-gateway:
     needs: [check-changes, decide-apps, vercel-cli]
@@ -172,6 +269,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
+      use_sts: ${{ vars.VERCEL_CI_SECRET_SOURCE_STAGING == 'sts' && github.ref == 'refs/heads/main' }}
       target_environment: staging
       vercel_project: ai-gateway
       vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY
@@ -179,7 +277,7 @@ jobs:
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
-      VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}
+      VERCEL_PROJECT_TOKEN: ${{ (vars.VERCEL_CI_SECRET_SOURCE_STAGING != 'sts' || github.ref != 'refs/heads/main') && secrets.VERCEL_TOKEN_AI_GATEWAY || '' }}
 
   # Worker change detection reads only the SHAs check-changes publishes, so this
   # call runs beside the Vercel staging deploys instead of after them: the matrix
@@ -206,9 +304,17 @@ jobs:
   # requires every one of the three.
   deploy-workers:
     needs: [check-changes, db-gate, detect-workers]
-    # Guard: this workflow_dispatch is reachable from a fork, and the reusable
-    # workflow inherits repo secrets. Only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    # Guard: only the canonical repo may run this deploy or use its rollback token. A skipped
+    # arm of the split gate must not skip this job through the join (actions/runner#2205), so
+    # every needed result is named, as production already does.
+    if: >-
+      ${{
+        github.repository == 'Kilo-Org/cloud' &&
+        !cancelled() &&
+        needs.check-changes.outputs.should_deploy == 'true' &&
+        needs.detect-workers.result == 'success' &&
+        needs.db-gate.result == 'success'
+      }}
     # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
     # tokens name deploy-workers.yml, so they match the ci-deploy-cloud-staging policy and never
     # this workflow's trigger-only ci-db-migrate-staging.
@@ -223,7 +329,21 @@ jobs:
       deploy_cloud_agent_after_session_ingest: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest }}
       deploy_uts_feed_after_uts: ${{ needs.detect-workers.outputs.deploy-uts-feed-after-uts }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
-    secrets: inherit
+    secrets:
+      CLOUDFLARE_API_TOKEN: >-
+        ${{ (vars.DEPLOY_TOKEN_SOURCE_STAGING || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
+        ((needs.detect-workers.outputs.matrix != '' && needs.detect-workers.outputs.matrix != '[]') ||
+        needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest == 'true' ||
+        needs.detect-workers.outputs.deploy-uts-feed-after-uts == 'true') && secrets.CLOUDFLARE_API_TOKEN || '' }}
+      CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID: >-
+        ${{ (vars.DEPLOY_TOKEN_SOURCE_STAGING || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
+        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') && secrets.CLOUD_AGENT_RUNTIME_R2_ACCESS_KEY_ID || '' }}
+      CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY: >-
+        ${{ (vars.DEPLOY_TOKEN_SOURCE_STAGING || vars.DEPLOY_TOKEN_SOURCE) != 'sts' &&
+        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') && secrets.CLOUD_AGENT_RUNTIME_R2_SECRET_ACCESS_KEY || '' }}
+      SENTRY_AUTH_TOKEN: >-
+        ${{ (vars.SENTRY_CI_SECRET_SOURCE_STAGING != 'sts' || github.ref != 'refs/heads/main') &&
+        contains(needs.detect-workers.outputs.matrix, '"services/cloud-agent-next"') && secrets.SENTRY_AUTH_TOKEN || '' }}
 
   record-deployment:
     needs: [check-changes, decide-apps, db-gate, deploy-app, deploy-ai-gateway, deploy-workers]

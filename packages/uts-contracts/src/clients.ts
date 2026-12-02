@@ -55,9 +55,29 @@ const extensionRedirect = new RegExp(
   'u'
 );
 
-/** The browser-owned callback shape. Admission also requires an exact registered URI. */
+/** True when `uri` is the callback shape of a browser-owned extension redirect. */
 export function isKiloExtensionRedirect(uri: string): boolean {
   return extensionRedirect.test(uri) && new URL(uri).href === uri;
+}
+
+/**
+ * The released `kilo-extension` builds (design 5.5). The Chrome item's ID comes from the published
+ * package key and the Firefox callback from the signed AMO artifact, both read back from the
+ * artifacts themselves: neither is inferred from a build path or the add-on GUID. A development
+ * run enrolls the local opt-in build's own read-back callback instead (`UTS_EXTENSION_REDIRECT_URIS`).
+ */
+export const KILO_EXTENSION_RELEASE_CHROME_ID = 'fpihhpdjnlhjpefblefklcegfmnmbmib';
+export const KILO_EXTENSION_RELEASE_FIREFOX_ID = 'browser-agent@kilo.ai';
+
+/** The exact callbacks the two released builds receive. */
+export const KILO_EXTENSION_RELEASE_REDIRECT_URIS: readonly string[] = [
+  `https://${KILO_EXTENSION_RELEASE_CHROME_ID}.chromiumapp.org/${KILO_EXTENSION_CALLBACK_PATH}`,
+  `https://aa52b06c217a8f9c076b8847f49ce11bed4f885a.extensions.allizom.org/${KILO_EXTENSION_CALLBACK_PATH}`,
+];
+
+/** True when `uri` is a released build's callback, which only a hosted environment registers. */
+export function isKiloExtensionReleaseRedirect(uri: string): boolean {
+  return KILO_EXTENSION_RELEASE_REDIRECT_URIS.includes(uri);
 }
 
 /** Where the web BFF receives the authorization code, on its own origin. */

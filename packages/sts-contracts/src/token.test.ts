@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
+  STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
@@ -28,6 +30,7 @@ import {
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
@@ -45,14 +48,19 @@ import {
   STS_SECURITY_AUTO_ANALYSIS_REMEDIATION_CALLBACK,
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
+  STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
+  STS_USER_DATA_EXPORT_DISPATCH,
+  STS_USER_DATA_EXPORT_DOWNLOAD,
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
   STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
+  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_BOT_SESSION_CALLBACK,
   STS_WEB_BYOC_CREDENTIALS_READ,
   STS_WEB_BYOC_CREDENTIALS_WRITE,
@@ -72,6 +80,7 @@ import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
   STS_WEB_USER_DATA_EXPORT_READY,
+  STS_WEB_WATCH_BOT_TOKEN_MINT,
   isRegisteredStsScope,
   stsScopeRegistryProblems,
   type StsScopeRegistry,
@@ -248,6 +257,8 @@ describe('STS scope registry', () => {
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
+          'web:bot-token.watch.mint',
+          'web:bot-token.benchmark.mint',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -270,11 +281,18 @@ describe('STS scope registry', () => {
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
       o11y: { scopes: ['o11y:api-metrics.write', 'o11y:alerting.read', 'o11y:alerting.write'] },
+      'ai-attribution': {
+        scopes: ['ai-attribution:admin.read', 'ai-attribution:admin.write'],
+      },
       'security-sync': {
         scopes: ['security-sync:manual-sync.enqueue', 'security-sync:dismiss-finding.enqueue'],
       },
       'github-relay': {
-        scopes: ['github-relay:migration-proxy.read', 'github-relay:migration-proxy.mint-proof'],
+        scopes: [
+          'github-relay:migration-proxy.read',
+          'github-relay:migration-proxy.mint',
+          'github-relay:migration-proxy.mint-proof',
+        ],
       },
       bouncer: {
         scopes: [
@@ -302,7 +320,16 @@ describe('STS scope registry', () => {
           'code-review:review.retry-fresh',
         ],
       },
-      'session-ingest': { scopes: ['session-ingest:session-access.invalidate'] },
+      'user-data-export': {
+        scopes: ['user-data-export:internal.dispatch', 'user-data-export:internal.download'],
+      },
+      'session-ingest': {
+        scopes: [
+          'session-ingest:session-access.invalidate',
+          'session-ingest:active-sessions.read',
+          'session-ingest:session-rename.notify',
+        ],
+      },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
       'session-sync': { scopes: ['session-sync:internal.call'] },
       notifications: {
@@ -312,12 +339,14 @@ describe('STS scope registry', () => {
       'auto-routing': {
         scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
       },
+      'ai-gateway': { scopes: ['ai-gateway:auto-routing.denied-models.read'] },
       'auto-routing-benchmark': {
         scopes: [
           'auto-routing-benchmark:routing-tables.read',
           'auto-routing-benchmark:admin.read',
           'auto-routing-benchmark:admin.write',
           'auto-routing-benchmark:case-inference',
+          'auto-routing-benchmark:client-eval.execute',
         ],
       },
       'cloud-agent-next': {
@@ -356,6 +385,10 @@ describe('STS scope registry', () => {
     expect(isRegisteredStsScope('web', 'bouncer:decide')).toBe(false);
     expect(isRegisteredStsScope('web', 'code-review:review.dispatch')).toBe(false);
     expect(isRegisteredStsScope('code-review', 'web:code-review.status-callback')).toBe(false);
+    expect(isRegisteredStsScope('web', 'user-data-export:internal.dispatch')).toBe(false);
+    expect(isRegisteredStsScope('user-data-export', 'user-data-export:exports.dispatch')).toBe(
+      false
+    );
     // UTS's user scopes under the session-ingest audience are not STS scopes.
     expect(isRegisteredStsScope('session-ingest', 'session-ingest:sessions.read')).toBe(false);
     expect(isRegisteredStsScope('web', 'community-contributions-dashboard:opencode.sync')).toBe(
@@ -394,6 +427,7 @@ describe('STS scope registry', () => {
     ['security-sync:dismiss-finding.enqueue', 'security-sync', STS_SECURITY_SYNC_DISMISS_FINDING],
     ['web:security-notifications.dispatch', 'web', STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH],
     ['github-relay:migration-proxy.read', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_READ],
+    ['github-relay:migration-proxy.mint', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_MINT],
     [
       'github-relay:migration-proxy.mint-proof',
       'github-relay',
@@ -449,10 +483,22 @@ describe('STS scope registry', () => {
     ['code-review:review.status-read', 'code-review', STS_CODE_REVIEW_STATUS_READ],
     ['code-review:review.cancel', 'code-review', STS_CODE_REVIEW_CANCEL],
     ['code-review:review.retry-fresh', 'code-review', STS_CODE_REVIEW_RETRY_FRESH],
+    ['user-data-export:internal.dispatch', 'user-data-export', STS_USER_DATA_EXPORT_DISPATCH],
+    ['user-data-export:internal.download', 'user-data-export', STS_USER_DATA_EXPORT_DOWNLOAD],
     [
       'session-ingest:session-access.invalidate',
       'session-ingest',
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+    ],
+    [
+      'session-ingest:active-sessions.read',
+      'session-ingest',
+      STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
+    ],
+    [
+      'session-ingest:session-rename.notify',
+      'session-ingest',
+      STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
     ],
     [
       'security-auto-analysis:internal.call',
@@ -492,7 +538,19 @@ describe('STS scope registry', () => {
       'auto-routing-benchmark',
       STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
     ],
+    [
+      'ai-gateway:auto-routing.denied-models.read',
+      'ai-gateway',
+      STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+    ],
+    [
+      'auto-routing-benchmark:client-eval.execute',
+      'auto-routing-benchmark',
+      STS_AUTO_ROUTING_BENCHMARK_CLIENT_EVAL,
+    ],
     ['web:mcp-catalog-token.mint', 'web', STS_WEB_MCP_CATALOG_TOKEN_MINT],
+    ['web:bot-token.watch.mint', 'web', STS_WEB_WATCH_BOT_TOKEN_MINT],
+    ['web:bot-token.benchmark.mint', 'web', STS_WEB_BENCHMARK_BOT_TOKEN_MINT],
     [
       'community-contributions-dashboard:opencode.sync',
       'community-contributions-dashboard',

@@ -40,6 +40,12 @@ export const adminUtsAccountRouter = createTRPCRouter({
           message: 'Could not read the Web account snapshot.',
         });
       }
+      if (source.outcome === 'temporarily_unavailable') {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Could not verify the current UTS provider registration. Retry the import.',
+        });
+      }
       if (source.outcome !== 'snapshot') {
         throw new TRPCError({
           code: 'PRECONDITION_FAILED',

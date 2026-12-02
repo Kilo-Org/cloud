@@ -5,7 +5,11 @@ import type { UtsAuthFailure } from '@/src/shared/uts-auth-wire';
 import { sessionChanges } from '@/src/shared/uts-session-store';
 import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session';
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
+import { extensionUtsTarget } from '@/src/shared/uts-target';
 import { Shell, ShellHeader } from './auth-shell';
+
+// This entrypoint loads only when the build selected a UTS target; the selection never changes here.
+const target = extensionUtsTarget();
 
 type Operation = 'checking' | 'authorizing' | 'signingOut';
 type Phase = UtsSessionStatus | { kind: Operation };
@@ -25,13 +29,13 @@ async function operate(kind: Operation, signal: AbortSignal): Promise<UtsSession
   try {
     switch (kind) {
       case 'checking': {
-        return await checkUtsSession(signal);
+        return await checkUtsSession(target, signal);
       }
       case 'authorizing': {
-        return await signInUts(browser.identity, signal);
+        return await signInUts(target, browser.identity, signal);
       }
       case 'signingOut': {
-        return await signOutUts();
+        return await signOutUts(target);
       }
     }
   } catch {
@@ -147,7 +151,7 @@ export function UtsApp(): JSX.Element {
 
   useEffect(() => {
     mounted.current = true;
-    const changes = sessionChanges();
+    const changes = sessionChanges(target.environment);
     const recheck = () => {
       run('checking', true);
     };

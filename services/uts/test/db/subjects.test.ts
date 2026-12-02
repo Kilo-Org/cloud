@@ -420,6 +420,49 @@ describe('credential removal authority', () => {
     ]);
   });
 
+  it('matches an imported OpenAI method by the exact Web key carried as its legacy alias', async () => {
+    const exact = 'https://auth.openai.com#openai-fixture';
+    const stripped = identity('openai', 'openai-fixture');
+    const base = importRequest({ source_version: 2 });
+    const request = {
+      ...base,
+      verified_identities: [...base.verified_identities, imported(stripped, exact)],
+    };
+    const id = request.app_user_id;
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    // Web removes the key it stored. The import stamped that exact key as the method's
+    // provenance, so the removal deletes the method.
+    expect(await removal(id, identity('openai', exact), 3)).toMatchObject({ outcome: 'applied' });
+    expect(
+      (
+        await owner.query(
+          `SELECT provider_subject FROM uts.sign_in_methods WHERE account_id = $1 AND provider = 'openai'`,
+          [id]
+        )
+      ).rows
+    ).toEqual([]);
+
+    // The normalized UTS subject is a different key and must not delete a method whose exact
+    // Web key was the alias.
+    const aliasOnly = {
+      ...importRequest({ source_version: 2 }),
+      verified_identities: [imported(stripped, exact)],
+    };
+    expect(await importAccount(aliasOnly)).toEqual({ outcome: 'imported' });
+    expect(await removal(aliasOnly.app_user_id, stripped, 3)).toEqual({
+      outcome: 'already_applied',
+      feedEntries: [],
+    });
+    expect(
+      (
+        await owner.query(
+          `SELECT provider_subject FROM uts.sign_in_methods WHERE account_id = $1 AND provider = 'openai'`,
+          [aliasOnly.app_user_id]
+        )
+      ).rows
+    ).toEqual([{ provider_subject: stripped.provider_subject }]);
+  });
+
   it('does not let an old passkey removal delete a newer import or a UTS-added key', async () => {
     const key = passkey();
     const request = importRequest({ source_version: 9, passkeys: [key] });

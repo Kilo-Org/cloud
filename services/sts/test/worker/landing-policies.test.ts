@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
+import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { IdentityVerifier } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder } from '../../src/policy/schema';
@@ -58,7 +59,17 @@ function verifier(environment: 'production' | 'staging' = 'production') {
 describe('shipped landing policies', () => {
   it.each([
     [CI_WORKLOAD, '/ci', ['KILO_ORG_ID', 'KILO_TOKEN']],
-    [VERCEL_WORKLOAD, '/workloads', ['IMPACT_ACCOUNT_SID', 'IMPACT_AUTH_TOKEN', 'PYLON_API_TOKEN']],
+    [
+      VERCEL_WORKLOAD,
+      '/workloads',
+      [
+        'ENTERPRISE_WEBHOOK_URL',
+        'IMPACT_ACCOUNT_SID',
+        'IMPACT_AUTH_TOKEN',
+        'LAUNCH_PARTNER_WEBHOOK_URL',
+        'PYLON_API_TOKEN',
+      ],
+    ],
   ])('grants %s only the named production bundle', (workload, root, secrets) => {
     const policy = policyIndex.get('production', workload);
     expect(policy).not.toBeNull();
@@ -68,6 +79,44 @@ describe('shipped landing policies', () => {
     expect(policy.audiences).toEqual([]);
     expect(policy.scopes).toEqual([]);
     expect(policyIndex.get('staging', workload)).toBeNull();
+  });
+
+  it('serves only literal landing-local webhook values but keeps the shared Impact fallback', () => {
+    const policy = policyIndex.get('production', VERCEL_WORKLOAD);
+    if (policy === null) throw new Error('Expected a production policy');
+    const path = bundleFolder(policy).path;
+    const names = ['ENTERPRISE_WEBHOOK_URL', 'LAUNCH_PARTNER_WEBHOOK_URL', 'IMPACT_AUTH_TOKEN'];
+    const shared: FolderCopy = {
+      entries: names.map(name => ({
+        path: '/shared',
+        name,
+        value: 'shared-fixture',
+        id: name,
+        version: 1,
+      })),
+      refused: [],
+    };
+    const own: FolderCopy = { entries: [], refused: [] };
+    const resolve = () =>
+      resolveWorkloadSecrets(path, names, own, shared, policy.aliases, policy.localOnlySecrets);
+
+    const sharedOnly = resolve();
+    expect(sharedOnly).toMatchObject({
+      secrets: { IMPACT_AUTH_TOKEN: { source: 'shared' } },
+      missing: names.slice(0, 2),
+    });
+    expect(Object.keys(sharedOnly.secrets)).toEqual(['IMPACT_AUTH_TOKEN']);
+    own.entries.push({
+      path,
+      name: 'ENTERPRISE_WEBHOOK_URL',
+      value: 'local-fixture',
+      id: 'local',
+      version: 1,
+    });
+    expect(resolve()).toMatchObject({
+      secrets: { ENTERPRISE_WEBHOOK_URL: { value: 'local-fixture', source: 'own' } },
+      missing: ['LAUNCH_PARTNER_WEBHOOK_URL'],
+    });
   });
 
   it('admits the immutable main review dispatch and refuses it on staging STS', async () => {

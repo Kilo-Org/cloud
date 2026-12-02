@@ -1,6 +1,6 @@
 import 'server-only';
 import { waitUntil } from '@vercel/functions';
-import { createVerifier, failureResponse, type Verifier } from '@kilocode/verify';
+import { createVerifier, type Verifier } from '@kilocode/verify';
 import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
@@ -26,67 +26,38 @@ function verifierFor(transport: UtsEnvironmentTransport): Verifier<false> {
   return verifier;
 }
 
+const DEFAULT_RETRY_AFTER_SECONDS = 60;
+
+/**
+ * What the UTS check concluded, not an HTTP answer. The exchange route owns its status contract,
+ * where 401 always means the Pages client secret was wrong, so a refused token is `invalid` here
+ * and the route answers it as it answers any other token it refuses.
+ */
 type PagesDevToken =
   | { kind: 'legacy' }
-  | { kind: 'refused'; response: Response }
+  | { kind: 'invalid' }
+  | { kind: 'unavailable'; retryAfterSeconds: number }
   | { kind: 'user'; userId: string };
 
-function refused(response: Response): PagesDevToken {
-  return { kind: 'refused', response };
-}
-
-function unavailable(): PagesDevToken {
-  return refused(
-    Response.json(
-      { error: 'temporarily_unavailable' },
-      { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '60' } }
-    )
-  );
-}
-
-function invalidToken(): PagesDevToken {
-  return refused(
-    Response.json(
-      { error: 'invalid_token' },
-      {
-        status: 401,
-        headers: {
-          'cache-control': 'no-store',
-          'www-authenticate': 'Bearer error="invalid_token"',
-        },
-      }
-    )
-  );
-}
-
-function insufficientScope(): PagesDevToken {
-  return refused(
-    Response.json(
-      { error: 'insufficient_scope', scope: PAGES_DEV_SCOPE },
-      {
-        status: 403,
-        headers: {
-          'cache-control': 'no-store',
-          'www-authenticate': `Bearer error="insufficient_scope", scope="${PAGES_DEV_SCOPE}"`,
-        },
-      }
-    )
-  );
-}
+const INVALID: PagesDevToken = { kind: 'invalid' };
 
 export async function verifyPagesDevUtsToken(token: string): Promise<PagesDevToken> {
   // This only routes the credential. A refused UTS credential never reaches the legacy verifier.
   if (kiloApiBearerFamily(token) === 'legacy') return { kind: 'legacy' };
 
+  const unconfigured: PagesDevToken = {
+    kind: 'unavailable',
+    retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
+  };
   const config = utsEnvironmentTransport();
-  if (config.status === 'unconfigured') return unavailable();
+  if (config.status === 'unconfigured') return unconfigured;
   const { transport } = config;
   // The hosted Pages-dev Worker uses production Kilo authority; Vercel previews and staging do not.
   if (
     transport.environment !== 'development' &&
     !(transport.environment === 'production' && APP_URL === 'https://app.kilo.ai')
   ) {
-    return unavailable();
+    return unconfigured;
   }
 
   const result = await verifierFor(transport).verify(
@@ -95,20 +66,18 @@ export async function verifyPagesDevUtsToken(token: string): Promise<PagesDevTok
     { waitUntil }
   );
   if (!result.ok) {
-    const response = failureResponse(result);
-    const challenge = response.headers.get('www-authenticate');
-    // Pages' metadata describes its own MCP OAuth, not this server-to-server UTS exchange.
-    if (challenge !== null) {
-      response.headers.set(
-        'www-authenticate',
-        challenge.replace(/(?:, )?resource_metadata="[^"]+"$/, '').trimEnd()
-      );
-    }
-    return refused(response);
+    // 429 and 503 are the verifier's transient answers; every other failure refuses the token.
+    if (result.status !== 429 && result.status !== 503) return INVALID;
+    const retryAfter = Number(result.headers['retry-after']);
+    return {
+      kind: 'unavailable',
+      retryAfterSeconds:
+        Number.isSafeInteger(retryAfter) && retryAfter > 0
+          ? retryAfter
+          : DEFAULT_RETRY_AFTER_SECONDS,
+    };
   }
-  if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
-    return invalidToken();
-  }
+  if (result.credential !== 'access_token' || result.caller.kind !== 'user') return INVALID;
   const { caller, claims } = result;
   if (
     caller.clientId !== 'kilo-web' ||
@@ -117,10 +86,10 @@ export async function verifyPagesDevUtsToken(token: string): Promise<PagesDevTok
     claims.req !== undefined ||
     claims.bot_user !== undefined
   ) {
-    return insufficientScope();
+    return INVALID;
   }
   if (claims.exp - claims.iat > PAGES_DEV_MAX_LIFETIME_SECONDS || claims.exp <= Date.now() / 1000) {
-    return invalidToken();
+    return INVALID;
   }
   return { kind: 'user', userId: caller.subject };
 }

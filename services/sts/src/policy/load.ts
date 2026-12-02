@@ -111,7 +111,11 @@ function canonicalIdentity(policy: Policy): string {
               .map(([workflow, events]) => `${workflow}:${sortedList(events)}`)
               .sort()
               .join(';')}`;
-      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${overrides}`;
+      const repoContextRef =
+        identity.repoContextRef === undefined
+          ? ''
+          : `|repo-context-ref:${identity.repoContextRef.callerWorkflowRef}`;
+      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${repoContextRef}${overrides}`;
     }
     case 'vercel-oidc':
       return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments.map(vercelEnvironmentKey))}`;
@@ -375,11 +379,18 @@ export function loadPolicies(
     hash: async environment => {
       const cached = policyHashes.get(environment);
       if (cached !== undefined) return cached;
-      const { entries } = viewOf(environment);
-      // The digest covers alias approvals, but the persisted audit snapshot keeps its old shape.
+      const { entries, served } = viewOf(environment);
+      // Hash source constraints without changing the persisted audit snapshot format.
       const aliases = aliasApprovals(environment);
+      const localOnly = served.flatMap(policy =>
+        (policy.localOnlySecrets ?? []).map(name => [policy.workload, name] as const)
+      );
       const hash = await sha256Base64Url(
-        JSON.stringify(aliases.length === 0 ? entries : { entries, aliases })
+        JSON.stringify(
+          aliases.length === 0 && localOnly.length === 0
+            ? entries
+            : { entries, aliases, ...(localOnly.length > 0 ? { localOnly: localOnly.sort() } : {}) }
+        )
       );
       policyHashes.set(environment, hash);
       return hash;
@@ -405,6 +416,9 @@ export function loadPolicies(
           workload,
           secrets,
           aliases: sortedAliases(applied?.aliases),
+          ...(applied?.localOnlySecrets?.length
+            ? { localOnly: [...applied.localOnlySecrets].sort() }
+            : {}),
         })
       );
       workloadHashes.set(key, hash);

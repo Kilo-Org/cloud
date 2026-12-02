@@ -13,7 +13,10 @@ import {
   normalizeInferenceProviderId,
   normalizeInferenceProviderIds,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
-import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
+import {
+  getProviderSlugsForModel,
+  getProviderSlugsForModels,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
   getEligibleProviderRoutes,
   getModelInferenceProviders,
@@ -417,4 +420,35 @@ export async function getModelAccessPolicyEditorData(organizationId: string) {
     policyType: 'model_access' as const,
     catalog: catalog.data,
   };
+}
+
+export async function inspectOrganizationMemberModelAccess(
+  organizationId: string,
+  kiloUserId: string
+) {
+  const policy = await resolveOrganizationMemberModelPolicy({ organizationId, kiloUserId });
+  const { catalog } = await getModelAccessPolicyEditorData(organizationId);
+  const names = new Map<string, string>();
+  for (const provider of catalog.providers) {
+    for (const model of provider.models) {
+      if (model.endpoint && !names.has(model.slug)) names.set(model.slug, model.name);
+    }
+  }
+  if (names.size === 0) return [];
+
+  const providersByModel = await getProviderSlugsForModels([...names.keys()]);
+  const noProviders: ReadonlySet<string> = new Set();
+  const lookup: ProviderLookup = async modelId => providersByModel.get(modelId) ?? noProviders;
+  const models = await Promise.all(
+    [...names].map(async ([id, name]) => {
+      const { allowed } = await getEffectiveModelDecision(policy, id, lookup);
+      return { id, name, allowed };
+    })
+  );
+  return models.sort(
+    (a, b) =>
+      Number(b.allowed) - Number(a.allowed) ||
+      a.name.localeCompare(b.name) ||
+      a.id.localeCompare(b.id)
+  );
 }

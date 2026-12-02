@@ -1,8 +1,17 @@
+import { fileURLToPath } from 'node:url';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { unstable_readConfig } from 'wrangler';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { Hono } from 'hono';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { HonoContext } from '../index';
-import { INTERNAL_API_KEY_HEADER, internalApiMiddleware, validateInternalApiKey } from './auth';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import {
+  INTERNAL_API_KEY_HEADER,
+  internalApiMiddleware,
+  internalReceiver,
+  validateInternalApiKey,
+} from './auth';
 import { logger } from './logger';
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
@@ -135,7 +144,8 @@ function bundleWith(secrets: Record<string, string>): BundleResult {
 /** A fresh STS binding per call: the reader keeps one bundle per binding for the isolate. */
 function sourceApp(
   environment: string | undefined,
-  bundle: BundleResult | 'no-binding' = bundleWith({ INTERNAL_API_SECRET: BUNDLE_KEY })
+  bundle: BundleResult | 'no-binding' = bundleWith({ INTERNAL_API_SECRET: BUNDLE_KEY }),
+  vars: Record<string, unknown> = {}
 ) {
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () =>
     bundle === 'no-binding' ? bundleWith({}) : bundle
@@ -144,17 +154,86 @@ function sourceApp(
   const { app } = buildMountedApp();
   const env = {
     ...(environment === undefined ? {} : { ENVIRONMENT: environment }),
+    ...vars,
     INTERNAL_API_SECRET: { get: storeGet },
     ...(bundle === 'no-binding' ? {} : { STS: { getBundle } }),
   } as unknown as Env;
-  const call = (key?: string, path = '/api/triggers/user/u/t') =>
-    app.request(
-      path,
-      { method: 'POST', headers: key === undefined ? {} : { [INTERNAL_API_KEY_HEADER]: key } },
-      env
-    );
-  return { call, getBundle, storeGet };
+  const call = (key?: string, path = '/api/triggers/user/u/t', bearer?: string) => {
+    const headers = new Headers(key === undefined ? {} : { [INTERNAL_API_KEY_HEADER]: key });
+    if (bearer !== undefined) headers.set('authorization', bearer);
+    return app.request(path, { method: 'POST', headers }, env, {
+      waitUntil: () => {},
+      passThroughOnException: () => {},
+      props: {},
+    });
+  };
+  return { call, env, getBundle, storeGet };
 }
+
+it('admits legacy trigger traffic and isolates execution callbacks in the production dual mode', async () => {
+  const config = fileURLToPath(new URL('../../wrangler.jsonc', import.meta.url).href);
+  const { vars } = unstable_readConfig({ config });
+  const { call, env, getBundle, storeGet } = sourceApp('production', undefined, vars);
+  const trigger = '/api/triggers/user/u/t';
+
+  const metadata = internalReceiver.protectedResourceMetadata(env);
+  expect(metadata?.status).toBe(200);
+  await expect(metadata?.json()).resolves.toEqual({
+    resource: 'https://hooks.kilosessions.ai',
+    authorization_servers: [STS_ISSUERS.production],
+    bearer_methods_supported: ['header'],
+    scopes_supported: ['webhook-agent-ingest:internal.call'],
+  });
+  expect(vars).not.toHaveProperty('EXECUTION_CALLBACK_CREDENTIAL_ACCEPT');
+  const callback = await call(undefined, '/api/callbacks/execution');
+  await expect(callback.json()).resolves.toEqual({ reached: 'callbacks' });
+
+  const refusal = await call(BUNDLE_KEY, trigger, 'Bearer not-a-jwt');
+  expect(refusal.status).toBe(400);
+  await expect(refusal.json()).resolves.toEqual({ error: 'invalid_request' });
+  expect(getBundle).not.toHaveBeenCalled();
+
+  const issuer = STS_ISSUERS.production;
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const kid = 'webhook-agent-ingest-test';
+  const jwk = { ...publicKey.export({ format: 'jwk' }), kid, alg: 'EdDSA', use: 'sig' };
+  const fetchJwks = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    expect(input).toBe(`${issuer}/.well-known/jwks.json`);
+    return Response.json({ keys: [jwk] });
+  });
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const header = Buffer.from(JSON.stringify({ typ: 'at+jwt', kid, alg: 'EdDSA' }));
+    const claims = Buffer.from(
+      JSON.stringify({
+        iss: issuer,
+        aud: 'webhook-agent-ingest',
+        scope: 'webhook-agent-ingest:internal.call',
+        sub: 'service:web',
+        client_id: 'web',
+        req: 'web',
+        iat: now,
+        exp: now + 300,
+        jti: crypto.randomUUID(),
+        env: 'production',
+      })
+    );
+    const unsigned = `${header.toString('base64url')}.${claims.toString('base64url')}`;
+    const token = `${unsigned}.${sign(null, Buffer.from(unsigned), privateKey).toString('base64url')}`;
+    const admitted = await call(undefined, trigger, `Bearer ${token}`);
+    expect(admitted.status).toBe(200);
+    await expect(admitted.json()).resolves.toEqual({ reached: 'trigger' });
+    expect(getBundle).not.toHaveBeenCalled();
+  } finally {
+    fetchJwks.mockRestore();
+  }
+
+  const legacy = await call(BUNDLE_KEY);
+  expect(legacy.status).toBe(200);
+  await expect(legacy.json()).resolves.toEqual({ reached: 'trigger' });
+  expect(getBundle).toHaveBeenCalledOnce();
+  expect(storeGet).not.toHaveBeenCalled();
+});
 
 describe('internalApiMiddleware secrets source', () => {
   afterEach(() => {

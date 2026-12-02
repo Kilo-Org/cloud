@@ -1,6 +1,6 @@
 import 'server-only';
 import crypto from 'node:crypto';
-import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { app_shell_handoff_tokens, kilocode_users } from '@kilocode/db/schema';
 import type { ScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
@@ -75,44 +75,29 @@ export async function cleanupExpiredAppShellHandoffTokens(): Promise<number> {
   return result.rowCount ?? 0;
 }
 
-function availableHandoff(token: string) {
+function tokenHash(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+/** The row conditions every spend requires: unspent, unexpired, this token. */
+function spendableHandoff(hash: string) {
   return and(
-    eq(
-      app_shell_handoff_tokens.token_hash,
-      crypto.createHash('sha256').update(token).digest('hex')
-    ),
+    eq(app_shell_handoff_tokens.token_hash, hash),
     isNull(app_shell_handoff_tokens.consumed_at),
     sql`${app_shell_handoff_tokens.expires_at} > NOW()`
   );
 }
 
-export async function findAppShellHandoff(
-  token: string
-): Promise<{ utsSessionId: string | null } | null> {
-  const rows = await db
-    .select({ utsSessionId: app_shell_handoff_tokens.uts_session_id })
-    .from(app_shell_handoff_tokens)
-    .where(availableHandoff(token))
-    .limit(1);
-  return rows[0] ?? null;
-}
-
 /**
- * Consumes the token in one conditional update, so a replay — including two
- * requests racing on the same token — gets a result exactly once.
- *
- * The same statement requires the account's current web-session pepper to be
- * the one the token was minted under, so the shell session the caller mints is
- * bound to a pepper no revocation has replaced. A revocation that commits
- * before this statement makes it match nothing; one that commits after it
- * rotates the pepper the minted session is bound to, which ends that session.
+ * One conditional update spends the token and enforces the account's current
+ * web-session pepper in the same statement. A revocation that commits before
+ * it makes it match nothing; one that commits after it rotates the pepper the
+ * minted session is bound to, which ends that session.
  */
-export async function consumeAppShellHandoff(
-  token: string,
-  browser?: Pick<ScopedUtsBrowserSession, 'userId' | 'sessionId'> | null
+async function spendHandoff(
+  hash: string,
+  browser: Pick<ScopedUtsBrowserSession, 'userId' | 'sessionId'> | null
 ): Promise<ConsumedAppShellHandoff | null> {
-  if (!token) return null;
-
   const accountPepper = db
     .select({ pepper: kilocode_users.web_session_pepper })
     .from(kilocode_users)
@@ -123,16 +108,13 @@ export async function consumeAppShellHandoff(
     .set({ consumed_at: sql`NOW()` })
     .where(
       and(
-        availableHandoff(token),
-        or(
-          isNull(app_shell_handoff_tokens.uts_session_id),
-          browser
-            ? and(
-                eq(app_shell_handoff_tokens.uts_session_id, browser.sessionId),
-                eq(app_shell_handoff_tokens.kilo_user_id, browser.userId)
-              )
-            : undefined
-        ),
+        spendableHandoff(hash),
+        browser === null
+          ? isNull(app_shell_handoff_tokens.uts_session_id)
+          : and(
+              eq(app_shell_handoff_tokens.uts_session_id, browser.sessionId),
+              eq(app_shell_handoff_tokens.kilo_user_id, browser.userId)
+            ),
         sql`${app_shell_handoff_tokens.web_session_pepper} IS NOT DISTINCT FROM (${accountPepper})`
       )
     )
@@ -154,4 +136,31 @@ export async function consumeAppShellHandoff(
     webSessionPepper: row.webSessionPepper,
     utsSessionId: row.utsSessionId,
   };
+}
+
+/**
+ * Spends a hand-off. A legacy token is spent by one statement and never
+ * resolves a browser session. Only a missing legacy row triggers the bound
+ * path: look up a bound row, ask the caller for the request's browser session,
+ * then spend under that session and account.
+ */
+export async function consumeAppShellHandoff(
+  token: string,
+  resolveBrowser?: () => Promise<Pick<ScopedUtsBrowserSession, 'userId' | 'sessionId'> | null>
+): Promise<ConsumedAppShellHandoff | null> {
+  if (!token) return null;
+  const hash = tokenHash(token);
+
+  const legacy = await spendHandoff(hash, null);
+  if (legacy !== null || resolveBrowser === undefined) return legacy;
+
+  const bound = await db
+    .select({ utsSessionId: app_shell_handoff_tokens.uts_session_id })
+    .from(app_shell_handoff_tokens)
+    .where(and(spendableHandoff(hash), isNotNull(app_shell_handoff_tokens.uts_session_id)))
+    .limit(1);
+  if (bound.length === 0) return null;
+
+  const browser = await resolveBrowser();
+  return browser === null ? null : await spendHandoff(hash, browser);
 }

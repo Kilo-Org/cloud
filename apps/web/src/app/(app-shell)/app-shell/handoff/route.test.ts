@@ -11,7 +11,6 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@/lib/app-shell/handoff-token', () => ({
   consumeAppShellHandoff: jest.fn(),
-  findAppShellHandoff: jest.fn(),
 }));
 jest.mock('@/lib/app-shell/session', () => ({
   ...jest.requireActual<typeof SessionModule>('@/lib/app-shell/session'),
@@ -20,7 +19,7 @@ jest.mock('@/lib/app-shell/session', () => ({
 
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked module and the modules under test are required here.
-const { consumeAppShellHandoff, findAppShellHandoff } = jest.requireMock<typeof HandoffTokenModule>(
+const { consumeAppShellHandoff } = jest.requireMock<typeof HandoffTokenModule>(
   '@/lib/app-shell/handoff-token'
 );
 const {
@@ -39,7 +38,6 @@ const mockLoadUser = jest.mocked(loadAppShellUser);
 
 beforeEach(() => {
   mockConsume.mockReset();
-  jest.mocked(findAppShellHandoff).mockResolvedValue({ utsSessionId: null });
   jest.mocked(readScopedUtsBrowserSession).mockReset();
   jest.mocked(readScopedUtsBrowserSession).mockResolvedValue(null);
   mockLoadUser.mockReset();
@@ -96,7 +94,7 @@ describe('GET /app-shell/handoff', () => {
   });
 
   test('sends a replayed or expired token to the terminal page instead of a page', async () => {
-    jest.mocked(findAppShellHandoff).mockResolvedValue(null);
+    mockConsume.mockResolvedValue(null);
 
     const response = await GET(handoffRequest('spent-token'));
 

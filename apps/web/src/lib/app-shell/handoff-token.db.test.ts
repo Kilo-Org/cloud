@@ -1,8 +1,8 @@
-import { afterAll, describe, expect, it } from '@jest/globals';
+import { afterAll, describe, expect, it, jest } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { app_shell_handoff_tokens } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GET as handoffRoute } from '@/app/(app-shell)/app-shell/handoff/route';
@@ -73,6 +73,21 @@ describe('app shell hand-off tokens', () => {
     });
   });
 
+  it('spends a legacy hand-off with one statement', async () => {
+    const { token } = await mintHandoff('/app-shell/github-app');
+    const query = jest.spyOn(pool, 'query');
+    try {
+      const response = await handoffRoute(handoffRequest(token));
+      expect(response.headers.get('location')).toBe('/app-shell/github-app');
+    } finally {
+      query.mockRestore();
+    }
+    const statements = query.mock.calls.filter(([text]) =>
+      String(text).includes('app_shell_handoff_tokens')
+    );
+    expect(statements).toHaveLength(1);
+  });
+
   it('records the UTS browser session a hand-off was minted from', async () => {
     const user = await insertTestUser({ web_session_pepper: 'pepper-at-mint' });
     createdUserIds.push(user.id);
@@ -84,13 +99,13 @@ describe('app shell hand-off tokens', () => {
 
     await expect(consumeAppShellHandoff(token)).resolves.toBeNull();
     await expect(
-      consumeAppShellHandoff(token, { sessionId: 'wrong-session', userId: user.id })
+      consumeAppShellHandoff(token, async () => ({ sessionId: 'wrong-session', userId: user.id }))
     ).resolves.toBeNull();
     await expect(
-      consumeAppShellHandoff(token, {
+      consumeAppShellHandoff(token, async () => ({
         sessionId: '1be016e1-bc7b-46a9-b54c-4ca712177c4a',
         userId: user.id,
-      })
+      }))
     ).resolves.toEqual({
       userId: user.id,
       targetPath: '/app-shell/github-app',

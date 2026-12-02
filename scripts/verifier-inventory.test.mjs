@@ -440,17 +440,6 @@ const EXCEPTIONS = {
     signals: { 'helper-call': 1, 'helper-import': 1, primitive: 1, 'verify-library': 1 },
     pins: ['BACKEND_AUTH_TOKEN', 'audience: CODE_REVIEW_STS_AUDIENCE,'],
   },
-  'services/code-review-infra/src/secrets-compare.ts': {
-    reason:
-      'Code Review: post-admission parity diagnostic comparing the legacy and STS copies of INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and BACKEND_AUTH_TOKEN, not a request credential check',
-    signals: { primitive: 1 },
-    pins: [
-      'const COMPARED_NAMES = [',
-      'readSecretsStoreSecret(env, name)',
-      'readBundleSecret(binding, name)',
-      "timingSafeEqual(stored, bundled) ? 'match' : 'mismatch'",
-    ],
-  },
   'services/gmail-push/src/auth/oidc.ts': {
     reason: 'Third party (section 9.6): Google OIDC push token',
     signals: { primitive: 1, 'auth-library-import': 1 },
@@ -469,19 +458,6 @@ const EXCEPTIONS = {
       'readLegacySecret(env, name)',
       'readBundleSecret(env.STS, name)',
       "timingSafeEqual(left, right) ? 'match' : 'mismatch'",
-    ],
-  },
-  'services/scim-sync/src/secrets.ts': {
-    reason:
-      'SCIM Sync: post-admission parity diagnostic comparing legacy and STS WorkOS credentials after a successful alarm poll page, not a request credential check',
-    signals: { primitive: 1 },
-    pins: [
-      "type ComparedName = Extract<ScimSyncSecretName, 'WORKOS_API_KEY' | 'WORKOS_CLIENT_ID'>;",
-      "env.SECRETS_COMPARE_ENABLED !== 'true'",
-      "(env.SECRETS_SOURCE ?? 'secrets-store') !== 'secrets-store'",
-      "readScimSyncSecret({ STS: binding, SECRETS_SOURCE: 'sts' }, secret)",
-      "left.length === right.length && timingSafeEqual(left, right) ? 'match' : 'mismatch'",
-      "console.log('scim_sync_secrets_compare', { secret, result })",
     ],
   },
   'services/sts/src/dos/TokenKeySetDO.ts': {

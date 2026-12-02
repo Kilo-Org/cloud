@@ -26,7 +26,7 @@ import {
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { logExportEvent, safeError } from './observability';
-import { compareUserDataExportSecrets, readUserDataExportSecret } from './secrets';
+import { readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   RESOURCE_METADATA_PATH,
@@ -85,10 +85,8 @@ function downloadExpiration(objectExpiresAt: string, now: number = Date.now()) {
 }
 
 /**
- * The outcome of authenticating one request. A secret read that fails (a missing binding, an
- * unrecognised `SECRETS_SOURCE`, an unavailable STS bundle) is a dependency failure the sender
- * retries; a bad or missing credential is the caller's problem. They answer differently, so a
- * cutover rollback or an STS outage is not reported as an authorization failure. A refused UTS
+ * A failed STS secret read is a dependency failure the sender retries. A bad or missing
+ * credential is the caller's problem, so an STS outage must not look like a refusal. A refused UTS
  * token answers the gate's own response: 401/403 with its challenge, 503 with Retry-After while
  * the feed is down, or 500 for an unknown mode.
  */
@@ -176,7 +174,6 @@ async function authenticatedUserId(
   let userId: string | null;
   const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
   const legacyOnly = acceptance?.legacy === true && !acceptance.uts;
-  const compare = env.SECRETS_COMPARE_ENABLED === 'true' && ctx !== undefined;
   const decision =
     legacyOnly || route === null
       ? ({ kind: 'legacy' } as const)
@@ -202,22 +199,6 @@ async function authenticatedUserId(
       'legacy_shared_secret',
       callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
     );
-  }
-  if (compare && route !== null) {
-    if (internalApiSecret !== undefined) {
-      compareUserDataExportSecrets(env, ctx, {
-        route,
-        secret: 'INTERNAL_API_SECRET',
-        selected: internalApiSecret,
-      });
-    }
-    if (decision.kind === 'legacy' && nextAuthSecret !== undefined) {
-      compareUserDataExportSecrets(env, ctx, {
-        route,
-        secret: 'NEXTAUTH_SECRET',
-        selected: nextAuthSecret,
-      });
-    }
   }
   return { status: 'authenticated', userId };
 }
@@ -391,9 +372,6 @@ export default {
             signingTime: expiration.signedAt,
           }
         );
-        if (env.SECRETS_COMPARE_ENABLED === 'true') {
-          compareUserDataExportSecrets(env, ctx, { route: 'download_signing', selected: keyPair });
-        }
         logExportEvent('info', 'export_download_signed', {
           exportId: parsed.data.exportId,
           expiresInSeconds: expiration.expiresIn,

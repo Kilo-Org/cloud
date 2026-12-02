@@ -2878,6 +2878,13 @@
       "when": 1796246572170,
       "tag": "0410_uts_web_authority_intents",
       "breakpoints": true
+    },
+    {
+      "idx": 411,
+      "version": "7",
+      "when": 1796248163313,
+      "tag": "0411_cli_session_ingest_publications",
+      "breakpoints": true
     }
   ]
 }

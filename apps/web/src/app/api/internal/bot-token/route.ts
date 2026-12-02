@@ -77,7 +77,8 @@ const WATCH_ORG_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
 const BENCHMARK_CALLER = 'auto-routing-benchmark';
 
 function authorizeBenchmarkIdentity(userId: string, organizationId: string): NextResponse | null {
-  if (userId === DEFAULT_BENCHMARK_USER_ID && organizationId === DEFAULT_BENCHMARK_ORG_ID) {
+  const canonicalOrgId = organizationId.toLowerCase();
+  if (userId === DEFAULT_BENCHMARK_USER_ID && canonicalOrgId === DEFAULT_BENCHMARK_ORG_ID) {
     return null;
   }
   // The Worker owns its run configuration; it cannot confer authority to mint for that identity.
@@ -87,7 +88,9 @@ function authorizeBenchmarkIdentity(userId: string, organizationId: string): Nex
     try {
       const identities = AdditionalBenchmarkIdentities.parse(JSON.parse(configured));
       if (
-        identities.some(pair => pair.userId === userId && pair.organizationId === organizationId)
+        identities.some(
+          pair => pair.userId === userId && pair.organizationId.toLowerCase() === canonicalOrgId
+        )
       ) {
         return null;
       }

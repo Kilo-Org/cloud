@@ -2109,6 +2109,20 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   }
 });
 
+test('the joined Benchmark Web mint proof runs in the Benchmark matrix row', () => {
+  const job = ciJobs['workspace-tests'];
+  const install = job.steps.find(step => step.name === 'Install dependencies');
+  const joined = job.steps.find(step => step.name === 'Run joined Benchmark Web mint proof');
+  assert.equal(install?.run, 'pnpm install --frozen-lockfile');
+  assert.equal(joined?.if, "matrix.workspace.name == 'auto-routing-benchmark'");
+  assert.equal(
+    joined?.run,
+    'pnpm --filter web exec jest --config jest.benchmark-mint.config.ts --runInBand'
+  );
+  assert.ok(job.steps.indexOf(install) < job.steps.indexOf(joined));
+  assert.ok(ciJobs.test.needs.includes('workspace-tests'));
+});
+
 test('both STS suite partitions are in the required test fan-in', () => {
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.match(

@@ -11,8 +11,6 @@ import {
   LOCAL_STS_ISSUER,
   STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
-  type MintRequest,
-  type MintResult,
 } from '@kilocode/sts-contracts';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
@@ -22,10 +20,6 @@ import {
   SESSION_INGEST_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
-import {
-  fetchBenchmarkUserToken,
-  UNSPLIT_CLI_TOKEN,
-} from '../../../../../../../services/auto-routing-benchmark/src/benchmark-token';
 
 const mockConfig = { modern: true };
 const originalEnv = process.env;
@@ -58,7 +52,12 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
                   table === kilocode_users
                     ? mockUserRows.filter(user => params.includes(user.id))
                     : mockMembershipRows.filter(
-                        m => params.includes(m.kilo_user_id) && params.includes(m.organization_id)
+                        m =>
+                          params.includes(m.kilo_user_id) &&
+                          params.some(
+                            param =>
+                              typeof param === 'string' && param.toLowerCase() === m.organization_id
+                          )
                       )
                 );
               },
@@ -109,7 +108,10 @@ const BENCHMARK_BODY = {
   userId: DEFAULT_BENCHMARK_USER_ID,
   organizationId: DEFAULT_BENCHMARK_ORG_ID,
 };
-const CUSTOM_BODY = { userId: 'bot-internal-fixture-benchmark', organizationId: OTHER_ORG_ID };
+const CUSTOM_BODY = {
+  userId: 'bot-internal-fixture-benchmark',
+  organizationId: '9d278969-0000-4000-8000-0000000000ab',
+};
 const SERVICE_KID = 'bot-mint-fixture';
 
 async function serviceToken(key: CryptoKey, workload: string, scope: string, audience: string) {
@@ -253,102 +255,6 @@ describe('POST /api/internal/bot-token', () => {
       process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH = 'sts';
     });
 
-    it.each([
-      { modern: true, audience: KILO_API_AUDIENCE, expected: KILO_API_AUDIENCE },
-      { modern: true, audience: KILO_GATEWAY_AUDIENCE, expected: KILO_GATEWAY_AUDIENCE },
-      {
-        modern: true,
-        audience: UNSPLIT_CLI_TOKEN,
-        expected: [KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE],
-      },
-      { modern: false, audience: UNSPLIT_CLI_TOKEN, expected: undefined },
-      { modern: false, audience: KILO_API_AUDIENCE, expected: undefined },
-    ] as const)(
-      'preserves Web issuance with flags $modern / $audience',
-      async ({ modern, audience, expected }) => {
-        mockConfig.modern = modern;
-        const { userId, organizationId } = BENCHMARK_BODY;
-        mockUserRows.push(eligibleBot({ id: userId }));
-        mockMembershipRows.push(
-          membership('owner', { kilo_user_id: userId, organization_id: organizationId })
-        );
-        const sts = await serviceToken(
-          signingKey,
-          'auto-routing-benchmark',
-          STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
-          'web'
-        );
-        const mintTokens = jest.fn(async (request: MintRequest): Promise<MintResult> => {
-          expect(request).toEqual({ tokens: [STS_WEB_BENCHMARK_BOT_TOKEN_MINT] });
-          return {
-            status: 'ok',
-            tokens: [
-              {
-                ...STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
-                status: 'issued',
-                token: sts,
-                jti: 'fixture',
-                expiresAt: Math.floor(Date.now() / 1000) + 60,
-              },
-            ],
-          };
-        });
-        const legacyGet = jest.fn(async () => 'mint-secret');
-        const fetchRoute: typeof fetch = async (input, init) => {
-          expect(String(input)).toBe('http://127.0.0.1:3000/api/internal/bot-token');
-          return POST(new NextRequest(input, { ...init, signal: init?.signal ?? undefined }));
-        };
-        const env = {
-          KILO_WEB_API_BASE_URL: 'http://127.0.0.1:3000',
-          BOT_TOKEN_MINT_SECRET: { get: legacyGet },
-          STS: { mintTokens },
-        };
-        const legacy = await fetchBenchmarkUserToken(
-          env,
-          userId,
-          organizationId,
-          audience,
-          fetchRoute
-        );
-        expect(legacyGet).toHaveBeenCalledTimes(1);
-        expect(mintTokens).not.toHaveBeenCalled();
-        const previous = globalThis.__kilocodeServerSecretRead;
-        const read = jest.fn(async (_name: string, fallback: string) => fallback);
-        installServerSecretRead(read);
-        try {
-          const token = await fetchBenchmarkUserToken(
-            { ...env, BENCHMARK_BOT_MINT_SENDER_AUTH: 'sts' },
-            userId,
-            organizationId,
-            audience,
-            fetchRoute
-          );
-          expect(mintTokens).toHaveBeenCalledTimes(1);
-          expect(legacyGet).toHaveBeenCalledTimes(1);
-          expect(read.mock.calls.map(([name]) => name)).not.toContain('BOT_TOKEN_MINT_SECRET');
-          expect(token === sts).toBe(false);
-          for (const issued of [legacy, token]) {
-            const claims = jwt.verify(issued, process.env.NEXTAUTH_SECRET ?? '', {
-              algorithms: ['HS256'],
-            }) as jwt.JwtPayload;
-            expect(claims).toMatchObject({
-              kiloUserId: userId,
-              organizationId,
-              organizationRole: 'owner',
-              tokenSource: 'internal-bot',
-            });
-            expect(claims.aud).toEqual(expected);
-            expect(claims.exp! - claims.iat!).toBe(3600);
-            expect(claims.tokenPurpose).toBe(modern ? 'delegated-workload' : undefined);
-            expect(claims.credentialExchange).toBe(modern ? false : undefined);
-            expect(claims).not.toHaveProperty('scope');
-          }
-        } finally {
-          globalThis.__kilocodeServerSecretRead = previous;
-        }
-      }
-    );
-
     it('refuses disabled, wrong scope/workload/audience, unmarked, mixed and legacy credentials before DB I/O', async () => {
       const valid = await benchmarkBearer(signingKey);
       const responses = await Promise.all(
@@ -384,10 +290,13 @@ describe('POST /api/internal/bot-token', () => {
       );
       expect((await POST(createRequest(CUSTOM_BODY, headers))).status).toBe(403);
 
-      process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES = JSON.stringify([CUSTOM_BODY]);
+      process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES = JSON.stringify([
+        { ...CUSTOM_BODY, organizationId: organizationId.toUpperCase() },
+      ]);
       for (const body of [
         { ...CUSTOM_BODY, organizationId: BENCHMARK_BODY.organizationId },
         { ...BENCHMARK_BODY, organizationId },
+        { ...CUSTOM_BODY, userId: userId.toUpperCase() },
         WATCH_BODY,
       ]) {
         expect((await POST(createRequest(body, headers))).status).toBe(403);
@@ -402,11 +311,37 @@ describe('POST /api/internal/bot-token', () => {
         algorithms: ['HS256'],
       });
       expect(claims).toMatchObject({ kiloUserId: userId, organizationId, aud: KILO_API_AUDIENCE });
+      process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES = JSON.stringify([CUSTOM_BODY]);
+      const upperOrg = organizationId.toUpperCase();
+      const upper = await POST(
+        createRequest({ ...CUSTOM_BODY, organizationId: upperOrg }, headers)
+      );
+      expect(upper.status).toBe(200);
+      const { token: upperToken }: { token: string } = await upper.json();
+      expect(jwt.decode(upperToken)).toMatchObject({
+        kiloUserId: userId,
+        organizationId: upperOrg,
+      });
 
       mockMembershipRows[0].role = 'billing_manager';
       expect((await POST(createRequest(CUSTOM_BODY, headers))).status).toBe(403);
       mockMembershipRows.length = 0;
       expect((await POST(createRequest(CUSTOM_BODY, headers))).status).toBe(404);
+    });
+
+    it('admits an uppercase spelling of the default org without changing the signed claim', async () => {
+      const { userId, organizationId } = BENCHMARK_BODY;
+      const upperOrg = organizationId.toUpperCase();
+      mockUserRows.push(eligibleBot({ id: userId }));
+      mockMembershipRows.push(
+        membership('member', { kilo_user_id: userId, organization_id: organizationId })
+      );
+      const response = await POST(
+        createRequest({ userId, organizationId: upperOrg }, await benchmarkBearer(signingKey))
+      );
+      expect(response.status).toBe(200);
+      const { token }: { token: string } = await response.json();
+      expect(jwt.decode(token)).toMatchObject({ kiloUserId: userId, organizationId: upperOrg });
     });
 
     it.each(['{', '[{"userId":"human","organizationId":"invalid"}]'])(

@@ -18,15 +18,6 @@ type BenchmarkWebMintEnv = Omit<AutoRoutingBenchmarkSecretsEnv, 'STS'> &
     BENCHMARK_BOT_MINT_SENDER_AUTH?: string;
   };
 
-function isBenchmarkMintDestination(url: URL): boolean {
-  if (url.username || url.password) return false;
-  if (url.origin === 'https://app.kilo.ai') return true;
-  return (
-    url.protocol === 'http:' &&
-    (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]')
-  );
-}
-
 /**
  * The one verifier a benchmark token is minted for. Each token goes only to routes that
  * verify that audience:
@@ -69,7 +60,7 @@ export async function fetchBenchmarkUserToken(
   const url = new URL('/api/internal/bot-token', env.KILO_WEB_API_BASE_URL);
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (mode === 'sts') {
-    if (!isBenchmarkMintDestination(url)) {
+    if (url.origin !== 'https://app.kilo.ai' || url.username || url.password) {
       throw new Error('Benchmark bot mint destination is not configured');
     }
     const proof = await readStsToken(env.STS, STS_WEB_BENCHMARK_BOT_TOKEN_MINT, ctx);

@@ -42,6 +42,9 @@ describe('Benchmark Web mint authentication', () => {
     'https://user@app.kilo.ai',
     'http://app.kilo.ai',
     'https://staging.kilo.ai',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+    'http://[::1]:3000',
   ])('does not mint or send to %s', async KILO_WEB_API_BASE_URL => {
     const { env, get, mintTokens } = fixture();
     const fetch = vi.fn<typeof globalThis.fetch>();
@@ -123,12 +126,10 @@ describe('Benchmark Web mint authentication', () => {
       if (!address || typeof address === 'string') throw new Error('fixture did not bind TCP');
       const { env, get, mintTokens } = fixture();
       await expect(
-        fetchBenchmarkUserToken(
-          { ...env, KILO_WEB_API_BASE_URL: `http://127.0.0.1:${address.port}` },
-          USER,
-          ORG,
-          KILO_API_AUDIENCE
-        )
+        fetchBenchmarkUserToken(env, USER, ORG, KILO_API_AUDIENCE, (input, init) => {
+          expect(input).toMatchObject({ href: 'https://app.kilo.ai/api/internal/bot-token' });
+          return fetch(`http://127.0.0.1:${address.port}/api/internal/bot-token`, init);
+        })
       ).rejects.toThrow('token mint failed: HTTP 307');
       expect(paths).toEqual(['/api/internal/bot-token']);
       expect(mintTokens).toHaveBeenCalledWith({ tokens: [STS_WEB_BENCHMARK_BOT_TOKEN_MINT] });

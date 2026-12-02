@@ -3,6 +3,7 @@ import { SignJWT } from 'jose';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import type { User } from '@kilocode/db/schema';
 import { readFirstPageStreamState } from './first-page-stream-state';
+import { readScopedPendingInteractions } from './pending-interactions';
 
 const mockMint = jest.fn();
 const mockSetup = jest.fn();
@@ -202,5 +203,62 @@ it('refuses the full opted-in read if the preparation receiver denies it', async
   await expect(readFirstPageStreamState(ctx, null, sessionId)).rejects.toMatchObject({
     code: 'FORBIDDEN',
   });
+  expect(mockLegacyMint).not.toHaveBeenCalled();
+});
+
+it('mints a separate scope and sends one unbatched GET for pending interactions', async () => {
+  const pendingScope = 'cloud-agent-next:pending-interactions.read';
+  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith({ scope: pendingScope }) });
+  const body = { questions: [{ id: 'question' }], permissions: [{ id: 'permission' }] };
+  const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe('http://localhost:8794');
+    expect(url.pathname).toBe('/trpc/getPendingInteractions');
+    expect(url.searchParams.get('batch')).toBeNull();
+    expect(JSON.parse(url.searchParams.get('input') ?? '')).toEqual({
+      cloudAgentSessionId: sessionId,
+    });
+    expect(init).toMatchObject({ method: 'GET', redirect: 'error', cache: 'no-store' });
+    const headers = new Headers(init?.headers);
+    expect(headers.has('authorization')).toBe(true);
+    expect(headers.has('cookie')).toBe(false);
+    expect(headers.has('x-internal-api-key')).toBe(false);
+    return Response.json({ result: { data: body } });
+  });
+  await expect(readScopedPendingInteractions(ctx, sessionId)).resolves.toEqual(body);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope: pendingScope }]]);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(mockLegacyMint).not.toHaveBeenCalled();
+});
+
+it('does not send a sessions.read bearer to pending interactions', async () => {
+  const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+  await expect(readScopedPendingInteractions(ctx, sessionId)).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  expect(mockLegacyMint).not.toHaveBeenCalled();
+});
+
+it('projects the pending-interactions receiver refusal without a legacy retry', async () => {
+  const scope = 'cloud-agent-next:pending-interactions.read';
+  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith({ scope }) });
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+    Response.json(
+      {
+        error: {
+          message: 'upstream details',
+          code: TRPC_ERROR_CODES_BY_KEY.FORBIDDEN,
+          data: { code: 'FORBIDDEN' },
+        },
+      },
+      { status: 403 }
+    )
+  );
+  await expect(readScopedPendingInteractions(ctx, sessionId)).rejects.toMatchObject({
+    code: 'FORBIDDEN',
+    message: 'Cloud Agent session access denied',
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
   expect(mockLegacyMint).not.toHaveBeenCalled();
 });

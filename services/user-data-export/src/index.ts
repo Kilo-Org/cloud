@@ -80,10 +80,14 @@ const serviceReceiver = createInternalServiceReceiver({
  */
 function downloadExpiration(objectExpiresAt: string, now: number = Date.now()) {
   const deadline = new Date(objectExpiresAt).getTime();
-  if (!Number.isFinite(deadline) || deadline - now < 1000) return null;
+  if (!Number.isFinite(deadline)) return null;
   const signedAt = Math.floor(now / 1000) * 1000;
   const expiresIn = Math.min(DOWNLOAD_EXPIRES_SECONDS, Math.floor((deadline - signedAt) / 1000));
-  return { signedAt, expiresIn, expiresAt: new Date(signedAt + expiresIn * 1000).toISOString() };
+  const signedDeadline = signedAt + expiresIn * 1000;
+  // The signature is dated to the whole second, so the signed deadline, not the raw export
+  // deadline, must still leave a full second to use the link.
+  if (signedDeadline - now < 1000) return null;
+  return { signedAt, expiresIn, expiresAt: new Date(signedDeadline).toISOString() };
 }
 
 /**

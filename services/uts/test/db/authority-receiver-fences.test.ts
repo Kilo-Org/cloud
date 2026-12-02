@@ -258,7 +258,7 @@ it('stages a contiguous 129-effect plan, retries a failed boundary publication a
     outcome: 'refused',
     error: 'already_resolved',
   });
-  await expect(part(63, parts[0])).rejects.toMatchObject({ sqlState: '22023' });
+  await expect(part(63, parts[0])).rejects.toMatchObject({ sqlState: '22004' });
   expect(await part(128)).toEqual(refused);
   expect(await part(0)).toMatchObject({ outcome: 'staged', next_offset: 64 });
   expect(await part(0)).toMatchObject({ outcome: 'staged', next_offset: 64 });

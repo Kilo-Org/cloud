@@ -126,7 +126,7 @@ async function main(): Promise<void> {
   if (values.help) {
     console.log(
       'Usage: pnpm --filter auto-routing replay --user-id <dev-user-id> [--url http://localhost:8810] [--sessions 36] [--concurrency 3] [--turn-gap-ms 1000] [--out replay.json]\n' +
-        'Set AUTO_ROUTING_DECIDE_STS_TOKEN to an AI Gateway STS service token scoped to auto-routing:decide. Each session sends cold, warm_new_turn, and exact_repeat requests in order, waiting between turns outside the timed region. Requests time out after 30 seconds. An auth refusal aborts the run without writing a report.'
+        'Set AUTO_ROUTING_DECIDE_STS_TOKEN to an AI Gateway STS service token scoped to auto-routing:decide. Use https://auto-routing.kiloapps.io or an explicit loopback origin. Each session sends cold, warm_new_turn, and exact_repeat requests in order, waiting between turns outside the timed region. Requests time out after 30 seconds. An auth refusal aborts the run without writing a report.'
     );
     return;
   }
@@ -141,13 +141,20 @@ async function main(): Promise<void> {
     throw new Error('--turn-gap-ms must be an integer between 0 and 2147483647');
   }
   const url = new URL(values.url);
-  const loopbackHttp =
-    url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if ((url.protocol !== 'https:' && !loopbackHttp) || url.username || url.password) {
-    throw new Error('--url must be an HTTPS or loopback HTTP Worker URL without credentials');
+  const loopback =
+    (url.protocol === 'http:' || url.protocol === 'https:') &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (
+    (!loopback && url.origin !== 'https://auto-routing.kiloapps.io') ||
+    url.username ||
+    url.password ||
+    url.pathname !== '/' ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error('--url must be https://auto-routing.kiloapps.io or a loopback origin');
   }
-  if (url.search || url.hash) throw new Error('--url must not contain a query or fragment');
-  const target = url.toString().replace(/\/+$/, '');
+  const target = url.origin;
   const startedAt = new Date().toISOString();
   const samples: Record<Scenario, Samples> = {
     cold: { durations: [], errors: 0, costUsd: 0 },

@@ -48,12 +48,10 @@ import {
   requestUserDataExportDownload,
 } from '@/lib/user-data-export-worker-client';
 import { serviceSenderToken } from '@kilocode/web-shared/lib/service-sender-sts';
-import type * as WebConfig from '@kilocode/web-shared/lib/config.server';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 
 const mockMint = jest.mocked(serviceSenderToken);
 const mockAssertion = jest.mocked(generateBoundedInternalServiceToken);
-const mockConfig = jest.requireMock<typeof WebConfig>('@kilocode/web-shared/lib/config.server');
 const PRODUCTION_ORIGIN = 'https://user-data-export.kilosessions.ai';
 
 const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
@@ -87,7 +85,7 @@ describe('user data export Worker client', () => {
   it.each(['http://127.0.0.1:8787', `${PRODUCTION_ORIGIN}:8443`])(
     'keeps the legacy secret and the bounded assertion at %s',
     async baseUrl => {
-      jest.replaceProperty(mockConfig, 'USER_DATA_EXPORT_WORKER_URL', baseUrl);
+      mockWorkerUrl = baseUrl;
       jest.replaceProperty(process, 'env', {
         ...process.env,
         VERCEL_ENV: 'production',
@@ -134,7 +132,7 @@ describe('user data export Worker client', () => {
   ] as const)(
     'sends a separate STS proof for %s in %s',
     async (operation, environment, baseUrl) => {
-      jest.replaceProperty(mockConfig, 'USER_DATA_EXPORT_WORKER_URL', baseUrl);
+      mockWorkerUrl = baseUrl;
       jest.replaceProperty(process, 'env', {
         ...process.env,
         VERCEL_ENV: environment === 'production' ? 'production' : undefined,
@@ -169,7 +167,7 @@ describe('user data export Worker client', () => {
     ['a nondefault port', `${PRODUCTION_ORIGIN}:8443`],
     ['URL userinfo', 'https://fixture@user-data-export.kilosessions.ai'],
   ])('refuses %s before either mint or fetch', async (_kind, url) => {
-    jest.replaceProperty(mockConfig, 'USER_DATA_EXPORT_WORKER_URL', url);
+    mockWorkerUrl = url;
     jest.replaceProperty(process, 'env', {
       ...process.env,
       VERCEL_ENV: 'production',

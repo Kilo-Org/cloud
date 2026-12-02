@@ -341,11 +341,6 @@ export default {
           logExportEvent('warn', 'export_download_not_found', { exportId: parsed.data.exportId });
           return Response.json({ error: 'Export not found' }, { status: 404 });
         }
-        const expiration = downloadExpiration(object.expires_at);
-        if (!expiration) {
-          logExportEvent('warn', 'export_download_expired', { exportId: parsed.data.exportId });
-          return Response.json({ error: 'Export not found' }, { status: 404 });
-        }
         let keyPair: [string, string];
         try {
           keyPair = await Promise.all([
@@ -365,6 +360,14 @@ export default {
           );
         }
         const [accessKeyId, secretAccessKey] = keyPair;
+        // One timestamp drives the signature date, its expiry and the returned deadline, so the
+        // URL can never outlive `expiresAt` or the export's retention deadline.
+        const signedAt = Math.floor(Date.now() / 1000) * 1000;
+        const expiration = downloadExpiration(object.expires_at, signedAt);
+        if (!expiration) {
+          logExportEvent('warn', 'export_download_expired', { exportId: parsed.data.exportId });
+          return Response.json({ error: 'Export not found' }, { status: 404 });
+        }
         const signer = createR2Client({
           accessKeyId,
           secretAccessKey,
@@ -374,7 +377,10 @@ export default {
           env.R2_BUCKET_NAME,
           object.r2_object_key,
           expiration.expiresIn,
-          { responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION }
+          {
+            responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION,
+            signingTime: signedAt,
+          }
         );
         if (env.SECRETS_COMPARE_ENABLED === 'true') {
           compareUserDataExportSecrets(env, ctx, { route: 'download_signing', selected: keyPair });

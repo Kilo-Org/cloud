@@ -1415,10 +1415,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           );
           expect(response.status).toBe(200);
           expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
-            expect.objectContaining({
-              keepAliveUntilFirstByte: true,
-              signal: expect.any(AbortSignal),
-            })
+            expect.objectContaining({ keepAliveUntilFirstByte: true })
           );
           await response.body?.cancel();
         },

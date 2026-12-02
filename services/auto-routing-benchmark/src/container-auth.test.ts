@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { ServerOptions } from 'node:http';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable, Writable } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { deciderCliPrompt } from './cli-runner';
 import { DECIDER_CASES, FRONTIER_CASES } from './datasets/decider-cases';
@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   writeFile: vi.fn(),
   rm: vi.fn(),
   close: vi.fn(),
+  proxyClose: vi.fn(),
+  proxyCloseAll: vi.fn(),
   exit: vi.fn<typeof process.exit>(),
   kill: vi.fn<typeof process.kill>(),
   children: [] as ContainerChild[],
@@ -43,12 +45,16 @@ vi.mock('node:http', () => ({
       mocks.proxyHandler = optionsOrHandler;
       return {
         listen: (_port: number, _host: string, ready: () => void) => {
-          mocks.proxyPort = 41000;
+          mocks.proxyPort += 1;
           ready();
         },
         address: () => ({ port: mocks.proxyPort }),
         once: vi.fn(),
-        close: mocks.close,
+        close: (done: () => void) => {
+          mocks.proxyClose();
+          done();
+        },
+        closeAllConnections: mocks.proxyCloseAll,
       };
     }
     mocks.serverOptions = optionsOrHandler;
@@ -155,36 +161,40 @@ async function loadServer() {
   await import(serverPath);
 }
 
-// Drives the case-inference reverse proxy the container started for a running case.
-function proxyRequest(method: string, url: string, body?: string) {
+function beginProxyRequest(
+  method: string,
+  url: string,
+  reqBody: string | Readable = '',
+  headers = {}
+) {
   if (!mocks.proxyHandler) throw new Error('proxy server was not started');
-  const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(body)]), {
-    method,
-    url,
-    headers: {},
-  });
+  const stream = typeof reqBody === 'string' ? Readable.from([Buffer.from(reqBody)]) : reqBody;
+  const req = Object.assign(stream, { method, url, headers });
   let status = 0;
   const chunks: Buffer[] = [];
-  const res = Object.assign(new EventEmitter(), {
-    headersSent: false,
-    writeHead: vi.fn((code: number) => {
-      status = code;
-      res.headersSent = true;
+  const res = Object.assign(
+    new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        chunks.push(chunk);
+        done();
+      },
     }),
-    write: vi.fn((chunk: Buffer) => {
-      chunks.push(Buffer.from(chunk));
-      return true;
-    }),
-    end: vi.fn((payload?: string) => {
-      if (typeof payload === 'string' && payload.length > 0) chunks.push(Buffer.from(payload));
-      res.emit('result', { status, body: Buffer.concat(chunks).toString('utf8') });
-    }),
-    destroy: vi.fn(),
-  });
+    {
+      headersSent: false,
+      writeHead(code: number) {
+        status = code;
+        this.headersSent = true;
+      },
+    }
+  );
   const done = Promise.withResolvers<{ status: number; body: string }>();
-  res.once('result', (value: { status: number; body: string }) => done.resolve(value));
+  res.once('finish', () => done.resolve({ status, body: Buffer.concat(chunks).toString('utf8') }));
   mocks.proxyHandler(req, res);
-  return done.promise;
+  return { res, done: done.promise };
+}
+
+function proxyRequest(method: string, url: string, body?: string) {
+  return beginProxyRequest(method, url, body).done;
 }
 
 async function flushServer() {
@@ -209,7 +219,7 @@ beforeEach(() => {
   vi.resetModules();
   mocks.handler = undefined;
   mocks.proxyHandler = undefined;
-  mocks.proxyPort = 0;
+  mocks.proxyPort = 40999;
   mocks.sigterm = undefined;
   mocks.serverOptions = undefined;
   mocks.children = [];
@@ -219,6 +229,8 @@ beforeEach(() => {
   mocks.writeFile.mockReset().mockResolvedValue(undefined);
   mocks.rm.mockReset().mockResolvedValue(undefined);
   mocks.close.mockReset();
+  mocks.proxyClose.mockClear();
+  mocks.proxyCloseAll.mockClear();
   mocks.exit.mockReset();
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(process, 'exit').mockImplementation(mocks.exit);
@@ -1507,35 +1519,155 @@ it('sends inference to the worker case route with the capability and never the C
   await running.done;
 });
 
-it('splits the debug CLI by destination, sending each credential only to its host route', async () => {
-  const fetch = vi.fn(async () => new Response('{}', { status: 200 }));
+const splitDebug = {
+  ...runBody,
+  kiloApiToken: 'debug-api-fixture',
+  debugCatalogToken: 'debug-catalog-fixture',
+};
+
+it('sends only the route-specific debug credential to the pinned origin', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
   vi.stubGlobal('fetch', fetch);
   await loadServer();
-  const kiloApiToken = 'debug-api-token';
-  const running = request('/run', { ...runBody, kiloApiToken });
+  const running = request('/run', splitDebug);
   await flushServer();
-  const env = mocks.spawn.mock.calls[0][2].env;
+
+  const cases = [
+    [
+      'POST',
+      '/api/gateway/v1/responses?fixture=1',
+      '/api/gateway/v1/responses?fixture=1',
+      splitDebug.kiloToken,
+    ],
+    ['GET', '/api/gateway/v1/models', '/api/gateway/v1/models', splitDebug.debugCatalogToken],
+    ['GET', '/api/openrouter/models', '/api/openrouter/models', splitDebug.debugCatalogToken],
+    [
+      'GET',
+      '/api/auto-routing/custom-routers',
+      '/api/auto-routing/custom-routers?organizationId=test-org',
+      splitDebug.kiloApiToken,
+    ],
+  ];
+  for (const [method, path, destination, token] of cases) {
+    const result = await beginProxyRequest(method, path, '{}', {
+      authorization: 'Bearer placeholder',
+      'x-api-key': 'placeholder',
+      host: 'other.invalid',
+    }).done;
+    expect(result).toEqual({ status: 200, body: '{}' });
+    const [target, init] = fetch.mock.lastCall ?? [];
+    expect(String(target)).toBe(`https://example.test${destination}`);
+    expect(init).toMatchObject({ method, redirect: 'manual' });
+    expect(init?.headers).toEqual({ authorization: `Bearer ${token}` });
+  }
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('refuses unknown methods, unlisted rewrites and noncanonical debug paths before any fetch', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', splitDebug);
+  await flushServer();
+  for (const [method, path] of [
+    ['GET', '/api/gateway/v1/chat/completions'],
+    ['POST', '/api/gateway/v1/models'],
+    ['POST', '/api/auto-routing/custom-routers'],
+    ['POST', '/api/fim/completions'],
+    ['GET', '/api/organizations/example/models'],
+    ['POST', '/api/gateway/v1/embeddings'],
+    ['GET', '//example.test/api/gateway/v1/models'],
+    ['GET', '/api/gateway/v1/%2fmodels'],
+    ['GET', '/api/gateway/v1/\\models'],
+    ['GET', '/api/gateway/v1/./models'],
+    ['GET', '/api/gateway/v1/models/'],
+  ]) {
+    const response = await proxyRequest(method, path);
+    expect({ path, status: response.status }).toEqual({ path, status: 404 });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
+
+it('keeps real credentials out of the split child and refuses its decision transport locally', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response('{}'));
+  vi.stubGlobal('fetch', fetch);
+  vi.stubEnv('KILO_AI_GATEWAY_URL', 'https://remote-gateway.invalid');
+  vi.stubEnv('KILO_AUTO_ROUTING_URL', 'https://remote-worker.invalid');
+  await loadServer();
+  const running = request('/run', splitDebug);
+  await flushServer();
+  const { env } = mocks.spawn.mock.calls[0][2];
   expect(env.KILO_API_URL).toBe('http://127.0.0.1:41000');
-  expect(JSON.parse(env.KILO_AUTH_CONTENT).kilo.key).toBe(runBody.kiloToken);
+  expect(env.KILO_AI_GATEWAY_URL).toBe(`${env.KILO_API_URL}/api/gateway/v1`);
+  expect(env.KILO_AUTO_ROUTING_URL).toBe(env.KILO_API_URL);
+  expect(JSON.parse(env.KILO_AUTH_CONTENT).kilo.key).toBe('benchmark-proxy');
+  for (const token of [splitDebug.kiloToken, splitDebug.kiloApiToken, splitDebug.debugCatalogToken]) {
+    expect(JSON.stringify(env)).not.toContain(token);
+  }
+  expect((await proxyRequest('POST', '/v1/decide', '{}')).status).toBe(404);
+  expect(fetch).not.toHaveBeenCalled();
+  mocks.children[0].emit('close', 0);
+  await running.done;
+});
 
-  const gateway = proxyRequest('GET', '/api/gateway/v1/models');
+it('aborts pending request bodies and active upstream work and closes each debug listener', async () => {
+  const started = Promise.withResolvers<AbortSignal | null | undefined>();
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_target, init) => {
+    started.resolve(init?.signal);
+    return new Response(new ReadableStream());
+  });
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const first = request('/run', splitDebug);
   await flushServer();
-  const setup = proxyRequest('GET', '/api/auto-routing/custom-routers?scope=org');
-  await flushServer();
+  const upload = new PassThrough();
+  beginProxyRequest('POST', '/api/gateway/v1/chat/completions', upload);
+  const upstream = beginProxyRequest('POST', '/api/gateway/v1/responses', '{}');
+  const signal = await started.promise;
+  expect(signal?.aborted).toBe(false);
+  mocks.children[0].emit('close', 0);
+  await first.done;
+  expect(signal?.aborted).toBe(true);
+  expect(upload.destroyed).toBe(true);
+  expect(upstream.res.destroyed).toBe(true);
+  expect(mocks.proxyClose).toHaveBeenCalledTimes(1);
+  expect(mocks.proxyCloseAll).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledTimes(1);
 
-  const [gatewayTarget, gatewayInit] = fetch.mock.calls[0] as unknown as [URL, RequestInit];
-  expect(String(gatewayTarget)).toBe('https://example.test/api/gateway/v1/models');
-  expect(gatewayInit.headers).toMatchObject({ authorization: `Bearer ${runBody.kiloToken}` });
-  const [setupTarget, setupInit] = fetch.mock.calls[1] as unknown as [URL, RequestInit];
-  expect(String(setupTarget)).toBe(
-    'https://example.test/api/auto-routing/custom-routers?scope=org'
+  const second = request('/run', splitDebug);
+  await flushServer();
+  expect(mocks.spawn.mock.calls[1][2].env.KILO_API_URL).toBe('http://127.0.0.1:41001');
+  mocks.children[1].emit('close', 0);
+  await second.done;
+  expect(mocks.proxyClose).toHaveBeenCalledTimes(2);
+});
+
+it('cancels an upstream stream when the debug downstream disconnects under backpressure', async () => {
+  const cancel = vi.fn();
+  const fetch = vi.fn<typeof globalThis.fetch>(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(Buffer.alloc(64 * 1024));
+          },
+          cancel,
+        })
+      )
   );
-  expect(setupInit.headers).toMatchObject({ authorization: `Bearer ${kiloApiToken}` });
-  expect(JSON.stringify(gatewayInit.headers)).not.toContain(kiloApiToken);
-  expect(JSON.stringify(setupInit.headers)).not.toContain(runBody.kiloToken);
-  expect(gatewayInit.redirect).toBe('manual');
-  expect(await gateway).toEqual({ status: 200, body: '{}' });
-  expect(await setup).toEqual({ status: 200, body: '{}' });
+  vi.stubGlobal('fetch', fetch);
+  await loadServer();
+  const running = request('/run', splitDebug);
+  await flushServer();
+  const downstream = beginProxyRequest('POST', '/api/gateway/v1/chat/completions', '{}');
+  downstream.res.cork();
+  await vi.waitFor(() => expect(downstream.res.writableNeedDrain).toBe(true));
+  downstream.res.destroy();
+  await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+  expect(fetch.mock.lastCall?.[1]?.signal?.aborted).toBe(true);
   mocks.children[0].emit('close', 0);
   await running.done;
 });
@@ -1544,10 +1676,9 @@ it('refuses a malformed or combined split credential without starting a CLI', as
   await loadServer();
   const malformed = await request('/run', { ...runBody, kiloApiToken: '' }).done;
   expect(malformed.status).toBe(400);
-  expect(malformed.body).toEqual({ error: 'kiloApiToken is malformed' });
+  expect(malformed.body).toEqual({ error: 'split debug credentials are malformed' });
   const combined = await request('/run', {
-    ...runBody,
-    kiloApiToken: 'debug-api-token',
+    ...splitDebug,
     inferenceProxy: caseInferenceProxy,
   }).done;
   expect(combined.status).toBe(400);

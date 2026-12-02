@@ -96,7 +96,8 @@ import {
   readBrowserAuthority,
   type BrowserAuthorityFamily,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { KILO_API_AUTO_ROUTING_READ_SCOPE, type UtsEnvironment } from '@kilocode/uts-contracts';
+import { isBenchmarkBotGrant } from '@kilocode/web-shared/lib/user/benchmark-bot-grant';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -1445,7 +1446,7 @@ async function resolveKiloApiBearer(
     );
   }
   // The verifier has no STS issuer and no PAT port, so a success is a UTS user token.
-  if (verified.caller.kind !== 'user') {
+  if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') {
     return bearerGateRefusal(
       401,
       'caller_kind',
@@ -1456,6 +1457,12 @@ async function resolveKiloApiBearer(
   const { subject, org, actor } = verified.caller;
   if (actor !== null) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
+  }
+  const benchmarkGrant =
+    uts.scope === KILO_API_AUTO_ROUTING_READ_SCOPE &&
+    (verified.claims.req !== undefined || verified.claims.bot_user !== undefined);
+  if (benchmarkGrant && (!uts.allowBenchmarkBot || !isBenchmarkBotGrant(verified.claims))) {
+    return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
   }
   // A signed `org` must equal the route's organization, so an org-bound token never reaches a
   // personal route, and an organization header may only repeat it, so a header never upgrades a
@@ -1477,6 +1484,9 @@ async function resolveKiloApiBearer(
   let result: GetAuthResponse;
   try {
     const user = await findUserById(subject, readDb);
+    if (benchmarkGrant && user && !user.is_bot) {
+      return bearerGateRefusal(403, 'benchmark_account', { error: 'access_denied' }, {});
+    }
     result = await validateUserAuthorization({
       kiloUserId: subject,
       user,

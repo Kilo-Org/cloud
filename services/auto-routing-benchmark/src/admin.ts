@@ -845,12 +845,14 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
         if (error instanceof BenchmarkRunConfigError) return c.json({ error: error.message }, 400);
         throw error;
       }
-      // No case proxy here: the CLI sends this one key to every route it calls. Once the
-      // unsplit mint retires, each destination gets its own credential and the container
-      // proxy swaps it per request path; before that, one unsplit token covers both.
+      // The split debug proxy holds a different credential for each route class.
       const splitTokens = benchmarkDebugCliUsesSplitTokens(c.env);
+      if (splitTokens && c.env.BENCHMARK_BOT_TOKEN_SOURCE !== 'uts') {
+        return c.json({ error: 'Split debug CLI requires BENCHMARK_BOT_TOKEN_SOURCE=uts' }, 503);
+      }
       let kiloToken: string;
       let kiloApiToken: string | undefined;
+      let debugCatalogToken: string | undefined;
       if (splitTokens) {
         const ctx = requestContext(c);
         kiloToken = await fetchBenchmarkDestinationToken(
@@ -869,6 +871,14 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
           fetch,
           ctx
         );
+        debugCatalogToken = await fetchBenchmarkUserToken(
+          c.env,
+          benchmarkIdentity.benchmarkUserId,
+          benchmarkIdentity.benchmarkOrgId,
+          DEBUG_CLI_GATEWAY_DESTINATION.audience,
+          fetch,
+          ctx
+        );
       } else {
         kiloToken = await fetchBenchmarkUserToken(
           c.env,
@@ -883,6 +893,7 @@ export function registerAdminRoutes(app: Hono<HonoEnv>): void {
         ...c.req.valid('json'),
         kiloToken,
         kiloApiToken,
+        debugCatalogToken,
         kiloApiUrl: c.env.KILO_CLI_API_URL,
         orgId: benchmarkIdentity.benchmarkOrgId,
       });

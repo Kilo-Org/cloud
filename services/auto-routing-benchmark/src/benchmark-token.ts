@@ -36,11 +36,8 @@ const TokenResponseSchema = z.object({ token: z.string().min(1), expiresAt: z.st
 export type BenchmarkTokenAudience = typeof KILO_API_AUDIENCE | typeof KILO_GATEWAY_AUDIENCE;
 
 /**
- * The CLI run without the case proxy (`/admin/debug-cli`) sends its one key to the gateway
- * and to any `kilo-api` setup route it calls, and it cannot hold one token per audience.
- * That mint names no audience, so it keeps the shape every unsplit caller gets until
- * `BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts` retires it and the debug CLI mints one credential
- * per destination ({@link DEBUG_CLI_GATEWAY_DESTINATION}, {@link DEBUG_CLI_API_DESTINATION}).
+ * The legacy debug CLI sends one key to every route. Its Web mint omits the audience
+ * until BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts enables the scoped debug proxy.
  */
 export const UNSPLIT_CLI_TOKEN = 'unsplit-cli';
 
@@ -59,9 +56,8 @@ export type BenchmarkTokenDestination = {
 };
 
 /**
- * The two destinations the proxy-less debug CLI needs. The gateway leg carries inference;
- * the API leg covers the only setup route it calls, the custom-router list the CLI reads
- * before a run (`GET /api/auto-routing/custom-routers`).
+ * The split debug proxy adds inference and custom-router list grants to the existing
+ * gateway catalog grant. Each is valid for only one audience and scope.
  */
 export const DEBUG_CLI_GATEWAY_DESTINATION = {
   audience: KILO_GATEWAY_AUDIENCE,

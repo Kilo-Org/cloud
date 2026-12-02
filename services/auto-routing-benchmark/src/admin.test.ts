@@ -18,6 +18,7 @@ import {
   KILO_API_AUDIENCE,
   KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
 } from '@kilocode/uts-contracts';
@@ -1953,7 +1954,23 @@ describe('POST /admin/debug-cli', () => {
     }
   });
 
-  it('mints one credential per destination when the unsplit mint is retired', async () => {
+  it('refuses split debug activation until the benchmark bot source is UTS', async () => {
+    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    const runnerEnv = env as unknown as Record<string, unknown>;
+    runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER = 'uts';
+    try {
+      const response = await authedPost('/admin/debug-cli', { model: 'a/b', prompt: 'hello' });
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toEqual({
+        error: 'Split debug CLI requires BENCHMARK_BOT_TOKEN_SOURCE=uts',
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      delete runnerEnv.BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER;
+    }
+  });
+
+  it('mints separate inference, router list and model catalog credentials for split debug runs', async () => {
     vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
     const runnerFetch = vi.fn(async (_request: Request) =>
       Response.json({ exitCode: 0, durationMs: 1, stdoutLines: [], stderrTail: '' })
@@ -2005,12 +2022,14 @@ describe('POST /admin/debug-cli', () => {
     };
     const gateway = answer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE);
     const api = answer(KILO_API_AUDIENCE, KILO_API_AUTO_ROUTING_READ_SCOPE);
+    const catalog = answer(KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE);
     vi.stubGlobal(
       'fetch',
       vi
         .fn<typeof fetch>()
         .mockResolvedValueOnce(Response.json(gateway))
         .mockResolvedValueOnce(Response.json(api))
+        .mockResolvedValueOnce(Response.json(catalog))
     );
     try {
       const res = await authedPost('/admin/debug-cli', { model: 'a/b', prompt: 'hello' });
@@ -2029,13 +2048,20 @@ describe('POST /admin/debug-cli', () => {
           audience: KILO_API_AUDIENCE,
           scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
         },
+        {
+          account: DEFAULT_BENCHMARK_USER_ID,
+          audience: KILO_GATEWAY_AUDIENCE,
+          scope: KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+        },
       ]);
       const runBody = JSON.parse(await runnerFetch.mock.calls[0]![0].text()) as {
         kiloToken: string;
         kiloApiToken?: string;
+        debugCatalogToken?: string;
       };
       expect(runBody.kiloToken).toBe(gateway.access_token);
       expect(runBody.kiloApiToken).toBe(api.access_token);
+      expect(runBody.debugCatalogToken).toBe(catalog.access_token);
     } finally {
       delete runnerEnv.BENCH_RUNNER;
       delete runnerEnv.BENCHMARK_BOT_TOKEN_SOURCE;

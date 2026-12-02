@@ -48,13 +48,10 @@
     // send `INTERNAL_API_SECRET_PROD` as before. `"sts"` sends an STS service token instead, one
     // scope per route, over the `STS` binding; set it only once the Worker has that binding, STS
     // grants the scopes and the routes accept STS. Removing it is the rollback.
-    // BENCHMARK_BOT_TOKEN_SOURCE is unset (legacy). `uts` switches only the two catalog
-    // reads after the exact `auto-routing-benchmark` STS/UTS policy and Gateway catalog
-    // receiver are live. The proxy-less debug CLI continues to mint through Web until
-    // BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts retires that mint; then it mints one UTS
-    // credential per destination (gateway inference and kilo-api auto-routing read), and the
-    // container proxies KILO_API_URL to place each token on its own route. The UTS policy must
-    // list both scopes. Unset is the rollback for both.
+    // BENCHMARK_BOT_TOKEN_SOURCE=uts switches the catalog mints and is required by
+    // BENCHMARK_UNSPLIT_CLI_TOKEN_ISSUER=uts. Split debug runs also need the inference and
+    // auto-routing read grants and corresponding UTS receivers. Restore Web minting before
+    // rolling either selector back; see the README for activation order.
     // BENCHMARK_BOT_MINT_SENDER_AUTH defaults to legacy and applies only to the Web mint.
     // Its `sts` mode uses the existing binding and never reads BOT_TOKEN_MINT_SECRET. Switch only
     // after Web admits the dedicated scope and every approved benchmark identity; unset to roll back.

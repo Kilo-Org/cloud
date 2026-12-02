@@ -94,6 +94,8 @@ export type KiloApiUtsRoute = {
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
+  /** Admit the dedicated benchmark bot on the custom-router list only. */
+  allowBenchmarkBot?: true;
 };
 
 /**

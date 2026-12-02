@@ -53,6 +53,7 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_AUTO_ROUTING_READ_SCOPE } from '@kilocode/uts-contracts';
 import {
   ensureOrganizationAccess,
   organizationRestAccessContext,
@@ -122,10 +123,24 @@ function staffRefusalResponse(error: unknown): NextResponse | null {
 
 /** A staff refusal is the shared guard's response, returned verbatim. */
 async function resolveRequestContext(
-  request: NextRequest
+  request: NextRequest,
+  allowBenchmarkBot: boolean
 ): Promise<CustomRouterRequestContext | NextResponse> {
-  const auth = await getUserFromAuth({ adminOnly: false });
+  const queryOrganizationId = request.nextUrl.searchParams.get('organizationId');
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    ...(allowBenchmarkBot && {
+      uts: {
+        scope: KILO_API_AUTO_ROUTING_READ_SCOPE,
+        organizationId: queryOrganizationId ?? undefined,
+        allowBenchmarkBot: true,
+      },
+    }),
+  });
   if (!auth.user) {
+    if (auth.utsRefusal || auth.utsDiscoveryChallenge || auth.utsBrowserRefusal) {
+      return auth.authFailedResponse;
+    }
     const status = auth.authFailedResponse.status;
     throw new CustomRouterApiError(
       status === 403 ? 'forbidden' : status === 400 ? 'invalid_request' : 'unauthorized',
@@ -133,9 +148,13 @@ async function resolveRequestContext(
     );
   }
 
-  const queryOrganizationId = request.nextUrl.searchParams.get('organizationId');
   const authOrganizationId = auth.organizationId ?? null;
-  if (queryOrganizationId && authOrganizationId && queryOrganizationId !== authOrganizationId) {
+  if (
+    auth.userBearerFamily !== 'uts' &&
+    queryOrganizationId &&
+    authOrganizationId &&
+    queryOrganizationId !== authOrganizationId
+  ) {
     throw new CustomRouterApiError(
       'invalid_request',
       'The organizationId query parameter does not match the organization header'
@@ -176,10 +195,11 @@ async function resolveRequestContext(
 
 export async function handleCustomRouterRequest(
   request: NextRequest,
-  handler: (context: CustomRouterRequestContext) => Promise<NextResponse>
+  handler: (context: CustomRouterRequestContext) => Promise<NextResponse>,
+  allowBenchmarkBot = false
 ): Promise<NextResponse> {
   try {
-    const context = await resolveRequestContext(request);
+    const context = await resolveRequestContext(request, allowBenchmarkBot);
     if (context instanceof NextResponse) return context;
     return await handler(context);
   } catch (error) {

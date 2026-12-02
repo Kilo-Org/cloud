@@ -4363,8 +4363,7 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       const sts = twins.some(([twinFile, twinId]) => twinFile === file && twinId === id);
       const pinned = file === workers && id === 'deploy-pinned-version';
       const bundleReader =
-        (file === workers &&
-          (id === 'upload-cloud-agent-sentry' || id === 'sync-pages-secrets')) ||
+        (file === workers && (id === 'upload-cloud-agent-sentry' || id === 'sync-pages-secrets')) ||
         (file === mcpCatalog && id === 'catalog-merge');
       assert.equal(
         job.permissions?.['id-token'],

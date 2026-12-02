@@ -116,7 +116,7 @@ function makeDb(selectResults: unknown[][], insertResult: unknown[], updateResul
       return select;
     }),
     where: vi.fn((condition: SQL) => {
-      selectConditions.push(condition);
+      if (selectedTable !== cli_session_retirements) selectConditions.push(condition);
       return select;
     }),
     limit: vi.fn(() => select),

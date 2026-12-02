@@ -1770,6 +1770,7 @@ describe('createSessionForCloudAgent clone path', () => {
       where: vi.fn(() => txSelect),
       limit: vi.fn(() => txSelect),
       for: vi.fn(async () => (options.existing ? [options.existing] : [])),
+      then: (resolve: (rows: unknown[]) => unknown) => resolve([]),
     };
     const update = {
       set: vi.fn(() => update),

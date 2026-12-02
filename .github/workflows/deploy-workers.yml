@@ -247,12 +247,11 @@ jobs:
   # job below. A job-level `if` cannot read a GitHub environment's variables, which is why these are
   # repository variables that carry the environment in their name.
   deploy-manual:
-    needs: sync-pages-secrets
     # Guard: this workflow_dispatch is reachable from a fork, and it deploys
     # Cloudflare Workers using repo secrets. Only the canonical repo may run
     # it. (Also called as a reusable workflow from deploy-staging.yml, whose
     # caller job is itself guarded.)
-    if: always() && inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (needs.sync-pages-secrets.result == 'success' || needs.sync-pages-secrets.result == 'skipped') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
+    if: inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 90 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
@@ -662,7 +661,7 @@ jobs:
   # yet. A Pages deploy reads the four names without widening the general deploy token. Unset
   # PAGES_SECRETS_SOURCE skips the job; the shell check below is case-sensitive.
   sync-pages-secrets:
-    if: github.repository == 'Kilo-Org/cloud' && inputs.target_environment == 'production' && (inputs.worker == 'services/pages' || contains(inputs.worker_matrix, '"services/pages"')) && vars.PAGES_SECRETS_SOURCE == 'sts'
+    if: "!cancelled() && github.repository == 'Kilo-Org/cloud' && inputs.target_environment == 'production' && (inputs.worker == 'services/pages' || contains(inputs.worker_matrix, '\"services/pages\"')) && vars.PAGES_SECRETS_SOURCE == 'sts' && (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION == 'sts' || vars.DEPLOY_TOKEN_SOURCE == 'sts')"
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     environment: deploy-pages-dev
@@ -670,26 +669,6 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - name: Checkout code
-        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
-        env:
-          BLACKSMITH_VM_ID: ''
-        with:
-          persist-credentials: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        working-directory: services/pages
-        run: pnpm install --frozen-lockfile --filter '{.}...' --filter kilocode-monorepo
-
       - name: Check Pages secret source
         id: pages_source
         env:
@@ -701,6 +680,30 @@ jobs:
             exit 0
           fi
           echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout code
+        if: steps.pages_source.outputs.enabled == 'true'
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        if: steps.pages_source.outputs.enabled == 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        if: steps.pages_source.outputs.enabled == 'true'
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        if: steps.pages_source.outputs.enabled == 'true'
+        working-directory: services/pages
+        run: pnpm install --frozen-lockfile --filter '{.}...' --filter kilocode-monorepo
 
       - name: Get a deploy token from STS
         id: sts
@@ -726,8 +729,7 @@ jobs:
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
   deploy-changed:
-    needs: sync-pages-secrets
-    if: always() && inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (needs.sync-pages-secrets.result == 'success' || needs.sync-pages-secrets.result == 'skipped') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
+    if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 90 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}
@@ -1440,7 +1442,7 @@ jobs:
     # Cloudflare Workers with an STS deploy token. Only the canonical repo may run
     # it. (Also called as a reusable workflow from deploy-staging.yml, whose
     # caller job is itself guarded.)
-    if: always() && inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (needs.sync-pages-secrets.result == 'success' || needs.sync-pages-secrets.result == 'skipped') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
+    if: "!cancelled() && inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (inputs.worker != 'services/pages' || needs.sync-pages-secrets.result == 'success') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'"
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 90 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
@@ -1749,7 +1751,7 @@ jobs:
 
   deploy-changed-sts:
     needs: sync-pages-secrets
-    if: always() && inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (needs.sync-pages-secrets.result == 'success' || needs.sync-pages-secrets.result == 'skipped') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
+    if: "!cancelled() && inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (matrix.worker != 'services/pages' || needs.sync-pages-secrets.result == 'success') && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'"
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 90 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}

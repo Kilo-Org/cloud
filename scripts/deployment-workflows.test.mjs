@@ -4020,7 +4020,11 @@ function asSecretJob(job) {
   const copy = structuredClone(job);
   delete copy.if;
   delete copy.permissions;
-  if (copy.needs !== undefined) copy.needs = copy.needs.replace(/-sts$/, '');
+  if (copy.needs !== undefined) {
+    const needs = [copy.needs].flat().filter(name => name !== 'sync-pages-secrets');
+    if (needs.length === 0) delete copy.needs;
+    else copy.needs = needs.length === 1 ? needs[0].replace(/-sts$/, '') : needs;
+  }
   copy.steps = copy.steps
     .filter(step => !STS_ONLY_STEPS.has(step.name))
     .map(step => {
@@ -4065,10 +4069,19 @@ test('each STS twin is its deploy job plus only the token steps', () => {
     delete legacy.if;
     delete legacy.permissions;
     assert.deepEqual(asSecretJob(twin), legacy, `${id}-sts must stay in step with ${id}`);
-    // The same condition, with the switch flipped and the ordered predecessor's twin.
+    // The same condition, with the switch flipped and the ordered predecessor's twin. The two
+    // Pages-capable twins also carry the Pages-only sync gate; remove it for the comparison.
     assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} condition: ${job.if}`);
+    let twinIf = twin.if;
+    if (id === 'deploy-manual' || id === 'deploy-changed') {
+      assert.match(twin.if, /^!cancelled\(\)/, `${id}-sts is not always()`);
+      const pagesGate =
+        /\((?:inputs\.worker|matrix\.worker) != 'services\/pages' \|\| needs\.sync-pages-secrets\.result == 'success'\) && /;
+      assert.match(twin.if, pagesGate, `${id}-sts gates only the Pages entry`);
+      twinIf = twin.if.replace(/^!cancelled\(\) && /, '').replace(pagesGate, '');
+    }
     assert.equal(
-      twin.if.replace(/ == 'sts'$/, " != 'sts'"),
+      twinIf.replace(/ == 'sts'$/, " != 'sts'"),
       job.if.replace(/(deploy-session-ingest|deploy-uts)\.result/, '$1-sts.result'),
       `${id}-sts condition`
     );
@@ -4209,6 +4222,8 @@ const satisfiedConditions = {
     'catalog-merge': { outputs: { catalog: 'true' } },
     'sync-pages-secrets': { result: 'skipped' },
   },
+  matrix: { worker: 'services/session-ingest' },
+  cancelled: false,
 };
 
 function jobRuns(job, { vars, target_environment }) {
@@ -4432,55 +4447,89 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
   }
 });
 
-test('an opted-in Pages upload waits for a successful sync without blocking other Workers', () => {
+test('only the opted-in Pages entry depends on the sync; legacy jobs do not', () => {
   const sync = workers.jobs['sync-pages-secrets'];
   assert.match(sync.if, /inputs\.worker == 'services\/pages'/);
   assert.match(sync.if, /PAGES_SECRETS_SOURCE/);
-  const check = sync.steps.find(step => step.name === 'Check Pages secret source');
-  assert.ok(check, 'the sync has the case-sensitive source gate');
+  assert.match(sync.if, /DEPLOY_TOKEN_SOURCE_PRODUCTION/);
+  assert.match(sync.if, /^!cancelled\(\)/);
+
+  // The exact source check is the first step, before any checkout or install.
+  const check = sync.steps[0];
+  assert.equal(check.name, 'Check Pages secret source');
   assert.deepEqual(check.env, {
     PAGES_SECRETS_SOURCE: '${{ vars.PAGES_SECRETS_SOURCE }}',
     DEPLOY_TOKEN_SOURCE: '${{ vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE }}',
   });
   assert.match(check.run, /\$\{PAGES_SECRETS_SOURCE-\}" != sts/);
   assert.match(check.run, /\$\{DEPLOY_TOKEN_SOURCE-\}" != sts/);
-  const mint = sync.steps.find(step => step.id === 'sts');
-  const write = sync.steps.find(step => step.name === 'Sync Pages Worker secrets from STS');
-  assert.equal(mint.if, "steps.pages_source.outputs.enabled == 'true'");
-  assert.equal(write.if, "steps.pages_source.outputs.enabled == 'true'");
+  for (const name of [
+    'Checkout code',
+    'Setup pnpm',
+    'Setup Node.js',
+    'Install dependencies',
+    'Get a deploy token from STS',
+    'Sync Pages Worker secrets from STS',
+  ]) {
+    const step = sync.steps.find(entry => entry.name === name);
+    assert.equal(step.if, "steps.pages_source.outputs.enabled == 'true'", name);
+  }
 
-  for (const id of ['deploy-manual', 'deploy-changed', 'deploy-manual-sts', 'deploy-changed-sts']) {
+  // The legacy-token jobs keep no dependency and no Pages condition.
+  for (const id of ['deploy-manual', 'deploy-changed']) {
+    assert.equal(workers.jobs[id].needs, undefined, id);
+    assert.doesNotMatch(workers.jobs[id].if, /sync-pages-secrets|needs\./, id);
+  }
+  // Only the STS twins wait on the sync, and only their Pages entry needs it to succeed.
+  for (const id of ['deploy-manual-sts', 'deploy-changed-sts']) {
     const job = workers.jobs[id];
     assert.deepEqual([job.needs].flat(), ['sync-pages-secrets'], id);
-    assert.match(job.if, /^always\(\)/, id);
+    assert.match(job.if, /^!cancelled\(\)/, id);
+    assert.doesNotMatch(job.if, /always\(/, id);
     assert.match(job.if, /needs\.sync-pages-secrets\.result == 'success'/, id);
-    assert.match(job.if, /needs\.sync-pages-secrets\.result == 'skipped'/, id);
   }
 
   const context = {
     github: { repository: 'Kilo-Org/cloud' },
-    inputs: { worker: 'services/pages', worker_matrix: '', target_environment: 'production' },
+    inputs: {
+      worker: 'services/pages',
+      worker_matrix: '["services/pages","services/other-worker"]',
+      target_environment: 'production',
+    },
     needs: { 'sync-pages-secrets': { result: 'failure' } },
     vars: { PAGES_SECRETS_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' },
+    matrix: { worker: 'services/pages' },
+    cancelled: false,
   };
-  const manual = workers.jobs['deploy-manual'];
-  const twin = workers.jobs['deploy-manual-sts'];
+  const changed = workers.jobs['deploy-changed-sts'];
   assert.equal(
-    evaluateExpression(twin.if, context),
+    evaluateExpression(changed.if, context),
     false,
-    'a failed sync blocks the opted-in Pages upload'
+    'a failed sync blocks the Pages matrix entry'
   );
   context.needs['sync-pages-secrets'].result = 'skipped';
-  assert.equal(evaluateExpression(twin.if, context), true, 'an unrelated Worker is not blocked');
+  assert.equal(evaluateExpression(changed.if, context), false, 'a skipped sync is not success');
   context.needs['sync-pages-secrets'].result = 'success';
-  assert.equal(evaluateExpression(twin.if, context), true);
+  assert.equal(evaluateExpression(changed.if, context), true);
+  context.needs['sync-pages-secrets'].result = 'failure';
+  context.matrix.worker = 'services/other-worker';
+  assert.equal(
+    evaluateExpression(changed.if, context),
+    true,
+    'a non-Pages matrix entry runs despite the failure'
+  );
+  context.matrix.worker = 'services/pages';
   context.vars.DEPLOY_TOKEN_SOURCE_PRODUCTION = 'secret';
   assert.equal(
-    evaluateExpression(twin.if, context),
+    evaluateExpression(changed.if, context),
     false,
-    'a legacy rollback never selects the STS twin'
+    'legacy mode never selects the STS twin'
   );
-  assert.equal(evaluateExpression(manual.if, context), true, 'the legacy deploy still runs');
+  assert.equal(
+    evaluateExpression(workers.jobs['deploy-changed'].if, context),
+    true,
+    'the legacy matrix runs without the sync'
+  );
 });
 
 test('cloud-agent-next mints its deploy token after the runtime handoff wait', () => {
@@ -4822,6 +4871,7 @@ test('Worker job selection runs only the pin path for a pin and still rejects em
       },
       inputs: { ...defaults, ...inputs },
       needs: { [pinned]: { result: pinResult }, 'sync-pages-secrets': { result: 'skipped' } },
+      matrix: { worker: '' },
       vars: { DEPLOY_TOKEN_SOURCE_PRODUCTION: tokenSource, SENTRY_CI_SECRET_SOURCE: 'sts' },
       cancelled: false,
     };

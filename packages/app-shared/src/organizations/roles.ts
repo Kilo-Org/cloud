@@ -72,6 +72,15 @@ export function canManageOrganization(role: OrganizationRole | undefined): boole
 }
 
 /**
+ * Roles that inherit access to a parent organization's live direct children.
+ * Deliberately separate from {@link canManageOrganizationBilling}: billing
+ * scope changes must not widen child inheritance.
+ */
+export function hasOrganizationParentAccess(role: OrganizationRole | undefined): boolean {
+  return ORGANIZATION_PARENT_ACCESS_ROLES.some(allowed => allowed === role);
+}
+
+/**
  * Owner management — granting the owner role, or acting on an existing owner's
  * membership or pending owner invitation — is reserved for owners. Admins are
  * excluded so they can neither appoint an owner nor strip the last one.

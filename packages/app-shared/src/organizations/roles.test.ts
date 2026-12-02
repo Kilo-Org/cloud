@@ -4,6 +4,7 @@ import {
   canManageOrganization,
   canManageOrganizationBilling,
   canManageOrganizationOwners,
+  hasOrganizationParentAccess,
   ORGANIZATION_BILLING_ROLES,
   ORGANIZATION_MANAGE_ROLES,
   ORGANIZATION_PARENT_ACCESS_ROLES,
@@ -46,6 +47,19 @@ describe('ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES', () => {
     expect(ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES).toEqual(['owner', 'billing_manager']);
     expect(ORGANIZATION_BILLING_ROLES).toContain('admin');
     expect(ORGANIZATION_SPEND_ALERT_RECIPIENT_ROLES).not.toContain('admin');
+  });
+});
+
+describe('hasOrganizationParentAccess', () => {
+  it('is true for owner, admin and billing_manager', () => {
+    expect(hasOrganizationParentAccess('owner')).toBe(true);
+    expect(hasOrganizationParentAccess('admin')).toBe(true);
+    expect(hasOrganizationParentAccess('billing_manager')).toBe(true);
+  });
+
+  it('is false for member and undefined', () => {
+    expect(hasOrganizationParentAccess('member')).toBe(false);
+    expect(hasOrganizationParentAccess(undefined)).toBe(false);
   });
 });
 

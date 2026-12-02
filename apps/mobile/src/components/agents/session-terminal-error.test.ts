@@ -17,6 +17,24 @@ import {
 import { describeChildHistoryFailure } from './child-session-history-failure';
 import { buildTerminalErrorCopyText } from './terminal-error-copy-text';
 
+it.each(['sandbox_unreachable', 'The sandbox service did not respond. Try again.'])(
+  'shows the sandbox connection error for a failed first send without preparation history (%s)',
+  message => {
+    const expected = i18n.t('agentChat.preparation.errorConnectionLost');
+    const statusIndicator = { type: 'error', message };
+
+    expect(sessionStatusErrorMessage(statusIndicator)).toBe(expected);
+    expect(
+      resolveSessionTerminalError({
+        error: null,
+        statusIndicator,
+        messageCount: 0,
+        hasFailedPreparation: false,
+      })
+    ).toMatchObject({ message: expected, retryable: true });
+  }
+);
+
 describe('classifyTerminalError', () => {
   it.each([
     ['You are not authorized to use the Cloud Agent.', 'permission'],
@@ -648,6 +666,20 @@ describe('buildTerminalErrorCopyText', () => {
 });
 
 describe('sessionStatusErrorMessage', () => {
+  it('shows the workspace Stop retry prompt without replacing the composer', () => {
+    const message = 'Could not stop workspace preparation. Try Stop again.';
+    const indicator = { type: 'error', message };
+    expect(sessionStatusErrorMessage(indicator)).toBe(message);
+    expect(
+      resolveSessionTerminalError({
+        error: null,
+        statusIndicator: indicator,
+        messageCount: 0,
+        hasFailedPreparation: false,
+      })
+    ).toBeNull();
+  });
+
   it.each([
     ['simulated error', 'The response failed.'],
     ['Unauthorized: Unauthorized', 'The response failed.'],

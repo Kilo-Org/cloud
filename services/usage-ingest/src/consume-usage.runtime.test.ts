@@ -67,6 +67,7 @@ it.each([
             env,
             vars: {
               USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
+              USAGE_INGEST_PUBLISH_AUTH: 'legacy',
             },
             secrets: {
               USAGE_INGEST_PUBLISH_SECRET: 'local-publisher',

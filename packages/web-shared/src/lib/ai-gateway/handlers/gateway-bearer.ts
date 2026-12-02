@@ -11,7 +11,11 @@ import { failureResult, type FailureResult } from '@kilocode/web-shared/lib/mayb
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { kiloApiBearerAcceptance } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import {
+  kiloApiBearerAcceptance,
+  type KiloApiBearerAcceptance,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 
 const LEGACY_AUTH = { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE };
@@ -26,7 +30,7 @@ type RefusedAuth = {
 export type GatewayBearer =
   | { kind: 'legacy' }
   | { kind: 'legacy-in-dual' }
-  | { kind: 'uts'; subject: string }
+  | { kind: 'uts'; subject: string; boundOrganizationId?: string }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
   | { kind: 'refused'; auth: RefusedAuth };
 
@@ -92,11 +96,15 @@ export function resolveGatewayBearer(
     };
   }
   if (!acceptance.uts) return invalidToken('family_not_accepted');
-  if (token === null) return invalidToken('malformed_bearer');
+  if (token === null) {
+    return acceptance.legacy && !acceptance.singleLegacyAudience
+      ? LEGACY
+      : invalidToken('malformed_bearer');
+  }
   return resolveDualBearer(
     authorization,
     token,
-    acceptance.legacy,
+    acceptance,
     route === 'ci-chat'
       ? { requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER) }
       : undefined
@@ -106,14 +114,13 @@ export function resolveGatewayBearer(
 async function resolveDualBearer(
   authorization: string,
   token: string,
-  acceptLegacy: boolean,
+  acceptance: KiloApiBearerAcceptance,
   ci?: { requestedOrganizationId: string | null }
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
-  const { kiloApiBearerFamily } =
-    await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
   if (kiloApiBearerFamily(token) === 'legacy') {
-    if (!acceptLegacy) return invalidToken('family_not_accepted');
+    if (!acceptance.legacy) return invalidToken('family_not_accepted');
+    if (!acceptance.singleLegacyAudience) return LEGACY;
     // This unverified read can only refuse. Legacy authentication still verifies the signature,
     // audience and pepper, and continues to admit the legacy format with no audience.
     try {
@@ -190,7 +197,12 @@ async function authorizePresentedBearer(
   if (bearer.kind === 'refused') return bearer.auth;
   if (bearer.kind === 'uts-ci') return getGatewayUtsAccount(bearer.subject, bearer.organizationId);
   if (bearer.kind === 'uts') {
-    return getGatewayUtsAccount(bearer.subject, headers.get(ORGANIZATION_ID_HEADER) ?? undefined);
+    const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
+    const bound = bearer.boundOrganizationId?.toLowerCase();
+    if (bound !== undefined && requested?.toLowerCase() !== bound) {
+      return refuse({ status: 403, error: 'org_mismatch', reason: 'org_in_token' });
+    }
+    return getGatewayUtsAccount(bearer.subject, bound ?? requested);
   }
   const auth = await getUserFromAuth({ ...LEGACY_AUTH, requestHeaders: headers });
   if (!auth.user) {
@@ -206,7 +218,7 @@ export async function getGatewayUserFromAuth(headers: Headers, bearer?: GatewayB
   return authorizePresentedBearer(decision, headers);
 }
 
-/** On public catalog routes only the flag-off/no-credential path may fall back to public data. */
+/** Public catalog routes preserve the legacy fallback only for the legacy path. */
 export async function getGatewayCatalogAuth(headers: Headers) {
   const bearer = await resolveGatewayBearer(headers);
   if (bearer.kind !== 'legacy') return authorizePresentedBearer(bearer, headers);

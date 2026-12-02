@@ -89,7 +89,7 @@ jobs:
             exit 0
           fi
           if git diff --name-only "$base" HEAD \
-            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
+            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
           else
             echo "catalog=false" >> "$GITHUB_OUTPUT"
@@ -280,7 +280,7 @@ jobs:
             exit 0
           fi
           if git diff --name-only "$before" HEAD \
-            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
+            | grep -Eq '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$'; then
             echo "catalog=true" >> "$GITHUB_OUTPUT"
           else
             echo "catalog=false" >> "$GITHUB_OUTPUT"
@@ -474,27 +474,11 @@ jobs:
       - name: Mint catalog token
         if: needs.catalog-prepare.outputs.catalog == 'true'
         id: mint
-        continue-on-error: ${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' }}
+        continue-on-error: ${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' }}
         env:
-          MCP_CATALOG_TOKEN_SECRET: ${{ steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}
-          WEB_API_BASE_URL: https://app.kilo.ai
-        run: |
-          set -euo pipefail
-          response=$(mktemp)
-          trap 'rm -f "$response"' EXIT
-          status=$(printf 'header = "Authorization: Bearer %s"\n' "$MCP_CATALOG_TOKEN_SECRET" |
-            curl -q -sS --proto '=https' --config - -o "$response" -w '%{http_code}' \
-              -X POST "$WEB_API_BASE_URL/api/internal/mcp-catalog/token" \
-              -H 'content-type: application/json' -d '{}')
-          if [[ "$status" != 200 ]]; then
-            echo "::error::The catalog token mint returned HTTP $status"
-            exit 1
-          fi
-          token=$(jq -er '.token | select(type == "string" and length > 0)' "$response" 2>/dev/null)
-          org=$(jq -er '.organizationId | select(type == "string" and length > 0)' "$response" 2>/dev/null)
-          echo "::add-mask::$token"
-          echo "KILO_API_KEY=$token" >> "$GITHUB_ENV"
-          echo "KILO_ORG_ID=$org" >> "$GITHUB_ENV"
+          MCP_CATALOG_MINT_AUTH: ${{ vars.CATALOG_MINT_SECRET_SOURCE == 'service-token' && vars.CATALOG_MINT_SECRET_SOURCE || 'legacy' }}
+          MCP_CATALOG_TOKEN_SECRET: ${{ vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' && (steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}
+        run: bash scripts/ci/mcp-catalog-token.sh
 
       - name: Download catalog workspace
         if: needs.catalog-prepare.outputs.catalog == 'true'
@@ -527,6 +511,9 @@ jobs:
       - name: Regenerate catalog.json
         if: needs.catalog-prepare.outputs.catalog == 'true'
         working-directory: apps/web
+        env:
+          KILO_API_KEY: ${{ steps.mint.outputs.token }}
+          KILO_ORG_ID: ${{ steps.mint.outputs.organization_id }}
         run: env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL IS_SCRIPT=true ./node_modules/.bin/tsx --tsconfig tsconfig.scripts.json src/scripts/mcp-catalog/dump.ts
 
       # Regenerate the skill from the catalog the dump just wrote, so the

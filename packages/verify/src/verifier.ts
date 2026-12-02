@@ -31,6 +31,7 @@ import {
   verifyEd25519,
   type InspectedJws,
 } from './jws';
+import { MAX_AUTHORIZATION_LENGTH } from './limits';
 import { hashPat, hasPatPrefix, parsePat } from './pat-format';
 import {
   createPatResolver,
@@ -260,11 +261,7 @@ const ConfigSchema = z.object({
   uts: z.object({ issuer: IssuerUrlSchema }).optional(),
 });
 
-/**
- * The longest `Authorization` value the verifier parses. A longer one is refused before any
- * split, base64 decode or JSON parse; every Kilo credential is far shorter.
- */
-export const MAX_AUTHORIZATION_LENGTH = 8_192;
+export { MAX_AUTHORIZATION_LENGTH } from './limits';
 
 const BEARER = /^Bearer +([^\s]+) *$/i;
 

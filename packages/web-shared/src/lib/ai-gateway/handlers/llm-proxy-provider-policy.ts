@@ -33,6 +33,7 @@ import {
   chatGptReconnectResponse,
   claudeBillingReconnectResponse,
   claudeBillingUnavailableResponse,
+  credentialUnreadableResponse,
   directByokCatalogOnlyMessage,
   directByokCatalogOnlyResponse,
   efficientPoolBlockedResponse,
@@ -216,6 +217,16 @@ export async function resolveProviderAndPolicy(
     // The person's enabled ChatGPT connection is terminally dead. Fail readably
     // instead of silently serving the request through another billing path.
     return reject(chatGptReconnectResponse(getProviderResult.message));
+  }
+  if (getProviderResult.kind === 'chatgpt-connection-unreadable') {
+    return reject(credentialUnreadableResponse('chatgpt'));
+  }
+  if (getProviderResult.kind === 'byok-key-unreadable') {
+    return reject(credentialUnreadableResponse('byok'));
+  }
+  if (getProviderResult.kind === 'custom-llm-credential-unreadable') {
+    // Only a caller who may use the custom LLM gets here, so the response reveals nothing new.
+    return reject(credentialUnreadableResponse('custom-llm'));
   }
   if (getProviderResult.kind === 'claude-billing-reconnect') {
     // The organization's Claude link was connected by a person who is gone.
@@ -420,13 +431,17 @@ export async function resolveProviderAndPolicy(
 
   const failoverRoutes = resolveFailoverRoutes.map(
     resolveRoute => async (): Promise<ProviderRoute | null> => {
-      let failoverRoute: ProviderRoute;
+      let failoverRoute: ProviderRoute | null;
       try {
         failoverRoute = await resolveRoute();
       } catch (error) {
         console.error('[byok-failover] Skipping a failover route that could not be resolved', {
           errorType: error instanceof Error ? error.name : 'unknown',
         });
+        return null;
+      }
+      if (!failoverRoute) {
+        console.error('[byok-failover] Skipping a failover route whose key could not be decrypted');
         return null;
       }
       if (await routeRejection(failoverRoute)) {

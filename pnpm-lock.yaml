@@ -3067,6 +3067,9 @@ importers:
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
+      '@kilocode/worker-uts-auth':
+        specifier: workspace:*
+        version: link:../../packages/worker-uts-auth
       '@octokit/auth-app':
         specifier: 'catalog:'
         version: 8.2.0

@@ -98,7 +98,8 @@ type AccountTokenTarget =
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
-  | { scope: 'cloud-agent-next:sessions.read'; org?: never };
+  | { scope: 'cloud-agent-next:sessions.read'; org?: never }
+  | { scope: 'git-token-service:github-user-authorizations.disconnect'; org?: never };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -388,12 +389,18 @@ export function createKiloWebClient(config: {
 
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
-        const resource =
-          target.scope === 'cloud-agent-next:sessions.read'
-            ? resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE)
-            : target.scope === KILO_CHAT_USE_SCOPE
-              ? resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE)
-              : config.issuer;
+        let resource: string | null = config.issuer;
+        switch (target.scope) {
+          case KILO_CHAT_USE_SCOPE:
+            resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
+            break;
+          case 'cloud-agent-next:sessions.read':
+            resource = resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE);
+            break;
+          case 'git-token-service:github-user-authorizations.disconnect':
+            resource = resourceOriginOf(config.environment, 'git-token-service');
+            break;
+        }
         if (resource === null) {
           return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
         }

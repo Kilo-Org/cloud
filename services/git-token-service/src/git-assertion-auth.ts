@@ -3,6 +3,8 @@ import {
   STS_GIT_TOKEN_SERVICE_ROUTES,
   StsEnvironmentSchema,
 } from '@kilocode/sts-contracts';
+import { createUtsUserGate, type UtsFeedBinding } from '@kilocode/worker-uts-auth';
+import { extractBearerToken } from '@kilocode/worker-utils';
 import {
   GIT_TOKEN_REQUEST_MAX_BYTES,
   readGitAssertionVerifyingKeys,
@@ -25,11 +27,16 @@ import { readBoundedBytes } from './lib/bounded-read.js';
 
 export type GitAssertionEnv = InternalReceiverEnv & {
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
+  USER_BEARER_ACCEPT?: string;
+  WORKER_ENV?: string;
+  ENVIRONMENT?: string;
+  UTS_FEED?: UtsFeedBinding;
 };
 
 type Admission =
   | { kind: 'legacy' }
   | { kind: 'sts'; actor: GitAssertionActor; bytes: Uint8Array<ArrayBuffer> }
+  | { kind: 'uts'; actor: GitAssertionActor }
   | { kind: 'refused'; response: Response };
 
 const routes = new Map(
@@ -42,9 +49,33 @@ const routes = new Map(
 export const gitServiceReceiver = createInternalServiceReceiver({
   audience: STS_GIT_TOKEN_SERVICE_AUDIENCE,
   receiver: 'git-token-service',
+  resourcePath: '/internal',
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   routes: [...routes.values()],
 });
+
+const disconnectGate = createUtsUserGate({
+  audience: 'git-token-service',
+  routes: {
+    disconnect: {
+      scope: 'git-token-service:github-user-authorizations.disconnect',
+      requiresSession: true,
+      org: 'forbidden',
+    },
+  },
+});
+
+function disconnectGateEnv(env: GitAssertionEnv) {
+  return {
+    mode: env.USER_BEARER_ACCEPT,
+    environment: env.WORKER_ENV ?? env.ENVIRONMENT,
+    feed: env.UTS_FEED,
+  };
+}
+
+export function gitBrowserResourceMetadata(env: GitAssertionEnv): Response {
+  return disconnectGate.metadata(disconnectGateEnv(env));
+}
 
 const noStore = { 'Cache-Control': 'no-store' };
 const legacy = { kind: 'legacy' } as const;
@@ -94,6 +125,27 @@ export async function admitGitAssertion(
   );
   if (refusal !== null) return { kind: 'refused', response: refusal };
   if (workload === undefined) return legacy;
+  const browserHeader = request.headers.get('Authorization');
+  if (browserHeader !== null) {
+    if (path !== '/internal/github-user-authorizations/disconnect' || assertion !== null) {
+      return refused(401, 'unauthorized');
+    }
+    const decision = await disconnectGate.decide(
+      extractBearerToken(browserHeader) ?? null,
+      disconnectGateEnv(env),
+      'disconnect',
+      promise => ctx?.waitUntil(promise)
+    );
+    if (decision.kind === 'refused') return { kind: 'refused', response: decision.response };
+    if (
+      decision.kind !== 'uts' ||
+      decision.claims.scope !== 'git-token-service:github-user-authorizations.disconnect' ||
+      decision.claims.req !== undefined ||
+      decision.claims.bot_user !== undefined
+    ) return refused(401, 'unauthorized');
+    observeInternalAuth('git-token-service', route.label, 'sts', workload);
+    return { kind: 'uts', actor: { kiloUserId: decision.caller.userId } };
+  }
   if (!assertion) return refused(401, 'unauthorized');
 
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);

@@ -8,6 +8,7 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { decodeJwt, exportJWK, generateKeyPair, SignJWT, type JWTPayload } from 'jose';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { createUtsFixture, FIXTURE_REVOKED_SESSION, type UtsFixture } from '../../../../packages/worker-uts-auth/src/testing';
 import {
   deleteBitbucketWorkspaceWebhooksFromTokenService,
   ensureBitbucketWorkspaceWebhookFromTokenService,
@@ -33,6 +34,18 @@ const mockWorkspace = jest.fn();
 const mockPullRequest = jest.fn();
 const mockProviderFetch = jest.fn();
 let mockDestination = 'http://127.0.0.1:8802';
+const mockBrowserSetup = jest.fn();
+const mockBrowserAuthority = jest.fn();
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  browserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
+  decodeBrowserSessionCookie: () => ({ handle: 'fixture-browser-handle', binding: 'fixture-binding' }),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
+  isBrowserSessionBindingCurrent: (binding: string, current: string) => binding === current,
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  readBrowserAuthority: (...args: unknown[]) => mockBrowserAuthority(...args),
+}));
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
@@ -107,6 +120,9 @@ type FixtureEnv = {
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;
   GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS?: string;
+  USER_BEARER_ACCEPT?: string;
+  WORKER_ENV?: string;
+  UTS_FEED?: UtsFixture['feed'];
 };
 
 const { default: worker } = jest.requireActual<{
@@ -192,7 +208,7 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.href === `${issuer}/.well-known/jwks.json`) return Response.json(jwks);
-    if (url.origin !== origin) throw new Error('Unexpected network destination');
+    if (url.origin !== origin && url.origin !== 'http://localhost:8802') throw new Error('Unexpected network destination');
     const req = new Request(url, init);
     if (url.pathname === bbEnsure) ensureRequest = req.clone();
     const response = await worker.fetch(req, env);
@@ -218,6 +234,7 @@ beforeEach(() => {
   process.env = { ...savedEnv };
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
+  delete process.env.GIT_FORGE_TOKEN_ISSUER;
 });
 afterEach(async () => {
   jest.restoreAllMocks();
@@ -467,6 +484,61 @@ it.each(['sts', 'legacy'] as const)(
     }
   }
 );
+
+it('requires both scoped STS workload and a live UTS browser actor before disconnect dispatch', async () => {
+  process.env[senderFlag] = 'sts';
+  process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
+  const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
+  const uts = await createUtsFixture();
+  const browserScope = 'git-token-service:github-user-authorizations.disconnect';
+  const sid = 'uts-fixture-live-session';
+  const claims = {
+    aud: 'git-token-service', scope: browserScope, sub: userId, sid,
+    client_id: 'kilo-web', exp: Math.floor(Date.now() / 1000) + 240,
+  };
+  const token = await uts.mint(claims);
+  const browserMint = jest.fn(async () => ({ kind: 'ok', value: token }));
+  mockDestination = 'http://localhost:8802';
+  env.USER_BEARER_ACCEPT = 'legacy-and-uts';
+  env.WORKER_ENV = uts.environment;
+  env.UTS_FEED = uts.feed;
+  mockBrowserSetup.mockReturnValue({ environment: uts.environment, issuer: uts.issuer, client: { mintAccountToken: browserMint } });
+  mockBrowserAuthority.mockResolvedValue({ kind: 'current', authority: { family: 'uts', user_id: userId }, credential: 'fixture-cookie' });
+  mockDisconnect.mockResolvedValue(undefined);
+  const session = {
+    headersList: new Headers({ cookie: 'browser=fixture' }),
+    scopedUtsBrowserSession: true,
+    webSessionId: sid,
+    webSessionPepper: 'fixture-binding',
+  };
+  await disconnectStoredGitHubUserAuthorization(userId, expected, session);
+  expect(browserMint).toHaveBeenCalledWith('fixture-browser-handle', { scope: browserScope });
+  expect(mockDisconnect).toHaveBeenCalledWith(userId, expected);
+  expect(mockReadSecret).not.toHaveBeenCalled();
+  expect(nextAuthGet).not.toHaveBeenCalled();
+  const captured = sent[0]?.headers;
+  if (!captured) throw new Error('Missing disconnect request');
+  expect(captured.has(GIT_TOKEN_USER_ASSERTION_HEADER)).toBe(false);
+  expect(captured.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(true);
+  mockDisconnect.mockClear();
+
+  const send = (headers: Headers, body: object = expected, path: GitTokenRoute = disconnect) =>
+    worker.fetch(new Request(`${origin}${path}`, { method: 'POST', headers, body: JSON.stringify(body) }), env);
+  const noWorkload = new Headers(captured);
+  noWorkload.delete(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+  expect((await send(noWorkload)).status).toBe(401);
+  const wrongRoute = new Headers(captured);
+  wrongRoute.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, `Bearer ${await mint(ghToken)}`);
+  expect((await send(wrongRoute, expected, ghToken)).status).toBe(401);
+  const revoked = new Headers(captured);
+  revoked.set('Authorization', `Bearer ${await uts.mint({ ...claims, sid: FIXTURE_REVOKED_SESSION })}`);
+  expect((await send(revoked)).status).toBe(401);
+  expect((await send(captured, { ...expected, userId: 'other-user' })).status).toBe(400);
+  mockBrowserAuthority.mockResolvedValueOnce({ kind: 'current', authority: { family: 'uts', user_id: 'other-user' } });
+  await expect(disconnectStoredGitHubUserAuthorization(userId, expected, session)).rejects.toThrow();
+  expect(sent).toHaveLength(1);
+  expect(mockDisconnect).not.toHaveBeenCalled();
+});
 
 it('refuses service-only, cross-route, wrong workload, mixed, forged and rebound proofs without dispatch', async () => {
   process.env[senderFlag] = 'sts';

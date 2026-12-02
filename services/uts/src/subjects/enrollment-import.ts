@@ -69,7 +69,7 @@ export function enrollmentImportHandler(
           store.maybeOne(
             {
               text: `SELECT subject, epoch,
-                source_version AS "sourceVersion",
+                source_version::int AS "sourceVersion",
                 snapshot_digest AS "snapshotDigest",
                 applied
               FROM uts.read_enrolled_bulk_import($1, $2)`,

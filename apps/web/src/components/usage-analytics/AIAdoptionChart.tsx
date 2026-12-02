@@ -231,9 +231,10 @@ export function AIAdoptionChart({
       <CardContent className="pt-0">
         {unavailable ? (
           <div className="flex h-[180px] w-full flex-col items-center justify-center gap-1 text-center">
-            <p className="text-sm font-medium">AI adoption score is temporarily unavailable</p>
+            <p className="text-sm font-medium">AI adoption score is unavailable</p>
             <p className="text-muted-foreground text-sm">
-              Usage data is slow to load. Try again in a few minutes.
+              Usage data is unavailable for this period. Try a different date range or try again
+              later.
             </p>
           </div>
         ) : isNewOrganization ? (

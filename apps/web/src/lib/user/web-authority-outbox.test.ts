@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_memberships,
@@ -668,6 +668,123 @@ describe('effective inherited membership', () => {
       expect.arrayContaining([{ organizationId: child.id, role: null }])
     );
     expect(await membershipsOf(nextOwner.id)).toEqual(
+      expect.arrayContaining([{ organizationId: child.id, role: 'owner' }])
+    );
+  });
+
+  it('does not fan out a plain member addition that confers no inheritance', async () => {
+    const member = await insertTestUser();
+    const parent = await createTestOrganization('Fanout parent', member.id, 0);
+    const child = await childOrganization('Fanout child', parent.id);
+    await db
+      .update(organization_memberships)
+      .set({ role: 'member' })
+      .where(eq(organization_memberships.organization_id, parent.id));
+    await clearOutbox(member.id);
+
+    await db.transaction(async tx => {
+      await enqueueUserAuthority(
+        tx,
+        member.id,
+        membershipAuthorityEvent(member.id, parent.id, 'member', 'system:membership-added')
+      );
+    });
+
+    expect(await membershipsOf(member.id)).toEqual([
+      { organizationId: parent.id, role: 'member' },
+    ]);
+    expect(await membershipsOf(member.id)).not.toEqual(
+      expect.arrayContaining([{ organizationId: child.id, role: 'member' }])
+    );
+  });
+
+  it('emits removals for the full effective roster when a parent is deleted', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const inherited = await insertTestUser();
+    const direct = await insertTestUser();
+    const parent = await createTestOrganization('Delete parent', inherited.id, 0);
+    const child = await childOrganization('Delete child', parent.id);
+    await db.insert(organization_memberships).values({
+      organization_id: child.id,
+      kilo_user_id: direct.id,
+      role: 'member',
+    });
+    await clearOutbox(inherited.id);
+    await clearOutbox(direct.id);
+
+    await markOrganizationAsDeleted(parent.id);
+
+    expect(await membershipsOf(inherited.id)).toEqual(
+      expect.arrayContaining([
+        { organizationId: parent.id, role: null },
+        { organizationId: child.id, role: null },
+      ])
+    );
+    expect(await membershipsOf(direct.id)).toEqual(
+      expect.arrayContaining([{ organizationId: child.id, role: null }])
+    );
+  });
+
+  it('refuses to reconcile a child whose parent is already deleted', async () => {
+    const owner = await insertTestUser();
+    const parent = await createTestOrganization('Stranded parent', owner.id, 0);
+    const child = await childOrganization('Stranded child', parent.id);
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, parent.id));
+    await clearOutbox(owner.id);
+
+    await db.transaction(tx => enqueueInheritedMembershipReconciliation(tx, child.id));
+
+    expect(await membershipsOf(owner.id)).toEqual([]);
+  });
+
+  it('serializes a projection read with a concurrent demotion', async () => {
+    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    const owner = await insertTestUser();
+    const parent = await createTestOrganization('Lock parent', owner.id, 0);
+    const child = await childOrganization('Lock child', parent.id);
+    await clearOutbox(owner.id);
+
+    const aEnqueued = Promise.withResolvers<void>();
+    const releaseA = Promise.withResolvers<void>();
+    const bStarted = Promise.withResolvers<void>();
+    let bFinished = false;
+
+    const txA = db.transaction(async tx => {
+      await tx
+        .update(organization_memberships)
+        .set({ role: 'member' })
+        .where(eq(organization_memberships.organization_id, parent.id));
+      await enqueueUserAuthority(
+        tx,
+        owner.id,
+        membershipAuthorityEvent(owner.id, parent.id, 'member', 'system:membership-role')
+      );
+      aEnqueued.resolve();
+      await releaseA.promise;
+    });
+    await aEnqueued.promise;
+    const txB = db.transaction(async tx => {
+      bStarted.resolve();
+      await enqueueUserAuthority(
+        tx,
+        owner.id,
+        membershipAuthorityEvent(owner.id, child.id, null, 'system:inheritance')
+      );
+      bFinished = true;
+    });
+    await bStarted.promise;
+    await sleep(50);
+    expect(bFinished).toBe(false);
+    releaseA.resolve();
+    await Promise.all([txA, txB]);
+
+    expect(await membershipsOf(owner.id)).toEqual(
+      expect.arrayContaining([{ organizationId: child.id, role: null }])
+    );
+    expect(await membershipsOf(owner.id)).not.toEqual(
       expect.arrayContaining([{ organizationId: child.id, role: 'owner' }])
     );
   });

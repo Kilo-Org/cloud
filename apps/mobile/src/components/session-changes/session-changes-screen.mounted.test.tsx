@@ -107,7 +107,12 @@ function changesData({
   changesPending?: boolean;
   changesError?: boolean;
   snapshot?: Capture | null;
-  legacy?: { isSuccess?: boolean; isPending?: boolean; isError?: boolean };
+  legacy?: {
+    isSuccess?: boolean;
+    isPending?: boolean;
+    isError?: boolean;
+    data?: { kind: 'unavailable' };
+  };
 }): Record<string, unknown> {
   return {
     sessionQuery: { isPending: sessionPending, isError: sessionError, refetch: vi.fn() },
@@ -120,7 +125,7 @@ function changesData({
       isPending: legacy.isPending ?? false,
       isError: legacy.isError ?? false,
       dataUpdatedAt: 1_760_000_000_000,
-      data: undefined,
+      data: legacy.data ?? (legacy.isSuccess ? { kind: 'files', files: [] } : undefined),
       refetch: vi.fn(),
     },
     legacyFiles: null,
@@ -211,6 +216,18 @@ describe('session changes header eyebrow', () => {
     expect(header.eyebrow).toBe('agentChat.sessionChanges.asOf');
     expect(header.reserveEyebrow).toBe(false);
     expect(header.eyebrowPlaceholder).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('does not imply a capture time when the session diff is unavailable', () => {
+    state.data = changesData({
+      readOnly: true,
+      legacy: { isSuccess: true, data: { kind: 'unavailable' } },
+    });
+    const renderer = renderScreen();
+    const header = headerProps(renderer);
+    expect(header.eyebrow).toBeUndefined();
+    expect(header.reserveEyebrow).toBe(false);
     renderer.unmount();
   });
 

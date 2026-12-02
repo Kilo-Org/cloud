@@ -1,5 +1,5 @@
 import { QueryClient } from '@tanstack/react-query';
-import type { MobileRouter } from '@kilocode/trpc/mobile';
+import { type MobileRouter } from '@kilocode/trpc/mobile';
 import { createTRPCClient } from '@trpc/client';
 import { createElement } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -10,14 +10,20 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 
 const fetchFixture = vi.hoisted(() => vi.fn());
 const path = 'http://localhost:8821/api/session/ses-1/diff';
-vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: true }));
+const issuer = vi.hoisted(() => ({ usesUts: true }));
+vi.mock('@/lib/auth/token-issuer', () => ({
+  get MOBILE_USES_UTS() {
+    return issuer.usesUts;
+  },
+}));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 vi.mock('@/lib/client-metadata', () => ({ buildClientMetadataHeaders: () => ({}) }));
 vi.mock('@/lib/auth/uts-session-ingest', () => ({
-  mobileSessionIngestDiffCredential: async () => ({
-    origin: 'http://localhost:8821',
-    token: 'fixture-diff',
-  }),
+  mobileSessionIngestDiffCredential: () =>
+    Promise.resolve({
+      origin: 'http://localhost:8821',
+      token: 'fixture-diff',
+    }),
 }));
 vi.mock('expo/fetch', () => ({ fetch: fetchFixture }));
 vi.mock('@/lib/trpc', () => ({
@@ -29,13 +35,17 @@ vi.mock('@/lib/trpc', () => ({
         get: {
           queryOptions: (input: { session_id: string }) => ({
             queryKey: ['cliSessionsV2', 'get', input],
-            queryFn: () => trpc.cliSessionsV2.get.query(input),
+            queryFn: () =>
+              issuer.usesUts
+                ? trpc.cliSessionsV2.get.query(input)
+                : Promise.resolve({ cloud_agent_session_id: null, organization_id: null }),
           }),
         },
         getSessionDiff: {
           queryOptions: (input: { session_id: string }) => ({
             queryKey: ['cliSessionsV2', 'diff', input],
-            queryFn: () => trpc.cliSessionsV2.getSessionDiff.query(input),
+            queryFn: () =>
+              Promise.resolve({ kind: 'files', files: [{ ...file, file: 'old-web-diff.ts' }] }),
           }),
         },
       },
@@ -67,10 +77,24 @@ async function renderChanges() {
 }
 
 beforeEach(() => {
+  issuer.usesUts = true;
   fetchFixture.mockReset();
 });
 
 it('loads a personal diff from a cold cache without a Web procedure', async () => {
+  fetchFixture.mockResolvedValueOnce(
+    Response.json({
+      success: true,
+      kiloSessionId: 'ses-1',
+      diff: { kind: 'value', files: [file] },
+    })
+  );
+  expect(await renderChanges()).toEqual({ kind: 'files', paths: ['src/a.ts'] });
+  expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([path]);
+});
+
+it('uses the native diff even with the older shared issuer setting', async () => {
+  issuer.usesUts = false;
   fetchFixture.mockResolvedValueOnce(
     Response.json({
       success: true,
@@ -88,8 +112,15 @@ it('renders a managed diff 404 as unavailable without retrying', async () => {
   expect(fetchFixture.mock.calls.map(([url]) => url)).toEqual([path]);
 });
 
-it('retries a temporary failure instead of marking the diff unavailable', async () => {
-  fetchFixture.mockResolvedValueOnce(Response.json({}, { status: 503 })).mockResolvedValueOnce(
+it.each([
+  ['HTTP failure', () => Response.json({}, { status: 503 })],
+  [
+    'pending publication',
+    () =>
+      Response.json({ success: true, kiloSessionId: 'ses-1', diff: { kind: 'retryable_failure' } }),
+  ],
+] as const)('retries a temporary diff failure (%s)', async (_name, firstResponse) => {
+  fetchFixture.mockResolvedValueOnce(firstResponse()).mockResolvedValueOnce(
     Response.json({
       success: true,
       kiloSessionId: 'ses-1',

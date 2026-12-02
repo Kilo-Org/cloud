@@ -789,6 +789,14 @@ export class SessionIngestDO extends DurableObject<Env> {
                 .where(eq(ingestItems.item_id, item_id))
                 .get();
         const replacedRow = replacedMessageRow ?? replacedItemRow;
+        const r2Key = r2References?.[item_id];
+        if (
+          item.type === 'session_diff' &&
+          r2Key?.includes('/session_diff/replayable/') &&
+          r2Key !== replacedRow?.item_data_r2_key &&
+          !this.isReplayableDiffObject(r2Key)
+        )
+          continue;
 
         // Check timestamp guard: skip if existing row has a newer ingested_at.
         // Also read the existing R2 key so we can clean up orphaned blobs.
@@ -822,17 +830,20 @@ export class SessionIngestDO extends DurableObject<Env> {
           if (existingIsNewer || previousIsNewer) {
             // Item is stale — if the caller wrote an R2 blob for it, that blob is orphaned
             const newR2Key = r2References?.[item_id];
-            if (newR2Key) orphanedR2Keys.push(newR2Key);
+            if (newR2Key && !this.isReplayableDiffObject(newR2Key)) orphanedR2Keys.push(newR2Key);
             continue;
           }
           // If the existing row pointed to a different R2 blob, it will be orphaned after upsert
           const newR2Key = r2References?.[item_id] ?? null;
-          if (existingR2Key && existingR2Key !== newR2Key) {
+          if (
+            existingR2Key &&
+            existingR2Key !== newR2Key &&
+            !this.isReplayableDiffObject(existingR2Key)
+          ) {
             orphanedR2Keys.push(existingR2Key);
           }
         }
 
-        const r2Key = r2References?.[item_id];
         const itemDataJson = r2Key
           ? '{}'
           : ((item === diffCandidate ? candidateBody : undefined) ?? JSON.stringify(item.data));
@@ -1693,7 +1704,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     );
   }
 
-  async publishPersonalDiff(receipt: string, version: string): Promise<void> {
+  async publishPersonalDiff(receipt: string, version: string | null): Promise<void> {
     if (
       this.isPersonalDiffSession() &&
       readIngestMetaValue(this.db, 'pendingPersonalDiffReceipt') === receipt
@@ -1702,17 +1713,25 @@ export class SessionIngestDO extends DurableObject<Env> {
         key: 'provenPersonalDiffVersion',
         incomingValue: version,
       });
+      writeIngestMetaIfChanged(this.db, {
+        key: 'pendingPersonalDiffReceipt',
+        incomingValue: null,
+      });
     }
   }
 
   async readPersonalSessionDiff(): Promise<SessionDiffRead | null> {
     if (!this.isPersonalDiffSession()) return null;
     const version = readIngestMetaValue(this.db, 'provenPersonalDiffVersion');
-    if (version === null) return null;
+    const pendingResult = (): SessionDiffRead | null =>
+      readIngestMetaValue(this.db, 'pendingPersonalDiffReceipt') === null
+        ? null
+        : { kind: 'retryable_failure' };
+    if (version === null) return pendingResult();
     const diff = await readProvenPersonalDiff(this.db, this.env.SESSION_INGEST_R2, version);
     if (!this.isPersonalDiffSession()) return null;
     const current = readIngestMetaValue(this.db, 'provenPersonalDiffVersion');
-    if (current === null) return null;
+    if (current === null) return pendingResult();
     return current === version ? diff : { kind: 'retryable_failure' };
   }
 
@@ -2182,8 +2201,48 @@ export class SessionIngestDO extends DurableObject<Env> {
     );
   }
 
+  private isReplayableDiffObject(key: string): boolean {
+    return (
+      key.includes('/session_diff/replayable/') &&
+      this.db
+        .select({ key: ingestMeta.key })
+        .from(ingestMeta)
+        .where(eq(ingestMeta.key, `replayableDiff/${key}`))
+        .get() !== undefined
+    );
+  }
+
+  async releaseReplayableDiffObjects(uploadKey: string): Promise<void> {
+    const prefix = 'replayableDiff/';
+    const keys = this.db
+      .select({ key: ingestMeta.key })
+      .from(ingestMeta)
+      .where(
+        and(
+          eq(ingestMeta.value, uploadKey),
+          sql`substr(${ingestMeta.key}, 1, ${prefix.length}) = ${prefix}`
+        )
+      )
+      .all();
+    if (keys.length === 0) return;
+    const current = this.db
+      .select({ key: ingestItems.item_data_r2_key })
+      .from(ingestItems)
+      .where(eq(ingestItems.item_id, 'session_diff'))
+      .get()?.key;
+    const retired: string[] = [];
+    this.ctx.storage.transactionSync(() => {
+      for (const row of keys) {
+        const key = row.key.slice(prefix.length);
+        this.db.delete(ingestMeta).where(eq(ingestMeta.key, row.key)).run();
+        if (key !== current) retired.push(key);
+      }
+    });
+    if (retired.length > 0) await this.env.SESSION_INGEST_R2.delete(retired);
+  }
+
   async stageR2Object(
-    params: { kiloUserId: string; sessionId: string; key: string },
+    params: { kiloUserId: string; sessionId: string; key: string; replayableFrom?: string },
     body: ReadableStream<unknown> | Uint8Array
   ): Promise<boolean> {
     const result = await this.stageR2ObjectInternal(params, body);
@@ -2199,7 +2258,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   private async stageR2ObjectInternal(
-    params: { kiloUserId: string; sessionId: string; key: string },
+    params: { kiloUserId: string; sessionId: string; key: string; replayableFrom?: string },
     body: ReadableStream<unknown> | Uint8Array,
     maxBytes?: number
   ): Promise<boolean | 'too_large'> {
@@ -2214,12 +2273,30 @@ export class SessionIngestDO extends DurableObject<Env> {
     ) {
       throw new Error('Session R2 identity conflict');
     }
+    if (
+      params.replayableFrom &&
+      (!params.key.startsWith(`items/${doKey}/session_diff/replayable/`) ||
+        !params.replayableFrom.startsWith(`ingest/${doKey}/`))
+    ) {
+      throw new Error('Replayable diff staging identity conflict');
+    }
     if (maxBytes !== undefined && body instanceof Uint8Array && body.byteLength > maxBytes) {
       return 'too_large';
     }
     if (this.isDeleted()) {
       await cancelBody();
       return false;
+    }
+    if (params.replayableFrom) {
+      if (!(await this.env.SESSION_INGEST_R2.head(params.replayableFrom)) || this.isDeleted()) {
+        await cancelBody();
+        return false;
+      }
+      this.db
+        .insert(ingestMeta)
+        .values({ key: `replayableDiff/${params.key}`, value: params.replayableFrom })
+        .onConflictDoNothing()
+        .run();
     }
     writeIngestMetaIfChanged(this.db, { key: 'kiloUserId', incomingValue: params.kiloUserId });
     writeIngestMetaIfChanged(this.db, { key: 'sessionId', incomingValue: params.sessionId });

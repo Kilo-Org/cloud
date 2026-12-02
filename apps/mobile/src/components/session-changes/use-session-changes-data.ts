@@ -81,16 +81,11 @@ export function useSessionChangesData(sessionId: string) {
   });
   const snapshot = changesQuery.data?.snapshot ?? null;
 
-  const directDiffQuery = useQuery({
+  const legacyDiffQuery = useQuery({
     queryKey: ['session-changes', 'session-ingest-diff', sessionId] as const,
     queryFn: ({ signal }) => fetchPersonalSessionDiff(sessionId, signal),
-    enabled: MOBILE_USES_UTS,
+    enabled: readOnly,
   });
-  const webDiffQuery = useQuery({
-    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
-    enabled: readOnly && !MOBILE_USES_UTS,
-  });
-  const legacyDiffQuery = MOBILE_USES_UTS ? directDiffQuery : webDiffQuery;
 
   const refreshMutation = useMutation({
     mutationFn: () => {

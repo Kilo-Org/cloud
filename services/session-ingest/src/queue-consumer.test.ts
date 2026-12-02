@@ -71,6 +71,7 @@ function mockIngestWithR2(
       ({
         ingest,
         publishPersonalDiff,
+        releaseReplayableDiffObjects: async () => {},
         stageR2Object: async (
           params: { key: string },
           body: ReadableStream<Uint8Array> | Uint8Array
@@ -299,6 +300,8 @@ describe('queue', () => {
           receipt.receipt,
           receipt.version
         );
+      } else if (variant === 'truncated' || variant === 'extractor-skip') {
+        expect(publishPersonalDiff).toHaveBeenCalledExactlyOnceWith(receipt.receipt, null);
       } else {
         expect(publishPersonalDiff).not.toHaveBeenCalled();
       }

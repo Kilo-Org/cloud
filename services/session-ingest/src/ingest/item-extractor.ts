@@ -27,6 +27,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let pendingKey: string | undefined;
   let foundDataArray = false;
   let dataArray: 'present' | 'missing' | 'wrong_type' = 'missing';
+  let rootDataMembers = 0;
   let itemStartOffset = 0;
   let skippingItem = false;
   let itemParser: TokenParser | null = null;
@@ -70,7 +71,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     return true;
   }
 
-  function validateToken(token: TokenType): boolean {
+  function validateToken(token: TokenType, value: unknown): boolean {
     const current = containers.at(-1);
 
     if (current?.type === 'object') {
@@ -78,6 +79,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         (current.state === 'key_or_end' || current.state === 'key') &&
         token === TokenType.STRING
       ) {
+        if (containers.length === 1 && value === 'data') rootDataMembers++;
         current.state = 'colon';
         return true;
       }
@@ -137,7 +139,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     if (
       !structureInvalid &&
       (options.validateStructure || options.observeStructure) &&
-      !validateToken(token)
+      !validateToken(token, value)
     ) {
       structureInvalid = true;
       if (options.validateStructure) {
@@ -251,6 +253,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
     pending,
     getParseError: () => parseError,
     getDataArray: () => dataArray,
+    hasUniqueDataArray: () => rootDataMembers === 1 && dataArray === 'present',
     getSkippedItemCount: () => skippedItemCount,
     getOversizedItemCount: () => oversizedItemCount,
     isComplete: () =>

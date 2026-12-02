@@ -309,7 +309,7 @@ export async function handleDirectIngestRequest(
   try {
     const { env, kiloUserId, sessionId, ingestVersion, ingestedAt } = request;
     const personalUpload =
-      validation.skippedItemCount === 0
+      validation.uniqueDataArray && validation.skippedItemCount === 0
         ? await provePersonalDiffUpload(env, kiloUserId, sessionId, validation.items)
         : undefined;
     ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, DirectIngestResult>(

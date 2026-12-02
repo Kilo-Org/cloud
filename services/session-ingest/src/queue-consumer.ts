@@ -38,7 +38,8 @@ export const QUEUE_RETRY_DELAY_SECONDS = 5 * 60;
 export class MalformedIngestPayloadError extends Error {
   constructor(
     readonly r2Key: string,
-    readonly parseError: Error
+    readonly parseError: Error,
+    readonly replayableDiffs = false
   ) {
     super(`Malformed JSON in staging object ${r2Key}: ${parseError.message}`);
     this.name = 'MalformedIngestPayloadError';
@@ -62,14 +63,16 @@ async function processMessage(
   const mergedChanges = new Map<string, string | null>();
   const mergedAttentionSignals: AttentionSignal[] = [];
 
+  let replayableDiffs = false;
   try {
-    const accepted = await ingestStagedSessionItems(
+    const { accepted, hasReplayableDiffs } = await ingestStagedSessionItems(
       env,
       msg,
       body,
       mergedChanges,
       mergedAttentionSignals
     );
+    replayableDiffs = hasReplayableDiffs;
     if (accepted) {
       await applyMetadataChanges(env, msg.kiloUserId, msg.sessionId, mergedChanges, ctx);
     }
@@ -94,7 +97,7 @@ async function processMessage(
   }
 
   scheduleAttentionSignalDispatch(env, msg, sessionRow, mergedChanges, mergedAttentionSignals, ctx);
-  await env.SESSION_INGEST_R2.delete(msg.r2Key);
+  await deleteStagedObject(env, msg, replayableDiffs);
 }
 
 type IngestSessionRow = {
@@ -149,7 +152,7 @@ async function ingestStagedSessionItems(
   body: ReadableStream<Uint8Array>,
   mergedChanges: Map<string, string | null>,
   mergedAttentionSignals: AttentionSignal[]
-): Promise<boolean> {
+): Promise<{ accepted: boolean; hasReplayableDiffs: boolean }> {
   const observeStructure = userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true;
   const chunker = createIngestChunker(
     env,
@@ -166,13 +169,14 @@ async function ingestStagedSessionItems(
   );
 
   if (parseError) {
-    throw new MalformedIngestPayloadError(msg.r2Key, parseError);
+    await chunker.publishPersonalDiff(false);
+    throw new MalformedIngestPayloadError(msg.r2Key, parseError, chunker.hasReplayableDiffs());
   }
 
   // Handle any remaining items not flushed yet.
   await chunker.flushChunkToSessionDO();
-  if (complete) await chunker.publishPersonalDiff();
-  return chunker.wasAccepted();
+  await chunker.publishPersonalDiff(complete);
+  return { accepted: chunker.wasAccepted(), hasReplayableDiffs: chunker.hasReplayableDiffs() };
 }
 
 async function streamSessionItems(
@@ -207,7 +211,11 @@ async function streamSessionItems(
 
     return {
       parseError: extractor.getParseError(),
-      complete: observeStructure && extractor.isComplete() && extractor.getSkippedItemCount() === 0,
+      complete:
+        observeStructure &&
+        extractor.isComplete() &&
+        extractor.hasUniqueDataArray() &&
+        extractor.getSkippedItemCount() === 0,
     };
   } finally {
     if (!completed) {
@@ -325,6 +333,7 @@ function createIngestChunker(
   let eligible = observeStructure;
   let candidate: { receipt: string; version: string } | undefined;
   let itemIndex = 0;
+  let replayableDiffs = false;
 
   const flushChunkToSessionDO = async (): Promise<void> => {
     if (chunk.length === 0) return;
@@ -437,12 +446,13 @@ function createIngestChunker(
       const version = digest
         ? `${ingestedAt}-${r2Key.slice(r2Key.lastIndexOf('/') + 1)}-${index}-${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`
         : ingestedAt;
-      const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${version}`;
+      const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${digest ? 'replayable/' : ''}${version}`;
+      if (digest) replayableDiffs = true;
       const staged = await withDORetry(
         () => getSessionIngestDO(env, { kiloUserId, sessionId }),
         async stub =>
           stub.stageR2Object(
-            { kiloUserId, sessionId, key: itemR2Key },
+            { kiloUserId, sessionId, key: itemR2Key, ...(digest && { replayableFrom: r2Key }) },
             await toRpcBody(itemBytes, itemBytes.byteLength)
           ),
         'SessionIngestDO.stageR2Object'
@@ -465,23 +475,28 @@ function createIngestChunker(
     return accepted;
   };
 
-  const publishPersonalDiff = async () => {
+  const publishPersonalDiff = async (complete: boolean) => {
     const stored = candidate;
-    if (
-      !accepted ||
-      !eligible ||
-      !stored ||
-      !(await confirmPersonalDiffUpload(env, kiloUserId, sessionId))
-    )
-      return;
+    if (!stored) return;
+    const authorized =
+      complete &&
+      accepted &&
+      eligible &&
+      (await confirmPersonalDiffUpload(env, kiloUserId, sessionId));
     await withDORetry(
       () => getSessionIngestDO(env, { kiloUserId, sessionId }),
-      stub => stub.publishPersonalDiff(stored.receipt, stored.version),
+      stub => stub.publishPersonalDiff(stored.receipt, authorized ? stored.version : null),
       'SessionIngestDO.publishPersonalDiff'
     );
   };
 
-  return { stage, flushChunkToSessionDO, publishPersonalDiff, wasAccepted: () => accepted };
+  return {
+    stage,
+    flushChunkToSessionDO,
+    publishPersonalDiff,
+    wasAccepted: () => accepted,
+    hasReplayableDiffs: () => replayableDiffs,
+  };
 }
 
 /**
@@ -687,7 +702,12 @@ export async function queue(
             error: err.message,
           }
         );
-        await deleteStagedObject(env, msg.body.r2Key);
+        await deleteStagedObject(env, msg.body, err.replayableDiffs).catch((error: unknown) => {
+          console.error('Failed to delete malformed staged ingest object', {
+            r2Key: msg.body.r2Key,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
         msg.ack();
         continue;
       }
@@ -708,13 +728,18 @@ export async function queue(
   }
 }
 
-async function deleteStagedObject(env: Env, r2Key: string): Promise<void> {
-  try {
-    await env.SESSION_INGEST_R2.delete(r2Key);
-  } catch (error) {
-    console.error('Failed to delete a staged ingest object', {
-      r2Key,
-      error: error instanceof Error ? error.message : String(error),
+async function deleteStagedObject(env: Env, msg: IngestQueueMessage, replayableDiffs: boolean) {
+  await env.SESSION_INGEST_R2.delete(msg.r2Key);
+  if (replayableDiffs) {
+    await withDORetry(
+      () => getSessionIngestDO(env, { kiloUserId: msg.kiloUserId, sessionId: msg.sessionId }),
+      stub => stub.releaseReplayableDiffObjects(msg.r2Key),
+      'SessionIngestDO.releaseReplayableDiffObjects'
+    ).catch((error: unknown) => {
+      console.error('Failed to release replayable diff objects', {
+        r2Key: msg.r2Key,
+        error: error instanceof Error ? error.message : String(error),
+      });
     });
   }
 }

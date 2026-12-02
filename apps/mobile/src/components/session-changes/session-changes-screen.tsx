@@ -128,13 +128,14 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     commentsDisabledReason = t('agentChat.sessionChanges.noCaptureReason');
   }
 
+  const diffHasCapture = legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
   const asOf = useMemo(() => {
     if (snapshot !== null) {
       return t('agentChat.sessionChanges.asOf', {
         time: formatDate(new Date(snapshot.capturedAt), i18n.language, { timeStyle: 'short' }),
       });
     }
-    if (legacyDiffQuery.isSuccess) {
+    if (diffHasCapture) {
       return t('agentChat.sessionChanges.asOf', {
         time: formatDate(new Date(legacyDiffQuery.dataUpdatedAt), i18n.language, {
           timeStyle: 'short',
@@ -142,7 +143,7 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
       });
     }
     return undefined;
-  }, [snapshot, legacyDiffQuery.isSuccess, legacyDiffQuery.dataUpdatedAt, t]);
+  }, [snapshot, diffHasCapture, legacyDiffQuery.dataUpdatedAt, t]);
 
   // The eyebrow is the capture time above the title. Its line is reserved while
   // a read is pending — with the placeholder bar, because the time is on its way

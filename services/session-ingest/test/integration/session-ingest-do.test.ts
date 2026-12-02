@@ -1415,6 +1415,16 @@ describe('SessionIngestDO integration', () => {
     it('cannot publish a receipt after an equal-timestamp unmarked write of identical bytes', async () => {
       const sessionId = 'ses_diff_read_receipt_0000001';
       const stub = getStub(kiloUserId, sessionId);
+      await stub.ingest(
+        [{ type: 'session_diff', orgId: null, data: [] }],
+        kiloUserId,
+        sessionId,
+        1,
+        999,
+        undefined,
+        true
+      );
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [] });
       const stored = await stub.ingest(
         [{ type: 'session_diff', orgId: null, data: [modifiedFile] }],
         kiloUserId,
@@ -1425,7 +1435,7 @@ describe('SessionIngestDO integration', () => {
         'pending'
       );
       if (!stored.accepted || !stored.personalDiff) throw new Error('missing queued diff receipt');
-      expect(await stub.readPersonalSessionDiff()).toBeNull();
+      expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'retryable_failure' });
       await stub.ingest(
         [{ type: 'session_diff', data: [modifiedFile] }],
         kiloUserId,

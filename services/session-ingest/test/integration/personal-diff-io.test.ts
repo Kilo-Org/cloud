@@ -1,4 +1,4 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { expect, it, vi } from 'vitest';
 import type { Env } from '../../src/env';
 import { handleDirectIngestRequest } from '../../src/ingest/direct-ingest';
@@ -81,6 +81,74 @@ async function deliverQueued(id: string, upload: string) {
   expect(retry).not.toHaveBeenCalled();
   expect(ack).toHaveBeenCalledOnce();
 }
+
+it.each(['direct', 'queue'] as const)(
+  'does not certify a duplicate root data member (%s)',
+  async path => {
+    const id = sessionId(`duplicate-${path}`);
+    const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+    const diff = JSON.stringify({ type: 'session_diff', data: [file], orgId: null });
+    const payload = `{"data":[],"data":[${diff}]}`;
+    if (path === 'queue') {
+      await deliverQueued(id, payload);
+    } else {
+      const bytes = new TextEncoder().encode(payload);
+      const body = new Response(bytes).body;
+      if (!body) throw new Error('missing fixture body');
+      const received = await handleDirectIngestRequest({
+        env: bindings,
+        body,
+        contentLength: String(bytes.byteLength),
+        kiloUserId,
+        sessionId: id,
+        ingestVersion: 1,
+        ingestedAt: 1000,
+        ingestRequestId: crypto.randomUUID(),
+      });
+      expect(received.status).toBe(200);
+    }
+    expect(await stub.readSessionDiff()).toEqual({ kind: 'value', files: [file] });
+    expect(await stub.readPersonalSessionDiff()).toBeNull();
+  }
+);
+
+it('keeps superseded diff objects until their staged upload can no longer be replayed', async () => {
+  const id = sessionId('retain-replay');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const uploadKey = `ingest/${kiloUserId}/${id}/upload`;
+  const prefix = `items/${kiloUserId}/${id}/session_diff/replayable`;
+  const oldKey = `${prefix}/old`;
+  const newerKey = `${prefix}/new`;
+  await env.SESSION_INGEST_R2.put(uploadKey, '{}');
+  for (const [key, patch] of [
+    [oldKey, 'old'],
+    [newerKey, 'new'],
+  ] as const) {
+    const bytes = new TextEncoder().encode(JSON.stringify([{ ...file, patch }]));
+    expect(
+      await stub.stageR2Object({ kiloUserId, sessionId: id, key, replayableFrom: uploadKey }, bytes)
+    ).toBe(true);
+    await runInDurableObject(stub, async (instance, state) => {
+      const background = vi.spyOn(state, 'waitUntil');
+      try {
+        await instance.ingest([{ type: 'session_diff', data: [] }], kiloUserId, id, 1, 1000, {
+          session_diff: key,
+        });
+        await Promise.all(background.mock.calls.map(([work]) => work));
+      } finally {
+        background.mockRestore();
+      }
+    });
+  }
+  expect(await env.SESSION_INGEST_R2.head(oldKey)).not.toBeNull();
+  await env.SESSION_INGEST_R2.delete(uploadKey);
+  await stub.releaseReplayableDiffObjects(uploadKey);
+  expect(await env.SESSION_INGEST_R2.head(oldKey)).toBeNull();
+  expect(await stub.readSessionDiff()).toEqual({
+    kind: 'value',
+    files: [{ ...file, patch: 'new' }],
+  });
+});
 
 it('publishes a diff from an earlier chunk only after the complete upload', async () => {
   const id = sessionId('complete');

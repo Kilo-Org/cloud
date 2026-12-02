@@ -58,27 +58,22 @@ export function usesEnvironmentSetupUtsRead(
 }
 
 /**
- * Reads the setup session the run's agent state comes from. The selected UTS
- * arm mints `cloud-agent-next:sessions.read` from the caller's own live browser
- * session and verifies the returned session belongs to that same user; it never
- * retries with the legacy control token. The legacy path is unchanged.
+ * The personal setup-agent state read over the caller's own live browser
+ * session. It mints `cloud-agent-next:sessions.read` and verifies the returned
+ * session belongs to that same user; callers must not retry it with the legacy
+ * control token after a refusal.
  */
-export async function readEnvironmentSetupSession(
+export async function readEnvironmentSetupUtsSession(
   ctx: TRPCContext,
-  organizationId: string | undefined,
   cloudAgentSessionId: string
 ): Promise<GetSessionOutput> {
-  if (usesEnvironmentSetupUtsRead(ctx, organizationId)) {
-    if (!SESSION_ID_RE.test(cloudAgentSessionId)) {
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Cloud Agent session state is unavailable',
-      });
-    }
-    return readPersonalUtsSession(ctx, cloudAgentSessionId);
+  if (!SESSION_ID_RE.test(cloudAgentSessionId)) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Cloud Agent session state is unavailable',
+    });
   }
-  const client = await userCloudAgentClient(ctx, organizationId);
-  return client.getSession(cloudAgentSessionId, organizationId);
+  return readPersonalUtsSession(ctx, cloudAgentSessionId);
 }
 
 export async function sendSetupFollowUp(

@@ -62,10 +62,29 @@ export function InstallClient({ source, sourceLabel, payload }: InstallClientPro
         router.push(`/claw/chat/${result.conversationId}`);
         return;
       }
-      // No active instance yet, so send them to set one up. We intentionally do
-      // NOT persist the install intent across the (long, multi-step) onboarding
-      // flow; the user finishes setup, then installs again from the byte page.
-      router.push('/claw/new');
+      if (result.code === 'no_instance') {
+        // No active instance yet, so send them to set one up. We intentionally do
+        // NOT persist the install intent across the (long, multi-step) onboarding
+        // flow; the user finishes setup, then installs again from the byte page.
+        router.push('/claw/new');
+        return;
+      }
+      // A non-success that did not navigate: release the buttons so the user can
+      // act on the message.
+      setNavigating(false);
+      if (result.code === 'unconfirmed') {
+        // The request may have reached kilo-chat. Never invite a blind retry:
+        // the message would be posted twice if the first one landed.
+        toast.error(
+          'We couldn’t confirm whether this install was delivered. Check your KiloClaw chat before trying again.'
+        );
+        return;
+      }
+      if (result.code === 'retryable') {
+        toast.error('Could not start the install. Please try again.');
+        return;
+      }
+      toast.error('This install was refused. Please reload the byte page.');
     } catch (err) {
       let message = 'Could not install this byte. Please try again.';
       if (err instanceof TRPCClientError) {

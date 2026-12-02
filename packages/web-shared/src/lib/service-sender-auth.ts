@@ -53,6 +53,25 @@ export type ServiceSenderAuth =
   | { kind: 'sts'; environment: ServiceSenderStsEnvironment }
   | { kind: 'refused'; reason: ServiceSenderRefusal };
 
+/**
+ * Why no credential headers were produced. `refused` is a configuration or policy decision that a
+ * retry cannot change; `unavailable` is a mint that failed or was denied now, where a later attempt
+ * may succeed. Either way the request was never sent.
+ */
+export type ServiceSenderCredentialFailure = {
+  kind: 'refused' | 'unavailable';
+  /** A stable token for logs and the caller's retry decision; never a message or a token. */
+  reason: string;
+};
+
+/** The typed error of a credential read, so a caller can tell a permanent refusal from a retry. */
+export class ServiceSenderCredentialError extends Error {
+  constructor(readonly failure: ServiceSenderCredentialFailure) {
+    super(`Service credential ${failure.kind}: ${failure.reason}`);
+    this.name = 'ServiceSenderCredentialError';
+  }
+}
+
 const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
 
 /**
@@ -128,7 +147,7 @@ export async function serviceSenderHeaders(config: {
       console.error(`${config.label}: invalid sender configuration; request refused`, {
         reason: sender.reason,
       });
-      throw new Error(serviceSenderRefusalMessage(config.variable, sender.reason));
+      throw new ServiceSenderCredentialError({ kind: 'refused', reason: sender.reason });
     case 'sts': {
       // A dynamic import on purpose (as in o11y-client.ts): a `legacy` deployment never evaluates
       // the token client or the Vercel OIDC exchange, which a static import would load.
@@ -141,7 +160,12 @@ export async function serviceSenderHeaders(config: {
       );
       if (read.kind === 'failed') {
         console.error(`${config.label}: no STS token; request refused`, read.failure);
-        throw new Error(`No STS service token for ${config.request.scope}; try again`);
+        throw new ServiceSenderCredentialError({
+          // A denial is STS policy and cannot be retried; every other failure is a mint that may
+          // succeed on a later attempt.
+          kind: read.failure.deniedReason === undefined ? 'unavailable' : 'refused',
+          reason: read.failure.deniedReason ?? read.failure.reason ?? 'mint_failed',
+        });
       }
       return { [config.authorizationHeader ?? 'Authorization']: `Bearer ${read.token}` };
     }

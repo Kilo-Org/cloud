@@ -683,4 +683,56 @@ describe('notifications-worker-client AI gateway low-balance edge', () => {
       reason: 'unavailable',
     });
   });
+
+  it('reports an unreadable 2xx acknowledgement as an unconfirmed dispatch', async () => {
+    const client = await load('sts');
+    const sentry = await import('@sentry/nextjs');
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => '',
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON at position 0');
+      },
+    });
+
+    await expect(client.dispatchLowBalancePush(lowBalanceInput)).resolves.toBeUndefined();
+
+    expect(sentry.captureException).toHaveBeenCalledTimes(1);
+    const [error, context] = (sentry.captureException as jest.Mock).mock.calls[0]!;
+    expect((error as Error).message).toBe(
+      'Notifications worker returned an unreadable dispatch acknowledgement'
+    );
+    expect(context.tags).toMatchObject({
+      source: 'notifications-worker-client',
+      endpoint: 'dispatch',
+      failure_scope: 'unconfirmed',
+    });
+    expect(context.extra).toEqual({
+      kind: 'low_balance',
+      dispatchId: expect.any(String),
+      status: 200,
+      reason: 'invalid_acknowledgement',
+    });
+    // Sanitized: no parser text from the body read reaches telemetry.
+    expect(JSON.stringify([(error as Error).message, context])).not.toContain('Unexpected token');
+  });
+
+  it('keeps the legacy reading of an unreadable 2xx acknowledgement', async () => {
+    const client = await load(undefined);
+    const sentry = await import('@sentry/nextjs');
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => '',
+      json: async () => {
+        throw new SyntaxError('Unexpected token < in JSON at position 0');
+      },
+    });
+
+    await expect(client.dispatchSpendAlertPush(spendAlertInput)).resolves.toBe(true);
+    expect(sentry.captureException).not.toHaveBeenCalled();
+  });
 });

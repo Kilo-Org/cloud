@@ -295,7 +295,8 @@ async function dispatchInternal(body: InternalDispatchRequest): Promise<boolean>
   // as `failed` inside that body rather than as an HTTP status. The spend-alert
   // outbox retries on this boolean, so any failed recipient means the dispatch
   // was refused. A body that does not parse keeps the previous reading of an
-  // accepted dispatch.
+  // accepted dispatch for a legacy sender; under STS it is an unconfirmed
+  // dispatch (captured, never recorded as delivered).
   //
   // One dispatch id per call lets worker-side logs correlate with the
   // client-side warning/capture for the same dispatch. Context stays free of
@@ -323,10 +324,28 @@ async function dispatchInternal(body: InternalDispatchRequest): Promise<boolean>
 
       const payload: unknown = await result.response.json().catch(() => null);
       const parsed = internalDispatchResponseSchema.safeParse(payload);
-      const failed = parsed.success
-        ? parsed.data.perRecipient.filter(recipient => recipient.outcome === 'failed')
-        : [];
-      const totalRecipients = parsed.success ? parsed.data.perRecipient.length : 0;
+      if (!parsed.success) {
+        // A legacy sender keeps the previous reading of an unreadable body as an
+        // accepted dispatch. An STS sender (the gateway low-balance edge, or a web
+        // edge on `sts`) must not: the acknowledgement is unconfirmed, so the
+        // outbox may retry instead of recording a delivery nobody verified.
+        if (!endpoint.credentialIsSts) return true;
+        captureException(
+          new Error('Notifications worker returned an unreadable dispatch acknowledgement'),
+          {
+            tags: { ...tags, failure_scope: 'unconfirmed' },
+            extra: {
+              kind: body.kind,
+              dispatchId,
+              status: result.response.status,
+              reason: 'invalid_acknowledgement',
+            },
+          }
+        );
+        return false;
+      }
+      const failed = parsed.data.perRecipient.filter(recipient => recipient.outcome === 'failed');
+      const totalRecipients = parsed.data.perRecipient.length;
       const failedCount = failed.length;
       if (failedCount === 0) {
         return true;

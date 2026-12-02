@@ -1,5 +1,14 @@
 import { describe, expect, test } from '@jest/globals';
-import { resolveServiceSenderAuth, type VercelRuntime } from './service-sender-auth';
+
+jest.mock('./service-sender-sts', () => ({ serviceSenderToken: jest.fn() }));
+
+import { serviceSenderToken } from './service-sender-sts';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+  ServiceSenderCredentialError,
+  type VercelRuntime,
+} from './service-sender-auth';
 
 const PRODUCTION = { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' };
 const STAGING = { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' };
@@ -54,5 +63,78 @@ describe('resolveServiceSenderAuth', () => {
     for (const url of [HTTPS_URL, 'http://receiver.example.test', '']) {
       expect(resolve('sts', LOCAL, url)).toEqual({ kind: 'refused', reason: 'insecure_url' });
     }
+  });
+});
+
+describe('serviceSenderHeaders', () => {
+  const mint = serviceSenderToken as jest.Mock;
+  const request = { audience: 'notifications', scope: 'notifications:internal.call' };
+  const legacyHeaders = async () => ({ 'X-Internal-Secret': 'legacy-secret' });
+
+  const read = (sender: Parameters<typeof serviceSenderHeaders>[0]['sender']) =>
+    serviceSenderHeaders({
+      sender,
+      variable: 'TEST_SENDER_AUTH',
+      label: 'test sender',
+      request,
+      legacyHeaders,
+    });
+
+  const caught = async (sender: Parameters<typeof serviceSenderHeaders>[0]['sender']) => {
+    try {
+      await read(sender);
+    } catch (error) {
+      return error;
+    }
+    throw new Error('expected serviceSenderHeaders to reject');
+  };
+
+  test('a refused switch is a typed non-retryable failure', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const error = await caught({ kind: 'refused', reason: 'insecure_url' });
+    expect(error).toBeInstanceOf(ServiceSenderCredentialError);
+    expect((error as ServiceSenderCredentialError).failure).toEqual({
+      kind: 'refused',
+      reason: 'insecure_url',
+    });
+  });
+
+  test('a failed mint is a typed retryable failure', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mint.mockResolvedValueOnce({
+      kind: 'failed',
+      failure: { errorName: 'ServiceTokenError', reason: 'unavailable' },
+    });
+    const error = await caught({ kind: 'sts', environment: 'production' });
+    expect((error as ServiceSenderCredentialError).failure).toEqual({
+      kind: 'unavailable',
+      reason: 'unavailable',
+    });
+  });
+
+  test('an STS denial is a typed non-retryable failure', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mint.mockResolvedValueOnce({
+      kind: 'failed',
+      failure: { errorName: 'ServiceTokenError', reason: 'denied', deniedReason: 'not_entitled' },
+    });
+    const error = await caught({ kind: 'sts', environment: 'production' });
+    expect((error as ServiceSenderCredentialError).failure).toEqual({
+      kind: 'refused',
+      reason: 'not_entitled',
+    });
+  });
+
+  test('a legacy sender passes through the caller headers', async () => {
+    await expect(read({ kind: 'legacy' })).resolves.toEqual({
+      'X-Internal-Secret': 'legacy-secret',
+    });
+  });
+
+  test('an STS token is presented as the bearer', async () => {
+    mint.mockResolvedValueOnce({ kind: 'token', token: 'service-token' });
+    await expect(read({ kind: 'sts', environment: 'production' })).resolves.toEqual({
+      Authorization: 'Bearer service-token',
+    });
   });
 });

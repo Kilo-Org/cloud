@@ -1,20 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { trpcServer } from '@hono/trpc-server';
-import { Hono } from 'hono';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
-import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import type { WorkerDb } from '@kilocode/db/client';
+import worker from '../../server.js';
 import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type { TRPCContext } from '../../types.js';
-import type { HonoContext } from '../../hono-context.js';
-import { authMiddleware } from '../../middleware/auth.js';
 import type * as BalanceValidation from '../../balance-validation.js';
 
-const { access, readReference, getPgDb, balance } = vi.hoisted(() => ({
+const { access, readReference, getPgDb, balance, getWorkerDb } = vi.hoisted(() => ({
   access: vi.fn(),
   readReference: vi.fn(),
   getPgDb: vi.fn(),
   balance: vi.fn(),
+  getWorkerDb: vi.fn(() => ({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [{ api_token_pepper: null, blocked_reason: null }],
+        }),
+      }),
+    }),
+  })),
 }));
 
 vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
@@ -27,7 +32,8 @@ vi.mock('../../balance-validation.js', async importOriginal => ({
   ...(await importOriginal<typeof BalanceValidation>()),
   validateBalanceOnly: balance,
 }));
-vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({ findKiloUserPepper: vi.fn() }));
+vi.mock('@kilocode/db/client', () => ({ getWorkerDb }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class DurableObject {} }));
 
 import { router } from '../auth.js';
 import {
@@ -52,7 +58,13 @@ const status = {
   automaticBackoff: null,
   sessionPreparationBudgetMs: 600_000,
 };
-const logs = { buildId, lines: [], nextCursor: 0, truncated: false, complete: true };
+const logs = {
+  buildId,
+  lines: [{ seq: 0, text: 'Environment ready' }],
+  nextCursor: 1,
+  truncated: false,
+  complete: true,
+};
 
 const buildRouter = router({
   buildEnvironment,
@@ -79,6 +91,7 @@ function setup(extra: Partial<TRPCContext> = {}) {
   } as unknown as TRPCContext;
   return {
     stub,
+    coordinator,
     context,
     caller: buildRouter.createCaller(context),
   };
@@ -97,7 +110,7 @@ beforeEach(() => {
   balance.mockResolvedValue({ success: true });
 });
 
-it('authorizes signed build reads at the HTTP boundary before calling the coordinator', async () => {
+it('enforces signed build-read admission through the Worker entrypoint', async () => {
   const fixture = await createUtsFixture();
   const claims = {
     aud: 'cloud-agent-next',
@@ -105,56 +118,81 @@ it('authorizes signed build reads at the HTTP boundary before calling the coordi
     sub: 'personal-user',
     client_id: 'kilo-web',
   };
-  vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
-  const { context, stub } = setup();
+  const { context, coordinator } = setup();
+  const foreignEnvironmentId = '6dc47cac-795a-41f3-903a-3587d6304c7d';
+  const orgEnvironmentId = '24d07f30-a993-40d0-a9d4-505a89a78a38';
+  readReference.mockImplementation(async (_db, id: string) => {
+    switch (id) {
+      case environmentId:
+        return ownEnvironment;
+      case foreignEnvironmentId:
+        return { ...ownEnvironment, owner: { type: 'user', id: 'other-user' } };
+      case orgEnvironmentId:
+        return { ...ownEnvironment, owner: { type: 'organization', id: organizationId } };
+      default:
+        return null;
+    }
+  });
   const env = {
     ...context.env,
     ENVIRONMENT: 'development',
+    NEXTAUTH_SECRET: { get: async () => 'fixture-legacy-signing' },
     USER_BEARER_ACCEPT: 'legacy-and-uts',
-    UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true',
     UTS_FEED: fixture.feed,
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
   } as TRPCContext['env'];
-  const app = new Hono<HonoContext>();
-  app.use('/trpc/*', authMiddleware);
-  app.use(
-    '/trpc/*',
-    trpcServer({
-      router: buildRouter,
-      endpoint: '/trpc',
-      createContext: (_, c) => ({
-        env: c.env,
-        request: c.req.raw,
-        userId: c.get('userId'),
-        authToken: c.get('authToken'),
-        utsEnvironmentBuildReadUserId: c.get('utsEnvironmentBuildReadUserId'),
-      }),
-    })
-  );
-  const request = (token: string, procedure: string, input: object) => {
+  const enabled = { ...env, UTS_ENVIRONMENT_BUILD_READ_ACCEPT: 'true' };
+  const bearer = await fixture.mint(claims);
+  const request = async (
+    bindings: TRPCContext['env'],
+    procedure: string,
+    input: object,
+    token = bearer
+  ) => {
     const url = new URL(`http://localhost:8794/trpc/${procedure}`);
     url.searchParams.set('input', JSON.stringify(input));
-    return app.request(url.toString(), { headers: { authorization: `Bearer ${token}` } }, env);
+    const pending: Promise<unknown>[] = [];
+    const execution = {
+      waitUntil: (promise: Promise<unknown>) => void pending.push(promise),
+      passThroughOnException() {},
+      props: {},
+    } as ExecutionContext;
+    const response = await worker.fetch(
+      new Request(url, { headers: { authorization: `Bearer ${token}` } }),
+      bindings,
+      execution
+    );
+    await Promise.allSettled(pending);
+    return response;
   };
-  const bearer = await fixture.mint(claims);
-  const own = await request(bearer, 'getEnvironmentBuildStatus', { environmentId });
+
+  const off = await request(env, 'getEnvironmentBuildLogs', { environmentId, buildId });
+  expect(off.status).toBe(401);
+  expect(getWorkerDb).not.toHaveBeenCalled();
+  expect(coordinator.getByName).not.toHaveBeenCalled();
+
+  const own = await request(enabled, 'getEnvironmentBuildStatus', { environmentId });
   expect(own.status).toBe(200);
   expect(await own.json()).toEqual({ result: { data: status } });
-  const logsResponse = await request(bearer, 'getEnvironmentBuildLogs', { environmentId, buildId });
-  expect(logsResponse.status).toBe(200);
-  expect(await logsResponse.json()).toEqual({ result: { data: logs } });
+  const ownLogs = await request(enabled, 'getEnvironmentBuildLogs', { environmentId, buildId });
+  expect(ownLogs.status).toBe(200);
+  expect(await ownLogs.json()).toEqual({ result: { data: logs } });
+  expect(coordinator.getByName.mock.calls).toEqual([[environmentId], [environmentId]]);
+  coordinator.getByName.mockClear();
 
-  const tenant = { environmentId, kilocodeOrganizationId: organizationId };
-  expect((await request(bearer, 'getEnvironmentBuildStatus', tenant)).status).toBe(403);
+  for (const [input, code] of [
+    [{ environmentId: foreignEnvironmentId, buildId }, 404],
+    [{ environmentId: orgEnvironmentId, buildId }, 404],
+    [{ environmentId: orgEnvironmentId, buildId, kilocodeOrganizationId: organizationId }, 403],
+    [{ environmentId: organizationId, buildId }, 404],
+  ] as const) {
+    expect((await request(enabled, 'getEnvironmentBuildLogs', input)).status).toBe(code);
+  }
   const otherActor = await fixture.mint({ ...claims, sub: 'other-user' });
-  expect((await request(otherActor, 'getEnvironmentBuildStatus', { environmentId })).status).toBe(
-    404
-  );
-  readReference.mockResolvedValueOnce(null);
-  const missing = { environmentId: organizationId, buildId };
-  expect((await request(bearer, 'getEnvironmentBuildLogs', missing)).status).toBe(404);
-  expect(stub.status).toHaveBeenCalledTimes(1);
-  expect(stub.logs).toHaveBeenCalledTimes(1);
+  expect(
+    (await request(enabled, 'getEnvironmentBuildStatus', { environmentId }, otherActor)).status
+  ).toBe(404);
+  expect(coordinator.getByName).not.toHaveBeenCalled();
   expect(balance).not.toHaveBeenCalled();
 });
 

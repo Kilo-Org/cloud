@@ -435,15 +435,17 @@ describe('UTS environment build-read admission', () => {
     } = {}
   ) {
     const secret = { get: vi.fn(async () => 'synthetic-legacy-secret') };
+    const read = vi.fn();
     const app = new Hono<HonoContext>();
     app.use('/trpc/*', authMiddleware);
-    app.all('/trpc/*', c =>
-      c.json({
+    app.all('/trpc/*', c => {
+      read();
+      return c.json({
         scoped: c.get('utsEnvironmentBuildReadUserId'),
         userId: c.get('userId'),
         hasToken: c.get('authToken') !== undefined,
-      })
-    );
+      });
+    });
     const pending: Promise<unknown>[] = [];
     const env = {
       NEXTAUTH_SECRET: secret,
@@ -465,7 +467,7 @@ describe('UTS environment build-read admission', () => {
       }
     );
     await Promise.allSettled(pending);
-    return { response, secret };
+    return { response, secret, read };
   }
 
   it('keeps legacy admission while the switch is off', async () => {
@@ -484,6 +486,19 @@ describe('UTS environment build-read admission', () => {
     }
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('refuses an otherwise valid signed build-read bearer while the switch is unset', async () => {
+    const { response, read } = await request(await mint(), {
+      path: '/trpc/getEnvironmentBuildLogs',
+      overrides: {
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_ENVIRONMENT_BUILD_READ_ACCEPT: undefined,
+      },
+    });
+    expect(response.status).toBe(401);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('advertises the build scope only with its receiver switch enabled', async () => {

@@ -9,7 +9,6 @@ import { load } from 'js-yaml';
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
 const workflowPath = '.github/workflows/kilo-mcp-catalog.yml';
-const testPath = 'scripts/kilo-mcp-catalog.test.mjs';
 const prJobName = 'catalog-pr';
 const prepareJobName = 'catalog-prepare';
 const mergeJobName = 'catalog-merge';
@@ -111,7 +110,6 @@ const kiloInstallCommand = [
   'exit 1',
   '',
 ].join('\n');
-const mintCommand = 'api/internal/mcp-catalog/token';
 const mergeGate = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const verifierGate = `\${{ !cancelled() && ${mergeGate} }}`;
 const forkCondition = 'github.event.pull_request.head.repo.id != github.event.repository.id';

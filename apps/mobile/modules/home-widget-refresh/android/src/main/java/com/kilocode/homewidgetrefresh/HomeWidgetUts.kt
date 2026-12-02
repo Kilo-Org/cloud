@@ -38,6 +38,21 @@ internal object HomeWidgetUts {
 
   private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
   fun hasKey(key: String) = keyStore().containsAlias(target(key).key)
+  /**
+   * Whether this device can create the widget's device-bound key. The probe is
+   * the real keystore key creation, so a device without it reports unsupported
+   * instead of failing a sign-in later.
+   */
+  fun supportsKeyCreation(environment: String): Boolean {
+    return try {
+      val created = createKey(environment)
+      created["key"]?.let { deleteKey(it) }
+      created.containsKey("key")
+    } catch (_: Exception) {
+      false
+    }
+  }
+
   fun deleteKey(key: String) = keyStore().deleteEntry(target(key).key)
   private fun encoded(bytes: ByteArray): String = Base64.encodeToString(bytes, BASE64)
 

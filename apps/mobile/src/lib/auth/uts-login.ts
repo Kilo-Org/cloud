@@ -4,6 +4,7 @@ import {
   type TokenResponse,
   UTS_AUTHORIZE_PATH,
   UTS_GRANT_TYPES,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { Platform } from 'react-native';
 
@@ -27,12 +28,29 @@ function isSignInActive(signal: AbortSignal): boolean {
   return !signal.aborted;
 }
 
+/**
+ * The widget's signer, or null when this platform cannot create its
+ * device-bound key. A probe or key-creation failure must never fail the
+ * sign-in, so it falls back to the app-only signer and no widget scope.
+ */
+async function createWidgetSigner(
+  environment: UtsEnvironment
+): Promise<{ key: string; thumbprint: string } | null> {
+  try {
+    return (await widgetUtsSupported(environment)) ? await createUtsWidgetKey(environment) : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSession | null> {
   const { environment, issuer, scopes, unattestedLoopback } = mobileUtsConfig();
   if (!unattestedLoopback && !hasAttestationCapability()) {
     throw new MobileUtsError('attestation_unavailable');
   }
-  const signer = widgetUtsSupported() ? await createUtsWidgetKey(environment) : null;
+  // The widget is optional for sign-in: a platform that cannot create its
+  // device-bound key signs in with the app-only signer and no widget scope.
+  const signer = await createWidgetSigner(environment);
   let session: MobileUtsSession | null = null;
   try {
     const [key, verifier, state] = await Promise.all([

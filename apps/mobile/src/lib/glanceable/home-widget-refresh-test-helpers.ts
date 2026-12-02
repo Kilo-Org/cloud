@@ -52,6 +52,9 @@ vi.mock('@/lib/auth/token-issuer', () => ({
   },
 }));
 vi.mock('@/lib/auth/uts-widget-key', () => ({ widgetUtsSupported: () => mocks.utsSupported }));
+vi.mock('@/lib/auth/uts-config', () => ({
+  mobileUtsConfig: () => ({ environment: 'development' }),
+}));
 vi.mock('@/lib/auth/uts-session', () => ({
   issueMobileWidgetGrant: mocks.issue,
   widgetGrantOwner: mocks.owner,

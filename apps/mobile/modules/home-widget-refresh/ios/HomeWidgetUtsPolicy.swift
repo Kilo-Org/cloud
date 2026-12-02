@@ -15,29 +15,40 @@ enum HomeWidgetUtsPolicy {
     return refreshLimited || expiry - now > replacementMargin ? "reuse" : "exchange"
   }
 
-  /// A refusal recorded for this key and scope wins over every grant state,
-  /// including an expired grant the exchange was about to replace.
+  /// A refusal names the grant it retired. It wins over every state of that
+  /// grant, including a locally expired one the exchange was about to replace,
+  /// but a stored grant with another id is the issuer's replacement for the
+  /// predecessor (`replaced`) and is not refused.
   static func prepare(
     refusedKey: String?,
     refusedScope: String?,
+    refusedGrantId: String?,
     key: String,
     scope: String,
+    storedGrantId: String?,
     stored: String?
   ) -> String {
-    refused(refusedKey: refusedKey, refusedScope: refusedScope, key: key, scope: scope)
-      ? "refused" : stored ?? "exchange"
+    let state = stored ?? "exchange"
+    guard refusedKey == key, refusedScope == scope else { return state }
+    if let storedGrantId, let refusedGrantId, refusedGrantId != storedGrantId { return state }
+    return "refused"
   }
 
-  /// The recheck a configure makes under the store lock: a refusal that landed
-  /// while the exchange was in flight wins over the replacement it produced.
+  /// The recheck a configure makes under the store lock: a refusal for the
+  /// grant being configured wins over it, while a refusal that names the
+  /// predecessor the issuer just replaced does not.
   static func refused(
     refusedKey: String?,
     refusedScope: String?,
+    refusedGrantId: String?,
     key: String?,
-    scope: String?
+    scope: String?,
+    grantId: String?
   ) -> Bool {
-    guard let key, let scope else { return false }
-    return refusedKey == key && refusedScope == scope
+    guard let key, let scope, refusedKey == key, refusedScope == scope else { return false }
+    // A record written before refusals named their grant still refuses.
+    guard let refusedGrantId else { return true }
+    return refusedGrantId == grantId
   }
 
   /// Whether the stored record can still refresh: a cached access token inside

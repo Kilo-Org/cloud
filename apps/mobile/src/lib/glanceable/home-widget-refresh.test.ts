@@ -321,6 +321,17 @@ describe('UTS Home widget refresh', () => {
     expect(mocks.clear).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps retrying without latching while the issuer offers no widget grant', async () => {
+    mocks.issue.mockRejectedValue(new MobileUtsError('invalid_request'));
+    await syncHomeWidgetRefresh(CONTEXT);
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.issue).toHaveBeenCalledTimes(2);
+    expect(mocks.configure).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.revoke).not.toHaveBeenCalled();
+    expect(mocks.captureException).not.toHaveBeenCalled();
+  });
+
   it('revokes the returned child without publishing it after its generation is cleared', async () => {
     const { promise, resolve } = Promise.withResolvers<typeof child>();
     const exchangeStarted = Promise.withResolvers<undefined>();

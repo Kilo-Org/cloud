@@ -19,6 +19,7 @@ import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { type MobileWidgetGrant, revokeMobileGrant } from '@/lib/auth/uts-protocol';
 import { issueMobileWidgetGrant, widgetGrantOwner } from '@/lib/auth/uts-session';
+import { mobileUtsConfig } from '@/lib/auth/uts-config';
 import { widgetUtsSupported } from '@/lib/auth/uts-widget-key';
 import { API_BASE_URL, WEB_BASE_URL } from '@/lib/config';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
@@ -151,7 +152,7 @@ export async function syncHomeWidgetRefresh(context: WidgetScope): Promise<void>
   if (!MOBILE_USES_UTS) {
     return configureHomeWidget(HomeWidgetRefresh, context);
   }
-  if (!widgetUtsSupported()) {
+  if (!(await widgetUtsSupported(mobileUtsConfig().environment))) {
     if (HomeWidgetRefresh.prepareUtsWidgetGrant) {
       await clearHomeWidgetRefresh();
     }
@@ -301,14 +302,14 @@ async function configureHomeWidget(
       if (error instanceof MobileUtsError && error.code === 'superseded') {
         return;
       }
+      if (error instanceof MobileUtsError && error.code === 'invalid_request') {
+        // The issuer does not offer the widget exchange while its grants are
+        // off: retry after activation, keeping the snapshot and latching nothing.
+        return;
+      }
       if (
         error instanceof MobileUtsError &&
-        [
-          'widget_scope_not_consented',
-          'invalid_grant',
-          'invalid_scope',
-          'invalid_request',
-        ].includes(error.code)
+        ['widget_scope_not_consented', 'invalid_grant', 'invalid_scope'].includes(error.code)
       ) {
         revokedCredential = {
           scopeKey,

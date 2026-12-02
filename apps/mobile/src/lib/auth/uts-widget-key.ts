@@ -7,19 +7,44 @@ import { MobileUtsError } from './uts-error';
 const widgetModule = () =>
   requireOptionalNativeModule<HomeWidgetRefreshModule>('HomeWidgetRefresh');
 
+const probedSupport = new Map<UtsEnvironment, Promise<boolean>>();
+
+/** Test seam: forget each environment's probed platform support. */
+export function _resetWidgetUtsSupportForTests(): void {
+  probedSupport.clear();
+}
+
 /**
- * The Home widget's UTS path ships with the app module: the four native entry
- * points are all it needs. A build without them keeps the legacy widget
- * credential instead of half-configuring the UTS one.
+ * The Home widget's UTS path ships with the app module, but only on a platform
+ * that can create the widget's device-bound key: the native probe creates and
+ * deletes a real Secure Enclave / Android Keystore key. A simulator or a device
+ * without one reports unsupported, and sign-in then uses the app-only signer
+ * without the widget scope. Probed once per environment.
  */
-export function widgetUtsSupported(): boolean {
+export function widgetUtsSupported(environment: UtsEnvironment): Promise<boolean> {
   const module = widgetModule();
-  return Boolean(
-    module?.createUtsWidgetKey &&
-    module.appUtsTokenProof &&
-    module.deleteUtsWidgetKey &&
-    module.prepareUtsWidgetGrant
-  );
+  const probe = module?.utsWidgetKeySupport;
+  if (
+    !module?.createUtsWidgetKey ||
+    !module.appUtsTokenProof ||
+    !module.deleteUtsWidgetKey ||
+    !module.prepareUtsWidgetGrant ||
+    !probe
+  ) {
+    return Promise.resolve(false);
+  }
+  let probed = probedSupport.get(environment);
+  if (probed === undefined) {
+    probed = (async () => {
+      try {
+        return await probe(environment);
+      } catch {
+        return false;
+      }
+    })();
+    probedSupport.set(environment, probed);
+  }
+  return probed;
 }
 
 export function createUtsWidgetKey(

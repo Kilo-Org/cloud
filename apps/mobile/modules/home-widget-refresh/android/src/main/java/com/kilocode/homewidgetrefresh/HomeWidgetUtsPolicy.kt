@@ -17,18 +17,44 @@ internal object HomeWidgetUtsPolicy {
   }
 
   /**
-   * A refusal recorded for this key and scope wins over every grant state,
-   * including an expired grant the exchange was about to replace.
+   * A refusal names the grant it retired. It wins over every state of that
+   * grant, including a locally expired one the exchange was about to replace,
+   * but a stored grant with another id is the issuer's replacement for the
+   * predecessor (`replaced`) and is not refused.
    */
-  fun prepare(refusedKey: String?, refusedScope: String?, key: String, scope: String, stored: String?): String =
-    if (refused(refusedKey, refusedScope, key, scope)) "refused" else (stored ?: "exchange")
+  fun prepare(
+    refusedKey: String?,
+    refusedScope: String?,
+    refusedGrantId: String?,
+    key: String,
+    scope: String,
+    storedGrantId: String?,
+    stored: String?,
+  ): String {
+    val state = stored ?: "exchange"
+    if (refusedKey != key || refusedScope != scope) return state
+    if (storedGrantId != null && refusedGrantId != null && refusedGrantId != storedGrantId) return state
+    return "refused"
+  }
 
   /**
-   * The recheck a configure makes under the store lock: a refusal that landed
-   * while the exchange was in flight wins over the replacement it produced.
+   * The recheck a configure makes under the store lock: a refusal for the grant
+   * being configured wins over it, while a refusal that names the predecessor the
+   * issuer just replaced does not.
    */
-  fun refused(refusedKey: String?, refusedScope: String?, key: String?, scope: String?): Boolean =
-    key != null && scope != null && refusedKey == key && refusedScope == scope
+  fun refused(
+    refusedKey: String?,
+    refusedScope: String?,
+    refusedGrantId: String?,
+    key: String?,
+    scope: String?,
+    grantId: String?,
+  ): Boolean {
+    if (key == null || scope == null || refusedKey != key || refusedScope != scope) return false
+    // A record written before refusals named their grant still refuses.
+    if (refusedGrantId == null) return true
+    return refusedGrantId == grantId
+  }
 
   /**
    * Whether the stored record can still refresh: a cached access token inside

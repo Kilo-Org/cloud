@@ -101,7 +101,10 @@ internal object HomeWidgetStore {
     val refused = prefs(context).getString("refusedUts", null)?.let { JSONObject(it) }
     val stored =
       if (grant?.text("key") == key && previous?.text("scopeKey") == scope) HomeWidgetUts.grantState(grant) else null
-    return HomeWidgetUtsPolicy.prepare(refused?.text("key"), refused?.text("scopeKey"), key, scope, stored)
+    val storedGrantId = if (stored != null) grant?.text("grantId") else null
+    return HomeWidgetUtsPolicy.prepare(
+      refused?.text("key"), refused?.text("scopeKey"), refused?.text("grantId"), key, scope, storedGrantId, stored,
+    )
   }
 
   @Synchronized fun retireUtsKey(context: Context, key: String) {
@@ -115,10 +118,15 @@ internal object HomeWidgetStore {
     if (requestedGrant != null) {
       val key = requestedGrant.getString("key")
       check(HomeWidgetUts.hasKey(key) && config.getString("endpoint") == HomeWidgetUts.target(key).web + "/api/mobile/widgets")
-      // A refusal that landed while the exchange was in flight wins: the new
-      // grant is not committed and the refusal stays recorded under this lock.
+      // A refusal that landed while the exchange was in flight wins, unless it
+      // names the predecessor the issuer replaced with the grant being
+      // configured.
       val refused = prefs(context).getString("refusedUts", null)?.let { JSONObject(it) }
-      if (HomeWidgetUtsPolicy.refused(refused?.text("key"), refused?.text("scopeKey"), key, config.text("scopeKey"))) {
+      val configuredGrantId = requestedGrant.text("grantId") ?: oldGrant?.text("grantId")
+      if (HomeWidgetUtsPolicy.refused(
+          refused?.text("key"), refused?.text("scopeKey"), refused?.text("grantId"),
+          key, config.text("scopeKey"), configuredGrantId,
+        )) {
         throw HomeWidgetUts.Refused()
       }
       if (!requestedGrant.has("refreshToken")) {
@@ -189,7 +197,9 @@ internal object HomeWidgetStore {
   }
   @Synchronized private fun terminal(context: Context, config: JSONObject, scope: String, accountEpoch: Long, generation: String): JSONObject? {
     if (!current(context, scope, accountEpoch, generation)) return null
-    val refused = config.optJSONObject("uts")?.let { JSONObject().put("key", it.getString("key")).put("scopeKey", scope) }
+    val refused = config.optJSONObject("uts")?.let {
+      JSONObject().put("key", it.getString("key")).put("scopeKey", scope).put("grantId", it.text("grantId"))
+    }
     clear(context, cancel = false, refused = refused)
     val fence = JSONObject().put("scopeKey", scope)
       .put("accountEpoch", accountEpoch).put("generation", generation(context))

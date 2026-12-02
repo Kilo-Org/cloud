@@ -16,6 +16,8 @@ export type HomeWidgetRefreshModule = {
   widgetsChanged(): Promise<void>;
   isCurrent(scopeKey: string, accountEpoch: number, generation: string): Promise<boolean>;
   createUtsWidgetKey?: (environment: string) => Promise<{ key: string; thumbprint: string }>;
+  /** Whether the platform can create the widget's device-bound key, probed by creating one. */
+  utsWidgetKeySupport?: (environment: string) => Promise<boolean>;
   appUtsTokenProof?: (key: string) => Promise<string>;
   deleteUtsWidgetKey?: (key: string) => Promise<void>;
   prepareUtsWidgetGrant?: (

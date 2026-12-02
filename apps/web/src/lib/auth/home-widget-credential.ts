@@ -10,6 +10,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
@@ -145,6 +146,14 @@ export async function authenticateHomeWidget(
   if (process.env.UTS_HOME_WIDGET_RECEIVER === 'on') {
     const principal = await authenticateUtsHomeWidget(authorization, bearer);
     if (principal !== null) return principal;
+  } else if (kiloApiBearerFamily(bearer) === 'uts') {
+    // The UTS receiver is off: a UTS credential is retryable, not refused, so a
+    // widget that already holds one keeps its snapshot and retries after the
+    // receiver is activated.
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Home widget UTS receiver is not enabled',
+    });
   }
   let claims: WidgetClaims;
   try {

@@ -24,45 +24,68 @@
       refreshExpiresAt: nil, refreshLimited: false, now: now, replacementMargin: replacementMargin
     ) == "refused")
 
-    // A matching key-and-scope refusal wins over an expired grant that would
-    // otherwise be replaced.
+    let key = "native:development:key"
+    let scope = "scope"
+
+    // A matching key-and-scope refusal wins over an expired grant of the same
+    // child that would otherwise be replaced.
     precondition(HomeWidgetUtsPolicy.prepare(
-      refusedKey: "native:development:key", refusedScope: "scope",
-      key: "native:development:key", scope: "scope", stored: "exchange"
+      refusedKey: key, refusedScope: scope, refusedGrantId: "child-a",
+      key: key, scope: scope, storedGrantId: "child-a", stored: "exchange"
     ) == "refused")
     precondition(HomeWidgetUtsPolicy.prepare(
-      refusedKey: "native:development:other", refusedScope: "scope",
-      key: "native:development:key", scope: "scope", stored: "exchange"
+      refusedKey: "native:development:other", refusedScope: scope, refusedGrantId: "child-a",
+      key: key, scope: scope, storedGrantId: "child-a", stored: "exchange"
     ) == "exchange")
     precondition(HomeWidgetUtsPolicy.prepare(
-      refusedKey: "native:development:key", refusedScope: "other-scope",
-      key: "native:development:key", scope: "scope", stored: "exchange"
+      refusedKey: key, refusedScope: "other-scope", refusedGrantId: "child-a",
+      key: key, scope: scope, storedGrantId: "child-a", stored: "exchange"
     ) == "exchange")
     precondition(HomeWidgetUtsPolicy.prepare(
-      refusedKey: nil, refusedScope: nil,
-      key: "native:development:key", scope: "scope", stored: nil
+      refusedKey: nil, refusedScope: nil, refusedGrantId: nil,
+      key: key, scope: scope, storedGrantId: nil, stored: nil
     ) == "exchange")
     precondition(HomeWidgetUtsPolicy.prepare(
-      refusedKey: nil, refusedScope: nil,
-      key: "native:development:key", scope: "scope", stored: "reuse"
+      refusedKey: nil, refusedScope: nil, refusedGrantId: nil,
+      key: key, scope: scope, storedGrantId: "child-a", stored: "reuse"
     ) == "reuse")
 
-    // The configure recheck names its own key and scope only.
+    // A refusal that named the predecessor the issuer revoked as `replaced`
+    // does not refuse the grant that replaced it.
+    precondition(HomeWidgetUtsPolicy.prepare(
+      refusedKey: key, refusedScope: scope, refusedGrantId: "child-a",
+      key: key, scope: scope, storedGrantId: "child-b", stored: "reuse"
+    ) == "reuse")
+    precondition(HomeWidgetUtsPolicy.prepare(
+      refusedKey: key, refusedScope: scope, refusedGrantId: "child-a",
+      key: key, scope: scope, storedGrantId: "child-b", stored: "exchange"
+    ) == "exchange")
+
+    // The configure recheck names the grant it refuses.
     precondition(HomeWidgetUtsPolicy.refused(
-      refusedKey: "native:development:key", refusedScope: "scope",
-      key: "native:development:key", scope: "scope"
+      refusedKey: key, refusedScope: scope, refusedGrantId: "child-a",
+      key: key, scope: scope, grantId: "child-a"
     ))
     precondition(!HomeWidgetUtsPolicy.refused(
-      refusedKey: "native:development:key", refusedScope: "scope",
-      key: "native:development:key", scope: "replaced"
+      refusedKey: key, refusedScope: scope, refusedGrantId: "child-a",
+      key: key, scope: scope, grantId: "child-b"
     ))
     precondition(!HomeWidgetUtsPolicy.refused(
-      refusedKey: nil, refusedScope: nil,
-      key: "native:development:key", scope: "scope"
+      refusedKey: key, refusedScope: scope, refusedGrantId: "child-a",
+      key: key, scope: "replaced", grantId: "child-a"
     ))
     precondition(!HomeWidgetUtsPolicy.refused(
-      refusedKey: "native:development:key", refusedScope: "scope",
-      key: nil, scope: "scope"
+      refusedKey: nil, refusedScope: nil, refusedGrantId: nil,
+      key: key, scope: scope, grantId: "child-a"
+    ))
+    precondition(!HomeWidgetUtsPolicy.refused(
+      refusedKey: key, refusedScope: scope, refusedGrantId: "child-a",
+      key: nil, scope: scope, grantId: "child-a"
+    ))
+    // A record written before refusals named their grant still refuses.
+    precondition(HomeWidgetUtsPolicy.refused(
+      refusedKey: key, refusedScope: scope, refusedGrantId: nil,
+      key: key, scope: scope, grantId: "child-b"
     ))
 
     // Recurring wakes stop only when the access token and the refresh token are

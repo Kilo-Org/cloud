@@ -29,6 +29,7 @@ class HomeWidgetRefreshModule : Module() {
     Name("HomeWidgetRefresh")
     Function("getOperationEpoch") { currentOperationEpoch() }
     AsyncFunction("createUtsWidgetKey") { environment: String -> HomeWidgetUts.createKey(environment) }
+    AsyncFunction("utsWidgetKeySupport") { environment: String -> HomeWidgetUts.supportsKeyCreation(environment) }
     AsyncFunction("appUtsTokenProof") { key: String -> HomeWidgetUts.tokenProof(HomeWidgetUts.target(key)) }
     AsyncFunction("deleteUtsWidgetKey") { key: String -> HomeWidgetStore.retireUtsKey(context, key) }
     AsyncFunction("prepareUtsWidgetGrant") { key: String, scope: String, epoch: Long ->

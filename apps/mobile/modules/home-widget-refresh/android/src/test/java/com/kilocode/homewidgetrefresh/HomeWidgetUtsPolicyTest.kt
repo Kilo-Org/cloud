@@ -29,32 +29,48 @@ class HomeWidgetUtsPolicyTest {
   }
 
   @Test
-  fun `a matching refusal wins over an expired grant`() {
+  fun `a matching refusal wins over an expired grant of the same child`() {
     val key = "native:production:key"
     assertEquals(
       "refused",
-      HomeWidgetUtsPolicy.prepare(key, "scope", key, "scope", "exchange"),
+      HomeWidgetUtsPolicy.prepare(key, "scope", "child-a", key, "scope", "child-a", "exchange"),
     )
     assertEquals(
       "exchange",
-      HomeWidgetUtsPolicy.prepare("native:production:other", "scope", key, "scope", "exchange"),
+      HomeWidgetUtsPolicy.prepare("native:production:other", "scope", "child-a", key, "scope", "child-a", "exchange"),
     )
     assertEquals(
       "exchange",
-      HomeWidgetUtsPolicy.prepare(key, "other-scope", key, "scope", "exchange"),
+      HomeWidgetUtsPolicy.prepare(key, "other-scope", "child-a", key, "scope", "child-a", "exchange"),
     )
-    assertEquals("exchange", HomeWidgetUtsPolicy.prepare(null, null, key, "scope", null))
-    assertEquals("reuse", HomeWidgetUtsPolicy.prepare(null, null, key, "scope", "reuse"))
+    assertEquals("exchange", HomeWidgetUtsPolicy.prepare(null, null, null, key, "scope", null, null))
+    assertEquals("reuse", HomeWidgetUtsPolicy.prepare(null, null, null, key, "scope", "child-a", "reuse"))
   }
 
   @Test
-  fun `the configure recheck names only its own key and scope`() {
+  fun `a refusal for the replaced predecessor does not refuse the replacement`() {
     val key = "native:production:key"
-    assertTrue(HomeWidgetUtsPolicy.refused(key, "scope", key, "scope"))
-    assertFalse(HomeWidgetUtsPolicy.refused(key, "scope", key, "replaced"))
-    assertFalse(HomeWidgetUtsPolicy.refused(null, null, key, "scope"))
-    assertFalse(HomeWidgetUtsPolicy.refused(key, "scope", null, "scope"))
-    assertFalse(HomeWidgetUtsPolicy.refused(key, "scope", key, null))
+    assertEquals(
+      "reuse",
+      HomeWidgetUtsPolicy.prepare(key, "scope", "child-a", key, "scope", "child-b", "reuse"),
+    )
+    assertEquals(
+      "exchange",
+      HomeWidgetUtsPolicy.prepare(key, "scope", "child-a", key, "scope", "child-b", "exchange"),
+    )
+    assertFalse(HomeWidgetUtsPolicy.refused(key, "scope", "child-a", key, "scope", "child-b"))
+  }
+
+  @Test
+  fun `the configure recheck names the grant it refuses`() {
+    val key = "native:production:key"
+    assertTrue(HomeWidgetUtsPolicy.refused(key, "scope", "child-a", key, "scope", "child-a"))
+    assertFalse(HomeWidgetUtsPolicy.refused(key, "scope", "child-a", key, "scope", "child-b"))
+    assertFalse(HomeWidgetUtsPolicy.refused(key, "scope", "child-a", key, "replaced", "child-a"))
+    assertFalse(HomeWidgetUtsPolicy.refused(null, null, null, key, "scope", "child-a"))
+    assertFalse(HomeWidgetUtsPolicy.refused(key, "scope", "child-a", null, "scope", "child-a"))
+    // A record written before refusals named their grant still refuses.
+    assertTrue(HomeWidgetUtsPolicy.refused(key, "scope", null, key, "scope", "child-b"))
   }
 
   @Test

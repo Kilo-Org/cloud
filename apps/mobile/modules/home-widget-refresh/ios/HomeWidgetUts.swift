@@ -72,6 +72,15 @@ enum HomeWidgetUts {
     }
   }
 
+  /// Whether this device can create the widget's device-bound key. The probe is
+  /// the real key creation, so a simulator or a device without the Secure
+  /// Enclave reports unsupported instead of failing a sign-in later.
+  static func supportsKeyCreation(_ environment: String) -> Bool {
+    guard let created = try? createKey(environment), let id = created["key"] else { return false }
+    try? deleteKey(id)
+    return true
+  }
+
   static func deleteKey(_ id: String) throws {
     guard let target = Target(key: id) else { throw Failure.unavailable }
     let status = SecItemDelete(target.keyQuery as CFDictionary)

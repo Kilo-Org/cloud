@@ -196,4 +196,24 @@ describe('dedicated Home widget credential', () => {
     });
     expect(currentUser).not.toHaveBeenCalled();
   });
+
+  it('answers a retryable unavailable for a UTS credential while the UTS receiver is off', async () => {
+    process.env.UTS_HOME_WIDGET_RECEIVER = 'off';
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const uts = `${encode({ alg: 'EdDSA', typ: 'at+jwt' })}.${encode({ sub: user.id })}.signature`;
+    currentUser.mockClear();
+    await expect(authenticateHomeWidget(headers(uts))).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(currentUser).not.toHaveBeenCalled();
+  });
+
+  it('still accepts a legacy credential while the UTS receiver is off', async () => {
+    process.env.UTS_HOME_WIDGET_RECEIVER = 'off';
+    const issued = await issueHomeWidgetCredential(user, null);
+    await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
+      userId: user.id,
+      organizationId: null,
+    });
+  });
 });

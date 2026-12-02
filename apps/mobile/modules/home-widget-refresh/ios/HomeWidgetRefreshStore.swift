@@ -123,10 +123,12 @@ enum HomeWidgetRefreshStore {
     guard let result = try locked({ defaults -> String in
       let refused = readJSON(defaults, "homeWidgetUtsRefusal")
       var stored: String? = nil
+      var storedGrantId: String? = nil
       if let previous = try protectedJSON(keyQuery) {
         if let grant = HomeWidgetUts.grant(previous), grant["key"] as? String == id,
            previous["scopeKey"] as? String == scope {
           stored = HomeWidgetUts.status(grant)
+          storedGrantId = grant["grantId"] as? String
         } else {
           try retireLocked(defaults, previous)
           changed = true
@@ -135,8 +137,10 @@ enum HomeWidgetRefreshStore {
       return HomeWidgetUtsPolicy.prepare(
         refusedKey: refused?["key"] as? String,
         refusedScope: refused?["scopeKey"] as? String,
+        refusedGrantId: refused?["grantId"] as? String,
         key: id,
         scope: scope,
+        storedGrantId: storedGrantId,
         stored: stored
       )
     }) else { throw HomeWidgetUts.Failure.unavailable }
@@ -176,14 +180,17 @@ enum HomeWidgetRefreshStore {
       if let requested = HomeWidgetUts.grant(config) {
         guard let id = requested["key"] as? String, let target = HomeWidgetUts.Target(key: id),
               config["endpoint"] as? String == target.web + "/api/mobile/widgets" else { throw HomeWidgetUts.Failure.unavailable }
-        // A refusal that landed while the exchange was in flight wins: the new
-        // grant is not committed and the refusal stays recorded under this lock.
+        // A refusal that landed while the exchange was in flight wins, unless it
+        // names the predecessor the issuer replaced with the grant being
+        // configured.
         let refused = readJSON(defaults, "homeWidgetUtsRefusal")
         if HomeWidgetUtsPolicy.refused(
           refusedKey: refused?["key"] as? String,
           refusedScope: refused?["scopeKey"] as? String,
+          refusedGrantId: refused?["grantId"] as? String,
           key: id,
-          scope: config["scopeKey"] as? String
+          scope: config["scopeKey"] as? String,
+          grantId: requested["grantId"] as? String ?? HomeWidgetUts.grant(previous)?["grantId"] as? String
         ) { throw HomeWidgetUts.Failure.refused }
         _ = try target.privateKey()
         if requested["refreshToken"] == nil {
@@ -330,7 +337,9 @@ enum HomeWidgetRefreshStore {
       guard current(defaults, config, generation) else { return }
       if let grant = HomeWidgetUts.grant(config) {
         try? retireLocked(defaults, config)
-        saveJSON(defaults, ["key": grant["key"], "scopeKey": config["scopeKey"]].compactMapValues { $0 }, key: "homeWidgetUtsRefusal")
+        saveJSON(defaults, [
+          "key": grant["key"], "scopeKey": config["scopeKey"], "grantId": grant["grantId"],
+        ].compactMapValues { $0 }, key: "homeWidgetUtsRefusal")
       } else { clearLocked(defaults) }
       let copy = config["copy"] as? [String: String] ?? [:]
       let status = copy["privacy"].flatMap { $0.isEmpty ? nil : $0 } ?? copy["signed_out"] ?? ""

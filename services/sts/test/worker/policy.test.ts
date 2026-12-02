@@ -1721,7 +1721,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
       expect(policyFor('production', workload)?.scopes).toEqual(
-        workload === 'cloud-agent-next' ? [...own, 'uts:token-exchange', 'uts:delegation-renew'] : own
+        workload === 'cloud-agent-next'
+          ? [...own, 'uts:token-exchange', 'uts:delegation-renew']
+          : own
       );
     }
   });

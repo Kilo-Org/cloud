@@ -285,11 +285,13 @@ describe('Cloud Agent runtime delegation', () => {
   it('refuses renewal after a signing-key revocation has left the feed', async () => {
     const subjectKid = kid.replace('uts-token-05-', 'uts-token-04-');
     const { id } = await issue(undefined, subjectKid);
+    await owner.query('ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp');
     await owner.query(
       `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
        VALUES ('kid', $1, now() - interval '20 minutes', now() - interval '1 minute')`,
       [subjectKid]
     );
+    await owner.query('ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp');
     await invalidGrant(await act(id));
     await owner.query('SELECT * FROM uts.maintain_oauth_rows()');
     const remaining = await owner.query(

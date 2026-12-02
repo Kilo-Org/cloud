@@ -117,6 +117,10 @@ import {
   kiloApiBearerAcceptance,
   type KiloApiUtsPolicy,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import {
+  kiloApiBearerFamily,
+  prewarmsFeedToken,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import type { KiloApiUtsRefusalCode } from '@kilocode/web-shared/lib/trpc/transport';
 
 // NextAuth calls a user-provided `debug` logger regardless of the `debug` option,
@@ -693,6 +697,7 @@ export type RequiredPermissions = {
    */
   allowRefusedAccountSelfCleanup?: boolean;
   expectedAudience?: string;
+  singleLegacyAudience?: boolean;
   // Derive from an actual Request URL or fixed route path, never a request header.
   requestPathname?: string;
   /** The actual Request method when the caller has one; preferred over headers. */
@@ -1439,11 +1444,7 @@ async function resolveKiloApiBearer(
   // Loaded here, not statically: the verifier, key-set, feed and STS client code stay out of
   // every route that imports this module until a mode admits UTS, so the default mode pays none.
   const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
-  if (
-    authorization === null ||
-    token === null ||
-    transport.kiloApiBearerFamily(token) === 'legacy'
-  ) {
+  if (authorization === null || token === null || kiloApiBearerFamily(token) === 'legacy') {
     if (acceptance.legacy)
       return acceptance.singleLegacyAudience ? 'legacy-and-uts' : 'legacy-only';
     const state = transport.kiloApiUserVerifier();
@@ -1468,7 +1469,7 @@ async function resolveKiloApiBearer(
     uts.organizationId === undefined ? null : canonicalOrganizationId(uts.organizationId);
   // Read the feed's workload token alongside verification, so a cold feed or bootstrap call does
   // not spend its deadline minting it. Scheduling only: the verifier below decides.
-  if (transport.prewarmsFeedToken(token)) verifierState.prewarmFeedToken(waitUntil);
+  if (prewarmsFeedToken(token)) verifierState.prewarmFeedToken(waitUntil);
   const verified = await transport.verifyKiloApiUtsBearer(
     verifierState.verifier,
     authorization,
@@ -1495,6 +1496,12 @@ async function resolveKiloApiBearer(
   const { subject, org, actor } = verified.caller;
   if (actor !== null) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
+  }
+  // The receiver's own client allow-list, after verification and before any account read. Only
+  // the receivers that name one enforce it; the shared verifier does not, because a scope's
+  // registry clients do not bound every receiver (the Gateway applies its own CI policy).
+  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
+    return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
   // A signed `org` must equal the route's organization, so an org-bound token never reaches a
   // personal route, and an organization header may only repeat it, so a header never upgrades a
@@ -1700,7 +1707,7 @@ async function resolveUserFromAuth(
       runtimeProxyAttestationVerified,
       requestPathname: opts.requestPathname,
       observeAdmission: true,
-      singleLegacyAudience: dualMode,
+      singleLegacyAudience: dualMode || opts.singleLegacyAudience === true,
     });
     if (authorizationValidationResult.error != undefined) {
       // Only the Q40 refusal of a dual-mode route (a token the audience policy admitted, but with

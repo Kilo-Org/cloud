@@ -620,13 +620,17 @@ export async function updateUserRoleInOrganization(
           orgId: organization_memberships.organization_id,
         })
         .from(organization_memberships)
-        .where(and(
-          inArray(organization_memberships.organization_id, ids),
-          inArray(organization_memberships.kilo_user_id, [authorization.actorId, userId])
-        ))
+        .where(
+          and(
+            inArray(organization_memberships.organization_id, ids),
+            inArray(organization_memberships.kilo_user_id, [authorization.actorId, userId])
+          )
+        )
         .orderBy(organization_memberships.organization_id, organization_memberships.kilo_user_id)
         .for('update');
-      const member = rows.find(row => row.orgId === organizationId.toLowerCase() && row.userId === userId);
+      const member = rows.find(
+        row => row.orgId === organizationId.toLowerCase() && row.userId === userId
+      );
       if (member) await authorization.check(member.role);
       return member;
     }

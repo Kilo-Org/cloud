@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { randomUUID } from 'node:crypto';
 import { setImmediate as immediate } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
 import {
@@ -360,7 +361,10 @@ describe('durable Web authority hold', () => {
       'external_reconciliation_required'
     );
     await expect(
-      db.select().from(uts_web_authority_intents).where(eq(uts_web_authority_intents.subject, subject))
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
     ).resolves.toMatchObject([{ phase: 'prepared', recovery_required: true }]);
     expect(await mutationState(subject)).toBeNull();
   });
@@ -386,7 +390,10 @@ describe('durable Web authority hold', () => {
       'Try again shortly'
     );
     await expect(
-      db.select().from(uts_web_authority_intents).where(eq(uts_web_authority_intents.subject, subject))
+      db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
     ).resolves.toMatchObject([{ phase: 'reserved' }]);
     await expireLease(subject);
     await expect(drainWebAuthorityHold(transport)).resolves.toBe('failed');

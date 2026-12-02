@@ -491,7 +491,10 @@ describe('upsertDirectoryOrganization', () => {
         const blocker = await backendPid(tx);
         const result = await Promise.race([
           replay,
-          blockedBackend(blocker).then(() => 'blocked', () => 'not observed'),
+          blockedBackend(blocker).then(
+            () => 'blocked',
+            () => 'not observed'
+          ),
         ]);
         expect(result).toEqual({ id, created: false });
       });
@@ -581,24 +584,37 @@ describe('upsertDirectorySubOrganization', () => {
     const rootId = await seedOrganizationWithDomain(`held-${suffix}.test`);
     const childId = await seedSubOrganization();
     const otherDirectoryId = `directory_rebind_${suffix}`;
-    trackOrganization((await upsertDirectoryOrganization(otherDirectoryId, {
-      workOSOrganizationId: `org_rebind_${suffix}`,
-      name: 'Other directory',
-    })).id);
+    trackOrganization(
+      (
+        await upsertDirectoryOrganization(otherDirectoryId, {
+          workOSOrganizationId: `org_rebind_${suffix}`,
+          name: 'Other directory',
+        })
+      ).id
+    );
     const previous = process.env;
     process.env = { ...previous, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on' };
     try {
       await db.insert(uts_web_authority_versions).values({
-        stream: 'organization', subject: rootId, source_version: 1, hold_required: true,
+        stream: 'organization',
+        subject: rootId,
+        source_version: 1,
+        hold_required: true,
       });
-      await expect(upsertDirectorySubOrganization(directoryGroupId, {
-        directoryId: otherDirectoryId, directoryIdpId, name: 'Moved group',
-      })).rejects.toThrow('SSO changes are paused');
+      await expect(
+        upsertDirectorySubOrganization(directoryGroupId, {
+          directoryId: otherDirectoryId,
+          directoryIdpId,
+          name: 'Moved group',
+        })
+      ).rejects.toThrow('SSO changes are paused');
       const [child] = await db.select().from(organizations).where(eq(organizations.id, childId));
       expect(child.parent_organization_id).toBe(rootId);
     } finally {
       process.env = previous;
-      await db.delete(uts_web_authority_versions).where(eq(uts_web_authority_versions.subject, rootId));
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, rootId));
     }
   });
 
@@ -2163,10 +2179,7 @@ describe('SCIM mailbox authority proof', () => {
   test('binds a move to the locked owner, provider mapping and destination', async () => {
     const ownerId = await seedOrganization();
     const domain = `mail-${suffix}.test`;
-    await db
-      .update(organizations)
-      .set({ sso_domain: domain })
-      .where(eq(organizations.id, ownerId));
+    await db.update(organizations).set({ sso_domain: domain }).where(eq(organizations.id, ownerId));
     const [owner] = await db
       .select({ externalOrgId: organizations.external_org_id })
       .from(organizations)

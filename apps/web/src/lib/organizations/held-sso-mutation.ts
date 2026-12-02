@@ -172,20 +172,21 @@ export async function runHeldSsoMutation<Result>(input: SsoMutation<Result>) {
           }
         : {}),
       async apply(tx) {
-        if (localRelease) {
-          if (!durableProvider) throw new WebOrganizationAuthorityHoldUnavailable();
-        } else if (
-          !observed ||
-          (effect.kind === 'bootstrap' &&
-            (observed.connectionIds.length > 0 || observed.verifiedDomains.length > 0)) ||
-          (input.targetDomain && !observed.verifiedDomains.includes(input.targetDomain))
+        const workosOrganizationId = localRelease ? durableProvider : observed?.id;
+        if (!workosOrganizationId) throw new WebOrganizationAuthorityHoldUnavailable();
+        if (
+          !localRelease &&
+          (!observed ||
+            (effect.kind === 'bootstrap' &&
+              (observed.connectionIds.length > 0 || observed.verifiedDomains.length > 0)) ||
+            (input.targetDomain && !observed.verifiedDomains.includes(input.targetDomain)))
         ) {
           throw new WebOrganizationAuthorityHoldUnavailable();
         }
         return {
           value: await input.apply(tx),
           effect,
-          workosOrganizationId: localRelease ? durableProvider! : observed!.id,
+          workosOrganizationId,
         };
       },
     });

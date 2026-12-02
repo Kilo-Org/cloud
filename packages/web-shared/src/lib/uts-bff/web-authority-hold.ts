@@ -23,17 +23,23 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
-import { webAuthorityEnabled, acquireWebAuthoritySenderFence, type UserAuthorityEvent } from './web-authority-outbox';
+import {
+  webAuthorityEnabled,
+  acquireWebAuthoritySenderFence,
+  type UserAuthorityEvent,
+} from './web-authority-outbox';
 import {
   runHeldWebOrganizationAuthorityMutation,
   type OrganizationAuthorityMutation,
 } from './web-organization-authority-hold';
 
 type Effect = AuthorityHoldPrepare['effects'][number];
-const HoldProgressSchema = z.strictObject({
-  prepare: AuthorityHoldPrepareSchema,
-  acknowledged: z.number().int().nonnegative(),
-}).refine(progress => progress.acknowledged <= progress.prepare.effects.length);
+const HoldProgressSchema = z
+  .strictObject({
+    prepare: AuthorityHoldPrepareSchema,
+    acknowledged: z.number().int().nonnegative(),
+  })
+  .refine(progress => progress.acknowledged <= progress.prepare.effects.length);
 export type WebAuthorityHoldTransport = {
   ready: () => Promise<boolean>;
   command: (
@@ -374,7 +380,9 @@ export async function drainWebAuthorityHold(transport = production) {
       .where(eq(uts_web_authority_intents.recovery_required, true))
       .limit(1);
     if (!custody) return 'idle';
-    console.warn('[uts-web-authority] external reconciliation required', { subject: custody.subject });
+    console.warn('[uts-web-authority] external reconciliation required', {
+      subject: custody.subject,
+    });
     return 'external_reconciliation_required';
   }
   const owns = intentOwner(row.intent_id, row.lease_id);

@@ -1038,10 +1038,7 @@ export async function assertDirectoryMailboxProof(
     lockedOwner.domain !== proof.ownerDomain ||
     lockedOwner.externalOrgId !== proof.externalOrgId ||
     getLowerDomainFromEmail(email) !== proof.emailDomain ||
-    !(
-      proof.verifiedDomains.includes(proof.emailDomain) ||
-      proof.ownerDomain === proof.emailDomain
-    )
+    !(proof.verifiedDomains.includes(proof.emailDomain) || proof.ownerDomain === proof.emailDomain)
   ) {
     throw new WebAuthorityHoldUnavailable();
   }
@@ -1449,7 +1446,9 @@ export async function revokeAllDirectoryMemberships(
             .for('update');
           if (bound?.externalId !== externalId) throw new WebAuthorityHoldUnavailable();
           const candidates = await readMemberships(tx);
-          const candidateIds = [...new Set(candidates.flatMap(row => row.parent ? [row.id, row.parent] : [row.id]))].sort();
+          const candidateIds = [
+            ...new Set(candidates.flatMap(row => (row.parent ? [row.id, row.parent] : [row.id]))),
+          ].sort();
           // #13514's rebind writer moves a group between roots under the
           // hierarchy keys and the organization rows, in that order. Take both
           // before the directory-scoped read, so a group that moves now is seen
@@ -1483,8 +1482,11 @@ export async function revokeAllDirectoryMemberships(
           return ids.length
             ? {
                 mutation: [
-                  'scim-revoke-all', externalId, input.directoryId,
-                  ...current.toSorted((a, b) => a.id.localeCompare(b.id))
+                  'scim-revoke-all',
+                  externalId,
+                  input.directoryId,
+                  ...current
+                    .toSorted((a, b) => a.id.localeCompare(b.id))
                     .flatMap(row => [row.id, row.parent, row.directoryGroupId]),
                 ],
                 effects: effects(ids),

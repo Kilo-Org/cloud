@@ -462,7 +462,11 @@ export const organizationAdminRouter = createTRPCRouter({
         });
       } catch (error) {
         if (error instanceof WebOrganizationAuthorityHoldUnavailable) {
-          throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: error.message, cause: error });
+          throw new TRPCError({
+            code: 'SERVICE_UNAVAILABLE',
+            message: error.message,
+            cause: error,
+          });
         }
         if (error instanceof Error && error.message === KILO_PASS_ORG_HIERARCHY_ALLOCATION_ERROR) {
           throw new TRPCError({

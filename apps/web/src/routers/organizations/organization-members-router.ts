@@ -393,7 +393,10 @@ export const organizationsMembersRouter = createTRPCRouter({
             message: 'Member role changed; retry the operation',
           });
         }
-        await requireOwnerAuthority(ctx, organizationId, { currentRole: lockedRole, nextRole: role });
+        await requireOwnerAuthority(ctx, organizationId, {
+          currentRole: lockedRole,
+          nextRole: role,
+        });
       };
 
       return runElevatedOrganizationWrite(

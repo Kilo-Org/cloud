@@ -263,7 +263,9 @@ describe('POST /api/auth/apple-notifications', () => {
     try {
       await db.transaction(async tx => {
         await tx.select().from(kilocode_users).where(eq(kilocode_users.id, user.id)).for('update');
-        const { rows: [{ pid }] } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        const {
+          rows: [{ pid }],
+        } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
         pending = POST(applePost());
         let waiting = false;
         for (let attempt = 0; attempt < 2000 && !waiting; attempt++) {
@@ -274,8 +276,11 @@ describe('POST /api/auth/apple-notifications', () => {
         }
         expect(waiting).toBe(true);
         // Recovery can still acquire the provider row while it owns the user.
-        await tx.select().from(user_auth_provider)
-          .where(eq(user_auth_provider.provider_account_id, SUB)).for('update', { noWait: true });
+        await tx
+          .select()
+          .from(user_auth_provider)
+          .where(eq(user_auth_provider.provider_account_id, SUB))
+          .for('update', { noWait: true });
       });
       expect((await pending)?.status).toBe(200);
       expect(await providerRow(SUB)).toBeUndefined();

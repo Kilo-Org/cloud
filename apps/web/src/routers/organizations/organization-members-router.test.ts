@@ -728,13 +728,22 @@ describe('organizations members trpc router', () => {
         await real.updateUserRoleInOrganization(testOrganization.id, target.id, 'owner');
         return real.updateUserRoleInOrganization(...args);
       });
-      await expect(caller.organizations.members.update({
-        organizationId: testOrganization.id, memberId: target.id, role: 'admin',
-      })).rejects.toMatchObject({ code: 'CONFLICT' });
-      const [membership] = await db.select({ role: organization_memberships.role })
+      await expect(
+        caller.organizations.members.update({
+          organizationId: testOrganization.id,
+          memberId: target.id,
+          role: 'admin',
+        })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+      const [membership] = await db
+        .select({ role: organization_memberships.role })
         .from(organization_memberships)
-        .where(and(eq(organization_memberships.organization_id, testOrganization.id),
-          eq(organization_memberships.kilo_user_id, target.id)));
+        .where(
+          and(
+            eq(organization_memberships.organization_id, testOrganization.id),
+            eq(organization_memberships.kilo_user_id, target.id)
+          )
+        );
       expect(membership?.role).toBe('owner');
     });
 

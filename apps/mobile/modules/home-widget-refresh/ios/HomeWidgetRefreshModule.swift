@@ -26,7 +26,7 @@ public class HomeWidgetRefreshModule: Module {
   }
 
   /// Admits a clear and captures the still-stored credential for unregister before it is removed.
-  private func admitClear(_ epoch: Int) -> (config: [String: Any]?, token: String?, detached: Bool)? {
+  private func admitClear(_ epoch: Int) -> (config: [String: Any]?, token: String?, detached: Bool, sequence: Int)? {
     operationLock.lock()
     defer { operationLock.unlock() }
     guard !destroyed, epoch > operationEpoch else { return nil }
@@ -40,7 +40,7 @@ public class HomeWidgetRefreshModule: Module {
         pendingClearEpoch = nil
       }
       return (config, defaults.string(forKey: "homeWidgetPushToken"), detached)
-    } ?? (nil, nil, false)
+    } ?? (nil, nil, false, 0)
   }
 
   private func prepareUtsGrant(_ id: String, _ scope: String, _ epoch: Int) throws -> String {
@@ -101,8 +101,8 @@ public class HomeWidgetRefreshModule: Module {
     AsyncFunction("clear") { (epoch: Int) in
       guard let captured = self.admitClear(epoch) else { return }
       if captured.detached { WidgetCenter.shared.reloadTimelines(ofKind: HomeWidgetRefreshStore.widgetName) }
-      if let config = captured.config, let token = captured.token {
-        await HomeWidgetRefreshStore.unregisterPushToken(token, config: config)
+      if let config = captured.config, let token = captured.token, captured.sequence > 0 {
+        await HomeWidgetRefreshStore.unregisterPushToken(token, config: config, sequence: captured.sequence)
       }
       self.finishClear(epoch)
       if captured.detached { await HomeWidgetRefreshStore.revokeRetired() }

@@ -55,11 +55,11 @@ export function accessTokenClaims(
       ...(minted.orgId === null ? {} : { org: minted.orgId }),
       sid: grantId,
       ...(scope === KILO_API_HOME_WIDGET_SCOPE &&
-      minted.grantCreatedAt !== undefined &&
+      minted.grantRevision !== undefined &&
       minted.grantExpiresAt !== undefined
         ? {
             grant_exp: Math.floor(minted.grantExpiresAt.getTime() / 1000),
-            grant_rev: minted.grantCreatedAt.getTime(),
+            grant_rev: minted.grantRevision,
           }
         : {}),
       auth_time: Math.floor(minted.authTime.getTime() / 1000),

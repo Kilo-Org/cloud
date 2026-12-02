@@ -72,8 +72,8 @@ describe('access-token claims', () => {
     expect(claimSet).not.toHaveProperty('req');
   });
 
-  it('carry the issuer grant deadline and immutable revision only on the widget scope', () => {
-    const grantCreatedAt = new Date('2026-11-28T00:00:00.000Z');
+  it('carry the issuer grant deadline and revision only on the widget scope', () => {
+    const grantRevision = 7;
     const grantExpiresAt = new Date('2026-12-05T00:00:00.000Z');
     const [widget] = accessTokenClaims(
       config,
@@ -82,7 +82,7 @@ describe('access-token claims', () => {
       minted({
         scopes: ['kilo-api:home-widget.use'],
         tokenIds: [crypto.randomUUID()],
-        grantCreatedAt,
+        grantRevision,
         grantExpiresAt,
       }),
       NOW
@@ -90,7 +90,7 @@ describe('access-token claims', () => {
     expect(widget).toMatchObject({
       sid: grantId,
       grant_exp: Math.floor(grantExpiresAt.getTime() / 1000),
-      grant_rev: grantCreatedAt.getTime(),
+      grant_rev: grantRevision,
     });
     expect(SignableClaimsSchema.safeParse(widget).success).toBe(true);
 
@@ -98,7 +98,7 @@ describe('access-token claims', () => {
       config,
       'kilo-cli',
       grantId,
-      minted({ grantCreatedAt, grantExpiresAt }),
+      minted({ grantRevision, grantExpiresAt }),
       NOW
     );
     expect(other).not.toHaveProperty('grant_exp');

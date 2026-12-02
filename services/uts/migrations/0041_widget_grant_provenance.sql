@@ -1,14 +1,19 @@
--- The home-widget grant's issuer-authenticated provenance, and a revocation entry that lasts
--- through its deadline (the 20-minute default would let a revoked registration become eligible
--- again while its push binding is still stored).
+-- The home-widget grant's issuer provenance. UTS signs `grant_rev` (a sequence allocated at the
+-- widget grant's insert, after its parent's lock) and `grant_exp` (the grant's deadline) on
+-- home-widget access tokens, so a push registration can order replacements and bound delivery by
+-- the grant itself rather than by the ten-minute access token.
 --
--- * `uts.exchange_home_widget_grant` and `uts.refresh_first_party` gain `grant_created_at` and
---   `grant_expires_at`; the mint signs them as `grant_rev` (the grant's immutable creation time)
---   and `grant_exp` (its deadline) on home-widget access tokens. The return types change, so both
---   functions are dropped and recreated with the same bodies.
--- * `uts.end_grant` keeps a widget grant's revocation entry at least until that grant's deadline.
+-- `uts.exchange_home_widget_grant` and `uts.refresh_first_party` gain the two columns; their
+-- return types change, so both are dropped and recreated with the same bodies.
 
 SET LOCAL ROLE uts_owner;
+
+CREATE SEQUENCE IF NOT EXISTS uts.refresh_grants_widget_revision_seq;
+
+ALTER TABLE uts.refresh_grants ADD COLUMN IF NOT EXISTS widget_revision bigint;
+
+ALTER TABLE uts.refresh_grants
+  ALTER COLUMN widget_revision SET DEFAULT nextval('uts.refresh_grants_widget_revision_seq');
 
 DROP FUNCTION uts.refresh_first_party(text, bytea, uuid, text, bytea, text, text[], text[]);
 
@@ -30,7 +35,7 @@ CREATE FUNCTION uts.refresh_first_party(
   token_ids uuid[],
   token_scopes text[],
   org_role uts.org_role,
-  grant_created_at timestamptz,
+  grant_revision bigint,
   grant_expires_at timestamptz
 )
 LANGUAGE plpgsql
@@ -141,7 +146,7 @@ BEGIN
   sign_in_methods := grant_row.amr::text[];
   token_scopes := chosen.scopes;
   org_role := grant_row.membership_role;
-  grant_created_at := grant_row.created_at;
+  grant_revision := (SELECT widget_revision FROM uts.refresh_grants WHERE id = grant_row.id);
   grant_expires_at := grant_row.expires_at;
   RETURN NEXT;
 END
@@ -173,7 +178,7 @@ CREATE FUNCTION uts.exchange_home_widget_grant(
   refresh_expires_at timestamptz,
   org_role uts.org_role,
   retry_after_seconds integer,
-  grant_created_at timestamptz,
+  grant_revision bigint,
   grant_expires_at timestamptz
 )
 LANGUAGE plpgsql
@@ -190,8 +195,7 @@ DECLARE
   oldest_in_hour timestamptz;
   replaced_id uuid;
   located record;
-  widget_created_at timestamptz;
-  widget_expires_at timestamptz;
+  widget_revision bigint;
 BEGIN
   PERFORM uts.require_inputs('uts.exchange_home_widget_grant',
     p_environment IS NOT NULL AND p_parent_token_hash IS NOT NULL AND p_parent_grant_id IS NOT NULL
@@ -345,15 +349,17 @@ BEGIN
     END IF;
   END IF;
 
+  -- After the parent's lock: a later exchange that replaces this grant gets a later revision.
+  widget_revision := nextval('uts.refresh_grants_widget_revision_seq');
   INSERT INTO uts.refresh_grants (
     id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
-    allowed_scopes, org_id, idle_expires_at, expires_at, parent_grant_id, audit_environment
+    allowed_scopes, org_id, idle_expires_at, expires_at, parent_grant_id, audit_environment,
+    widget_revision
   ) VALUES (
     p_widget_grant_id, parent.account_id, parent.device_session_id, parent.client_id, 'mobile',
     p_widget_token_hash, parent.dpop_jkt, ARRAY[p_scope], widget_org, parent.idle_expires_at,
-    parent.idle_expires_at, parent.id, p_environment
-  )
-  RETURNING created_at, expires_at INTO widget_created_at, widget_expires_at;
+    parent.idle_expires_at, parent.id, p_environment, widget_revision
+  );
 
   token_ids := ARRAY[gen_random_uuid()];
   PERFORM uts.write_audit_event(
@@ -381,96 +387,9 @@ BEGIN
   token_scopes := ARRAY[p_scope];
   refresh_expires_at := parent.idle_expires_at;
   org_role := member_role;
-  grant_created_at := widget_created_at;
-  grant_expires_at := widget_expires_at;
+  grant_revision := widget_revision;
+  grant_expires_at := parent.idle_expires_at;
   RETURN NEXT;
-END
-$$;
-
-CREATE OR REPLACE FUNCTION uts.end_grant(
-  p_kind uts.client_kind,
-  p_grant_id uuid,
-  p_reason uts.revoke_reason
-) RETURNS text
-LANGUAGE plpgsql
-SET search_path = pg_catalog, pg_temp
-AS $$
-DECLARE
-  revoked_account text;
-  session_id uuid;
-  app_grant_id uuid;
-  widget record;
-  grant_parent uuid;
-  grant_deadline timestamptz;
-BEGIN
-  IF p_kind = 'first_party' THEN
-    SELECT grant_row.parent_grant_id INTO app_grant_id
-    FROM uts.refresh_grants AS grant_row WHERE grant_row.id = p_grant_id;
-    IF app_grant_id IS NOT NULL THEN
-      PERFORM 1 FROM uts.refresh_grants AS app_grant
-      WHERE app_grant.id = app_grant_id
-      FOR NO KEY UPDATE;
-    END IF;
-    SELECT grant_row.parent_grant_id, grant_row.expires_at
-    INTO grant_parent, grant_deadline
-    FROM uts.refresh_grants AS grant_row WHERE grant_row.id = p_grant_id;
-    UPDATE uts.refresh_grants AS grant_row
-    SET status = 'revoked', revoked_at = now(), revoke_reason = p_reason
-    WHERE grant_row.id = p_grant_id AND grant_row.status = 'active'
-    RETURNING grant_row.account_id, grant_row.device_session_id INTO revoked_account, session_id;
-    IF NOT FOUND THEN
-      RETURN NULL;
-    END IF;
-    SELECT widget_row.id, widget_row.account_id, widget_row.client_id, widget_row.audit_environment
-    INTO widget
-    FROM uts.refresh_grants AS widget_row
-    WHERE widget_row.parent_grant_id = p_grant_id AND widget_row.status = 'active';
-    IF FOUND THEN
-      IF uts.end_grant('first_party', widget.id, p_reason) IS NOT NULL THEN
-        PERFORM uts.write_system_audit_event(
-          widget.audit_environment, 'ai.kilo.uts.grant.revoked', 3002, 2, widget.account_id,
-          jsonb_build_object(
-            'clientId', uts.audit_client_id(widget.client_id),
-            'clientKind', 'first_party',
-            'grantId', widget.id,
-            'parentGrantId', p_grant_id,
-            'reason', p_reason
-          )
-        );
-      END IF;
-    END IF;
-    UPDATE uts.device_sessions AS session
-    SET status = 'revoked', revoked_at = now(), revoke_reason = p_reason
-    WHERE session.id = session_id
-      AND session.status = 'active'
-      AND NOT EXISTS (
-        SELECT 1 FROM uts.refresh_grants AS other
-        WHERE other.device_session_id = session_id AND other.status = 'active'
-      );
-    -- A widget grant's entry lasts through its deadline: a registration that outlives the
-    -- 20-minute window must never become eligible again.
-    INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
-    VALUES (
-      'grant', p_grant_id::text,
-      CASE WHEN grant_parent IS NOT NULL
-        THEN greatest(now() + interval '20 minutes', grant_deadline)
-        ELSE now() + interval '20 minutes'
-      END
-    )
-    ON CONFLICT (kind, subject_id) DO NOTHING;
-  ELSE
-    UPDATE uts.third_party_grant_families AS family
-    SET status = 'revoked', revoked_at = now(), revoke_reason = p_reason
-    WHERE family.id = p_grant_id AND family.status = 'active'
-    RETURNING family.account_id INTO revoked_account;
-    IF NOT FOUND THEN
-      RETURN NULL;
-    END IF;
-    INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
-    VALUES ('third_party_family', p_grant_id::text, now() + interval '20 minutes')
-    ON CONFLICT (kind, subject_id) DO NOTHING;
-  END IF;
-  RETURN revoked_account;
 END
 $$;
 

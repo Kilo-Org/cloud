@@ -107,8 +107,8 @@ export type Minted = {
   /** One `jti` per token, in the order of `scopes`. */
   tokenIds: string[];
   scopes: string[];
-  /** The grant row's creation and deadline, for a statement that returns them. */
-  grantCreatedAt?: Date;
+  /** The widget grant's issuer revision and deadline, for a statement that returns them. */
+  grantRevision?: number;
   grantExpiresAt?: Date;
 };
 
@@ -232,7 +232,7 @@ const MintedColumns = {
   token_ids: z.array(z.uuid()).min(1),
   token_scopes: z.array(z.string()).min(1),
   // The home-widget exchange and first-party refresh return the grant's provenance.
-  grant_created_at: z.date().nullable().optional(),
+  grant_revision: z.bigint().nullable().optional(),
   grant_expires_at: z.date().nullable().optional(),
 };
 
@@ -250,7 +250,7 @@ function minted(
     amr: row.sign_in_methods,
     tokenIds: row.token_ids,
     scopes: row.token_scopes,
-    ...(row.grant_created_at == null ? {} : { grantCreatedAt: row.grant_created_at }),
+    ...(row.grant_revision == null ? {} : { grantRevision: Number(row.grant_revision) }),
     ...(row.grant_expires_at == null ? {} : { grantExpiresAt: row.grant_expires_at }),
   };
 }

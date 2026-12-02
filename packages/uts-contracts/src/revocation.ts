@@ -196,12 +196,30 @@ export type FeedReaderList = z.infer<typeof FeedReaderListSchema>;
 export type FeedReaderBootstrap = z.infer<typeof FeedReaderBootstrapSchema>;
 export type FeedReaderJwks = z.infer<typeof FeedReaderJwksSchema>;
 
+/** The widget-grant revocation answer from the UTS identity store, never the shared feed. */
+export const WidgetGrantRevocationsSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('ok'), revoked: z.array(z.uuid()).max(200) }),
+  Unavailable,
+  Refused,
+]);
+export type WidgetGrantRevocations = z.infer<typeof WidgetGrantRevocationsSchema>;
+
+/** The `WidgetGrantReads` entrypoint as the feed Worker's binding exposes it. */
+export type WidgetGrantReadsBinding = {
+  status(sids: readonly string[]): Promise<unknown>;
+};
+
 /** The `FeedReader` entrypoint as a verifier's binding exposes it; results are validated. */
 export type FeedReaderBinding = {
   head(): Promise<unknown>;
   list(listHash: string): Promise<unknown>;
   bootstrap(): Promise<unknown>;
   jwks(): Promise<unknown>;
+  /**
+   * Which of these widget grants the identity store no longer holds as active. It reads the
+   * grant rows, not the shared revocation feed, so a long-lived widget needs no feed entry.
+   */
+  widgetRevocations?(sids: readonly string[]): Promise<unknown>;
 };
 
 /**

@@ -86,6 +86,14 @@ function unregister(sequence: number, rowToken = token): Promise<Response> {
   return POST(post({ token: rowToken, enabled: false, sequence }));
 }
 
+function legacyRegister(rowToken = token): Promise<Response> {
+  return POST(post({ token: rowToken, enabled: true }));
+}
+
+function legacyUnregister(rowToken = token): Promise<Response> {
+  return POST(post({ token: rowToken, enabled: false }));
+}
+
 function widgetRows(rowToken: string) {
   return db
     .select()
@@ -329,6 +337,46 @@ describe('dedicated native widget routes', () => {
 
     expect((await unregister(8)).status).toBe(200);
     expect((await widgetRows(token))[0]?.retired_at).toBeNull();
+  });
+
+  it('lets a strictly newer grant retire an older owner with its own tombstone', async () => {
+    await insertWidgetRow({
+      token,
+      userId: otherUser.id,
+      grantId: otherGrant,
+      grantRevision: 1,
+      operationSequence: 5,
+    });
+    identify(user, grant, 2);
+
+    expect((await unregister(6)).status).toBe(200);
+    const [row] = await widgetRows(token);
+    expect(row).toMatchObject({
+      user_id: user.id,
+      grant_id: grant,
+      grant_revision: 2,
+      operation_sequence: 6,
+    });
+    expect(row?.retired_at).not.toBeNull();
+  });
+
+  it('keeps an unsequenced legacy client working on legacy rows', async () => {
+    identify(user, null);
+    expect((await legacyRegister()).status).toBe(200);
+    expect((await legacyRegister()).status).toBe(200);
+    expect((await widgetRows(token)).map(row => row.grant_id)).toEqual([null]);
+
+    expect((await legacyUnregister()).status).toBe(200);
+    expect(await widgetRows(token)).toEqual([]);
+  });
+
+  it('never touches grant-bound rows through an unsequenced legacy request', async () => {
+    await insertWidgetRow({ token, userId: user.id, grantId: grant });
+
+    identify(user, null);
+    expect((await legacyUnregister()).status).toBe(200);
+    expect((await legacyRegister()).status).toBe(409);
+    expect((await widgetRows(token)).map(row => row.grant_id)).toEqual([grant]);
   });
 
   it('refuses client-controlled org/kind changes and malformed token payloads', async () => {

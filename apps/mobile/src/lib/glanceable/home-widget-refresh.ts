@@ -19,7 +19,10 @@ import { type MobileWidgetGrant, revokeMobileGrant } from '@/lib/auth/uts-protoc
 import { issueMobileWidgetGrant, widgetGrantOwner } from '@/lib/auth/uts-session';
 import { mobileUtsConfig } from '@/lib/auth/uts-config';
 import { widgetUtsSupported } from '@/lib/auth/uts-widget-key';
-import { WEB_BASE_URL } from '@/lib/config';
+import { API_BASE_URL, WEB_BASE_URL } from '@/lib/config';
+import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
+import { trpcClient } from '@/lib/trpc';
+import { isTrpcClientError, readTrpcErrorField } from '@/lib/trpc-error';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
 
 import {
@@ -37,6 +40,12 @@ export const HomeWidgetRefresh =
 let configurationEpoch = 0;
 let clearPromise: Promise<void> | null = null;
 let pendingUtsSync: Promise<void> | null = null;
+let legacyCredential: {
+  scopeKey: string;
+  accountEpoch: number;
+  token: string;
+  expiresAt: number;
+} | null = null;
 let lastClearedOrgEpoch = 0;
 
 /**
@@ -89,6 +98,115 @@ async function disableBackground(): Promise<void> {
   }
 }
 
+
+/**
+ * The legacy credential provision path, kept for builds that still use legacy auth. It asks the
+ * Web app for the widget's own read credential and configures the native refresh with it.
+ */
+async function syncLegacyHomeWidgetRefresh(context: {
+  userId: string;
+  organizationId: string | null;
+}): Promise<void> {
+  if (HomeWidgetRefresh === null || isGlanceableFixtureHeld()) {
+    return;
+  }
+  if (clearPromise !== null) {
+    await clearPromise;
+  }
+  const data = getLastHomeWidgetData();
+  if (
+    data === null ||
+    data.snapshot.status === 'signed_out' ||
+    data.snapshot.status === 'privacy' ||
+    isSignOutTeardownActive() ||
+    isGlanceableOrgLost()
+  ) {
+    await clearHomeWidgetRefresh();
+    return;
+  }
+  const scopeKey = buildOpaqueScopeKey(context);
+  if (data.snapshot.scopeKey !== scopeKey) {
+    return;
+  }
+  configurationEpoch += 1;
+  let epoch = configurationEpoch;
+  const authEpoch = currentAuthEpoch();
+  const blankEpoch = getTerminalBlankEpoch();
+  const superseded = () =>
+    configurationEpoch !== epoch ||
+    currentAuthEpoch() !== authEpoch ||
+    getTerminalBlankEpoch() !== blankEpoch ||
+    isSignOutTeardownActive() ||
+    isGlanceableOrgLost() ||
+    isGlanceableFixtureHeld() ||
+    getLastHomeWidgetData()?.snapshot.scopeKey !== scopeKey;
+  if (
+    revokedCredential?.scopeKey === scopeKey &&
+    revokedCredential.authEpoch === authEpoch &&
+    revokedCredential.orgConfirmationEpoch === getGlanceableOrgConfirmationEpoch()
+  ) {
+    return;
+  }
+  try {
+    epoch = Math.max(epoch, HomeWidgetRefresh.getOperationEpoch() + 1);
+    configurationEpoch = epoch;
+    let configured = legacyCredential;
+    if (
+      configured?.scopeKey !== scopeKey ||
+      configured.accountEpoch !== authEpoch ||
+      configured.expiresAt <= Date.now() + 86_400_000
+    ) {
+      const issued = await trpcClient.activeSessions.widgetCredential.query({
+        organizationId: context.organizationId,
+      });
+      if (superseded()) {
+        return;
+      }
+      configured = { ...issued, scopeKey, accountEpoch: authEpoch };
+      legacyCredential = configured;
+    }
+    if (superseded()) {
+      return;
+    }
+    const now = Date.now();
+    const copy = getHomeWidgetCopy();
+    const payload = JSON.stringify({
+      endpoint: `${API_BASE_URL}/api/mobile/widgets`,
+      token: configured.token,
+      organizationId: context.organizationId,
+      scopeKey,
+      accountEpoch: authEpoch,
+      operationEpoch: epoch,
+      copy,
+      locale: copy.locale,
+      data,
+      home: buildHomeWidgetPresentation(data, now),
+      refreshAt: homeWidgetRefreshAt(data, now),
+      presentationTimeline: buildHomeWidgetPresentationTimeline(data, now),
+    });
+    try {
+      await HomeWidgetRefresh.configure(payload);
+    } catch (error) {
+      if (!superseded() && !deferUnavailableKeychain(error)) {
+        report(error, 'configure_native_refresh');
+      }
+    }
+  } catch (error) {
+    if (!superseded() && !isExpectedAuthFailure(error)) {
+      if (isTrpcClientError(error) && readTrpcErrorField(error, 'code') === 'UNAUTHORIZED') {
+        revokedCredential = {
+          scopeKey,
+          authEpoch,
+          orgConfirmationEpoch: getGlanceableOrgConfirmationEpoch(),
+        };
+        await clearHomeWidgetRefresh();
+      } else if (!isAlreadyReportedNetworkError(error)) {
+        report(error, 'configure_native_refresh');
+      }
+    }
+  }
+}
+
 /** Clears protected native state even when no publisher remains mounted. */
 export async function clearHomeWidgetRefresh(): Promise<void> {
   configurationEpoch += 1;
@@ -118,10 +236,8 @@ export async function syncHomeWidgetRefresh(context: WidgetScope): Promise<void>
     return;
   }
   if (!MOBILE_USES_UTS) {
-    // The widget credential is a UTS child grant. A legacy-auth build has no
-    // parent grant to exchange, so background authentication is disabled while
-    // the frame the sink already rendered stays on screen.
-    await disableBackground();
+    // A build still on legacy auth keeps the legacy provision/refresh path until it cuts over.
+    await syncLegacyHomeWidgetRefresh(context);
     return;
   }
   if (!(await widgetUtsSupported(mobileUtsConfig().environment))) {

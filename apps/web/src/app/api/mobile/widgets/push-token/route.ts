@@ -13,7 +13,7 @@ const bodySchema = z
     token: z.string().regex(/^[a-fA-F0-9]{32,512}$/),
     enabled: z.boolean(),
     // The widget's per-installation operation counter. It orders a re-add after
-    // a retirement; operations from before the feature read as 0.
+    // a retirement; deployed legacy clients send none.
     sequence: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   })
   .strict();
@@ -33,17 +33,19 @@ export async function POST(request: NextRequest) {
     const parsed = bodySchema.safeParse(raw);
     if (!parsed.success) throw new TRPCError({ code: 'BAD_REQUEST' });
     const { token, enabled } = parsed.data;
-    const sequence = parsed.data.sequence ?? 0;
+    const sequence = parsed.data.sequence;
     const grantId = principal.grantId;
     const grantRevision = principal.grantRevision;
     const grantExpiresAt =
       principal.grantExpiresAt === null
         ? null
         : new Date(principal.grantExpiresAt * 1000).toISOString();
-    // A request may claim or retire the installation only when it is ordered after the
-    // last operation: a different grant needs a strictly newer issuer revision, and the same
-    // grant needs a newer operation sequence once the row was retired. A legacy credential
-    // owns only legacy rows.
+    const orgPredicate =
+      principal.organizationId === null
+        ? isNull(user_activity_tokens.organization_id)
+        : eq(user_activity_tokens.organization_id, principal.organizationId);
+    // A different grant needs a strictly newer issuer revision; the same grant needs a
+    // newer operation once the row was retired. A legacy credential owns only legacy rows.
     const newerGrant =
       grantRevision === null
         ? sql`false`
@@ -51,47 +53,74 @@ export async function POST(request: NextRequest) {
             isNull(user_activity_tokens.grant_revision),
             lt(user_activity_tokens.grant_revision, grantRevision)
           );
-    const sameGrantOrdered =
-      grantId === null
-        ? and(
-            isNull(user_activity_tokens.grant_id),
-            or(
+    // The DB write cannot be cancelled once sent; never start it after a 504.
+    signal.throwIfAborted();
+
+    // A deployed legacy client sends no sequence and holds the legacy credential: keep its
+    // old scoped write on legacy rows only.
+    if (sequence === undefined) {
+      if (!enabled) {
+        await db
+          .delete(user_activity_tokens)
+          .where(
+            and(
+              eq(user_activity_tokens.token, token),
+              eq(user_activity_tokens.user_id, principal.userId),
+              eq(user_activity_tokens.kind, 'ios_widget'),
+              orgPredicate,
+              isNull(user_activity_tokens.grant_id)
+            )
+          );
+      } else {
+        const registered = await db
+          .insert(user_activity_tokens)
+          .values({
+            token,
+            user_id: principal.userId,
+            organization_id: principal.organizationId,
+            kind: 'ios_widget',
+            platform: 'ios',
+          })
+          .onConflictDoUpdate({
+            target: [user_activity_tokens.token, user_activity_tokens.session_id],
+            set: {
+              user_id: principal.userId,
+              organization_id: principal.organizationId,
+              updated_at: sql`now()`,
+              superseded_at: null,
+            },
+            setWhere: and(
+              eq(user_activity_tokens.kind, 'ios_widget'),
+              isNull(user_activity_tokens.grant_id)
+            ),
+          })
+          .returning({ id: user_activity_tokens.id });
+        if (registered.length === 0) throw new TRPCError({ code: 'CONFLICT' });
+      }
+      return homeWidgetJson({ success: true, scopeKey: buildOpaqueScopeKey(principal) });
+    }
+
+    if (!enabled) {
+      // Retire, never delete, and write the tombstone even when no row exists: a delayed
+      // registration that reaches the database first cannot leave an active row behind. A
+      // strictly newer grant supersedes an older owner's row with its own provenance.
+      const canRetire =
+        grantId === null
+          ? and(
+              isNull(user_activity_tokens.grant_id),
+              lte(user_activity_tokens.operation_sequence, sequence)
+            )
+          : or(
               and(
-                isNull(user_activity_tokens.retired_at),
+                eq(user_activity_tokens.grant_id, grantId),
                 lte(user_activity_tokens.operation_sequence, sequence)
               ),
               and(
-                isNotNull(user_activity_tokens.retired_at),
-                lt(user_activity_tokens.operation_sequence, sequence)
+                isNotNull(user_activity_tokens.grant_id),
+                ne(user_activity_tokens.grant_id, grantId),
+                newerGrant
               )
-            )
-          )
-        : or(
-            isNull(user_activity_tokens.grant_id),
-            and(
-              eq(user_activity_tokens.grant_id, grantId),
-              or(
-                and(
-                  isNull(user_activity_tokens.retired_at),
-                  lte(user_activity_tokens.operation_sequence, sequence)
-                ),
-                and(
-                  isNotNull(user_activity_tokens.retired_at),
-                  lt(user_activity_tokens.operation_sequence, sequence)
-                )
-              )
-            ),
-            and(ne(user_activity_tokens.grant_id, grantId), newerGrant)
-          );
-    const sameGrant =
-      grantId === null
-        ? isNull(user_activity_tokens.grant_id)
-        : eq(user_activity_tokens.grant_id, grantId);
-    // The DB write cannot be cancelled once sent; never start it after a 504.
-    signal.throwIfAborted();
-    if (!enabled) {
-      // Retire, never delete, and write the tombstone even when no row exists: a delayed
-      // registration that reaches the database first cannot leave an active row behind.
+            );
       await db
         .insert(user_activity_tokens)
         .values({
@@ -108,14 +137,53 @@ export async function POST(request: NextRequest) {
         })
         .onConflictDoUpdate({
           target: [user_activity_tokens.token, user_activity_tokens.session_id],
-          set: { retired_at: sql`now()`, operation_sequence: sequence },
-          setWhere: and(
-            eq(user_activity_tokens.kind, 'ios_widget'),
-            sameGrant,
-            lte(user_activity_tokens.operation_sequence, sequence)
-          ),
+          set: {
+            user_id: principal.userId,
+            organization_id: principal.organizationId,
+            grant_id: grantId,
+            grant_revision: grantRevision,
+            grant_expires_at: grantExpiresAt,
+            retired_at: sql`now()`,
+            operation_sequence: sequence,
+          },
+          setWhere: and(eq(user_activity_tokens.kind, 'ios_widget'), canRetire),
         });
     } else {
+      const canClaim =
+        grantId === null
+          ? and(
+              isNull(user_activity_tokens.grant_id),
+              or(
+                and(
+                  isNull(user_activity_tokens.retired_at),
+                  lte(user_activity_tokens.operation_sequence, sequence)
+                ),
+                and(
+                  isNotNull(user_activity_tokens.retired_at),
+                  lt(user_activity_tokens.operation_sequence, sequence)
+                )
+              )
+            )
+          : or(
+              isNull(user_activity_tokens.grant_id),
+              and(
+                eq(user_activity_tokens.grant_id, grantId),
+                or(
+                  and(
+                    isNull(user_activity_tokens.retired_at),
+                    lte(user_activity_tokens.operation_sequence, sequence)
+                  ),
+                  and(
+                    isNotNull(user_activity_tokens.retired_at),
+                    lt(user_activity_tokens.operation_sequence, sequence)
+                  )
+                )
+              ),
+              and(
+                ne(user_activity_tokens.grant_id, grantId),
+                newerGrant
+              )
+            );
       const registered = await db.transaction(async tx => {
         const claimed = await tx
           .insert(user_activity_tokens)
@@ -146,7 +214,7 @@ export async function POST(request: NextRequest) {
             },
             // Reload hints carry no data. Live Activity rows are never changed here, and a
             // legacy write never takes over a grant-bound row.
-            setWhere: and(eq(user_activity_tokens.kind, 'ios_widget'), sameGrantOrdered),
+            setWhere: and(eq(user_activity_tokens.kind, 'ios_widget'), canClaim),
           })
           .returning({ id: user_activity_tokens.id });
         if (claimed.length > 0 && grantId !== null) {

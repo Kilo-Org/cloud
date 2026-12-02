@@ -130,6 +130,8 @@ export async function exchangeHomeWidgetGrant(input: {
   const { issuer, environment } = mobileUtsConfig();
   const now = Date.now();
   const accessExpiresAt = Math.min(claims.exp * 1000, now + response.expires_in * 1000);
+  const grantExp = claims.grant_exp;
+  const grantRev = claims.grant_rev;
   if (
     claims.iss !== issuer ||
     claims.env !== environment ||
@@ -146,18 +148,23 @@ export async function exchangeHomeWidgetGrant(input: {
     claims.act !== undefined ||
     claims.bot_user ||
     claims.req !== undefined ||
+    grantExp === undefined ||
+    grantRev === undefined ||
+    grantExp * 1000 <= now ||
     accessExpiresAt <= now
   ) {
     throw new MobileUtsError('invalid_response');
   }
+  // The signed grant deadline, not the response's receipt time, bounds the local grant.
+  const grantExpiresAt = grantExp * 1000;
   return {
     refreshToken,
     token: response.access_token,
     grantId: claims.sid,
     userId: input.userId,
     accessExpiresAt,
-    refreshExpiresAt: now + response.refresh_token_expires_in * 1000,
-    refreshLimited: response.refresh_token_expires_in < 7 * 86_400,
+    refreshExpiresAt: grantExpiresAt,
+    refreshLimited: grantExpiresAt - now < 7 * 86_400_000,
   };
 }
 

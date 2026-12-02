@@ -6,7 +6,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
-import { checkGrantSessions } from '../auth';
+import { checkWidgetGrantRevocations } from '../auth';
 import { readNotificationsSecret, secretsSource } from '../secrets';
 import { withDiagnosticStage } from './diagnostic-error';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
@@ -373,7 +373,6 @@ export function glanceableDeliveryDeps(
           token: user_activity_tokens.token,
           updated_at: user_activity_tokens.updated_at,
           grant_id: user_activity_tokens.grant_id,
-          grant_revision: user_activity_tokens.grant_revision,
           grant_expires_at: user_activity_tokens.grant_expires_at,
         })
         .from(user_activity_tokens)
@@ -406,36 +405,20 @@ export function glanceableDeliveryDeps(
         return Number.isFinite(expiresAt) && expiresAt > nowMs;
       });
       const grants = live.flatMap(row =>
-        row.grant_id === null || row.grant_revision === null
-          ? []
-          : [
-              {
-                row,
-                userId,
-                sid: row.grant_id,
-                issuedAt: Math.floor(row.grant_revision / 1000),
-              },
-            ]
+        row.grant_id === null ? [] : [{ row, sid: row.grant_id }]
       );
       const revoked = new Set<string>();
       let grantCheckUnavailable = false;
       if (grants.length > 0) {
-        const check = await checkGrantSessions(
+        const check = await checkWidgetGrantRevocations(
           env,
-          grants.map(grant => ({
-            sub: grant.userId,
-            sid: grant.sid,
-            issuedAt: grant.issuedAt,
-          })),
-          { waitUntil: promise => ctx.waitUntil(promise) }
+          grants.map(grant => grant.sid)
         );
-        if (check.status === 'unavailable') {
+        if (check.status !== 'ok') {
           grantCheckUnavailable = true;
           console.warn('notifications_widget_grant_check_unavailable');
         } else {
-          for (const [sid, state] of check.sessions) {
-            if (state === 'revoked') revoked.add(sid);
-          }
+          for (const sid of check.revoked) revoked.add(sid);
         }
       }
       // A grant row with no verified issuance or no live session is never delivered. A
@@ -457,7 +440,7 @@ export function glanceableDeliveryDeps(
       }
       const deliverable = live.filter(row => {
         if (row.grant_id === null) return true;
-        if (row.grant_revision === null || grantCheckUnavailable) return false;
+        if (grantCheckUnavailable) return false;
         return !revoked.has(row.grant_id);
       });
       const credentials = await readApnsCredentials(env, ctx);
@@ -469,17 +452,33 @@ export function glanceableDeliveryDeps(
         onGone: async token => {
           const row = deliverable.find(candidate => candidate.token === token);
           if (!row) return;
-          await withDiagnosticStage('activity_token_cleanup', () =>
-            getDbForCall()
-              .delete(user_activity_tokens)
-              .where(
-                and(
-                  eq(user_activity_tokens.id, row.id),
-                  eq(user_activity_tokens.updated_at, row.updated_at),
-                  eq(user_activity_tokens.kind, 'ios_widget')
-                )
-              )
-          );
+          const grantId = row.grant_id;
+          // A grant row keeps the ownership high-water mark: retire it with the same
+          // compare-and-set a registration checks. Only a legacy row is deleted.
+          await withDiagnosticStage('activity_token_cleanup', () => {
+            const table = getDbForCall();
+            return grantId === null
+              ? table
+                  .delete(user_activity_tokens)
+                  .where(
+                    and(
+                      eq(user_activity_tokens.id, row.id),
+                      eq(user_activity_tokens.updated_at, row.updated_at),
+                      eq(user_activity_tokens.kind, 'ios_widget')
+                    )
+                  )
+              : table
+                  .update(user_activity_tokens)
+                  .set({ retired_at: sql`now()` })
+                  .where(
+                    and(
+                      eq(user_activity_tokens.id, row.id),
+                      eq(user_activity_tokens.updated_at, row.updated_at),
+                      eq(user_activity_tokens.kind, 'ios_widget'),
+                      eq(user_activity_tokens.grant_id, grantId)
+                    )
+                  );
+          });
         },
       });
     },

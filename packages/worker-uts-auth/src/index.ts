@@ -1,6 +1,8 @@
 import {
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
+  WidgetGrantRevocationsSchema,
+  type WidgetGrantRevocations,
   feedReaderSources,
   resourceOriginOf,
   utsScopeEntry,
@@ -13,14 +15,11 @@ import {
   PAT_PREFIX,
   createVerifier,
   failureResponse,
-  type BrowserSessionRecord,
   type UtsScopeRegistry,
   type Verifier,
   type VerifySuccess,
   type WaitUntil,
 } from '@kilocode/verify';
-
-export type { BrowserSessionRecord } from '@kilocode/verify';
 
 /** The verified claims of a UTS access token. */
 export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_token' }>['claims'];
@@ -175,22 +174,7 @@ export type UtsUserGate<Route extends string> = {
   ): Promise<UserBearerDecision>;
   /** `GET /.well-known/oauth-protected-resource`: RFC 9728 metadata, or 404 while UTS is off. */
   metadata(env: UserBearerEnv): Response;
-  /**
-   * Checks records the caller authenticated earlier against the held UTS revocation feed, using
-   * the same verifier and feed copy as `decide`. A session is `revoked` when its `sid`, its
-   * subject's `revoked_before`, or its account is revoked or blocked. `unavailable` means the feed
-   * could not answer; the caller decides whether to keep serving.
-   */
-  checkSessions(
-    env: UserBearerEnv,
-    sessions: readonly BrowserSessionRecord[],
-    ctx: { waitUntil: WaitUntil }
-  ): Promise<UtsSessionCheck>;
 };
-
-export type UtsSessionCheck =
-  | { status: 'ok'; sessions: ReadonlyMap<string, 'live' | 'revoked'> }
-  | { status: 'unavailable'; retryAfterSeconds?: number };
 
 /** RFC 9728 metadata path; the challenge of every UTS 401 names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
@@ -414,26 +398,6 @@ export function createUtsUserGate<Route extends string>(
       return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
     },
 
-    async checkSessions(env, sessions, ctx) {
-      const configured = utsConfig(env);
-      if ('error' in configured) return { status: 'unavailable' };
-      const verifier = verifierFor(configured);
-      const checked = await Promise.all(
-        sessions.map(async session => ({
-          sid: session.sid,
-          result: await verifier.checkBrowserSession(session, ctx),
-        }))
-      );
-      const states = new Map<string, 'live' | 'revoked'>();
-      for (const { sid, result } of checked) {
-        if (!result.ok && result.status === 503) {
-          return { status: 'unavailable', retryAfterSeconds: result.retryAfterSeconds };
-        }
-        states.set(sid, result.ok ? 'live' : 'revoked');
-      }
-      return { status: 'ok', sessions: states };
-    },
-
     metadata(env) {
       const acceptance = userBearerAcceptance(env.mode);
       const configured = acceptance?.uts === true ? utsConfig(env) : null;
@@ -453,4 +417,22 @@ export function createUtsUserGate<Route extends string>(
       );
     },
   };
+}
+
+/**
+ * Which of these widget grants the identity store no longer holds as active. It reads the grant
+ * rows through the feed Worker's widget lookup, never the shared short-lived revocation feed.
+ */
+export async function readWidgetGrantRevocations(
+  feed: UtsFeedBinding | undefined,
+  sids: readonly string[]
+): Promise<WidgetGrantRevocations> {
+  if (feed?.widgetRevocations === undefined || sids.length === 0) {
+    return { status: 'unavailable' };
+  }
+  try {
+    return WidgetGrantRevocationsSchema.parse(await feed.widgetRevocations(sids));
+  } catch {
+    return { status: 'unavailable' };
+  }
 }

@@ -11,8 +11,8 @@ import { NOTIFICATIONS_AUDIENCE } from '@kilocode/worker-utils/internal-service-
 import {
   RESOURCE_METADATA_PATH,
   createUtsUserGate,
+  readWidgetGrantRevocations,
   userBearerAcceptance,
-  type BrowserSessionRecord,
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserGate,
@@ -87,15 +87,11 @@ export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
 }
 
 /**
- * Checks UTS sessions the Worker authenticated earlier (for example a stored widget grant)
- * against the same revocation feed and held copy its user routes use.
+ * Which stored widget grants the identity store no longer holds as active, read through the feed
+ * Worker's widget-specific lookup (never the shared short-lived revocation feed).
  */
-export function checkGrantSessions(
-  env: UserBearerBindings,
-  sessions: readonly BrowserSessionRecord[],
-  ctx: { waitUntil(promise: Promise<unknown>): void }
-) {
-  return notificationsUserGate.checkSessions(userBearerEnv(env), sessions, ctx);
+export function checkWidgetGrantRevocations(env: UserBearerBindings, sids: readonly string[]) {
+  return readWidgetGrantRevocations(env.UTS_FEED, sids);
 }
 
 /**

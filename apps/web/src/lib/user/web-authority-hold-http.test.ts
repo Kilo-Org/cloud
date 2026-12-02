@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { sign, createPrivateKey, randomBytes, randomUUID, type KeyObject } from 'node:crypto';
 import { STS_ISSUERS, STS_UTS_ACCOUNTS_IMPORT } from '@kilocode/sts-contracts';
+import type { AuthorityHoldPrepare } from '@kilocode/uts-contracts';
 import { createUtsAuthorityHeartbeat } from '@kilocode/web-shared/lib/uts-bff/account-import-readiness';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, sql } from 'drizzle-orm';
@@ -23,12 +24,16 @@ import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web
 import {
   createWebAuthorityHoldTransport,
   drainWebAuthorityHold,
+  runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import type { blockUser as BlockUser } from './block';
 import type { unlinkAuthProviderFromUser as Unlink, softDeleteUser as SoftDelete } from './index';
 import type { removeHeldPasskey as RemoveHeldPasskey } from '@/lib/auth/passkey';
-import type { upsertDirectoryUser as UpsertDirectoryUser } from '@/lib/scim/directory-sync';
+import type {
+  revokeAllDirectoryMemberships as RevokeAllDirectoryMemberships,
+  upsertDirectoryUser as UpsertDirectoryUser,
+} from '@/lib/scim/directory-sync';
 import type { addUserToOrganization as AddUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 
 const { db } = sharedDrizzle;
@@ -38,7 +43,9 @@ let unlinkAuthProviderFromUser: typeof Unlink;
 let softDeleteUser: typeof SoftDelete;
 let removeHeldPasskey: typeof RemoveHeldPasskey;
 let upsertDirectoryUser: typeof UpsertDirectoryUser;
+let revokeAllDirectoryMemberships: typeof RevokeAllDirectoryMemberships;
 let addUserToOrganization: typeof AddUserToOrganization;
+let afterPrepare: (() => Promise<void>) | undefined;
 
 const proof = process.env.UTS_WEB_AUTHORITY_LOCAL_HOLD_RECEIVER === 'on' ? describe : describe.skip;
 const issuer = 'http://127.0.0.1:8806';
@@ -158,12 +165,14 @@ async function committedIntent(subject: string) {
 
 async function converge(subject: string) {
   let outcome = await drainWebAuthorityHold(transport);
-  for (let attempt = 0; outcome === 'failed' && attempt < 5; attempt++) {
-    await sleep(1000);
-    await db
-      .update(uts_web_authority_intents)
-      .set({ due_at: sql`now()` })
-      .where(eq(uts_web_authority_intents.subject, subject));
+  for (let attempt = 0; (outcome === 'failed' || outcome === 'pending') && attempt < 5; attempt++) {
+    if (outcome === 'failed') {
+      await sleep(1000);
+      await db
+        .update(uts_web_authority_intents)
+        .set({ due_at: sql`now()` })
+        .where(eq(uts_web_authority_intents.subject, subject));
+    }
     outcome = await drainWebAuthorityHold(transport);
   }
   expect(outcome).toBe('committed');
@@ -228,7 +237,14 @@ proof('Web hold source adapters with a real UTS receiver', () => {
           '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
         );
         const run: typeof actual.runHeldWebAuthorityMutation = mutation =>
-          actual.runHeldWebAuthorityMutation(mutation, transport);
+          actual.runHeldWebAuthorityMutation(mutation, {
+            ...transport,
+            async command(action, request) {
+              const receipt = await transport.command(action, request);
+              if (action === 'prepare' && receipt?.outcome === 'prepared') await afterPrepare?.();
+              return receipt;
+            },
+          });
         return { ...actual, runHeldWebAuthorityMutation: run };
       });
       blockUser = jest.requireActual<{ blockUser: typeof BlockUser }>('./block').blockUser;
@@ -244,6 +260,9 @@ proof('Web hold source adapters with a real UTS receiver', () => {
       upsertDirectoryUser = jest.requireActual<{ upsertDirectoryUser: typeof UpsertDirectoryUser }>(
         '@/lib/scim/directory-sync'
       ).upsertDirectoryUser;
+      revokeAllDirectoryMemberships = jest.requireActual<{
+        revokeAllDirectoryMemberships: typeof RevokeAllDirectoryMemberships;
+      }>('@/lib/scim/directory-sync').revokeAllDirectoryMemberships;
       addUserToOrganization = jest.requireActual<{
         addUserToOrganization: typeof AddUserToOrganization;
       }>('@kilocode/web-shared/lib/organizations/organizations').addUserToOrganization;
@@ -289,6 +308,7 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     }
   });
   afterEach(async () => {
+    afterPrepare = undefined;
     if (previous.capture === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
     else process.env.UTS_WEB_AUTHORITY_OUTBOX = previous.capture;
     if (previous.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
@@ -487,6 +507,215 @@ proof('Web hold source adapters with a real UTS receiver', () => {
     await converge(subject);
     await expect(transport.command('status', ref)).resolves.toMatchObject({ outcome: 'committed' });
   }, 15_000);
+
+  it('does not apply a mailbox move after the directory provider mapping changes', async () => {
+    const subject = await setup();
+    const root = randomUUID();
+    const domain = `${root}.example.test`;
+    const directoryId = `directory_${root}`;
+    const externalId = `directory_user_${root}`;
+    await db.insert(organizations).values({
+      id: root,
+      name: 'Directory root',
+      directory_id: directoryId,
+      sso_domain: domain,
+      external_org_id: `org_${root}`,
+    });
+    const [user] = await db
+      .update(kilocode_users)
+      .set({ external_id: externalId })
+      .where(eq(kilocode_users.id, subject))
+      .returning({ email: kilocode_users.google_user_email });
+    await expect(heartbeat(AbortSignal.timeout(5000))).resolves.toBe(true);
+    afterPrepare = async () => {
+      await db
+        .update(organizations)
+        .set({ external_org_id: `org_${randomUUID()}` })
+        .where(eq(organizations.id, root));
+    };
+    await expect(
+      upsertDirectoryUser(externalId, {
+        directoryId,
+        email: `new@${domain}`,
+        firstName: '',
+        lastName: '',
+      })
+    ).rejects.toThrow('Try again shortly');
+    const [persisted] = await db
+      .select({ email: kilocode_users.google_user_email })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, subject));
+    expect(persisted.email).toBe(user.email);
+    await db
+      .update(uts_web_authority_intents)
+      .set({ due_at: sql`clock_timestamp()` })
+      .where(eq(uts_web_authority_intents.subject, subject));
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('aborted');
+  });
+
+  it('fences an unacknowledged prepare before forgetting its reservation', async () => {
+    const subject = await setup();
+    await expect(heartbeat(AbortSignal.timeout(5000))).resolves.toBe(true);
+    let delayed: AuthorityHoldPrepare | undefined;
+    await expect(
+      runHeldWebAuthorityMutation(
+        {
+          subject,
+          async plan() {
+            return {
+              mutation: ['cancel-fixture'],
+              effects: [
+                { kind: 'revoke', body: { actor: 'system:fixture', reason: 'access_block' } },
+              ],
+            };
+          },
+          async apply() {
+            throw new Error('A delayed prepare must not change Web authority');
+          },
+        },
+        {
+          ...transport,
+          async command(action, request) {
+            if (action === 'prepare' && 'effects' in request) delayed = request;
+            return null;
+          },
+        }
+      )
+    ).rejects.toThrow('Try again shortly');
+    if (!delayed) throw new Error('Missing delayed prepare');
+    await db
+      .update(uts_web_authority_intents)
+      .set({ due_at: sql`clock_timestamp()` })
+      .where(eq(uts_web_authority_intents.subject, subject));
+    await expect(drainWebAuthorityHold(transport)).resolves.toBe('aborted');
+    await expect(transport.command('prepare', delayed)).resolves.toMatchObject({
+      outcome: 'refused',
+    });
+    await expect(transport.cancel({ intent_id: delayed.intent_id, subject })).resolves.toEqual({
+      outcome: 'canceled',
+      intent_id: delayed.intent_id,
+      subject,
+    });
+  });
+
+  it('settles all 65 directory membership removals under one exact intent', async () => {
+    const subject = await setup();
+    const root = randomUUID();
+    const directoryId = `directory_${root}`;
+    const externalId = `directory_user_${root}`;
+    const children = Array.from({ length: 64 }, () => randomUUID());
+    await db
+      .insert(organizations)
+      .values({ id: root, directory_id: directoryId, name: 'Directory' });
+    await db.insert(organizations).values(
+      children.map(id => ({
+        id,
+        directory_id: directoryId,
+        directory_group_id: `group_${id}`,
+        parent_organization_id: root,
+        name: 'Group',
+      }))
+    );
+    const memberships = [...children, root];
+    await db.insert(organization_memberships).values(
+      memberships.map(organization_id => ({
+        organization_id,
+        kilo_user_id: subject,
+        role: 'member' as const,
+      }))
+    );
+    await db
+      .update(kilocode_users)
+      .set({ external_id: externalId })
+      .where(eq(kilocode_users.id, subject));
+    await expect(heartbeat(AbortSignal.timeout(5000))).resolves.toBe(true);
+
+    await expect(revokeAllDirectoryMemberships(externalId, { directoryId })).resolves.toEqual({
+      kiloUserId: subject,
+      revokedOrganizationIds: [...children.sort(), root],
+    });
+    const { ref, request } = await committedIntent(subject);
+    expect(request.effects).toHaveLength(65);
+    expect(
+      await db
+        .select()
+        .from(organization_memberships)
+        .where(eq(organization_memberships.kilo_user_id, subject))
+    ).toEqual([]);
+    await converge(subject);
+    await expect(transport.command('status', ref)).resolves.toMatchObject({
+      outcome: 'committed',
+      applied_count: 65,
+    });
+  }, 30_000);
+
+  it('does not remove a directory membership that rebinds while the root is locked', async () => {
+    const subject = await setup();
+    const [root, child] = [randomUUID(), randomUUID()].sort();
+    const nextRoot = randomUUID();
+    const directoryId = `directory_${randomUUID()}`;
+    const nextDirectory = `directory_${randomUUID()}`;
+    const externalId = `directory_user_${randomUUID()}`;
+    await db.insert(organizations).values([
+      { id: root, name: 'Old root', directory_id: directoryId },
+      { id: nextRoot, name: 'New root', directory_id: nextDirectory },
+    ]);
+    await db.insert(organizations).values({
+      id: child,
+      name: 'Directory group',
+      directory_id: directoryId,
+      directory_group_id: `group_${randomUUID()}`,
+      parent_organization_id: root,
+    });
+    await db.insert(organization_memberships).values({
+      organization_id: child,
+      kilo_user_id: subject,
+      role: 'member',
+    });
+    await db
+      .update(kilocode_users)
+      .set({ external_id: externalId })
+      .where(eq(kilocode_users.id, subject));
+    await expect(heartbeat(AbortSignal.timeout(5000))).resolves.toBe(true);
+
+    let pending: Promise<unknown> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await tx.select().from(organizations).where(eq(organizations.id, root)).for('update');
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        const blocker = rows[0].pid;
+        let complete = false;
+        const removal = revokeAllDirectoryMemberships(externalId, { directoryId }).finally(() => {
+          complete = true;
+        });
+        pending = removal;
+        void removal.catch(() => undefined);
+        let waiting = false;
+        for (let attempt = 0; attempt < 2000 && !waiting && !complete; attempt++) {
+          const result = await db.execute(sql`
+            SELECT 1 FROM pg_stat_activity WHERE ${blocker} = ANY(pg_blocking_pids(pid))
+          `);
+          waiting = result.rows.length > 0;
+        }
+        expect(waiting).toBe(true);
+        await tx
+          .update(organizations)
+          .set({
+            directory_id: nextDirectory,
+            parent_organization_id: nextRoot,
+          })
+          .where(eq(organizations.id, child));
+      });
+      await expect(pending).resolves.toEqual({ kiloUserId: subject, revokedOrganizationIds: [] });
+      const memberships = await db
+        .select()
+        .from(organization_memberships)
+        .where(eq(organization_memberships.kilo_user_id, subject));
+      expect(memberships).toEqual([expect.objectContaining({ organization_id: child })]);
+    } finally {
+      await pending?.catch(() => undefined);
+    }
+  });
 
   it('keeps the legacy block with switches off and does not reserve a hold', async () => {
     const subject = await setup();

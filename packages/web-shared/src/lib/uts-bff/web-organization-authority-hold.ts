@@ -8,10 +8,13 @@ import {
 } from '@kilocode/db/schema';
 import {
   OrganizationAuthorityHoldAnswerSchema,
+  OrganizationAuthorityHoldCancelAnswerSchema,
   OrganizationAuthorityHoldRequestSchema,
   OrganizationAuthorityEffectSchema,
   type OrganizationAuthorityEffect,
   type OrganizationAuthorityHoldAnswer,
+  type OrganizationAuthorityHoldCancelRequest,
+  type OrganizationAuthorityHoldCancelAnswer,
   type OrganizationAuthorityHoldRequest,
   UTS_AUTHORITY_SCOPE,
   UTS_ENDPOINTS,
@@ -40,8 +43,8 @@ export type OrganizationAuthorityMutation<Result> = {
 };
 
 type Transport = (
-  request: OrganizationAuthorityHoldRequest
-) => Promise<OrganizationAuthorityHoldAnswer | null>;
+  request: OrganizationAuthorityHoldRequest | OrganizationAuthorityHoldCancelRequest
+) => Promise<OrganizationAuthorityHoldAnswer | OrganizationAuthorityHoldCancelAnswer | null>;
 const lease = sql<string>`clock_timestamp() + interval '75 seconds'`;
 const isCurrent = gt(intents.due_at, sql<string>`clock_timestamp()`);
 const changed = sql<string>`clock_timestamp()`;
@@ -173,7 +176,11 @@ export function createOrganizationAuthorityHoldTransport(
         await response.body?.cancel();
         return null;
       }
-      const answer = OrganizationAuthorityHoldAnswerSchema.safeParse(await response.json()).data;
+      const schema =
+        request.action === 'cancel'
+          ? OrganizationAuthorityHoldCancelAnswerSchema
+          : OrganizationAuthorityHoldAnswerSchema;
+      const answer = schema.safeParse(await response.json()).data;
       return answer && (response.status === 409) === (answer.outcome === 'refused') ? answer : null;
     } catch {
       return null;
@@ -192,10 +199,11 @@ function bindPlan(plan: Plan) {
 }
 
 function matches(
-  answer: OrganizationAuthorityHoldAnswer | null,
+  answer: OrganizationAuthorityHoldAnswer | OrganizationAuthorityHoldCancelAnswer | null,
   request: OrganizationAuthorityHoldRequest
 ) {
   return answer?.outcome !== 'refused' &&
+    answer?.outcome !== 'canceled' &&
     answer?.intent_id === request.intent_id &&
     answer.app_organization_id === request.app_organization_id
     ? answer
@@ -376,12 +384,21 @@ export async function drainWebOrganizationAuthorityHold(send = production) {
   )
     return 'failed';
   const ref = { intent_id: row.intent_id, app_organization_id: row.organization_id };
+  if (!row.batch_digest && row.phase === 'aborted') {
+    const answer = await send({ ...ref, action: 'cancel' });
+    if (
+      (answer?.outcome === 'canceled' || answer?.outcome === 'aborted') &&
+      answer.intent_id === ref.intent_id &&
+      answer.app_organization_id === ref.app_organization_id
+    ) {
+      const removed = await db.delete(intents).where(owned);
+      return removed.rowCount === 1 ? 'aborted' : 'lost_lease';
+    }
+    await db.update(intents).set({ due_at: retry }).where(owned);
+    return 'failed';
+  }
   const statusRequest = { ...ref, action: 'status' } as const;
   let status = matches(await send(statusRequest), statusRequest);
-  if (!status && !row.batch_digest && row.phase === 'aborted') {
-    const again = await send(prepared);
-    status = matches(again, prepared);
-  }
   if (status && (!row.batch_digest || status.batch_digest === row.batch_digest)) {
     if (status.outcome === 'prepared') {
       const request = OrganizationAuthorityHoldRequestSchema.safeParse(

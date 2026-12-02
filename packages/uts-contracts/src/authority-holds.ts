@@ -119,8 +119,16 @@ function membershipRevocations(text: string) {
 export const AuthorityHoldChunkRequestSchema = AuthorityHoldCancelRequestSchema.extend({
   predecessor_version: SourceVersionSchema,
   mutation_digest: Digest,
-  offset: z.number().int().nonnegative().max(AUTHORITY_HOLD_MAX_EFFECTS - 1),
-  total_effects: z.number().int().min(AUTHORITY_HOLD_CHUNK_SIZE + 1).max(AUTHORITY_HOLD_MAX_EFFECTS),
+  offset: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(AUTHORITY_HOLD_MAX_EFFECTS - 1),
+  total_effects: z
+    .number()
+    .int()
+    .min(AUTHORITY_HOLD_CHUNK_SIZE + 1)
+    .max(AUTHORITY_HOLD_MAX_EFFECTS),
   plan_digest: Digest,
   effects_json: z.string().max(AUTHORITY_HOLD_CHUNK_MAX_BYTES),
 }).refine(request => {
@@ -150,7 +158,11 @@ export const AuthorityHoldChunkAnswerSchema = z.union([
   AuthorityHoldCancelRequestSchema.extend({
     outcome: z.literal('staged'),
     plan_digest: Digest,
-    next_offset: z.number().int().min(AUTHORITY_HOLD_CHUNK_SIZE).max(AUTHORITY_HOLD_MAX_EFFECTS - 1),
+    next_offset: z
+      .number()
+      .int()
+      .min(AUTHORITY_HOLD_CHUNK_SIZE)
+      .max(AUTHORITY_HOLD_MAX_EFFECTS - 1),
   }),
   AuthorityHoldAnswerSchema,
 ]);

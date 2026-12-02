@@ -3,10 +3,16 @@ import { NextRequest } from 'next/server';
 import jwt from 'jsonwebtoken';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import {
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+} from '@kilocode/auto-routing-contracts';
+import {
   JWKS_PATH,
   LOCAL_STS_ISSUER,
-  STS_ISSUERS,
+  STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
+  type MintRequest,
+  type MintResult,
 } from '@kilocode/sts-contracts';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
@@ -16,12 +22,16 @@ import {
   SESSION_INGEST_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
+import {
+  fetchBenchmarkUserToken,
+  UNSPLIT_CLI_TOKEN,
+} from '../../../../../../../services/auto-routing-benchmark/src/benchmark-token';
 
 const mockConfig = { modern: true };
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  STS_URL: 'https://sts-staging.kiloapps.io',
+  STS_URL: 'http://localhost:8825',
   isResourceTokenIssuanceEnabled: jest.fn(() => mockConfig.modern),
 }));
 
@@ -94,7 +104,26 @@ const validBody = { userId: BOT_ID, organizationId: ORG_ID };
 const WATCH_ORG_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
 const WATCH_BODY = { userId: BOT_ID, organizationId: WATCH_ORG_ID };
 const WATCH_MARKER = { 'x-kilo-caller': 'bouncer-watch' };
-const WATCH_KID = 'watch-mint-fixture';
+const BENCHMARK_MARKER = { 'x-kilo-caller': 'auto-routing-benchmark' };
+const BENCHMARK_BODY = {
+  userId: DEFAULT_BENCHMARK_USER_ID,
+  organizationId: DEFAULT_BENCHMARK_ORG_ID,
+};
+const CUSTOM_BODY = { userId: 'bot-internal-fixture-benchmark', organizationId: OTHER_ORG_ID };
+const SERVICE_KID = 'bot-mint-fixture';
+
+async function serviceToken(key: CryptoKey, workload: string, scope: string, audience: string) {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({ client_id: workload, req: workload, env: 'staging', scope })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: SERVICE_KID })
+    .setIssuer(LOCAL_STS_ISSUER)
+    .setSubject(`service:${workload}`)
+    .setAudience(audience)
+    .setJti(crypto.randomUUID())
+    .setIssuedAt(now)
+    .setExpirationTime(now + 60)
+    .sign(key);
+}
 
 async function watchBearer(
   key: CryptoKey,
@@ -102,17 +131,18 @@ async function watchBearer(
   scope: string = STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
   audience: string = STS_WEB_WATCH_BOT_TOKEN_MINT.audience
 ) {
-  const now = Math.floor(Date.now() / 1000);
-  const token = await new SignJWT({ client_id: workload, req: workload, env: 'staging', scope })
-    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: WATCH_KID })
-    .setIssuer(STS_ISSUERS.staging)
-    .setSubject(`service:${workload}`)
-    .setAudience(audience)
-    .setJti(crypto.randomUUID())
-    .setIssuedAt(now)
-    .setExpirationTime(now + 60)
-    .sign(key);
+  const token = await serviceToken(key, workload, scope, audience);
   return { ...WATCH_MARKER, authorization: `Bearer ${token}` };
+}
+
+async function benchmarkBearer(
+  key: CryptoKey,
+  workload = 'auto-routing-benchmark',
+  scope: string = STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
+  audience: string = STS_WEB_BENCHMARK_BOT_TOKEN_MINT.audience
+) {
+  const token = await serviceToken(key, workload, scope, audience);
+  return { ...BENCHMARK_MARKER, authorization: `Bearer ${token}` };
 }
 
 describe('POST /api/internal/bot-token', () => {
@@ -126,6 +156,8 @@ describe('POST /api/internal/bot-token', () => {
     mockConfig.modern = true;
     mockUserRows.length = 0;
     mockMembershipRows.length = 0;
+    delete process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH;
+    delete process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES;
     mockSelectCallCount = 0;
   });
 
@@ -133,25 +165,25 @@ describe('POST /api/internal/bot-token', () => {
     process.env = originalEnv;
   });
 
-  describe('Watch-only STS exchange', () => {
-    let signingKey: CryptoKey;
-    let restoreFetch: () => void;
+  let signingKey: CryptoKey;
+  let restoreFetch: () => void;
 
-    beforeAll(async () => {
-      const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
-      signingKey = pair.privateKey;
-      const jwk = { ...(await exportJWK(pair.publicKey)), kid: WATCH_KID, alg: 'EdDSA' };
-      const urls = [STS_ISSUERS.staging, LOCAL_STS_ISSUER].map(issuer => `${issuer}${JWKS_PATH}`);
-      const stub = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
-        const url = input instanceof Request ? input.url : String(input);
-        if (!urls.includes(url)) throw new Error(`Unexpected test fetch: ${url}`);
-        return Response.json({ keys: [jwk] });
-      });
-      restoreFetch = () => stub.mockRestore();
+  beforeAll(async () => {
+    const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+    signingKey = pair.privateKey;
+    const jwk = { ...(await exportJWK(pair.publicKey)), kid: SERVICE_KID, alg: 'EdDSA' };
+    const stub = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url !== `${LOCAL_STS_ISSUER}${JWKS_PATH}`)
+        throw new Error(`Unexpected test fetch: ${url}`);
+      return Response.json({ keys: [jwk] });
     });
+    restoreFetch = () => stub.mockRestore();
+  });
 
-    afterAll(() => restoreFetch());
+  afterAll(() => restoreFetch());
 
+  describe('Watch-only STS exchange', () => {
     beforeEach(() => {
       delete process.env.VERCEL_ENV;
       delete process.env.VERCEL_TARGET_ENV;
@@ -212,6 +244,180 @@ describe('POST /api/internal/bot-token', () => {
       expect(off.status).toBe(401);
       expect(mockSelectCallCount).toBe(0);
     });
+  });
+
+  describe('Benchmark STS exchange', () => {
+    beforeEach(() => {
+      delete process.env.VERCEL_ENV;
+      delete process.env.VERCEL_TARGET_ENV;
+      process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH = 'sts';
+    });
+
+    it.each([
+      { modern: true, audience: KILO_API_AUDIENCE, expected: KILO_API_AUDIENCE },
+      { modern: true, audience: KILO_GATEWAY_AUDIENCE, expected: KILO_GATEWAY_AUDIENCE },
+      {
+        modern: true,
+        audience: UNSPLIT_CLI_TOKEN,
+        expected: [KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE],
+      },
+      { modern: false, audience: UNSPLIT_CLI_TOKEN, expected: undefined },
+      { modern: false, audience: KILO_API_AUDIENCE, expected: undefined },
+    ] as const)(
+      'preserves Web issuance with flags $modern / $audience',
+      async ({ modern, audience, expected }) => {
+        mockConfig.modern = modern;
+        const { userId, organizationId } = BENCHMARK_BODY;
+        mockUserRows.push(eligibleBot({ id: userId }));
+        mockMembershipRows.push(
+          membership('owner', { kilo_user_id: userId, organization_id: organizationId })
+        );
+        const sts = await serviceToken(
+          signingKey,
+          'auto-routing-benchmark',
+          STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
+          'web'
+        );
+        const mintTokens = jest.fn(async (request: MintRequest): Promise<MintResult> => {
+          expect(request).toEqual({ tokens: [STS_WEB_BENCHMARK_BOT_TOKEN_MINT] });
+          return {
+            status: 'ok',
+            tokens: [
+              {
+                ...STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
+                status: 'issued',
+                token: sts,
+                jti: 'fixture',
+                expiresAt: Math.floor(Date.now() / 1000) + 60,
+              },
+            ],
+          };
+        });
+        const legacyGet = jest.fn(async () => 'mint-secret');
+        const fetchRoute: typeof fetch = async (input, init) => {
+          expect(String(input)).toBe('http://127.0.0.1:3000/api/internal/bot-token');
+          return POST(new NextRequest(input, { ...init, signal: init?.signal ?? undefined }));
+        };
+        const env = {
+          KILO_WEB_API_BASE_URL: 'http://127.0.0.1:3000',
+          BOT_TOKEN_MINT_SECRET: { get: legacyGet },
+          STS: { mintTokens },
+        };
+        const legacy = await fetchBenchmarkUserToken(
+          env,
+          userId,
+          organizationId,
+          audience,
+          fetchRoute
+        );
+        expect(legacyGet).toHaveBeenCalledTimes(1);
+        expect(mintTokens).not.toHaveBeenCalled();
+        const previous = globalThis.__kilocodeServerSecretRead;
+        const read = jest.fn(async (_name: string, fallback: string) => fallback);
+        installServerSecretRead(read);
+        try {
+          const token = await fetchBenchmarkUserToken(
+            { ...env, BENCHMARK_BOT_MINT_SENDER_AUTH: 'sts' },
+            userId,
+            organizationId,
+            audience,
+            fetchRoute
+          );
+          expect(mintTokens).toHaveBeenCalledTimes(1);
+          expect(legacyGet).toHaveBeenCalledTimes(1);
+          expect(read.mock.calls.map(([name]) => name)).not.toContain('BOT_TOKEN_MINT_SECRET');
+          expect(token === sts).toBe(false);
+          for (const issued of [legacy, token]) {
+            const claims = jwt.verify(issued, process.env.NEXTAUTH_SECRET ?? '', {
+              algorithms: ['HS256'],
+            }) as jwt.JwtPayload;
+            expect(claims).toMatchObject({
+              kiloUserId: userId,
+              organizationId,
+              organizationRole: 'owner',
+              tokenSource: 'internal-bot',
+            });
+            expect(claims.aud).toEqual(expected);
+            expect(claims.exp! - claims.iat!).toBe(3600);
+            expect(claims.tokenPurpose).toBe(modern ? 'delegated-workload' : undefined);
+            expect(claims.credentialExchange).toBe(modern ? false : undefined);
+            expect(claims).not.toHaveProperty('scope');
+          }
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previous;
+        }
+      }
+    );
+
+    it('refuses disabled, wrong scope/workload/audience, unmarked, mixed and legacy credentials before DB I/O', async () => {
+      const valid = await benchmarkBearer(signingKey);
+      const responses = await Promise.all(
+        [
+          benchmarkBearer(signingKey, 'bouncer-watch'),
+          benchmarkBearer(signingKey, 'auto-routing-benchmark', STS_WEB_WATCH_BOT_TOKEN_MINT.scope),
+          benchmarkBearer(
+            signingKey,
+            'auto-routing-benchmark',
+            STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
+            'uts'
+          ),
+          { authorization: valid.authorization },
+          { ...valid, 'x-internal-api-key': 'fixture' },
+          { ...BENCHMARK_MARKER, ...AUTH },
+          { ...valid, ...WATCH_MARKER },
+        ].map(async headers => POST(createRequest(BENCHMARK_BODY, await headers)))
+      );
+      expect(responses.map(response => response.status)).toEqual([
+        403, 403, 403, 401, 400, 401, 401,
+      ]);
+      delete process.env.BENCHMARK_BOT_MINT_RECEIVER_AUTH;
+      expect((await POST(createRequest(BENCHMARK_BODY, valid))).status).toBe(401);
+      expect(mockSelectCallCount).toBe(0);
+    });
+
+    it('admits an independently enrolled exact pair, but not recombinations or unenrolled bots', async () => {
+      const headers = await benchmarkBearer(signingKey);
+      const { userId, organizationId } = CUSTOM_BODY;
+      mockUserRows.push(eligibleBot({ id: userId }));
+      mockMembershipRows.push(
+        membership('member', { kilo_user_id: userId, organization_id: organizationId })
+      );
+      expect((await POST(createRequest(CUSTOM_BODY, headers))).status).toBe(403);
+
+      process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES = JSON.stringify([CUSTOM_BODY]);
+      for (const body of [
+        { ...CUSTOM_BODY, organizationId: BENCHMARK_BODY.organizationId },
+        { ...BENCHMARK_BODY, organizationId },
+        WATCH_BODY,
+      ]) {
+        expect((await POST(createRequest(body, headers))).status).toBe(403);
+      }
+      expect(mockSelectCallCount).toBe(0);
+      const admitted = await POST(
+        createRequest({ ...CUSTOM_BODY, audience: KILO_API_AUDIENCE }, headers)
+      );
+      expect(admitted.status).toBe(200);
+      const { token }: { token: string } = await admitted.json();
+      const claims = jwt.verify(token, process.env.NEXTAUTH_SECRET ?? '', {
+        algorithms: ['HS256'],
+      });
+      expect(claims).toMatchObject({ kiloUserId: userId, organizationId, aud: KILO_API_AUDIENCE });
+
+      mockMembershipRows[0].role = 'billing_manager';
+      expect((await POST(createRequest(CUSTOM_BODY, headers))).status).toBe(403);
+      mockMembershipRows.length = 0;
+      expect((await POST(createRequest(CUSTOM_BODY, headers))).status).toBe(404);
+    });
+
+    it.each(['{', '[{"userId":"human","organizationId":"invalid"}]'])(
+      'fails closed on malformed enrollment',
+      async additional => {
+        process.env.BENCHMARK_BOT_MINT_ADDITIONAL_IDENTITIES = additional;
+        const headers = await benchmarkBearer(signingKey);
+        expect((await POST(createRequest(CUSTOM_BODY, headers))).status).toBe(503);
+        expect(mockSelectCallCount).toBe(0);
+      }
+    );
   });
 
   describe('auth', () => {

@@ -1591,6 +1591,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   const CLOUD_AGENT_NEXT_UNGRANTED =
     'registered for C1 rows 36/47; the web and kilo-code-review-worker grants land with the cloud-agent-next receiver (p4) and senders (p2); binding callers stay under held row 34';
   const UNGRANTED: Readonly<Record<string, string>> = {
+    'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'web:security-notifications.dispatch':
       'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
     'cloud-agent-next:session.prepare': CLOUD_AGENT_NEXT_UNGRANTED,

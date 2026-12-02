@@ -74,12 +74,15 @@ afterEach(() => {
 type MockIndex = {
   branch: string;
   manifestFiles: Record<string, string>;
-  searchBodies: Array<{ preferBranch?: string; fallbackBranch?: string }>;
+  searchBodies: Array<{ query?: string; preferBranch?: string; fallbackBranch?: string }>;
   deleteFilePaths: string[][];
 };
 
 /** A loopback stand-in for the five operations, its manifest keyed by content hash. */
-function mockIndexServer(search: (index: MockIndex) => Response): MockIndex {
+function mockIndexServer(
+  search: (index: MockIndex) => Response,
+  onUpload?: () => void
+): MockIndex {
   const index: MockIndex = { branch: '', manifestFiles: {}, searchBodies: [], deleteFilePaths: [] };
   globalThis.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -110,12 +113,17 @@ function mockIndexServer(search: (index: MockIndex) => Response): MockIndex {
       index.branch = gitBranch;
       // Hash-keyed like the real manifest: byte-identical files collapse to one entry.
       index.manifestFiles[fileHash] = filePath;
+      onUpload?.();
       return jsonResponse(200, { success: true, chunksProcessed: 1 });
     }
     if (url.pathname.endsWith('/search')) {
       index.searchBodies.push(
         z
-          .object({ preferBranch: z.string().optional(), fallbackBranch: z.string().optional() })
+          .object({
+            query: z.string().optional(),
+            preferBranch: z.string().optional(),
+            fallbackBranch: z.string().optional(),
+          })
           .parse(JSON.parse(String(init?.body)))
       );
       return search(index);
@@ -194,8 +202,8 @@ describe('managed-indexing smoke fixture', () => {
     expect(requestedUrls.some(url => url.includes('/delete'))).toBe(false);
   });
   test('identical files pass the manifest, search the run branch, and are all cleaned up', async () => {
-    writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = 1;\n');
-    writeFileSync(join(fixtureDir, 'b.ts'), 'export const fixtureValue = 1;\n');
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
+    writeFileSync(join(fixtureDir, 'b.ts'), 'export const fixtureValue = computeFixtureValue();\n');
     const index = mockIndexServer(knownMatch);
 
     await run(organizationId, 'fixture-project', fixtureDir);
@@ -203,6 +211,8 @@ describe('managed-indexing smoke fixture', () => {
     expect(Object.keys(index.manifestFiles)).toHaveLength(1);
     expect(index.branch).toMatch(/^smoke\//);
     expect(index.searchBodies.length).toBeGreaterThan(0);
+    // The first search is the required probe, built from an uploaded chunk's own words.
+    expect(index.searchBodies[0]?.query).toContain('computeFixtureValue');
     for (const body of index.searchBodies) {
       expect(body.preferBranch).toBe(index.branch);
       expect(body.fallbackBranch).toBe(index.branch);
@@ -215,7 +225,7 @@ describe('managed-indexing smoke fixture', () => {
   });
 
   test('a search refusal still cleans up the uploads and fails the run', async () => {
-    writeFileSync(join(fixtureDir, 'a.ts'), 'export const a = 1;\n');
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
     const index = mockIndexServer(() => jsonResponse(500, { error: 'search down' }));
 
     await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow('search down');
@@ -224,13 +234,35 @@ describe('managed-indexing smoke fixture', () => {
     expect((index.deleteFilePaths[0] ?? []).some(filePath => filePath.endsWith('a.ts'))).toBe(true);
   });
 
-  test('searches that never match an uploaded file fail the run after cleanup', async () => {
-    writeFileSync(join(fixtureDir, 'a.ts'), 'export const a = 1;\n');
+  test('a probe that never matches its uploaded file fails the run after cleanup', async () => {
+    writeFileSync(join(fixtureDir, 'a.ts'), 'export const fixtureValue = computeFixtureValue();\n');
     const index = mockIndexServer(() => jsonResponse(200, []));
 
     await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
-      'no search returned a match'
+      'fixture probe search found no match'
     );
+
+    expect(index.deleteFilePaths).toHaveLength(1);
+  });
+  test('a fixture with no searchable words fails the run after cleanup', async () => {
+    writeFileSync(join(fixtureDir, 'a.ts'), 'x = 1;\n');
+    const index = mockIndexServer(knownMatch);
+
+    await expect(run(organizationId, 'fixture-project', fixtureDir)).rejects.toThrow(
+      'could supply a search probe'
+    );
+
+    expect(index.deleteFilePaths).toHaveLength(1);
+  });
+
+  test('the manifest is checked against the bytes sent, not a later read of the file', async () => {
+    const fixtureFile = join(fixtureDir, 'a.ts');
+    writeFileSync(fixtureFile, 'export const fixtureValue = computeFixtureValue();\n');
+    const index = mockIndexServer(knownMatch, () => {
+      writeFileSync(fixtureFile, 'export const changedValue = somethingElseEntirely();\n');
+    });
+
+    await run(organizationId, 'fixture-project', fixtureDir);
 
     expect(index.deleteFilePaths).toHaveLength(1);
   });

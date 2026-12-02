@@ -26,11 +26,19 @@ const SearchResultSchema = z.object({
 
 type SearchResult = z.infer<typeof SearchResultSchema>;
 
-type UploadResult = {
-  success: boolean;
-  chunksProcessed?: number;
-  error?: string;
-};
+type UploadResult =
+  | { success: true; chunksProcessed?: number; fileHash: string; probe: string | null }
+  | { success: false; error: string };
+
+/**
+ * A search probe built from an uploaded chunk's own words, so the required search hit proves
+ * the fixture's code is findable rather than depending on sample queries. Null when the chunk
+ * carries too little searchable text.
+ */
+export function fixtureProbe(content: string): string | null {
+  const words = content.match(/[A-Za-z][A-Za-z0-9_]{2,}/g) ?? [];
+  return words.length >= 4 ? words.slice(0, 12).join(' ') : null;
+}
 
 type AuthConfig = {
   tokens: { enabled: string; manifest: string; search: string; upsert: string; delete: string };
@@ -207,8 +215,10 @@ async function uploadFile(
   baseUrl: string,
   authToken: string
 ): Promise<UploadResult> {
+  // Hash the exact bytes being sent, once. The manifest check and the search probe below
+  // carry only what this upload sent, so a file changing on disk mid-run cannot skew either.
   const fileContent = readFileSync(filePath);
-  const fileHash = computeFileHash(filePath);
+  const fileHash = createHash('sha256').update(fileContent).digest('hex');
   const workspaceRoot = process.cwd();
   const relativeFilePath = relative(workspaceRoot, filePath);
 
@@ -247,7 +257,12 @@ async function uploadFile(
     }
 
     const data = await response.json();
-    return { success: true, chunksProcessed: data.chunksProcessed };
+    return {
+      success: true,
+      chunksProcessed: data.chunksProcessed,
+      fileHash,
+      probe: fixtureProbe(fileContent.toString('utf8')),
+    };
   } catch (error) {
     return {
       success: false,
@@ -419,7 +434,7 @@ async function indexFiles(
   projectId: string,
   gitBranch: string,
   folderPath: string
-): Promise<string[]> {
+): Promise<{ uploadedPaths: string[]; probe: { query: string; filePath: string } | null }> {
   const { organizationId, baseUrl, tokens } = auth;
   console.log('🚀 Starting code indexing...');
   console.log(`   Organization ID: ${organizationId}`);
@@ -496,7 +511,7 @@ async function indexFiles(
   if (filesToUpload.length === 0) {
     console.log('✅ All files are already indexed!');
     console.log('');
-    return [];
+    return { uploadedPaths: [], probe: null };
   }
 
   console.log('📤 Indexing files (up to 10 concurrent requests)...');
@@ -532,14 +547,20 @@ async function indexFiles(
         console.log(`❌ ${result.error}`);
       }
 
-      return { relPath, fileHash: computeFileHash(file), result };
+      return { relPath, result };
     });
   });
 
   const uploads = await Promise.all(uploadPromises);
   const failed = uploads.filter(upload => !upload.result.success);
-  for (const { relPath, fileHash, result } of uploads) {
-    if (result.success) uploaded.push({ fileHash, filePath: relPath });
+  let probe: { query: string; filePath: string } | null = null;
+  for (const { relPath, result } of uploads) {
+    if (!result.success) continue;
+    // The hash of the bytes this upload sent; nothing here reads the file again.
+    uploaded.push({ fileHash: result.fileHash, filePath: relPath });
+    if (probe === null && result.probe !== null) {
+      probe = { query: result.probe, filePath: relPath };
+    }
   }
 
   console.log('');
@@ -552,7 +573,7 @@ async function indexFiles(
   if (failed.length > 0) {
     throw new Error(
       `Indexing failed for ${failed.length} file(s): ${failed
-        .map(({ relPath, result }) => `${relPath} (${result.error})`)
+        .map(({ relPath, result }) => `${relPath} (${result.success ? 'unknown' : result.error})`)
         .join(', ')}`
     );
   }
@@ -577,14 +598,14 @@ async function indexFiles(
   console.log(`   Distinct files: ${Object.keys(manifest.files).length}`);
   console.log(`   Fetch time: ${Date.now() - startTime}ms`);
   console.log('');
-  return uploaded.map(({ filePath }) => filePath);
+  return { uploadedPaths: uploaded.map(({ filePath }) => filePath), probe };
 }
 
 async function runSearches(
   organizationId: string | null,
   projectId: string,
   gitBranch: string,
-  uploadedPaths: readonly string[],
+  probe: { query: string; filePath: string } | null,
   baseUrl: string,
   authToken: string
 ): Promise<void> {
@@ -596,8 +617,30 @@ async function runSearches(
 
   const searchTimings: Array<{ query: string; name: string; timeMs: number }> = [];
   const failures: string[] = [];
-  const uploaded = new Set(uploadedPaths);
-  let matchedUploadedFile = false;
+  let matchedProbeFile = false;
+
+  // The required hit: a probe built from an uploaded chunk must find that chunk's file on
+  // this run's branch. The sample queries below stay on show but carry no hit requirement.
+  if (probe === null) {
+    failures.push('no uploaded fixture file could supply a search probe');
+  } else {
+    try {
+      const results = await performSearch(
+        probe.query,
+        organizationId,
+        projectId,
+        gitBranch,
+        baseUrl,
+        authToken
+      );
+      displaySearchResults('Fixture probe', probe.query, results);
+      matchedProbeFile = results.some(
+        result => result.gitBranch === gitBranch && result.filePath === probe.filePath
+      );
+    } catch (error) {
+      failures.push(`Fixture probe: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   for (const search of DEFAULT_SEARCHES) {
     try {
@@ -615,9 +658,6 @@ async function runSearches(
       searchTimings.push({ query: search.query, name: search.name, timeMs: elapsedTime });
 
       displaySearchResults(search.name, search.query, results);
-      if (results.some(result => result.gitBranch === gitBranch && uploaded.has(result.filePath))) {
-        matchedUploadedFile = true;
-      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failures.push(`${search.name}: ${message}`);
@@ -635,8 +675,8 @@ async function runSearches(
     console.log('   ─────────────────────────────────────────────────────────────────');
   }
 
-  if (!matchedUploadedFile) {
-    failures.push('no search returned a match from an uploaded fixture file on the run branch');
+  if (!matchedProbeFile) {
+    failures.push('the fixture probe search found no match for its file on the run branch');
   }
 
   if (failures.length > 0) {
@@ -663,7 +703,12 @@ export async function run(
 
   // A manifest refusal inside indexFiles throws before this point, with no cleanup: a later
   // run's fresh project and branch never touch whatever that refused run left behind.
-  const uploadedPaths = await indexFiles(auth, targets.projectId, targets.gitBranch, folderPath);
+  const { uploadedPaths, probe } = await indexFiles(
+    auth,
+    targets.projectId,
+    targets.gitBranch,
+    folderPath
+  );
 
   // Clean up only what this run uploaded; an empty list would delete the whole branch.
   if (uploadedPaths.length === 0) {
@@ -678,7 +723,7 @@ export async function run(
       auth.organizationId,
       targets.projectId,
       targets.gitBranch,
-      uploadedPaths,
+      probe,
       auth.baseUrl,
       auth.tokens.search
     );

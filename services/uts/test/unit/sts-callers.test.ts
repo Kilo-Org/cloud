@@ -1,5 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, STS_UTS_PAT_LOOKUP, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   KILO_API_AUDIENCE,
   KILO_API_PROFILE_READ_SCOPE,
@@ -15,7 +15,6 @@ import {
   UTS_GUIDED_RESUME_SCOPE,
   UTS_GUIDED_START_SCOPE,
   UTS_PAT_LOOKUP_PATH,
-  UTS_PAT_LOOKUP_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   type UtsEnvironment,
@@ -36,6 +35,7 @@ import {
 } from '../../src/sts-callers';
 import { env } from '../runtime/test-env';
 
+const { scope: UTS_PAT_LOOKUP_SCOPE } = STS_UTS_PAT_LOOKUP;
 const KID = 'sts-test-0';
 const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519', extractable: true });
 const jwk: JWK = { ...(await exportJWK(pair.publicKey)), kid: KID, alg: 'EdDSA', use: 'sig' };
@@ -313,7 +313,19 @@ describe('the PAT lookup HTTP boundary', () => {
         handlePatLookup(request(token, JSON.stringify({ hash: value })), {
           environment,
           callers: callers(environment).patLookupCallers,
-          lookup: key => lookupPatHash(key, async bytes => rows[hexOfHash(bytes)] ?? null, 3),
+          lookup: (key, target) =>
+            lookupPatHash(
+              key,
+              async bytes => {
+                const match = rows[hexOfHash(bytes)];
+                return match?.audience === target.audience &&
+                  match.scope === target.scope &&
+                  match.expiresAt.getTime() > Date.now()
+                  ? match
+                  : null;
+              },
+              3
+            ),
         });
       const response = await find(hash);
       expect(response.status).toBe(200);

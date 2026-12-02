@@ -1,23 +1,23 @@
+import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import {
   KILO_API_AUDIENCE,
   KILO_API_PROFILE_READ_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   PatLookupRequestSchema,
-  UTS_PAT_LOOKUP_SCOPE,
   type UtsEnvironment,
   type UtsPatLookupResult,
 } from '@kilocode/uts-contracts';
+import type { PatLookupTarget } from '../db/lookups';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 
-type PatTarget = { audience: string; scope: string };
 const VERCEL_TARGETS = {
   web: { audience: KILO_API_AUDIENCE, scope: KILO_API_PROFILE_READ_SCOPE },
   'ai-gateway': { audience: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE },
 };
-const TARGETS: Record<UtsEnvironment, Readonly<Record<string, PatTarget | undefined>>> = {
+const TARGETS: Record<UtsEnvironment, Readonly<Record<string, PatLookupTarget | undefined>>> = {
   production: VERCEL_TARGETS,
   staging: VERCEL_TARGETS,
   development: {},
@@ -31,7 +31,7 @@ const DEADLINE_MS = 4500;
 type PatLookupDeps = {
   environment: UtsEnvironment;
   callers: ServiceTokenVerifier;
-  lookup: (hash: string) => Promise<UtsPatLookupResult>;
+  lookup: (hash: string, target: PatLookupTarget) => Promise<UtsPatLookupResult>;
 };
 
 async function readRequest(request: Request, signal: AbortSignal): Promise<unknown> {
@@ -49,7 +49,7 @@ async function serve(
   deps: PatLookupDeps,
   signal: AbortSignal
 ): Promise<Response> {
-  const caller = await deps.callers(authorization, UTS_PAT_LOOKUP_SCOPE);
+  const caller = await deps.callers(authorization, STS_UTS_PAT_LOOKUP.scope);
   signal.throwIfAborted();
   switch (caller.status) {
     case 'missing':
@@ -71,16 +71,7 @@ async function serve(
   signal.throwIfAborted();
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
 
-  const result = await deps.lookup(body.data.hash);
-  if (
-    result.status === 'found' &&
-    (result.record.audience !== target.audience ||
-      result.record.scope !== target.scope ||
-      result.record.expiresAt <= Math.floor(Date.now() / 1000))
-  ) {
-    return lookupResponse({ status: 'not_found' });
-  }
-  return lookupResponse(result);
+  return lookupResponse(await deps.lookup(body.data.hash, target));
 }
 
 function lookupResponse(result: UtsPatLookupResult): Response {

@@ -52,13 +52,6 @@
     // scope and the route accepts STS. Removing it is the rollback.
     "SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED": "true",
     "SECURITY_NOTIFICATION_DISPATCH_ENABLED": "true",
-    // Where every internal API secret read goes (src/secrets.ts):
-    // `sts` reads the STS bundle over the `STS` binding and never falls back;
-    // `secrets-store` reads the INTERNAL_API_SECRET binding below. Production
-    // reads `sts`; the binding stays bound so a rollback is setting this
-    // variable back to `secrets-store` (README, "Secrets source"). An absent
-    // value means `secrets-store`; any other value refuses every read.
-    "SECRETS_SOURCE": "sts",
   },
   "triggers": {
     "crons": ["0 */6 * * *", "15 * * * *"],
@@ -104,14 +97,8 @@
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
     },
-    // STS serves the runtime secret bundle and web service tokens over the
-    // account-internal binding. `props.caller` is what STS authorizes on and
-    // must equal this Worker's top-level name. This block deploys production
-    // only, so it binds the production `sts`;
-    // services/sts/policy/cloudflare-security-sync.yaml must grant
-    // INTERNAL_API_SECRET before SECRETS_SOURCE `sts` can serve the read; it
-    // grants no scope yet. The read uses this binding only while
-    // SECRETS_SOURCE is `sts`.
+    // The production runtime reads INTERNAL_API_SECRET over this binding. The same binding
+    // also serves scoped Web service tokens when the sender is configured to use them.
     {
       "binding": "STS",
       "service": "sts",
@@ -119,9 +106,7 @@
       "props": { "caller": "cloudflare-security-sync" },
     },
   ],
-  // The `secrets-store` source reads this binding. It stays bound as the
-  // rollback target, so a rollback is one redeploy with SECRETS_SOURCE set to
-  // `secrets-store`.
+  // Retain this binding for rollback; production no longer reads it.
   "secrets_store_secrets": [
     {
       "binding": "INTERNAL_API_SECRET",

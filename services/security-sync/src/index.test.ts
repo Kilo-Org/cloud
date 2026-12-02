@@ -1792,7 +1792,6 @@ describe('production command receiver configuration', () => {
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: productionOrigin,
-      SECRETS_SOURCE: 'sts',
     });
     const { env, getBundle, storeGet } = routeEnv(vars);
     const request = new Request(`${productionOrigin}/.well-known/oauth-protected-resource`);

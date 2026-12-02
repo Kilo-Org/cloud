@@ -7,7 +7,6 @@ import {
   kilo_pass_subscriptions,
   kilocode_users,
   organization_sso_domains,
-  organizations,
   passkey_credentials,
   session_step_up_proofs,
   transactional_email_log,

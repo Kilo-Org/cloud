@@ -3,7 +3,7 @@ import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
-import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
+import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   createUtsFixture,
   FIXTURE_BLOCKED_SUBJECT,
@@ -276,11 +276,11 @@ describe('UTS session-reader admission', () => {
     expect(await response.json()).toEqual({ userId: claims.sub, hasToken: true });
     expect(internalToken).toBeDefined();
     expect(internalToken).not.toBe(bearer);
-    const verified = await verifyKiloTokenForResource(internalToken!, 'synthetic-legacy-secret', {
+    const verified = await verifyKiloTokenForPolicy(internalToken!, 'synthetic-legacy-secret', {
       audience: 'cloud-agent-next',
       mode: 'required',
     });
-    expect(verified).toMatchObject({ kiloUserId: claims.sub, credentialExchange: false });
+    expect(verified.claims).toMatchObject({ kiloUserId: claims.sub, credentialExchange: false });
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 

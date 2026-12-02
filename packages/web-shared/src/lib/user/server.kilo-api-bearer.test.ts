@@ -589,6 +589,27 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
       expect(result.authFailedResponse?.status).toBe(403);
     });
 
+    test('a route opting in to personal grants still checks the requested organization', async () => {
+      const { user, organizationId } = await member();
+      const other = await member();
+      const defaultsRoute = (id: string): RequiredPermissions => ({
+        adminOnly: false,
+        uts: { scope: PROFILE_READ, organizationId: id, allowPersonalInOrganization: true },
+      });
+
+      bearer(await utsToken({ sub: user.id }));
+      const allowed = await getUserFromAuth(defaultsRoute(organizationId));
+      expect(allowed.user?.id).toBe(user.id);
+      expect(allowed.organizationId).toBe(organizationId);
+
+      const outside = await getUserFromAuth(defaultsRoute(other.organizationId));
+      expect(outside.user).toBeNull();
+      expect(outside.authFailedResponse?.status).toBe(403);
+
+      bearer(await utsToken({ sub: user.id, org: other.organizationId }));
+      await expectOrgMismatch(await getUserFromAuth(defaultsRoute(organizationId)));
+    });
+
     describe('organization ids in another spelling', () => {
       /** The same UUID with its first half uppercased: neither the canonical nor the upper form. */
       const mixedCase = (id: string) => id.slice(0, 18).toUpperCase() + id.slice(18);

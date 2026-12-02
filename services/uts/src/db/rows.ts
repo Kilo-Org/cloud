@@ -520,14 +520,14 @@ export const SandboxGrantRowSchema = z.strictObject({
   id: uuid,
   account_id: z.string(),
   sandbox_session_id: z.string(),
-  authorization_id: z.string(),
-  allocation_id: z.string(),
   allowed_scopes: z.array(z.string()),
   org_id: uuid.nullable(),
   created_at: timestamp,
   expires_at: timestamp,
   status: z.enum(enums.SANDBOX_GRANT_STATUSES),
   ended_at: timestamp.nullable(),
+  authorization_id: z.string(),
+  allocation_id: z.string(),
 });
 
 export const RevocationRowSchema = z.strictObject({

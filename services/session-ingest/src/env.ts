@@ -22,9 +22,8 @@ export type Env = Omit<
   WORKER_ENV?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
-   * Which credentials `POST /internal/session-access/invalidate` accepts
-   * (`session-access-invalidate-auth.ts`): now only the STS service token; the shared
-   * `X-Internal-Secret` is not read on that route.
+   * The web routes' service credential (`web-route-auth.ts`): unset or `legacy-only`,
+   * `legacy-and-sts`, `sts-only` or `disabled`. The invalidation route has its own guard.
    */
   SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
   /** The STS environment for the service credential. */

@@ -41,7 +41,7 @@ import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-tok
 
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
-const SECRET = '[REDACTED by s1-secret-redact]';
+const SECRET = 'synthetic-internal-value';
 const ROUTE = '/internal/session-access/invalidate';
 const METADATA_URL = 'https://ingest.kilosessions.ai/.well-known/oauth-protected-resource';
 const BODY = JSON.stringify({
@@ -64,10 +64,10 @@ beforeEach(() => {
   invalidateOrganization = vi.fn(async () => undefined);
   vi.mocked(getSessionAccessCacheDO).mockReturnValue({
     invalidateOrganization,
-  } as never);
+  } as unknown as ReturnType<typeof getSessionAccessCacheDO>);
   vi.mocked(getUserConnectionDO).mockReturnValue({
     closeViewerSockets: vi.fn(async () => 0),
-  } as never);
+  } as unknown as ReturnType<typeof getUserConnectionDO>);
 });
 
 afterEach(() => {

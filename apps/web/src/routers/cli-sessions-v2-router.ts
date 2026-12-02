@@ -2100,16 +2100,14 @@ export const cliSessionsV2Router = createTRPCRouter({
       // event-log watermark, so the transport can use `fromId` on its first
       // WebSocket connect instead of `replay=false`, and the preparation
       // attempts, so the transcript shows those rows before the stream does.
-      // Cursor pages skip the Cloud Agent reads. Each read fails open to an
-      // empty value, so these optional reads never block the page, and they
-      // run concurrently with the worker page fetch rather than serially.
+      // Cursor pages skip Cloud Agent. Legacy reads fall back to empty values;
+      // opted-in UTS reads fail the request rather than falling back to legacy.
       const cloudAgentSessionId = !input.cursor ? session.cloud_agent_session_id : null;
       const streamStatePromise: Promise<FirstPageStreamState> = cloudAgentSessionId
         ? readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId)
         : Promise.resolve({ watermarkEventId: null, preparationAttempts: [] });
 
-      // Start the page fetch first so it is in flight before the optional
-      // stream-state reads above resolve.
+      // The transcript page and stream-state reads run concurrently.
       const pagePromise = (async () => {
         try {
           return await fetchSessionMessagesPage(input.session_id, credential, {
@@ -2134,9 +2132,6 @@ export const cliSessionsV2Router = createTRPCRouter({
         }
       })();
 
-      // The stream-state promise never rejects (each read resolves to an empty
-      // value on failure), so a rejecting page promise cannot leave it as an
-      // unhandled rejection.
       const [result, { watermarkEventId, preparationAttempts }] = await Promise.all([
         pagePromise,
         streamStatePromise,

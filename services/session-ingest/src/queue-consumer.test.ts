@@ -242,6 +242,12 @@ describe('queue', () => {
       identity: 'part/msg_compacted/part_compacted',
       projection: { id: 'part_compacted', messageID: 'msg_compacted', type: 'other' },
     },
+    {
+      type: 'part',
+      data: { id: 'part_compacted', messageID: 'msg_compacted', output: 'x'.repeat(150) },
+      identity: 'part/msg_compacted/part_compacted',
+      projection: { id: 'part_compacted', messageID: 'msg_compacted' },
+    },
   ])(
     'passes the bounded oversized $type projection and R2 reference into ingest',
     async fixture => {

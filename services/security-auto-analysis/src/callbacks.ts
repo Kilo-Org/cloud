@@ -75,7 +75,8 @@ type CompletedCallbackStatus =
   | 'missing'
   | 'completed-finalized'
   | 'result-missing'
-  | 'result-too-large';
+  | 'result-too-large'
+  | 'result-refused';
 
 export function classifyAnalysisCallback(
   finding: CallbackFindingState,
@@ -180,6 +181,24 @@ type MaybeAutoRemediateAnalysis = (params: {
 
 const COMPLETED_CALLBACK_MAX_ATTEMPTS = 3;
 const COMPLETED_CALLBACK_RETRY_DELAY_MS = 5000;
+
+const RESULT_FAILURES = {
+  refused: {
+    status: 'result-refused',
+    errorMessage: 'Analysis completed but its result was not authorized',
+    failureCode: 'STATE_GUARD_REJECTED',
+  },
+  too_large: {
+    status: 'result-too-large',
+    errorMessage: 'Analysis completed but its result exceeded the read limit',
+    failureCode: 'STATE_GUARD_REJECTED',
+  },
+  missing: {
+    status: 'result-missing',
+    errorMessage: 'Analysis completed but callback result text was missing',
+    failureCode: 'START_CALL_AMBIGUOUS',
+  },
+} as const;
 
 type FetchLatestAssistantText = (params: { kiloSessionId: string }) => Promise<AnalysisResultRead>;
 
@@ -288,22 +307,19 @@ export async function finalizeCompletedAnalysisCallback(params: {
     sleep: params.sleep,
   });
   if (typeof rawMarkdown !== 'string') {
-    const oversized = rawMarkdown?.kind === 'too_large';
-    const errorMessage = oversized
-      ? 'Analysis completed but its result exceeded the read limit'
-      : 'Analysis completed but callback result text was missing';
+    const failure = RESULT_FAILURES[rawMarkdown?.kind ?? 'missing'];
     const lifecycleTransition = await transitionAnalysisCallbackLifecycle(params.db, {
       findingId: params.findingId,
       attemptToken,
       outcome: {
         type: 'failed',
-        errorMessage,
-        failureCode: oversized ? 'STATE_GUARD_REJECTED' : 'START_CALL_AMBIGUOUS',
+        errorMessage: failure.errorMessage,
+        failureCode: failure.failureCode,
       },
     });
     if (lifecycleTransition.status === 'stale-attempt') return { status: 'stale-attempt' };
     if (lifecycleTransition.status === 'superseded') return { status: 'superseded' };
-    return { status: oversized ? 'result-too-large' : 'result-missing' };
+    return { status: failure.status };
   }
 
   const sandboxAnalysis = await params.extractSandboxAnalysis({ finding, rawMarkdown });
@@ -581,7 +597,11 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
       event: 'analysis_completed',
       ctx: params.ctx,
     });
-  } else if (result.status === 'result-missing' || result.status === 'result-too-large') {
+  } else if (
+    result.status === 'result-missing' ||
+    result.status === 'result-too-large' ||
+    result.status === 'result-refused'
+  ) {
     await dispatchSecurityLifecycleEventForFinding({
       env: params.env,
       db,

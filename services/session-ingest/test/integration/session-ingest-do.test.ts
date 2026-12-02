@@ -23,6 +23,10 @@ import {
 } from '../../src/dos/session-metrics-window';
 import { INGEST_CHUNK_MAX_BYTES, MAX_INGEST_ITEM_BYTES } from '../../src/util/ingest-limits';
 import type { SessionMetricsParamsInput } from '@kilocode/worker-utils';
+import {
+  fetchAnalysisResult,
+  fetchLatestAssistantText,
+} from '../../../security-auto-analysis/src/session-result';
 
 const encoder = new TextEncoder();
 
@@ -190,6 +194,72 @@ describe('SessionIngestDO integration', () => {
           text: 'Final result',
         });
       } finally {
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
+    it('uses the legacy transcript for an existing attempt with an oversized unclassified part', async () => {
+      const sessionId = 'ses_assistant_result_fixture05';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_large';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      const origin = 'http://127.0.0.1:8800';
+      await env.SESSION_INGEST_R2.put(
+        key,
+        JSON.stringify({ id: 'part_large', type: 'tool', output: 'x'.repeat(2 * 1024 * 1024) })
+      );
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_large', messageID: 'msg_result' } },
+            {
+              type: 'part',
+              data: { id: 'part_text', messageID: 'msg_result', type: 'text', text: 'Final result' },
+            },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({ kind: 'unavailable' });
+        const mintTokens = vi.fn(async () => {
+          throw new Error('Legacy results do not mint STS');
+        });
+        const fetchExport = vi.fn(async (url: string) => {
+          expect(url).toBe(`${origin}/api/session/${sessionId}/export`);
+          return new Response(await stub.getAllStream());
+        });
+        vi.stubGlobal('fetch', fetchExport);
+        await expect(
+          fetchAnalysisResult(
+            {
+              SECURITY_ANALYSIS_RESULT_READ_AUTH: 'sts',
+              SESSION_INGEST_WORKER_URL: origin,
+              STS: { mintTokens },
+            },
+            {
+              findingId: crypto.randomUUID(),
+              cloudAgentSessionId: 'agent_fixture',
+              kiloSessionId: sessionId,
+              claim: crypto.randomUUID(),
+            },
+            false,
+            () =>
+              fetchLatestAssistantText({
+                sessionId,
+                userId: kiloUserId,
+                sessionIngestWorkerUrl: origin,
+                nextAuthSecret: crypto.randomUUID(),
+              })
+          )
+        ).resolves.toBe('Final result');
+        expect(fetchExport).toHaveBeenCalledOnce();
+        expect(mintTokens).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
         await env.SESSION_INGEST_R2.delete(key);
       }
     });

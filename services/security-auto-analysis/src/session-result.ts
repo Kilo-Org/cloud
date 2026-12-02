@@ -70,11 +70,10 @@ type AnalysisResultTarget = {
   claim: string;
 };
 
-type AnalysisResultEnv = Pick<
-  CloudflareEnv,
-  'SECURITY_ANALYSIS_RESULT_READ_AUTH' | 'SESSION_INGEST_WORKER_URL'
-> &
-  Pick<WebInternalAuthEnv, 'STS'>;
+type AnalysisResultEnv = {
+  SECURITY_ANALYSIS_RESULT_READ_AUTH?: string;
+  SESSION_INGEST_WORKER_URL: string;
+} & Pick<WebInternalAuthEnv, 'STS'>;
 
 const scopedResultSchema = z.strictObject({
   text: z
@@ -83,7 +82,7 @@ const scopedResultSchema = z.strictObject({
     .nullable(),
 });
 
-export type AnalysisResultRead = string | null | { kind: 'too_large' };
+export type AnalysisResultRead = string | null | { kind: 'too_large' | 'refused' };
 
 export async function fetchAnalysisResult(
   env: AnalysisResultEnv,
@@ -93,11 +92,9 @@ export async function fetchAnalysisResult(
 ): Promise<AnalysisResultRead> {
   const mode = env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
   if (mode === undefined || mode === '' || mode === 'legacy') return fetchLegacy();
-  if (mode !== 'sts') throw new Error('Security analysis result credential mode is invalid');
+  if (mode !== 'sts') return { kind: 'refused' };
   if (!useScopedResult || isLegacyRestartProof(target.claim)) return fetchLegacy();
-  if (!z.uuidv4().safeParse(target.claim).success) {
-    throw new Error('Security analysis result requires a private attempt proof');
-  }
+  if (!z.uuidv4().safeParse(target.claim).success) return { kind: 'refused' };
   return fetchScopedAnalysisResult(env, target);
 }
 
@@ -106,14 +103,19 @@ async function fetchScopedAnalysisResult(
   target: AnalysisResultTarget
 ): Promise<AnalysisResultRead> {
   if (env.SESSION_INGEST_WORKER_URL !== SESSION_INGEST_PRODUCTION_ORIGIN) {
-    throw new Error('Security analysis result origin is invalid');
+    return { kind: 'refused' };
   }
   const credential = await resolveWebInternalCredential(
     { ...env, WEB_INTERNAL_AUTH: 'sts' },
     STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
     async () => undefined
   );
-  if (credential.kind !== 'sts') throw new Error('Security analysis result credential unavailable');
+  if (credential.kind !== 'sts') {
+    if (credential.kind === 'unavailable' && credential.reason === 'token_unavailable') {
+      throw new Error('Security analysis result credential unavailable');
+    }
+    return { kind: 'refused' };
+  }
   const response = await fetch(
     `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
     {
@@ -124,8 +126,13 @@ async function fetchScopedAnalysisResult(
       signal: AbortSignal.timeout(10_000),
     }
   );
-  if (response.status === 404) return null;
   if (response.status === 413) return { kind: 'too_large' };
+  if (
+    response.status >= 400 && response.status < 500 &&
+    response.status !== 408 && response.status !== 429
+  ) {
+    return { kind: 'refused' };
+  }
   if (!response.ok) throw new Error(`Session ingest result read failed with ${response.status}`);
   return scopedResultSchema.parse(await response.json()).text;
 }

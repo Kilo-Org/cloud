@@ -2,6 +2,7 @@ import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
 } from '@kilocode/sts-contracts';
+import type { MintResult } from '@kilocode/sts-contracts';
 import { afterEach, expect, it, vi } from 'vitest';
 import { fetchAnalysisResult } from './session-result.js';
 
@@ -14,7 +15,7 @@ const target = {
 const scope = STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ;
 
 function fixture(response: Response) {
-  const mintTokens = vi.fn(async () => ({
+  const mintTokens = vi.fn(async (): Promise<MintResult> => ({
     status: 'ok' as const,
     tokens: [
       {
@@ -82,9 +83,32 @@ it('reads just the scoped result using the private proof at the registered recei
   expect(readLegacy).not.toHaveBeenCalled();
 });
 
-it('does not fall back when the scoped receiver rejects a private attempt', async () => {
-  const { env, readLegacy } = fixture(new Response(null, { status: 403 }));
-  await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toThrow('403');
+it.each([401, 403, 404])('ends a scoped read after a receiver refusal (%s)', async status => {
+  const { env, readLegacy } = fixture(new Response(null, { status }));
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(readLegacy).not.toHaveBeenCalled();
+});
+
+it('ends a scoped read after a broker denial without calling the receiver', async () => {
+  const { env, readLegacy, mintTokens, fetchStub } = fixture(
+    Response.json({ text: 'Scoped result' })
+  );
+  mintTokens.mockResolvedValue({
+    status: 'ok',
+    tokens: [{ ...scope, status: 'denied', reason: 'scope_not_allowed' }],
+  });
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).resolves.toEqual({
+    kind: 'refused',
+  });
+  expect(fetchStub).not.toHaveBeenCalled();
+  expect(readLegacy).not.toHaveBeenCalled();
+});
+
+it('leaves temporary receiver failures retryable without changing credential family', async () => {
+  const { env, readLegacy } = fixture(new Response(null, { status: 503 }));
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toThrow('503');
   expect(readLegacy).not.toHaveBeenCalled();
 });
 

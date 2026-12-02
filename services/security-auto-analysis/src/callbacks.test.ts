@@ -335,8 +335,15 @@ describe('finalizeCompletedAnalysisCallback', () => {
       errorMessage: 'Analysis completed but its result exceeded the read limit',
       failureCode: 'STATE_GUARD_REJECTED',
     },
+    {
+      read: { kind: 'refused' },
+      calls: 1,
+      status: 'result-refused',
+      errorMessage: 'Analysis completed but its result was not authorized',
+      failureCode: 'STATE_GUARD_REJECTED',
+    },
   ] as const)(
-    'records a terminal $status with no further retrieval after a size refusal',
+    'settles and acknowledges a $status result using only the allowed reads',
     async fixture => {
       const findingUpdates: unknown[] = [];
       const queueTransitions: unknown[] = [];
@@ -373,26 +380,37 @@ describe('finalizeCompletedAnalysisCallback', () => {
         },
       };
       const read = vi.fn(async () => fixture.read);
-
-      await expect(
+      const ack = vi.fn();
+      const retry = vi.fn();
+      const payload = {
+        sessionId: 'session-123',
+        cloudAgentSessionId: 'agent-123',
+        executionId: 'exec-123',
+        kiloSessionId: 'ses-123',
+        status: 'completed' as const,
+      };
+      const findingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+      const finalize = vi.fn(() =>
         finalizeCompletedAnalysisCallback({
           db: db as never,
-          findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          findingId,
           attemptToken: ATTEMPT_TOKEN,
-          payload: {
-            sessionId: 'session-123',
-            cloudAgentSessionId: 'agent-123',
-            executionId: 'exec-123',
-            kiloSessionId: 'ses-123',
-            status: 'completed',
-          },
+          payload,
           fetchLatestAssistantText: read,
           extractSandboxAnalysis: async () => {
             throw new Error('A failed result must skip extraction');
           },
           sleep: async () => undefined,
         })
-      ).resolves.toEqual({ status: fixture.status });
+      );
+      await consumeAnalysisCallbackBatch(
+        { messages: [{ body: { findingId, attemptToken: ATTEMPT_TOKEN, payload }, ack, retry }] } as never,
+        {} as CloudflareEnv,
+        finalize
+      );
+      await expect(finalize.mock.results[0]?.value).resolves.toEqual({ status: fixture.status });
+      expect(ack).toHaveBeenCalledOnce();
+      expect(retry).not.toHaveBeenCalled();
       expect(read).toHaveBeenCalledTimes(fixture.calls);
 
       expect(findingUpdates).toHaveLength(0);

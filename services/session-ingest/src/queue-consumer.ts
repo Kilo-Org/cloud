@@ -221,7 +221,9 @@ function projectItemForRpc(item: SessionDataItem): SessionDataItem | null {
         data: {
           id: item.data.id,
           messageID: item.data.messageID,
-          type: item.data.type === 'text' ? 'text' : 'other',
+          ...(typeof item.data.type === 'string' && {
+            type: item.data.type === 'text' ? 'text' : 'other',
+          }),
         },
       };
     case 'agent_notification': {

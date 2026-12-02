@@ -102,31 +102,43 @@ describe('handleQueue in production', () => {
     vi.restoreAllMocks();
   });
 
-  it.each([200, 404, 503])('sends only the delivery token and preserves queue handling of %i', async status => {
-    const { env, getBundle, legacyGet, fetchMock } = stsEnv(new Response(null, { status }));
-    const mintTokens = vi.fn<NonNullable<AppEnv['STS']>['mintTokens']>(async ({ tokens }) => ({
-      status: 'ok',
-      tokens: tokens.map(target => ({ ...target, status: 'issued', token: 'service-token', jti: 'email-token', expiresAt: Math.floor(Date.now() / 1000) + 300 })),
-    }));
-    env.KILOCLAW_SENDER_AUTH = 'sts';
-    env.STS = { getBundle, mintTokens };
+  it.each([200, 404, 503])(
+    'sends only the delivery token and preserves queue handling of %i',
+    async status => {
+      const { env, getBundle, legacyGet, fetchMock } = stsEnv(new Response(null, { status }));
+      const mintTokens = vi.fn<NonNullable<AppEnv['STS']>['mintTokens']>(async ({ tokens }) => ({
+        status: 'ok',
+        tokens: tokens.map(target => ({
+          ...target,
+          status: 'issued',
+          token: 'service-token',
+          jti: 'email-token',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      }));
+      env.KILOCLAW_SENDER_AUTH = 'sts';
+      env.STS = { getBundle, mintTokens };
 
-    const delivery = handleQueue(batchOf(message), env);
-    if (status === 503) await expect(delivery).rejects.toThrow('Inbound email delivery failed with status 503');
-    else await delivery;
+      const delivery = handleQueue(batchOf(message), env);
+      if (status === 503)
+        await expect(delivery).rejects.toThrow('Inbound email delivery failed with status 503');
+      else await delivery;
 
-    expect(mintTokens).toHaveBeenCalledExactlyOnceWith({ tokens: [{ audience: 'kiloclaw', scope: 'kiloclaw:inbound-email.deliver' }] });
-    expect(getBundle).not.toHaveBeenCalled();
-    expect(legacyGet).not.toHaveBeenCalled();
-    const [[request]] = fetchMock.mock.calls;
-    expect(request.url).toBe('https://kiloclaw/api/platform/inbound-email');
-    expect(request.method).toBe('POST');
-    expect(request.headers.get('authorization')).toBe('Bearer service-token');
-    expect(request.headers.has('x-internal-api-key')).toBe(false);
-    expect(request.headers.has('x-kilo-caller')).toBe(false);
-    expect(request.redirect).toBe('manual');
-    await expect(request.json()).resolves.toEqual(message);
-  });
+      expect(mintTokens).toHaveBeenCalledExactlyOnceWith({
+        tokens: [{ audience: 'kiloclaw', scope: 'kiloclaw:inbound-email.deliver' }],
+      });
+      expect(getBundle).not.toHaveBeenCalled();
+      expect(legacyGet).not.toHaveBeenCalled();
+      const [[request]] = fetchMock.mock.calls;
+      expect(request.url).toBe('https://kiloclaw/api/platform/inbound-email');
+      expect(request.method).toBe('POST');
+      expect(request.headers.get('authorization')).toBe('Bearer service-token');
+      expect(request.headers.has('x-internal-api-key')).toBe(false);
+      expect(request.headers.has('x-kilo-caller')).toBe(false);
+      expect(request.redirect).toBe('manual');
+      await expect(request.json()).resolves.toEqual(message);
+    }
+  );
 
   it('retries without posting or using the secret bundle when the mint is denied', async () => {
     const { env, getBundle, legacyGet, fetchMock } = stsEnv(new Response('ok'));

@@ -51,9 +51,10 @@ pushRoute.post('/user/:userId', async c => {
 
   if (!emailRes.ok) {
     console.error(`[gmail-push] OIDC email lookup failed for user ${userId}: ${emailRes.status}`);
-    const retryAuthFailure = auth.mode === 'sts'
-      ? [401, 403, 503].includes(emailRes.status)
-      : emailRes.status === 403 && secretsSource(c.env) === 'sts';
+    const retryAuthFailure =
+      auth.mode === 'sts'
+        ? [401, 403, 503].includes(emailRes.status)
+        : emailRes.status === 403 && secretsSource(c.env) === 'sts';
     if (retryAuthFailure) {
       return c.json({ ok: false }, 503);
     }

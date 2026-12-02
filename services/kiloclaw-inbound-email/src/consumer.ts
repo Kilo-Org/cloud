@@ -1,3 +1,4 @@
+import { STS_KILOCLAW_INBOUND_EMAIL_DELIVER } from '@kilocode/sts-contracts';
 import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
 import type { AppEnv, InboundEmailQueueMessage } from './types';
 import { readKiloclawInboundEmailSecret } from './secrets';
@@ -13,11 +14,7 @@ export async function deliverInboundEmail(
   if (!mode) throw new Error('Invalid KiloClaw sender auth mode');
   const headers = new Headers({ 'content-type': 'application/json' });
   if (mode === 'sts') {
-    const result = await readStsToken(
-      env.STS,
-      { audience: 'kiloclaw', scope: 'kiloclaw:inbound-email.deliver' },
-      ctx
-    );
+    const result = await readStsToken(env.STS, STS_KILOCLAW_INBOUND_EMAIL_DELIVER, ctx);
     if (result.kind !== 'token') throw new Error(`KiloClaw token unavailable: ${result.reason}`);
     headers.set('authorization', `Bearer ${result.token}`);
   } else {

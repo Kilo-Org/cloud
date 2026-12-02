@@ -1577,6 +1577,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'notifications:internal.call': ['web'],
     'notifications:low-balance.dispatch': ['ai-gateway'],
     'kilo-chat:messages.post-as-user': ['web'],
+    'kiloclaw:gmail.push': ['cloudflare-gmail-push'],
+    'kiloclaw:billing.lifecycle': ['kiloclaw-billing'],
+    'kiloclaw:inbound-email.deliver': ['kiloclaw-inbound-email'],
     'auto-routing:admin.read': ['web'],
     'auto-routing:admin.write': ['web'],
     'auto-routing:decide': ['ai-gateway'],
@@ -1601,6 +1604,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing',
     'cloud-agent-next',
     'kilo-code-review-worker',
+    'cloudflare-gmail-push',
+    'kiloclaw-billing',
+    'kiloclaw-inbound-email',
   ];
   /**
    * Registered scopes outside phase 2 C1, each with its kind: the canary pair, the UTS service
@@ -1643,9 +1649,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
-    'kiloclaw:gmail.push': 'receiver contract only; the Gmail sender grant is separate',
-    'kiloclaw:billing.lifecycle': 'receiver contract only; the billing sender grant is separate',
-    'kiloclaw:inbound-email.deliver': 'receiver contract only; the email sender grant is separate',
   };
 
   it('addresses Security Sync notification dispatch only to Web', () => {

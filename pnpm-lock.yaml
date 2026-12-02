@@ -3138,6 +3138,9 @@ importers:
       '@kilocode/service-token-client':
         specifier: workspace:*
         version: link:../../packages/service-token-client
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/sts-contracts
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
@@ -3413,6 +3416,9 @@ importers:
       '@kilocode/service-token-client':
         specifier: workspace:*
         version: link:../../packages/service-token-client
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/sts-contracts
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
@@ -3456,6 +3462,9 @@ importers:
       '@kilocode/service-token-client':
         specifier: workspace:*
         version: link:../../packages/service-token-client
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/sts-contracts
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils

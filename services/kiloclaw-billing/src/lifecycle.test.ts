@@ -1828,82 +1828,99 @@ describe('interrupted auto-resume sweep', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
   });
 
-  it.each([undefined, 'sts'])('retries suspended active rows after renewal using %s auth', async mode => {
-    const instanceId = '11111111-1111-4111-8111-111111111111';
-    const sandboxId = 'ki_11111111111141118111111111111111';
-    const { db, updates } = createMockDb([
-      [
-        {
-          user_id: 'user-1',
-          instance_id: instanceId,
-          suspended_at: '2026-04-20T10:00:00.000Z',
-          destruction_deadline: null,
-          auto_resume_requested_at: '2026-04-21T10:00:00.000Z',
-          auto_resume_retry_after: '2026-04-21T12:00:00.000Z',
-          auto_resume_attempt_count: 0,
-        },
-      ],
-      [{ id: instanceId, sandbox_id: sandboxId }],
-    ]);
-    mockGetWorkerDb.mockReturnValue(db);
-    const fetch = vi.fn(async (request: RequestInfo | URL) => {
-      const url = request instanceof Request ? request.url : String(request);
-      expect(url).toContain(`/api/platform/start-async?instanceId=${instanceId}`);
-      if (request instanceof Request) {
-        expect(request.headers.get('authorization')).toBe(mode === 'sts' ? 'Bearer service-token' : null);
-        expect(request.headers.has('x-internal-api-key')).toBe(mode !== 'sts');
-        expect(request.headers.get('x-kilo-caller')).toBe(mode === 'sts' ? null : 'kiloclaw-billing');
-        expect(request.redirect).toBe(mode === 'sts' ? 'manual' : 'follow');
-        await expect(request.json()).resolves.toEqual({
-          userId: 'user-1',
-          reason: 'interrupted_auto_resume',
+  it.each([undefined, 'sts'])(
+    'retries suspended active rows after renewal using %s auth',
+    async mode => {
+      const instanceId = '11111111-1111-4111-8111-111111111111';
+      const sandboxId = 'ki_11111111111141118111111111111111';
+      const { db, updates } = createMockDb([
+        [
+          {
+            user_id: 'user-1',
+            instance_id: instanceId,
+            suspended_at: '2026-04-20T10:00:00.000Z',
+            destruction_deadline: null,
+            auto_resume_requested_at: '2026-04-21T10:00:00.000Z',
+            auto_resume_retry_after: '2026-04-21T12:00:00.000Z',
+            auto_resume_attempt_count: 0,
+          },
+        ],
+        [{ id: instanceId, sandbox_id: sandboxId }],
+      ]);
+      mockGetWorkerDb.mockReturnValue(db);
+      const fetch = vi.fn(async (request: RequestInfo | URL) => {
+        const url = request instanceof Request ? request.url : String(request);
+        expect(url).toContain(`/api/platform/start-async?instanceId=${instanceId}`);
+        if (request instanceof Request) {
+          expect(request.headers.get('authorization')).toBe(
+            mode === 'sts' ? 'Bearer service-token' : null
+          );
+          expect(request.headers.has('x-internal-api-key')).toBe(mode !== 'sts');
+          expect(request.headers.get('x-kilo-caller')).toBe(
+            mode === 'sts' ? null : 'kiloclaw-billing'
+          );
+          expect(request.redirect).toBe(mode === 'sts' ? 'manual' : 'follow');
+          await expect(request.json()).resolves.toEqual({
+            userId: 'user-1',
+            reason: 'interrupted_auto_resume',
+          });
+        }
+        return new Response(JSON.stringify(destroyResponse()), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
         });
-      }
-      return new Response(JSON.stringify(destroyResponse()), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
       });
-    });
-    const env = createEnv(fetch);
-    const getBundle = vi.fn();
-    const mintTokens = vi.fn<NonNullable<BillingWorkerEnv['STS']>['mintTokens']>(async ({ tokens }) => ({
-      status: 'ok',
-      tokens: tokens.map(target => ({ ...target, status: 'issued', token: 'service-token', jti: 'billing-token', expiresAt: Math.floor(Date.now() / 1000) + 300 })),
-    }));
-    env.KILOCLAW_SENDER_AUTH = mode;
-    env.STS = { getBundle, mintTokens };
+      const env = createEnv(fetch);
+      const getBundle = vi.fn();
+      const mintTokens = vi.fn<NonNullable<BillingWorkerEnv['STS']>['mintTokens']>(
+        async ({ tokens }) => ({
+          status: 'ok',
+          tokens: tokens.map(target => ({
+            ...target,
+            status: 'issued',
+            token: 'service-token',
+            jti: 'billing-token',
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          })),
+        })
+      );
+      env.KILOCLAW_SENDER_AUTH = mode;
+      env.STS = { getBundle, mintTokens };
 
-    const sweep = runSweep(
-      env,
-      {
-        runId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-        sweep: 'interrupted_auto_resume',
-      },
-      1
-    );
-    if (mode === 'sts') await vi.advanceTimersByTimeAsync(100);
-    const summary = await sweep;
+      const sweep = runSweep(
+        env,
+        {
+          runId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          sweep: 'interrupted_auto_resume',
+        },
+        1
+      );
+      if (mode === 'sts') await vi.advanceTimersByTimeAsync(100);
+      const summary = await sweep;
 
-    expect(summary.interrupted_auto_resume_requests).toBe(1);
-    expect(summary.errors).toBe(0);
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(getBundle).not.toHaveBeenCalled();
-    if (mode === 'sts') {
-      expect(mintTokens).toHaveBeenCalledExactlyOnceWith({ tokens: [{ audience: 'kiloclaw', scope: 'kiloclaw:billing.lifecycle' }] });
-    } else {
-      expect(mintTokens).not.toHaveBeenCalled();
+      expect(summary.interrupted_auto_resume_requests).toBe(1);
+      expect(summary.errors).toBe(0);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(getBundle).not.toHaveBeenCalled();
+      if (mode === 'sts') {
+        expect(mintTokens).toHaveBeenCalledExactlyOnceWith({
+          tokens: [{ audience: 'kiloclaw', scope: 'kiloclaw:billing.lifecycle' }],
+        });
+      } else {
+        expect(mintTokens).not.toHaveBeenCalled();
+      }
+      expect(updates).toHaveLength(1);
+      expect(updates[0]).toEqual(
+        expect.objectContaining({
+          auto_resume_attempt_count: 1,
+        })
+      );
+      expect(updates[0].auto_resume_requested_at).toEqual(expect.any(String));
+      expect(updates[0].auto_resume_retry_after).toEqual(expect.any(String));
+      expect(updates[0]).not.toHaveProperty('suspended_at');
+      expect(updates[0]).not.toHaveProperty('destruction_deadline');
     }
-    expect(updates).toHaveLength(1);
-    expect(updates[0]).toEqual(
-      expect.objectContaining({
-        auto_resume_attempt_count: 1,
-      })
-    );
-    expect(updates[0].auto_resume_requested_at).toEqual(expect.any(String));
-    expect(updates[0].auto_resume_retry_after).toEqual(expect.any(String));
-    expect(updates[0]).not.toHaveProperty('suspended_at');
-    expect(updates[0]).not.toHaveProperty('destruction_deadline');
-  });
+  );
 
   it('keeps retry metadata when async resume request fails', async () => {
     const instanceId = '11111111-1111-4111-8111-111111111111';

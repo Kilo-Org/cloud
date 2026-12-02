@@ -107,7 +107,10 @@ async function processMessage(
 
     // Look up machine status via service binding
     const statusRes = await env.KILOCLAW.fetch(
-      new Request(`https://kiloclaw/api/platform/status?userId=${encodeURIComponent(userId)}`, auth.init)
+      new Request(
+        `https://kiloclaw/api/platform/status?userId=${encodeURIComponent(userId)}`,
+        auth.init
+      )
     );
 
     if (!statusRes.ok) {

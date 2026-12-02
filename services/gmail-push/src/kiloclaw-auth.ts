@@ -1,4 +1,5 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { STS_KILOCLAW_GMAIL_PUSH } from '@kilocode/sts-contracts';
 import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
 import { readGmailPushSecret } from './secrets';
 import type { AppEnv } from './types';
@@ -25,11 +26,7 @@ export async function kiloclawAuth(
         },
       };
     case 'sts': {
-      const result = await readStsToken(
-        env.STS,
-        { audience: 'kiloclaw', scope: 'kiloclaw:gmail.push' },
-        ctx
-      );
+      const result = await readStsToken(env.STS, STS_KILOCLAW_GMAIL_PUSH, ctx);
       if (result.kind !== 'token') return null;
       return {
         mode: 'sts',

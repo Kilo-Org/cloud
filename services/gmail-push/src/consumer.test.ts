@@ -700,32 +700,62 @@ describe('handleQueue', () => {
 
     it('uses the Gmail service token on KiloClaw calls but not on the instance request', async () => {
       const kiloclawFetch = mockKiloclawResponses(
-        { flyAppName: 'test-app', flyMachineId: 'machine-abc', status: 'running', gmailNotificationsEnabled: true },
+        {
+          flyAppName: 'test-app',
+          flyMachineId: 'machine-abc',
+          status: 'running',
+          gmailNotificationsEnabled: true,
+        },
         'instance-token'
       );
       const { env } = createMockEnv(kiloclawFetch);
       const { getBundle, legacyGet } = useSts(env, 'unused-bundle-key');
       const mintTokens = vi.fn<NonNullable<AppEnv['STS']>['mintTokens']>(async ({ tokens }) => ({
         status: 'ok',
-        tokens: tokens.map(target => ({ ...target, status: 'issued', token: 'service-token', jti: 'gmail-token', expiresAt: Math.floor(Date.now() / 1000) + 300 })),
+        tokens: tokens.map(target => ({
+          ...target,
+          status: 'issued',
+          token: 'service-token',
+          jti: 'gmail-token',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
       }));
       env.KILOCLAW_SENDER_AUTH = 'sts';
       env.STS = { getBundle, mintTokens };
       const controllerFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('ok'));
       globalThis.fetch = controllerFetch;
-      const msg = createMockMessage({ userId: TEST_USER, pubSubBody: TEST_PUBSUB_BODY_WITH_HISTORY, messageId: TEST_MESSAGE_ID });
+      const msg = createMockMessage({
+        userId: TEST_USER,
+        pubSubBody: TEST_PUBSUB_BODY_WITH_HISTORY,
+        messageId: TEST_MESSAGE_ID,
+      });
 
       await handleQueue(createBatch([msg]), env);
 
-      expect(mintTokens).toHaveBeenCalledExactlyOnceWith({ tokens: [{ audience: 'kiloclaw', scope: 'kiloclaw:gmail.push' }] });
+      expect(mintTokens).toHaveBeenCalledExactlyOnceWith({
+        tokens: [{ audience: 'kiloclaw', scope: 'kiloclaw:gmail.push' }],
+      });
       expect(getBundle).not.toHaveBeenCalled();
       expect(legacyGet).not.toHaveBeenCalled();
-      expect(kiloclawFetch.mock.calls.map(([req]) => [req.method, new URL(req.url).pathname, req.headers.get('authorization'), req.headers.get('x-internal-api-key'), req.redirect])).toEqual([
+      expect(
+        kiloclawFetch.mock.calls.map(([req]) => [
+          req.method,
+          new URL(req.url).pathname,
+          req.headers.get('authorization'),
+          req.headers.get('x-internal-api-key'),
+          req.redirect,
+        ])
+      ).toEqual([
         ['GET', '/api/platform/status', 'Bearer service-token', null, 'manual'],
         ['GET', '/api/platform/gateway-token', 'Bearer service-token', null, 'manual'],
         ['POST', '/api/platform/gmail-history-id', 'Bearer service-token', null, 'manual'],
       ]);
-      expect(controllerFetch).toHaveBeenCalledExactlyOnceWith('https://test-app.fly.dev/_kilo/gmail-pubsub', expect.objectContaining({ headers: expect.objectContaining({ authorization: 'Bearer instance-token' }) }));
+      expect(controllerFetch).toHaveBeenCalledExactlyOnceWith(
+        'https://test-app.fly.dev/_kilo/gmail-pubsub',
+        expect.objectContaining({
+          headers: expect.objectContaining({ authorization: 'Bearer instance-token' }),
+        })
+      );
       expect(msg.ack).toHaveBeenCalledOnce();
     });
 
@@ -735,18 +765,29 @@ describe('handleQueue', () => {
       const { getBundle, legacyGet } = useSts(env, 'unused-bundle-key');
       const mintTokens = vi.fn<NonNullable<AppEnv['STS']>['mintTokens']>(async ({ tokens }) => ({
         status: 'ok',
-        tokens: tokens.map(target => ({ ...target, status: 'denied', reason: 'scope_not_allowed' })),
+        tokens: tokens.map(target => ({
+          ...target,
+          status: 'denied',
+          reason: 'scope_not_allowed',
+        })),
       }));
       env.KILOCLAW_SENDER_AUTH = 'sts';
       env.STS = { getBundle, mintTokens };
-      const msg = createMockMessage({ userId: TEST_USER, pubSubBody: TEST_PUBSUB_BODY, messageId: TEST_MESSAGE_ID });
+      const msg = createMockMessage({
+        userId: TEST_USER,
+        pubSubBody: TEST_PUBSUB_BODY,
+        messageId: TEST_MESSAGE_ID,
+      });
 
       await handleQueue(createBatch([msg]), env);
 
       expect(kiloclawFetch).not.toHaveBeenCalled();
       expect(getBundle).not.toHaveBeenCalled();
       expect(legacyGet).not.toHaveBeenCalled();
-      expect(queueSend).toHaveBeenCalledExactlyOnceWith({ ...msg.body, attempt: 1 }, { delaySeconds: 60 });
+      expect(queueSend).toHaveBeenCalledExactlyOnceWith(
+        { ...msg.body, attempt: 1 },
+        { delaySeconds: 60 }
+      );
       expect(msg.ack).toHaveBeenCalledOnce();
     });
 

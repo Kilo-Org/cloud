@@ -20,6 +20,7 @@
     "@kilocode/db": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/service-token-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "drizzle-orm": "catalog:",
     "node-html-markdown": "2.0.0",

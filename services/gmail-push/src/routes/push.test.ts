@@ -230,37 +230,66 @@ describe('POST /push/user/:userId in production', () => {
     vi.restoreAllMocks();
   });
 
-  it.each([200, 401, 403, 503])('uses scoped STS for the OIDC lookup and preserves delivery on %i', async status => {
-    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
-    const { env, getBundle, legacyGet } = stsEnv('unused-bundle-key');
-    const mintTokens = vi.fn<NonNullable<AppEnv['STS']>['mintTokens']>(async ({ tokens }) => ({
-      status: 'ok',
-      tokens: tokens.map(target => ({ ...target, status: 'issued', token: 'service-token', jti: 'gmail-token', expiresAt: Math.floor(Date.now() / 1000) + 300 })),
-    }));
-    const kiloFetch = vi.fn(async (_request: Request) => Response.json({ gmailPushOidcEmail: TEST_SA_EMAIL }, { status }));
-    const { app, mockQueue } = createApp(kiloFetch, { ...env, STS: { getBundle, mintTokens }, KILOCLAW_SENDER_AUTH: 'sts' });
+  it.each([200, 401, 403, 503])(
+    'uses scoped STS for the OIDC lookup and preserves delivery on %i',
+    async status => {
+      mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
+      const { env, getBundle, legacyGet } = stsEnv('unused-bundle-key');
+      const mintTokens = vi.fn<NonNullable<AppEnv['STS']>['mintTokens']>(async ({ tokens }) => ({
+        status: 'ok',
+        tokens: tokens.map(target => ({
+          ...target,
+          status: 'issued',
+          token: 'service-token',
+          jti: 'gmail-token',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      }));
+      const kiloFetch = vi.fn(async (_request: Request) =>
+        Response.json({ gmailPushOidcEmail: TEST_SA_EMAIL }, { status })
+      );
+      const { app, mockQueue } = createApp(kiloFetch, {
+        ...env,
+        STS: { getBundle, mintTokens },
+        KILOCLAW_SENDER_AUTH: 'sts',
+      });
 
-    const response = await app.request(`/push/user/${TEST_USER}`, { method: 'POST', body: PUSH_BODY });
+      const response = await app.request(`/push/user/${TEST_USER}`, {
+        method: 'POST',
+        body: PUSH_BODY,
+      });
 
-    expect(response.status).toBe(status === 200 ? 200 : 503);
-    expect(mockQueue.send).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
-    expect(mintTokens).toHaveBeenCalledExactlyOnceWith({ tokens: [{ audience: 'kiloclaw', scope: 'kiloclaw:gmail.push' }] });
-    expect(getBundle).not.toHaveBeenCalled();
-    expect(legacyGet).not.toHaveBeenCalled();
-    const [[request]] = kiloFetch.mock.calls;
-    expect(request.method).toBe('GET');
-    expect(request.url).toBe(`https://kiloclaw/api/platform/gmail-oidc-email?userId=${TEST_USER}`);
-    expect(request.headers.get('authorization')).toBe('Bearer service-token');
-    expect(request.headers.has('x-internal-api-key')).toBe(false);
-    expect(request.headers.has('x-kilo-caller')).toBe(false);
-    expect(request.redirect).toBe('manual');
-  });
+      expect(response.status).toBe(status === 200 ? 200 : 503);
+      expect(mockQueue.send).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+      expect(mintTokens).toHaveBeenCalledExactlyOnceWith({
+        tokens: [{ audience: 'kiloclaw', scope: 'kiloclaw:gmail.push' }],
+      });
+      expect(getBundle).not.toHaveBeenCalled();
+      expect(legacyGet).not.toHaveBeenCalled();
+      const [[request]] = kiloFetch.mock.calls;
+      expect(request.method).toBe('GET');
+      expect(request.url).toBe(
+        `https://kiloclaw/api/platform/gmail-oidc-email?userId=${TEST_USER}`
+      );
+      expect(request.headers.get('authorization')).toBe('Bearer service-token');
+      expect(request.headers.has('x-internal-api-key')).toBe(false);
+      expect(request.headers.has('x-kilo-caller')).toBe(false);
+      expect(request.redirect).toBe('manual');
+    }
+  );
 
   it('asks Pub/Sub to redeliver without falling back when STS is not bound', async () => {
     const { env, legacyGet } = stsEnv('unused-bundle-key');
     const kiloFetch = vi.fn();
-    const { app, mockQueue } = createApp(kiloFetch, { ...env, STS: undefined, KILOCLAW_SENDER_AUTH: 'sts' });
-    const response = await app.request(`/push/user/${TEST_USER}`, { method: 'POST', body: PUSH_BODY });
+    const { app, mockQueue } = createApp(kiloFetch, {
+      ...env,
+      STS: undefined,
+      KILOCLAW_SENDER_AUTH: 'sts',
+    });
+    const response = await app.request(`/push/user/${TEST_USER}`, {
+      method: 'POST',
+      body: PUSH_BODY,
+    });
     expect(response.status).toBe(503);
     expect(legacyGet).not.toHaveBeenCalled();
     expect(kiloFetch).not.toHaveBeenCalled();

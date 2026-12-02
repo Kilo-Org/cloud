@@ -1,5 +1,6 @@
 import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { addMonths, format } from 'date-fns';
+import { STS_KILOCLAW_BILLING_LIFECYCLE } from '@kilocode/sts-contracts';
 import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
 
 import type { WorkerDb } from '@kilocode/db';
@@ -1062,11 +1063,7 @@ async function requestKiloClaw<T>(
   if (!mode) throw new Error('Invalid KiloClaw sender auth mode');
   const headers = new Headers({ 'content-type': 'application/json' });
   if (mode === 'sts') {
-    const result = await readStsToken(
-      env.STS,
-      { audience: 'kiloclaw', scope: 'kiloclaw:billing.lifecycle' },
-      context.ctx
-    );
+    const result = await readStsToken(env.STS, STS_KILOCLAW_BILLING_LIFECYCLE, context.ctx);
     if (result.kind !== 'token') throw new Error(`KiloClaw token unavailable: ${result.reason}`);
     headers.set('authorization', `Bearer ${result.token}`);
   } else {

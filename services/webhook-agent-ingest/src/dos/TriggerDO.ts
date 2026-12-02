@@ -855,6 +855,41 @@ export class TriggerDO extends DurableObject<Env> {
     return { success: true };
   }
 
+  async settleExecutionCallback(
+    requestId: string,
+    cloudAgentSessionId: string,
+    updates: {
+      process_status: 'success' | 'failed';
+      completed_at: string;
+      error_message?: string;
+    }
+  ): Promise<'settled' | 'already-completed' | 'missing' | 'session-mismatch'> {
+    const id = eq(requestsTable.id, requestId);
+    const updated = this.db
+      .update(requestsTable)
+      .set(updates)
+      .where(
+        and(
+          id,
+          eq(requestsTable.process_status, 'inprogress'),
+          eq(requestsTable.cloud_agent_session_id, cloudAgentSessionId)
+        )
+      )
+      .returning({ id: requestsTable.id })
+      .get();
+    if (updated) {
+      logger.info('Request updated', { requestId, updates });
+      return 'settled';
+    }
+    const row = this.db
+      .select({ status: requestsTable.process_status })
+      .from(requestsTable)
+      .where(id)
+      .get();
+    if (!row) return 'missing';
+    return row.status === 'inprogress' ? 'session-mismatch' : 'already-completed';
+  }
+
   /**
    * Fails a request for a delivery whose own claim (`claimDispatch`) did not confirm, in one
    * statement: only while the row is still `captured`, or is claimed by exactly `dispatch` (its

@@ -102,14 +102,16 @@ async function harness(
     ],
   ]);
   const secretGet = vi.fn(async () => CALLBACK_SECRET);
-  const updateRequest = vi.fn(async () => undefined);
+  const updateRequest = vi.fn(async (_requestId: string, _updates: unknown) => undefined);
   const hasLiveCallbackCapability = vi.fn();
   const stubFor = (doKey: string) => ({
-    getRequest: vi.fn(async () => ({
-      processStatus: 'inprogress',
-      cloudAgentSessionId: options.storedSessionId ?? CLOUD_AGENT_SESSION_ID,
-    })),
-    updateRequest,
+    async settleExecutionCallback(requestId: string, claimedSessionId: string, updates: unknown) {
+      if (claimedSessionId !== (options.storedSessionId ?? CLOUD_AGENT_SESSION_ID)) {
+        return 'session-mismatch';
+      }
+      await updateRequest(requestId, updates);
+      return 'settled';
+    },
     hasLiveCallbackCapability: hasLiveCallbackCapability.mockImplementation(
       async (requestId: string, presentedHash: string) => {
         const row = rows.get(`${doKey}|${requestId}`);

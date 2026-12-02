@@ -172,44 +172,32 @@ callbacks.post('/execution', async c => {
   const doId = c.env.TRIGGER_DO.idFromName(doKey);
   const stub = c.env.TRIGGER_DO.get(doId);
 
-  const request = await withDORetry(
-    () => stub,
-    doStub => doStub.getRequest(requestId),
-    'getRequest'
-  );
-
-  if (!request) {
-    logger.warn('Callback for non-existent request', { requestId, namespace, triggerId });
-    return c.json(resError('Request not found'), 404);
-  }
-
-  if (request.processStatus !== 'inprogress') {
-    logger.warn('Callback for request not in progress', {
-      requestId,
-      currentStatus: request.processStatus,
-    });
-    return c.json(resSuccess({ message: 'Request already completed' }));
-  }
-
-  if (request.cloudAgentSessionId !== payload.cloudAgentSessionId) {
-    logger.warn('Callback cloudAgentSessionId mismatch', {
-      requestId,
-      expectedSessionId: request.cloudAgentSessionId,
-      receivedSessionId: payload.cloudAgentSessionId,
-    });
-    return c.json(resError('Session ID mismatch'), 403);
-  }
-
-  await withDORetry(
+  const outcome = await withDORetry(
     () => stub,
     doStub =>
-      doStub.updateRequest(requestId, {
+      doStub.settleExecutionCallback(requestId, payload.cloudAgentSessionId, {
         process_status: payload.status === 'completed' ? 'success' : 'failed',
         completed_at: new Date().toISOString(),
         error_message: payload.failure?.message ?? payload.errorMessage,
       }),
-    'updateRequest'
+    'settleExecutionCallback'
   );
+
+  if (outcome === 'missing') {
+    logger.warn('Callback for non-existent request', { requestId, namespace, triggerId });
+    return c.json(resError('Request not found'), 404);
+  }
+  if (outcome === 'already-completed') {
+    logger.warn('Callback for request not in progress', { requestId });
+    return c.json(resSuccess({ message: 'Request already completed' }));
+  }
+  if (outcome === 'session-mismatch') {
+    logger.warn('Callback cloudAgentSessionId mismatch', {
+      requestId,
+      receivedSessionId: payload.cloudAgentSessionId,
+    });
+    return c.json(resError('Session ID mismatch'), 403);
+  }
 
   logger.info('Callback processed successfully', {
     requestId,

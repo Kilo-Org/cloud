@@ -530,7 +530,7 @@ describe('organization SSO router', () => {
           .mocked(runHeldSsoMutation)
           .mockImplementationOnce(input => db.transaction(input.apply));
         await caller.organizations.sso.deleteConfig({ organizationId: target.id });
-        await expect(readSsoDomain(target.id)).resolves.toBeNull();
+        await expect(readSsoDomains(target.id)).resolves.toEqual([]);
         expect(deleteOrganization).not.toHaveBeenCalled();
         await expect(readAdminActions(target.id)).resolves.toEqual([
           expect.objectContaining({ action: 'organization.sso.config.delete' }),
@@ -868,7 +868,7 @@ describe('held SSO provider plan', () => {
       planSsoAuthorityEffect({
         mode: 'policy',
         actor,
-        targetDomain: null,
+        targetDomains: [],
         durableProvider: 'org_old',
         observed: { id: 'org_new', connectionIds: ['conn_new'], verifiedDomains: [] },
       })
@@ -880,7 +880,7 @@ describe('held SSO provider plan', () => {
       planSsoAuthorityEffect({
         mode: 'delete',
         actor,
-        targetDomain: null,
+        targetDomains: [],
         durableProvider: 'org_gone',
         observed: null,
       })
@@ -903,7 +903,7 @@ describe('held SSO provider plan', () => {
       planSsoAuthorityEffect({
         mode: 'delete',
         actor,
-        targetDomain: null,
+        targetDomains: [],
         durableProvider: null,
         observed: null,
       })

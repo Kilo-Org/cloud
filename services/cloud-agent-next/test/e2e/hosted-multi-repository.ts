@@ -198,7 +198,12 @@ async function runHostedMultiRepository(
       label,
       signal =>
         fetchAllocation(
-          { surfaceUrl: fixture.workerUrl, bearerToken: auth.token, internalApiSecret, signal },
+          {
+            surfaceUrl: fixture.workerUrl,
+            getBearerToken: controlTokens.getToken,
+            internalApiSecret,
+            signal,
+          },
           sessionId
         ),
       REQUEST_MS

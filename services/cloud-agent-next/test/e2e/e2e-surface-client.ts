@@ -44,7 +44,7 @@ export type AllocationInspection = {
 
 export type SurfaceRequestOptions = {
   surfaceUrl: string;
-  bearerToken?: string;
+  getBearerToken: () => Promise<string>;
   /**
    * The e2e-scoped `INTERNAL_API_SECRET` presented as `x-internal-api-key`.
    * Every non-exempt surface route requires it in addition to the bearer; the
@@ -60,12 +60,10 @@ export type SurfaceRequestOptions = {
   signal?: AbortSignal;
 };
 
-function surfaceHeaders(options: SurfaceRequestOptions): Record<string, string> {
+async function surfaceHeaders(options: SurfaceRequestOptions): Promise<Record<string, string>> {
   return {
     ...workerAccessHeaders(options.surfaceUrl),
-    ...(options.bearerToken === undefined
-      ? {}
-      : { Authorization: `Bearer ${options.bearerToken}` }),
+    Authorization: `Bearer ${await options.getBearerToken()}`,
     'x-internal-api-key': options.internalApiSecret,
   };
 }
@@ -194,7 +192,7 @@ export async function fetchAllocation(
   cloudAgentSessionId: string
 ): Promise<AllocationInspection> {
   const response = await fetch(allocationUrl(options.surfaceUrl, cloudAgentSessionId), {
-    headers: surfaceHeaders(options),
+    headers: await surfaceHeaders(options),
     // An Access login redirect is a refusal, never a page to follow.
     redirect: 'manual',
     ...(options.signal ? { signal: options.signal } : {}),
@@ -260,7 +258,7 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
   async function mint(signal?: AbortSignal): Promise<{ token: string; callbackUrl: string }> {
     const response = await fetch(`${base}/__e2e/callbacks`, {
       method: 'POST',
-      headers: surfaceHeaders(options),
+      headers: await surfaceHeaders(options),
       redirect: 'manual',
       ...((signal ?? options.signal) ? { signal: signal ?? options.signal } : {}),
     });
@@ -277,7 +275,7 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
   async function records(token: string, signal?: AbortSignal): Promise<CallbackPayload[]> {
     const effective = signal ?? options.signal;
     const response = await fetch(`${base}/__e2e/callbacks/${encodeURIComponent(token)}`, {
-      headers: surfaceHeaders(options),
+      headers: await surfaceHeaders(options),
       redirect: 'manual',
       ...(effective ? { signal: effective } : {}),
     });
@@ -319,7 +317,7 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
             `${base}/__e2e/callbacks/${encodeURIComponent(minted.token)}`,
             {
               method: 'DELETE',
-              headers: surfaceHeaders(options),
+              headers: await surfaceHeaders(options),
               redirect: 'manual',
               signal: AbortSignal.timeout(CLOSE_TIMEOUT_MS),
             }
@@ -339,14 +337,12 @@ export function createHttpCallbacks(options: SurfaceRequestOptions): CallbackObs
  * over HTTP with a bearer token and no Docker fallback. It provides
  * `sessionSandbox`, `callbacks`, and the deployed-style HTTP auth boundary.
  */
-export function createLocalHttpScenarioEnvironment(options: {
-  surfaceUrl: string;
-  bearerToken?: string;
-  internalApiSecret: string;
-  /** Read from the Worker `.dev.vars` by the driver, not a second flag. */
-  credentialContainmentEnabled?: boolean;
-  expectedAllocation?: SandboxAllocation;
-}): ScenarioEnvironment {
+export function createLocalHttpScenarioEnvironment(
+  options: SurfaceRequestOptions & {
+    /** Read from the Worker `.dev.vars` by the driver, not a second flag. */
+    credentialContainmentEnabled?: boolean;
+  }
+): ScenarioEnvironment {
   return {
     profile: 'local-http',
     requireControlPlaneSession: true,

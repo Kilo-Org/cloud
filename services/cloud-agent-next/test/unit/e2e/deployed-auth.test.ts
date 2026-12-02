@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import type * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import jwt from 'jsonwebtoken';
@@ -9,7 +10,7 @@ import jwt from 'jsonwebtoken';
 const fsMocks = vi.hoisted(() => ({ readFileSync: vi.fn() }));
 
 vi.mock('node:fs', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:fs')>();
+  const actual = await importOriginal<typeof fs>();
   fsMocks.readFileSync.mockImplementation(actual.readFileSync);
   return { ...actual, readFileSync: fsMocks.readFileSync };
 });
@@ -234,7 +235,7 @@ describe('assertDeployedProfileEnv', () => {
     });
     const env: Record<string, string | undefined> = {
       WORKER_URL: 'https://worker.example.test',
-      E2E_BACKEND_URL: 'https://api.kilo.ai',
+      E2E_BACKEND_URL: 'https://backend.example.test',
       FAKE_LLM_URL: 'https://fake.example.test',
       E2E_AUTH_FILE: authFile,
       FAKE_LLM_ADMIN_TOKEN: ENV_ADMIN_TOKEN,
@@ -274,8 +275,20 @@ describe('assertDeployedProfileEnv', () => {
   it('refuses an http:// URL', () => {
     const { env } = deployedEnv({});
     expect(() =>
-      assertDeployedProfileEnv({ ...env, E2E_BACKEND_URL: 'http://api.kilo.ai' })
+      assertDeployedProfileEnv({ ...env, E2E_BACKEND_URL: 'http://backend.example.test' })
     ).toThrow(/E2E_BACKEND_URL/);
+  });
+
+  it.each([
+    'https://backend.example.test/not-an-origin',
+    'https://backend.example.test/?query=unexpected',
+    'https://backend.example.test/#fragment',
+    'https://name@backend.example.test',
+    'https://WORKER.example.test:443/',
+    'https://fake.example.test/',
+  ])('refuses a non-origin or a Worker origin as the backend: %s', backendUrl => {
+    const { env } = deployedEnv({ overrides: { E2E_BACKEND_URL: backendUrl } });
+    expect(() => assertDeployedProfileEnv(env)).toThrow(/E2E_BACKEND_URL/);
   });
 
   it('refuses an empty FAKE_LLM_ADMIN_TOKEN', () => {
@@ -444,7 +457,7 @@ describe('assertDeployedProfileEnv', () => {
     const envToken = ordinaryToken();
     const env: Record<string, string | undefined> = {
       WORKER_URL: 'https://worker.example.test',
-      E2E_BACKEND_URL: 'https://api.kilo.ai',
+      E2E_BACKEND_URL: 'https://backend.example.test',
       FAKE_LLM_URL: 'https://fake.example.test',
       FAKE_LLM_ADMIN_TOKEN: ENV_ADMIN_TOKEN,
       E2E_USER_TOKEN: envToken,
@@ -582,7 +595,7 @@ describe('bootstrapDeployedProfile', () => {
         e2eInternalApiSecret: FILE_INTERNAL_SECRET,
       });
       process.env.WORKER_URL = 'https://worker.example.test';
-      process.env.E2E_BACKEND_URL = 'https://api.kilo.ai';
+      process.env.E2E_BACKEND_URL = 'https://backend.example.test';
       process.env.FAKE_LLM_URL = fakeLlmUrl;
       process.env.E2E_AUTH_FILE = authFile;
       delete process.env.E2E_USER_TOKEN;
@@ -614,7 +627,7 @@ describe('bootstrapDeployedProfile', () => {
 
 describe('fetchStreamTicket', () => {
   const input = {
-    backendUrl: 'https://api.kilo.ai/',
+    backendUrl: 'https://backend.example.test/',
     token: 'ordinary-token',
     sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
   };
@@ -628,9 +641,12 @@ describe('fetchStreamTicket', () => {
     await expect(fetchStreamTicket(input)).resolves.toBe('fresh-ticket');
 
     const call = fetchMock.mock.calls[0];
-    expect(call?.[0]).toBe('https://api.kilo.ai/api/cloud-agent-next/sessions/stream-ticket');
+    expect(call?.[0]).toBe(
+      'https://backend.example.test/api/cloud-agent-next/sessions/stream-ticket'
+    );
     const init = call?.[1] as RequestInit;
     expect(init.method).toBe('POST');
+    expect(init.redirect).toBe('manual');
     expect(init.headers).toEqual({
       'Content-Type': 'application/json',
       Authorization: 'Bearer ordinary-token',
@@ -656,6 +672,14 @@ describe('fetchStreamTicket', () => {
         .mockResolvedValue(new Response(JSON.stringify({ expiresAt: 'soon' }), { status: 200 }))
     );
     await expect(fetchStreamTicket(input)).rejects.toThrow(/ticket/);
+  });
+
+  it('rejects a response that repeats the source credential as a ticket', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ ticket: input.token }))
+    );
+    await expect(fetchStreamTicket(input)).rejects.toThrow(/distinct ticket/);
   });
 
   it('fails as a timeout when the request stalls before the headers arrive', async () => {
@@ -714,23 +738,24 @@ describe('exchangeControlToken', () => {
   const later = () => new Date(Date.now() + 10 * 60_000).toISOString();
 
   it('exchanges the source bearer for a control token', async () => {
-    const fetchMock = vi.fn(async () =>
+    const fetchMock = vi.fn<typeof fetch>(async () =>
       Response.json({ token: 'control-token', expiresAt: later() })
     );
 
     const result = await exchangeControlToken({
       backendUrl,
       sourceToken: 'source-token',
-      fetchImpl: fetchMock as unknown as typeof fetch,
+      fetchImpl: fetchMock,
     });
 
     expect(result.token).toBe('control-token');
     expect(result.expiresAtMs).toBeGreaterThan(Date.now());
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe('https://api.example.test/api/cloud-agent-next/token');
-    expect((init as RequestInit).method).toBe('POST');
-    expect((init as RequestInit).body).toBe('{}');
-    expect((init as RequestInit).headers).toMatchObject({
+    expect(init?.method).toBe('POST');
+    expect(init?.redirect).toBe('manual');
+    expect(init?.body).toBe('{}');
+    expect(init?.headers).toMatchObject({
       Authorization: 'Bearer source-token',
       'Content-Type': 'application/json',
     });
@@ -747,13 +772,14 @@ describe('exchangeControlToken', () => {
         sourceToken: 'super-secret-source',
         fetchImpl: fetchMock as unknown as typeof fetch,
       })
-    ).rejects.toThrow('Control token exchange failed: 401 Unauthorized');
+    ).rejects.toThrow('Control token exchange failed: HTTP 401');
   });
 
   it('rejects a response without a usable token or expiry', async () => {
     for (const body of [
       {},
       { token: '', expiresAt: later() },
+      { token: 'source-token', expiresAt: later() },
       { token: 'control-token' },
       { token: 'control-token', expiresAt: 'not-a-date' },
       { token: 'control-token', expiresAt: new Date(Date.now() - 1000).toISOString() },
@@ -838,8 +864,6 @@ describe('createControlTokenProvider', () => {
       fetchImpl: fetchMock as unknown as typeof fetch,
     });
 
-    await expect(provider.getToken()).rejects.toThrow(
-      'Control token exchange failed: 503 Unavailable'
-    );
+    await expect(provider.getToken()).rejects.toThrow('Control token exchange failed: HTTP 503');
   });
 });

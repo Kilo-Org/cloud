@@ -100,6 +100,7 @@ const env = {
   ENVIRONMENT: 'development',
   INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
   UTS_BOT_WORK_GRANT_ACCEPT: 'true',
+  NEXTAUTH_SECRET: 'synthetic-intent-key',
   UTS_FEED: fixture.feed,
   KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:8811',
   SESSION_INGEST: { createSessionForCloudAgent: async () => undefined },
@@ -324,19 +325,26 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     active.failFirstIssue = true;
     const iat = Math.floor(Date.now() / 1000) - 25;
     const token = await launchToken({ iat });
+    const body = { ...prepareBody, envVars: { FEATURE: 'fixture-feature-value' } };
 
-    expect((await request('prepareSession', token, prepareBody)).status).toBe(503);
+    expect((await request('prepareSession', token, body)).status).toBe(503);
     const reserved = stored.get('bot_runtime_reservation');
     expect(reserved).toMatchObject({ sessionId, deadline: iat + 86_400 });
+    expect(JSON.stringify(reserved)).not.toContain('fixture-feature-value');
+    const changedEnvironment = await request('prepareSession', token, {
+      ...body,
+      envVars: { FEATURE: 'changed-feature-value' },
+    });
+    expect(changedEnvironment.status).toBe(403);
 
-    const prepared = await request('prepareSession', token, prepareBody);
-    const retried = await request('prepareSession', token, prepareBody);
+    const prepared = await request('prepareSession', token, body);
+    const retried = await request('prepareSession', token, body);
     expect(prepared.status).toBe(200);
     expect(retried.status).toBe(200);
     await expect(retried.json()).resolves.toEqual(await prepared.json());
     expect((await runtime.read())?.reservation).toEqual(reserved);
     expect(active.issues).toBe(2);
-    const changed = await request('prepareSession', token, { ...prepareBody, prompt: 'Different' });
+    const changed = await request('prepareSession', token, { ...body, prompt: 'Different' });
     expect(changed.status).toBe(403);
   });
 

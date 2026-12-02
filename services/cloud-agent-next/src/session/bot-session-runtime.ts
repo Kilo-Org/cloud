@@ -16,6 +16,7 @@ import {
 import type { Env } from '../types.js';
 import { sessionDoName } from '../session-identity.js';
 
+export const BOT_LAUNCH_CONSUMED_KEY = 'bot_launch_consumed';
 const RESERVATION = 'bot_runtime_reservation';
 const LEASE = 'bot_runtime_lease';
 const STOP = 'bot_runtime_stop';
@@ -80,11 +81,12 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
       ctx.id.name !== sessionDoName(reservation.binding.subject, reservation.sessionId)
     )
       return { kind: 'denied' };
-    const [saved, stop] = await Promise.all([
+    const [saved, stop, consumed] = await Promise.all([
       ctx.storage.get<unknown>(RESERVATION),
       ctx.storage.get(STOP),
+      ctx.storage.get(BOT_LAUNCH_CONSUMED_KEY),
     ]);
-    if (stop !== undefined) return { kind: 'denied' };
+    if (stop !== undefined || consumed !== undefined) return { kind: 'denied' };
     let lease: BotLease | undefined;
     if (saved !== undefined) {
       const current = botReservationSchema.safeParse(saved);

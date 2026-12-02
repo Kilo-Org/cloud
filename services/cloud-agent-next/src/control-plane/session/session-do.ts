@@ -43,6 +43,8 @@ import { readConversationSource } from './conversation-history.js';
 import {
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
+  createSessionForCloudAgentSchema,
+  type CreateSessionForCloudAgentParams,
   type CloudAgentChildSessionLineage,
   type CloudAgentWorktreeLocation,
 } from '@kilocode/session-ingest-contracts';
@@ -59,7 +61,10 @@ import { getSandboxProviderBinding } from '../../persistence/session-metadata.js
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { logger } from '../../logger.js';
 import type { BotGrantBinding, BotReservation } from '../../bot-work-grant.js';
-import { createBotSessionRuntime } from '../../session/bot-session-runtime.js';
+import {
+  BOT_LAUNCH_CONSUMED_KEY,
+  createBotSessionRuntime,
+} from '../../session/bot-session-runtime.js';
 import type { WrapperPty } from '../../terminal/types.js';
 import type { OperationResult } from '../../persistence/types.js';
 import {
@@ -1504,14 +1509,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * metadata so no caller has to. No message is admitted.
    */
   async registerSessionFromMetadata(
-    input: ControlPlaneSessionRegisterInput
+    input: ControlPlaneSessionRegisterInput,
+    botOwnership?: CreateSessionForCloudAgentParams
   ): Promise<ControlPlaneSessionRegisterResult> {
     await this.initialized;
-    return this.enqueue(() => this.registerSessionFromMetadataQueued(input));
+    return this.enqueue(() => this.registerSessionFromMetadataQueued(input, botOwnership));
   }
 
   private async registerSessionFromMetadataQueued(
-    input: ControlPlaneSessionRegisterInput
+    input: ControlPlaneSessionRegisterInput,
+    botOwnership: CreateSessionForCloudAgentParams | undefined
   ): Promise<ControlPlaneSessionRegisterResult> {
     const parsed = controlPlaneSessionRegisterInputSchema.safeParse(input);
     if (!parsed.success) {
@@ -1576,6 +1583,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (sealed.type === 'failure') {
       return { ...sealed.failure, rejectionReason: sealed.rejectionReason };
     }
+    const serialized = serializeSessionMetadata(metadata);
     if (metadata.auth.botRuntime) {
       const bot = await this.botRuntime.read();
       if (
@@ -1585,7 +1593,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         bot.reservation.binding.organizationId !== (metadata.identity.orgId ?? null) ||
         bot.reservation.kiloSessionId !== metadata.auth.kiloSessionId ||
         bot.reservation.initialMessageId !== metadata.initialMessage?.id ||
+        bot.reservation.deadline <= Date.now() / 1000 ||
         bot.lease.state !== 'active' ||
+        bot.lease.expiresAt <= Date.now() / 1000 ||
         bot.lease.token !== metadata.auth.kilocodeToken ||
         runtimeAuthorizationSeal !== undefined
       ) {
@@ -1594,18 +1604,42 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           rejectionReason: 'invalid_input',
         };
       }
+      const ownership = createSessionForCloudAgentSchema.safeParse(botOwnership);
+      if (
+        !ownership.success ||
+        ownership.data.sessionId !== metadata.auth.kiloSessionId ||
+        ownership.data.kiloUserId !== metadata.identity.userId ||
+        ownership.data.organizationId !== metadata.identity.orgId ||
+        ownership.data.cloudAgentSessionId !== this.sessionId ||
+        ownership.data.cloneFromKiloSessionId !== undefined ||
+        ownership.data.cloudAgentWorktreeId !== undefined
+      ) {
+        return {
+          ...createFailure('BAD_REQUEST', 'Invalid bot session ownership'),
+          rejectionReason: 'invalid_input',
+        };
+      }
+      const outcome = await this.env.SESSION_INGEST.createSessionForCloudAgent(ownership.data);
+      if (outcome.status !== 'ready') {
+        return {
+          ...createFailure('BAD_REQUEST', 'Bot session ownership was not accepted'),
+          rejectionReason: 'invalid_input',
+        };
+      }
     }
     // Finish seeding before metadata can make a registration retry return success.
     if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
     if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
-    await this.ctx.storage.put(REGISTRATION_KEY, registration);
+    await this.ctx.storage.put({
+      [REGISTRATION_KEY]: registration,
+      [SESSION_METADATA_KEY]: serialized,
+      ...(sealed.authorization === undefined
+        ? {}
+        : { [RUNTIME_AUTHORIZATION_KEY]: sealed.authorization }),
+    });
     this.registration = registration;
-    await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(metadata));
     this.metadata = metadata;
-    if (sealed.authorization !== undefined) {
-      await this.ctx.storage.put(RUNTIME_AUTHORIZATION_KEY, sealed.authorization);
-      this.runtimeAuthorization = sealed.authorization;
-    }
+    this.runtimeAuthorization = sealed.authorization;
     return { success: true };
   }
 
@@ -3737,9 +3771,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   async deleteSession(): Promise<void> {
     await this.initialized;
-    if (this.registration === null) return;
     await this.enqueue(async () => {
       if (this.registration === null) return;
+      if (this.metadata?.auth.botRuntime && !(await this.botRuntime.stop())) {
+        throw new Error('Bot runtime revocation unavailable');
+      }
       const peer = this.sandboxPeer();
       if (peer !== null) {
         const standalone =
@@ -3923,19 +3959,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * generation key is restored so a later instance runs the normal V2 init
    * rather than the old-plane wipe.
    *
-   * An issuer whose handle was accepted on a shared scope keeps a locator
-   * tombstone so the facade can still resolve that handle through a survivor;
-   * every other session keeps the original `deleteAll` wipe unchanged.
+   * Retain a locator for an accepted shared handle and a consumed-launch
+   * marker for a bot workspace; other sessions use the original wipe.
    */
   private async resetSessionStorage(): Promise<void> {
     const locator = await this.acceptedHandleLocatorForWipe();
+    const consumedBotLaunch = this.metadata?.auth.botRuntime === true;
     // A later flush must not write buffered text back into wiped storage.
     this.partText.clear();
-    if (locator === null) {
+    if (locator === null && !consumedBotLaunch) {
       await this.resetSessionStorageByDeleteAll();
       return;
     }
-    await this.resetSessionStorageWithLocator(locator);
+    await this.resetSessionStorageWithTombstones(locator, consumedBotLaunch);
   }
 
   private async resetSessionStorageByDeleteAll(): Promise<void> {
@@ -3946,20 +3982,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
-   * Tombstone-first transactional wipe: write the locator, delete the
-   * application tables through Drizzle, delete every other KV key, and restore
-   * the generation in one synchronous transaction. The schema and the
-   * `__drizzle_migrations` bookkeeping survive, so no re-migration is needed.
-   * A throw rolls the whole transaction back, leaving the live session intact.
-   * The alarm is cleared outside the transaction after the in-memory reset.
+   * Keep the deletion tombstones and wipe application state atomically.
    */
-  private async resetSessionStorageWithLocator(locator: WipeLocator): Promise<void> {
+  private async resetSessionStorageWithTombstones(
+    locator: WipeLocator | null,
+    consumedBotLaunch: boolean
+  ): Promise<void> {
     runTransactionalWipe({
       storage: this.ctx.storage,
-      locatorKey: WIPE_LOCATOR_KEY,
       generationKey: GENERATION_KEY,
       generation: GENERATION,
-      locator,
+      retained: {
+        ...(locator === null ? {} : { [WIPE_LOCATOR_KEY]: locator }),
+        ...(consumedBotLaunch ? { [BOT_LAUNCH_CONSUMED_KEY]: true } : {}),
+      },
       deleteApplicationTables: () => {
         this.db.delete(controlPlaneMessages).run();
         this.db.delete(events).run();

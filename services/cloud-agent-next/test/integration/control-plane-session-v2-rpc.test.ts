@@ -22,6 +22,8 @@ import type {
   StopResult,
 } from '../../src/sandbox-control/provider.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
+import { BOT_SESSION_ID } from '../../src/bot-work-grant.js';
+import { sessionDoName } from '../../src/session-identity.js';
 import { shouldCaptureCloudAgentException } from '../../src/sentry.js';
 import {
   parseSessionMetadata,
@@ -1242,9 +1244,9 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     }
   );
 
-  it('replays a prepared bot session without replacing its initial turn', async () => {
+  it('does not republish a prepared bot session when a delayed registration follows deletion', async () => {
     const sessionId = newSessionId();
-    const stub = sessions.getByName(sessionId);
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
     const registered = metadata({
       sessionId,
       kiloSessionId: kiloSessionId(),
@@ -1263,43 +1265,128 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       },
       sandboxSelection: { provider: 'cloudflare-containers' as const },
     };
-    await runInDurableObject(stub, async (_instance, state) => {
-      const now = Math.floor(Date.now() / 1000);
-      await state.storage.put('bot_runtime_reservation', {
-        binding: {
-          grantId: crypto.randomUUID(),
-          subject: USER_ID,
-          target: `installation:${crypto.randomUUID()}`,
-          organizationId: ORG_ID,
-          purpose: 'slack-bot',
-        },
-        sessionId,
-        deadline: now + 86_400,
-        kiloSessionId: registered.auth.kiloSessionId,
-        initialMessageId,
-        intentFingerprint: 'a'.repeat(64),
-      });
-      await state.storage.put('bot_runtime_lease', {
-        delegationId: crypto.randomUUID(),
-        token: registered.auth.kilocodeToken,
-        expiresAt: now + 300,
-        state: 'active',
-      });
-    });
-    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
-    await expect(stub.registerSessionFromMetadata(input)).resolves.toEqual({ success: true });
-    const changed = {
-      ...input,
-      metadata: {
-        ...input.metadata,
-        initialMessage: { ...input.metadata.initialMessage, id: messageId() },
-      },
+    const ownership = {
+      sessionId: registered.auth.kiloSessionId,
+      cloudAgentSessionId: sessionId,
+      kiloUserId: USER_ID,
+      organizationId: ORG_ID,
+      createdOnPlatform: 'slack',
     };
-    await expect(stub.registerSessionFromMetadata(changed)).resolves.toMatchObject({
-      success: false,
-      rejectionReason: 'intent_mismatch',
+    await runInDurableObject(stub, async (instance, state) => {
+      const { SESSION_INGEST, UTS_BOT_WORK_GRANT_ACCEPT } = instance.env;
+      const rows = new Set<string>();
+      const publish = vi.fn(async () => {
+        rows.add(ownership.sessionId);
+        return {
+          status: 'ready' as const,
+          clone: { sessionId: ownership.sessionId, copiedItemCount: 0 },
+        };
+      });
+      Object.assign(instance.env, {
+        UTS_BOT_WORK_GRANT_ACCEPT: 'true',
+        SESSION_INGEST: { createSessionForCloudAgent: publish },
+      });
+      instance.sandboxPeerFor = () => null;
+      try {
+        const now = Math.floor(Date.now() / 1000);
+        const reservation = {
+          binding: {
+            grantId: crypto.randomUUID(),
+            subject: USER_ID,
+            target: `installation:${crypto.randomUUID()}` as const,
+            organizationId: ORG_ID,
+            purpose: 'slack-bot' as const,
+          },
+          sessionId: BOT_SESSION_ID.parse(sessionId),
+          deadline: now + 86_400,
+          kiloSessionId: registered.auth.kiloSessionId,
+          initialMessageId,
+          intentFingerprint: 'a'.repeat(64),
+        };
+        await state.storage.put('bot_runtime_reservation', reservation);
+        await state.storage.put('bot_runtime_lease', {
+          delegationId: crypto.randomUUID(),
+          token: registered.auth.kilocodeToken,
+          expiresAt: now + 300,
+          state: 'active',
+        });
+
+        const unavailableMcp = {
+          ...input,
+          metadata: {
+            ...input.metadata,
+            profile: {
+              mcpServers: {
+                local: {
+                  type: 'local' as const,
+                  command: ['true'],
+                  environment: {
+                    KEY: {
+                      algorithm: 'rsa-aes-256-gcm' as const,
+                      version: 1 as const,
+                      encryptedData: 'fixture-data',
+                      encryptedDEK: 'fixture-dek',
+                    },
+                  },
+                },
+              },
+            },
+          },
+        };
+        await expect(
+          instance.registerSessionFromMetadata(unavailableMcp, ownership)
+        ).resolves.toMatchObject({
+          success: false,
+          error: expect.stringMatching(/decrypt/i),
+        });
+        expect(rows.size).toBe(0);
+
+        const pause = Promise.withResolvers<void>();
+        const late = pause.promise.then(() =>
+          instance.registerSessionFromMetadata(input, ownership)
+        );
+        const first = instance.registerSessionFromMetadata(input, ownership);
+        const concurrent = instance.registerSessionFromMetadata(input, ownership);
+        await expect(first).resolves.toEqual({ success: true });
+        await expect(concurrent).resolves.toEqual({ success: true });
+        expect(rows.has(ownership.sessionId)).toBe(true);
+        expect(publish).toHaveBeenCalledTimes(1);
+        const changed = {
+          ...input,
+          metadata: {
+            ...input.metadata,
+            initialMessage: { ...input.metadata.initialMessage, id: messageId() },
+          },
+        };
+        await expect(
+          instance.registerSessionFromMetadata(changed, ownership)
+        ).resolves.toMatchObject({
+          success: false,
+          rejectionReason: 'intent_mismatch',
+        });
+        expect((await instance.getMetadata())?.initialMessage).toEqual(
+          input.metadata.initialMessage
+        );
+
+        await state.storage.put('bot_runtime_stop', 'revoked');
+        await instance.deleteSession();
+        rows.delete(ownership.sessionId);
+        pause.resolve();
+        await expect(late).resolves.toMatchObject({ success: false });
+        await expect(instance.reserveBotRuntime(reservation, 'fixture-launch')).resolves.toEqual({
+          kind: 'denied',
+        });
+        expect(await instance.getMetadata()).toBeNull();
+        expect(rows.size).toBe(0);
+        expect(publish).toHaveBeenCalledTimes(1);
+        expect(await state.storage.get('bot_launch_consumed')).toBe(true);
+        expect(await state.storage.get('bot_runtime_reservation')).toBeUndefined();
+        expect(await state.storage.get('bot_runtime_lease')).toBeUndefined();
+        expect(await state.storage.get('bot_runtime_stop')).toBeUndefined();
+      } finally {
+        Object.assign(instance.env, { SESSION_INGEST, UTS_BOT_WORK_GRANT_ACCEPT });
+      }
     });
-    expect((await stub.getMetadata())?.initialMessage).toEqual(input.metadata.initialMessage);
   });
 
   it.each([false, true])('requires a durable bot Stop receipt (issued=%s)', async issued => {
@@ -1324,8 +1411,17 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       },
       sandboxSelection: { provider: 'cloudflare-containers' as const },
     };
+    const ownership = {
+      sessionId: registered.auth.kiloSessionId,
+      cloudAgentSessionId: sessionId,
+      kiloUserId: USER_ID,
+      organizationId: ORG_ID,
+      createdOnPlatform: 'slack',
+    };
     const stopRequest = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-      expect(String(url)).toBe(`${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`);
+      expect(url instanceof URL ? url.href : url).toBe(
+        `${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`
+      );
       expect(init?.method).toBe('POST');
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts');
       expect(init?.body).toBe(JSON.stringify({ delegation_id: delegationId }));
@@ -1333,7 +1429,17 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     });
     stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
     await runInDurableObject(stub, async (instance, state) => {
-      const { STS, ENVIRONMENT } = instance.env;
+      const { STS, ENVIRONMENT, SESSION_INGEST } = instance.env;
+      Object.assign(instance.env, {
+        SESSION_INGEST: {
+          async createSessionForCloudAgent() {
+            return {
+              status: 'ready',
+              clone: { sessionId: ownership.sessionId, copiedItemCount: 0 },
+            };
+          },
+        },
+      });
       instance.env.ENVIRONMENT = 'development';
       instance.env.STS = {
         async mintTokens() {
@@ -1376,7 +1482,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
             expiresAt: now + 300,
             state: 'active',
           });
-          await expect(instance.registerSessionFromMetadata(input)).resolves.toEqual({
+          await expect(instance.registerSessionFromMetadata(input, ownership)).resolves.toEqual({
             success: true,
           });
         }
@@ -1385,16 +1491,25 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({
             state: 'revoked',
           });
+          stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
+          await expect(instance.deleteSession()).rejects.toThrow(
+            'Bot runtime revocation unavailable'
+          );
+          expect((await instance.getMetadata())?.identity.sessionId).toBe(sessionId);
+          expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
+          expect(await state.storage.get('bot_launch_consumed')).toBeUndefined();
         }
         await expect(instance.stop()).resolves.toEqual({ interrupted: false });
         await expect(instance.stop()).resolves.toEqual({ interrupted: false });
-        await expect(instance.registerSessionFromMetadata(input)).resolves.toMatchObject({
-          success: false,
-          rejectionReason: 'invalid_input',
-        });
-        expect(stopRequest).toHaveBeenCalledTimes(2);
+        await expect(instance.registerSessionFromMetadata(input, ownership)).resolves.toMatchObject(
+          {
+            success: false,
+            rejectionReason: 'invalid_input',
+          }
+        );
+        expect(stopRequest).toHaveBeenCalledTimes(issued ? 3 : 2);
       } finally {
-        Object.assign(instance.env, { STS, ENVIRONMENT });
+        Object.assign(instance.env, { STS, ENVIRONMENT, SESSION_INGEST });
       }
     });
   });

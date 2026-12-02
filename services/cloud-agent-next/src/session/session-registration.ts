@@ -1168,7 +1168,7 @@ async function allocateNewSession(
   if (grant?.launch) {
     const { sessionId, deadline } = grant.launch;
     const modelId = dispatchedKilocodeModelId(input.agent.model);
-    if (initialTurn?.type !== 'prompt' || !modelId) throw botGrantDenied();
+    if (initialTurn?.type !== 'prompt' || !modelId || input.clone) throw botGrantDenied();
     await authorizeBotSession({
       env: ctx.env,
       ctx: ctx.executionCtx,
@@ -1177,13 +1177,35 @@ async function allocateNewSession(
       phase: 'prepare',
       modelId,
     });
-    const intentFingerprint = await sha256Hex(
-      canonicalJson([
-        await sessionCreateIntentFingerprint(input),
-        input.options?.callbackTarget ?? null,
-        input.initialTurn?.id ?? null,
-      ])
+    const secret = await readCloudAgentNextSecret(
+      ctx.env,
+      'NEXTAUTH_SECRET',
+      ctx.executionCtx
+    ).catch(() => undefined);
+    if (!secret) throw botDependencyUnavailable();
+    const encoder = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
     );
+    const mac = await crypto.subtle.sign(
+      'HMAC',
+      key,
+      encoder.encode(
+        canonicalJson([
+          'cloud-agent-next:bot-launch-intent:v1',
+          sessionId,
+          await sessionCreateIntentFingerprint(input),
+          input.options?.callbackTarget ?? null,
+          input.initialTurn?.id ?? null,
+          input.profile?.resolved?.envVars ?? input.profile?.overrides?.envVars ?? {},
+        ])
+      )
+    );
+    const intentFingerprint = Buffer.from(mac).toString('hex');
     const reservation = {
       binding: grant.binding,
       sessionId,
@@ -1395,22 +1417,24 @@ async function allocateNewSession(
     orgId: input.options?.kilocodeOrganizationId ?? '(personal)',
     sandboxId,
   });
-  logger.info('Creating new session ownership row');
 
   const cloneFromKiloSessionId = input.clone?.cloneFromKiloSessionId;
   let ingestResult: CreateSessionForCloudAgentResult | undefined;
   try {
-    ingestResult = await createIngestOwnershipRow(
-      ctx.env,
-      ownershipRequestForCreate(input, ctx, {
-        cloudAgentSessionId,
-        kiloSessionId,
-        sandboxId,
-        sandboxProvider,
-        generatedBranch,
-        ...(worktreeId ? { worktreeId } : {}),
-      })
-    );
+    if (!grant) {
+      logger.info('Creating new session ownership row');
+      ingestResult = await createIngestOwnershipRow(
+        ctx.env,
+        ownershipRequestForCreate(input, ctx, {
+          cloudAgentSessionId,
+          kiloSessionId,
+          sandboxId,
+          sandboxProvider,
+          generatedBranch,
+          ...(worktreeId ? { worktreeId } : {}),
+        })
+      );
+    }
   } catch (error) {
     await recordPostSetupFailure(() =>
       recordCloudAgentSessionFailure(
@@ -1787,7 +1811,8 @@ function buildSessionRegistrationCommand(
 async function registerControlPlaneSession(
   command: GroupedRegisterSessionInput,
   ctx: SessionRegistrationContext,
-  allocation: NewSessionAllocation
+  allocation: NewSessionAllocation,
+  botOwnership?: CreateSessionForCloudAgentParams
 ): Promise<{ success: true } | { success: false; error: string }> {
   let input: Awaited<ReturnType<typeof buildControlPlaneRegisterInput>>;
   try {
@@ -1801,7 +1826,10 @@ async function registerControlPlaneSession(
     { success: true } | { success: false; error: string }
   >(
     () => getSandboxSessionStub(ctx.env, ctx.userId, allocation.cloudAgentSessionId),
-    stub => stub.registerSessionFromMetadata(input),
+    stub =>
+      botOwnership === undefined
+        ? stub.registerSessionFromMetadata(input)
+        : stub.registerSessionFromMetadata(input, botOwnership),
     'registerSessionFromMetadata'
   );
   return result.success ? { success: true } : { success: false, error: result.error };
@@ -1827,7 +1855,8 @@ export async function registerNewSession(
     registerResult = await registerControlPlaneSession(
       buildSessionRegistrationCommand(input, ctx, allocation, options),
       ctx,
-      allocation
+      allocation,
+      ctx.botWorkGrant ? ownershipRequestForCreate(input, ctx, allocation) : undefined
     );
   } catch (error) {
     await recordPostSetupFailure(() =>

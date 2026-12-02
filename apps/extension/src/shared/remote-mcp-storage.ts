@@ -1,5 +1,6 @@
 /* eslint-disable max-lines */
 import { z } from 'zod';
+import { scopedStoreKey } from './account-scope';
 import type {
   RemoteMcpAuth,
   RemoteMcpCachedTool,

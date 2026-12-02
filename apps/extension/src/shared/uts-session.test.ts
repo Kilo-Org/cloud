@@ -207,8 +207,11 @@ describe('extension account session commitment', () => {
     await offline.arrived;
     controller.abort();
     offline.respond(tokenResponse(canonical));
-    await expect(signingIn).resolves.toStrictEqual({ kind: 'revocationPending' });
-    const pending = { kind: 'revoking', refreshToken: canonical } satisfies Parameters<
+    await expect(signingIn).resolves.toStrictEqual({
+      grantId: null,
+      kind: 'revocationPending',
+    });
+    const pending = { grantId: null, kind: 'revoking', refreshToken: canonical } satisfies Parameters<
       typeof writeSession
     >[1];
     expect(store.writeSession.mock.calls).toStrictEqual([['development', pending]]);

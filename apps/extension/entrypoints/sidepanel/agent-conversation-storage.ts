@@ -30,8 +30,9 @@ export type { StoredAgentConversation } from '@/src/shared/agent-conversation-ta
 const legacyConversationStorageKey = 'local:kiloAgentConversation';
 const conversationStorageKey = 'local:kiloAgentConversations';
 /* Both keys follow the panel's account, so a stale document writes only its own store. */
-const storedConversations = (): string => scopedStoreKey(conversationStorageKey);
-const storedLegacyConversations = (): string => scopedStoreKey(legacyConversationStorageKey);
+const conversationStoreKey = (): `local:${string}` => scopedStoreKey(conversationStorageKey);
+const legacyConversationStoreKey = (): `local:${string}` =>
+  scopedStoreKey(legacyConversationStorageKey);
 const conversationStoreQueryKey = ['side-panel', 'agent-conversations'] as const;
 
 // The retired page tools, mapped to the Playwright MCP tool that replaced each.
@@ -266,10 +267,10 @@ const loadStoredConversationStore = async (
   createDefaultEvents: () => AgentConversationEvent[]
 ): Promise<StoredAgentConversationStore> => {
   const storedConversations = normalizeStoredConversationStore(
-    await storage.getItem(storedConversations())
+    await storage.getItem(conversationStoreKey())
   );
   const legacyEvents = normalizeConversationEvents(
-    await storage.getItem(storedLegacyConversations())
+    await storage.getItem(legacyConversationStoreKey())
   );
 
   return normalizeStoredConversations({
@@ -303,8 +304,8 @@ export const useStoredAgentConversations = (
   }, [isSuccess, loadedStore]);
   useEffect(() => {
     if (isLoaded) {
-      void storage.setItem(storedConversations(), toPersistedConversationStore(store));
-      void storage.removeItem(storedLegacyConversations());
+      void storage.setItem(conversationStoreKey(), toPersistedConversationStore(store));
+      void storage.removeItem(legacyConversationStoreKey());
     }
   }, [isLoaded, store]);
   return [store, setStore, isLoaded];

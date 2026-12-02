@@ -624,6 +624,34 @@ export function UtsApp({
     [retireLegacy, runBarrier, target, update, withStoresLock]
   );
 
+  const run = useCallback(
+    (kind: Operation) => {
+      if (!mounted.current || operation.current !== null) {
+        return;
+      }
+      const capture = new AbortController();
+      operation.current = capture;
+      update({ kind });
+      void (async () => {
+        try {
+          const status = await operate(kind, target, capture.signal);
+          if (operation.current !== capture || capture.signal.aborted) {
+            return;
+          }
+          operation.current = null;
+          await commit(status);
+        } catch {
+          /* A failed transition releases the latch in `finally`; the panel keeps its state. */
+        } finally {
+          if (operation.current === capture) {
+            operation.current = null;
+          }
+        }
+      })();
+    },
+    [commit, target, update]
+  );
+
   /* Resume a durable transition before any panel may mount; only a successful read ends it. */
   const resume = useCallback((): void => {
     if (!mounted.current || operation.current !== null) {
@@ -662,34 +690,6 @@ export function UtsApp({
       }
     })();
   }, [run, runBarrier, update, withStoresLock]);
-
-  const run = useCallback(
-    (kind: Operation) => {
-      if (!mounted.current || operation.current !== null) {
-        return;
-      }
-      const capture = new AbortController();
-      operation.current = capture;
-      update({ kind });
-      void (async () => {
-        try {
-          const status = await operate(kind, target, capture.signal);
-          if (operation.current !== capture || capture.signal.aborted) {
-            return;
-          }
-          operation.current = null;
-          await commit(status);
-        } catch {
-          /* A failed transition releases the latch in `finally`; the panel keeps its state. */
-        } finally {
-          if (operation.current === capture) {
-            operation.current = null;
-          }
-        }
-      })();
-    },
-    [commit, target, update]
-  );
 
   /* Sign-out names the exact grant: an unidentified grant gets no action at all. */
   const signOut = useCallback(

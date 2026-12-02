@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clearAccountStorage, isolateAccountStorage } from './account-storage';
+import { clearAccountStorage, isolateAccountStorage, migrateAccountStorage } from './account-storage';
 import type { AccountStorageArea } from './account-storage';
 
 /* Mirrors WXT storage: `snapshot('local')` returns unprefixed keys, `removeItems` takes `local:` keys. */
@@ -55,7 +55,7 @@ describe('account storage on sign-out', () => {
       laterAccountKey: 'unlisted keys count as account data',
     });
 
-    await clearAccountStorage(storage);
+    await clearAccountStorage(storage, null);
 
     expect(Object.fromEntries(local)).toStrictEqual({
       kiloAccountCleanup: { grant: 'grant-1', mode: 'clear', reason: 'signout' },
@@ -90,5 +90,48 @@ describe('account storage on sign-out', () => {
       'kiloUnclaimed:user-0:old': { kept: true },
       'kiloUnclaimed:user-1:kiloAgentConversations': { conversations: [] },
     });
+  });
+
+  it('cleans one account’s scoped stores and leaves another account’s', async () => {
+    const { local, storage } = createLocalStorage({
+      'kiloAgentConversations:user-1': { conversations: ['old'] },
+      'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
+      'kiloAgentConversations:user-2': { conversations: ['kept'] },
+      'kiloRemoteMcpServers:user-2': { servers: [] },
+      kiloAgentDrafts: { unscoped: 'legacy' },
+    });
+
+    await clearAccountStorage(storage, 'user-1');
+
+    expect(Object.fromEntries(local)).toStrictEqual({
+      'kiloAgentConversations:user-2': { conversations: ['kept'] },
+      'kiloRemoteMcpServers:user-2': { servers: [] },
+    });
+  });
+
+  it('migrates unkeyed stores to the first admitted account exactly once', async () => {
+    const { local, storage } = createLocalStorage({
+      kiloAgentConversation: { events: [] },
+      kiloAgentConversations: { conversations: ['legacy'] },
+      kiloAgentDrafts: { 'conversation-1': 'half typed' },
+      kiloRemoteMcpServers: { servers: [] },
+    });
+
+    await migrateAccountStorage(storage, 'user-1');
+
+    expect(Object.fromEntries(local)).toStrictEqual({
+      'kiloAgentConversation:user-1': { events: [] },
+      'kiloAgentConversations:user-1': { conversations: ['legacy'] },
+      'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
+      'kiloRemoteMcpServers:user-1': { servers: [] },
+    });
+
+    await migrateAccountStorage(storage, 'user-2');
+    expect(Object.keys(local).sort()).toStrictEqual([
+      'kiloAgentConversation:user-1',
+      'kiloAgentConversations:user-1',
+      'kiloAgentDrafts:user-1',
+      'kiloRemoteMcpServers:user-1',
+    ]);
   });
 });

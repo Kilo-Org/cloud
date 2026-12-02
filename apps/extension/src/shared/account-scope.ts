@@ -22,11 +22,12 @@ export const setAccountScope = (subject: string | null): void => {
 export const accountScope = (): string | null => currentAccount;
 
 /** The key this document writes for one store: its own account's key once admitted. */
-export const scopedStoreKey = (key: AccountScopedStoreKey): string =>
+export const scopedStoreKey = (key: AccountScopedStoreKey): `local:${string}` =>
   currentAccount === null ? key : accountStoreKey(key, currentAccount);
 
 /** One exact account's key, for cleanup and migration. */
-export const accountStoreKey = (key: string, subject: string): string => `${key}:${subject}`;
+export const accountStoreKey = (key: string, subject: string): `local:${string}` =>
+  `${key}:${subject}`;
 
 /** The account a scoped key belongs to, or `null` for an unkeyed (legacy) key. */
 export const scopedKeyAccount = (key: string): string | null => {

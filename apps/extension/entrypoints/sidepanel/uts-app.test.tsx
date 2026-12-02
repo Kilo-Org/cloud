@@ -31,7 +31,7 @@ const opaqueToken = (): string => {
 
 const state = vi.hoisted(() => ({
   channel: undefined as EventTarget | undefined,
-  clearAccountScopedState: vi.fn<() => Promise<void>>(),
+  clearAccountScopedState: vi.fn<(queryClient?: unknown, subject?: string | null) => Promise<void>>(),
   clearStoredAuth: vi.fn<() => Promise<void>>(),
   failingRemovals: new Set<string>(),
   isolate: vi.fn<() => Promise<void>>(),
@@ -41,6 +41,7 @@ const state = vi.hoisted(() => ({
   session: undefined as unknown,
   signOutUts: vi.fn<(grant: string | null) => Promise<unknown>>(),
   storageValues: new Map<string, unknown>(),
+  stored: undefined as unknown,
 }));
 
 vi.mock('#imports', () => ({
@@ -68,7 +69,8 @@ vi.mock('@/src/shared/auth', () => ({
 }));
 
 vi.mock('./account-state', () => ({
-  clearAccountScopedState: () => state.clearAccountScopedState(),
+  clearAccountScopedState: (queryClient: unknown, subject: string | null) =>
+    state.clearAccountScopedState(queryClient, subject),
 }));
 
 vi.mock('@/src/shared/account-storage', () => ({
@@ -76,6 +78,7 @@ vi.mock('@/src/shared/account-storage', () => ({
 }));
 
 vi.mock('@/src/shared/uts-session-store', () => ({
+  readSession: async () => state.stored,
   sessionChanges: () => {
     state.channel ??= new EventTarget();
     return state.channel;
@@ -116,6 +119,13 @@ if (navigator.locks === undefined) {
   });
 }
 
+const activeRecord = (grantId: string) => ({
+  account: { grantId, subject: SUBJECT },
+  keys: {},
+  kind: 'active',
+  refreshToken: 'refresh-token',
+});
+
 const renderApp = (legacyDetected = false) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -142,6 +152,7 @@ beforeEach(() => {
   state.signOutUts.mockReset();
   state.signOutUts.mockResolvedValue({ kind: 'signedOut' });
   state.storageValues.clear();
+  state.stored = activeRecord(GRANT_1);
 });
 
 describe('UTS panel account lifecycle', () => {
@@ -160,6 +171,7 @@ describe('UTS panel account lifecycle', () => {
     await screen.findByText('signed in as synthetic@example.test');
     state.clearAccountScopedState.mockReturnValue(settled.promise);
     state.nextChecks = [signedIn(GRANT_2, 'other@example.test')];
+    state.stored = activeRecord(GRANT_2);
 
     state.channel?.dispatchEvent(new Event('message'));
 
@@ -269,6 +281,7 @@ describe('UTS panel account lifecycle', () => {
 
     first.unmount();
     state.session = { kind: 'signedOut' };
+    state.stored = undefined;
     renderApp();
 
     expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
@@ -384,6 +397,7 @@ describe('UTS panel account lifecycle', () => {
 
   it('fences a replayed isolation to the owner that started it', async () => {
     state.session = { kind: 'signedOut' };
+    state.stored = undefined;
     state.storageValues.set(
       'local:kiloAccountOwner',
       JSON.stringify({ grantId: GRANT_2, subject: SUBJECT })
@@ -422,5 +436,53 @@ describe('UTS panel account lifecycle', () => {
 
     expect(state.lockNames).toContain('kilo-account-stores');
     expect(state.lockNames.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('offers sign-out on a failed check only for the grant it can name', async () => {
+    state.nextChecks = [{ canSignOut: true, kind: 'unavailable' }];
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await screen.findByRole('button', { name: 'Sign in' });
+    expect(state.signOutUts.mock.calls).toStrictEqual([[GRANT_1]]);
+    const subjects = state.clearAccountScopedState.mock.calls.map(call => call[1]);
+    expect(subjects).toContain(SUBJECT);
+  });
+
+  it('withholds sign-out on a failed check when no grant can be named', async () => {
+    state.stored = undefined;
+    state.nextChecks = [{ canSignOut: true, kind: 'unavailable' }];
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Session check failed' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
+  });
+
+  it('drops an ended result for a grant another window already replaced', async () => {
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    state.stored = activeRecord(GRANT_2);
+    state.nextChecks = [{ kind: 'signedOut' }];
+
+    state.channel?.dispatchEvent(new Event('message'));
+
+    await waitFor(() => {
+      expect(state.nextChecks).toHaveLength(0);
+    });
+    expect(screen.getByText('signed in as synthetic@example.test')).toBeTruthy();
+    expect(state.clearAccountScopedState).not.toHaveBeenCalled();
+  });
+
+  it('retries a stored revoking record’s revocation without local cleanup', async () => {
+    state.session = { grantId: GRANT_1, kind: 'revocationPending' };
+    state.stored = { grantId: GRANT_1, kind: 'revoking', refreshToken: 'refresh-token' };
+    renderApp();
+
+    expect(await screen.findByRole('heading', { name: 'Sign-out not confirmed' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry sign-out' }));
+    await screen.findByRole('button', { name: 'Sign in' });
+    expect(state.signOutUts.mock.calls).toStrictEqual([[GRANT_1]]);
+    expect(state.clearAccountScopedState).not.toHaveBeenCalled();
   });
 });

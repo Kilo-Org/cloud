@@ -104,7 +104,7 @@ export const App = ({ onSessionEnded }: AppProps): JSX.Element => {
 
       if (result.status === 'invalid') {
         // Clear account data (conversations, drafts, and cached agents data) like sign-out; local-agent settings stay. Message returned below.
-        await clearAccountScopedState(queryClient);
+        await clearAccountScopedState(queryClient, null);
         return { message: 'Your session expired. Sign in again.', status: 'signedOut' };
       }
 
@@ -173,7 +173,7 @@ export const App = ({ onSessionEnded }: AppProps): JSX.Element => {
     void resetAnalyticsUser({ reason: 'explicit' });
     void (async (): Promise<void> => {
       try {
-        await clearAccountScopedState(queryClient);
+        await clearAccountScopedState(queryClient, null);
       } finally {
         queryClient.setQueryData(storedAuthQueryKey, undefined);
         if (storedAuth !== undefined) {

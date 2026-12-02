@@ -20,7 +20,7 @@ export interface CleanupIntent {
   readonly mode: 'clear' | 'isolate';
   readonly reason: CleanupReason;
   /** The account whose data this transition removes; `null` when it cannot be named. */
-  readonly subject?: string | null;
+  readonly subject?: string | null | undefined;
 }
 
 /**

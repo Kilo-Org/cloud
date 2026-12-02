@@ -657,6 +657,72 @@ jobs:
           echo "::error::Pass \`worker\` for a single deploy, or \`base_sha\` to detect changes, or \`worker_matrix\` to deploy a detected matrix; a call with none of them is a wiring error." >&2
           exit 1
 
+  # Pages-only: the sync has its own GitHub environment and STS workload, registered with no grant
+  # yet. A Pages deploy reads the four names without widening the general deploy token. Unset
+  # PAGES_SECRETS_SOURCE skips the job; the shell check below is case-sensitive.
+  sync-pages-secrets:
+    if: github.repository == 'Kilo-Org/cloud' && inputs.target_environment == 'production' && (inputs.worker == 'services/pages' || contains(inputs.worker_matrix, 'services/pages')) && vars.PAGES_SECRETS_SOURCE == 'sts'
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 15
+    environment: deploy-pages-dev
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        working-directory: services/pages
+        run: pnpm install --frozen-lockfile --filter '{.}...' --filter kilocode-monorepo
+
+      - name: Check Pages secret source
+        id: pages_source
+        env:
+          PAGES_SECRETS_SOURCE: ${{ vars.PAGES_SECRETS_SOURCE }}
+        run: |
+          if [ "${PAGES_SECRETS_SOURCE-}" != sts ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Get a deploy token from STS
+        id: sts
+        if: steps.pages_source.outputs.enabled == 'true'
+        env:
+          STS_ENVIRONMENT: production
+        run: bash scripts/ci/sts-deploy-token.sh mint
+
+      - name: Sync Pages Worker secrets from STS
+        if: steps.pages_source.outputs.enabled == 'true'
+        working-directory: services/pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          STS_URL: https://sts.kiloapps.io
+          PAGES_SECRETS_WORKLOAD: ci-deploy-pages-dev
+        run: node "$GITHUB_WORKSPACE/scripts/ci/pages-worker-secrets.mjs"
+
+      - name: Revoke the deploy token
+        if: always() && steps.sts.outputs.token_id != ''
+        env:
+          STS_ENVIRONMENT: production
+          TOKEN_ID: ${{ steps.sts.outputs.token_id }}
+        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
   deploy-changed:
     if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
@@ -1528,27 +1594,6 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
 
-      - name: Check Pages secret source
-        id: pages_source
-        if: inputs.worker == 'services/pages' && inputs.target_environment == 'production'
-        env:
-          PAGES_SECRETS_SOURCE: ${{ vars.PAGES_SECRETS_SOURCE }}
-        run: |
-          if [ "${PAGES_SECRETS_SOURCE-}" != sts ]; then
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
-
-      - name: Sync Pages Worker secrets from STS
-        if: steps.pages_source.outputs.enabled == 'true'
-        working-directory: services/pages
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          STS_URL: https://sts.kiloapps.io
-          PAGES_SECRETS_WORKLOAD: ci-deploy-cloud
-        run: node "$GITHUB_WORKSPACE/scripts/ci/pages-worker-secrets.mjs"
-
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy
       # applies, so a Worker that matches all three buys nothing from an upload:
@@ -1844,27 +1889,6 @@ jobs:
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
-
-      - name: Check Pages secret source
-        id: pages_source
-        if: matrix.worker == 'services/pages' && inputs.target_environment == 'production'
-        env:
-          PAGES_SECRETS_SOURCE: ${{ vars.PAGES_SECRETS_SOURCE }}
-        run: |
-          if [ "${PAGES_SECRETS_SOURCE-}" != sts ]; then
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
-
-      - name: Sync Pages Worker secrets from STS
-        if: steps.pages_source.outputs.enabled == 'true'
-        working-directory: services/pages
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          STS_URL: https://sts.kiloapps.io
-          PAGES_SECRETS_WORKLOAD: ci-deploy-cloud
-        run: node "$GITHUB_WORKSPACE/scripts/ci/pages-worker-secrets.mjs"
 
       # The deployed version is a function of the uploaded script, the config
       # beside it and the routes, custom domains and cron triggers the deploy

@@ -9,7 +9,7 @@ const values = Object.fromEntries(SECRET_NAMES.map((name, index) => [name, `fake
 function bundle(secrets, extra = {}) {
   return {
     status: 'ok',
-    workload: 'ci-deploy-cloud',
+    workload: 'ci-deploy-pages-dev',
     stale: false,
     missing: [],
     secrets: Object.fromEntries(
@@ -76,7 +76,7 @@ test('fetchBundle names missing keys and refuses stale, foreign or failed bundle
         stsUrl: STS,
         fetchImpl: fake.fetchImpl,
       }),
-      /no usable ci-deploy-cloud bundle/
+      /no usable ci-deploy-pages-dev bundle/
     );
   }
 });
@@ -88,7 +88,10 @@ test('runBulk sends the values on stdin, keeps them out of the environment and w
     env: { ...values, CLOUDFLARE_API_TOKEN: 'token', GITHUB_OUTPUT: '/tmp/output' },
     spawnImpl: (command, args, options) => {
       captured = { command, args, options };
-      return { status: 0 };
+      return {
+        status: 0,
+        stdout: 'Finished processing secrets file:\n✨ 4 secrets successfully created\n',
+      };
     },
   });
   assert.deepEqual(names, SECRET_NAMES);
@@ -98,8 +101,35 @@ test('runBulk sends the values on stdin, keeps them out of the environment and w
   assert.equal(captured.options.stdio[0], 'pipe');
   assert.equal(captured.options.env.CLOUDFLARE_API_TOKEN, 'token');
   assert.equal(captured.options.env.WRANGLER_LOG, 'none');
+  assert.equal(captured.options.env.WRANGLER_WRITE_LOGS, 'false');
+  assert.equal(captured.options.env.WRANGLER_LOG_SANITIZE, 'true');
   assert.equal(captured.options.env.GITHUB_OUTPUT, '/tmp/output');
   for (const name of SECRET_NAMES) assert.equal(captured.options.env[name], undefined);
+});
+
+test('runBulk fails without a positive bulk-completion receipt, even on exit 0', () => {
+  const receipt = 'Finished processing secrets file:\n✨ 4 secrets successfully created\n';
+  for (const [status, stdout] of [
+    [0, ''],
+    [0, 'Finished processing secrets file:\n'],
+    [0, '✨ 4 secrets successfully created\n'],
+    [1, receipt],
+  ]) {
+    assert.throws(
+      () => runBulk(values, { spawnImpl: () => ({ status, stdout }) }),
+      /wrangler secret bulk (?:exited 1|returned no completion receipt)/
+    );
+  }
+});
+
+test('runBulk accepts an idempotent no-op only with the finished receipt', () => {
+  const names = runBulk(values, {
+    spawnImpl: () => ({
+      status: 0,
+      stdout: 'Finished processing secrets file:\nNo secrets were created or deleted\n',
+    }),
+  });
+  assert.deepEqual(names, SECRET_NAMES);
 });
 
 test('main prints names only and leaves GITHUB_OUTPUT untouched', async () => {
@@ -121,7 +151,10 @@ test('main prints names only and leaves GITHUB_OUTPUT untouched', async () => {
         GITHUB_OUTPUT: outputPath,
       },
       fetchImpl: fake.fetchImpl,
-      spawnImpl: () => ({ status: 0 }),
+      spawnImpl: () => ({
+        status: 0,
+        stdout: 'Finished processing secrets file:\n✨ 4 secrets successfully created\n',
+      }),
     });
     assert.deepEqual(names, SECRET_NAMES);
   } finally {

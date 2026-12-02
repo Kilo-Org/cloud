@@ -15,8 +15,12 @@ export const SECRET_NAMES = Object.freeze([
 ]);
 
 const STS_ORIGINS = new Set(['https://sts.kiloapps.io', 'https://sts-staging.kiloapps.io']);
-const DEFAULT_WORKLOAD = 'ci-deploy-cloud';
+const DEFAULT_WORKLOAD = 'ci-deploy-pages-dev';
 const OIDC_TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+// Wrangler prints these after a finished bulk upload. Require both; an exit 0 with no receipt is
+// a failure, and the captured output itself is never printed.
+const BULK_FINISHED = /Finished processing secrets file:/;
+const BULK_OUTCOME = /(?:secrets? successfully created|No secrets were created or deleted)/;
 
 function requireString(value, label) {
   if (typeof value !== 'string' || value.length === 0) throw new Error(`${label} is missing`);
@@ -92,13 +96,20 @@ export async function fetchBundle({
 
 /**
  * Sends the four values to `wrangler secret bulk` on stdin. Both outputs are captured so Wrangler
- * cannot echo a value into the job log; a failure is reported by exit code only.
+ * cannot echo a value into the job log. An exit 0 without the completion receipt fails; a failure
+ * is reported by exit code only.
  */
 export function runBulk(
   secrets,
   { spawnImpl = spawnSync, cwd = process.cwd(), env = process.env } = {}
 ) {
-  const childEnv = { ...env, WRANGLER_LOG: 'none', WRANGLER_SEND_METRICS: 'false' };
+  const childEnv = {
+    ...env,
+    WRANGLER_LOG: 'none',
+    WRANGLER_WRITE_LOGS: 'false',
+    WRANGLER_LOG_SANITIZE: 'true',
+    WRANGLER_SEND_METRICS: 'false',
+  };
   for (const name of SECRET_NAMES) delete childEnv[name];
   const result = spawnImpl(path.join(cwd, 'node_modules', '.bin', 'wrangler'), ['secret', 'bulk'], {
     cwd,
@@ -109,6 +120,10 @@ export function runBulk(
   });
   if (result.error) throw new Error('wrangler could not start');
   if (result.status !== 0) throw new Error(`wrangler secret bulk exited ${result.status}`);
+  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  if (!BULK_FINISHED.test(output) || !BULK_OUTCOME.test(output)) {
+    throw new Error('wrangler secret bulk returned no completion receipt');
+  }
   return SECRET_NAMES;
 }
 

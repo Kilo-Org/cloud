@@ -4007,8 +4007,6 @@ const STS_ONLY_STEPS = new Set([
   'Get temporary R2 credentials',
   'Revoke the runtime token',
   'Inherit Secrets Store bindings',
-  'Check Pages secret source',
-  'Sync Pages Worker secrets from STS',
   'Revoke the deploy token',
 ]);
 const STORED_DEPLOY_SECRET = /secrets\.(CLOUDFLARE_API_TOKEN|CLOUD_AGENT_RUNTIME_R2_)/;
@@ -4365,7 +4363,8 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       const sts = twins.some(([twinFile, twinId]) => twinFile === file && twinId === id);
       const pinned = file === workers && id === 'deploy-pinned-version';
       const bundleReader =
-        (file === workers && id === 'upload-cloud-agent-sentry') ||
+        (file === workers &&
+          (id === 'upload-cloud-agent-sentry' || id === 'sync-pages-secrets')) ||
         (file === mcpCatalog && id === 'catalog-merge');
       assert.equal(
         job.permissions?.['id-token'],

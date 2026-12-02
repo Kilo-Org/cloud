@@ -240,15 +240,14 @@ No secret is in this repository.
 | `PAGES_KILO_EXCHANGE_SECRET` | Worker secret on `pages-dev` | Sign-in handoff with the web app |
 | `PAGES_DEV_AUTH_SECRET` | The web app's Vercel environment (`pnpm web:env set`) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
 
-`wrangler deploy` keeps the secrets already on the Worker. On the STS deploy path (the `-sts`
-deploy job), when the repository variable `PAGES_SECRETS_SOURCE` is exactly `sts` and the target
-is production, one step reads the four secrets from the `ci-deploy-cloud` STS bundle and sends them
-to `wrangler secret bulk` on stdin; nothing is written to a file or a step output. A failed read
-or write stops the job before the upload. Left unset, or on the legacy-token path, the job neither
-reads nor writes them and keeps the bindings already on the Worker. The four names are on the
-`ci-deploy-cloud` policy, but their values are not in Infisical yet, so do not set the variable
-before they are placed under `/ci/ci-deploy-cloud` (or `/shared`). Set or rotate one by hand with
-`wrangler secret put NAME --name pages-dev`.
+`wrangler deploy` keeps the secrets already on the Worker. A separate Pages-only job,
+`sync-pages-secrets` (GitHub environment `deploy-pages-dev`), reads the four secrets from the
+`ci-deploy-pages-dev` STS bundle and sends them to `wrangler secret bulk` on stdin when the
+repository variable `PAGES_SECRETS_SOURCE` is exactly `sts`; nothing is written to a file or a step
+output. A failed read, a failed write or a missing completion receipt fails that job. Left unset,
+the job is skipped and the Worker keeps its current bindings. Both the policy grant and the four
+Infisical rows must land before the variable is set; with either missing, the job fails before it
+writes anything. Set or rotate one by hand with `wrangler secret put NAME --name pages-dev`.
 
 To rotate the exchange secret, set a new value in both places. Until both
 match, sign-in fails and nothing else changes.

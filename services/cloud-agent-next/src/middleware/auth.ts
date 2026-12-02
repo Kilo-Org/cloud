@@ -2,7 +2,11 @@ import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
-import { createUtsUserGate, type UserBearerEnv } from '@kilocode/worker-uts-auth';
+import {
+  createUtsUserGate,
+  type UserBearerEnv,
+  type UtsUserRoute,
+} from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';

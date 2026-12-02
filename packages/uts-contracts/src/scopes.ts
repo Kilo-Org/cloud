@@ -69,9 +69,9 @@ export type UtsScopeEntry = {
    * How a token for it is minted. `grant`: from an authorization code, a refresh or a device
    * grant. `token_exchange`: only by the RFC 8693 broker exchange at `/token`, as a delegated token
    * whose `act` names the calling workload (design 5.9); `/authorize` and every grant mint refuse
-   * such a scope.
+   * such a scope. `bot_mint`: only through the STS-authenticated bot policy, never OAuth.
    */
-  issuance: 'grant' | 'token_exchange';
+  issuance: 'grant' | 'token_exchange' | 'bot_mint';
   /**
    * The `token_exchange` scopes that a token for this scope may be exchanged for. A consent to this
    * scope covers them: the consent row stores only this scope, and the exchange derives the
@@ -134,6 +134,11 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
  * or billing data. Minted only by the broker exchange, with `act` naming Kilo MCP.
  */
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
+/**
+ * The web app's Kilo Chat credential: the browser session mints it for the Kilo Chat service
+ * origin, and that service takes it on every chat read and write.
+ */
+export const KILO_CHAT_USE_SCOPE = 'kilo-chat:chat.use';
 /** Use the tools of the `pages-dev` deployment, the first-party Pages service. */
 export const PAGES_DEV_TOOLS_USE_SCOPE = 'pages-dev:tools.use';
 /**
@@ -152,6 +157,9 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
  * expansion is carried.
  */
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
+
+export const KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE = 'kilo-gateway:benchmark-catalog.read';
+export const KILO_API_BENCHMARK_CATALOG_SCOPE = 'kilo-api:benchmark-catalog.read';
 
 /** Scopes that change credentials. No PAT or bot key may carry one, so a PAT never makes a PAT. */
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
@@ -216,7 +224,16 @@ function firstPartyScope(
   };
 }
 
+function benchmarkCatalogScope(audience: string): UtsScopeEntry {
+  return {
+    ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: ['owner', 'member'] }),
+    issuance: 'bot_mint',
+  };
+}
+
 export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
+  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_GATEWAY_AUDIENCE),
+  [KILO_API_BENCHMARK_CATALOG_SCOPE]: benchmarkCatalogScope(KILO_API_AUDIENCE),
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // The routes check that the caller is an owner or admin of the organization in the path.
   [UTS_BOT_KEYS_MANAGE_SCOPE]: ACCOUNT_API,
@@ -334,7 +351,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
   }),
   // One chat credential serves the client's reads and writes.
-  'kilo-chat:chat.use': firstPartyScope('kilo-chat', [BFF], { requiresSession: true }),
+  [KILO_CHAT_USE_SCOPE]: firstPartyScope('kilo-chat', [BFF], { requiresSession: true }),
   // Pages (design 5.9): the `pages-dev` deployment's tools, for the web app's Pages exchange only.
   [PAGES_DEV_TOOLS_USE_SCOPE]: firstPartyScope('pages-dev', [BFF], {
     requiresSession: true,

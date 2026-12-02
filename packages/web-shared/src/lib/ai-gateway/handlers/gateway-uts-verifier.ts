@@ -81,7 +81,15 @@ export async function verifyGatewayUtsBearer(authorization: string, clientAddres
   // lifetime claim, so the client allow-list and lifetime bound below describe only a signed grant.
   // The same rule holds for it: this scope adds no organization, and the account check that follows
   // admits one only through the app's current effective membership.
-  if (result.caller.kind === 'pat') {
+  if (result.credential === 'pat') {
+    if (result.caller.kind !== 'pat') {
+      return {
+        kind: 'refused',
+        status: 401,
+        error: 'invalid_token',
+        reason: 'caller_kind',
+      } as const;
+    }
     if (result.caller.org !== null) {
       return {
         kind: 'refused',

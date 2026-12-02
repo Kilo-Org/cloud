@@ -182,6 +182,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'auto-routing-benchmark',
   'kilo-chat',
   'uts',
+  'uts-feed',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -210,6 +211,7 @@ const WEB_PRODUCTION_SCOPES = [
   'kilo-chat:messages.post-as-user',
   'uts:accounts.import',
   'uts:accounts.read',
+  'uts-feed:revocation.read',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production: Bouncer, then its C1 calls. */
@@ -1384,6 +1386,17 @@ secrets: [APP_TWO_SECRET]
     expect(policyFor('staging', 'ai-gateway')?.audiences).not.toContain('uts-feed');
     expect(policyFor('production', 'ai-gateway')?.audiences).not.toContain('uts-feed');
   });
+
+  it.each(['staging', 'production'] as const)(
+    'holds the UTS feed read to web alone in %s',
+    environment => {
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes('uts-feed:revocation.read'))
+        .map(policy => policy.workload);
+      expect(holders).toEqual(['web']);
+    }
+  );
 });
 
 describe('dual-accept grants of the shipped policies', () => {

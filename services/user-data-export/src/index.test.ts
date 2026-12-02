@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import {
   STS_ISSUERS,
@@ -7,7 +7,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import type { BundleBinding } from '@kilocode/secrets-client';
-import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 import { USER_DATA_EXPORT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { ExportEnv } from './worker';
@@ -181,6 +181,12 @@ describe('dispatch authorization', () => {
 });
 
 describe('export service and user credentials', () => {
+  // The isolate's verifier keeps the first feed binding it sees.
+  let uts: UtsFixture;
+  beforeAll(async () => {
+    uts = await createUtsFixture();
+  });
+
   afterEach(() => {
     claimOutboxGeneration.mockReset();
     releaseOutboxClaim.mockReset();
@@ -405,7 +411,6 @@ describe('export service and user credentials', () => {
 
   it('dispatches only for the signed UTS owner of a personal export', async () => {
     const { send, webDispatch, legacyRead, dispatchTarget } = await fixture();
-    const uts = await createUtsFixture();
     const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
     const message = { version: 1, operation: 'generate', exportId, generation: 0 };
     const enqueue = vi.fn().mockResolvedValue(undefined);
@@ -468,7 +473,6 @@ describe('export service and user credentials', () => {
 
   it('refuses a UTS dispatch whose signed target names another generation before any state read', async () => {
     const { send, webDispatch, dispatchTarget } = await fixture();
-    const uts = await createUtsFixture();
     const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
     const now = Math.floor(Date.now() / 1000);
     const bearer = await uts.mint({
@@ -501,17 +505,24 @@ describe('export service and user credentials', () => {
         headers: { [EXPORT_DISPATCH_TARGET_HEADER]: fixed },
       });
       expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBeNull();
     }
     expect(claimOutboxGeneration).not.toHaveBeenCalled();
 
     // The same proof for the generation it names is admitted, so the refusal is the target.
+    claimOutboxGeneration.mockResolvedValue(false);
     const matched = await send('dispatch', 'sts-only', webDispatch, bearer, {
       body: { version: 1, operation: 'generate', exportId, generation: 4 },
       env,
       headers: { [EXPORT_DISPATCH_TARGET_HEADER]: fixed },
     });
-    expect(matched.status).not.toBe(401);
-    expect(claimOutboxGeneration).toHaveBeenCalledOnce();
+    expect(matched.status).toBe(404);
+    expect(claimOutboxGeneration).toHaveBeenCalledExactlyOnceWith({
+      exportId,
+      generation: 4,
+      operation: 'generate',
+      caller: { kind: 'user', kiloUserId: 'uts-owner', personalOnly: true },
+    });
   });
 
   it('signs only for the export owner under the same signed Web download proof', async () => {

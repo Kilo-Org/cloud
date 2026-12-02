@@ -555,11 +555,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             throw new MobileUtsError('superseded');
           }
         };
-        await store.persistReconnectedMobileGrant(
-          candidate,
-          userId,
-          assertVerifiedIncumbent
-        );
+        await store.persistReconnectedMobileGrant(candidate, userId, assertVerifiedIncumbent);
         transition.committed = true;
         bumpAuthEpoch();
         beginAuthenticatedOwner();

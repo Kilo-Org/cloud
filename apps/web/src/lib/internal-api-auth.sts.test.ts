@@ -22,6 +22,7 @@ import { POST as recordUsage } from '@/app/api/internal/usage/record/route';
 import { POST as recordEnkryptUsage } from '@/app/api/internal/enkrypt-usage/record/route';
 import { POST as recordExaUsage } from '@/app/api/internal/exa-usage/record/route';
 import { POST as securityNotification } from '@/app/api/internal/security-agent/notifications/route';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { POST as reviewStatus } from '@/app/api/internal/code-review-status/[reviewId]/route';
 import { GET as internalResourceMetadata } from '@/app/.well-known/oauth-protected-resource/api/internal/route';
 import { GET as utsResourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
@@ -302,12 +303,14 @@ describe('code review callbacks', () => {
       [review, attempt, undefined, 401],
       [review, attempt, 'a'.repeat(64), 401],
       ['e29acaa5-869c-4482-b883-1fb27d315645', attempt, proof, 401],
+      [review, attempt, proof, 503],
       [review, attempt, proof, 400],
     ] as const) {
       const url = new URL(`/api/internal/code-review-status/${reviewId}`, ORIGIN);
       if (attemptId !== undefined) url.searchParams.set('attemptId', attemptId);
       const callbackHeaders = new Headers(headers);
       if (attemptProof) callbackHeaders.set('X-Code-Review-Attempt-Proof', attemptProof);
+      if (status === 503) jest.mocked(readServerSecret).mockRejectedValueOnce(new Error('offline'));
       const req = new NextRequest(url, { method: 'POST', headers: callbackHeaders, body: '{}' });
       const response = await reviewStatus(req, { params: Promise.resolve({ reviewId }) });
       expect(response.status).toBe(status);

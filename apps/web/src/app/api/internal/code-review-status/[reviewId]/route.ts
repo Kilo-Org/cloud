@@ -1190,11 +1190,18 @@ export async function POST(
     if (admission instanceof NextResponse) return admission;
     if (admission.credential === 'sts') {
       const token = req.headers.get('X-Code-Review-Attempt-Proof');
-      const secret = token ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => '') : '';
       if (
+        !token ||
         !z.uuid().safeParse(reviewId).success ||
-        !z.uuidv4().safeParse(callbackAttemptId).success ||
-        !secret ||
+        !z.uuidv4().safeParse(callbackAttemptId).success
+      ) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      const secret = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => null);
+      if (!secret) {
+        return NextResponse.json({ error: 'Service temporarily unavailable' }, { status: 503 });
+      }
+      if (
         !(await verifyCallbackToken({
           token,
           secret,

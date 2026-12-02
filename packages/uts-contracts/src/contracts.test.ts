@@ -608,7 +608,7 @@ describe('revocation feed shapes', () => {
     expect(UTS_FEED_AUDIENCE).toBe('uts-feed');
     expect(UTS_FEED_READ_SCOPE).toBe('uts-feed:revocation.read');
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
-      production: ['ai-gateway'],
+      production: ['web', 'ai-gateway'],
       staging: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
     });

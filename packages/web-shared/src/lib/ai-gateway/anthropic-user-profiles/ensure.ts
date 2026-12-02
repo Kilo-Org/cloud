@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
@@ -61,6 +61,26 @@ function liveRootOrganization(organizationId: string) {
   );
 }
 
+/** An eligible child appeared below a held id, so the lock order has to restart. */
+class HierarchyLockOrderChanged extends Error {}
+
+const HIERARCHY_LOCK_ATTEMPTS = 5;
+
+/** A deadlock victim or a restarted order both leave nothing written. */
+function canRetryHierarchyLock(error: unknown): boolean {
+  if (error instanceof HierarchyLockOrderChanged) return true;
+  // Drizzle wraps the driver error in a `DrizzleQueryError`, so the SQLSTATE
+  // can sit anywhere in the cause chain.
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth++) {
+    if (current === null || typeof current !== 'object') return false;
+    const candidate = current as { code?: unknown; cause?: unknown };
+    if (candidate.code === '40P01' || candidate.code === '40001') return true;
+    current = candidate.cause;
+  }
+  return false;
+}
+
 async function ensureRootOrganizationProfile(rootOrganizationId: string): Promise<string | null> {
   const [root] = await db
     .select({
@@ -71,40 +91,114 @@ async function ensureRootOrganizationProfile(rootOrganizationId: string): Promis
     .from(organizations)
     .where(liveRootOrganization(rootOrganizationId));
   if (!root) return null;
-  if (root.profileId) return root.profileId;
-  const created = await createAnthropicUserProfile({
-    kind: 'organization',
-    organizationId: rootOrganizationId,
-    name: root.name,
-    createdAt: root.createdAt,
-  });
-  // Publishing and sharing commit together. `setParent` and sub-organization
-  // creation read the parent's profile under a share lock, which this row
-  // update waits for or blocks, so a sub-organization attached meanwhile either
-  // copies this profile or is in the share below. The recheck that the row is
-  // still a live root keeps an organization attached during the create from
-  // getting a profile of its own.
-  return await db.transaction(async tx => {
-    const [stored] = await tx
-      .update(organizations)
-      .set({ anthropic_user_profile_id: created })
-      .where(
-        and(
-          liveRootOrganization(rootOrganizationId),
-          isNull(organizations.anthropic_user_profile_id)
-        )
-      )
-      .returning({ id: organizations.anthropic_user_profile_id });
-    if (stored?.id) {
-      await shareAnthropicUserProfileWithSubOrganizations(rootOrganizationId, stored.id, tx);
-      return stored.id;
+  const created = root.profileId
+    ? null
+    : await createAnthropicUserProfile({
+        kind: 'organization',
+        organizationId: rootOrganizationId,
+        name: root.name,
+        createdAt: root.createdAt,
+      });
+
+  const unassignedChild = and(
+    eq(organizations.parent_organization_id, rootOrganizationId),
+    isNull(organizations.anthropic_user_profile_id),
+    isNull(organizations.deleted_at)
+  );
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await db.transaction(async tx => {
+        // Lock only this hierarchy's rows, in the UUID order directory
+        // disconnect, reparenting and the model allow-list writer share. An
+        // unrelated tenant never waits on this one, and a child that sorts
+        // before its root is still taken first. Read the candidate ids without
+        // locking, then lock exactly those ids: a locking predicate that reads
+        // mutable columns can keep the lock on a row a concurrent update made
+        // ineligible, since READ COMMITTED follows the update chain and
+        // rechecks the predicate. The root is named by identity alone, not by
+        // its current parent or deletion state, so it is locked even when this
+        // snapshot sees it reparented and a detach to live-root commits while
+        // the lock waits. Eligibility and profile come only from that locked
+        // row, never from a second unlocked read. The ceiling comes from the
+        // ids this transaction asks to lock, not the rows the lock returns: a
+        // candidate deleted before the lock lands is not returned, but its id
+        // still bounds the append order.
+        const candidateIds = await tx
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(or(eq(organizations.id, rootOrganizationId), unassignedChild))
+          .orderBy(organizations.id);
+        const heldIds = new Set(candidateIds.map(row => row.id));
+        let highestHeldId = candidateIds[candidateIds.length - 1]?.id ?? rootOrganizationId;
+        const acquired = await tx
+          .select({
+            id: organizations.id,
+            profileId: organizations.anthropic_user_profile_id,
+            parentId: organizations.parent_organization_id,
+            deletedAt: organizations.deleted_at,
+          })
+          .from(organizations)
+          .where(sql`${organizations.id} = ANY(${sql.param([...heldIds])}::uuid[])`)
+          .orderBy(organizations.id)
+          .for('update');
+
+        const lockedRoot = acquired.find(row => row.id === rootOrganizationId);
+        if (!lockedRoot || lockedRoot.parentId !== null || lockedRoot.deletedAt !== null) {
+          return null;
+        }
+        const profileId = lockedRoot.profileId ?? created;
+        if (profileId === null) return null;
+
+        // A child created while this statement waited for the root is not in
+        // its snapshot. `createChildOrganization` commits only after waiting
+        // for the root share, so it copies the profile published below; a
+        // direct insert can commit first and copy the old or missing one. Read
+        // the eligible children again once the root is held and take the new
+        // ones in the same ascending order, restarting if one sorts below a
+        // row this transaction already holds.
+        for (;;) {
+          const eligible = await tx
+            .select({ id: organizations.id })
+            .from(organizations)
+            .where(unassignedChild)
+            .orderBy(organizations.id);
+          const unseen = eligible.filter(row => !heldIds.has(row.id));
+          if (unseen.length === 0) break;
+          if (unseen[0].id <= highestHeldId) throw new HierarchyLockOrderChanged();
+          const appended = await tx
+            .select({ id: organizations.id })
+            .from(organizations)
+            .where(sql`${organizations.id} = ANY(${sql.param(unseen.map(row => row.id))}::uuid[])`)
+            .orderBy(organizations.id)
+            .for('update');
+          for (const row of appended) heldIds.add(row.id);
+          // A row deleted before the lock lands is not returned, but the
+          // ceiling must still cover it: an id this transaction was asked to
+          // lock is not free for anyone else to take later.
+          highestHeldId = unseen[unseen.length - 1].id;
+        }
+
+        const targets = [...heldIds];
+        if (targets.length > 0) {
+          await tx
+            .update(organizations)
+            .set({ anthropic_user_profile_id: profileId })
+            .where(
+              and(
+                sql`${organizations.id} = ANY(${sql.param(targets)}::uuid[])`,
+                or(liveRootOrganization(rootOrganizationId), unassignedChild),
+                isNull(organizations.anthropic_user_profile_id)
+              )
+            );
+        }
+        return profileId;
+      });
+    } catch (error) {
+      if (attempt < HIERARCHY_LOCK_ATTEMPTS && canRetryHierarchyLock(error)) continue;
+      throw error;
     }
-    const [winner] = await tx
-      .select({ id: organizations.anthropic_user_profile_id })
-      .from(organizations)
-      .where(liveRootOrganization(rootOrganizationId));
-    return winner?.id ?? null;
-  });
+  }
 }
 
 async function ensureOrganizationProfile(organizationId: string): Promise<string | null> {
@@ -121,31 +215,12 @@ async function ensureOrganizationProfile(organizationId: string): Promise<string
 
   const rootOrganizationId = organization.parentOrganizationId ?? organizationId;
   const rootProfileId = await ensureRootOrganizationProfile(rootOrganizationId);
-  if (!rootProfileId) return null;
-  await shareAnthropicUserProfileWithSubOrganizations(rootOrganizationId, rootProfileId);
+  if (!rootProfileId || rootOrganizationId === organizationId) return rootProfileId;
   const [current] = await db
     .select({ id: organizations.anthropic_user_profile_id })
     .from(organizations)
     .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)));
   return current?.id ?? null;
-}
-
-/** Gives the parent's profile to its live sub-organizations that have none yet. */
-async function shareAnthropicUserProfileWithSubOrganizations(
-  parentOrganizationId: string,
-  userProfileId: string,
-  fromDb: Pick<typeof db, 'update'> = db
-): Promise<void> {
-  await fromDb
-    .update(organizations)
-    .set({ anthropic_user_profile_id: userProfileId })
-    .where(
-      and(
-        eq(organizations.parent_organization_id, parentOrganizationId),
-        isNull(organizations.anthropic_user_profile_id),
-        isNull(organizations.deleted_at)
-      )
-    );
 }
 
 const inFlight = new Map<string, Promise<string | null>>();
@@ -161,14 +236,12 @@ export async function ensureAnthropicUserProfile(
   country: string | null = null
 ): Promise<string | null> {
   if (!isClaudeOperatorConfigured()) return null;
-  const key =
-    subject.kind === 'user' ? `user:${subject.userId}` : `organization:${subject.organizationId}`;
+  const id = subject.kind === 'user' ? subject.userId : subject.organizationId.toLowerCase();
+  const key = `${subject.kind}:${id}`;
   const pending = inFlight.get(key);
   if (pending) return await pending;
   const promise = (
-    subject.kind === 'user'
-      ? ensureUserProfile(subject.userId, country)
-      : ensureOrganizationProfile(subject.organizationId)
+    subject.kind === 'user' ? ensureUserProfile(id, country) : ensureOrganizationProfile(id)
   ).finally(() => inFlight.delete(key));
   inFlight.set(key, promise);
   return await promise;

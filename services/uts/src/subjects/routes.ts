@@ -19,6 +19,9 @@ import {
   UTS_APP_EVENTS_ACK_PATH,
   UTS_APP_EVENTS_READ_PATH,
   UTS_APP_EVENTS_SCOPE,
+  UTS_AUTHORITY_BOOTSTRAP_PATH,
+  UTS_AUTHORITY_BOOTSTRAP_SCOPE,
+  UTS_AUTHORITY_ENROLLMENT_PATH,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
   UTS_AUTHORITY_PATH_PREFIX,
   UTS_AUTHORITY_SCOPE,
@@ -46,6 +49,14 @@ import {
   type BulkImportDeps,
 } from './bulk-readiness';
 import {
+  type EnrollmentCheckpointRead,
+  enrollmentCheckpointResponse,
+} from './enrollment-checkpoint';
+import {
+  type EnrollmentBootstrapRecord,
+  enrollmentBootstrapResponse,
+} from './enrollment-bootstrap';
+import {
   type AppEventsResult,
   type AuthorityResult,
   type AuthoritySyncKind,
@@ -72,6 +83,8 @@ export type InternalDeps = {
   authoritySyncEnabled: boolean;
   credentialRemovalEnabled?: boolean;
   authorityHoldEnabled?: boolean;
+  enrollment?: EnrollmentCheckpointRead | null;
+  bootstrap?: EnrollmentBootstrapRecord | null;
   bulkRequested: boolean;
   readinessRequested?: boolean;
   organizationHold?: (
@@ -96,6 +109,8 @@ type Route =
   | { kind: 'authority'; authority: AuthoritySyncKind }
   | { kind: 'hold'; action: AuthorityHoldAction }
   | { kind: 'organization_hold' }
+  | { kind: 'enrollment' }
+  | { kind: 'bootstrap' }
   | { kind: 'readiness'; heartbeat: boolean }
   | { kind: 'events_read' }
   | { kind: 'events_ack' };
@@ -103,6 +118,8 @@ type Route =
 const AUTHORITY_SYNC_PAUSED_RETRY_SECONDS = 60;
 
 function routeOf(pathname: string): Route | null {
+  if (pathname === UTS_AUTHORITY_ENROLLMENT_PATH) return { kind: 'enrollment' };
+  if (pathname === UTS_AUTHORITY_BOOTSTRAP_PATH) return { kind: 'bootstrap' };
   if (pathname === BULK_HEARTBEAT_PATH || pathname === BULK_READINESS_PATH) {
     return { kind: 'readiness', heartbeat: pathname === BULK_HEARTBEAT_PATH };
   }
@@ -143,8 +160,11 @@ function scopeOf(route: Route): string {
     case 'authority':
     case 'hold':
     case 'organization_hold':
+    case 'enrollment':
     case 'readiness':
       return UTS_AUTHORITY_SCOPE;
+    case 'bootstrap':
+      return UTS_AUTHORITY_BOOTSTRAP_SCOPE;
     case 'events_read':
     case 'events_ack':
       return UTS_APP_EVENTS_SCOPE;
@@ -245,7 +265,15 @@ function eventsResponse(result: AppEventsResult): Response {
 
 type RoutedRoute = Exclude<
   Route,
-  { kind: 'import' | 'import_continuity' | 'readiness' | 'organization_hold' }
+  {
+    kind:
+      | 'import'
+      | 'import_continuity'
+      | 'readiness'
+      | 'organization_hold'
+      | 'enrollment'
+      | 'bootstrap';
+  }
 >;
 
 async function routeResponse(
@@ -340,6 +368,12 @@ export async function handleInternalRequest(
   }
   const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
   if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
+  if (route.kind === 'enrollment') {
+    return deps.enrollment ? enrollmentCheckpointResponse(request, deps.enrollment) : null;
+  }
+  if (route.kind === 'bootstrap') {
+    return deps.bootstrap ? enrollmentBootstrapResponse(request, deps.bootstrap) : null;
+  }
   const body: unknown = await request.json().catch(() => undefined);
   if (route.kind === 'organization_hold') {
     const parsed = OrganizationAuthorityHoldRequestSchema.safeParse(body);

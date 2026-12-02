@@ -177,6 +177,10 @@ export type Env = {
   UTS_ORGANIZATION_AUTHORITY_HOLD_MODE?: string;
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
+  /** Exact operator epoch and app-subject allow-list for the read-only enrollment checkpoint. */
+  UTS_AUTHORITY_ENROLLMENT_COHORT?: string;
+  /** An absent subject may record non-authenticating authority evidence only in this mode. */
+  UTS_AUTHORITY_BOOTSTRAP_MODE?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */

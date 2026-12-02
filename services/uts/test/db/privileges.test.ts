@@ -80,6 +80,7 @@ const FUNCTION_ONLY_TABLES = [
   'authority_holds',
   'authority_hold_effects',
   'web_authority_readiness',
+  'web_authority_bootstrap_receipts',
   'web_organization_authority_holds',
   'web_organization_authority_domains',
   'app_account_events',
@@ -776,6 +777,7 @@ describe('functions', () => {
       { routine: 'read_passkey_assertion', grantee: 'uts_app' },
       { routine: 'read_web_session', grantee: 'uts_app' },
       { routine: 'record_passkey_failure', grantee: 'uts_app' },
+      { routine: 'record_web_authority_bootstrap', grantee: 'uts_app' },
       { routine: 'redeem_ticket', grantee: 'uts_app' },
       { routine: 'refresh_first_party', grantee: 'uts_app' },
       { routine: 'refresh_third_party', grantee: 'uts_app' },
@@ -801,6 +803,7 @@ describe('functions', () => {
       { routine: 'take_guided_provider_callback', grantee: 'uts_app' },
       { routine: 'take_guided_signin_continuation', grantee: 'uts_app' },
       { routine: 'verify_email_code', grantee: 'uts_app' },
+      { routine: 'web_authority_enrollment_checkpoint', grantee: 'uts_app' },
       { routine: 'withdraw_third_party_consent', grantee: 'uts_app' },
     ]);
   });

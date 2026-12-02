@@ -1,0 +1,119 @@
+import { z } from 'zod';
+import {
+  OrgRoleSchema,
+  SourceVersionSchema,
+  SsoDomainSchema,
+  SubjectSchema,
+  UTS_AUTHORITY_PATH_PREFIX,
+} from './subjects';
+
+export const UTS_AUTHORITY_ENROLLMENT_PATH = `${UTS_AUTHORITY_PATH_PREFIX}enrollment/checkpoint`;
+export const UTS_AUTHORITY_BOOTSTRAP_PATH = `${UTS_AUTHORITY_PATH_PREFIX}enrollment/bootstrap`;
+export const UTS_AUTHORITY_BOOTSTRAP_SCOPE = 'uts:authority.bootstrap';
+export const UTS_AUTHORITY_ENROLLMENT_MAX_AGE_MS = 15_000;
+export const AuthorityEnrollmentSubjectSchema = SubjectSchema.refine(
+  subject => !subject.startsWith('uts_') && !subject.includes('\0')
+);
+const Digest = z.string().regex(/^[a-f0-9]{64}$/);
+
+/**
+ * The same strict shape is the request's expected authority and the receiver's confirmed answer.
+ * Digests use lower-case hex SHA-256 of compact JSON. Membership hashes [[orgId, role], ...].
+ * Policy hashes [primaryMailboxDomain, [[orgId, version, workosOrgId, enforcement,
+ * activeConnectionIds, verifiedDomains], ...]]. Sort tuples by canonical UUID and the nested
+ * lists by JS string order. The domain comes from the authoritative lower-case primary mailbox.
+ * A receipt is a point-in-time read, not a lease. The operator measures age from before sending
+ * through its locked recheck of the cohort, versions, subject and organization work, and the
+ * mailbox domain's authority fence.
+ */
+export const AuthorityEnrollmentCheckpointSchema = z.strictObject({
+  epoch: z.uuid(),
+  subject: AuthorityEnrollmentSubjectSchema,
+  sourceVersion: SourceVersionSchema,
+  membershipDigest: Digest,
+  policyDigest: Digest,
+});
+export type AuthorityEnrollmentCheckpoint = z.infer<typeof AuthorityEnrollmentCheckpointSchema>;
+
+export const AuthorityEnrollmentCohortSchema = z.strictObject({
+  epoch: AuthorityEnrollmentCheckpointSchema.shape.epoch,
+  subjects: z
+    .array(AuthorityEnrollmentSubjectSchema)
+    .min(1)
+    .max(64)
+    .refine(subjects => new Set(subjects).size === subjects.length),
+});
+
+const OrgId = z.uuid().refine(id => id === id.toLowerCase());
+const WorkosId = z.string().min(1).max(255);
+function strictlyIncreasing(ids: readonly string[]) {
+  return ids.every((id, index) => index === 0 || ids[index - 1] < id);
+}
+
+export const AuthorityMembershipsSchema = z
+  .array(z.tuple([OrgId, OrgRoleSchema]))
+  .max(64)
+  .refine(memberships => strictlyIncreasing(memberships.map(([org]) => org)));
+export const AuthorityPoliciesSchema = z
+  .array(
+    z.tuple([
+      OrgId,
+      SourceVersionSchema,
+      WorkosId.nullable(),
+      z.enum(['off', 'optional', 'required']),
+      z.array(WorkosId).max(16).refine(strictlyIncreasing),
+      z.array(SsoDomainSchema).max(100).refine(strictlyIncreasing),
+    ])
+  )
+  .max(64)
+  .refine(policies => strictlyIncreasing(policies.map(([org]) => org)));
+
+const bootstrapReference = AuthorityEnrollmentCheckpointSchema.extend({
+  environment: z.enum(['production', 'staging']),
+  requestId: z.uuid(),
+  issuedAt: z
+    .number()
+    .int()
+    .min(0)
+    .max(Number.MAX_SAFE_INTEGER - UTS_AUTHORITY_ENROLLMENT_MAX_AGE_MS),
+});
+
+export const AuthorityBootstrapRequestSchema = bootstrapReference.extend({
+  mailboxDomain: SsoDomainSchema,
+  memberships: AuthorityMembershipsSchema,
+  policies: AuthorityPoliciesSchema,
+});
+export type AuthorityBootstrapRequest = z.infer<typeof AuthorityBootstrapRequestSchema>;
+
+export const AuthorityBootstrapReceiptSchema = bootstrapReference.extend({
+  kind: z.literal('web_authority_bootstrap_v1'),
+  expiresAt: bootstrapReference.shape.issuedAt,
+  receiptDigest: Digest,
+});
+export type AuthorityBootstrapReceipt = z.infer<typeof AuthorityBootstrapReceiptSchema>;
+
+export async function authorityEvidenceDigest(value: unknown): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)).toHex();
+}
+
+export function bootstrapReceiptDigest(receipt: Omit<AuthorityBootstrapReceipt, 'receiptDigest'>) {
+  return authorityEvidenceDigest([
+    receipt.kind,
+    receipt.environment,
+    receipt.epoch,
+    receipt.subject,
+    receipt.sourceVersion,
+    receipt.membershipDigest,
+    receipt.policyDigest,
+    receipt.requestId,
+    receipt.issuedAt,
+    receipt.expiresAt,
+  ]);
+}
+
+/** Negative responses intentionally do not distinguish absent, stale or held authority. */
+export const AuthorityEnrollmentRefusalSchema = z.strictObject({
+  error: z.literal('checkpoint_not_attested'),
+});
+export type AuthorityEnrollmentRefusal = z.infer<typeof AuthorityEnrollmentRefusalSchema>;

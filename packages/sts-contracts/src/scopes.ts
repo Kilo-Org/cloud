@@ -810,6 +810,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:subjects.revoke',
       'uts:browser-sessions.end',
       'uts:api-credentials.revoke',
+      'uts:authority.bootstrap',
       'uts:token-exchange',
       'uts:bot-token.mint',
       STS_UTS_ACCOUNTS_IMPORT.scope,

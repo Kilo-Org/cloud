@@ -1,5 +1,7 @@
 import {
   UTS_ACCOUNT_IMPORT_PATH,
+  UTS_AUTHORITY_BOOTSTRAP_PATH,
+  UTS_AUTHORITY_ENROLLMENT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_TOKEN_PATH,
   UTS_PAT_PROBE_PATH,
@@ -41,6 +43,8 @@ import {
 import { subjectDeps } from './subjects/deps';
 import { organizationAuthorityHold } from './subjects/organization-authority-hold';
 import { importContinuityFor } from './subjects/import-continuity';
+import { enrollmentCheckpointRead } from './subjects/enrollment-checkpoint';
+import { enrollmentBootstrapRecord } from './subjects/enrollment-bootstrap';
 import { handleInternalRequest } from './subjects/routes';
 import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
@@ -252,6 +256,12 @@ export async function handleRequest(
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
     credentialRemovalEnabled: env.UTS_CREDENTIAL_REMOVAL_SYNC_MODE === 'on',
     authorityHoldEnabled: env.UTS_AUTHORITY_HOLD_MODE === 'on',
+    enrollment:
+      pathname === UTS_AUTHORITY_ENROLLMENT_PATH ? enrollmentCheckpointRead(env, ctx) : null,
+    bootstrap:
+      pathname === UTS_AUTHORITY_BOOTSTRAP_PATH
+        ? enrollmentBootstrapRecord(env, ctx, config)
+        : null,
     bulkRequested: env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on',
     readinessRequested:
       env.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on' ||

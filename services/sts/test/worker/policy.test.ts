@@ -1565,6 +1565,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:subjects.revoke': 'UTS',
     'uts:browser-sessions.end': 'UTS',
     'uts:api-credentials.revoke': 'UTS',
+    'uts:authority.bootstrap':
+      'UTS non-authenticating Web evidence; grant requires rollout approval',
     'uts:token-exchange': 'UTS',
     'uts:bot-token.mint': 'UTS',
     'uts:accounts.import': 'UTS',

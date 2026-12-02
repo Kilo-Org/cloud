@@ -774,6 +774,18 @@ export const IDENTITY_STORE_TABLES = {
     environment: z.enum(['development', 'staging', 'production']),
     fresh_until: timestamp,
   }),
+  web_authority_bootstrap_receipts: z.strictObject({
+    environment: z.enum(['production', 'staging']),
+    subject: z.string(),
+    epoch: uuid,
+    source_version: z.bigint(),
+    request_id: uuid,
+    issued_at: timestamp,
+    expires_at: timestamp,
+    membership_digest: sha256,
+    policy_digest: sha256,
+    receipt_digest: sha256,
+  }),
   web_organization_authority_holds: z.strictObject({
     intent_id: uuid,
     org_id: uuid,

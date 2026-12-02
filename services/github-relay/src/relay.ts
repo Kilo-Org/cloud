@@ -195,9 +195,6 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       if (assertion === null || assertion.length > MINT_AUTHORIZATION_MAX_LENGTH) {
         return finish(refusal(400, 'invalid_request'), 'github_authorization_invalid');
       }
-      if (mintRoute.inFlight) return finish(refusal(503, 'busy'), 'busy');
-
-      mintRoute.inFlight = true;
       const stop = new AbortController();
       const cancelDeadline = armDeadline(MINT_TIMEOUT_MS, () => stop.abort());
       const signal = AbortSignal.any([request.signal, stop.signal]);
@@ -223,17 +220,22 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         if (!isAppAssertion(assertion, now())) {
           return finish(refusal(400, 'invalid_request'), 'github_authorization_invalid');
         }
-        const reply = await mintInstallationToken(post, name, assertion, signal, now);
-        if (reply !== null) {
-          return finish(
-            Response.json(reply, { status: 201, headers: { 'cache-control': 'no-store' } })
-          );
+        if (mintRoute.inFlight) return finish(refusal(503, 'busy'), 'busy');
+        mintRoute.inFlight = true;
+        try {
+          const reply = await mintInstallationToken(post, name, assertion, signal, now);
+          if (reply !== null) {
+            return finish(
+              Response.json(reply, { status: 201, headers: { 'cache-control': 'no-store' } })
+            );
+          }
+        } finally {
+          mintRoute.inFlight = false;
         }
       } catch {
         return finish(refusal(502, 'upstream_unavailable'), upstreamRefusal);
       } finally {
         cancelDeadline();
-        mintRoute.inFlight = false;
       }
       return finish(refusal(502, 'upstream_unavailable'), upstreamRefusal);
     }

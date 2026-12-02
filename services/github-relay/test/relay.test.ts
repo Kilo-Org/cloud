@@ -441,7 +441,7 @@ describe('the migration proxy mint proof control', () => {
   });
 
   it.each(['deadline', 'disconnect'] as const)(
-    'holds the slot through deferred STS verification after %s and does not mint',
+    'never mints for a verification interrupted by %s',
     async interruption => {
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -479,12 +479,8 @@ describe('the migration proxy mint proof control', () => {
       );
       try {
         await entered.promise;
-        expect((await relay(request(PROOF_PATH, headers, { method: 'POST' }))).status).toBe(503);
-        expect(verifications).toBe(1);
         if (interruption === 'deadline') (await deadline.promise)();
         else connection.abort();
-        expect((await relay(request(PROOF_PATH, headers, { method: 'POST' }))).status).toBe(503);
-        expect(verifications).toBe(1);
         expect(posts).toEqual([]);
       } finally {
         release.resolve();
@@ -638,7 +634,7 @@ describe('the staging migration installation mint', () => {
       () => PROOF_NOW
     );
     const approved = [{ userId: 2, state: 'APPROVED', commitId: SHA }];
-    expect([await client.reviews(1), await client.reviews(1)]).toEqual([approved, approved]);
+    expect(await Promise.all([client.reviews(1), client.reviews(1)])).toEqual([approved, approved]);
     expect(paths).toEqual([
       'POST /app/installations/186479258/access_tokens',
       'GET /repos/Kilo-Org/cloud/pulls/1/reviews?per_page=100&page=1',
@@ -655,6 +651,43 @@ describe('the staging migration installation mint', () => {
     expect(
       [PROOF_TOKEN, mintToken, readToken, assertion].some(value => emitted.includes(value))
     ).toBe(false);
+  });
+
+  it('does not let a pending unauthorized verification block an authenticated mint', async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const unauthorized = await proofHeaders(staging, { scope: PROOF_SCOPE });
+    const authorized = await proofHeaders(staging, { scope: MINT_SCOPE });
+    const sts = verifierOf(staging);
+    const { relay } = setup(async () => githubTree(), {
+      now: () => PROOF_NOW,
+      migrationProxyMintPost: async () => Response.json(MINT_REPLY, { status: 201 }),
+      verifiers: [
+        {
+          ...sts,
+          verifier: {
+            ...sts.verifier,
+            async verify(...args) {
+              if (args[0] === unauthorized[RELAY_AUTHORIZATION_HEADER]) {
+                entered.resolve();
+                await release.promise;
+              }
+              return await sts.verifier.verify(...args);
+            },
+          },
+        },
+      ],
+    });
+    const refused = relay(request(MINT_PATH, unauthorized, { method: 'POST' }));
+    try {
+      await entered.promise;
+      const response = await relay(request(MINT_PATH, authorized, { method: 'POST' }));
+      expect(response.status).toBe(201);
+      await response.body?.cancel();
+    } finally {
+      release.resolve();
+    }
+    expect((await refused).status).toBe(403);
   });
 
   it.each([

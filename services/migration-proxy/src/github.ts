@@ -396,6 +396,7 @@ export function createGithubClient(
   timeoutMs: number = GITHUB_REQUEST_TIMEOUT_MS
 ): GithubClient {
   let cached: { token: string; expiresAt: number } | null = null;
+  let pendingMint: Promise<string> | undefined;
   const API = credentials.apiUrl;
   const relay = credentials.relay;
   const REPO = `${relay?.url ?? API}/repos/${REPOSITORY.fullName}`;
@@ -433,8 +434,7 @@ export function createGithubClient(
     }
   };
 
-  const token = async (): Promise<string> => {
-    if (cached !== null && cached.expiresAt - TOKEN_REFRESH_MARGIN_MS > now()) return cached.token;
+  const mintToken = async (): Promise<string> => {
     let pem: string;
     try {
       pem = await credentials.privateKey();
@@ -486,6 +486,13 @@ export function createGithubClient(
     const parsed = answer('token', TokenSchema, await body('token', response));
     cached = { token: parsed.token, expiresAt: Date.parse(parsed.expires_at) };
     return parsed.token;
+  };
+
+  const token = (): string | Promise<string> => {
+    if (cached !== null && cached.expiresAt - TOKEN_REFRESH_MARGIN_MS > now()) return cached.token;
+    return (pendingMint ??= mintToken().finally(() => {
+      pendingMint = undefined;
+    }));
   };
 
   /** GET with the installation token; null on 404 (and on 422 where GitHub means "no such ref"). */

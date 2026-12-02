@@ -182,6 +182,8 @@ describe('dispatch authorization', () => {
       operation: 'generate',
       caller: { kind: 'user', kiloUserId: 'owner-user', personalOnly: true },
     });
+  });
+
   it('releases the claim when the queue refuses the send', async () => {
     const state = {
       claimOutboxGeneration: vi.fn().mockResolvedValue(claim),

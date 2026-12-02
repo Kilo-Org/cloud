@@ -257,6 +257,7 @@ describe('STS scope registry', () => {
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
+          'web:models-health.read',
           'web:bot-token.watch.mint',
           'web:bot-token.benchmark.mint',
           'web:kiloclaw.instance-ready',
@@ -283,6 +284,7 @@ describe('STS scope registry', () => {
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
+      'byok-kms': { scopes: ['byok-kms:envelope.create', 'byok-kms:envelope.decrypt'] },
       o11y: { scopes: ['o11y:api-metrics.write', 'o11y:alerting.read', 'o11y:alerting.write'] },
       'ai-attribution': {
         scopes: ['ai-attribution:admin.read', 'ai-attribution:admin.write'],

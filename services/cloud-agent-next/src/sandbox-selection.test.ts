@@ -676,8 +676,8 @@ describe('sandbox selection API', () => {
       kilocodeOrganizationId: organizationId,
     });
     expect(canonical.enabled).toBe(true);
-    expect(availableOptions(canonical)).toContain(
-      getSandboxAllocationRequest('cloudflare-containers-standard-3')
+    expect(availableOptions(canonical).map(getSandboxAllocation)).toEqual(
+      expect.arrayContaining(['cloudflare-containers-standard-3'])
     );
 
     await expect(

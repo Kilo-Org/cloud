@@ -40478,7 +40478,8 @@
               "provider",
               "project",
               "autoModel",
-              "inferenceProvider"
+              "inferenceProvider",
+              "organization"
             ]
           }
         },
@@ -40757,7 +40758,8 @@
             "provider",
             "project",
             "autoModel",
-            "inferenceProvider"
+            "inferenceProvider",
+            "organization"
           ]
         }
       },

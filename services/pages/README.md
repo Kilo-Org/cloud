@@ -250,8 +250,9 @@ The GitHub repository variable `PAGES_SECRETS_SOURCE` must be exactly `sts` or t
 nothing. The protected job uses GitHub OIDC to read its STS bundle, including
 `PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` from the CI-only secret folder. This account-owned
 token grants access to the existing `pages-dev` Worker only and is never written to the Worker.
-Enable the workflow only after its policy grant, the selected shared Infisical rows and the
-token are in place.
+The activation policy marks `PAGES_WORKER_SECRET_SYNC_CLOUDFLARE_TOKEN` in `localOnlySecrets`
+so a same-named `/shared` entry cannot supply the token. Enable the workflow only after its
+policy grant, the selected shared Infisical rows and the local token are in place.
 
 To rotate the exchange secret, set a new value in both places. Until both
 match, sign-in fails and nothing else changes.

@@ -4,31 +4,20 @@ import {
   buildOpaqueScopeKey,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
-  buildHomeWidgetPresentation,
-  buildHomeWidgetPresentationTimeline,
   emptyHomeWidgetDetails,
   homeWidgetDataSchema,
-  homeWidgetRefreshAt,
   homeWidgetResponseSchema,
 } from '@kilocode/app-shared/home-widget';
 import { requireOptionalNativeModule } from 'expo';
 import { z } from 'zod';
 
 import {
-  deferUnavailableKeychain,
   type HomeWidgetRefreshModule,
 } from '../../../modules/home-widget-refresh/bridge';
-import { end as endLiveUpdate, setWidgetSnapshot } from '@/glanceable-android/live-update';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { isExpectedAuthFailure } from '@/lib/auth/trpc-unauthorized';
-import { isSignOutTeardownActive } from '@/lib/auth/token-owner';
-import { API_BASE_URL } from '@/lib/config';
 import { isAlreadyReportedNetworkError } from '@/lib/telemetry/app-error-reporting';
 import { trpcClient } from '@/lib/trpc';
-import { isTrpcClientError, readTrpcErrorField } from '@/lib/trpc-error';
 
 import {
-  getGlanceableOrgConfirmationEpoch,
   getTerminalBlankEpoch,
   isGlanceableOrgLost,
 } from './cleanup';

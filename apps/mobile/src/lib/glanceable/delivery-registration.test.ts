@@ -415,7 +415,6 @@ describe('delivery registerTokens', () => {
     });
   });
 
-
   it('retries the unregister after the managed link refuses a credential', async () => {
     const rows = trackRemoteTokens();
     getGlanceableDelivery().registerTokens(snapshot(), null, 'u1');

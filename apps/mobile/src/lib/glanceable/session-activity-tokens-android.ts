@@ -266,11 +266,7 @@ async function deleteSessionRow(
     if (generations.get(sessionId) !== generation) {
       return;
     }
-    remaining = await deleteActivityTokens(
-      [...tokens],
-      [androidSessionActivityTokens],
-      sessionId
-    );
+    remaining = await deleteActivityTokens([...tokens], [androidSessionActivityTokens], sessionId);
   });
   return remaining;
 }

@@ -293,9 +293,7 @@ function RootLayoutNav({
     authenticatedOwner.restored
   );
   const offlineUserId =
-    token !== undefined && userId === undefined && userIdUnreachable
-      ? restoredUserId
-      : null;
+    token !== undefined && userId === undefined && userIdUnreachable ? restoredUserId : null;
   const accountUserId = userId ?? offlineUserId ?? undefined;
   const identityLoading = userIdLoading && offlineUserId === null;
   const identityError = otherAccount || (userIdError && offlineUserId === null);

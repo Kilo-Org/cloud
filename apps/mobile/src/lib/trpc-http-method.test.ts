@@ -5,9 +5,8 @@
  * no-input procedure, including the `{}` body the batched link sends and
  * `withJsonBody` restores for the single link.
  */
-import { afterAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
-import { trpcClient } from './trpc';
 
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.example.com',

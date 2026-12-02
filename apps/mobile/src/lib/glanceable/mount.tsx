@@ -23,10 +23,7 @@ import { createGlanceablePublisher } from './create-publisher';
 import { getGlanceableFixtureReleases, subscribeGlanceableFixtureReleases } from './fixture-hold';
 import { setGlanceableFixtureScope } from './fixture-harness';
 import { getLastHomeWidgetData, subscribeHomeWidgetData } from './home-widget-data';
-import {
-  clearHomeWidgetRefresh,
-  restoreNativeHomeWidgetData,
-} from './home-widget-refresh';
+import { clearHomeWidgetRefresh, restoreNativeHomeWidgetData } from './home-widget-refresh';
 import { persistGlanceableSink, restorePersistedGlanceable } from './persist';
 import { type GlanceablePublisher } from './publisher';
 import { registerGlanceableSink } from './sink-registry';
@@ -202,16 +199,9 @@ export function GlanceablePublisherMount(): null {
       void clearHomeWidgetRefresh();
       return undefined;
     }
-    const context = { userId, organizationId };
-    const sync = () => {
-      const data = getLastHomeWidgetData();
-      if (
-        data !== null &&
-        data.snapshot.status !== 'signed_out' &&
-        data.snapshot.status !== 'privacy'
-      ) {
-      }
-    };
+    // The hosted widget reader owns its own refresh; the legacy snapshot path
+    // has no work left on this subscription.
+    const sync = () => undefined;
     const unsubscribe = subscribeHomeWidgetData(sync);
     // The foreground fetch may leave the snapshot unchanged, so a locked
     // configure needs the existing protected-data wakeup too.

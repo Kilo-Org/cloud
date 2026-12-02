@@ -51,7 +51,6 @@ import {
   retireReconnectActivityTokens,
 } from './reconnect-activity-retirement';
 import {
-  _resetUnregisterSessionForTests,
   deleteActivityTokens,
   unionTokens,
 } from './unregister-session';
@@ -384,7 +383,6 @@ export function _resetDeliveryRegistrationForTests(): void {
   _resetAndroidSessionTokensForTests();
   _resetSessionTokenIdentityForTests();
   resetTokenMutationQueue();
-  _resetUnregisterSessionForTests();
   if (Platform.OS === 'ios') {
     observePushToStart(null);
   }

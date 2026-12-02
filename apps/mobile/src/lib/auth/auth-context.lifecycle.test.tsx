@@ -4,23 +4,17 @@
 import { createElement } from 'react';
 import { type AppState } from 'react-native';
 import { act, TestRenderer } from '@/test/renderer';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type * as AuthContextModule from './auth-context';
-import type * as ContextScopeModule from '../context-scope';
-import type * as TokenOwnerModule from './token-owner';
 import type * as UtsLoginModule from './uts-login';
 import type * as UtsProtocolModule from './uts-protocol';
 import {
-  ATTEST_KEY_ID_KEY,
   AUTH_TOKEN_KEY,
-  CHAT_BACKENDS_KEY,
-  ORGANIZATION_PERSONAL_STORAGE_KEY,
   REFRESH_TOKEN_KEY,
   TOKEN_EXPIRES_AT_KEY,
 } from '@/lib/storage-keys';
 import { PROFILE_SCOPE } from './uts-config';
 import { type AuthSignOutCause } from './sign-out-telemetry';
-import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
 
 const uts = vi.hoisted(() => ({ authorize: vi.fn(), renew: vi.fn(), revoke: vi.fn() }));
 vi.mock('./uts-login', () => ({ authorizeMobile: uts.authorize }));
@@ -160,8 +154,7 @@ const hoisted = vi.hoisted(() => {
   // or already-done exchange: the load falls through to the main restore)
   // unless a test overrides it, so tests that never take the legacy branch
   // keep today's behavior.
-  const exchange = {
-  };
+  const exchange = {};
 
   return {
     callOrder,
@@ -283,15 +276,6 @@ vi.mock('@kilocode/cloud-agent-sdk/user-web-connection', () => ({
   },
 }));
 
-async function requestOwnerTicket() {
-  const request = ownerProducer.getAuthToken;
-  if (!request) {
-    throw new Error('committed connection producer did not mount');
-  }
-  const token = await request();
-  return token;
-}
-
 // ---- all vi.mock calls ----
 
 vi.mock('expo-secure-store', () => ({
@@ -326,7 +310,6 @@ vi.mock('@/lib/deep-link-launch', () => ({
   setCurrentDeepLinkUserId: hoisted.deepLinkLaunch.setCurrentDeepLinkUserId,
   setPendingDeepLink: hoisted.deepLinkLaunch.setPendingDeepLink,
 }));
-
 
 vi.mock('@/lib/telemetry/controller', () => ({
   clearTelemetryDecision: hoisted.controller.clearTelemetryDecision,
@@ -706,35 +689,9 @@ async function elapse(ms: number): Promise<void> {
 
 /** Install fake timers for the current test so the SecureStore retry backoff
  *  elapses without a real wait. */
-function useFakeBackoffClock(): void {
-  vi.useFakeTimers();
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
-}
-
 /** Await `work` inside the caller's act scope while the fake clock moves in
  *  20 ms passes, so a retry backoff inside it elapses without a real wait.
  *  Bounded like `settleBootstrap` so a stuck `work` fails instead of hanging. */
-async function awaitOnFakeClock(work: () => Promise<void> | void): Promise<void> {
-  const progress = { settled: false };
-  const tracked = (async () => {
-    try {
-      await work();
-    } finally {
-      progress.settled = true;
-    }
-  })();
-  for (let pass = 0; pass < 1250 && !progress.settled; pass += 1) {
-    // eslint-disable-next-line no-await-in-loop -- each pass must flush before the next advance
-    await vi.advanceTimersByTimeAsync(20);
-  }
-  if (!progress.settled) {
-    throw new Error('work never settled on the fake clock');
-  }
-  await tracked;
-}
-
 /** Flush act passes until bootstrap stops loading, bounded so a stuck provider
  *  fails as an error rather than hanging the suite.
  *
@@ -756,14 +713,6 @@ async function settleBootstrap(
 }
 
 // ---- tests ----
-
-function invocationOrder(mock: { mock: { invocationCallOrder: number[] } }, index = 0): number {
-  const order = mock.mock.invocationCallOrder[index];
-  if (order === undefined) {
-    throw new Error('Expected a recorded mock invocation');
-  }
-  return order;
-}
 
 function mockUtsAuthorization(userId: string, marker = 'A') {
   const refreshToken = `kilo_rt_${marker.repeat(65)}`;
@@ -1245,5 +1194,4 @@ describe('guided same-account reconnect', () => {
       }
     }
   );
-
 });

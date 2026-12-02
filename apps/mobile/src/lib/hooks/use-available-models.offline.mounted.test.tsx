@@ -206,7 +206,6 @@ describe('model catalogue reads while the online manager reports offline', () =>
     unmount();
   });
 
-
   it('requests and settles the server model preference while the manager reports offline', async () => {
     const queryClient = newClient();
     onlineManager.setOnline(false);

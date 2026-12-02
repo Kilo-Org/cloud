@@ -15,8 +15,8 @@ import { restoreFollowedSessionCards, type SessionRestoreScope } from './session
  * restore used to inspect. A launch has no grant to rebuild cards from, so the
  * restore sees a signed-out scope and ends none.
  */
-async function readStoredContext(): Promise<SessionRestoreScope> {
-  return { kind: 'signedOut' };
+function readStoredContext(): Promise<SessionRestoreScope> {
+  return Promise.resolve({ kind: 'signedOut' });
 }
 
 /**

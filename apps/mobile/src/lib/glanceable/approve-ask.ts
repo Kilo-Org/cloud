@@ -157,8 +157,8 @@ function classifyApproveFailure(error: unknown): GlanceableApproveResult {
  * it, so the tap stays retryable and the notification keeps Approve with the
  * retry line.
  */
-async function classifyUnauthorized(): Promise<GlanceableApproveResult> {
-  return { kind: 'retryable' };
+function classifyUnauthorized(): Promise<GlanceableApproveResult> {
+  return Promise.resolve({ kind: 'retryable' });
 }
 
 /**

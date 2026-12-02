@@ -191,167 +191,161 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     if (!isProtectedDataAvailable()) {
       await whenProtectedDataAvailable();
     }
-      // Capture the epoch before any asynchronous read: every later check —
-      // including the catch below — fences against this moment, so a sign-out
-      // or newer sign-in during bootstrap can never be followed by the
-      // preloaded token being restored into React state or the token owner.
-      let epoch = currentAuthEpoch();
-      let lockedDuringRead = false;
-      try {
-        {
-          if (sequence !== restoreSequence.current) {
-            return;
-          }
-          // A provider can remount while a prior form's nonabortable commit is
-          // writing. Wait for the transition to settle before taking its epoch.
-          const restore = await chainSave('auth-transition', async () => {
-            const store = await import('@/lib/auth/uts-session');
-            return { store, epoch: currentAuthEpoch() };
-          });
-          epoch = restore.epoch;
-          const isRestoreCurrent = () =>
-            sequence === restoreSequence.current &&
-            isCurrentAuthEpoch(restore.epoch) &&
-            !isSignedOutReference.current &&
-            !isSignOutActive();
-          if (!isRestoreCurrent()) {
-            return;
-          }
-          let result: GrantRestore = { kind: 'retired' };
-          let ended = false;
-          try {
-            result = await restore.store.restoreMobileGrant(restore.epoch, isRestoreCurrent);
-          } catch (error) {
-            if (
-              !(error instanceof MobileUtsError) ||
-              (error.code !== 'invalid_grant' && error.code !== 'invalid_scope')
-            ) {
-              throw error;
-            }
-            ended = true;
-          }
-          if (!isRestoreCurrent()) {
-            return;
-          }
-          if (result.kind !== 'absent') {
-            clearActiveToken();
-            setToken(undefined);
-            setReconnectRequired(false);
-            setRestoreFailed(false);
-            setSessionEnded(ended);
-            setAuthEpoch(restore.epoch);
-            if (result.kind === 'grant') {
-              markRestoredAuthenticatedOwner();
-              restore.store.publishMobileGrant(result.session, restore.epoch);
-              setCurrentDeepLinkUserId(result.session.subject.userId);
-              setUtsUserId(result.session.subject.userId);
-            } else {
-              clearSystemSearchIndexOnSignedOutLaunch();
-              setCurrentDeepLinkUserId(null);
-              setUtsUserId(undefined);
-            }
-            return;
-          }
-          if (!isProtectedDataAvailable()) {
-            throw new MobileUtsError('stored_grant_unavailable');
-          }
-        }
-        // The managed store proved no grant. A stored legacy credential is read
-        // only as the reconnect marker; it is never restored as a session.
-        const stored = await readStoredValueWithRetry(AUTH_TOKEN_KEY);
-        if (
-          sequence !== restoreSequence.current ||
-          !isCurrentAuthEpoch(epoch) ||
-          isSignOutActive()
-        ) {
-          return;
-        }
-        // The credential state is now known — a stored session restores below,
-        // or genuinely none exists and login is the correct destination. Clear
-        // a settled restore error here, not in `retryRestore`: a retry holds
-        // the error surface until this point (success moves past it, failure
-        // re-settles it in the catch), so the surface never blanks mid-retry.
-        setRestoreFailed(false);
-
-        if (stored) {
-          // A stored legacy credential from before the hosted move is not a
-          // session: the bearer is never sent. Hold it as the reconnect marker
-          // and let the login surface offer the one-tap hosted reconnect.
-          if (
-            !isCurrentAuthEpoch(epoch) ||
-            isSignedOutReference.current ||
-            isSignOutActive() ||
-            sequence !== restoreSequence.current
-          ) {
-            return;
-          }
-          setActiveToken(stored, null);
-          setReconnectRequired(true);
-          setToken(undefined);
-        } else if (isCurrentAuthEpoch(epoch) && !isSignOutActive()) {
-          clearActiveToken();
-          setToken(undefined);
-          setReconnectRequired(false);
-          // A launch that positively restored no session owns the index: the
-          // sign-out teardown's clear is fire-and-forget and the process can
-          // be killed before it lands, so a failure there would leave the
-          // previous account's titles searchable for the whole signed-out
-          // window with nothing to retry it. Re-run the idempotent clear; the
-          // index sync is gated off while signed out, and the next sign-in
-          // re-indexes its own account from its own cache. A sign-out or
-          // sign-in in flight owns the index instead and fires its own clear,
-          // so the epoch and sign-out fences hold here as for every other
-          // publish in this bootstrap.
-          // The clear of the launcher surfaces also drops the Quick Action URL
-          // a cold start parks natively, and the sign-in path is that URL's
-          // only staging reader. Take the destination that names no account
-          // first and stage it for the sign-in that follows, so a tap on the
-          // New agent action while signed out still lands where it points; the
-          // same take drops an account-bound URL the clear would have dropped.
-          const parkedLaunchUrl = takeAccountIndependentLaunchUrl();
-          const parkedLaunchHref =
-            parkedLaunchUrl === null ? null : resolveIncomingUrl(parkedLaunchUrl);
-          if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
-            setPendingDeepLink(parkedLaunchHref, 'universal-link');
-          }
-          clearSystemSearchIndexOnSignedOutLaunch();
-          // The account is now known to be none: a system-search destination
-          // captured before this point is not this process's to open, so the
-          // settle drops it instead of holding it for whoever signs in next.
-          setCurrentDeepLinkUserId(null);
-        }
-      } catch {
+    // Capture the epoch before any asynchronous read: every later check —
+    // including the catch below — fences against this moment, so a sign-out
+    // or newer sign-in during bootstrap can never be followed by the
+    // preloaded token being restored into React state or the token owner.
+    let epoch = currentAuthEpoch();
+    let lockedDuringRead = false;
+    try {
+      {
         if (sequence !== restoreSequence.current) {
           return;
         }
-        if (isProtectedDataAvailable()) {
-          // Every read exhausted its retries. The session is not known to be
-          // gone, so NEVER fall through to the signed-out path and never set a
-          // token here: surface a retryable error and let the person retry or
-          // sign out explicitly.
-          // But never resurrect the surface over a transition that began while
-          // this load was in flight. A sign-out's escape hatch already cleared
-          // it synchronously (and the dedupe makes a second sign-out a no-op,
-          // so a resurrected flag would dead-end the hatch on the login route);
-          // a newer sign-in moved the epoch and owns the tree.
-          if (!isSignedOutReference.current && isCurrentAuthEpoch(epoch)) {
-            setRestoreFailed(true);
+        // A provider can remount while a prior form's nonabortable commit is
+        // writing. Wait for the transition to settle before taking its epoch.
+        const restore = await chainSave('auth-transition', async () => {
+          const store = await import('@/lib/auth/uts-session');
+          return { store, epoch: currentAuthEpoch() };
+        });
+        epoch = restore.epoch;
+        const isRestoreCurrent = () =>
+          sequence === restoreSequence.current &&
+          isCurrentAuthEpoch(restore.epoch) &&
+          !isSignedOutReference.current &&
+          !isSignOutActive();
+        if (!isRestoreCurrent()) {
+          return;
+        }
+        let result: GrantRestore = { kind: 'retired' };
+        let ended = false;
+        try {
+          result = await restore.store.restoreMobileGrant(restore.epoch, isRestoreCurrent);
+        } catch (error) {
+          if (
+            !(error instanceof MobileUtsError) ||
+            (error.code !== 'invalid_grant' && error.code !== 'invalid_scope')
+          ) {
+            throw error;
           }
-        } else {
-          // The device locked while the reads ran: read again after unlock.
-          lockedDuringRead = true;
+          ended = true;
         }
-      } finally {
-        if (!lockedDuringRead && sequence === restoreSequence.current) {
-          setIsLoading(false);
+        if (!isRestoreCurrent()) {
+          return;
+        }
+        if (result.kind !== 'absent') {
+          clearActiveToken();
+          setToken(undefined);
+          setReconnectRequired(false);
+          setRestoreFailed(false);
+          setSessionEnded(ended);
+          setAuthEpoch(restore.epoch);
+          if (result.kind === 'grant') {
+            markRestoredAuthenticatedOwner();
+            restore.store.publishMobileGrant(result.session, restore.epoch);
+            setCurrentDeepLinkUserId(result.session.subject.userId);
+            setUtsUserId(result.session.subject.userId);
+          } else {
+            clearSystemSearchIndexOnSignedOutLaunch();
+            setCurrentDeepLinkUserId(null);
+            setUtsUserId(undefined);
+          }
+          return;
+        }
+        if (!isProtectedDataAvailable()) {
+          throw new MobileUtsError('stored_grant_unavailable');
         }
       }
-      if (lockedDuringRead) {
-        await load();
+      // The managed store proved no grant. A stored legacy credential is read
+      // only as the reconnect marker; it is never restored as a session.
+      const stored = await readStoredValueWithRetry(AUTH_TOKEN_KEY);
+      if (sequence !== restoreSequence.current || !isCurrentAuthEpoch(epoch) || isSignOutActive()) {
+        return;
       }
-    },
-    []
-  );
+      // The credential state is now known — a stored session restores below,
+      // or genuinely none exists and login is the correct destination. Clear
+      // a settled restore error here, not in `retryRestore`: a retry holds
+      // the error surface until this point (success moves past it, failure
+      // re-settles it in the catch), so the surface never blanks mid-retry.
+      setRestoreFailed(false);
+
+      if (stored) {
+        // A stored legacy credential from before the hosted move is not a
+        // session: the bearer is never sent. Hold it as the reconnect marker
+        // and let the login surface offer the one-tap hosted reconnect.
+        if (
+          !isCurrentAuthEpoch(epoch) ||
+          isSignedOutReference.current ||
+          isSignOutActive() ||
+          sequence !== restoreSequence.current
+        ) {
+          return;
+        }
+        setActiveToken(stored, null);
+        setReconnectRequired(true);
+        setToken(undefined);
+      } else if (isCurrentAuthEpoch(epoch) && !isSignOutActive()) {
+        clearActiveToken();
+        setToken(undefined);
+        setReconnectRequired(false);
+        // A launch that positively restored no session owns the index: the
+        // sign-out teardown's clear is fire-and-forget and the process can
+        // be killed before it lands, so a failure there would leave the
+        // previous account's titles searchable for the whole signed-out
+        // window with nothing to retry it. Re-run the idempotent clear; the
+        // index sync is gated off while signed out, and the next sign-in
+        // re-indexes its own account from its own cache. A sign-out or
+        // sign-in in flight owns the index instead and fires its own clear,
+        // so the epoch and sign-out fences hold here as for every other
+        // publish in this bootstrap.
+        // The clear of the launcher surfaces also drops the Quick Action URL
+        // a cold start parks natively, and the sign-in path is that URL's
+        // only staging reader. Take the destination that names no account
+        // first and stage it for the sign-in that follows, so a tap on the
+        // New agent action while signed out still lands where it points; the
+        // same take drops an account-bound URL the clear would have dropped.
+        const parkedLaunchUrl = takeAccountIndependentLaunchUrl();
+        const parkedLaunchHref =
+          parkedLaunchUrl === null ? null : resolveIncomingUrl(parkedLaunchUrl);
+        if (parkedLaunchHref !== null && getPendingDeepLinkSnapshot() === null) {
+          setPendingDeepLink(parkedLaunchHref, 'universal-link');
+        }
+        clearSystemSearchIndexOnSignedOutLaunch();
+        // The account is now known to be none: a system-search destination
+        // captured before this point is not this process's to open, so the
+        // settle drops it instead of holding it for whoever signs in next.
+        setCurrentDeepLinkUserId(null);
+      }
+    } catch {
+      if (sequence !== restoreSequence.current) {
+        return;
+      }
+      if (isProtectedDataAvailable()) {
+        // Every read exhausted its retries. The session is not known to be
+        // gone, so NEVER fall through to the signed-out path and never set a
+        // token here: surface a retryable error and let the person retry or
+        // sign out explicitly.
+        // But never resurrect the surface over a transition that began while
+        // this load was in flight. A sign-out's escape hatch already cleared
+        // it synchronously (and the dedupe makes a second sign-out a no-op,
+        // so a resurrected flag would dead-end the hatch on the login route);
+        // a newer sign-in moved the epoch and owns the tree.
+        if (!isSignedOutReference.current && isCurrentAuthEpoch(epoch)) {
+          setRestoreFailed(true);
+        }
+      } else {
+        // The device locked while the reads ran: read again after unlock.
+        lockedDuringRead = true;
+      }
+    } finally {
+      if (!lockedDuringRead && sequence === restoreSequence.current) {
+        setIsLoading(false);
+      }
+    }
+    if (lockedDuringRead) {
+      await load();
+    }
+  }, []);
 
   useEffect(() => {
     // Android can recreate the activity without restarting JavaScript. Later provider mounts

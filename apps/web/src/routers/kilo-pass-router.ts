@@ -43,7 +43,9 @@ import { KILO_PASS_REFERRER_REWARD_CAP } from '@/lib/impact/kilo-pass-referrals'
 import { TRPCError } from '@trpc/server';
 import { isKiloClawPaidHostingAvailable } from '@kilocode/db/kiloclaw-paid-hosting';
 import {
+  compute_usage_charge,
   credit_transactions,
+  exa_usage_log,
   impact_referral_reward_decisions,
   impact_referral_rewards,
   kilo_pass_issuance_items,
@@ -74,7 +76,7 @@ import {
   ImpactReferralRewardStatus,
 } from '@kilocode/db/schema-types';
 import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { and, asc, desc, eq, inArray, isNull, ne, sql, sum } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, gte, inArray, isNull, ne, sql, sum } from 'drizzle-orm';
 import * as z from 'zod';
 import { getMonthlyPriceUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus';
 import { computeKiloPassBonusCreditsUsd } from '@kilocode/web-shared/lib/kilo-pass/bonus-decision';
@@ -368,6 +370,12 @@ function getUsageStartInclusiveIso(params: {
   return usageStartInclusiveIso;
 }
 
+function isAtOrAfterIso(timestampIso: string, boundaryIso: string): boolean {
+  const timestamp = dayjs(timestampIso).utc();
+  const boundary = dayjs(boundaryIso).utc();
+  return timestamp.isValid() && boundary.isValid() && !timestamp.isBefore(boundary);
+}
+
 function getStripePeriodEndSeconds(subscription: Stripe.Subscription): number | null {
   return subscription.items.data[0]?.current_period_end ?? null;
 }
@@ -408,14 +416,17 @@ function assertStripeManagedSubscription(
   }
 }
 
-async function getLatestBonusLikeItemForSubscriptionId(subscriptionId: string): Promise<{
+async function getLatestBonusLikeItemForSubscriptionId(params: {
+  subscriptionId: string;
+  periodStartIso: string;
+}): Promise<{
   kind: KiloPassBonusKind;
   amountUsd: number;
 } | null> {
   const lastIssuance = await db
     .select({ id: kilo_pass_issuances.id })
     .from(kilo_pass_issuances)
-    .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, subscriptionId))
+    .where(eq(kilo_pass_issuances.kilo_pass_subscription_id, params.subscriptionId))
     // Keep the existing latest-issuance interpretation; the id tie-breaker
     // makes duplicate issue months deterministic.
     .orderBy(desc(kilo_pass_issuances.issue_month), desc(kilo_pass_issuances.id))
@@ -423,6 +434,22 @@ async function getLatestBonusLikeItemForSubscriptionId(subscriptionId: string): 
 
   const issuanceId = lastIssuance[0]?.id;
   if (!issuanceId) return null;
+
+  // A bonus written after renewal can still belong to the previous base issuance.
+  const currentPeriodBase = db
+    .select({ id: kilo_pass_issuance_items.id })
+    .from(kilo_pass_issuance_items)
+    .innerJoin(
+      credit_transactions,
+      eq(kilo_pass_issuance_items.credit_transaction_id, credit_transactions.id)
+    )
+    .where(
+      and(
+        eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
+        eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base),
+        gte(credit_transactions.created_at, params.periodStartIso)
+      )
+    );
 
   const unlockedItems = await db
     .select({
@@ -433,7 +460,9 @@ async function getLatestBonusLikeItemForSubscriptionId(subscriptionId: string): 
     .where(
       and(
         eq(kilo_pass_issuance_items.kilo_pass_issuance_id, issuanceId),
-        inArray(kilo_pass_issuance_items.kind, KILO_PASS_BONUS_LIKE_ITEM_KINDS)
+        inArray(kilo_pass_issuance_items.kind, KILO_PASS_BONUS_LIKE_ITEM_KINDS),
+        gte(kilo_pass_issuance_items.created_at, params.periodStartIso),
+        exists(currentPeriodBase)
       )
     )
     .orderBy(asc(kilo_pass_issuance_items.kind))
@@ -495,7 +524,11 @@ async function getLatestBaseCreditsForSubscription(subscriptionId: string): Prom
         eq(kilo_pass_issuance_items.kind, KiloPassIssuanceItemKind.Base)
       )
     )
-    .orderBy(desc(kilo_pass_issuances.issue_month))
+    .orderBy(
+      desc(kilo_pass_issuances.issue_month),
+      desc(credit_transactions.created_at),
+      desc(kilo_pass_issuances.id)
+    )
     .limit(1);
 
   const row = rows[0];
@@ -620,7 +653,7 @@ async function getStoreUpgradeCreditHistoryRows(params: {
   }));
 }
 
-async function getCurrentPeriodUsageUsd(params: {
+async function getCurrentPeriodInferenceMicrodollars(params: {
   kiloUserId: string;
   startInclusiveIso: string;
   endExclusiveIso: string;
@@ -651,17 +684,15 @@ async function getCurrentPeriodUsageUsd(params: {
         )
   );
 
-  const raw = Number(result[0]?.totalCost_mUsd);
-  const totalCost_mUsd = isNaN(raw) ? 0 : raw;
-  return roundToCents(fromMicrodollars(totalCost_mUsd));
+  return Number(result[0]?.totalCost_mUsd ?? 0);
 }
 
 /**
  * Sum KiloClaw credit deductions (negative credit_transactions with a
  * `kiloclaw-subscription` category prefix) within a time window. Returns a
- * positive USD value representing hosting costs in the period.
+ * positive value in microdollars.
  */
-async function getCurrentPeriodHostingCostUsd(params: {
+async function getCurrentPeriodHostingMicrodollars(params: {
   kiloUserId: string;
   startInclusiveIso: string;
   endExclusiveIso: string;
@@ -684,9 +715,45 @@ async function getCurrentPeriodHostingCostUsd(params: {
       )
     );
 
-  const raw = Number(result[0]?.totalDeduction_mUsd);
-  const totalDeduction_mUsd = isNaN(raw) ? 0 : raw;
-  return roundToCents(fromMicrodollars(totalDeduction_mUsd));
+  return Number(result[0]?.totalDeduction_mUsd ?? 0);
+}
+
+async function getCurrentPeriodExaAndComputeMicrodollars(params: {
+  kiloUserId: string;
+  startInclusiveIso: string;
+  endExclusiveIso: string;
+}): Promise<number> {
+  const [exaRows, computeRows] = await Promise.all([
+    db
+      .select({
+        totalCost_mUsd: sql<unknown>`COALESCE(${sum(exa_usage_log.cost_microdollars)}, 0)`,
+      })
+      .from(exa_usage_log)
+      .where(
+        and(
+          eq(exa_usage_log.kilo_user_id, params.kiloUserId),
+          isNull(exa_usage_log.organization_id),
+          eq(exa_usage_log.charged_to_balance, true),
+          sql`${exa_usage_log.created_at} >= ${params.startInclusiveIso}`,
+          sql`${exa_usage_log.created_at} < ${params.endExclusiveIso}`
+        )
+      ),
+    db
+      .select({
+        totalCost_mUsd: sql<unknown>`COALESCE(${sum(compute_usage_charge.amount_microdollars)}, 0)`,
+      })
+      .from(compute_usage_charge)
+      .where(
+        and(
+          eq(compute_usage_charge.user_id, params.kiloUserId),
+          isNull(compute_usage_charge.organization_id),
+          sql`${compute_usage_charge.created_at} >= ${params.startInclusiveIso}`,
+          sql`${compute_usage_charge.created_at} < ${params.endExclusiveIso}`
+        )
+      ),
+  ]);
+
+  return Number(exaRows[0]?.totalCost_mUsd ?? 0) + Number(computeRows[0]?.totalCost_mUsd ?? 0);
 }
 
 async function getCurrentPeriodSpendUsd(params: {
@@ -698,40 +765,36 @@ async function getCurrentPeriodSpendUsd(params: {
   currentPeriodUsageUsd: number;
   currentPeriodHostingCostUsd: number;
 }> {
-  const [userRows, currentPeriodHostingCostUsdValue] = await Promise.all([
-    params.usageBaselineMicrodollars === null
+  const { kiloUserId, startInclusiveIso, endExclusiveIso, usageBaselineMicrodollars } = params;
+  const usageWindow = { kiloUserId, startInclusiveIso, endExclusiveIso };
+  const [userRows, hostingMicrodollars] = await Promise.all([
+    usageBaselineMicrodollars === null
       ? Promise.resolve([])
       : db
           .select({ microdollarsUsed: kilocode_users.microdollars_used })
           .from(kilocode_users)
-          .where(eq(kilocode_users.id, params.kiloUserId))
+          .where(eq(kilocode_users.id, kiloUserId))
           .limit(1),
-    getCurrentPeriodHostingCostUsd({
-      kiloUserId: params.kiloUserId,
-      startInclusiveIso: params.startInclusiveIso,
-      endExclusiveIso: params.endExclusiveIso,
-    }),
+    getCurrentPeriodHostingMicrodollars(usageWindow),
   ]);
 
   const currentMicrodollarsUsed = userRows[0]?.microdollarsUsed;
-  // Bonus issuance is driven by this same cumulative usage counter. Its delta from the
-  // base-credit transaction baseline includes every qualifying credit-funded product.
-  const currentPeriodUsageUsd =
-    params.usageBaselineMicrodollars !== null && currentMicrodollarsUsed !== undefined
-      ? roundToCents(
-          fromMicrodollars(Math.max(0, currentMicrodollarsUsed - params.usageBaselineMicrodollars))
-        )
-      : await getCurrentPeriodUsageUsd({
-          kiloUserId: params.kiloUserId,
-          startInclusiveIso: params.startInclusiveIso,
-          endExclusiveIso: params.endExclusiveIso,
-        }).then(inferenceUsageUsd =>
-          roundToCents(inferenceUsageUsd + currentPeriodHostingCostUsdValue)
+  // Bonus issuance uses the cumulative counter. Without a current baseline, the display
+  // counts only personal inference, KiloClaw hosting, balance-charged Exa, and settled compute.
+  const usageMicrodollars =
+    usageBaselineMicrodollars !== null && currentMicrodollarsUsed !== undefined
+      ? Math.max(0, currentMicrodollarsUsed - usageBaselineMicrodollars)
+      : await Promise.all([
+          getCurrentPeriodInferenceMicrodollars(usageWindow),
+          getCurrentPeriodExaAndComputeMicrodollars(usageWindow),
+        ]).then(
+          ([inferenceMicrodollars, exaAndComputeMicrodollars]) =>
+            inferenceMicrodollars + exaAndComputeMicrodollars + hostingMicrodollars
         );
 
   return {
-    currentPeriodUsageUsd,
-    currentPeriodHostingCostUsd: currentPeriodHostingCostUsdValue,
+    currentPeriodUsageUsd: roundToCents(fromMicrodollars(usageMicrodollars)),
+    currentPeriodHostingCostUsd: roundToCents(fromMicrodollars(hostingMicrodollars)),
   };
 }
 
@@ -744,6 +807,12 @@ async function buildActiveKiloPassSubscriptionState(params: {
   nowUtc: ReturnType<typeof dayjs>;
 }): Promise<KiloPassSubscriptionStateResponse> {
   const baseAmountUsd = getMonthlyPriceUsd(params.subscription.tier);
+  const currentPeriodUsageStartIso = getUsageStartInclusiveIso({
+    subscription: params.subscription,
+    baseCreditsIssuedAtIso: null,
+    periodStartIso: params.periodStartIso,
+    nowUtc: params.nowUtc,
+  });
   const [
     isFirstTimeSubscriberEver,
     latestBonusLikeItem,
@@ -755,13 +824,21 @@ async function buildActiveKiloPassSubscriptionState(params: {
       kiloUserId: params.kiloUserId,
       subscriptionId: params.subscription.subscriptionId,
     }),
-    getLatestBonusLikeItemForSubscriptionId(params.subscription.subscriptionId),
+    getLatestBonusLikeItemForSubscriptionId({
+      subscriptionId: params.subscription.subscriptionId,
+      periodStartIso: currentPeriodUsageStartIso,
+    }),
     getHasKiloPassThreshold(params.kiloUserId),
     getLatestBaseCreditsForSubscription(params.subscription.subscriptionId),
     getInitialWelcomePromoContextForSubscription(db, {
       subscriptionId: params.subscription.subscriptionId,
     }),
   ]);
+  const currentPeriodBaseCredits =
+    latestBaseCredits !== null &&
+    isAtOrAfterIso(latestBaseCredits.issuedAtIso, currentPeriodUsageStartIso)
+      ? latestBaseCredits
+      : null;
   const isBonusUnlocked = latestBonusLikeItem !== null;
   const isBonusAvailableToUnlock = hasKiloPassThreshold && !isBonusUnlocked;
   const welcomePromoPolicy = getKiloPassWelcomePromoPolicy({
@@ -771,7 +848,7 @@ async function buildActiveKiloPassSubscriptionState(params: {
   const welcomePromoEligibilityReason = initialWelcomePromoContext?.eligibilityReason ?? null;
   const usageStartInclusiveIso = getUsageStartInclusiveIso({
     subscription: params.subscription,
-    baseCreditsIssuedAtIso: latestBaseCredits?.issuedAtIso ?? null,
+    baseCreditsIssuedAtIso: currentPeriodBaseCredits?.issuedAtIso ?? null,
     periodStartIso: params.periodStartIso,
     nowUtc: params.nowUtc,
   });
@@ -779,7 +856,7 @@ async function buildActiveKiloPassSubscriptionState(params: {
     kiloUserId: params.kiloUserId,
     startInclusiveIso: usageStartInclusiveIso,
     endExclusiveIso: params.spendEndExclusiveIso,
-    usageBaselineMicrodollars: latestBaseCredits?.usageBaselineMicrodollars ?? null,
+    usageBaselineMicrodollars: currentPeriodBaseCredits?.usageBaselineMicrodollars ?? null,
   });
 
   const projectedAmountUsd =

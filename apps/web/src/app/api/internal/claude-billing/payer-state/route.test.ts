@@ -21,8 +21,12 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 
 let authorization: string;
+const vercelEnv = process.env.VERCEL_ENV;
+const vercelTargetEnv = process.env.VERCEL_TARGET_ENV;
 
 beforeAll(async () => {
+  delete process.env.VERCEL_ENV;
+  delete process.env.VERCEL_TARGET_ENV;
   const { privateKey, publicKey } = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
   const kid = 'payer-state-test';
   const jwk = { ...(await exportJWK(publicKey)), kid, alg: 'EdDSA' };
@@ -54,6 +58,10 @@ beforeAll(async () => {
 
 afterAll(() => {
   jest.restoreAllMocks();
+  if (vercelEnv === undefined) delete process.env.VERCEL_ENV;
+  else process.env.VERCEL_ENV = vercelEnv;
+  if (vercelTargetEnv === undefined) delete process.env.VERCEL_TARGET_ENV;
+  else process.env.VERCEL_TARGET_ENV = vercelTargetEnv;
 });
 
 const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');

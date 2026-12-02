@@ -12,29 +12,45 @@ import { OpenIdeAutomatically } from '@/components/auth/OpenIdeAutomatically';
 /** Marker passed to a managed editor instead of an API key. */
 const IDE_ENROLLMENT_HANDOFF = 'ide-enrollment';
 
+/** Return to this page with the same editor selection after verification. */
+function editorReturnPath(source: string, pathParam: NextAppSearchParams['path']): string {
+  const query = new URLSearchParams({ source });
+  const path = Array.isArray(pathParam) ? pathParam[0] : pathParam;
+  if (typeof path === 'string' && path) query.set('path', path);
+  return `/sign-in-to-editor?${query.toString()}`;
+}
+
 export default async function RedirectPage({
   searchParams,
 }: {
   searchParams: NextAppSearchParamsPromise;
 }) {
-  const { extensionUrl, ideName, urlScheme, logoSrc } = getExtensionUrl(
-    await searchParams,
+  const params = await searchParams;
+  const { extensionUrl, ideName, urlScheme, logoSrc, editor } = getExtensionUrl(
+    params,
     await cookies()
   );
   const user = await getUserFromSessionForCredentialIssuanceOrRedirect(
     '/users/sign_in?callbackPath=/sign-in-to-editor'
   );
 
-  if (user.has_validation_stytch === null) {
-    // account-status does stytch verification and redirects to welcome when that's done
-    redirect('/account-verification');
-  }
-
   // The manual (web) page keeps the legacy key for the existing cohort. The
   // editor deep link instead hands the client a marker and starts its own
   // sign-in flow, so no credential is created for the custom-scheme URL.
   const usesManagedEditorEnrollment =
     process.env.EDITOR_DEEPLINK_TOKEN_ISSUER === 'uts' && urlScheme !== 'web';
+
+  if (user.has_validation_stytch === null) {
+    // account-status does stytch verification and redirects to welcome when that's done
+    redirect(
+      usesManagedEditorEnrollment
+        ? `/account-verification?callbackPath=${encodeURIComponent(
+            editorReturnPath(editor.source, params.path)
+          )}`
+        : '/account-verification'
+    );
+  }
+
   const kiloToken = usesManagedEditorEnrollment
     ? undefined
     : await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
@@ -47,6 +63,19 @@ export default async function RedirectPage({
       <KiloCardLayout title="Web IDE Authentication">
         <ManualSetupSteps kiloToken={kiloToken} />
         <div className="mt-8">
+          <DelayedLinks />
+        </div>
+      </KiloCardLayout>
+    );
+  }
+
+  // JetBrains has no marker consumer, so show keyless sign-in instructions
+  // instead of launching a custom-scheme URL.
+  if (usesManagedEditorEnrollment && editor.scheme === 'jetbrains') {
+    return (
+      <KiloCardLayout title={`Sign in to ${ideName}`}>
+        <ManualSetupSteps ideDescription={ideName} />
+        <div className="mt-4">
           <DelayedLinks />
         </div>
       </KiloCardLayout>

@@ -6,6 +6,7 @@ const mockRedirect = jest.fn();
 const mockGetExtensionUrl = jest.fn();
 const mockManualSetupSteps = jest.fn(() => null);
 const mockOpenIdeAutomatically = jest.fn(() => null);
+const mockOpenCodeEditor = jest.fn(() => null);
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -19,7 +20,7 @@ jest.mock('@/lib/auth/kilo-token-signing', () => ({
 jest.mock('next/navigation', () => ({ redirect: mockRedirect }));
 jest.mock('next/headers', () => ({ cookies: jest.fn() }));
 jest.mock('@/components/auth/getExtensionUrl', () => ({ getExtensionUrl: mockGetExtensionUrl }));
-jest.mock('@/components/auth/OpenCodeEditor', () => ({ OpenCodeEditor: () => null }));
+jest.mock('@/components/auth/OpenCodeEditor', () => ({ OpenCodeEditor: mockOpenCodeEditor }));
 jest.mock('@/components/auth/DelayedLinks', () => ({ DelayedLinks: () => null }));
 jest.mock('@/components/KiloCardLayout', () => ({
   KiloCardLayout: ({ children }: { children: React.ReactNode }) => children,
@@ -53,6 +54,7 @@ describe('RedirectPage', () => {
       ideName: 'VS Code',
       urlScheme: 'kilo',
       logoSrc: '/vscode.svg',
+      editor: { source: 'vscode', scheme: 'vscode' },
     });
     mockGenerateApiToken.mockResolvedValue('minted-token');
   });
@@ -90,6 +92,7 @@ describe('RedirectPage', () => {
       ideName: 'Web',
       urlScheme: 'web',
       logoSrc: undefined,
+      editor: { source: 'web', scheme: 'web' },
     });
     mockGetUserForCredentialIssuance.mockResolvedValue({ has_validation_stytch: true });
     const { default: RedirectPage } = await import('./page');
@@ -130,6 +133,7 @@ describe('RedirectPage with EDITOR_DEEPLINK_TOKEN_ISSUER=uts', () => {
       ideName: 'VS Code',
       urlScheme: 'kilo',
       logoSrc: '/vscode.svg',
+      editor: { source: 'vscode', scheme: 'vscode' },
     });
     mockGenerateApiToken.mockResolvedValue('minted-token');
   });
@@ -165,6 +169,7 @@ describe('RedirectPage with EDITOR_DEEPLINK_TOKEN_ISSUER=uts', () => {
       ideName: 'Web',
       urlScheme: 'web',
       logoSrc: undefined,
+      editor: { source: 'web', scheme: 'web' },
     });
     mockGetUserForCredentialIssuance.mockResolvedValue({ has_validation_stytch: true });
     const { default: RedirectPage } = await import('./page');
@@ -188,5 +193,52 @@ describe('RedirectPage with EDITOR_DEEPLINK_TOKEN_ISSUER=uts', () => {
       'NEXT_REDIRECT'
     );
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
+  });
+
+  it('returns to the keyless editor page with the selection after verification', async () => {
+    mockGetUserForCredentialIssuance.mockResolvedValue({ has_validation_stytch: null });
+    mockRedirect.mockImplementation(() => {
+      throw new Error('NEXT_REDIRECT');
+    });
+    mockGetExtensionUrl.mockReturnValue({
+      extensionUrl: 'cursor://kilocode.kilo-code/kilocode/profile',
+      ideName: 'Cursor',
+      urlScheme: 'cursor',
+      logoSrc: '/logos/cursor.svg',
+      editor: { source: 'cursor', scheme: 'cursor' },
+    });
+    const { default: RedirectPage } = await import('./page');
+
+    await expect(
+      RedirectPage({ searchParams: Promise.resolve({ source: 'cursor', path: 'profile' }) })
+    ).rejects.toThrow('NEXT_REDIRECT');
+
+    expect(mockRedirect).toHaveBeenCalledWith(
+      `/account-verification?callbackPath=${encodeURIComponent(
+        '/sign-in-to-editor?source=cursor&path=profile'
+      )}`
+    );
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+  });
+
+  it('shows keyless instructions for JetBrains instead of a marker launch', async () => {
+    mockGetUserForCredentialIssuance.mockResolvedValue({ has_validation_stytch: true });
+    mockGetExtensionUrl.mockReturnValue({
+      extensionUrl: 'jetbrains://idea/ai.kilocode.jetbrains.auth',
+      ideName: 'IntelliJ IDEA',
+      urlScheme: 'jetbrains',
+      logoSrc: '/logos/idea.svg',
+      editor: { source: 'idea', scheme: 'jetbrains' },
+    });
+    const { default: RedirectPage } = await import('./page');
+
+    const page = await RedirectPage({ searchParams: Promise.resolve({ source: 'idea' }) });
+    const manual = findElementProps(page, mockManualSetupSteps);
+
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+    expect(findElementProps(page, mockOpenCodeEditor)).toBeNull();
+    expect(findElementProps(page, mockOpenIdeAutomatically)).toBeNull();
+    expect(manual).toMatchObject({ ideDescription: 'IntelliJ IDEA' });
+    expect(manual?.kiloToken).toBeUndefined();
   });
 });

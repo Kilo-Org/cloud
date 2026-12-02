@@ -1145,9 +1145,9 @@ describe('UTS worker answers', () => {
 
     expect(error).toBeInstanceOf(SessionIngestAuthDeniedError);
     expect(String((error as Error).message)).not.toContain('invalid token detail');
-    expect(
-      sessionIngestTrpcError('Failed to fetch session messages page', error).code
-    ).toBe('UNAUTHORIZED');
+    expect(sessionIngestTrpcError('Failed to fetch session messages page', error).code).toBe(
+      'UNAUTHORIZED'
+    );
   });
 
   it('keeps a worker 503 retryable and keeps its Retry-After', async () => {
@@ -1175,9 +1175,7 @@ describe('UTS worker answers', () => {
     );
 
     expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBeNull();
-    expect(
-      sessionIngestResponseHeaders([sessionIngestTrpcError('Failed', error)])
-    ).toEqual({});
+    expect(sessionIngestResponseHeaders([sessionIngestTrpcError('Failed', error)])).toEqual({});
   });
 });
 

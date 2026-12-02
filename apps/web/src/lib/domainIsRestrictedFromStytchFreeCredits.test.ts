@@ -41,13 +41,13 @@ describe('domainIsRestrictedFromStytchFreeCredits', () => {
     for (let i = 0; i < 4; i++) {
       await insertTestUser({
         google_user_email: `user${i}-${Math.random()}@${domain}`,
-        hosted_domain,
+        hosted_domain: domain,
       });
     }
 
     const testUser = await insertTestUser({
       google_user_email: `testuser-${Math.random()}@${domain}`,
-      hosted_domain,
+      hosted_domain: domain,
     });
 
     const result = await domainIsRestrictedFromStytchFreeCredits(testUser);
@@ -61,13 +61,13 @@ describe('domainIsRestrictedFromStytchFreeCredits', () => {
     for (let i = 0; i < 5; i++) {
       await insertTestUser({
         google_user_email: `user${i}-${Math.random()}@${domain}`,
-        hosted_domain,
+        hosted_domain: domain,
       });
     }
 
     const testUser = await insertTestUser({
       google_user_email: `testuser-${Math.random()}@${domain}`,
-      hosted_domain,
+      hosted_domain: domain,
     });
 
     const result = await domainIsRestrictedFromStytchFreeCredits(testUser);
@@ -81,7 +81,7 @@ describe('domainIsRestrictedFromStytchFreeCredits', () => {
     for (let i = 0; i < 5; i++) {
       await insertTestUser({
         google_user_email: `user${i}-${Math.random()}@${domain}`,
-        hosted_domain,
+        hosted_domain: domain,
       });
     }
 

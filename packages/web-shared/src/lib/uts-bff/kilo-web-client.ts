@@ -102,15 +102,24 @@ export type KiloWebOutcome<T> =
 export const USER_DATA_EXPORT_DOWNLOAD_SCOPE =
   `${USER_DATA_EXPORT_AUDIENCE}:exports.download` as const;
 
+/** The Cloud Agent Next control scopes one operation each; a call names an organization only to
+ * mint an organization-bound token. */
+export type CloudAgentControlScope =
+  | 'cloud-agent-next:sessions.read'
+  | 'cloud-agent-next:sessions.write'
+  | 'cloud-agent-next:sessions.terminal'
+  | 'cloud-agent-next:sessions.preview'
+  | 'cloud-agent-next:sessions.delete';
+
 type AccountTokenTarget =
   | { scope: typeof UTS_PATS_MANAGE_SCOPE; org?: never }
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
+  | { scope: CloudAgentControlScope; org?: string }
+  | { scope: 'cloud-agent-next:pending-interactions.read'; org?: never }
   | {
       scope:
-        | 'cloud-agent-next:sessions.read'
-        | 'cloud-agent-next:pending-interactions.read'
         | 'cloud-agent-next:worktrees.delete-sole-session'
         | 'session-ingest:sessions.read'
         | 'session-ingest:sessions.share';
@@ -381,6 +390,10 @@ export function createKiloWebClient(config: {
           resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
           break;
         case 'cloud-agent-next:sessions.read':
+        case 'cloud-agent-next:sessions.write':
+        case 'cloud-agent-next:sessions.terminal':
+        case 'cloud-agent-next:sessions.preview':
+        case 'cloud-agent-next:sessions.delete':
         case 'cloud-agent-next:pending-interactions.read':
         case 'cloud-agent-next:worktrees.delete-sole-session':
         case 'cloud-agent-next:allocation-offers.read':

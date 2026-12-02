@@ -280,6 +280,11 @@ type UtsBrowserSessionResolution = {
   /** Set only for an authorized session. */
   expires: string | null;
   /**
+   * The session handle the read named, for a caller that mints from this same session without a
+   * second read of the primary. Null on every refusal.
+   */
+  handle: string | null;
+  /**
    * The cookie names no session here any more. `none`: it holds no well-formed handle, so there
    * is nothing UTS could end and the cookie may simply be cleared. `pending`: it holds a handle
    * that only an explicit end UTS confirms may retire (UTS answered `invalid_session`, which may
@@ -324,7 +329,7 @@ async function resolveUtsBrowserSession(
     ended: UtsBrowserSessionResolution['ended'] = null
   ): UtsBrowserSessionResolution => {
     auth.authFailedResponse.headers.set('cache-control', 'no-store');
-    return { auth: { ...auth, utsBrowserRefusal: true }, expires: null, ended };
+    return { auth: { ...auth, utsBrowserRefusal: true }, expires: null, handle: null, ended };
   };
   const ended = (retirement: 'none' | 'pending') =>
     refused(
@@ -403,6 +408,7 @@ async function resolveUtsBrowserSession(
     return {
       auth: { ...auth, browserSessionFamily: 'uts' },
       expires: new Date(session.expires_at * 1000).toISOString(),
+      handle,
       ended: null,
     };
   };
@@ -482,6 +488,7 @@ type ScopedBrowserSession = {
   restrictedSession?: RestrictedUtsBrowserSession;
   family: BrowserAuthorityFamily | null;
   expires: string | null;
+  handle: string | null;
   ended?: 'none' | 'pending' | null;
   authProvider?: string;
 };
@@ -518,6 +525,7 @@ async function resolveScopedBrowserSession(
           auth: authError(401, 'Reauthentication required', '?', { credentialsRejected: true }),
           family: null,
           expires: null,
+          handle: null,
         }
       : null;
   }
@@ -525,6 +533,7 @@ async function resolveScopedBrowserSession(
     auth,
     family: null,
     expires: null,
+    handle: null,
   });
   if (authority.kind === 'unavailable') {
     return refuse(browserSessionCheckUnavailable(null));
@@ -542,6 +551,7 @@ async function resolveScopedBrowserSession(
       restrictedSession: result.restrictedSession,
       family: 'uts',
       expires: result.expires,
+      handle: result.handle,
       ended: result.ended,
       authProvider: result.auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
     };
@@ -580,6 +590,7 @@ async function resolveScopedBrowserSession(
     }),
     family: 'nextauth',
     expires: new Date(current.expires_at).toISOString(),
+    handle: null,
     authProvider: token.data.authProvider,
   };
 }
@@ -785,6 +796,7 @@ type GetAuthResponse =
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
       scopedUtsBrowserSession?: undefined;
+      utsBrowserSession?: undefined;
       /**
        * The selected bearer gate's final answer, with the code a client may act on; never
        * interpret it as a missing session.
@@ -841,6 +853,11 @@ type GetAuthResponse =
       browserSessionFamily?: 'uts';
       /** Set only when the current scoped authority supplied the authenticated UTS credential. */
       scopedUtsBrowserSession?: true;
+      /**
+       * The session this scoped authority read, so a caller can mint from it and compare the
+       * minted lifetime against its hard expiry without a second read of the primary.
+       */
+      utsBrowserSession?: { handle: string; expiresAt: string };
       utsRefusal?: undefined;
       utsDiscoveryChallenge?: undefined;
       utsBrowserRefusal?: undefined;
@@ -1843,7 +1860,17 @@ async function resolveUserFromSession(
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   try {
     const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
-    if (scoped !== null) return scoped.auth;
+    if (scoped !== null) {
+      return scoped.family === 'uts' &&
+        scoped.auth.user &&
+        scoped.handle !== null &&
+        scoped.expires !== null
+        ? {
+            ...scoped.auth,
+            utsBrowserSession: { handle: scoped.handle, expiresAt: scoped.expires },
+          }
+        : scoped.auth;
+    }
     // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
     const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb, cookieHeader);
     if (utsBrowserSession !== null) {

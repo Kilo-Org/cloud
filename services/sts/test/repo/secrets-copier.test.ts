@@ -212,7 +212,7 @@ describe('the secrets copier table for the Workers that read STS', () => {
         configPath: 'services/ai-attribution/wrangler.jsonc',
         names: ['NEXTAUTH_SECRET', 'AI_ATTRIBUTION_ADMIN_SECRET'],
         additionalGrants: ['ADMIN_SECRET'],
-        read: readAiAttributionSecret,
+        read: (env, name) => readAiAttributionSecret({ ...env, ENVIRONMENT: 'development' }, name),
       })),
       ...(await proveWorker({
         workload: 'auto-routing',

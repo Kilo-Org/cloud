@@ -312,6 +312,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,

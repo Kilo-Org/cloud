@@ -1208,6 +1208,7 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
       });
     }
   );
+
   it('issues each dual-accept scope to exactly its caller in staging', async () => {
     for (const [workload, granted] of Object.entries(GRANTED)) {
       for (const entry of granted) {

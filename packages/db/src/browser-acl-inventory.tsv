@@ -1449,7 +1449,7 @@ services/sts/test/worker/identity.test.ts	331cb33f91b4615489a2341951fca751f6da54
 services/sts/test/worker/landing-policies.test.ts	eaef3d35260378301d3a201450fa20ed3f0bc4ece641e0a67b0f8ae1d93150ab	none
 services/sts/test/worker/lease.test.ts	d4a9c2f391bf828f48eb688dc6df0a12a807a24ab58296569383a8ebee793cf5	none
 services/sts/test/worker/migration-policy.test.ts	c36c37f10293d300f86253f72386059e91d480e4961d8d112c67371205f23ef2	none
-services/sts/test/worker/mint.test.ts	1c5c0f0b972e656972220a7d3fb18d574b6801e3b7a8ce9cd12ef5dbe75cd808	none
+services/sts/test/worker/mint.test.ts	f143118c203548de65e172fbd5364f718c91925b9121025aed6de8d2c37ff757	none
 services/sts/test/worker/policy.test.ts	54e94872de425190b518f1d67532efaf41708ed4821e64109ed07fe9ed643a83	none
 services/sts/test/worker/refresher.test.ts	ebca7a1e0add9b75ca36d86034b313ed650a76a99d55518c71788ebd79153e29	none
 services/sts/test/worker/replica-sweep.test.ts	f53205845bc33a89cae3ac7bf1bab3a40ff549e49021df18a315154328ad4d40	none

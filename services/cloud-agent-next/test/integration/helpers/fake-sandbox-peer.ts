@@ -1,5 +1,9 @@
 import type { ControlPlaneSandboxPeer } from '../../../src/control-plane/session/session-do.js';
 import type { ControlRuntimeCredentialProxyFenceScope } from '../../../src/control-plane/sandbox/sandbox-do.js';
+import {
+  initialAllocationState,
+  type AllocationView,
+} from '../../../src/control-plane/sandbox/allocation.js';
 import type {
   PreviewSandboxScope,
   PreviewTargetResult,
@@ -141,6 +145,22 @@ export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
 
   async getRuntimeCredentialProxyFence(): Promise<ControlRuntimeCredentialProxyFenceScope | null> {
     return this.runtimeCredentialProxyFence;
+  }
+
+  async getAllocationState(): Promise<AllocationView> {
+    const fence = this.runtimeCredentialProxyFence;
+    return {
+      ...initialAllocationState(),
+      provider: 'cloudflare-containers',
+      configuration: null,
+      ...(fence && {
+        kind: 'connected',
+        allocationId: fence.allocationId,
+        connectionId: fence.connectionId,
+        providerRef: fence.providerInstanceId,
+        wrapperId: fence.wrapperInstanceId,
+      }),
+    };
   }
 
   /** The synthetic peer never has an accepted scope handle. */

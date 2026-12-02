@@ -417,7 +417,18 @@ async function beginWorktreeDeletionOn(
   params: BeginCloudAgentWorktreeDeletionParams
 ): Promise<CloudAgentWorktreeDeletionState> {
   const row = await lockWorktree(tx, params);
-  if (row.deletion_completed_at !== null) return deletionState(row);
+  if (row.deletion_completed_at !== null) {
+    // A scoped replay must prove this tombstone was the same sole root. A
+    // legacy begin stores no root, so its tombstone cannot prove a match and
+    // the scoped caller re-resolves membership instead of replaying success.
+    if (
+      params.onlyIfSoleSessionId !== undefined &&
+      row.deletion_sole_root_session_id !== params.onlyIfSoleSessionId
+    ) {
+      throw new Error(WORKTREE_MEMBERSHIP_CHANGED);
+    }
+    return deletionState(row);
+  }
   await lockRoots(tx, params);
   let manifest: CloudAgentWorktreeDeletionState['manifest'];
   if (row.deletion_started_at !== null) {
@@ -445,6 +456,9 @@ async function beginWorktreeDeletionOn(
     .set({
       deletion_started_at: row.deletion_started_at ?? new Date().toISOString(),
       deletion_manifest: manifest,
+      ...(params.onlyIfSoleSessionId !== undefined
+        ? { deletion_sole_root_session_id: params.onlyIfSoleSessionId }
+        : {}),
     })
     .where(eq(cloud_agent_worktrees.worktree_id, params.worktreeId))
     .returning();

@@ -18,6 +18,18 @@ const personalSessionRead = {
   org: 'forbidden',
 } as const;
 
+const pendingInteractionsRead = {
+  scope: 'cloud-agent-next:pending-interactions.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
+const soleWorktreeDelete = {
+  scope: 'cloud-agent-next:worktrees.delete-sole-session',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
 const sessionReaderRoutes = {
   getSession: personalSessionRead,
   getPreparationAttempts: personalSessionRead,
@@ -28,22 +40,28 @@ const sessionReaderGate = createUtsUserGate({
   routes: sessionReaderRoutes,
 });
 
+const pendingInteractionsReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { ...sessionReaderRoutes, getPendingInteractions: pendingInteractionsRead },
+});
+
+const soleWorktreeDeleteReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { ...sessionReaderRoutes, deleteWorktree: soleWorktreeDelete },
+});
+
 const customerUtsGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: {
     ...sessionReaderRoutes,
-    getPendingInteractions: {
-      scope: 'cloud-agent-next:pending-interactions.read',
-      requiresSession: true,
-      org: 'forbidden',
-    },
-    deleteWorktree: {
-      scope: 'cloud-agent-next:worktrees.delete-sole-session',
-      requiresSession: true,
-      org: 'forbidden',
-    },
+    getPendingInteractions: pendingInteractionsRead,
+    deleteWorktree: soleWorktreeDelete,
   },
 });
+
+function acceptsPendingInteractions(env: HonoContext['Bindings']): boolean {
+  return env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true';
+}
 
 function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
   return (
@@ -56,10 +74,16 @@ function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
 }
 
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
+  const pending = acceptsPendingInteractions(c.env);
+  const soleDelete = acceptsSoleWorktreeDelete(c.env);
   const gate =
-    acceptsSoleWorktreeDelete(c.env) || c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
+    pending && soleDelete
       ? customerUtsGate
-      : sessionReaderGate;
+      : pending
+        ? pendingInteractionsReaderGate
+        : soleDelete
+          ? soleWorktreeDeleteReaderGate
+          : sessionReaderGate;
   const response = gate.metadata(sessionReaderEnv(c.env));
   return response.status === 404 ? c.notFound() : response;
 }
@@ -103,8 +127,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
             : pathname === '/trpc/getPreparationAttempts' &&
                 c.env.UTS_PREPARATION_READ_ACCEPT === 'true'
               ? 'getPreparationAttempts'
-              : pathname === '/trpc/getPendingInteractions' &&
-                  c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
+              : pathname === '/trpc/getPendingInteractions' && acceptsPendingInteractions(c.env)
                 ? 'getPendingInteractions'
                 : null;
       const scopedDelete =

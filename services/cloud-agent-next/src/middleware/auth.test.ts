@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import {
   createUtsFixture,
@@ -45,7 +46,7 @@ vi.mock('../logger.js', () => {
   };
 });
 
-const { authMiddleware } = await import('./auth.js');
+const { authMiddleware, sessionReaderResourceMetadata } = await import('./auth.js');
 const { validateKiloToken } = await import('../validate-kilo-token.js');
 const { logger } = await import('../logger.js');
 
@@ -449,5 +450,48 @@ describe('UTS session-reader admission', () => {
     });
     const legacy = await request('legacy', options);
     expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
+  });
+});
+
+describe('UTS resource metadata', () => {
+  const fixture = createUtsFixture();
+  const metadataBody = z.object({ scopes_supported: z.array(z.string()) });
+
+  async function advertisedScopes(overrides: Partial<Env>): Promise<string[]> {
+    const app = new Hono<HonoContext>();
+    app.get('/.well-known/oauth-protected-resource', sessionReaderResourceMetadata);
+    const response = await app.request('/.well-known/oauth-protected-resource', undefined, {
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      ENVIRONMENT: 'development',
+      UTS_FEED: (await fixture).feed,
+      ...overrides,
+    } as Env);
+    expect(response.status).toBe(200);
+    return metadataBody.parse(await response.json()).scopes_supported;
+  }
+
+  it.each<[Partial<Env>, string[]]>([
+    [{}, ['cloud-agent-next:sessions.read']],
+    [
+      { UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true' },
+      ['cloud-agent-next:sessions.read', 'cloud-agent-next:pending-interactions.read'],
+    ],
+    [
+      { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
+      ['cloud-agent-next:sessions.read', 'cloud-agent-next:worktrees.delete-sole-session'],
+    ],
+    [
+      {
+        UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true',
+        UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true',
+      },
+      [
+        'cloud-agent-next:sessions.read',
+        'cloud-agent-next:pending-interactions.read',
+        'cloud-agent-next:worktrees.delete-sole-session',
+      ],
+    ],
+  ])('advertises only the independently enabled scopes for %j', async (overrides, expected) => {
+    expect(await advertisedScopes(overrides)).toEqual(expected);
   });
 });

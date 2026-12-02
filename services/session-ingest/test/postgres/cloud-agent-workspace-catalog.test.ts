@@ -74,7 +74,8 @@ beforeAll(async () => {
       created_at timestamptz NOT NULL,
       updated_at timestamptz NOT NULL,
       deletion_started_at timestamptz,
-      deletion_completed_at timestamptz
+      deletion_completed_at timestamptz,
+      deletion_sole_root_session_id text
     );
     CREATE TEMP TABLE cli_sessions_v2 (
       session_id text NOT NULL,

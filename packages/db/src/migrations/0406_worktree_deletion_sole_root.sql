@@ -1,0 +1,1 @@
+ALTER TABLE "cloud_agent_worktrees" ADD COLUMN "deletion_sole_root_session_id" text;

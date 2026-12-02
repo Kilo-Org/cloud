@@ -66,7 +66,7 @@ don't need to manage tokens manually.
 
 One-time prerequisites:
 
-1. Link the Vercel project (from monorepo root): `vercel link`
+1. Create `apps/web/.env.local` with at least `NEXTAUTH_SECRET` and `INTERNAL_API_SECRET`; the dev-start script syncs worker values from it
 2. Accept Fly.io org invites and `fly auth login` (see above)
 
 Then, from the `kiloclaw/` directory:
@@ -75,8 +75,8 @@ Then, from the `kiloclaw/` directory:
 ./scripts/dev-start.sh
 ```
 
-The script handles everything: creates `.dev.vars` if missing, pulls Vercel
-env, syncs secrets, validates/refreshes the Fly token, installs dependencies,
+The script handles everything: creates `.dev.vars` if missing, syncs secrets
+from `apps/web/.env.local`, validates/refreshes the Fly token, installs dependencies,
 starts the database, runs migrations, starts a Cloudflare tunnel (and captures
 the URL into `.dev.vars`), and launches all three processes.
 
@@ -224,8 +224,8 @@ are auto-managed and which require manual setup.
 
 | Variable | Description | How to generate | Source | Auto-managed |
 |---|---|---|---|---|
-| `NEXTAUTH_SECRET` | JWT signing key (HS256). Must match the Next.js app's secret. | `openssl rand -hex 32` | Vercel | Yes |
-| `INTERNAL_API_SECRET` | Shared key for platform API routes (`x-internal-api-key` header). Must match Next.js internal API secrets. | `openssl rand -hex 32` | Vercel | Yes |
+| `NEXTAUTH_SECRET` | JWT signing key (HS256). Must match the Next.js app's secret. | `openssl rand -hex 32` | `apps/web/.env.local` | Yes |
+| `INTERNAL_API_SECRET` | Shared key for platform API routes (`x-internal-api-key` header). Must match Next.js internal API secrets. | `openssl rand -hex 32` | `apps/web/.env.local` | Yes |
 | `GATEWAY_TOKEN_SECRET` | HMAC key for per-sandbox gateway tokens. Worker-only (Next.js reads derived tokens from the API). Can be any arbitrary value in dev. | `openssl rand -hex 32` | Example | No |
 
 For local dev, any placeholder values work (the example file has defaults).
@@ -333,15 +333,17 @@ localhost-hosted dev worker never sees a Host header matching
 `.kiloclaw.ai`, so host-based routing stays inert and traffic falls
 through to the path-based flow.
 
-### `.env.local` (Next.js, monorepo root)
+### `.env.local` (Next.js, `apps/web`)
 
 The Next.js app also needs these two variables to talk to the KiloClaw worker.
-Both are set in `apps/web/.env.local` by hand:
+Set them in `apps/web/.env.local` by hand:
 
 | Variable | Description |
 |---|---|
 | `KILOCLAW_API_URL` | Worker URL, e.g. `http://localhost:8795` |
 | `INTERNAL_API_SECRET` | Must match `INTERNAL_API_SECRET` in `.dev.vars` |
+
+Migrations and the root dev commands read the root `.env.local` (for example `POSTGRES_URL`); `pnpm dev:setup-env` writes it.
 
 ## Wrangler Bindings
 

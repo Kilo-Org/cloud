@@ -2,10 +2,10 @@
 # The dev-start script creates .dev.vars from this file on first run.
 #
 # Most values below are working defaults. The script auto-manages:
-#   NEXTAUTH_SECRET, INTERNAL_API_SECRET                     (synced from Vercel)
+#   NEXTAUTH_SECRET, INTERNAL_API_SECRET                     (synced from apps/web/.env.local)
 #   GOOGLE_WORKSPACE_OAUTH_CLIENT_ID, GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI,
 #   GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET,
-#   GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY            (synced from Vercel)
+#   GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY            (synced from apps/web/.env.local)
 #   KILOCLAW_CHECKIN_URL                                     (set from tunnel URL)
 #   FLY_API_TOKEN                                            (auto-created when provider=fly)
 #   KILOCODE_API_BASE_URL                                    (set from tunnel URL)
@@ -16,7 +16,7 @@
 #                                         (set by scripts/push-dev.sh,
 #                                          or ask a team member for values)
 
-# Auth (synced automatically from Vercel by the dev-start script)
+# Auth (synced automatically from apps/web/.env.local by the dev-start script)
 # JWT verification secret (shared with Next.js for token signing/verification)
 # @from NEXTAUTH_SECRET
 NEXTAUTH_SECRET=dev-secret-change-me

@@ -26,12 +26,13 @@ git clone git@github.com:Kilo-Org/cloud.git
 cd cloud
 nvm install && nvm use
 pnpm install
+pnpm dev:setup-env
 docker compose -f dev/docker-compose.yml up -d
 pnpm drizzle migrate
 pnpm dev:start
 ```
 
-Local secrets come from a future STS staging flow; until then, set the needed values in `.env.local` by hand.
+`pnpm dev:setup-env` writes the root `.env.local` that migrations read. Local secrets come from a future STS staging flow; until then, set the needed values there by hand.
 
 ## External resources
 

@@ -91,14 +91,6 @@ brew install --cask docker
 
 **Important:** Open Docker Desktop at least once after installation — it configures the CLI tools needed for `docker compose`.
 
-### Vercel CLI (recommended if you have access)
-
-Used to pull environment variables from the Vercel project:
-
-```bash
-pnpm add -g vercel
-```
-
 ### Stripe CLI (optional, for payment testing)
 
 Install it to enable local Stripe webhook forwarding. `pnpm dev:start` skips the Stripe forwarder when the CLI is not installed.
@@ -153,12 +145,15 @@ These changes will allow you to do local testing with a fake account.
 
 #### b. Add or rotate a production secret
 
-Secrets live in Infisical Cloud EU, project `kilo`. Add or rotate the value in
+STS-backed secrets live in Infisical Cloud EU, project `kilo`: add or rotate the value in
 `/workloads/<workload>` (for example `/workloads/web`), or in `/shared` when several workloads
-read it; a GitHub Actions workload uses `/ci/<workload>`. Never put a secret value in a Vercel
-project or a tracked dotenv file. Grant the reading workload by adding the secret's name to
-`secrets:` in `services/sts/policy/<workload>.yaml`; the workload then reads it through STS.
-Non-secret configuration may still be set on the Vercel project. See
+read it; a GitHub Actions workload uses `/ci/<workload>`. Granting the name is not enough on its
+own: add it to the target environment's `secrets:` in `services/sts/policy/<workload>.yaml`, enroll
+it in the workload's runtime (for Web, `apps/web/src/runtime-secrets.ts` installs the list
+in `apps/web/src/production-secret-names.ts`, read only under `SECRETS_SOURCE=sts`), and use
+an STS-backed read path. A credential that has not been migrated
+stays where its reader reads it; non-secret configuration may still be set on the Vercel project.
+Never commit a secret value to a dotenv file. See
 [`services/sts/README.md`](services/sts/README.md) for the folder and grant rules.
 
 ### 4. Prepare the database

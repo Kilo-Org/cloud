@@ -37,5 +37,5 @@ export function stsBinding(
     mintTokens: async () => {
       throw new Error('unexpected service token mint');
     },
-  } as BundleBinding & ServiceTokenBinding;
+  };
 }

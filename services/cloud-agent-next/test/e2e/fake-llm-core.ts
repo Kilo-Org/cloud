@@ -2447,10 +2447,9 @@ function handleWaiters(emit: FakeLlmEmit, state: FakeLlmState): void {
 
 const ORGANIZATION_MODELS_VALIDATE = /^\/api\/organizations\/[^/]+\/models\/validate$/;
 
-export type FakeLlmRequestOptions = {
-  /** Admin bearer required by every `/test/*` route. Missing/empty fails closed. */
-  adminToken: string | undefined;
-};
+export type FakeLlmRequestOptions =
+  | { adminToken: string | undefined; verifyAdmin?: never }
+  | { verifyAdmin: (authorization: string | undefined) => Promise<boolean>; adminToken?: never };
 
 /**
  * Dispatch one request through the deterministic core.
@@ -2477,7 +2476,11 @@ export async function handleFakeLlmRequest(
     }
 
     if (pathname.startsWith('/test/')) {
-      if (!isAdminAuthorized(request.headers.authorization, options.adminToken)) {
+      const authorized =
+        options.verifyAdmin === undefined
+          ? isAdminAuthorized(request.headers.authorization, options.adminToken)
+          : await options.verifyAdmin(request.headers.authorization);
+      if (!authorized) {
         emit.json(401, { error: 'admin authorization required' });
         return;
       }

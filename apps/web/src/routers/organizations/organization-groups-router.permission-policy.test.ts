@@ -600,6 +600,7 @@ describe('organization groups named-permission administration', () => {
     await expect(admin.list({ organizationId })).resolves.toEqual({
       managed: false,
       writesEnabled: false,
+      organizationLocksEnabled: false,
       policies: [],
       policyRevision,
     });

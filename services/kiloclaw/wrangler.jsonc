@@ -8,6 +8,7 @@
   "preview_urls": false,
   "observability": {
     "enabled": true,
+    "traces": { "enabled": false },
   },
   "logpush": true,
   "dev": {
@@ -116,6 +117,12 @@
       "entrypoint": "KiloClawBillingService",
     },
     { "binding": "KILO_CHAT", "service": "kilo-chat", "entrypoint": "KiloChatService" },
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "kiloclaw" },
+    },
   ],
   "triggers": {
     // 1-minute cadence sweep for the scheduled-action notice fan-out.

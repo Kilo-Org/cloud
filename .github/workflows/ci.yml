@@ -449,9 +449,8 @@ jobs:
               - '.npmrc'
       # The script chain behind `pnpm run test:scripts`. Every entry below comes
       # from what a suite in that chain imports or reads: scripts/** for the
-      # web-env, mobile-artifacts, mobile-sbom, kilo-app-release,
-      # kilo-mcp-release and kilo-extension-release suites; dev/** for
-      # dev-local; tools/oxlint/** for the plugin suite. The rewrites suite also
+      # mobile-artifacts, mobile-sbom, kilo-app-release, kilo-mcp-release and
+      # kilo-extension-release suites; dev/** for dev-local; tools/oxlint/** for
       # enumerates the route directories of both apps, the dev-local suites read
       # the mobile design-gate sources and the mobile route files (the coverage
       # map needs a row per route), the web env example, the auto-routing and
@@ -719,6 +718,11 @@ jobs:
       # the file in two jobs. That is why the root `test:mobile-sbom` entry
       # lists its five files instead of one `scripts/mobile-sbom*.test.mjs`
       # glob, which would also collect `scripts/mobile-sbom-workflow.test.mjs`.
+      # The catalog mint sender (`scripts/ci/mcp-catalog-token.sh`) is executed
+      # by the catalog, release-notes and changelog workflows. Its suite runs
+      # here alone: the catalog wiring check no longer imports it, and that
+      # check's change filter names no sender path, so a sender-only change
+      # reaches this job and nothing else.
       - name: Test workflow wiring
         run: >-
           node --test
@@ -732,6 +736,7 @@ jobs:
           scripts/typecheck-ci.test.mjs
           scripts/deploy-bundle.test.mjs
           scripts/deployment-workflows.test.mjs
+          scripts/preserve-kiloclaw-image.test.mjs
           scripts/vercel-live-commit.test.mjs
           scripts/vercel-app-decision.test.mjs
           scripts/workflow-fingerprint.test.mjs
@@ -746,6 +751,7 @@ jobs:
           scripts/r2-temp-credentials.test.mjs
           scripts/sts-bundle-action.test.mjs
           scripts/cloud-agent-e2e-workflow.test.mjs
+          scripts/ci/mcp-catalog-token.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its

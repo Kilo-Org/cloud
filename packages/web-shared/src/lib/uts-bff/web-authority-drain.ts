@@ -46,7 +46,7 @@ type Delivery =
       confirmedSsoDomainConflict?: true;
       confirmedMailboxConflict?: true;
     };
-type Scope =
+export type WebAuthorityScope =
   | typeof UTS_AUTHORITY_SCOPE
   | (typeof UTS_SUBJECT_OPERATIONS)[keyof typeof UTS_SUBJECT_OPERATIONS]['scope'];
 type WorkosAuthority = { id: string; connectionIds: string[]; verifiedDomains: string[] };
@@ -66,7 +66,7 @@ export function createWebAuthoritySender({
   mint,
 }: {
   issuer: string;
-  mint: (scope: Scope) => Promise<string>;
+  mint: (scope: WebAuthorityScope) => Promise<string>;
 }): (row: ClaimedRow) => Promise<Delivery> {
   return async row => {
     const { kind, operation_id, source_version } = row;

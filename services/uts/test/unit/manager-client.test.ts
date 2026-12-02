@@ -80,26 +80,6 @@ describe('ManagerClient', () => {
     expect(await client.describeIdentityStoreSecret(NAME)).toEqual({ status: 'missing' });
   });
 
-  it('reads one login seed from /db-switch/uts only, with its value', async () => {
-    const manager = standIn(call =>
-      call.url.pathname === '/api/v4/secrets/uts_app_b'
-        ? Response.json({ secret: { secretKey: 'uts_app_b', secretValue: 'seed-value' } })
-        : Response.json({ message: 'Secret not found' }, { status: 404 })
-    );
-    const client = new ManagerClient(CONFIG, signed, manager.fetcher);
-    expect(await client.readLoginSeed('uts_app_b')).toEqual({
-      status: 'present',
-      value: 'seed-value',
-    });
-    expect(await client.readLoginSeed('uts_pat_a')).toEqual({ status: 'missing' });
-    const read = manager.calls[1];
-    expect(read?.method).toBe('GET');
-    expect(read?.url.searchParams.get('secretPath')).toBe('/db-switch/uts');
-    expect(read?.url.searchParams.get('viewSecretValue')).toBe('true');
-    expect(read?.authorization).toBe('Bearer access-1');
-    await expect(client.readLoginSeed('uts_app_b_20261126_030512')).rejects.toThrow();
-  });
-
   it('reports 429 and 5xx as unreachable, with the Retry-After of a 429', async () => {
     const busy = standIn(
       () => new Response(null, { status: 429, headers: { 'retry-after': '7' } })

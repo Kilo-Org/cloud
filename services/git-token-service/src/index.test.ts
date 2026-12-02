@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { signKiloToken } from '@kilocode/worker-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitLabCredentialBrokerHandlerModule from './gitlab-credential-broker-handler.js';
@@ -216,7 +217,7 @@ beforeEach(() => {
 
 describe('Bitbucket repository-list HTTP authorization', () => {
   const jwtSecret = 'test-secret-that-is-at-least-32-characters';
-  const env = { NEXTAUTH_SECRET: jwtSecret } as CloudflareEnv;
+  const env = { STS: testSts({ NEXTAUTH_SECRET: jwtSecret }) } as CloudflareEnv;
 
   beforeEach(() => {
     serviceMocks.listBitbucketRepositories.mockReset().mockResolvedValue({
@@ -307,7 +308,7 @@ describe('Bitbucket workspace access-token release HTTP authorization', () => {
   const organizationId = '123e4567-e89b-12d3-a456-426614174030';
   const integrationId = '123e4567-e89b-12d3-a456-426614174012';
   const workspaceUuid = '123e4567-e89b-12d3-a456-426614174044';
-  const env = { NEXTAUTH_SECRET: jwtSecret } as CloudflareEnv;
+  const env = { STS: testSts({ NEXTAUTH_SECRET: jwtSecret }) } as CloudflareEnv;
   const RELEASE_AUDIENCE = 'git-token-service:bitbucket-workspace-access-token';
 
   type ReleaseBody = {
@@ -522,7 +523,7 @@ describe('GitLab credential broker HTTP authorization', () => {
         body: JSON.stringify({ credential: 'integration', integrationId }),
       }),
       {
-        NEXTAUTH_SECRET: jwtSecret,
+        STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
       } as unknown as CloudflareEnv
     );
 
@@ -557,7 +558,7 @@ describe('GitLab credential broker HTTP authorization', () => {
         body: JSON.stringify({ credential: 'integration', integrationId }),
       }),
       {
-        NEXTAUTH_SECRET: jwtSecret,
+        STS: testSts({ NEXTAUTH_SECRET: jwtSecret }),
       } as unknown as CloudflareEnv
     );
 
@@ -573,9 +574,11 @@ function createService(): GitTokenRPCEntrypoint {
     {
       GITHUB_APP_SLUG: 'kiloconnect',
       GITHUB_APP_CLIENT_ID: 'synthetic-app-id',
-      GITHUB_APP_CLIENT_SECRET: 'synthetic-app-secret',
+      STS: testSts({
+        GITHUB_APP_CLIENT_SECRET: 'synthetic-app-secret',
+        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+      }),
       GITHUB_APP_BOT_USER_ID: '240665456',
-      SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
     } as unknown as CloudflareEnv
   );
 }
@@ -1984,7 +1987,7 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
       {
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
-        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'not-a-valid-key',
+        STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'not-a-valid-key' }),
       } as unknown as CloudflareEnv
     );
 
@@ -3546,7 +3549,7 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
     const service = new GitTokenRPCEntrypoint(
       {} as ExecutionContext,
       {
-        SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'not-a-valid-key',
+        STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'not-a-valid-key' }),
       } as unknown as CloudflareEnv
     );
 

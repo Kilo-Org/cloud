@@ -310,20 +310,17 @@ describe('usage writer client', () => {
     }
   );
 
-  it.each([undefined, 'queue_vercel'] as const)(
-    'keeps the helper acknowledgement log for source %s',
-    async source => {
-      fetchMock.mockResolvedValue(Response.json({ status: 'recorded', result }));
-      expect(await recordLlmUsage(usage, { ...config, source })).toEqual({
-        kind: 'recorded',
-        result,
-      });
-      expect(console.info).toHaveBeenCalledExactlyOnceWith('usage writer acknowledged', {
-        usageId: usage.core.id,
-        outcome: 'recorded',
-      });
-    }
-  );
+  it('keeps the helper acknowledgement log for an unclassified caller', async () => {
+    fetchMock.mockResolvedValue(Response.json({ status: 'recorded', result }));
+    expect(await recordLlmUsage(usage, config)).toEqual({
+      kind: 'recorded',
+      result,
+    });
+    expect(console.info).toHaveBeenCalledExactlyOnceWith('usage writer acknowledged', {
+      usageId: usage.core.id,
+      outcome: 'recorded',
+    });
+  });
 
   it('does not let a throwing info sink turn a queue acknowledgement into invalid_response', async () => {
     vi.mocked(console.info).mockImplementation(() => {

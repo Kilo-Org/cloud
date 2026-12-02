@@ -12,7 +12,7 @@ import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organ
 import { createOAuthState, verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { APP_SHELL_PREFIX, buildAppShellIntegrationPath } from '@/lib/app-shell/shell-paths';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
-import { bindAppShellSession, loadAppShellUser } from '@/lib/app-shell/session';
+import { loadAppShellUser, type AppShellSession } from '@/lib/app-shell/session';
 import {
   APP_SHELL_FLOW_COOKIE,
   appShellFlowCookieOptions,
@@ -63,12 +63,8 @@ export type HandleStatefulOAuthConnectOptions = ResolveConnectOwnerOptions & {
 export type StartStatefulOAuthConnectOptions = HandleStatefulOAuthConnectOptions & {
   /** The caller the flow is minted for; the shell supplies its own session. */
   user: AuthenticatedOAuthUser;
-  /**
-   * Set when the app shell started the flow: the state says so, every redirect
-   * stays on the shell page that owns the connection, and the callback may
-   * identify the user from the state itself.
-   */
-  appShell?: boolean;
+  /** Present only when the attempt was started with a validated shell session. */
+  shellSession?: AppShellSession;
 };
 
 function ownerToOAuthStateOwner(owner: Owner): string {
@@ -233,7 +229,7 @@ export async function handleStatefulPlatformOAuthConnect(
 /**
  * Starts the provider dance for an already-identified caller. The web entry
  * point supplies the web session's user; the app shell supplies the shell
- * session's user and `appShell`, which keeps the flow inside the shell.
+ * session, which keeps the flow inside the shell.
  */
 export async function startStatefulOAuthConnect(
   request: NextRequest,
@@ -241,7 +237,7 @@ export async function startStatefulOAuthConnect(
 ): Promise<Response> {
   const {
     user,
-    appShell,
+    shellSession,
     platform,
     buildOAuthUrl,
     organizationRoles,
@@ -253,7 +249,7 @@ export async function startStatefulOAuthConnect(
     requireActiveOrganizationSubscription,
   });
   const returnToParam = request.nextUrl.searchParams.get('returnTo');
-  const returnTo = appShell
+  const returnTo = shellSession
     ? buildAppShellIntegrationPath(platform, organizationId ?? undefined)
     : returnToParam
       ? validateReturnPath(returnToParam)
@@ -264,7 +260,7 @@ export async function startStatefulOAuthConnect(
     returnTo ?? undefined,
     {
       provider: platform,
-      appShell,
+      appShell: shellSession !== undefined,
       ...(platform === 'slack' || platform === 'linear' || platform === 'discord'
         ? { purpose: 'provider_install' as const }
         : {}),
@@ -281,11 +277,11 @@ export async function startStatefulOAuthConnect(
   }
 
   const response = NextResponse.redirect(buildOAuthUrl(state));
-  if (appShell) {
+  if (shellSession) {
     response.cookies.set(
       APP_SHELL_FLOW_COOKIE,
       await createAppShellFlowToken({
-        session: bindAppShellSession(user.id, user.web_session_pepper),
+        session: shellSession,
         state,
       }),
       appShellFlowCookieOptions()
@@ -379,28 +375,26 @@ export type OAuthCallbackActor =
 /**
  * Who is completing this OAuth callback.
  *
- * A web session wins when there is one. Otherwise only a state the app shell
- * minted can identify the caller, and only together with the flow cookie the
- * shell's connect route set for that exact state — so a callback URL on its own
- * never acts as a login. The state names a user id, so it runs the same account
- * gates the web session path runs before it becomes an actor. Callbacks
- * re-check organization membership from the database for whichever user this
- * returns.
+ * Shell state requires the matching flow cookie and its still-current session
+ * binding. A full web session is only an actor for flows started on the web.
  */
 export async function resolveOAuthCallbackActor(input: {
   request: NextRequest;
   rawState: string | null;
   verified: { userId: string; appShell?: boolean } | null;
 }): Promise<OAuthCallbackActor> {
-  const { user } = await getUserFromAuth({ adminOnly: false });
-  if (user) return { status: 'web_session', user };
-
-  if (!input.verified?.appShell || !input.rawState) return { status: 'unauthenticated' };
+  if (!input.verified?.appShell) {
+    const { user } = await getUserFromAuth({ adminOnly: false });
+    return user ? { status: 'web_session', user } : { status: 'unauthenticated' };
+  }
+  if (!input.rawState) return { status: 'unauthenticated' };
 
   const flow = await verifyAppShellFlowToken(input.request, input.rawState);
   if (!flow || flow.userId !== input.verified.userId) return { status: 'unauthenticated' };
 
-  const lookup = await loadAppShellUser(flow);
+  const lookup = await loadAppShellUser(flow, {
+    cookieHeader: input.request.headers.get('cookie'),
+  });
   return lookup.status === 'active'
     ? { status: 'app_shell', user: lookup.user }
     : { status: 'unauthenticated' };

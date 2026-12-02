@@ -190,6 +190,9 @@ jobs:
           : "${CLOUDFLARE_API_TOKEN:?STS did not return a deploy token}"
           version_id=${VERSION_ID,,}
           wrangler="$GITHUB_WORKSPACE/services/sts/node_modules/.bin/wrangler"
+          if [[ $WORKER == kiloclaw ]]; then
+            node scripts/ci/preserve-kiloclaw-image.mjs "$version_id"
+          fi
           # Do not load main's Worker config; this deploy selects an uploaded version only.
           scratch=$(mktemp -d "$RUNNER_TEMP/pinned-worker.XXXXXX")
           cd "$scratch"

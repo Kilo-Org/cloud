@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { preserveKiloClawImage } from './ci/preserve-kiloclaw-image.mjs';
+import { preserveKiloClawImage, verifyKiloClawPinnedImage } from './ci/preserve-kiloclaw-image.mjs';
 
 const id = '11111111-1111-4111-8111-111111111111';
+const pinnedId = '22222222-2222-4222-8222-222222222222';
 const config = {
   name: 'kiloclaw',
   account_id: 'a'.repeat(32),
@@ -54,4 +55,33 @@ test('a mutable tag, missing digest, or non-plain setting blocks the deploy', as
       new RegExp(imageBindings[index].name)
     );
   }
+});
+
+test('a pinned Worker version must match every serving image field', async () => {
+  const get = (bindings = imageBindings) => url => {
+    if (url.endsWith(`/versions/${pinnedId}`)) return { id: pinnedId, resources: { bindings } };
+    return readDeployment()(url);
+  };
+  await verifyKiloClawPinnedImage(config, get(), pinnedId);
+  for (const [name, changed] of Object.entries({
+    FLY_IMAGE_TAG: 'img-123456789abc',
+    FLY_IMAGE_DIGEST: `sha256:${'a'.repeat(64)}`,
+    OPENCLAW_VERSION: '2026.8.10',
+  })) {
+    const different = imageBindings.map(binding =>
+      binding.name === name ? { ...binding, text: changed } : binding
+    );
+    await assert.rejects(
+      verifyKiloClawPinnedImage(config, get(different), pinnedId),
+      new RegExp(name)
+    );
+  }
+  await assert.rejects(
+    verifyKiloClawPinnedImage(config, get([]), pinnedId),
+    /pinned KiloClaw version does not have a valid FLY_IMAGE_TAG/
+  );
+  await assert.rejects(
+    verifyKiloClawPinnedImage(config, get(null), pinnedId),
+    /Cannot read bindings from the pinned KiloClaw version/
+  );
 });

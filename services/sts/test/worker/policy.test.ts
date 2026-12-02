@@ -1589,6 +1589,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.guided.start': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.claim': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.resume': 'UTS guided reconnect; grant requires rollout approval',
+    'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
+    'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',
@@ -1629,6 +1631,9 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'cloud-agent-next:widget-approval-key.read': CLOUD_AGENT_NEXT_UNGRANTED,
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
+    'uts:sandbox-grant.issue':
+      'registered for the sandbox contract; grant is a separate activation',
+    'uts:sandbox-token.mint': 'registered for the sandbox contract; grant is a separate activation',
   };
 
   it('classifies every registered scope as a C1 grant, intentionally ungranted, or not C1', () => {

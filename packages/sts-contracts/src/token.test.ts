@@ -277,6 +277,8 @@ describe('STS scope registry', () => {
           'uts:accounts.guided.start',
           'uts:accounts.guided.claim',
           'uts:accounts.guided.resume',
+          'uts:sandbox-grant.issue',
+          'uts:sandbox-token.mint',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },

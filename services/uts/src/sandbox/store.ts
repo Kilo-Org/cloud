@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 
 /**
- * The sandbox grant routes' two statements (migration `0038_sandbox_grant_routes.sql`,
+ * The sandbox grant routes' two statements (migration `0046_sandbox_grant_routes.sql`,
  * `uts.issue_sandbox_grant` and `uts.mint_sandbox_token`). Both one-statement entry points keep
  * the binding, membership and scope checks in the identity store, so the Worker never reads a
  * grant with a second round trip.

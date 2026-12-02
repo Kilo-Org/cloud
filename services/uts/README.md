@@ -801,7 +801,8 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
 - **Switch.** The Worker var `UTS_SANDBOX_GRANT_ROUTES=on` serves
   `POST /internal/sandbox-grants` and `POST /internal/sandbox-tokens`; any other value answers
   `404 not_found`. The STS admission of their two scopes admits only the `cloud-agent-next`
-  workload, so production stays closed until its activation.
+  workload, so production stays closed until its activation. Both scopes are registered in
+  `packages/sts-contracts`; no shipped policy grants them.
 - **Issue.** `{ "sub", "session_id", "authorization_id", "allocation_id", "org"?, "scopes",
   "ttl" }` with `Authorization: Bearer <STS token>` for `uts:sandbox-grant.issue`. The statement
   binds the grant to all five ids, the scopes and the organization; `ttl` is 60 seconds to 24

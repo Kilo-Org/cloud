@@ -302,6 +302,29 @@ describe('platform service credentials', () => {
     }
   });
 
+  it('refuses the legacy key on uncontracted routes once legacy is not accepted', async () => {
+    const key = { 'x-internal-api-key': legacyKey };
+    const legacy = { INTERNAL_API_SECRET: legacyKey };
+    for (const mode of ['sts-only', 'disabled']) {
+      const response = await request('POST', '/api/platform/provision', key, {
+        ...dual,
+        ...legacy,
+        KILOCLAW_PLATFORM_STS_AUTH: mode,
+      });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    }
+    const misconfigured = await request('POST', '/api/platform/provision', key, {
+      ...dual,
+      ...legacy,
+      KILOCLAW_PLATFORM_STS_AUTH: 'unsupported',
+    });
+    expect(misconfigured.status).toBe(500);
+    expect(misconfigured.headers.get('cache-control')).toBe('no-store');
+    await expect(misconfigured.json()).resolves.toEqual({ error: 'server_misconfigured' });
+  });
+
   it('advertises only the configured platform resource while STS is enabled', async () => {
     const path = '/.well-known/oauth-protected-resource/api/platform';
     expect((await request('GET', path, {})).status).toBe(404);

@@ -89,8 +89,8 @@ export function platformResourceMetadata(c: Context<AppEnv>): Response | Promise
 export async function platformApiAuth(c: Context<AppEnv>, next: Next) {
   const request = c.req.raw;
   const route = contracts[`${request.method} ${new URL(request.url).pathname}`];
-  const mode = c.env.KILOCLAW_PLATFORM_STS_AUTH;
-  if (route === undefined || internalCredentialAcceptance(mode)?.sts === false) {
+  const acceptance = internalCredentialAcceptance(c.env.KILOCLAW_PLATFORM_STS_AUTH);
+  if (route === undefined || acceptance?.sts === false) {
     // The legacy-only arm of the shared receiver never reads Authorization. A bearer presented
     // here must not dispatch through the legacy credential, even on an unregistered operation.
     if (request.headers.has('authorization')) {
@@ -99,7 +99,17 @@ export async function platformApiAuth(c: Context<AppEnv>, next: Next) {
         ? c.json({ error: 'invalid_request' }, 400, headers)
         : c.json({ error: 'Unauthorized' }, 401, headers);
     }
-    if (route === undefined) return checkLegacy(c, 'platform') ?? next();
+    if (route === undefined) {
+      // Uncontracted operations have no STS contract, so only a mode that still accepts the
+      // legacy credential may dispatch them; an unsupported mode is a configuration error.
+      if (acceptance === null) {
+        return c.json({ error: 'server_misconfigured' }, 500, { 'cache-control': 'no-store' });
+      }
+      if (!acceptance.legacy) {
+        return c.json({ error: 'Unauthorized' }, 401, { 'cache-control': 'no-store' });
+      }
+      return checkLegacy(c, 'platform') ?? next();
+    }
   }
   const refused = await receiver.admit(
     request,

@@ -233,7 +233,7 @@ Captured requests go through the following status lifecycle:
 |---|---|
 | `ENVIRONMENT` | `production` or `development`; also fixes where the three secrets below are read, see [Secrets source](#secrets-source) |
 | `KILOCODE_BACKEND_BASE_URL` | Backend API URL |
-| `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` | Credentials the execution callback accepts; see [Execution callback](#execution-callback). No config sets it |
+| `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` | Credentials the execution callback accepts; see [Execution callback](#execution-callback). The production config sets `legacy-and-sts`; the legacy request-bound callback token stays admitted |
 | `STS_ENVIRONMENT` | `production` or `development`: the STS environment of accepted callback tokens; needed only by an STS accept mode |
 
 ## Secrets

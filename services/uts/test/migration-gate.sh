@@ -83,7 +83,7 @@ run_gate() {
       uid=$2 gid=$3
       shift 3
       exec setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs -- "$@"
-    ' uts-fixture "$fixture" "$fixture_uid" "$fixture_gid" "$PWD/scripts/migrate.sh" "$@"
+    ' uts-fixture "$fixture" "$fixture_uid" "$fixture_gid" "${fixture_launcher:-$PWD/scripts/migrate.sh}" "$@"
 }
 
 gate() {
@@ -106,6 +106,11 @@ LC_ALL=C printf '%s\n' migrations/*.sql | LC_ALL=C sort | cut -d/ -f2 >"$fixture
 expected=$(paste -sd, "$fixture/names")
 sed 's/^/pending /' "$fixture/names" >"$fixture/pending"
 sed 's/^/applied /' "$fixture/names" >"$fixture/applied"
+while IFS= read -r migration; do
+  digest=$(sha256sum "migrations/$migration")
+  printf '%s|%s\n' "$migration" "${digest%% *}"
+done <"$fixture/names" >"$fixture/expected-ledger"
+awk -F'|' '{ print "applied " $1 " " $2 }' "$fixture/expected-ledger" >"$fixture/status-applied"
 policy_error='Invalid migration arguments or database connection policy.'
 tls_error='Could not establish the required database connection.'
 list_error='Pending migrations do not match the expected ordered list.'
@@ -140,6 +145,13 @@ refuses 'server certificate does not cover the pinned hostname' "$tls_error" /de
   run_gate "$other_host" "$fixture/server.crt" "--expect=$expected" --apply
 write_target "$project" "$fixture/server.crt" "$policy"
 write_target "$other_project" "$fixture/unrelated.crt" "$checkout_policy"
+refuses 'status cannot apply' "$policy_error" /dev/null gate --status --apply
+refuses 'apply requires an explicit expected list' "$policy_error" /dev/null gate --apply
+gate --status >"$fixture/stdout"
+diff -u "$fixture/pending" "$fixture/stdout"
+[[ $(query "SELECT to_regnamespace('uts_migrations') IS NULL AND to_regnamespace('uts') IS NULL") == t ]]
+echo 'PASS launcher status reads an empty ledger without creating it'
+
 reversed=$(tac "$fixture/names" | paste -sd,)
 refuses 'pending names in the wrong order' "$list_error" "$fixture/pending" \
   gate "--expect=$reversed" --apply
@@ -150,15 +162,45 @@ diff -u "$fixture/pending" "$fixture/stdout"
 [[ $(query "SELECT to_regnamespace('uts_migrations') IS NULL AND to_regnamespace('uts') IS NULL") == t ]]
 echo 'PASS launcher dry run prints the ordered list without creating the ledger or applying SQL'
 
-gate "--expect=$expected" --apply >"$fixture/stdout"
-diff -u <(cat "$fixture/pending" "$fixture/applied") "$fixture/stdout"
+# First apply the real historical prefix from a release checkout ending in 0027.
+prefix_dir="$fixture/prefix-release/services/uts"
+mkdir -p "$prefix_dir/scripts" "$prefix_dir/migrations"
+cp package.json "$prefix_dir/"
+cp scripts/{connection.ts,migrate.sh,migrate.ts,migrator.ts} "$prefix_dir/scripts/"
+ln -s "$PWD/node_modules" "$prefix_dir/node_modules"
+awk '$0 < "0028_"' "$fixture/names" >"$fixture/prefix-names"
+awk '$0 >= "0028_"' "$fixture/names" >"$fixture/suffix-names"
+[[ $(tail -n 1 "$fixture/prefix-names") == 0027_* ]]
+[[ $(head -n 1 "$fixture/suffix-names") == 0028_* ]]
 while IFS= read -r migration; do
-  digest=$(sha256sum "migrations/$migration")
-  printf '%s|%s\n' "$migration" "${digest%% *}"
-done <"$fixture/names" >"$fixture/expected-ledger"
+  cp "migrations/$migration" "$prefix_dir/migrations/"
+done <"$fixture/prefix-names"
+fixture_launcher="$prefix_dir/scripts/migrate.sh" gate "--expect=$(paste -sd, "$fixture/prefix-names")" --apply >"$fixture/stdout"
+
+query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+awk -F'|' '$1 < "0028_"' "$fixture/expected-ledger" >"$fixture/expected-prefix-ledger"
+diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+sed 's/^/pending /' "$fixture/suffix-names" >"$fixture/suffix-pending"
+gate --status >"$fixture/stdout"
+diff -u <(cat <(awk '$2 < "0028_"' "$fixture/status-applied") "$fixture/suffix-pending") "$fixture/stdout"
+echo 'PASS launcher status reports the verified ledger through 0027 and pending migrations from 0028'
+
+suffix=$(paste -sd, "$fixture/suffix-names")
+refuses 'apply cannot skip the first pending migration' "$list_error" "$fixture/suffix-pending" \
+  gate "--expect=${suffix#*,}" --apply
+gate "--expect=$suffix" >"$fixture/stdout"
+diff -u "$fixture/suffix-pending" "$fixture/stdout"
+query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
+echo 'PASS launcher dry run leaves the existing ledger unchanged'
+
+gate "--expect=$suffix" --apply >"$fixture/stdout"
+diff -u <(cat "$fixture/suffix-pending" <(sed 's/^/applied /' "$fixture/suffix-names")) "$fixture/stdout"
 query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
 diff -u "$fixture/expected-ledger" "$fixture/ledger"
-echo 'PASS launcher exact apply and TLS ledger readback'
+gate --status >"$fixture/stdout"
+diff -u "$fixture/status-applied" "$fixture/stdout"
+echo 'PASS launcher exact suffix apply and TLS ledger readback'
 
 refuses 'stale list after apply' "$list_error" /dev/null gate "--expect=$expected" --apply
 gate --expect= --apply >"$fixture/stdout"

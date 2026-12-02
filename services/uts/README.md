@@ -2513,15 +2513,20 @@ file. Obtain the production identity-store project reference and root CA file fr
 project settings, and record the lowercase SHA-256 of the exact PEM file bytes. Provision these
 pins independently of the credential URL; never derive them from it.
 
-Pass the reviewed, comma-separated filenames in order (`--expect=` for an empty list):
+First read the live ledger from the pinned database. `--status` is read-only, verifies the applied
+prefix against the release checkout, and prints each applied filename and SHA-256, then the ordered
+pending filenames. Stop on any mismatch. Approve the exact pending list for the window; use a
+reviewed release checkout ending at the approved migration, not one containing later changes.
 
 ```sh
+./services/uts/scripts/migrate.sh --status
 ./services/uts/scripts/migrate.sh --expect="$expected_migrations"
 ./services/uts/scripts/migrate.sh --expect="$expected_migrations" --apply
 ```
 
-The first command is a dry run. Both commands require the exact pending list and print only
-migration names on success. The apply command checks the list again under the migration lock,
-then verifies the resulting ledger before printing applied names. Keep import disabled if any
-check fails. Verify the ledger before retrying: earlier migrations can have committed if a later
-one failed.
+The second command is a dry run. Dry run and apply both require the exact ordered pending list
+(`--expect=` for an empty list). Apply rechecks it under the migration lock and verifies the
+resulting ledger before printing applied names. Run `--status` again to record the final ledger.
+Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
+earlier migrations can have committed. Read the live ledger again and get approval for the new
+pending list before retrying; do not remove ledger rows or run unreviewed down SQL.

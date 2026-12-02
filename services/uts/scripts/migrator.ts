@@ -31,10 +31,16 @@ export class MigrationStateError extends Error {
 export async function loadMigrations(dir: string = MIGRATIONS_DIR): Promise<Migration[]> {
   const names = (await readdir(dir)).filter(name => name.endsWith('.sql')).sort();
   const migrations: Migration[] = [];
+  let previousNumber: string | undefined;
   for (const name of names) {
     if (!MIGRATION_FILE.test(name)) {
       throw new MigrationStateError(`Migration file name ${name} does not match NNNN_name.sql`);
     }
+    const number = name.slice(0, 4);
+    if (number === previousNumber) {
+      throw new MigrationStateError(`More than one migration uses number ${number}`);
+    }
+    previousNumber = number;
     const sql = await readFile(path.join(dir, name), 'utf8');
     migrations.push({ name, sql, checksum: createHash('sha256').update(sql).digest('hex') });
   }
@@ -42,7 +48,7 @@ export async function loadMigrations(dir: string = MIGRATIONS_DIR): Promise<Migr
 }
 
 async function recordedChecksums(client: pg.Client): Promise<Map<string, string>> {
-  await client.query('BEGIN READ ONLY');
+  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
   try {
     const { rows } = await client.query<{ present: boolean }>(
       `SELECT pg_catalog.to_regclass('uts_migrations.applied') IS NOT NULL AS present`
@@ -83,6 +89,13 @@ function appliedPrefixLength(
   return recorded.size;
 }
 
+export async function readAppliedPrefixLength(
+  client: pg.Client,
+  migrations: readonly Migration[]
+): Promise<number> {
+  return appliedPrefixLength(migrations, await recordedChecksums(client));
+}
+
 export async function applyMigrations(
   client: pg.Client,
   migrations: readonly Migration[],
@@ -90,7 +103,7 @@ export async function applyMigrations(
 ): Promise<MigrationRun> {
   await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
   try {
-    const prefixLength = appliedPrefixLength(migrations, await recordedChecksums(client));
+    const prefixLength = await readAppliedPrefixLength(client, migrations);
     const alreadyApplied = migrations.slice(0, prefixLength).map(({ name }) => name);
     const pending = migrations.slice(prefixLength);
     const approved = !approvePending || approvePending(pending.map(({ name }) => name));

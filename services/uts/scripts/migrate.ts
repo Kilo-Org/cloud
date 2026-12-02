@@ -15,7 +15,7 @@ import { parseArgs } from 'node:util';
 import pg from 'pg';
 import { z } from 'zod';
 import { operatorClientConfig } from './connection.ts';
-import { applyMigrations, loadMigrations } from './migrator.ts';
+import { applyMigrations, loadMigrations, readAppliedPrefixLength } from './migrator.ts';
 
 const targetSchema = z.strictObject({
   projectRef: z.string().regex(/^[a-z0-9]{20}$/),
@@ -78,13 +78,16 @@ let failure = 'Invalid migration arguments or database connection policy.';
 try {
   const { values } = parseArgs({
     options: {
+      status: { type: 'boolean' },
       expect: { type: 'string' },
       apply: { type: 'boolean' },
     },
   });
+  if (values.status ? values.expect !== undefined || values.apply : values.expect === undefined) {
+    throw new Error('Use --status alone or supply --expect with optional --apply');
+  }
+  const expected = values.expect ? values.expect.split(',') : [];
   const url = new URL(z.string().parse(process.env.UTS_MIGRATION_DATABASE_URL));
-  if (values.expect === undefined) throw new Error('The expected migration list is required');
-  const expected = values.expect === '' ? [] : values.expect.split(',');
   const config = pinnedConnection(url);
 
   failure = 'Could not load migration files.';
@@ -92,7 +95,9 @@ try {
   failure = 'Could not establish the required database connection.';
   const client = new pg.Client({
     ...config,
-    options: '-c search_path=public',
+    options: values.apply
+      ? '-c search_path=public'
+      : '-c search_path=public -c default_transaction_read_only=on',
     connectionTimeoutMillis: 10_000,
   });
   client.on('error', () => {
@@ -101,25 +106,39 @@ try {
   });
   try {
     await client.connect();
-    failure = 'Migration did not complete. Check the ledger before retrying.';
-    const { rows } = await client.query<{ writable: boolean }>(
-      `SELECT NOT pg_catalog.pg_is_in_recovery()
-          AND pg_catalog.current_setting('transaction_read_only') = 'off' AS writable`
-    );
-    if (!rows[0]?.writable) {
-      failure = 'The pinned database is not a writable primary.';
-      throw new Error(failure);
-    }
-    const run = await applyMigrations(client, migrations, pending => {
+    const matchesExpected = (pending: readonly string[]): boolean => {
       for (const name of pending) console.log(`pending ${name}`);
-      if (pending.length !== expected.length || pending.some((name, i) => name !== expected[i])) {
-        console.error('Pending migrations do not match the expected ordered list.');
-        process.exitCode = 1;
-        return false;
+      if (pending.length === expected.length && pending.every((name, i) => name === expected[i])) {
+        return true;
       }
-      return values.apply === true;
-    });
-    for (const name of run.applied) console.log(`applied ${name}`);
+      console.error('Pending migrations do not match the expected ordered list.');
+      process.exitCode = 1;
+      return false;
+    };
+
+    if (!values.apply) {
+      failure = 'Could not read a ledger that matches this release checkout.';
+      const prefixLength = await readAppliedPrefixLength(client, migrations);
+      if (values.status) {
+        for (const [index, { name, checksum }] of migrations.entries()) {
+          console.log(index < prefixLength ? `applied ${name} ${checksum}` : `pending ${name}`);
+        }
+      } else {
+        matchesExpected(migrations.slice(prefixLength).map(({ name }) => name));
+      }
+    } else {
+      failure = 'Migration did not complete. Check the ledger before retrying.';
+      const { rows } = await client.query<{ writable: boolean }>(
+        `SELECT NOT pg_catalog.pg_is_in_recovery()
+            AND pg_catalog.current_setting('transaction_read_only') = 'off' AS writable`
+      );
+      if (!rows[0]?.writable) {
+        failure = 'The pinned database is not a writable primary.';
+        throw new Error(failure);
+      }
+      const run = await applyMigrations(client, migrations, matchesExpected);
+      for (const name of run.applied) console.log(`applied ${name}`);
+    }
   } finally {
     await client.end();
   }

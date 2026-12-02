@@ -58,7 +58,7 @@ function scopesNameIssuerServices(): boolean {
   });
 }
 
-export function mobileUtsEnvironment() {
+function mobileUtsEnvironment() {
   return UtsEnvironmentSchema.options.find(
     candidate =>
       (__DEV__ || candidate !== 'development') &&

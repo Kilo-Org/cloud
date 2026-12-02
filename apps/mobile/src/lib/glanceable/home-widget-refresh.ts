@@ -110,7 +110,8 @@ export async function syncHomeWidgetRefresh(
     return;
   }
 
-  const revision = ++syncRevision;
+  syncRevision += 1;
+  const revision = syncRevision;
   const authEpoch = currentAuthEpoch();
   const blankEpoch = getTerminalBlankEpoch();
   const isCurrent = () =>
@@ -125,7 +126,7 @@ export async function syncHomeWidgetRefresh(
     await previous;
     await clearPromise;
     if (revision === syncRevision && isCurrent()) {
-      await configureManagedWidget(native, scope, authEpoch, isCurrent);
+      await configureManagedWidget(native, scope, { authEpoch, isCurrent });
     }
   })();
   pendingSync = pending;
@@ -141,8 +142,7 @@ export async function syncHomeWidgetRefresh(
 async function configureManagedWidget(
   native: HomeWidgetRefreshModule,
   scope: WidgetScope,
-  authEpoch: number,
-  isCurrent: () => boolean
+  { authEpoch, isCurrent }: { authEpoch: number; isCurrent: () => boolean }
 ): Promise<void> {
   const scopeKey = buildOpaqueScopeKey(scope);
   const orgEpoch = getGlanceableOrgConfirmationEpoch();
@@ -218,7 +218,10 @@ async function configureManagedWidget(
       }
     }
     if (!isAlreadyReportedNetworkError(error)) {
-      report(new Error('Unable to configure scoped UTS widget refresh'), 'configure_native_refresh');
+      report(
+        new Error('Unable to configure scoped UTS widget refresh'),
+        'configure_native_refresh'
+      );
     }
   } finally {
     if (child !== undefined) {

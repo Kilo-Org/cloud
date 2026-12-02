@@ -221,15 +221,7 @@ export function GlanceablePublisherMount(): null {
       foreground.remove();
       i18n.off('languageChanged', sync);
     };
-  }, [
-    restored,
-    isLoaded,
-    authLoading,
-    restoreFailed,
-    userId,
-    organizationId,
-    fixtureReleases,
-  ]);
+  }, [restored, isLoaded, authLoading, restoreFailed, userId, organizationId, fixtureReleases]);
 
   return null;
 }

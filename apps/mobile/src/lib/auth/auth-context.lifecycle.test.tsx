@@ -1248,6 +1248,31 @@ describe('guided same-account reconnect', () => {
     expect(getManagedAuthOwner()).toEqual({ kind: 'unresolved' });
   });
 
+  it('does not reopen local chat offline after the issuer refused the grant', async () => {
+    mockUtsCredentialStore();
+    mockUtsAuthorization(incumbentUserId);
+    const first = await mountAndGetContext();
+    await act(async () => {
+      await first.ctx.signInWithUts(new AbortController().signal);
+    });
+    first.unmount();
+
+    const online = await loadAuthModule();
+    const { MobileUtsError } = await import('./uts-error');
+    uts.renew.mockRejectedValueOnce(new MobileUtsError('invalid_grant'));
+    const refused = await mountAndGetContext(online);
+    expect(refused.getCtx().sessionEnded).toBe(true);
+    refused.unmount();
+
+    const offline = await loadAuthModule();
+    const { MobileUtsError: OfflineError } = await import('./uts-error');
+    uts.renew.mockClear().mockRejectedValueOnce(new OfflineError('network_unavailable'));
+    const restored = await mountAndGetContext(offline);
+    onTestFinished(restored.unmount);
+    expect(restored.getCtx()).toMatchObject({ utsUserId: undefined, restoreFailed: false });
+    expect(uts.renew).not.toHaveBeenCalled();
+  });
+
   it('refuses a candidate for another account and keeps the legacy credential', async () => {
     const storage = fixtureReconnect();
     fixtureIdentity('other-fixture');

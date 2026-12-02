@@ -29,13 +29,16 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+type MountedScreen = { screen?: TestRenderer.ReactTestRenderer };
+
 describe('PasskeysScreen', () => {
   it('shows that passkey management is unavailable when opened directly', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    let screen: TestRenderer.ReactTestRenderer | undefined;
+    const mounted: MountedScreen = {};
     act(() => {
-      screen = TestRenderer.create(createElement(PasskeysScreen));
+      mounted.screen = TestRenderer.create(createElement(PasskeysScreen));
     });
+    const { screen } = mounted;
     expect(screen?.root.findByProps({ title: 'Passkeys' })).toBeDefined();
     const notice = screen?.root.findAll(node => String(node.type) === 'Text');
     expect(notice?.flatMap(node => node.children)).toEqual(['Unavailable']);

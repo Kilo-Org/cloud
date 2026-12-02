@@ -15,6 +15,7 @@ import {
   UTS_REVOKE_PATH,
   UTS_TOKEN_PATH,
   UtsAccessTokenClaimsSchema,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { fetch } from 'expo/fetch';
 
@@ -23,6 +24,18 @@ import { MobileUtsError } from './uts-error';
 import { nativeWidgetKeySchema } from './uts-record-schema';
 
 const endpointDeadlineMs = 15_000;
+
+async function proofForTokenRequest(key: string, environment: UtsEnvironment, url: string) {
+  if (nativeWidgetKeySchema.safeParse(key).success) {
+    // The widget signer exists only in native builds with the widget bindings.
+    const { appUtsTokenProof } = await import('./uts-widget-key');
+    const proof = await appUtsTokenProof(key, environment);
+    return proof;
+  }
+  // The software signer also depends on device crypto; load it only when issuing a proof.
+  const { dpopProof } = await import('./uts-dpop');
+  return dpopProof(key, url);
+}
 
 async function requestUtsToken<T>(
   key: string,
@@ -37,16 +50,7 @@ async function requestUtsToken<T>(
     controller.abort();
   }, endpointDeadlineMs);
   try {
-    let proof: string;
-    if (nativeWidgetKeySchema.safeParse(key).success) {
-      // The widget signer exists only in native builds with the widget bindings.
-      const { appUtsTokenProof } = await import('./uts-widget-key');
-      proof = await appUtsTokenProof(key, environment);
-    } else {
-      // The software signer also depends on device crypto; load it only when issuing a proof.
-      const { dpopProof } = await import('./uts-dpop');
-      proof = dpopProof(key, url);
-    }
+    const proof = await proofForTokenRequest(key, environment, url);
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', DPoP: proof },
@@ -113,7 +117,7 @@ export async function exchangeHomeWidgetGrant(input: {
     .replaceAll('-', '+')
     .replaceAll('_', '/');
   const refreshId = Array.from(atob(`${id}==`), byte =>
-    byte.charCodeAt(0).toString(16).padStart(2, '0')
+    byte.codePointAt(0)?.toString(16).padStart(2, '0')
   ).join('');
   const { issuer, environment } = mobileUtsConfig();
   const now = Date.now();

@@ -3,9 +3,9 @@ import {
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
   emptyHomeWidgetDetails,
+  type HomeWidgetData,
   homeWidgetDataSchema,
   homeWidgetRefreshAt,
-  type HomeWidgetData,
 } from '@kilocode/app-shared/home-widget';
 
 import { type MobileWidgetGrant } from '@/lib/auth/uts-protocol';
@@ -14,7 +14,10 @@ import { getHomeWidgetCopy } from './home-widget-copy';
 
 export type WidgetScope = { userId: string; organizationId: string | null };
 
-function canPresentWidgetData(data: HomeWidgetData | null, scopeKey: string): data is HomeWidgetData {
+function canPresentWidgetData(
+  data: HomeWidgetData | null,
+  scopeKey: string
+): data is HomeWidgetData {
   return (
     data?.snapshot.scopeKey === scopeKey &&
     data.snapshot.status !== 'signed_out' &&
@@ -32,7 +35,8 @@ export function buildHomeWidgetConfiguration(input: {
   foregroundData: HomeWidgetData | null;
   nativeData: unknown;
 }): string {
-  const { scope, scopeKey, accountEpoch, operationEpoch, key, child, foregroundData, nativeData } = input;
+  const { scope, scopeKey, accountEpoch, operationEpoch, key, child, foregroundData, nativeData } =
+    input;
   const stored = homeWidgetDataSchema.safeParse(nativeData);
   const latest = canPresentWidgetData(foregroundData, scopeKey) ? foregroundData : null;
   const existing =
@@ -44,7 +48,13 @@ export function buildHomeWidgetConfiguration(input: {
   const now = Date.now();
   // A fresh install has no tray cache. The scoped native fetch supplies the first real frame.
   const data = existing ?? {
-    snapshot: buildGlanceableSnapshot({ ...scope, sessions: [], now, accountEpoch, status: 'waiting' }),
+    snapshot: buildGlanceableSnapshot({
+      ...scope,
+      sessions: [],
+      now,
+      accountEpoch,
+      status: 'waiting',
+    }),
     details: emptyHomeWidgetDetails(),
   };
   const copy = getHomeWidgetCopy();

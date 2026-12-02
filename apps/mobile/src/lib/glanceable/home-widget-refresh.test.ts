@@ -38,7 +38,9 @@ vi.mock('@/lib/auth/uts-widget-key', () => ({
   appUtsTokenProof: vi.fn().mockResolvedValue('fixture-proof'),
 }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
-vi.mock('@/lib/telemetry/app-error-reporting', () => ({ isAlreadyReportedNetworkError: () => false }));
+vi.mock('@/lib/telemetry/app-error-reporting', () => ({
+  isAlreadyReportedNetworkError: () => false,
+}));
 vi.mock('../../../modules/home-widget-refresh/bridge', () => ({
   deferUnavailableKeychain: () => false,
   reportHomeWidgetRefreshError: vi.fn(),
@@ -166,10 +168,10 @@ describe('managed home widget provisioning', () => {
   });
 
   it('cannot reinstall a child if sign-out clears the widget mid-exchange', async () => {
-    const requested = Promise.withResolvers<void>();
+    const requested = Promise.withResolvers<undefined>();
     const response = Promise.withResolvers<Response>();
     mocks.fetch.mockImplementationOnce(async () => {
-      requested.resolve();
+      requested.resolve(undefined);
       const result = await response.promise;
       return result;
     });

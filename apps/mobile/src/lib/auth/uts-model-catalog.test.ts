@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fetchOrganizationDefaults } from './uts-organizations';
+import { fetchGatewayModels } from './uts-gateway';
 
 const { request, accessToken } = vi.hoisted(() => ({
   request: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
@@ -15,9 +17,6 @@ vi.mock('@/lib/auth/auth-epoch', () => ({
   currentAuthEpoch: () => 7,
   isCurrentAuthEpoch: () => true,
 }));
-
-import { fetchOrganizationDefaults } from './uts-organizations';
-import { fetchGatewayModels } from './uts-gateway';
 
 const GATEWAY_ORIGIN = 'https://ai-gateway.kilo.ai';
 const KILO_API_ORIGIN = 'https://app.kilo.ai';
@@ -63,6 +62,7 @@ describe('gateway model catalogue', () => {
     expect(sentRequest().url).toBe(`${GATEWAY_ORIGIN}/api/v1/models?audience=shared_services`);
     expect(sentRequest(1).url).toBe(`${GATEWAY_ORIGIN}/api/v1/models`);
     expect(sentRequest(2).url).toBe(`${GATEWAY_ORIGIN}/api/v1/models`);
+    expect(sentRequest(2).headers.get('x-kilocode-organizationid')).toBeNull();
   });
 });
 

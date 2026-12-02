@@ -3,7 +3,7 @@ import { fetch } from 'expo/fetch';
 
 import { currentAuthEpoch, isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
-import { ORGANIZATIONS_SCOPE, mobileUtsConfig } from './uts-config';
+import { mobileUtsConfig, ORGANIZATIONS_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import { mobileAccessToken } from './uts-session';
 

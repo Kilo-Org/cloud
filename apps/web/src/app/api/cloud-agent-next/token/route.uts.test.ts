@@ -166,9 +166,12 @@ it('canonicalizes a mixed-case organization id in both the header and the body',
   mint.mockResolvedValue({ kind: 'ok', value: token({ org }) });
 
   const response = await POST(
-    request({ operation: 'sessions.read', organizationId: org.toUpperCase() }, {
-      [ORGANIZATION_ID_HEADER]: org.toUpperCase(),
-    })
+    request(
+      { operation: 'sessions.read', organizationId: org.toUpperCase() },
+      {
+        [ORGANIZATION_ID_HEADER]: org.toUpperCase(),
+      }
+    )
   );
 
   expect(response.status).toBe(200);

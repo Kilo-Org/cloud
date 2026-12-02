@@ -206,11 +206,19 @@ export const authMiddleware = createMiddleware<HonoContext>(
           const { userId, org } = decision.caller;
           const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
           if (!account || account.blocked) {
-            return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
+            return buildTrpcErrorResponse(
+              401,
+              'Invalid or expired token',
+              procedureName ?? undefined
+            );
           }
           if (offersRead) {
             if (org === null) {
-              return buildTrpcErrorResponse(403, 'Offers access denied', procedureName ?? undefined);
+              return buildTrpcErrorResponse(
+                403,
+                'Offers access denied',
+                procedureName ?? undefined
+              );
             }
             c.set('utsAllocationOffersUserId', userId);
             c.set('utsAllocationOffersOrganizationId', org);
@@ -225,10 +233,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
       // Once this deployment accepts UTS, a UTS credential is accepted only by a route in the gate:
       // never read the legacy secret or run the legacy verifier for one. `uts-only` refuses every
       // other bearer the same way. `legacy-only` keeps its byte-identical legacy path.
-      if (
-        acceptance !== null &&
-        ((acceptance.uts && family === 'uts') || !acceptance.legacy)
-      ) {
+      if (acceptance !== null && ((acceptance.uts && family === 'uts') || !acceptance.legacy)) {
         logger.withFields({ reason: 'not_admitted' }).warn('Scoped token refused');
         return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
       }

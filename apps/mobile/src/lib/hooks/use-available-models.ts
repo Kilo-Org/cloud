@@ -10,7 +10,7 @@ import * as z from 'zod';
 
 import { API_BASE_URL } from '@/lib/config';
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
-import { getAuthTokenForRequest, hasReconnectLegacyOwner } from '@/lib/auth/token-owner';
+import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { i18n } from '@/i18n';
@@ -259,7 +259,7 @@ export async function fetchModels(
   const url = organizationId
     ? `${API_BASE_URL}${organizationModelsPath(organizationId, audience)}`
     : `${API_BASE_URL}/api/openrouter/models`;
-  const response = await (MOBILE_USES_UTS && !hasReconnectLegacyOwner()
+  const response = await (MOBILE_USES_UTS
     ? fetchUtsModels(organizationId)
     : fetch(url, {
         headers: {
@@ -291,7 +291,7 @@ async function fetchUtsModels(organizationId: string | undefined) {
 }
 
 export async function fetchOrgDefaults(organizationId: string): Promise<{ defaultModel: string }> {
-  if (MOBILE_USES_UTS && !hasReconnectLegacyOwner()) {
+  if (MOBILE_USES_UTS) {
     throw new MobileUtsError('route_not_available');
   }
   const token = await getAuthTokenForRequest();

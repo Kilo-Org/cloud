@@ -14,12 +14,7 @@ import {
   readStoredValueWithRetry,
 } from '@/lib/auth/secure-store-read';
 import { deleteStoredValue, writeStoredValue } from '@/lib/auth/secure-store-value';
-import {
-  getActiveToken,
-  hasReconnectLegacyOwner,
-  isSignOutTeardownActive,
-  setActiveToken,
-} from '@/lib/auth/token-owner';
+import { getActiveToken, isSignOutTeardownActive, setActiveToken } from '@/lib/auth/token-owner';
 import { sendRefreshRequest } from '@/lib/auth/refresh-request';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { readLegacyOwnership } from '@/lib/auth/legacy-retirement';
@@ -129,12 +124,6 @@ export type RefreshOutcome =
  * sign-in or sign-out moves the epoch, which retires the record.
  */
 let recordedRefusal: RefreshRefused | null = null;
-
-let reconnectRefusedEpoch: number | undefined = undefined;
-
-export function isLegacyReconnectRefused(epoch: number): boolean {
-  return reconnectRefusedEpoch === epoch;
-}
 
 /**
  * The outcome a handler that ends sessions acts on: an `unreadable` refresh in
@@ -318,7 +307,9 @@ export async function persistSignInCredentialsAtEpoch(
 }
 
 export async function performRefresh(): Promise<RefreshOutcome> {
-  if (MOBILE_USES_UTS && !hasReconnectLegacyOwner()) {
+  // A hosted build has no legacy pair to rotate; the managed transport renews
+  // its own scoped access tokens.
+  if (MOBILE_USES_UTS) {
     return { kind: 'unreadable' };
   }
   if (refreshPromise) {
@@ -494,9 +485,6 @@ async function doRefresh(): Promise<RefreshOutcome> {
         body: refusalBody,
       });
       if (classified.kind === 'terminal') {
-        if (hasReconnectLegacyOwner()) {
-          reconnectRefusedEpoch = sessionVersion;
-        }
         // Report before the awaited clear: this refusal belongs to the epoch
         // that was current when it was classified, and a sign-in that bumps
         // the epoch while the credential deletion is pending must not have its

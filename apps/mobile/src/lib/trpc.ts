@@ -27,7 +27,6 @@ import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { tagDispatchSessionAt } from '@/lib/auth/dispatch-epoch';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { createMobileUtsTrpcLink } from '@/lib/auth/uts-trpc';
-import { reconnectLegacyHeaders } from '@/lib/auth/reconnect-legacy-trpc';
 import { isForcedProcedure, withForceState } from '@/lib/force-state-fixture';
 import {
   type ActiveTokenSnapshot,
@@ -35,7 +34,6 @@ import {
   getActiveToken,
   getActiveTokenSnapshot,
   getAuthTokenForRequest,
-  hasReconnectLegacyOwner,
   isSignOutTeardownActive,
   publishActiveTokenExpiry,
 } from '@/lib/auth/token-owner';
@@ -461,18 +459,16 @@ export function createDispatchSessionLink(): TRPCLink<MobileRouter> {
     };
 }
 
-const reconnectHeaders = MOBILE_USES_UTS ? reconnectLegacyHeaders(getAuthHeaders) : null;
-
 const singleLink = httpLink({
   url: trpcUrl,
-  headers: reconnectHeaders?.single ?? getAuthHeaders,
+  headers: getAuthHeaders,
   fetch: linkFetch,
   methodOverride: 'POST',
 });
 
 const batchLink = httpBatchLink({
   url: trpcUrl,
-  headers: reconnectHeaders?.batch ?? getAuthHeaders,
+  headers: getAuthHeaders,
   fetch: linkFetch,
   methodOverride: 'POST',
 });
@@ -486,14 +482,9 @@ const legacyLink = splitLink({
   false: batchLink,
 });
 
-let transport = legacyLink;
-if (MOBILE_USES_UTS) {
-  transport = splitLink({
-    condition: hasReconnectLegacyOwner,
-    true: legacyLink,
-    false: createMobileUtsTrpcLink(),
-  });
-}
+// A hosted build only speaks the managed transport: a stored legacy credential
+// is detected and reconnected, never sent.
+const transport = MOBILE_USES_UTS ? createMobileUtsTrpcLink() : legacyLink;
 
 export const trpcClient = createTRPCClient<MobileRouter>({
   links: [createDispatchSessionLink(), transport],

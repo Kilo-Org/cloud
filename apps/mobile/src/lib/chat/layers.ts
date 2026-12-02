@@ -19,7 +19,7 @@ import * as Crypto from 'expo-crypto';
 import { type SQLiteDatabase } from 'expo-sqlite';
 
 import { KILO_GATEWAY_AUDIENCE, resourceOriginOf } from '@kilocode/uts-contracts';
-import { getAuthTokenForRequest, usesManagedMobileCredential } from '@/lib/auth/token-owner';
+import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { GATEWAY_SCOPE, mobileUtsConfig } from '@/lib/auth/uts-config';
@@ -165,18 +165,17 @@ export function organizationIdOf(org: ChatOrg): string | undefined {
 }
 
 export function layerChatGateway(org: ChatOrg) {
-  const legacy = layerKiloGateway({ baseUrl: API_BASE_URL, org, fetch: chatFetch }).pipe(
-    Layer.provide(Layer.mergeAll(layerCatalog, layerToken, layerBackoff(2)))
-  );
   if (!MOBILE_USES_UTS) {
-    return legacy;
+    return layerKiloGateway({ baseUrl: API_BASE_URL, org, fetch: chatFetch }).pipe(
+      Layer.provide(Layer.mergeAll(layerCatalog, layerToken, layerBackoff(2)))
+    );
   }
   let admission: { epoch: number; origin: string; authorization: string } | undefined = undefined;
   const scopedToken = Layer.succeed(TokenSource, {
     get: () =>
       Effect.tryPromise({
         try: async () => {
-          if (!usesManagedMobileCredential() || org.kind !== 'personal') {
+          if (org.kind !== 'personal') {
             throw new MobileUtsError('resource_not_available');
           }
           const epoch = currentAuthEpoch();
@@ -187,7 +186,7 @@ export function layerChatGateway(org: ChatOrg) {
           // Only scoped inference loads the native managed credential store.
           const { mobileAccessToken } = await import('@/lib/auth/uts-session');
           const token = await mobileAccessToken(GATEWAY_SCOPE, origin, epoch);
-          if (!isCurrentAuthEpoch(epoch) || !usesManagedMobileCredential()) {
+          if (!isCurrentAuthEpoch(epoch)) {
             throw new MobileUtsError('superseded');
           }
           admission = { epoch, origin, authorization: `Bearer ${token}` };
@@ -204,7 +203,7 @@ export function layerChatGateway(org: ChatOrg) {
       if (
         !selected ||
         !isCurrentAuthEpoch(selected.epoch) ||
-        !usesManagedMobileCredential() ||
+        !MOBILE_USES_UTS ||
         request.headers.authorization !== selected.authorization ||
         new URL(url).pathname !== '/api/gateway/v1/chat/completions'
       ) {
@@ -218,19 +217,7 @@ export function layerChatGateway(org: ChatOrg) {
     },
   }).pipe(Layer.provide(Layer.mergeAll(layerCatalog, scopedToken, layerBackoff(2))));
 
-  return Layer.effect(
-    ModelClient,
-    Effect.gen(function* selectGateway() {
-      const gateway = Effect.gen(function* gatewayClient() {
-        return yield* ModelClient;
-      });
-      const incumbent = yield* Effect.provide(gateway, legacy);
-      const hosted = yield* Effect.provide(gateway, managed);
-      return {
-        stream: request => (usesManagedMobileCredential() ? hosted : incumbent).stream(request),
-      };
-    })
-  );
+  return managed;
 }
 
 export function chatLayers(database: SQLiteDatabase, org: ChatOrg) {

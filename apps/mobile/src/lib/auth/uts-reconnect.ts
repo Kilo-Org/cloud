@@ -4,36 +4,14 @@ import { createTRPCClient, httpLink, type TRPCClient } from '@trpc/client';
 import { fetch } from 'expo/fetch';
 import { z } from 'zod';
 
-import { API_BASE_URL, WEB_BASE_URL } from '@/lib/config';
+import { WEB_BASE_URL } from '@/lib/config';
 import { buildClientMetadataHeaders } from '@/lib/client-metadata';
-import { getInstallationPushToken, getPlatform } from '@/lib/notifications';
-import { getGlanceableDelivery } from '@/lib/glanceable/sink-registry';
 import { buildAuthHeaders } from './auth-header';
 import { PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import { type MobileUtsSession } from './uts-session';
 
 const profileSchema = z.object({ id: z.string().min(1) });
-const registrationVersion = z.object({ id: z.uuid(), updatedAt: z.string().min(1).max(64) });
-const expoRows = z.array(
-  registrationVersion.extend({
-    token: z.string().min(1),
-    platform: z.enum(['ios', 'android']),
-    appVersion: z.string().nullable(),
-    locale: z.string().nullable(),
-  })
-);
-const deliveryVersionsSchema = z.object({
-  reconnectDelivery: z.object({
-    expo: expoRows,
-    activity: z.array(registrationVersion.extend({ token: z.string().min(1) })),
-  }),
-});
-type PushRow = z.infer<typeof expoRows>[number];
-type ReconnectDeliveryRecovery = {
-  expo?: PushRow;
-  activity?: (assertOwner: () => void) => Promise<void>;
-};
 const requestUrlSchema = z.string();
 const requestBodySchema = z.string().optional();
 
@@ -77,136 +55,28 @@ async function verifiedUserId(
   return profileSchema.parse(profile).id;
 }
 
+/**
+ * Confirms a reconnect candidate with its own hosted profile credential. The
+ * stored legacy credential is a local hint only: it is decoded by the caller and
+ * never sent. A candidate for another account is refused so the person keeps the
+ * session they were reconnecting, and no credential is deleted.
+ */
 export async function verifyReconnectAccount(
-  incumbentToken: string,
   candidate: MobileUtsSession,
+  incumbentUserId: string | null,
   signal: AbortSignal
-) {
+): Promise<string> {
   const profileToken = candidate.tokens.get(PROFILE_SCOPE);
   if (!profileToken) {
     throw new MobileUtsError('invalid_response');
   }
-  const incumbent = accountClient(API_BASE_URL, incumbentToken);
   const managed = accountClient(WEB_BASE_URL, profileToken.value);
-  const [userId, candidateUserId] = await Promise.all([
-    verifiedUserId(incumbent, signal),
-    verifiedUserId(managed, signal),
-  ]);
+  const candidateUserId = await verifiedUserId(managed, signal);
   if (candidateUserId !== candidate.subject.userId) {
     throw new MobileUtsError('invalid_response');
   }
-  if (userId !== candidateUserId) {
+  if (incumbentUserId !== null && candidateUserId !== incumbentUserId) {
     throw new MobileUtsError('account_mismatch');
   }
-  const recovery: ReconnectDeliveryRecovery = {};
-  async function readDeliveryVersions(activityTokens: readonly string[], readSignal: AbortSignal) {
-    const response = await incumbent.user.getNotificationPreferences.query(
-      { reconnectDelivery: { activityTokens: [...activityTokens] } },
-      { signal: readSignal }
-    );
-    const parsed = deliveryVersionsSchema.safeParse(response);
-    if (!parsed.success) {
-      throw new MobileUtsError('push_cleanup_unavailable');
-    }
-    return parsed.data.reconnectDelivery;
-  }
-  return {
-    userId,
-    unregisterIncumbentPush: async (assertCurrent: () => void) => {
-      await withDeadline(
-        CONTROL_PLANE_DEADLINE_MS,
-        async cleanupSignal => {
-          const { expo: rows } = await readDeliveryVersions([], cleanupSignal);
-          const platform = getPlatform();
-          if (rows.some(row => row.platform === platform)) {
-            const token = await getInstallationPushToken();
-            const registered = rows.find(row => row.token === token && row.platform === platform);
-            if (registered && !cleanupSignal.aborted) {
-              assertCurrent();
-              recovery.expo = registered;
-              const { id, updatedAt } = registered;
-              const removed = await incumbent.user.unregisterPushToken.mutate(
-                { registration: { id, updatedAt } },
-                { signal: cleanupSignal }
-              );
-              if (!removed.success) {
-                throw new MobileUtsError('push_cleanup_unavailable');
-              }
-            }
-          }
-        },
-        signal
-      );
-      assertCurrent();
-      const activity = await getGlanceableDelivery().unregisterTokens(undefined, undefined, {
-        userId,
-        signal,
-        assertCurrent,
-        restoreUsing: restore => {
-          recovery.activity = restore;
-        },
-        deleteTokens: async (tokens, dispatched) => {
-          const { activity: versions } = await withDeadline(
-            CONTROL_PLANE_DEADLINE_MS,
-            async readSignal => {
-              const snapshot = await readDeliveryVersions(tokens, readSignal);
-              return snapshot;
-            },
-            signal
-          );
-          if (versions.length === 0) {
-            return;
-          }
-          assertCurrent();
-          const registrations = versions.map(({ token, id, updatedAt }) => {
-            dispatched.add(token);
-            return { id, updatedAt };
-          });
-          // Do not abort an already dispatched write when the user cancels.
-          const removed = await withDeadline(CONTROL_PLANE_DEADLINE_MS, async deleteSignal => {
-            const result = await incumbent.user.unregisterActivityToken.mutate(
-              { registrations },
-              { signal: deleteSignal }
-            );
-            return result;
-          });
-          if (!removed.success) {
-            throw new MobileUtsError('push_cleanup_unavailable');
-          }
-        },
-      });
-      if (!activity.ok) {
-        throw new MobileUtsError('push_cleanup_unavailable');
-      }
-    },
-    restoreIncumbentPush: async (currentToken: string, assertOwner: () => void) => {
-      const row = recovery.expo;
-      if (!row) {
-        await recovery.activity?.(assertOwner);
-        return;
-      }
-      const client =
-        currentToken === incumbentToken ? incumbent : accountClient(API_BASE_URL, currentToken);
-      await Promise.allSettled([
-        recovery.activity?.(assertOwner),
-        withDeadline(CONTROL_PLANE_DEADLINE_MS, async restoreSignal => {
-          assertOwner();
-          await client.user.registerPushToken.mutate(
-            {
-              token: row.token,
-              platform: row.platform,
-              appVersion: row.appVersion ?? undefined,
-              locale: row.locale ?? undefined,
-            },
-            { signal: restoreSignal }
-          );
-        }),
-      ]);
-    },
-    revokeIncumbent: async () => {
-      await withDeadline(CONTROL_PLANE_DEADLINE_MS, async revokeSignal => {
-        await incumbent.user.revokeCurrentDeviceSession.mutate(undefined, { signal: revokeSignal });
-      });
-    },
-  };
+  return candidateUserId;
 }

@@ -4,8 +4,8 @@ import {
   getActiveToken,
   getAuthTokenForRequest,
   isSignOutTeardownActive,
-  usesManagedMobileCredential,
 } from '@/lib/auth/token-owner';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { mobileSessionSyncCredential } from '@/lib/auth/uts-session-sync';
 
 /** A connection may renew credentials only for the account that opened it. */
@@ -16,7 +16,7 @@ export async function nativeRemoteCredential(epoch: number): Promise<string> {
     }
   };
   assertOwner();
-  if (usesManagedMobileCredential()) {
+  if (MOBILE_USES_UTS) {
     const token = await mobileSessionSyncCredential(epoch);
     assertOwner();
     return token;

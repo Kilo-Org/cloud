@@ -94,12 +94,13 @@ export function clearActiveToken(): void {
   activeToken = null;
 }
 
+/**
+ * Detects a stored legacy credential that predates the hosted move. It is not a
+ * session: the bearer is never sent for a request. The login surface offers a
+ * one-tap hosted reconnect, and only its success deletes the legacy credential.
+ */
 export function hasReconnectLegacyOwner(): boolean {
   return MOBILE_USES_UTS && activeToken !== null && isCurrentAuthEpoch(activeToken.epoch);
-}
-
-export function usesManagedMobileCredential(): boolean {
-  return MOBILE_USES_UTS && !hasReconnectLegacyOwner();
 }
 
 /**
@@ -117,10 +118,14 @@ export function usesManagedMobileCredential(): boolean {
  * `lib/protected-data`), and it must not become a rejected request — whether
  * the lock is known before the read or lands while it runs. A held token
  * keeps serving, and the next unlocked read resolves the stored one.
+ *
+ * A hosted build never sends a stored legacy credential: it is held only as the
+ * reconnect marker (`hasReconnectLegacyOwner`) and deleted after the hosted
+ * sign-in succeeds. Requests are answered by the managed transport instead.
  */
 export async function getAuthTokenForRequest(): Promise<string | null> {
   if (MOBILE_USES_UTS) {
-    return getActiveToken()?.token ?? null;
+    return null;
   }
   const active = getActiveToken();
   if (active) {

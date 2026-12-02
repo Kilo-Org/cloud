@@ -31,7 +31,6 @@ import {
 } from '@/lib/deep-link-launch';
 import { resolveIncomingUrl } from '@kilocode/app-shared/universal-links';
 import { writeSignedOutSnapshotAndEnd } from '@/lib/glanceable/cleanup';
-import { pauseActivityUpserts } from '@/lib/glanceable/token-mutation-queue';
 import { deleteAccountMetadata } from '@/lib/auth/account-metadata-write';
 import { runLogoutCleanup, unregisterActivityTokensAndTombstone } from '@/lib/auth/logout-cleanup';
 import { queryClient } from '@/lib/query-client';
@@ -40,7 +39,6 @@ import { exchangeLegacyToken } from '@/lib/auth/exchange-legacy-token';
 import { bumpAuthEpoch, currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   IOS_BEARER_SECURE_STORE_OPTIONS,
-  isLegacyReconnectRefused,
   performRefresh,
   persistSignInCredentialsAtEpoch,
   REFRESH_MARGIN_MS,
@@ -48,7 +46,6 @@ import {
   writeCredentials,
 } from '@/lib/auth/credentials';
 import { readLegacyOwnership } from '@/lib/auth/legacy-retirement';
-import { PUSH_REGISTRATION_QUEUE } from '@/lib/auth/push-registration-queue';
 import {
   clearActiveToken,
   getActiveToken,
@@ -209,6 +206,10 @@ type AuthContextValue = {
   /** Re-runs the startup credential read, holding the restore-error surface
    *  until the fresh reads resolve. */
   retryRestore: () => void;
+  /** True when this install still holds a legacy credential that predates the
+   *  hosted move. It is detected, never sent; the login surface offers a
+   *  one-tap hosted reconnect instead of a session. */
+  reconnectRequired: boolean;
   signIn: (token: string, refreshToken?: string, expiresIn?: number) => Promise<void>;
   signInWithUts: (signal: AbortSignal) => Promise<void>;
   reconnectWithUts: (signal: AbortSignal) => Promise<void>;
@@ -234,6 +235,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   // Set only when the bounded retry read gave up: the credentials could not be
   // read, which is not the same as there being none.
   const [restoreFailed, setRestoreFailed] = useState(false);
+  const [reconnectRequired, setReconnectRequired] = useState(false);
   // Reactive snapshot of the module auth epoch, advanced synchronously at the
   // start of sign-in and sign-out so a subscriber can resubscribe on the bump.
   const [authEpoch, setAuthEpoch] = useState(() => currentAuthEpoch());
@@ -306,6 +308,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (result.kind !== 'absent') {
             clearActiveToken();
             setToken(undefined);
+            setReconnectRequired(false);
             setRestoreFailed(false);
             setSessionEnded(ended);
             setAuthEpoch(restore.epoch);
@@ -364,9 +367,24 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // re-settles it in the catch), so the surface never blanks mid-retry.
         setRestoreFailed(false);
 
-        if (stored) {
+        if (stored && MOBILE_USES_UTS) {
+          // A stored legacy credential from before the hosted move is not a
+          // session: the bearer is never sent. Hold it as the reconnect marker
+          // and let the login surface offer the one-tap hosted reconnect.
+          if (
+            !isCurrentAuthEpoch(epoch) ||
+            isSignedOutReference.current ||
+            isSignOutActive() ||
+            sequence !== restoreSequence.current
+          ) {
+            return;
+          }
+          setActiveToken(stored, null);
+          setReconnectRequired(true);
+          setToken(undefined);
+        } else if (stored) {
           // Legacy exchange: if we have a token but no refresh token, upgrade once.
-          if (!MOBILE_USES_UTS && !storedRefresh) {
+          if (!storedRefresh) {
             const pair = await exchangeLegacyToken();
             // The same teardown window the fence below covers: a sign-out that
             // began while the exchange was in flight has not bumped the epoch
@@ -413,7 +431,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (!isCurrentAuthEpoch(epoch) || isSignedOutReference.current || isSignOutActive()) {
             return;
           }
-          if (MOBILE_USES_UTS && sequence !== restoreSequence.current) {
+          if (sequence !== restoreSequence.current) {
             return;
           }
           // A same-session refresh replaced the stored pair while the reads
@@ -438,6 +456,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (MOBILE_USES_UTS) {
             clearActiveToken();
             setToken(undefined);
+            setReconnectRequired(false);
           }
           // A launch that positively restored no session owns the index: the
           // sign-out teardown's clear is fire-and-forget and the process can
@@ -726,7 +745,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         sequence !== restoreSequence.current ||
         !isCurrentAuthEpoch(epoch) ||
         isSignOutActive() ||
-        isLegacyReconnectRefused(epoch) ||
         !hasReconnectLegacyOwner()
       ) {
         throw new MobileUtsError('superseded');
@@ -746,77 +764,55 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     const transition = { committed: false };
     try {
       assertIncumbent();
-      // This verifier uses native networking, not the shared session transport.
-      const { verifyReconnectAccount } = await import('@/lib/auth/uts-reconnect');
       const incumbent = getActiveToken();
       if (!incumbent) {
         throw new MobileUtsError('superseded');
       }
-      const { userId, revokeIncumbent, restoreIncumbentPush, unregisterIncumbentPush } =
-        await verifyReconnectAccount(incumbent.token, candidate, signal);
+      // The stored legacy credential is a local hint: its decoded account id is
+      // compared with the hosted candidate, and the credential itself is never
+      // sent.
+      const { verifyReconnectAccount } = await import('@/lib/auth/uts-reconnect');
+      const userId = await verifyReconnectAccount(
+        candidate,
+        readUserIdFromToken(incumbent.token),
+        signal
+      );
       const store = await import('@/lib/auth/uts-session');
       await chainSave('auth-transition', async () => {
-        await chainSave(PUSH_REGISTRATION_QUEUE, async () => {
-          const unpauseActivityUpserts = pauseActivityUpserts(epoch);
-          const assertVerifiedIncumbent = () => {
-            assertIncumbent();
-            if (getActiveToken()?.token !== incumbent.token) {
-              throw new MobileUtsError('superseded');
-            }
-          };
-          try {
-            await store.persistReconnectedMobileGrant(candidate, userId, {
-              prepare: async () => {
-                await unregisterIncumbentPush(assertVerifiedIncumbent);
-              },
-              assertIncumbent: assertVerifiedIncumbent,
-            });
-            transition.committed = true;
-            bumpAuthEpoch();
-          } catch (error) {
-            unpauseActivityUpserts();
-            const current = getActiveToken();
-            if (
-              current &&
-              isCurrentAuthEpoch(epoch) &&
-              !isSignOutActive() &&
-              !isLegacyReconnectRefused(epoch)
-            ) {
-              await restoreIncumbentPush(current.token, () => {
-                if (
-                  !isCurrentAuthEpoch(epoch) ||
-                  isSignOutActive() ||
-                  isLegacyReconnectRefused(epoch)
-                ) {
-                  throw new MobileUtsError('superseded');
-                }
-              }).catch(() => undefined);
-            }
-            throw error;
-          } finally {
-            unpauseActivityUpserts();
+        const assertVerifiedIncumbent = () => {
+          assertIncumbent();
+          if (getActiveToken()?.token !== incumbent.token) {
+            throw new MobileUtsError('superseded');
           }
-          beginAuthenticatedOwner();
-          clearActiveToken();
-          writeSignedOutSnapshotAndEnd();
-          queryClient.clear();
-          store.publishMobileGrant(candidate, currentAuthEpoch());
-          setCurrentDeepLinkUserId(userId);
-          setAuthEpoch(currentAuthEpoch());
-          setToken(undefined);
-          setUtsUserId(userId);
-          setBlockedAccountExplanation(null);
-
-          // Only the verified incumbent's device session may be revoked. The
-          // managed record already prevents legacy restore even if cleanup fails.
-          void revokeIncumbent().catch(() => undefined);
-          await writeCredentials(async () => {
-            await Promise.allSettled([
-              deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
-              deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
-              deleteStoredValue(TOKEN_EXPIRES_AT_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
-            ]);
-          });
+        };
+        await store.persistReconnectedMobileGrant(
+          candidate,
+          userId,
+          assertVerifiedIncumbent
+        );
+        transition.committed = true;
+        bumpAuthEpoch();
+        beginAuthenticatedOwner();
+        clearActiveToken();
+        writeSignedOutSnapshotAndEnd();
+        queryClient.clear();
+        store.publishMobileGrant(candidate, currentAuthEpoch());
+        setCurrentDeepLinkUserId(userId);
+        setAuthEpoch(currentAuthEpoch());
+        setToken(undefined);
+        setUtsUserId(userId);
+        setReconnectRequired(false);
+        setSessionEnded(false);
+        setRestoreFailed(false);
+        setBlockedAccountExplanation(null);
+        // The hosted grant is durable and retires the legacy credential; the
+        // deletion below only removes the local copy.
+        await writeCredentials(async () => {
+          await Promise.allSettled([
+            deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
+            deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
+            deleteStoredValue(TOKEN_EXPIRES_AT_KEY, IOS_BEARER_SECURE_STORE_OPTIONS),
+          ]);
         });
       });
     } finally {
@@ -836,7 +832,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       if (isSignedOutReference.current || (epoch !== undefined && !isCurrentAuthEpoch(epoch))) {
         return;
       }
-      const legacySession = !MOBILE_USES_UTS || hasReconnectLegacyOwner();
+      const legacySession = !MOBILE_USES_UTS;
+      // A detected legacy credential is deleted with the session even though no
+      // legacy cleanup may run: its bearer is never sent.
+      const reconnectLegacy =
+        MOBILE_USES_UTS && getActiveToken() !== null && hasReconnectLegacyOwner();
       const cause = reason ?? 'user';
       isSignedOutReference.current = true;
       // A sign-out from the restore-error surface is the explicit escape
@@ -939,7 +939,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // preference clears. The credential deletion and the identity-hint
           // deletion are members of the same always-attempted batch.
           await Promise.allSettled([
-            legacySession
+            legacySession || reconnectLegacy
               ? writeCredentials(async () => {
                   await deleteStoredValue(AUTH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
                   await deleteStoredValue(REFRESH_TOKEN_KEY, IOS_BEARER_SECURE_STORE_OPTIONS);
@@ -1032,6 +1032,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           setSessionEnded(ended ?? false);
           setToken(undefined);
           setUtsUserId(undefined);
+          setReconnectRequired(false);
         }
       }
     });
@@ -1054,20 +1055,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           });
         }
       })();
-      const disposeUtsHandler = () => {
+      return () => {
         subscription.abort();
         unregister?.();
       };
-      const disposeLegacyHandler = setTrpcUnauthorizedHandler(handler);
-      return () => {
-        disposeUtsHandler();
-        disposeLegacyHandler();
-      };
     }
     async function handler() {
-      if (MOBILE_USES_UTS && !hasReconnectLegacyOwner()) {
-        return;
-      }
       // A refusal another caller's rotation discarded still ends this session.
       const outcome = withRecordedRefusal(await performRefresh());
 
@@ -1238,6 +1231,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       isSigningOut,
       restoreFailed,
       retryRestore,
+      reconnectRequired,
       signIn,
       signInWithUts,
       reconnectWithUts,
@@ -1252,6 +1246,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       isSigningOut,
       restoreFailed,
       retryRestore,
+      reconnectRequired,
       signIn,
       signInWithUts,
       reconnectWithUts,

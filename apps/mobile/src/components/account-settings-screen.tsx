@@ -17,7 +17,6 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
 
-import { ReconnectAccountRow } from '@/components/account/reconnect-account-row';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import {
@@ -30,7 +29,6 @@ import { useConfirmDialog } from '@/components/ui/dialog';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { attemptPushRegistrationReconciliation } from '@/lib/auth/push-registration-reconciliation';
-import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { getResolvedLanguage, useLanguagePreference } from '@/lib/hooks/use-language-preference';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
@@ -115,7 +113,6 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
             }}
           />
         </SettingsTarget>
-        {MOBILE_USES_UTS ? <ReconnectAccountRow /> : null}
         <SettingsTarget item={ACCOUNT_SETTINGS.language}>
           <ConfigureRow
             icon={Globe}

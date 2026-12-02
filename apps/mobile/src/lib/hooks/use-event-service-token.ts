@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
-import { getAuthTokenForRequest, hasReconnectLegacyOwner } from '@/lib/auth/token-owner';
+import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { EVENT_SCOPE } from '@/lib/auth/uts-config';
@@ -28,7 +28,7 @@ export function clearEventServiceTokenCache(): void {
 export function useEventServiceTokenGetter(): () => Promise<string> {
   const getTokenResponse = useEventServiceTokenResponseGetter();
   return useCallback(async () => {
-    if (MOBILE_USES_UTS && !hasReconnectLegacyOwner()) {
+    if (MOBILE_USES_UTS) {
       const epoch = currentAuthEpoch();
       // The legacy event-ticket path does not load the native UTS credential store.
       const { mobileAccessToken } = await import('@/lib/auth/uts-session');

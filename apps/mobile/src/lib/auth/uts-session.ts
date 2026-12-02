@@ -156,26 +156,24 @@ function assertSignInNotCancelled(signal: AbortSignal): void {
 }
 
 // One durable write is the cutover: until it succeeds there is no managed owner
-// or local record that can hide the incumbent on restart.
+// or local record that can hide the detected legacy credential on restart.
 export async function persistReconnectedMobileGrant(
   session: MobileUtsSession,
   boundUserId: string,
-  commit: { prepare: () => Promise<void>; assertIncumbent: () => void }
+  assertIncumbent: () => void
 ): Promise<void> {
   const previous = await readRecord();
   if (active || session.subject.userId !== boundUserId) {
     throw new MobileUtsError('superseded');
   }
-  commit.assertIncumbent();
+  assertIncumbent();
   if (previous !== null) {
     if (previous.kind !== 'revoking' || previous.legacyAllowed !== true) {
       throw new MobileUtsError('superseded');
     }
     await clearRevokedRecord(previous);
-    commit.assertIncumbent();
+    assertIncumbent();
   }
-  await commit.prepare();
-  commit.assertIncumbent();
   const { key, refreshToken } = session;
   await writeRecord({ kind: 'grant', key, refreshToken, boundUserId, legacyRetired: true });
 }

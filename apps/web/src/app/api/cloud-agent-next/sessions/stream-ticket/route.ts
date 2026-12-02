@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   verifyUserOwnsSessionV2ByCloudAgentId,
@@ -52,12 +53,6 @@ function handleTRPCError(error: unknown): NextResponse {
  */
 async function postStreamTicketHandler(request: Request) {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-
-    if (authFailedResponse) {
-      return authFailedResponse;
-    }
-
     let body: unknown;
     try {
       body = await request.json();
@@ -77,6 +72,22 @@ async function postStreamTicketHandler(request: Request) {
         },
         { status: 400 }
       );
+    }
+
+    // The body's organization is the request's only organization context: a UTS read token must
+    // name it, and a personal token never selects one. Legacy callers keep their own path.
+    const { user, authFailedResponse } = await getUserFromAuth({
+      adminOnly: false,
+      uts: {
+        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+        ...(validation.data.organizationId === undefined
+          ? {}
+          : { organizationId: validation.data.organizationId }),
+      },
+    });
+
+    if (authFailedResponse) {
+      return authFailedResponse;
     }
 
     const { cloudAgentSessionId, organizationId } = validation.data;

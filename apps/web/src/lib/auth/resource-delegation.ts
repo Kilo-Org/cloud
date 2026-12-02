@@ -5,6 +5,9 @@ import { kilocode_users, organization_memberships, organizations } from '@kiloco
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { and, eq, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
+import { decodeJwt } from 'jose';
+import { waitUntil } from '@vercel/functions';
+import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
 import { headers as nextHeaders } from 'next/headers';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -25,6 +28,9 @@ import {
 } from '@kilocode/worker-utils/kilo-token-policy';
 import type { RuntimeAdmission } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
+import {
+  KILO_API_UTS_SCOPES,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
@@ -410,6 +416,112 @@ async function createModernControlToken(
   };
 }
 
+/** The claims this mint reads before it verifies: the one Cloud Agent scope it expects and the
+ * organization the token names. They select the verification's expectation; a forged value fails
+ * that verification. */
+const utsControlClaimsSchema = z.object({
+  scope: z.enum([
+    KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  ]),
+  exp: z.number().int().positive(),
+  org: z.uuid().optional(),
+});
+
+/**
+ * Mint the Worker's Cloud Agent control token for a UTS caller. The caller's own `kilo-api`
+ * access token is verified as a user credential for exactly one Cloud Agent session scope, and
+ * the minted delegated-workload token carries the same subject and organization, expiring no
+ * later than the caller's token. It never mints a legacy API token: the caller has no Kilo
+ * bearer, and the Worker accepts this shape on its legacy path.
+ */
+async function createUtsControlToken(
+  user: User,
+  bearer: string,
+  options?: CreateControlTokenOptions
+): Promise<{ token: string; expiresAt: string; user: User; tokenSource?: string }> {
+  let presented: z.infer<typeof utsControlClaimsSchema>;
+  try {
+    const parsed = utsControlClaimsSchema.safeParse(decodeJwt(bearer));
+    if (!parsed.success) unauthorized();
+    presented = parsed.data;
+  } catch {
+    unauthorized();
+  }
+
+  const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
+  const state = transport.kiloApiUserVerifier();
+  if (state.status !== 'ready') {
+    throw new TypedResourceDelegationError(
+      503,
+      'MIGRATION_UNAVAILABLE',
+      'UTS verification is unavailable'
+    );
+  }
+  const verified = await transport.verifyKiloApiUtsBearer(
+    state.verifier,
+    `Bearer ${bearer}`,
+    {
+      scope: presented.scope,
+      requiresSession: true,
+      ...(presented.org === undefined ? {} : { organizationId: presented.org }),
+    },
+    waitUntil
+  );
+  if (!verified.ok) {
+    if (verified.status === 401) unauthorized();
+    if (verified.status === 403) {
+      forbidden('Cloud Agent control tokens cannot broaden their organization');
+    }
+    throw new TypedResourceDelegationError(
+      503,
+      'MIGRATION_UNAVAILABLE',
+      'UTS verification is unavailable'
+    );
+  }
+  if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') unauthorized();
+  // The caller's own account, before any organization. The session row may name an organization
+  // the request acts in (the runtime read does), never a client-supplied one.
+  if (verified.caller.subject !== user.id) unauthorized();
+  const current = await currentUser(user);
+  if (current.id !== verified.caller.subject) unauthorized();
+
+  const tokenOrganizationId = verified.caller.org ?? undefined;
+  if (tokenOrganizationId !== undefined && tokenOrganizationId !== options?.organizationId) {
+    // An organization-bound token never mints for another organization or for a personal call.
+    forbidden('Cloud Agent authority cannot broaden its resource or organization');
+  }
+  if (options?.organizationId !== undefined) {
+    // A personal token follows the server-named organization only through a real membership,
+    // exactly as the legacy authority path does.
+    await assertCurrentOrganizationMembership(current.id, options.organizationId);
+  }
+  const organizationId = tokenOrganizationId ?? options?.organizationId;
+  const now = Math.floor(Date.now() / 1000);
+  const expiresAt = Math.min(verified.claims.exp, now + ONE_HOUR_SECONDS);
+  if (expiresAt <= now) unauthorized('Cloud Agent authority has expired');
+  const payload = buildModernKiloTokenPayload({
+    userId: current.id,
+    pepper: current.api_token_pepper,
+    env: process.env.NODE_ENV,
+    audience: CLOUD_AGENT_NEXT_AUDIENCE,
+    issuedAt: now,
+    expiresAt,
+    tokenPurpose: 'delegated-workload',
+    credentialExchange: false,
+    extra: {
+      ...(organizationId === undefined ? {} : { organizationId }),
+      tokenSource: options?.tokenSource ?? 'uts',
+    },
+  });
+  return {
+    token: await signModernPayload(payload),
+    expiresAt: new Date(expiresAt * 1000).toISOString(),
+    user: current,
+    tokenSource: options?.tokenSource ?? 'uts',
+  };
+}
+
 export async function createControlTokenForRequest(
   user: User,
   resource: ControlResource,
@@ -418,6 +530,13 @@ export async function createControlTokenForRequest(
   const requestHeaders = options?.headers ?? (await nextHeaders());
   const bearer = tokenFromHeaders(requestHeaders);
   if (bearer) {
+    // A UTS caller never reaches the legacy verifier and never mints a legacy API token.
+    // Loaded lazily like the web auth resolver: the verifier, key-set, feed and STS client code
+    // stay out of every route that mints a control token until a UTS bearer arrives.
+    const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
+    if (transport.kiloApiBearerFamily(bearer) === 'uts') {
+      return await createUtsControlToken(user, bearer, options);
+    }
     let verified: VerifiedBearer;
     try {
       verified = await verifyApiBearer(bearer);

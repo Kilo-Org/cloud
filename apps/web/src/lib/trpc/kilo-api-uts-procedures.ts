@@ -15,14 +15,55 @@ import {
 /**
  * The `/api/trpc` procedures that accept a first-party UTS token, each with the one scope it
  * needs. Only ordinary self-scoped procedures whose scope is already registered belong here: never
- * an admin, step-up, test, debug, Cloud Agent, KiloClaw, credential, session, cross-resource or
- * cost-incurring procedure. Every other procedure takes the legacy bearer only.
+ * an admin, step-up, test, debug, KiloClaw, credential, cross-resource or cost-incurring
+ * procedure. Every other procedure takes the legacy bearer only.
+ *
+ * The Cloud Agent session procedures are the extension's and mobile's own account's reads and
+ * writes; a UTS caller routes its Worker control token through `createControlTokenForRequest`, so
+ * the procedure's scope is the operation the minted control token serves.
  */
 export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsScope>> = {
   'user.getMe': KILO_API_UTS_SCOPES.profileRead,
   'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
   'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
   'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
+
+  'activeSessions.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'activeSessions.listInstances': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.list': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.search': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.get': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getWithRuntimeState': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getSessionMessages': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cliSessionsV2.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  // A refresh is a read of the same changes: mobile's session-changes screen calls both.
+  'cloudAgentNext.getWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNext.refreshWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'organizations.cloudAgentNext.getSessionMessagesPage':
+    KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'organizations.cloudAgentNext.getWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'organizations.cloudAgentNext.refreshWorktreeChanges':
+    KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+
+  'activeSessions.createWebTicket': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.initiateFromPreparedSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.initiateFromPreparedSession':
+    KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.answerQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
 };
 
 /**

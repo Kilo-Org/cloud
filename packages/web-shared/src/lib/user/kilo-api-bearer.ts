@@ -79,6 +79,17 @@ export const KILO_API_UTS_SCOPES = {
   feedbackWrite: `${KILO_API_AUDIENCE}:feedback.write`,
   /** `POST /api/profile/redeem-promocode`; the route also requires a UTS session, so no PAT. */
   creditsRedeem: `${KILO_API_AUDIENCE}:credits.redeem`,
+  /**
+   * The Cloud Agent session reads: the active-session list and instances, the CLI session lists
+   * and transcripts, the Cloud Agent session reads and the worktree-change reads, and the stream
+   * ticket. The extension and mobile hold it; a request mints its Worker control token from it.
+   */
+  cloudAgentSessionsRead: `${KILO_API_AUDIENCE}:cloud-agent.sessions.read`,
+  /**
+   * The Cloud Agent session actions: prepare, initiate, send a message, answer a question or a
+   * permission, interrupt, reject. The extension holds it.
+   */
+  cloudAgentSessionsWrite: `${KILO_API_AUDIENCE}:cloud-agent.sessions.write`,
 } as const;
 export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
 

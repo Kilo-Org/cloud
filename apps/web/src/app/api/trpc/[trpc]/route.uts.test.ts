@@ -237,6 +237,37 @@ describe('/api/trpc with a UTS token', () => {
     });
   });
 
+  test('a token without the Cloud Agent read scope is refused with that scope', async () => {
+    const user = await insertTestUser();
+    const token = await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.profileRead });
+
+    const response = await trpcBatch(['cloudAgentNext.getSession'], token);
+
+    expect(response.status).toBe(403);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({
+      error: 'insufficient_scope',
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+  });
+
+  test('a read token cannot reach a Cloud Agent write procedure', async () => {
+    const user = await insertTestUser();
+    const token = await fixture.token({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+
+    const response = await trpcBatch(['cloudAgentNext.prepareSession'], token);
+
+    expect(response.status).toBe(403);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({
+      error: 'insufficient_scope',
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+    });
+  });
+
   test('an unreachable feed answers 503 with Retry-After and no sign-out', async () => {
     const user = await insertTestUser();
     feed.available = false;

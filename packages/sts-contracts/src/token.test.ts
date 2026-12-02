@@ -313,7 +313,13 @@ describe('STS scope registry', () => {
       'user-data-export': {
         scopes: ['user-data-export:internal.dispatch', 'user-data-export:internal.download'],
       },
-      'session-ingest': { scopes: ['session-ingest:session-access.invalidate'] },
+      'session-ingest': {
+        scopes: [
+          'session-ingest:session-access.invalidate',
+          'session-ingest:active-sessions.read',
+          'session-ingest:session-rename.notify',
+        ],
+      },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
       'session-sync': { scopes: ['session-sync:internal.call'] },
       notifications: {
@@ -473,7 +479,11 @@ describe('STS scope registry', () => {
       'session-ingest',
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
     ],
-    ['session-ingest:active-sessions.read', 'session-ingest', STS_SESSION_INGEST_ACTIVE_SESSIONS_READ],
+    [
+      'session-ingest:active-sessions.read',
+      'session-ingest',
+      STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
+    ],
     [
       'session-ingest:session-rename.notify',
       'session-ingest',

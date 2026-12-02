@@ -8,8 +8,8 @@ import {
   fetchWithinBudget,
   readJsonWithinBudget,
 } from '@/lib/bounded-service-fetch';
-import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
-import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { STS_SESSION_INGEST_ACTIVE_SESSIONS_READ } from '@kilocode/sts-contracts';
+import { sessionIngestWebRequest } from '@/lib/session-ingest-web-request';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2, cloud_agent_session_runs } from '@kilocode/db/schema';
 import { sessionAssociatedPr } from '@/lib/session-associated-pr';
@@ -487,11 +487,11 @@ export async function listActiveSessions({
     // An unconfigured source cannot have live CLI rows at all, so the empty
     // heartbeat part is complete; the cloud merge below still runs.
   } else {
-    const token = await generateBoundedInternalServiceToken(userId, {
-      audience: SESSION_INGEST_AUDIENCE,
-      expiresIn: 60 * 60,
-    });
-    const url = `${SESSION_INGEST_WORKER_URL}/api/sessions/active`;
+    const { url, init } = await sessionIngestWebRequest(
+      '/api/sessions/active',
+      userId,
+      STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
+    );
 
     try {
       // Bounded: a session-ingest worker that never answers aborts inside
@@ -505,7 +505,7 @@ export async function listActiveSessions({
       const response = await fetchWithinBudget(
         url,
         {
-          headers: { Authorization: `Bearer ${token}` },
+          ...init,
           signal,
         },
         { budgetMs: SESSION_INGEST_READ_BUDGET_MS }

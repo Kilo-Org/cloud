@@ -2,8 +2,8 @@ import 'server-only';
 
 import { z } from 'zod';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
-import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { STS_SESSION_INGEST_SESSION_RENAME_NOTIFY } from '@kilocode/sts-contracts';
+import { sessionIngestWebRequest } from '@/lib/session-ingest-web-request';
 
 const RenameNotifyResponseSchema = z.object({
   delivered: z.boolean(),
@@ -31,16 +31,17 @@ export async function notifyCliSessionRenamed({
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
 
-  const token = await generateBoundedInternalServiceToken(userId, {
-    audience: SESSION_INGEST_AUDIENCE,
-    expiresIn: 60 * 60,
-  });
-  const url = `${SESSION_INGEST_WORKER_URL}/api/session/${encodeURIComponent(sessionId)}/rename-notify`;
+  const { url, init } = await sessionIngestWebRequest(
+    `/api/session/${encodeURIComponent(sessionId)}/rename-notify`,
+    userId,
+    STS_SESSION_INGEST_SESSION_RENAME_NOTIFY
+  );
 
   const response = await fetch(url, {
+    ...init,
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${token}`,
+      ...init.headers,
       'content-type': 'application/json',
     },
     body: JSON.stringify({ title }),

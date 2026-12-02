@@ -323,7 +323,8 @@ export function createKiloWebClient(config: {
 
   async function mintToken(
     handle: string,
-    target: AccountTokenTarget
+    target: AccountTokenTarget,
+    includeSessionDeadline: boolean
   ): Promise<KiloWebOutcome<AccountTokenAnswer>> {
     // The one resource indicator a scope may name: its audience's service origin here.
     const resource = resourceOriginOf(config.environment, audienceOfScope(target.scope));
@@ -337,6 +338,7 @@ export function createKiloWebClient(config: {
         scope: target.scope,
         resource,
         ...(target.org === undefined ? {} : { org: target.org }),
+        ...(includeSessionDeadline ? { include_session_deadline: 'true' } : {}),
       },
       BrowserSessionTokenSchema
     );
@@ -426,11 +428,12 @@ export function createKiloWebClient(config: {
 
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
-        const answer = await mintToken(handle, target);
+        const answer = await mintToken(handle, target, false);
         return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.token } : answer;
       }),
 
-    mintAccountTokenWithDeadline: (handle, target) => onHandle(handle, () => mintToken(handle, target)),
+    mintAccountTokenWithDeadline: (handle, target) =>
+      onHandle(handle, () => mintToken(handle, target, true)),
 
     endSession: handle =>
       onHandle(handle, async () => {

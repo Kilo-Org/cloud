@@ -138,3 +138,54 @@ it('does not mint a Cloud Agent read token without a canonical resource', async 
   ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
   expect(fetchImpl).not.toHaveBeenCalled();
 });
+
+it('asks for the session deadline only on the deadline mint and parses it', async () => {
+  const sent: URLSearchParams[] = [];
+  const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+    sent.push(new URLSearchParams(init.body instanceof URLSearchParams ? init.body : undefined));
+    return Response.json(
+      {
+        access_token: 'minted-token',
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope: KILO_CHAT_USE_SCOPE,
+        session_deadline: 1_800_000_000,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    );
+  });
+  const client = clientWith('production', fetchImpl);
+
+  await expect(
+    client.mintAccountTokenWithDeadline(HANDLE, { scope: KILO_CHAT_USE_SCOPE })
+  ).resolves.toEqual({
+    kind: 'ok',
+    value: { token: 'minted-token', sessionDeadline: 1_800_000_000 },
+  });
+  await expect(client.mintAccountToken(HANDLE, { scope: KILO_CHAT_USE_SCOPE })).resolves.toEqual({
+    kind: 'ok',
+    value: 'minted-token',
+  });
+
+  expect(sent[0]?.get('include_session_deadline')).toBe('true');
+  expect(sent[1]?.has('include_session_deadline')).toBe(false);
+});
+
+it('reports a mint without a session deadline as null', async () => {
+  const fetchImpl = jest.fn(async () =>
+    Response.json(
+      {
+        access_token: 'minted-token',
+        token_type: 'Bearer',
+        expires_in: 600,
+        scope: KILO_CHAT_USE_SCOPE,
+      },
+      { headers: { 'Cache-Control': 'no-store' } }
+    )
+  );
+  await expect(
+    clientWith('production', fetchImpl).mintAccountTokenWithDeadline(HANDLE, {
+      scope: KILO_CHAT_USE_SCOPE,
+    })
+  ).resolves.toEqual({ kind: 'ok', value: { token: 'minted-token', sessionDeadline: null } });
+});

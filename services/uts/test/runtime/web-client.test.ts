@@ -732,7 +732,11 @@ describe('browser-session API', () => {
     const web = webDeps(sessions, {
       config: {
         ...config,
-        staffOrganizationId: '083f7f90-b2b9-4a0a-8e73-83c9d3191c86',
+        staffCompany: {
+          organizationId: '083f7f90-b2b9-4a0a-8e73-83c9d3191c86',
+          connection: 'conn_Company',
+          organization: 'org_Company',
+        },
       },
     });
     const clientIp = '192.0.2.4';
@@ -984,7 +988,14 @@ describe('browser-session API', () => {
     let tick = Date.now();
     const web = webDeps(sessions, {
       now: () => tick,
-      config: { ...config, staffOrganizationId: '083f7f90-b2b9-4a0a-8e73-83c9d3191c86' },
+      config: {
+        ...config,
+        staffCompany: {
+          organizationId: '083f7f90-b2b9-4a0a-8e73-83c9d3191c86',
+          connection: 'conn_Company',
+          organization: 'org_Company',
+        },
+      },
     });
     for (let index = 0; index < 60; index += 1) {
       expect(

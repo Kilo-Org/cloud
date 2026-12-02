@@ -194,6 +194,9 @@ export const StepUpRowSchema = z.strictObject({
   expires_at: timestamp,
   sso_auth_time: timestamp.nullable(),
   client_ip: z.string().nullable(),
+  staff_handle_hash: sha256.nullable(),
+  staff_sso_connection: z.string().nullable(),
+  staff_sso_organization: z.string().nullable(),
 });
 
 export const RefreshGrantRowSchema = z.strictObject({

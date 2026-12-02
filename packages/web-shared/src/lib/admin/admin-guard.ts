@@ -27,8 +27,22 @@ import {
   stepUpRequirement,
 } from '@kilocode/web-shared/lib/admin/step-up-guard';
 import { stepUpEnabledForSession } from '@kilocode/web-shared/lib/admin/step-up-policy';
-import type { StaffGrantCheck } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import type { StaffBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isUtsStaffFederationEnabled } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+
+export function staffProofSessionId(request: {
+  credential?: PrivilegedCredentialKind;
+  webSessionId?: string | null;
+  staffBrowser?: StaffBrowserAuthority;
+}): string | null | undefined {
+  return request.credential === 'uts_session' ? request.staffBrowser?.generation : request.webSessionId;
+}
+
+export function assertStaffAdmissionCurrent(admission: StaffAdmission): void {
+  if (admission.staffGrantExpiresAt !== undefined && admission.staffGrantExpiresAt <= Date.now()) {
+    throw staffRefusalTrpcError({ kind: 'uts_session' });
+  }
+}
 
 export function isStaffStepUpEnabled(credential: PrivilegedCredentialKind | undefined): boolean {
   return stepUpEnabledForSession(
@@ -79,7 +93,7 @@ export type StaffAdmissionRequest = {
    * browser session: a context that did not prove one never gets staff authority.
    */
   credential: PrivilegedCredentialKind | undefined;
-  checkStaffGrant?: StaffGrantCheck;
+  staffBrowser?: StaffBrowserAuthority;
   webSessionId: string | null | undefined;
   webSessionPepper: string | null | undefined;
   headers: Headers;
@@ -93,6 +107,7 @@ export type StaffAdmissionRequest = {
 export type StaffAdmission = {
   /** The current primary row: the role, block and session pepper this request acts with. */
   user: User;
+  staffGrantExpiresAt?: number;
   stepUp: AdminStepUpState;
   /** What a `request` proof covered; null for `bootstrap` and `resolver`. */
   decision: AdminStepUpDecision | null;
@@ -166,19 +181,24 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
     return refused({ kind: 'reauth' });
   }
 
+  let staffGrantExpiresAt: number | undefined;
   if (uts) {
     const clientIp = staffNetworkClientAddress(request.headers);
-    if (clientIp === null || !request.webSessionId || !request.checkStaffGrant)
-      return refused({ kind: 'uts_session' });
-    const grant = await request.checkStaffGrant(clientIp);
+    if (clientIp === null || !request.staffBrowser) return refused({ kind: 'uts_session' });
+    const grant = await request.staffBrowser.checkGrant(clientIp);
     if (grant.kind === 'denied') return refused({ kind: 'uts_session', proofUrl: grant.proofUrl });
     if (grant.kind === 'unavailable')
       return refused({ kind: 'staff_unavailable', retryAfterSeconds: grant.retryAfterSeconds });
+    if (grant.expiresAt <= Date.now()) return refused({ kind: 'uts_session' });
+    staffGrantExpiresAt = grant.expiresAt;
   }
 
   const { proof } = request;
   if (proof.kind !== 'request') {
-    return { ok: true, admission: { user: current, stepUp: ADMIN_STEP_UP_ABSENT, decision: null } };
+    return {
+      ok: true,
+      admission: { user: current, staffGrantExpiresAt, stepUp: ADMIN_STEP_UP_ABSENT, decision: null },
+    };
   }
 
   await proof.authorize?.(current);
@@ -187,7 +207,7 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
     const stepUp = await runStepUpGuard({
       userId: current.id,
       credential: 'session',
-      webSessionId: request.webSessionId,
+      webSessionId: staffProofSessionId(request),
       actionClass: request.actionClass,
       target,
       enabled: isStaffStepUpEnabled(request.credential),
@@ -195,9 +215,13 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
       method: request.method,
       surface: request.surface,
     });
+    if (staffGrantExpiresAt !== undefined && staffGrantExpiresAt <= Date.now()) {
+      return refused({ kind: 'uts_session' });
+    }
     return {
       ok: true,
       admission: {
+        staffGrantExpiresAt,
         user: current,
         stepUp,
         decision: { actionClass: request.actionClass, target },

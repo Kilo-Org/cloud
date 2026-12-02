@@ -636,7 +636,10 @@ describe('support write step-up', () => {
           webSessionId: supportStepUpSessionId,
           webSessionPepper: user.web_session_pepper,
           headersList: new Headers({ 'x-vercel-forwarded-for': '192.0.2.4' }),
-          checkStaffGrant: async () => ({ kind: 'granted' }),
+          staffBrowser: {
+            generation: supportStepUpSessionId,
+            checkGrant: async () => ({ kind: 'granted', expiresAt: Date.now() + 60_000 }),
+          },
         });
       };
       try {

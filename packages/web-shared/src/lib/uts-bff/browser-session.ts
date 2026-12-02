@@ -780,17 +780,20 @@ export async function readBrowserSession(
 }
 
 type StaffGrantOutcome =
-  | { kind: 'granted' }
+  | { kind: 'granted'; expiresAt: number }
   | { kind: 'denied'; proofUrl?: string }
   | { kind: 'unavailable'; retryAfterSeconds: number | null };
 
-export type StaffGrantCheck = (clientIp: string) => Promise<StaffGrantOutcome>;
+type StaffGrantCheck = (clientIp: string) => Promise<StaffGrantOutcome>;
 
-export function staffGrantCheck(
+export type StaffBrowserAuthority = { generation: string; checkGrant: StaffGrantCheck };
+
+export function staffBrowserAuthority(
   setup: BrowserSessionSetup,
   handle: string,
-  session: BrowserSession
-): StaffGrantCheck {
+  session: BrowserSession,
+  generation: string
+): StaffBrowserAuthority {
   let checked: { clientIp: string; result: Promise<StaffGrantOutcome> } | undefined;
   const check: StaffGrantCheck = async clientIp => {
     const answer = await setup.client.issueStaffGrant(handle, clientIp);
@@ -803,18 +806,20 @@ export function staffGrantCheck(
     if (
       answer.kind === 'ok' &&
       answer.value.subject === session.subject &&
-      answer.value.session_id === session.session_id &&
-      answer.value.expires_at > Math.floor(Date.now() / 1000)
+      answer.value.session_id === session.session_id
     ) {
-      return { kind: 'granted' };
+      return { kind: 'granted', expiresAt: answer.value.expires_at * 1000 };
     }
     return { kind: 'denied' };
   };
-  return clientIp => {
-    if (checked?.clientIp === clientIp) return checked.result;
-    const result = check(clientIp);
-    checked = { clientIp, result };
-    return result;
+  return {
+    generation,
+    checkGrant(clientIp) {
+      if (checked?.clientIp === clientIp) return checked.result;
+      const result = check(clientIp);
+      checked = { clientIp, result };
+      return result;
+    },
   };
 }
 

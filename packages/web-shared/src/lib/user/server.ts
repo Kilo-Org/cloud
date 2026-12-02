@@ -1,5 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import type { StaffGrantCheck } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import type { StaffBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import 'server-only';
 import type { AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import {
@@ -66,6 +66,7 @@ import {
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import {
   admitStaff,
+  staffProofSessionId,
   type StaffAdmissionResult,
   type StaffAuthorization,
   type StaffProof,
@@ -213,28 +214,25 @@ type UtsBrowserSessionResolution = {
  * the request carries no UTS session cookie: the NextAuth session then decides, as before.
  * Otherwise the cookie is selected: the request belongs to the UTS family and this answer is
  * final. An ended, malformed, duplicate, unbound or refused UTS cookie is never replaced by a
- * NextAuth session of the same browser; a missing or failing setup, an outage or a failed account
- * read is 503 with `Retry-After`, never a sign-out; staff requests are refused by name (design
- * 5.12 is not built for UTS sessions yet). Every refusal carries `utsBrowserRefusal`, keeps its
- * own status and flags, and is never cached. Its logs name no account. Only a session the app
- * authorized for an unblocked account moves its idle clock.
+ * NextAuth session of the same browser. A missing setup or failed account read is a retryable
+ * outage, not a sign-out. A scoped session can carry a staff grant check when federation is on.
  */
 async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
   requestCookieHeader: string | null,
-  scopedCredential?: string
+  scoped?: { credential: string; generation: string }
 ): Promise<UtsBrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const environment =
-    scopedCredential === undefined
+    scoped === undefined
       ? utsBrowserSessionEnvironment()
       : utsBrowserSessionServingEnvironment();
   if (environment === null) return null;
   const cookieHeader =
-    scopedCredential === undefined
+    scoped === undefined
       ? requestCookieHeader
-      : `${browserSessionCookieNames(environment).session}=${scopedCredential}`;
+      : `${browserSessionCookieNames(environment).session}=${scoped.credential}`;
   if (cookieValues(cookieHeader, browserSessionCookieNames(environment).session).length === 0) {
     return null;
   }
@@ -257,9 +255,7 @@ async function resolveUtsBrowserSession(
       authError(403, 'Access denied (UTS browser session)', '?', { authorizationRefused: true })
     );
   }
-  const loaded = await loadBrowserSessionSetup(
-    scopedCredential === undefined ? 'issue' : 'existing'
-  );
+  const loaded = await loadBrowserSessionSetup(scoped === undefined ? 'issue' : 'existing');
   if (loaded === null) return unavailable(UTS_RETRY_AFTER_SECONDS);
   const { bff, setup } = loaded;
   const read = await bff.readBrowserSession(setup, cookieHeader);
@@ -312,8 +308,8 @@ async function resolveUtsBrowserSession(
       auth: {
         ...auth,
         browserSessionFamily: 'uts',
-        ...(scopedCredential !== undefined && auth.user.is_admin && isUtsStaffFederationEnabled()
-          ? { checkStaffGrant: bff.staffGrantCheck(setup, handle, session) }
+        ...(scoped && auth.user.is_admin && isUtsStaffFederationEnabled()
+          ? { staffBrowser: bff.staffBrowserAuthority(setup, handle, session, scoped.generation) }
           : {}),
       },
       expires: new Date(session.expires_at * 1000).toISOString(),
@@ -453,7 +449,10 @@ async function resolveScopedBrowserSession(
   if (authority.kind !== 'current') return ended();
   const { credential, authority: current } = authority;
   if (current.family === 'uts') {
-    const result = await resolveUtsBrowserSession(opts, fromDb, null, credential);
+    const result = await resolveUtsBrowserSession(opts, fromDb, null, {
+      credential,
+      generation: current.generation,
+    });
     if (result === null || (result.auth.user && result.auth.user.id !== current.user_id))
       return ended();
     return {
@@ -678,7 +677,7 @@ type GetAuthResponse =
       credential?: undefined;
       webSessionId?: undefined;
       webSessionPepper?: undefined;
-      checkStaffGrant?: undefined;
+      staffBrowser?: undefined;
       authenticatedAt?: undefined;
       ssoSourceOrganizationId?: undefined;
       /**
@@ -730,7 +729,7 @@ type GetAuthResponse =
       webSessionId?: string;
       /** Server-only pepper the session was minted with, for primary re-reads. */
       webSessionPepper?: string | null;
-      checkStaffGrant?: StaffGrantCheck;
+      staffBrowser?: StaffBrowserAuthority;
       /** Unix seconds when the browser session signed in. */
       authenticatedAt?: number;
       /**
@@ -834,7 +833,7 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
         credential,
         webSessionId: result.webSessionId,
         webSessionPepper: result.webSessionPepper,
-        checkStaffGrant: result.checkStaffGrant,
+        staffBrowser: result.staffBrowser,
         headers: headersList,
         surface,
         route,
@@ -970,13 +969,14 @@ export async function getUserFromSessionForStepUp(): Promise<GetAuthResponse> {
   const result = await resolveSessionOnly({ adminOnly: true });
   if (!result.user) return result;
   const headersList = await headers();
+  const credential = result.browserSessionFamily === 'uts' ? 'uts_session' : 'session';
   const admitted = await admitStaff({
     user: result.user,
     primaryUser: result.user,
-    credential: result.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
+    credential,
     webSessionId: result.webSessionId,
     webSessionPepper: result.webSessionPepper,
-    checkStaffGrant: result.checkStaffGrant,
+    staffBrowser: result.staffBrowser,
     headers: headersList,
     surface: 'rest',
     route: routeFromHeaders(headersList),
@@ -988,7 +988,8 @@ export async function getUserFromSessionForStepUp(): Promise<GetAuthResponse> {
   return {
     ...result,
     user: admitted.admission.user,
-    credential: result.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
+    webSessionId: staffProofSessionId({ ...result, credential }) ?? undefined,
+    credential,
   };
 }
 
@@ -1025,7 +1026,7 @@ export async function requireStaffAuthorityForRequest(
     credential: auth.credential,
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,
-    checkStaffGrant: auth.checkStaffGrant,
+    staffBrowser: auth.staffBrowser,
     headers: headersList,
     surface: params.surface ?? 'rest',
     route: routeFromHeaders(headersList),

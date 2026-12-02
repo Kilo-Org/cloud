@@ -139,6 +139,7 @@ export type OrganizationAccessContext = Pick<
   | 'trpcType'
   | 'webSessionId'
   | 'webSessionPepper'
+  | 'staffBrowser'
   | 'adminAdmission'
   | 'stepUpClaims'
 > & {

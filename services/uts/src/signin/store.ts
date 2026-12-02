@@ -2,6 +2,7 @@ import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { AUTH_METHODS, type WEBAUTHN_CEREMONIES } from '../db/enums';
+import type { StaffCompany } from '../env';
 import type { DeviceContext, ProofBinding } from '../grants/store';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 
@@ -98,7 +99,7 @@ export type SignInResult =
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;
   sessionTokenHash: Uint8Array;
-  staff?: { organizationId: string; ip: string };
+  staff?: { company: StaffCompany; ip: string };
 };
 
 export type StepUpResult =
@@ -508,7 +509,7 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
       const row = await one(
         input.staff === undefined
           ? 'SELECT * FROM uts.complete_passkey_step_up($1, $2, $3, $4, $5, $6, $7)'
-          : 'SELECT * FROM uts.complete_staff_passkey_step_up($1, $2, $3, $4, $5, $6, $7, $8, $9)',
+          : 'SELECT * FROM uts.complete_staff_passkey_step_up($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
         [
           input.environment,
           input.challengeHash,
@@ -517,7 +518,14 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
           input.previousCount,
           input.newCount,
           input.backedUp,
-          ...(input.staff === undefined ? [] : [input.staff.organizationId, input.staff.ip]),
+          ...(input.staff === undefined
+            ? []
+            : [
+                input.staff.company.organizationId,
+                input.staff.company.connection,
+                input.staff.company.organization,
+                input.staff.ip,
+              ]),
         ],
         StepUpRowSchema
       );

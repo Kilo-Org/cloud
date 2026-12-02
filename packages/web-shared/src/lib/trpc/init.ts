@@ -41,6 +41,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import {
   admitStaff,
+  assertStaffAdmissionCurrent,
   differentOperationError,
   isStaffStepUpEnabled,
   staffRefusalTrpcError,
@@ -57,7 +58,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import { stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
-import type { StaffGrantCheck } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import type { StaffBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { captureMessage, setTag, trpcMiddleware } from '@sentry/nextjs';
 import {
   AccountBlockedError,
@@ -131,7 +132,7 @@ export type TRPCContext = {
    */
   webSessionId?: string;
   webSessionPepper?: string | null;
-  checkStaffGrant?: StaffGrantCheck;
+  staffBrowser?: StaffBrowserAuthority;
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
   /**
@@ -376,7 +377,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     internalApiUse,
     webSessionId,
     webSessionPepper,
-    checkStaffGrant,
+    staffBrowser,
     refusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
@@ -433,7 +434,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     tokenSource: tokenSource ?? null,
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,
-    checkStaffGrant,
+    staffBrowser,
     browserSessionFamily,
     userBearerFamily,
     ip: clientIpFromHeaders(headersList),
@@ -655,7 +656,7 @@ export type StaffAuthorityContext = Pick<
   | 'credential'
   | 'webSessionId'
   | 'webSessionPepper'
-  | 'checkStaffGrant'
+  | 'staffBrowser'
   | 'headersList'
   | 'trpcPath'
   | 'trpcType'
@@ -707,7 +708,9 @@ export async function requireStaffAuthority(
   const route = params.route ?? ctx.trpcPath ?? null;
   const method = params.method ?? ctx.trpcType ?? null;
   const reuse = async (admission: StaffAdmission) => {
+    assertStaffAdmissionCurrent(admission);
     await params.authorize?.(admission.user);
+    assertStaffAdmissionCurrent(admission);
     return admission;
   };
 
@@ -740,7 +743,7 @@ export async function requireStaffAuthority(
       credential: ctx.credential,
       webSessionId: ctx.webSessionId,
       webSessionPepper: ctx.webSessionPepper,
-      checkStaffGrant: ctx.checkStaffGrant,
+      staffBrowser: ctx.staffBrowser,
       headers: ctx.headersList ?? new Headers(),
       surface,
       route,
@@ -875,7 +878,7 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         credential: ctx.credential,
         webSessionId: ctx.webSessionId,
         webSessionPepper: ctx.webSessionPepper,
-        checkStaffGrant: ctx.checkStaffGrant,
+        staffBrowser: ctx.staffBrowser,
         headers: ctx.headersList ?? new Headers(),
         surface: 'trpc',
         route: path,

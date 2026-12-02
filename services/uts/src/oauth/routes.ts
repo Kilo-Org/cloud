@@ -343,7 +343,7 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
 }
 
 async function handleStaffStepUpPage(request: Request, deps: SignInDeps): Promise<Response | null> {
-  if (deps.config.staffOrganizationId === undefined) return null;
+  if (deps.config.staffCompany === undefined) return null;
   if (request.method !== 'GET')
     return oauthError('invalid_request', 405, 'use GET', { Allow: 'GET' });
   const client = firstPartyClient(KILO_WEB_CLIENT_ID);

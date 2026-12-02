@@ -112,13 +112,21 @@ export const MAX_PAT_LOOKUPS_IN_FLIGHT = 100;
  */
 export type RelyingParty = { rpId: string; origins: readonly string[] };
 
+const StaffCompanySchema = z.strictObject({
+  organizationId: z.uuid(),
+  connection: z.string().min(1).max(255),
+  organization: z.string().min(1).max(255),
+});
+
+export type StaffCompany = z.infer<typeof StaffCompanySchema>;
+
 export type UtsConfig = {
   environment: UtsEnvironment;
   endpoints: UtsEndpoints;
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
-  staffOrganizationId?: string;
+  staffCompany?: StaffCompany;
   /** When enabled, unknown subjects cannot attach or create. A missing Web origin fails closed. */
   guidedMigration?: { webOrigin: string | null };
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
@@ -205,6 +213,8 @@ export type Env = {
    */
   KILO_WEB_CLIENT_JWKS?: string;
   UTS_STAFF_ORGANIZATION_ID?: string;
+  UTS_STAFF_WORKOS_CONNECTION?: string;
+  UTS_STAFF_WORKOS_ORGANIZATION?: string;
   /**
    * The public keys of the legacy bridge's subject tokens (`KiloBridgeJwksSchema`): one or two
    * Ed25519 JWKs as JSON, never a `KILO_WEB_CLIENT_JWKS` key. The bridge serves only where both
@@ -254,11 +264,15 @@ function guidedWebOrigin(value: string | undefined, environment: UtsEnvironment)
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): UtsConfig {
   const vars = EnvVarsSchema.parse(env);
-  const staffOrganization = z.uuid().safeParse(env.UTS_STAFF_ORGANIZATION_ID);
+  const staffCompany = StaffCompanySchema.safeParse({
+    organizationId: env.UTS_STAFF_ORGANIZATION_ID,
+    connection: env.UTS_STAFF_WORKOS_CONNECTION,
+    organization: env.UTS_STAFF_WORKOS_ORGANIZATION,
+  });
   return {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
-    ...(staffOrganization.success ? { staffOrganizationId: staffOrganization.data } : {}),
+    ...(staffCompany.success ? { staffCompany: staffCompany.data } : {}),
     ...(env.UTS_GUIDED_ACCOUNT_MIGRATION === 'on'
       ? {
           guidedMigration: {

@@ -153,15 +153,15 @@ async function serve(
       return jsonResponse({ status: 'active', ...sessionFields(result.session) }, 200);
     }
     case UTS_BROWSER_STAFF_GRANT_PATH: {
-      const organizationId = deps.config.staffOrganizationId;
-      if (!organizationId) return temporarilyUnavailable();
+      const company = deps.config.staffCompany;
+      if (!company) return temporarilyUnavailable();
       const ipParam = params.one('client_ip');
       const ip = z
         .union([z.ipv4(), z.ipv6()])
         .safeParse(ipParam.status === 'present' ? ipParam.value : null);
       if (!ip.success) return oauthError('invalid_request', 400, 'client_ip is required once');
       const result = await deps.sessions(sessions =>
-        sessions.issueStaffGrant({ ...input, organizationId, ip: ip.data })
+        sessions.issueStaffGrant({ ...input, company, ip: ip.data })
       );
       if (result.outcome === 'staff_proof_required') {
         return oauthError('access_denied', 403, 'staff proof is required');

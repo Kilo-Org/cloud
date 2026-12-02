@@ -174,7 +174,7 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
   if (body instanceof Response) return body;
   const { rpId } = deps.config.relyingParty;
   const staff = body.ceremony === 'staff_step_up';
-  if (staff && (!deps.config.staffOrganizationId || !requestNetwork(request).clientIp)) {
+  if (staff && (!deps.config.staffCompany || !requestNetwork(request).clientIp)) {
     return refused('no_session');
   }
   const ceremony = body.ceremony === 'staff_step_up' ? 'step_up' : body.ceremony;
@@ -312,14 +312,14 @@ async function verifySignIn(
 
   if (ceremony === 'step_up') {
     if (sessionTokenHash === null) return refused('no_session');
-    const organizationId = staff ? deps.config.staffOrganizationId : undefined;
+    const company = staff ? deps.config.staffCompany : undefined;
     const ip = staff ? requestNetwork(request).clientIp : null;
-    if (staff && (!organizationId || !ip)) return refused('no_session');
+    if (staff && (!company || !ip)) return refused('no_session');
     const stepUp = await store.completeStepUp({
       ...use,
       environment: deps.config.environment,
       sessionTokenHash,
-      ...(organizationId && ip ? { staff: { organizationId, ip } } : {}),
+      ...(company && ip ? { staff: { company, ip } } : {}),
     });
     if (stepUp.outcome !== 'completed') {
       return refused(stepUp.outcome === 'counter_conflict' ? 'challenge_used' : stepUp.outcome);

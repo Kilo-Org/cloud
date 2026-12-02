@@ -2,6 +2,7 @@ import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
 import { ORG_ROLES } from '../db/enums';
+import type { StaffCompany } from '../env';
 import type { Minted } from '../grants/store';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
 import type { JtiUse } from './client-auth';
@@ -54,7 +55,7 @@ export type ReadResult =
   | { outcome: 'active'; session: WebSession }
   | { outcome: 'invalid_session' | 'assertion_replay' };
 
-type StaffGrantInput = HandleInput & { organizationId: string; ip: string };
+type StaffGrantInput = HandleInput & { company: StaffCompany; ip: string };
 type StaffGrantResult =
   | { outcome: 'issued'; subject: string; sessionId: string; grantId: string; expiresAt: Date }
   | { outcome: 'invalid_session' | 'assertion_replay' | 'staff_proof_required' };
@@ -305,8 +306,14 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
 
     async issueStaffGrant(input) {
       const row = await one(
-        'SELECT * FROM uts.issue_web_staff_grant($1, $2, $3, $4, $5, $6, $7)',
-        [...handleValues(input), input.organizationId, input.ip],
+        'SELECT * FROM uts.issue_web_staff_grant($1, $2, $3, $4, $5, $6, $7, $8, $9)',
+        [
+          ...handleValues(input),
+          input.company.organizationId,
+          input.company.connection,
+          input.company.organization,
+          input.ip,
+        ],
         StaffGrantRowSchema
       );
       if (row.outcome !== 'issued') return { outcome: row.outcome };

@@ -808,6 +808,7 @@ describe('staff grants', () => {
     const { accountId, handle, sessionId } = await webSession();
     const organizationId = randomUUID();
     const companyConnection = randomUUID();
+    const company = { organizationId, connection: companyConnection, organization: 'org_Company' };
     await owner.query(
       `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
       VALUES ($1, $2, 'org_Company')`,
@@ -864,17 +865,21 @@ describe('staff grants', () => {
             previousCount: BigInt(0),
             newCount: BigInt(1),
             backedUp: false,
-            staff: { organizationId, ip: '192.0.2.4' },
+            staff: { company, ip: '192.0.2.4' },
           });
       } else {
         const dedicated = !options.gateOnly && sso && (options.ssoAge ?? 0) <= 43_200;
         await owner.query(
           `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
-             completed_at, expires_at, sso_auth_time, client_ip)
+             completed_at, expires_at, sso_auth_time, client_ip, staff_handle_hash,
+             staff_sso_connection, staff_sso_organization)
            SELECT $1, $2, $3::uts.step_up_purpose, $4, now() - ($5 * interval '1 second'),
              now() - ($5 * interval '1 second') + interval '5 minutes',
              CASE WHEN $3 = 'admin' THEN s.auth_time END,
-             CASE WHEN $3 = 'admin' THEN '192.0.2.4'::inet END
+             CASE WHEN $3 = 'admin' THEN '192.0.2.4'::inet END,
+             CASE WHEN $3 = 'admin' THEN s.handle_hash END,
+             CASE WHEN $3 = 'admin' THEN s.sso_connection_id END,
+             CASE WHEN $3 = 'admin' THEN s.sso_organization_id END
            FROM uts.browser_sessions AS s WHERE s.id = $6`,
           [
             accountId,
@@ -887,10 +892,10 @@ describe('staff grants', () => {
         );
       }
     }
-    const issue = (ip = '192.0.2.4') =>
+    const issue = (ip = '192.0.2.4', selectedHandle = handle) =>
       sessions.issueStaffGrant({
-        ...handleInput(handle),
-        organizationId,
+        ...handleInput(selectedHandle),
+        company,
         ip,
       });
     return { issue, accountId, sessionId, handle, verify, organizationId };
@@ -916,6 +921,68 @@ describe('staff grants', () => {
     await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
     expect((await sessions.end(handleInput(handle))).outcome).toBe('ended');
     await expect(issue()).resolves.toEqual({ outcome: 'invalid_session' });
+  });
+
+  it('does not transfer staff authority or ordinary sign-in freshness to a new handle', async () => {
+    const { accountId, sessionId, issue, verify } = await staffSession({ passkeyAge: 0 });
+    if (!verify) throw new Error('missing staff ceremony');
+    await expect(verify()).resolves.toMatchObject({ outcome: 'completed' });
+    await expect(issue()).resolves.toMatchObject({ outcome: 'issued' });
+    const { rows } = await owner.query<{ auth_time: Date }>(
+      'SELECT auth_time FROM uts.browser_sessions WHERE id = $1',
+      [sessionId]
+    );
+    const authTime = rows[0].auth_time;
+    const code = await issueWebCode(accountId, sessionId, { authTime });
+    const newHandle = token();
+    await expect(exchange(code, newHandle)).resolves.toMatchObject({
+      outcome: 'issued',
+      session: { sessionId, authTime, amr: ['oauth'] },
+    });
+    await expect(issue()).resolves.toEqual({ outcome: 'invalid_session' });
+    await expect(issue('192.0.2.4', newHandle)).resolves.toEqual({ outcome: 'staff_proof_required' });
+  });
+
+  it('accepts only the configured active WorkOS pair, even when another pair is active', async () => {
+    const { issue, verify, organizationId, sessionId } = await staffSession({ passkeyAge: 0 });
+    if (!verify) throw new Error('missing staff ceremony');
+    const secondConnection = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
+       VALUES ($1, $2, 'org_Other')`,
+      [organizationId, secondConnection]
+    );
+    await owner.query(
+      `UPDATE uts.browser_sessions SET sso_connection_id = $2,
+       sso_organization_id = 'org_Other' WHERE id = $1`,
+      [sessionId, secondConnection]
+    );
+    await expect(verify()).resolves.toEqual({ outcome: 'no_session' });
+    await owner.query(
+      `UPDATE uts.browser_sessions AS s SET sso_connection_id = c.workos_connection_id,
+       sso_organization_id = c.workos_organization_id FROM uts.sso_connections AS c
+       WHERE s.id = $1 AND c.org_id = $2 AND c.workos_connection_id <> $3`,
+      [sessionId, organizationId, secondConnection]
+    );
+    await expect(verify()).resolves.toMatchObject({ outcome: 'completed' });
+    await expect(issue()).resolves.toMatchObject({ outcome: 'issued' });
+    await owner.query(
+      `UPDATE uts.sso_connections SET workos_organization_id = 'org_Changed'
+       WHERE org_id = $1 AND workos_connection_id <> $2`,
+      [organizationId, secondConnection]
+    );
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
+    await owner.query(
+      `UPDATE uts.sso_connections SET status = 'inactive'
+       WHERE org_id = $1 AND workos_connection_id <> $2`,
+      [organizationId, secondConnection]
+    );
+    await owner.query(
+      `UPDATE uts.browser_sessions SET sso_connection_id = $2,
+       sso_organization_id = 'org_Other' WHERE id = $1`,
+      [sessionId, secondConnection]
+    );
+    await expect(issue()).resolves.toEqual({ outcome: 'staff_proof_required' });
   });
 
   it('rechecks the handle after waiting for a concurrent rotation', async () => {

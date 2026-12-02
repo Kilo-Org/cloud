@@ -503,7 +503,7 @@ describe('staff authority', () => {
       credential: ctx.credential,
       webSessionId: ctx.webSessionId,
       webSessionPepper: ctx.webSessionPepper,
-      checkStaffGrant: ctx.checkStaffGrant,
+      staffBrowser: ctx.staffBrowser,
       headers: new Headers(),
       surface: 'trpc',
       route: 'admin.x',
@@ -515,7 +515,7 @@ describe('staff authority', () => {
     expect(uts.calls.some(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toBe(false);
   });
 
-  test('scoped staff admission checks the operation target and claims the proof once', async () => {
+  test('scoped staff requires an unspent operation proof for the current generation and account', async () => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
       UTS_STAFF_FEDERATION_ENABLED: 'true',
@@ -558,14 +558,20 @@ describe('staff authority', () => {
     const ctx = await createTRPCContext({
       req: new Request('http://localhost:3000/api/trpc/' + route, { headers: { cookie } }),
     });
-    if (!ctx.user || !ctx.webSessionId) throw new Error('expected scoped UTS session');
+    if (!ctx.user || !ctx.webSessionId || !ctx.staffBrowser) {
+      throw new Error('expected scoped UTS session');
+    }
+    const generation = ctx.staffBrowser.generation;
     mockStaffNetworkClientAddress.mockReturnValue('192.0.2.4');
-    uts.failNext(UTS_BROWSER_STAFF_GRANT_PATH, 200, {
-      grant_id: randomUUID(),
-      subject: admin.id,
-      session_id: ctx.webSessionId,
-      expires_at: Math.floor(Date.now() / 1000) + 60,
-    });
+    const expiresAt = Math.floor(Date.now() / 1000) + 60;
+    const authorizeGrant = () =>
+      uts.failNext(UTS_BROWSER_STAFF_GRANT_PATH, 200, {
+        grant_id: randomUUID(),
+        subject: admin.id,
+        session_id: ctx.webSessionId,
+        expires_at: expiresAt,
+      });
+    authorizeGrant();
     const [passkey] = await db
       .insert(passkey_credentials)
       .values({
@@ -575,21 +581,23 @@ describe('staff authority', () => {
       })
       .returning();
     const userId = randomUUID();
-    await db.insert(session_step_up_proofs).values({
-      kilo_user_id: admin.id,
-      session_id_hash: hashWebSessionId(ctx.webSessionId),
-      method: 'webauthn_uv',
-      passkey_credential_id: passkey.id,
-      purpose: 'operation',
-      action_binding_hash: hashStepUpBinding('sensitive_write', {
-        surface: 'trpc',
-        route,
-        method: 'mutation',
-        target: { kind: 'user', id: userId },
-      }),
-      verified_at: new Date().toISOString(),
-      expires_at: new Date(Date.now() + 60_000).toISOString(),
-    });
+    const addProof = (proofGeneration: string) =>
+      db.insert(session_step_up_proofs).values({
+        kilo_user_id: admin.id,
+        session_id_hash: hashWebSessionId(proofGeneration),
+        method: 'webauthn_uv',
+        passkey_credential_id: passkey.id,
+        purpose: 'operation',
+        action_binding_hash: hashStepUpBinding('sensitive_write', {
+          surface: 'trpc',
+          route,
+          method: 'mutation',
+          target: { kind: 'user', id: userId },
+        }),
+        verified_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      });
+    await addProof(generation);
     const createCaller = createCallerFactory(
       createTRPCRouter({
         admin: createTRPCRouter({
@@ -600,6 +608,7 @@ describe('staff authority', () => {
               .mutation(() => ({ accepted: true })),
           }),
         }),
+        stepUp: createTRPCRouter({ getStatus: adminProcedure.query(() => ({ accepted: true })) }),
       })
     );
     const caller = createCaller(ctx);
@@ -610,6 +619,16 @@ describe('staff authority', () => {
     await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
+    expect(uts.calls.filter(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toHaveLength(1);
+    await expect(caller.stepUp.getStatus()).resolves.toEqual({ accepted: true });
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(expiresAt * 1000);
+    try {
+      await expect(caller.stepUp.getStatus()).rejects.toMatchObject({
+        message: 'Admin access requires a staff sign-in session',
+      });
+    } finally {
+      clock.mockRestore();
+    }
     expect(uts.calls.filter(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toHaveLength(1);
     const originalEnv = process.env;
     process.env = { ...originalEnv, VERCEL: '1', ADMIN_ALLOWED_NETWORKS: '192.0.2.4' };
@@ -626,6 +645,46 @@ describe('staff authority', () => {
       process.env = originalEnv;
       resetAdminNetworkConfigForTest();
     }
+    await addProof(generation);
+    const current = await readBrowserAuthority(cookie, false);
+    if (current.kind !== 'current') throw new Error('expected current browser authority');
+    const rotation = randomUUID();
+    expect(
+      await reserveBrowserAuthority(
+        current.authority.binding_hash,
+        current.authority.generation,
+        rotation,
+        'issue'
+      )
+    ).toBe(true);
+    const newGeneration = randomUUID();
+    const rotated = await publishBrowserAuthority(
+      current.authority,
+      rotation,
+      {
+        generation: newGeneration,
+        family: 'uts',
+        userId: admin.id,
+        credential,
+        expiresAt: issued.expiresAt,
+      },
+      false,
+      cookie
+    );
+    if (!rotated) throw new Error('expected rotated publication');
+    const rotatedCookie = `${binding}; ${rotated[0].split(';')[0]}`;
+    requestWith(rotatedCookie);
+    const rotatedCtx = await createTRPCContext({
+      req: new Request('http://localhost:3000/api/trpc/' + route, { headers: { cookie: rotatedCookie } }),
+    });
+    expect(rotatedCtx.webSessionId).toBe(ctx.webSessionId);
+    authorizeGrant();
+    const replacement = createCaller(rotatedCtx);
+    await expect(replacement.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
+      cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+    });
+    await addProof(newGeneration);
+    await expect(replacement.admin.users.resetAPIKey({ userId })).resolves.toEqual({ accepted: true });
     await db.update(kilocode_users).set({ is_admin: false }).where(eq(kilocode_users.id, admin.id));
     await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
       message: 'Admin access required',

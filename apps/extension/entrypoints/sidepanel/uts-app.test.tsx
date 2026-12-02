@@ -59,7 +59,7 @@ vi.mock('@/src/shared/account-state', () => ({
 }));
 
 vi.mock('@/src/shared/account-storage', () => ({
-  isolateAccountStorage: vi.fn(() => Promise.resolve()),
+  isolateAccountStorage: vi.fn(async () => {}),
 }));
 
 vi.mock('@/src/shared/uts-session-store', () => ({
@@ -103,15 +103,15 @@ const renderApp = (legacyDetected = false) => {
 beforeEach(() => {
   state.channel = undefined;
   state.clearAccountScopedState.mockReset();
-  state.clearAccountScopedState.mockReturnValue(Promise.resolve());
+  state.clearAccountScopedState.mockResolvedValue();
   state.clearStoredAuth.mockReset();
-  state.clearStoredAuth.mockReturnValue(Promise.resolve());
+  state.clearStoredAuth.mockResolvedValue();
   state.loadStoredAuth.mockReset();
   state.loadStoredAuth.mockResolvedValue(null);
   state.nextChecks = [];
   state.session = signedIn(GRANT_1);
   state.signOutUts.mockReset();
-  state.signOutUts.mockReturnValue(Promise.resolve({ kind: 'signedOut' }));
+  state.signOutUts.mockResolvedValue({ kind: 'signedOut' });
   state.storageValues.clear();
 });
 

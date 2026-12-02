@@ -110,10 +110,12 @@ function cleaningHeading(reason: CleanupReason): string {
   switch (reason) {
     case 'signout':
     case 'expired':
-    case 'absent':
+    case 'absent': {
       return 'Signing out of Kilo';
-    default:
+    }
+    default: {
       return 'Switching Kilo accounts';
+    }
   }
 }
 
@@ -250,7 +252,8 @@ export function UtsApp({
         await clearCleanupMarker(storage);
         await Promise.resolve(storage.removeItem(ACCOUNT_OWNER_KEY));
       } catch {
-        return; // The cleaning state stays; Retry resumes it.
+        // The cleaning state stays; Retry resumes it.
+        return;
       }
       setState(next ?? { kind: 'signedOut' });
     },
@@ -258,13 +261,14 @@ export function UtsApp({
   );
 
   const retryCleanup = useCallback((): void => {
-    const current = stateRef.current;
+    const { current } = stateRef;
     if (current.kind !== 'cleaning') {
       return;
     }
     const next = current.retry;
     void (async () => {
-      const forGrant = (await readOwner(storage))?.grantId ?? '';
+      const owner = await readOwner(storage);
+      const forGrant = owner?.grantId ?? '';
       await runCleanup(current.reason, forGrant, next);
     })();
   }, [runCleanup]);
@@ -284,7 +288,7 @@ export function UtsApp({
           previous.kind === 'signedIn' &&
           grant !== null &&
           previous.grant.grantId === grant.grantId;
-        if (pending !== null && !sameAsPanel) {
+        if (pending !== null && sameAsPanel === false) {
           await runCleanup('switch', pending, signedInState(status));
           await claimGrant(storage, grant);
           if (await readLegacyRetirementPending(storage)) {

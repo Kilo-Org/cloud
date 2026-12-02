@@ -9,8 +9,8 @@ import {
   readPendingCleanup,
 } from './account-lifecycle';
 
-const memoryStorage = (initial: Record<string, unknown> = {}) => {
-  const values = new Map(Object.entries(initial));
+const memoryStorage = (initial: Record<string, string | boolean> = {}) => {
+  const values = new Map<string, string | boolean>(Object.entries(initial));
   return {
     getItem: (key: string) => Promise.resolve(values.get(key)),
     removeItem: (key: string) => {

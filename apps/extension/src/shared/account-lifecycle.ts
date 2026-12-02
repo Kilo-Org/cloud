@@ -21,7 +21,7 @@ export type AccountState =
   | { kind: 'revocationPending' }
   | { kind: 'unavailable'; canSignOut: boolean };
 
-/** Extension-storage markers: they survive failures and restarts, so unkeyed stores stay hidden. */
+/** Extension-storage markers survive failures and restarts, so unkeyed stores stay hidden. */
 export const ACCOUNT_OWNER_KEY = 'local:kiloAccountOwner';
 export const ACCOUNT_CLEANUP_KEY = 'local:kiloAccountCleanup';
 export const LEGACY_RETIREMENT_KEY = 'local:kiloLegacyRetirement';
@@ -36,6 +36,7 @@ export interface MarkerStorageArea {
 }
 
 const grantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
+const markerTextSchema = z.string().min(1);
 const legacyTokenSchema = z.object({
   sub: z.string().min(1).optional(),
   user_id: z.string().min(1).optional(),
@@ -44,12 +45,12 @@ const legacyTokenSchema = z.object({
 const jsonObjectSchema = z.record(z.string(), z.unknown());
 
 export const readOwner = async (storage: MarkerStorageArea): Promise<AccountGrant | null> => {
-  const stored = await storage.getItem(ACCOUNT_OWNER_KEY);
-  if (typeof stored !== 'string') {
+  const stored = markerTextSchema.safeParse(await storage.getItem(ACCOUNT_OWNER_KEY));
+  if (!stored.success) {
     return null;
   }
   try {
-    const parsed = grantSchema.safeParse(JSON.parse(stored));
+    const parsed = grantSchema.safeParse(JSON.parse(stored.data));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
@@ -67,8 +68,8 @@ export const clearCleanupMarker = (storage: MarkerStorageArea): Promise<void> =>
   Promise.resolve(storage.removeItem(ACCOUNT_CLEANUP_KEY));
 
 export const readPendingCleanup = async (storage: MarkerStorageArea): Promise<string | null> => {
-  const stored = await storage.getItem(ACCOUNT_CLEANUP_KEY);
-  return typeof stored === 'string' ? stored : null;
+  const stored = markerTextSchema.safeParse(await storage.getItem(ACCOUNT_CLEANUP_KEY));
+  return stored.success ? stored.data : null;
 };
 
 /** Whether a legacy credential still needs removing. */

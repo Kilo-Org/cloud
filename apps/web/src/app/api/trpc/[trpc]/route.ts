@@ -8,6 +8,7 @@ import { rootRouter } from '@/routers/root-router';
 import {
   kiloApiUtsProcedurePolicy,
   kiloApiUtsResponseMeta,
+  utsSignedOrganizationId,
 } from '@/lib/trpc/kilo-api-uts-procedures';
 
 export const maxDuration = 800;
@@ -83,7 +84,13 @@ const handler = async (req: Request): Promise<Response> => {
     router: rootRouter,
     createContext: async opts => {
       try {
-        const ctx = await createTRPCContext({ ...opts, uts: kiloApiUtsProcedurePolicy(opts.info) });
+        const ctx = await createTRPCContext({
+          ...opts,
+          uts: kiloApiUtsProcedurePolicy(
+            opts.info,
+            utsSignedOrganizationId(req.headers.get('authorization'))
+          ),
+        });
         if (ctx.credential === 'uts_session' && ctx.scopedUtsBrowserSession === true) {
           ctx.interactiveUtsBrowser = true;
         }

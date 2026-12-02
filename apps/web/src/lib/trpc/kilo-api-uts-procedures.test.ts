@@ -8,7 +8,9 @@ import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
 import {
   KILO_API_UTS_PROCEDURE_SCOPES,
   kiloApiUtsProcedurePolicy,
+  utsSignedOrganizationId,
 } from './kilo-api-uts-procedures';
+import jwt from 'jsonwebtoken';
 
 const calls = (type: 'query' | 'mutation', ...paths: string[]) => ({
   type,
@@ -66,11 +68,9 @@ describe('kiloApiUtsProcedurePolicy', () => {
     'cloudAgentNext.getSession',
     'cloudAgentNext.getSessionMessagesPage',
     'cloudAgentNext.getWorktreeChanges',
-    'cloudAgentNext.refreshWorktreeChanges',
     'organizations.cloudAgentNext.getSession',
     'organizations.cloudAgentNext.getSessionMessagesPage',
     'organizations.cloudAgentNext.getWorktreeChanges',
-    'organizations.cloudAgentNext.refreshWorktreeChanges',
   ])('%s takes the Cloud Agent read scope', path => {
     expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
@@ -86,6 +86,8 @@ describe('kiloApiUtsProcedurePolicy', () => {
     'cloudAgentNext.answerPermission',
     'cloudAgentNext.interruptSession',
     'cloudAgentNext.rejectQuestion',
+    'cloudAgentNext.refreshWorktreeChanges',
+    'organizations.cloudAgentNext.refreshWorktreeChanges',
     'organizations.cloudAgentNext.prepareSession',
     'organizations.cloudAgentNext.initiateFromPreparedSession',
     'organizations.cloudAgentNext.sendMessage',
@@ -120,6 +122,54 @@ describe('kiloApiUtsProcedurePolicy', () => {
       kiloApiUtsProcedurePolicy(calls('mutation', 'cloudAgentNext.deleteWorkspaceArtifact'))
     ).toBeUndefined();
   });
+
+  test('a signed organization selects an organization procedure', () => {
+    const organizationId = crypto.randomUUID();
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSession'),
+        organizationId
+      )
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, organizationId });
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'organizations.cloudAgentNext.sendMessage'),
+        organizationId
+      )
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, organizationId });
+  });
+
+  test('a personal procedure keeps no organization, so the gate refuses a signed one', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'cloudAgentNext.getSession'), crypto.randomUUID())
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.cloudAgentNext.getSession', 'cloudAgentNext.getSession'),
+        crypto.randomUUID()
+      )
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
+  });
+
+  test('a personal token selects no organization for an organization procedure', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'organizations.cloudAgentNext.getSession'))
+    ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead });
+  });
+});
+
+describe('utsSignedOrganizationId', () => {
+  const secret = 'test-only-non-secret';
+
+  test('reads the signed organization and treats a personal or non-jwt bearer as personal', () => {
+    const organizationId = crypto.randomUUID();
+    expect(utsSignedOrganizationId(`Bearer ${jwt.sign({ org: organizationId }, secret)}`)).toBe(
+      organizationId
+    );
+    expect(utsSignedOrganizationId(`Bearer ${jwt.sign({}, secret)}`)).toBeUndefined();
+    expect(utsSignedOrganizationId('Bearer not-a-jwt')).toBeUndefined();
+    expect(utsSignedOrganizationId(null)).toBeUndefined();
+  });
 });
 
 describe('policy table against the router', () => {
@@ -128,6 +178,15 @@ describe('policy table against the router', () => {
   test.each(Object.keys(KILO_API_UTS_PROCEDURE_SCOPES))('first-party %s exists', path => {
     expect(leaves.has(path)).toBe(true);
   });
+
+  test.each(Object.entries(KILO_API_UTS_PROCEDURE_SCOPES))(
+    '%s maps to a scope its real method shape allows',
+    (path, scope) => {
+      expect(leaves.get(path)?.type).toBe(
+        scope === KILO_API_UTS_SCOPES.cloudAgentSessionsWrite ? 'mutation' : 'query'
+      );
+    }
+  );
 
   test('no listed procedure takes the delegated MCP scope', () => {
     expect(Object.values(KILO_API_UTS_PROCEDURE_SCOPES)).not.toContain('kilo-api:mcp.read');

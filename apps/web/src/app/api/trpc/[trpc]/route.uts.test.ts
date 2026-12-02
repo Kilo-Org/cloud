@@ -267,6 +267,21 @@ describe('/api/trpc with a UTS token', () => {
     });
   });
 
+  test('a signed-organization read token reaches an organization procedure', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`uts-${crypto.randomUUID()}`, user.id, 0);
+    const token = await fixture.token({
+      sub: user.id,
+      org: organization.id,
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+    });
+
+    const response = await trpcBatch(['organizations.cloudAgentNext.getSession'], token);
+
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).not.toEqual({ error: 'org_mismatch' });
+  });
+
   test('a read token cannot reach a Cloud Agent write procedure', async () => {
     const user = await insertTestUser();
     const token = await fixture.token({

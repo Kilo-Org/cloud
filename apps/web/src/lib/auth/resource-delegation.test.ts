@@ -886,7 +886,7 @@ describe('UTS Cloud Agent control tokens', () => {
     };
   }
 
-  test('mints a delegated-workload token for the caller, operation and organization, never a legacy API token', async () => {
+  test('forwards the verified bearer unchanged and never mints a legacy API token', async () => {
     const current = await user();
     const organization = await organizationFor(current.id);
     await db.insert(organization_memberships).values({
@@ -903,39 +903,24 @@ describe('UTS Cloud Agent control tokens', () => {
     mockBearerFamily.mockReturnValue('uts');
     mockVerifyUts.mockResolvedValue(verifiedCaller(current.id, organization.id, callerExp));
 
-    const minted = await createControlTokenForRequest(current, 'cloud-agent-next', {
+    const forwarded = await createControlTokenForRequest(current, 'cloud-agent-next', {
       headers: bearer(token),
       organizationId: organization.id,
       tokenSource: 'cloud-agent',
     });
 
     expect(jest.mocked(kiloTokenSigning.generateApiToken)).not.toHaveBeenCalled();
+    expect(forwarded.token).toBe(token);
+    expect(forwarded.expiresAt).toBe(new Date(callerExp * 1000).toISOString());
     expect(mockVerifyUts).toHaveBeenCalledWith(
       expect.anything(),
       `Bearer ${token}`,
-      {
-        scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-        requiresSession: true,
-        organizationId: organization.id,
-      },
+      { scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, requiresSession: true },
       expect.any(Function)
     );
-    const claims = jwt.verify(minted.token, secret) as jwt.JwtPayload;
-    expect(claims).toMatchObject({
-      kiloUserId: current.id,
-      apiTokenPepper: current.api_token_pepper,
-      aud: 'cloud-agent-next',
-      tokenPurpose: 'delegated-workload',
-      credentialExchange: false,
-      organizationId: organization.id,
-      tokenSource: 'cloud-agent',
-    });
-    expect(claims.exp).toBe(callerExp);
-    expect(claims.deviceSessionId).toBeUndefined();
-    expect(minted.expiresAt).toBe(new Date(callerExp * 1000).toISOString());
   });
 
-  test('a personal token mints the server-named organization only through a real membership', async () => {
+  test('a personal grant reaches a server-named organization only through a real membership', async () => {
     const current = await user();
     const organization = await organizationFor(current.id);
     await db.insert(organization_memberships).values({
@@ -944,30 +929,23 @@ describe('UTS Cloud Agent control tokens', () => {
       role: 'member',
     });
     const callerExp = Math.floor(Date.now() / 1000) + 600;
-    const token = utsBearer({
-      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-      exp: callerExp,
-    });
+    const token = utsBearer({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, exp: callerExp });
     mockBearerFamily.mockReturnValue('uts');
     mockVerifyUts.mockResolvedValue(verifiedCaller(current.id, null, callerExp));
 
-    const minted = await createControlTokenForRequest(current, 'cloud-agent-next', {
+    const forwarded = await createControlTokenForRequest(current, 'cloud-agent-next', {
       headers: bearer(token),
       organizationId: organization.id,
     });
 
-    const claims = jwt.verify(minted.token, secret) as jwt.JwtPayload;
-    expect(claims.organizationId).toBe(organization.id);
+    expect(forwarded.token).toBe(token);
+    expect(jest.mocked(kiloTokenSigning.generateApiToken)).not.toHaveBeenCalled();
   });
 
-  test('refuses a token for another organization before any membership or mint', async () => {
+  test('refuses a signed organization that does not match the target', async () => {
     const current = await user();
     const callerExp = Math.floor(Date.now() / 1000) + 600;
-    const token = utsBearer({
-      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
-      exp: callerExp,
-      org: crypto.randomUUID(),
-    });
+    const token = utsBearer({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, exp: callerExp });
     mockBearerFamily.mockReturnValue('uts');
     mockVerifyUts.mockResolvedValue(verifiedCaller(current.id, crypto.randomUUID(), callerExp));
 

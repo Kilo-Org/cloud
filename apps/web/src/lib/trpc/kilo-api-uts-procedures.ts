@@ -1,4 +1,7 @@
 import type { TRPCError } from '@trpc/server';
+import { decodeJwt } from 'jose';
+import * as z from 'zod';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import {
   AuthContextError,
@@ -19,8 +22,8 @@ import {
  * procedure. Every other procedure takes the legacy bearer only.
  *
  * The Cloud Agent session procedures are the extension's and mobile's own account's reads and
- * writes; a UTS caller routes its Worker control token through `createControlTokenForRequest`, so
- * the procedure's scope is the operation the minted control token serves.
+ * writes. A `refreshWorktreeChanges` captures and replaces the stored snapshot, so it needs the
+ * write scope; everything else maps by the method shape below.
  */
 export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsScope>> = {
   'user.getMe': KILO_API_UTS_SCOPES.profileRead,
@@ -38,13 +41,10 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'cliSessionsV2.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  // A refresh is a read of the same changes: mobile's session-changes screen calls both.
   'cloudAgentNext.getWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'cloudAgentNext.refreshWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSession': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getSessionMessagesPage': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'organizations.cloudAgentNext.getWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-  'organizations.cloudAgentNext.refreshWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
 
   'activeSessions.createWebTicket': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
@@ -54,6 +54,10 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'cloudAgentNext.answerPermission': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.interruptSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.rejectQuestion': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  // A refresh captures a new snapshot and replaces the stored one: it is a write, not a read.
+  'cloudAgentNext.refreshWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'organizations.cloudAgentNext.refreshWorktreeChanges':
+    KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.prepareSession': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'organizations.cloudAgentNext.initiateFromPreparedSession':
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
@@ -72,10 +76,12 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
  * opted-in request (`KILO_API_UTS_MIXED_SCOPES`). No procedure accepts a delegated token.
  */
 export function kiloApiUtsProcedurePolicy(
-  info: ControlPlaneRequestInfo | undefined
+  info: ControlPlaneRequestInfo | undefined,
+  signedOrganizationId?: string
 ): KiloApiUtsPolicy | undefined {
   let scope: KiloApiUtsScope | undefined;
   let unlisted = false;
+  let organizationProcedure = true;
   for (const { path } of info?.calls ?? []) {
     if (!Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)) {
       if (scope !== undefined) return KILO_API_UTS_MIXED_SCOPES;
@@ -84,9 +90,35 @@ export function kiloApiUtsProcedurePolicy(
     }
     const next = KILO_API_UTS_PROCEDURE_SCOPES[path];
     if (unlisted || (scope !== undefined && scope !== next)) return KILO_API_UTS_MIXED_SCOPES;
+    if (!path.startsWith('organizations.')) organizationProcedure = false;
     scope = next;
   }
-  return scope === undefined ? undefined : { scope };
+  if (scope === undefined) return undefined;
+  // A signed organization belongs to an organization procedure, whose own membership check reads
+  // the same organization. On a personal procedure the target names no organization, so the gate
+  // refuses a signed-organization token there. A personal grant reaches an organization's
+  // procedure without the claim and the procedure checks membership.
+  return organizationProcedure && signedOrganizationId !== undefined
+    ? { scope, organizationId: signedOrganizationId }
+    : { scope };
+}
+
+const signedOrganizationClaimsSchema = z.object({ org: z.uuid().optional() });
+
+/**
+ * The signed organization a UTS bearer names, or undefined for a personal one. The gate verifies
+ * the signature; this only reads the claim that selects an organization procedure's policy. A
+ * non-UTS bearer's Kilo claims carry no `org`.
+ */
+export function utsSignedOrganizationId(authorization: string | null): string | undefined {
+  const token = extractBearerToken(authorization);
+  if (token === null) return undefined;
+  try {
+    const parsed = signedOrganizationClaimsSchema.safeParse(decodeJwt(token));
+    return parsed.success ? parsed.data.org : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

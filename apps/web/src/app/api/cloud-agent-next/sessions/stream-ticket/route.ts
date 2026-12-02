@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { utsSignedOrganizationId } from '@/lib/trpc/kilo-api-uts-procedures';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   verifyUserOwnsSessionV2ByCloudAgentId,
@@ -74,15 +75,15 @@ async function postStreamTicketHandler(request: Request) {
       );
     }
 
-    // The body's organization is the request's only organization context: a UTS read token must
-    // name it, and a personal token never selects one. Legacy callers keep their own path.
-    const { user, authFailedResponse } = await getUserFromAuth({
+    // A personal grant may act for the session's organization: its ownership check also reads
+    // current membership. A signed organization is the only organization context the gate can
+    // verify, and it must equal the ticket's target. Legacy callers keep their own path.
+    const signedOrganizationId = utsSignedOrganizationId(request.headers.get('authorization'));
+    const { user, authFailedResponse, userBearerFamily } = await getUserFromAuth({
       adminOnly: false,
       uts: {
         scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
-        ...(validation.data.organizationId === undefined
-          ? {}
-          : { organizationId: validation.data.organizationId }),
+        ...(signedOrganizationId === undefined ? {} : { organizationId: signedOrganizationId }),
       },
     });
 
@@ -91,6 +92,16 @@ async function postStreamTicketHandler(request: Request) {
     }
 
     const { cloudAgentSessionId, organizationId } = validation.data;
+    if (
+      userBearerFamily === 'uts' &&
+      signedOrganizationId !== undefined &&
+      signedOrganizationId !== organizationId
+    ) {
+      return NextResponse.json(
+        { error: 'Organization does not match the ticket target' },
+        { status: 403 }
+      );
+    }
 
     const sessionAccess = organizationId
       ? {

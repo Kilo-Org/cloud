@@ -414,26 +414,23 @@ async function createModernControlToken(
   };
 }
 
-/** The claims this mint reads before it verifies: the one Cloud Agent scope it expects and the
- * organization the token names. They select the verification's expectation; a forged value fails
- * that verification. */
+/** The claim this forwarding reads before it verifies: the one Cloud Agent scope it expects. It
+ * selects the verification's expectation; a forged value fails that verification. */
 const utsControlClaimsSchema = z.object({
   scope: z.enum([
     KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
     KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   ]),
-  exp: z.number().int().positive(),
-  org: z.uuid().optional(),
 });
 
 /**
- * Mint the Worker's Cloud Agent control token for a UTS caller. The caller's own `kilo-api`
- * access token is verified as a user credential for exactly one Cloud Agent session scope, and
- * the minted delegated-workload token carries the same subject and organization, expiring no
- * later than the caller's token. It never mints a legacy API token: the caller has no Kilo
- * bearer, and the Worker accepts this shape on its legacy path.
+ * Forward the caller's verified `kilo-api` Cloud Agent bearer to the Worker. The Worker admits
+ * exactly one Cloud Agent session scope per operation, so this credential is already the
+ * operation- and organization-bound control token; Web no longer mints one. The caller's token is
+ * verified here first (session-bound, same account), and a personal token may act for a target
+ * organization only through a real membership. A signed organization must equal that target.
  */
-async function createUtsControlToken(
+async function forwardUtsControlToken(
   user: User,
   bearer: string,
   options?: CreateControlTokenOptions
@@ -456,20 +453,18 @@ async function createUtsControlToken(
       'UTS verification is unavailable'
     );
   }
+  // The organization is not a gate requirement here: a personal grant reaches an organization's
+  // session through the checks below, and a signed organization is compared with the target.
   const verified = await transport.verifyKiloApiUtsBearer(
     state.verifier,
     `Bearer ${bearer}`,
-    {
-      scope: presented.scope,
-      requiresSession: true,
-      ...(presented.org === undefined ? {} : { organizationId: presented.org }),
-    },
+    { scope: presented.scope, requiresSession: true },
     waitUntil
   );
   if (!verified.ok) {
     if (verified.status === 401) unauthorized();
     if (verified.status === 403) {
-      forbidden('Cloud Agent control tokens cannot broaden their organization');
+      forbidden('Cloud Agent authority cannot broaden its organization');
     }
     throw new TypedResourceDelegationError(
       503,
@@ -478,44 +473,21 @@ async function createUtsControlToken(
     );
   }
   if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') unauthorized();
-  // The caller's own account, before any organization. The session row may name an organization
-  // the request acts in (the runtime read does), never a client-supplied one.
   if (verified.caller.subject !== user.id) unauthorized();
-  const current = await currentUser(user);
-  if (current.id !== verified.caller.subject) unauthorized();
 
   const tokenOrganizationId = verified.caller.org ?? undefined;
   if (tokenOrganizationId !== undefined && tokenOrganizationId !== options?.organizationId) {
-    // An organization-bound token never mints for another organization or for a personal call.
     forbidden('Cloud Agent authority cannot broaden its resource or organization');
   }
-  if (options?.organizationId !== undefined) {
-    // A personal token follows the server-named organization only through a real membership,
-    // exactly as the legacy authority path does.
-    await assertCurrentOrganizationMembership(current.id, options.organizationId);
+  if (tokenOrganizationId === undefined && options?.organizationId !== undefined) {
+    // The extension and mobile hold personal grants. A server-named organization (a session row)
+    // is reachable only through a current membership, never a client header.
+    await assertCurrentOrganizationMembership(user.id, options.organizationId);
   }
-  const organizationId = tokenOrganizationId ?? options?.organizationId;
-  const now = Math.floor(Date.now() / 1000);
-  const expiresAt = Math.min(verified.claims.exp, now + ONE_HOUR_SECONDS);
-  if (expiresAt <= now) unauthorized('Cloud Agent authority has expired');
-  const payload = buildModernKiloTokenPayload({
-    userId: current.id,
-    pepper: current.api_token_pepper,
-    env: process.env.NODE_ENV,
-    audience: CLOUD_AGENT_NEXT_AUDIENCE,
-    issuedAt: now,
-    expiresAt,
-    tokenPurpose: 'delegated-workload',
-    credentialExchange: false,
-    extra: {
-      ...(organizationId === undefined ? {} : { organizationId }),
-      tokenSource: options?.tokenSource ?? 'uts',
-    },
-  });
   return {
-    token: await signModernPayload(payload),
-    expiresAt: new Date(expiresAt * 1000).toISOString(),
-    user: current,
+    token: bearer,
+    expiresAt: new Date(verified.claims.exp * 1000).toISOString(),
+    user,
     tokenSource: options?.tokenSource ?? 'uts',
   };
 }
@@ -533,7 +505,7 @@ export async function createControlTokenForRequest(
     // stay out of every route that mints a control token until a UTS bearer arrives.
     const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
     if (transport.kiloApiBearerFamily(bearer) === 'uts') {
-      return await createUtsControlToken(user, bearer, options);
+      return await forwardUtsControlToken(user, bearer, options);
     }
     let verified: VerifiedBearer;
     try {

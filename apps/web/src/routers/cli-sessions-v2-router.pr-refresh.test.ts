@@ -17,6 +17,9 @@ import {
 } from '@/lib/integrations/platforms/github/pr-observations';
 import type { cliSessionsV2Router } from './cli-sessions-v2-router';
 
+import { after } from 'next/server';
+import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
+
 const USER_ID = 'test-user-pr-refresh';
 const SESSION_ID = 'ses_pr_refresh_123456789012345';
 const ORGANIZATION_ID = '9a283301-b75d-4375-a1ba-e319a02e18b7';
@@ -37,12 +40,14 @@ const selectChain = {
   leftJoin: jest.fn(),
   leftJoinLateral: jest.fn(),
   where: jest.fn(),
+  orderBy: jest.fn(),
   limit: jest.fn(),
 };
 selectChain.from.mockReturnValue(selectChain);
 selectChain.leftJoin.mockReturnValue(selectChain);
 selectChain.leftJoinLateral.mockReturnValue(selectChain);
 selectChain.where.mockReturnValue(selectChain);
+selectChain.orderBy.mockReturnValue(selectChain);
 const mockLimit = selectChain.limit;
 
 const mockSelect = jest.fn();
@@ -223,6 +228,33 @@ function makeRow(overrides: InitialRowOverrides = {}): InitialRow {
     review_decision_pending: null,
     cache_updated_at: null,
     ...cacheOverrides,
+  };
+}
+
+function makeListRow(pending: boolean | null = null) {
+  return {
+    ...makeSession(),
+    pr_url: null,
+    pr_number: null,
+    pr_state: null,
+    pr_title: null,
+    pr_head_sha: null,
+    pr_observations: null,
+    pr_last_synced_at: null,
+    pr_review_decision: null,
+    review_decision_pending: pending,
+    pr_base_ref: null,
+    stack_number: null,
+    stack_position: null,
+    stack_size: null,
+    pr_from_workspace: false,
+    session_pr_platform: null,
+    session_pr_url: null,
+    session_pr_number: null,
+    session_pr_head_ref: null,
+    session_pr_head_sha: null,
+    session_pr_verified_at: null,
+    total_cost_microdollars: null,
   };
 }
 
@@ -1001,5 +1033,31 @@ describe('cliSessionsV2.refreshAssociatedPullRequest', () => {
     });
     expect(result.associatedPr?.title).not.toBe('Stale fetch');
     expect(result.associatedPr?.headSha).not.toBe(FETCHED_HEAD_SHA);
+  });
+});
+
+describe('cliSessionsV2.list review-decision refresh', () => {
+  test('does not claim a refresh for a UTS read grant', async () => {
+    mockLimit.mockResolvedValueOnce([makeListRow()]);
+
+    const result = await createCaller({ user, userBearerFamily: 'uts' }).list({
+      fetchReviewDecision: true,
+    });
+
+    expect(result.cliSessions).toHaveLength(1);
+    expect(jest.mocked(triggerBatchReviewDecisionFetchIfNeeded)).not.toHaveBeenCalled();
+    expect(jest.mocked(after)).not.toHaveBeenCalled();
+  });
+
+  test('still claims it for a legacy caller', async () => {
+    mockLimit.mockResolvedValueOnce([makeListRow(true)]);
+
+    await createCaller({ user }).list({ fetchReviewDecision: true });
+
+    expect(jest.mocked(after)).toHaveBeenCalled();
+    expect(jest.mocked(triggerBatchReviewDecisionFetchIfNeeded)).toHaveBeenCalledWith(true, {
+      userId: USER_ID,
+      organizationId: null,
+    });
   });
 });

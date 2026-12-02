@@ -848,8 +848,12 @@ function describeUnknownError(error: unknown): string | null {
   }
 }
 
+function normalizeRpcErrorMessage(message: string): string {
+  return message.replace(/^(?:[A-Za-z]*Error:\s*)+/, '');
+}
+
 function jsonError(message: string, status: number, code?: string): Response {
-  if (message.replace(/^(?:[A-Za-z]+Error:\s*)+/, '') === GATEWAY_KEY_UNAVAILABLE) {
+  if (normalizeRpcErrorMessage(message) === GATEWAY_KEY_UNAVAILABLE) {
     return Response.json(
       { error: 'Configuration error' },
       { status: 503, headers: { 'Retry-After': '5' } }
@@ -1086,7 +1090,7 @@ const SAFE_ERROR_PREFIXES = [
 function sanitizeError(err: unknown, operation: string): { message: string; status: number } {
   const raw = err instanceof Error ? err.message : 'Unknown error';
   const status = statusCodeFromError(err);
-  const normalized = raw.replace(/^(?:[A-Za-z]+Error:\s*)+/, '');
+  const normalized = normalizeRpcErrorMessage(raw);
 
   // Log the full error for Sentry/debugging — this never reaches the caller
   console.error(`[platform] ${operation} failed:`, err);
@@ -1177,7 +1181,7 @@ function sanitizeOpenclawConfigError(
 ): { message: string; status: number; code?: string } {
   const raw = err instanceof Error ? err.message : 'Unknown error';
   const status = statusCodeFromError(err);
-  const normalized = raw.replace(/^(?:[A-Za-z]+Error:\s*)+/, '');
+  const normalized = normalizeRpcErrorMessage(raw);
   const code = getErrorCode(err);
 
   console.error(`[platform] ${operation} failed:`, raw);
@@ -1228,7 +1232,7 @@ function sanitizeAgentConfigError(
 ): { message: string; status: number; code?: string } {
   const raw = err instanceof Error ? err.message : 'Unknown error';
   const status = statusCodeFromError(err);
-  const normalized = raw.replace(/^(?:[A-Za-z]+Error:\s*)+/, '');
+  const normalized = normalizeRpcErrorMessage(raw);
   const code = getErrorCode(err);
 
   console.error(`[platform] ${operation} failed:`, raw);
@@ -3133,7 +3137,7 @@ type MorningBriefingWarmupRetryPolicy = {
 
 function isMorningBriefingTimeoutError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err);
-  const normalized = raw.replace(/^(?:[A-Za-z]+Error:\s*)+/, '');
+  const normalized = normalizeRpcErrorMessage(raw);
   return normalized.includes('operation was aborted due to timeout');
 }
 
@@ -3142,7 +3146,7 @@ function isMorningBriefingWarmupError(
   policy: MorningBriefingWarmupRetryPolicy = { includeTimeout: true }
 ): boolean {
   const raw = err instanceof Error ? err.message : String(err);
-  const normalized = raw.replace(/^(?:[A-Za-z]+Error:\s*)+/, '');
+  const normalized = normalizeRpcErrorMessage(raw);
   if (
     normalized.includes('Gateway not running') ||
     normalized.includes('Instance is not running') ||

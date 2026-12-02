@@ -639,7 +639,13 @@ describe('gateway models audience authentication', () => {
             : null,
       },
     });
-    const claims = { sub: user.id, org: organizationId, client_id: workload, req: workload, bot_user: true };
+    const claims = {
+      sub: user.id,
+      org: organizationId,
+      client_id: workload,
+      req: workload,
+      bot_user: true,
+    };
     const catalog = await fixture.token({
       ...claims,
       aud: KILO_API_AUDIENCE,
@@ -650,7 +656,7 @@ describe('gateway models audience authentication', () => {
       aud: KILO_GATEWAY_AUDIENCE,
       scope: INFERENCE_SCOPE,
     });
-    const orgRequest = (token: string, id = organizationId) =>
+    const orgRequest = (token: string, id: string = organizationId) =>
       organizationModels(
         new NextRequest(`http://localhost/api/v1/organizations/${id}/models`, {
           headers: { authorization: `Bearer ${token}` },

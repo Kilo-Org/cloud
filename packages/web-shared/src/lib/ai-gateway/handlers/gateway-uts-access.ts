@@ -90,7 +90,12 @@ export async function verifyGatewayUtsAccess(
       }
       const requested = chat.requestedOrganizationId;
       if (requested !== null && canonicalUuid(requested) !== org) {
-        return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'watch_org' } as const;
+        return {
+          kind: 'refused',
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'watch_org',
+        } as const;
       }
       return { kind: 'uts-watch', subject, organizationId: org } as const;
     }

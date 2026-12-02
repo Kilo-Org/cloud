@@ -118,7 +118,9 @@ describe('uts.mint_bot_token', () => {
     async (workload, audience, scope) => {
       for (const role of ['owner', 'member', 'admin', 'billing_manager']) {
         const accountId = await insertBot(role);
-        const result = await store.mint(input(accountId, { workload, scope, lifetimeSeconds: 600 }));
+        const result = await store.mint(
+          input(accountId, { workload, scope, lifetimeSeconds: 600 })
+        );
         if (role === 'owner' || role === 'member') {
           expect(result.outcome).toBe('issued');
           const [row] = await auditRows(accountId);

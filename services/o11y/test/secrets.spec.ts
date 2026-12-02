@@ -229,7 +229,9 @@ describe('every o11y secret read site over the STS source', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(fetchFn);
 
     await expect(queryErrorRates(5, 1, env)).rejects.toBe(stop);
-    expect(requests[0]?.authorization).toBe(['Bearer', 'bundle-CF_ANALYTICS_ENGINE_TOKEN'].join(' '));
+    expect(requests[0]?.authorization).toBe(
+      ['Bearer', 'bundle-CF_ANALYTICS_ENGINE_TOKEN'].join(' ')
+    );
     expect(reads).toEqual([]);
   });
 

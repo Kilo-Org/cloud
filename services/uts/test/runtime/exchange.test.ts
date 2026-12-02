@@ -175,7 +175,11 @@ describe('work source exchange', () => {
           revoke: async () => ({ outcome: 'not_found', feed_entries: [] }),
         },
         validateLink: async input =>
-          input.org === org && input.target === target && input.root === root && input.grant_id === parent && input.scope === scope
+          input.org === org &&
+          input.target === target &&
+          input.root === root &&
+          input.grant_id === parent &&
+          input.scope === scope
             ? 'valid'
             : 'not_found',
         resolvePrincipal: async input =>

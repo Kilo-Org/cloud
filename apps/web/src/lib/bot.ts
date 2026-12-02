@@ -64,7 +64,11 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
 
     if (!user) {
       if (identity.platform === 'slack' || identity.platform === 'github') {
-        await retireBotActorLink({ integrationId: platformIntegration.id, providerAccountId: identity.userId, subject: kiloUserId });
+        await retireBotActorLink({
+          integrationId: platformIntegration.id,
+          providerAccountId: identity.userId,
+          subject: kiloUserId,
+        });
       }
       await unlinkKiloUser(chatBot.getState(), identity);
       await botPlatform.promptLinkAccount({
@@ -79,7 +83,11 @@ function createKiloBot<A extends Record<string, Adapter>>(adapters: A, botPlatfo
 
     if (!(await canKiloUserAccessPlatformIntegration(platformIntegration, user.id))) {
       if (identity.platform === 'slack' || identity.platform === 'github') {
-        await retireBotActorLink({ integrationId: platformIntegration.id, providerAccountId: identity.userId, subject: kiloUserId });
+        await retireBotActorLink({
+          integrationId: platformIntegration.id,
+          providerAccountId: identity.userId,
+          subject: kiloUserId,
+        });
       }
       await unlinkKiloUser(chatBot.getState(), identity);
       await botPlatform.promptLinkAccount({

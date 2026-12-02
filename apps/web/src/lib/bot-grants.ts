@@ -1,10 +1,21 @@
 import 'server-only';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import { browserSessionSetup, decodeBrowserSessionCookie } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent, utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  browserSessionSetup,
+  decodeBrowserSessionCookie,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  isBrowserSessionBindingCurrent,
+  utsBrowserSessionServingEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
-import { UTS_ENDPOINTS, UTS_WORK_GRANT_REVOKE_PATH, UTS_WORK_GRANT_REVOKE_SCOPE, type WorkflowGrantRequest } from '@kilocode/uts-contracts';
+import {
+  UTS_ENDPOINTS,
+  UTS_WORK_GRANT_REVOKE_PATH,
+  UTS_WORK_GRANT_REVOKE_SCOPE,
+  type WorkflowGrantRequest,
+} from '@kilocode/uts-contracts';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   github_app_installations,
@@ -28,7 +39,12 @@ type Installation = {
   organizationId: string | null;
 };
 
-function organizationMatches(column: typeof platform_integrations.owned_by_organization_id | typeof platform_bot_grants.organization_id, id: string | null) {
+function organizationMatches(
+  column:
+    | typeof platform_integrations.owned_by_organization_id
+    | typeof platform_bot_grants.organization_id,
+  id: string | null
+) {
   return id === null ? isNull(column) : eq(column, id);
 }
 
@@ -43,130 +59,260 @@ function currentInstallation(input: Installation) {
       ? eq(platform_integrations.owned_by_user_id, input.subject)
       : and(
           isNull(platform_integrations.owned_by_user_id),
-          exists(db.select({ id: organizations.id }).from(organizations)
-            .innerJoin(organization_memberships, eq(organization_memberships.organization_id, organizations.id))
-            .where(and(
-              eq(organizations.id, input.organizationId),
-              isNull(organizations.deleted_at),
-              eq(organization_memberships.kilo_user_id, input.subject),
-              inArray(organization_memberships.role, ['owner', 'admin', 'member'])
-            )))
+          exists(
+            db
+              .select({ id: organizations.id })
+              .from(organizations)
+              .innerJoin(
+                organization_memberships,
+                eq(organization_memberships.organization_id, organizations.id)
+              )
+              .where(
+                and(
+                  eq(organizations.id, input.organizationId),
+                  isNull(organizations.deleted_at),
+                  eq(organization_memberships.kilo_user_id, input.subject),
+                  inArray(organization_memberships.role, ['owner', 'admin', 'member'])
+                )
+              )
+          )
         ),
-    input.platform === 'github' ? and(
-      isNull(platform_integrations.github_disconnected_at),
-      exists(db.select({ id: github_app_installations.id }).from(github_app_installations).where(and(
-        eq(github_app_installations.id, platform_integrations.github_installation_id),
-        eq(github_app_installations.installation_id, platform_integrations.platform_installation_id),
-        eq(github_app_installations.lifecycle_state, 'active'),
-        isNull(github_app_installations.auth_invalid_at),
-        isNull(github_app_installations.deleted_at)
-      )))
-    ) : undefined
+    input.platform === 'github'
+      ? and(
+          isNull(platform_integrations.github_disconnected_at),
+          exists(
+            db
+              .select({ id: github_app_installations.id })
+              .from(github_app_installations)
+              .where(
+                and(
+                  eq(github_app_installations.id, platform_integrations.github_installation_id),
+                  eq(
+                    github_app_installations.installation_id,
+                    platform_integrations.platform_installation_id
+                  ),
+                  eq(github_app_installations.lifecycle_state, 'active'),
+                  isNull(github_app_installations.auth_invalid_at),
+                  isNull(github_app_installations.deleted_at)
+                )
+              )
+          )
+        )
+      : undefined
   );
 }
 
-async function activeGrant(input: Installation & ({ grantId: string } | { providerAccountId: string })) {
+async function activeGrant(
+  input: Installation & ({ grantId: string } | { providerAccountId: string })
+) {
   const environment = utsBrowserSessionServingEnvironment();
   if (!environment) return null;
-  const [row] = await db.select({ id: platform_bot_grants.grant_id }).from(platform_bot_grants)
-    .innerJoin(platform_integrations, eq(platform_bot_grants.platform_integration_id, platform_integrations.id))
+  const [row] = await db
+    .select({ id: platform_bot_grants.grant_id })
+    .from(platform_bot_grants)
+    .innerJoin(
+      platform_integrations,
+      eq(platform_bot_grants.platform_integration_id, platform_integrations.id)
+    )
     .innerJoin(kilocode_users, eq(platform_bot_grants.kilo_user_id, kilocode_users.id))
-    .where(and(
-      currentInstallation(input),
-      eq(platform_bot_grants.platform, input.platform),
-      input.platform === 'discord'
-        ? sql`${platform_bot_grants.provider_installation_id} = coalesce(${platform_integrations.platform_installation_id}, ${platform_integrations.platform_account_id})`
-        : eq(platform_bot_grants.provider_installation_id, platform_integrations.platform_installation_id),
-      eq(platform_bot_grants.environment, environment),
-      eq(platform_bot_grants.kilo_user_id, input.subject),
-      organizationMatches(platform_bot_grants.organization_id, input.organizationId),
-      isNull(platform_bot_grants.revoked_at),
-      'grantId' in input ? eq(platform_bot_grants.grant_id, input.grantId) : eq(platform_bot_grants.provider_account_id, input.providerAccountId),
-      isNull(kilocode_users.blocked_at),
-      or(isNull(kilocode_users.blocked_reason), eq(kilocode_users.blocked_reason, '')),
-      sql`${kilocode_users.personal_account_disabled} IS NOT TRUE`,
-      input.platform === 'discord' ? exists(db.select({ id: user_auth_provider.kilo_user_id }).from(user_auth_provider).where(and(
-        eq(user_auth_provider.provider, 'discord'),
-        eq(user_auth_provider.provider_account_id, platform_bot_grants.provider_account_id),
-        eq(user_auth_provider.kilo_user_id, input.subject)
-      ))) : undefined
-    )).limit(1);
+    .where(
+      and(
+        currentInstallation(input),
+        eq(platform_bot_grants.platform, input.platform),
+        input.platform === 'discord'
+          ? sql`${platform_bot_grants.provider_installation_id} = coalesce(${platform_integrations.platform_installation_id}, ${platform_integrations.platform_account_id})`
+          : eq(
+              platform_bot_grants.provider_installation_id,
+              platform_integrations.platform_installation_id
+            ),
+        eq(platform_bot_grants.environment, environment),
+        eq(platform_bot_grants.kilo_user_id, input.subject),
+        organizationMatches(platform_bot_grants.organization_id, input.organizationId),
+        isNull(platform_bot_grants.revoked_at),
+        'grantId' in input
+          ? eq(platform_bot_grants.grant_id, input.grantId)
+          : eq(platform_bot_grants.provider_account_id, input.providerAccountId),
+        isNull(kilocode_users.blocked_at),
+        or(isNull(kilocode_users.blocked_reason), eq(kilocode_users.blocked_reason, '')),
+        sql`${kilocode_users.personal_account_disabled} IS NOT TRUE`,
+        input.platform === 'discord'
+          ? exists(
+              db
+                .select({ id: user_auth_provider.kilo_user_id })
+                .from(user_auth_provider)
+                .where(
+                  and(
+                    eq(user_auth_provider.provider, 'discord'),
+                    eq(
+                      user_auth_provider.provider_account_id,
+                      platform_bot_grants.provider_account_id
+                    ),
+                    eq(user_auth_provider.kilo_user_id, input.subject)
+                  )
+                )
+            )
+          : undefined
+      )
+    )
+    .limit(1);
   return row?.id ?? null;
 }
 
-export function lookupBotGrant(input: Installation & { providerAccountId: string }): Promise<string | null> {
+export function lookupBotGrant(
+  input: Installation & { providerAccountId: string }
+): Promise<string | null> {
   return activeGrant(input);
 }
 
-
 const consent = {
-  slack: { purpose: 'slack-bot', scopes: ['kilo-gateway:slack.inference', 'cloud-agent-next:slack.session.launch', 'cloud-agent-next:slack.session.continue'] },
-  github: { purpose: 'github-bot', scopes: ['kilo-gateway:github-bot.inference', 'cloud-agent-next:github-bot.session.launch', 'cloud-agent-next:github-bot.session.continue'] },
-  discord: { purpose: 'discord-bot', scopes: ['cloud-agent-next:discord.session.launch', 'cloud-agent-next:discord.session.continue'] },
+  slack: {
+    purpose: 'slack-bot',
+    scopes: [
+      'kilo-gateway:slack.inference',
+      'cloud-agent-next:slack.session.launch',
+      'cloud-agent-next:slack.session.continue',
+    ],
+  },
+  github: {
+    purpose: 'github-bot',
+    scopes: [
+      'kilo-gateway:github-bot.inference',
+      'cloud-agent-next:github-bot.session.launch',
+      'cloud-agent-next:github-bot.session.continue',
+    ],
+  },
+  discord: {
+    purpose: 'discord-bot',
+    scopes: [
+      'cloud-agent-next:discord.session.launch',
+      'cloud-agent-next:discord.session.continue',
+    ],
+  },
 } satisfies Record<BotPlatform, Pick<WorkflowGrantRequest, 'purpose' | 'scopes'>>;
 
 export function botGrantEnrollmentEnabled(): boolean {
   return process.env.BOT_WORK_GRANT_ENROLLMENT === 'uts';
 }
 
-type BotGrantRow = Pick<typeof platform_bot_grants.$inferSelect, 'grant_id' | 'platform_integration_id'>;
+type BotGrantRow = Pick<
+  typeof platform_bot_grants.$inferSelect,
+  'grant_id' | 'platform_integration_id'
+>;
 
-async function flushRevocations(issuer: string, stsIssuer: string, rows: BotGrantRow[]): Promise<void> {
+async function flushRevocations(
+  issuer: string,
+  stsIssuer: string,
+  rows: BotGrantRow[]
+): Promise<void> {
   if (rows.length === 0) return;
   try {
-    const token = await stsServiceTokenFrom(stsIssuer, { audience: 'uts', scope: UTS_WORK_GRANT_REVOKE_SCOPE });
-    const results = await Promise.allSettled(rows.map(async row => {
-      const response = await fetch(`${issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
-        method: 'POST',
-        redirect: 'error',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(3_000),
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ grant_id: row.grant_id, target: `installation:${row.platform_integration_id}` }),
-      });
-      await response.body?.cancel();
-      if (response.status !== 204 && response.status !== 404) return false;
-      await db.delete(platform_bot_grants).where(and(eq(platform_bot_grants.grant_id, row.grant_id), isNotNull(platform_bot_grants.revoked_at)));
-      return true;
-    }));
-    if (results.some(result => result.status === 'rejected' || !result.value)) console.warn('bot_grant_revoke_unavailable');
+    const token = await stsServiceTokenFrom(stsIssuer, {
+      audience: 'uts',
+      scope: UTS_WORK_GRANT_REVOKE_SCOPE,
+    });
+    const results = await Promise.allSettled(
+      rows.map(async row => {
+        const response = await fetch(`${issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
+          method: 'POST',
+          redirect: 'error',
+          cache: 'no-store',
+          signal: AbortSignal.timeout(3_000),
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            grant_id: row.grant_id,
+            target: `installation:${row.platform_integration_id}`,
+          }),
+        });
+        await response.body?.cancel();
+        // A rollback can make the route itself return 404 without revoking the grant.
+        if (response.status !== 204) return false;
+        await db
+          .delete(platform_bot_grants)
+          .where(
+            and(
+              eq(platform_bot_grants.grant_id, row.grant_id),
+              isNotNull(platform_bot_grants.revoked_at)
+            )
+          );
+        return true;
+      })
+    );
+    if (results.some(result => result.status === 'rejected' || !result.value))
+      console.warn('bot_grant_revoke_unavailable');
   } catch {
     console.warn('bot_grant_revoke_unavailable');
   }
 }
 
-export async function enrollBotGrant(request: Request, input: Installation & { providerAccountId: string; providerInstallationId: string }): Promise<'linked' | 'denied' | 'unavailable'> {
+export async function enrollBotGrant(
+  request: Request,
+  input: Installation & { providerAccountId: string; providerInstallationId: string }
+): Promise<'linked' | 'denied' | 'unavailable'> {
   const setup = browserSessionSetup(undefined, undefined, 'existing');
   if (!setup) return 'unavailable';
-  const authority = await readBrowserAuthority(request.headers.get('cookie'), NEXTAUTH_URL.startsWith('https://'));
+  const authority = await readBrowserAuthority(
+    request.headers.get('cookie'),
+    NEXTAUTH_URL.startsWith('https://')
+  );
   if (authority.kind === 'unavailable') return 'unavailable';
-  if (authority.kind !== 'current' || authority.authority.family !== 'uts' || authority.authority.user_id !== input.subject) return 'denied';
+  if (
+    authority.kind !== 'current' ||
+    authority.authority.family !== 'uts' ||
+    authority.authority.user_id !== input.subject
+  )
+    return 'denied';
   const credential = decodeBrowserSessionCookie(authority.credential);
   if (!credential) return 'denied';
   return db.transaction(async tx => {
-    const [user] = await tx.select({ pepper: kilocode_users.web_session_pepper }).from(kilocode_users).where(and(
-      eq(kilocode_users.id, input.subject),
-      isNull(kilocode_users.blocked_at),
-      or(isNull(kilocode_users.blocked_reason), eq(kilocode_users.blocked_reason, '')),
-      sql`${kilocode_users.personal_account_disabled} IS NOT TRUE`
-    )).for('no key update');
+    const [user] = await tx
+      .select({ pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .where(
+        and(
+          eq(kilocode_users.id, input.subject),
+          isNull(kilocode_users.blocked_at),
+          or(isNull(kilocode_users.blocked_reason), eq(kilocode_users.blocked_reason, '')),
+          sql`${kilocode_users.personal_account_disabled} IS NOT TRUE`
+        )
+      )
+      .for('no key update');
     if (!user || !isBrowserSessionBindingCurrent(credential.binding, user.pepper)) return 'denied';
-    const [installation] = await tx.select({ id: platform_integrations.id }).from(platform_integrations).where(and(
-      currentInstallation(input),
-      input.platform === 'discord' ? and(
-        sql`coalesce(${platform_integrations.platform_installation_id}, ${platform_integrations.platform_account_id}) = ${input.providerInstallationId}`,
-        exists(tx.select({ id: user_auth_provider.kilo_user_id }).from(user_auth_provider).where(and(
-          eq(user_auth_provider.provider, 'discord'),
-          eq(user_auth_provider.provider_account_id, input.providerAccountId),
-          eq(user_auth_provider.kilo_user_id, input.subject)
-        )))
-      ) : eq(platform_integrations.platform_installation_id, input.providerInstallationId)
-    )).for('update');
+    const [installation] = await tx
+      .select({ id: platform_integrations.id })
+      .from(platform_integrations)
+      .where(
+        and(
+          currentInstallation(input),
+          input.platform === 'discord'
+            ? and(
+                sql`coalesce(${platform_integrations.platform_installation_id}, ${platform_integrations.platform_account_id}) = ${input.providerInstallationId}`,
+                exists(
+                  tx
+                    .select({ id: user_auth_provider.kilo_user_id })
+                    .from(user_auth_provider)
+                    .where(
+                      and(
+                        eq(user_auth_provider.provider, 'discord'),
+                        eq(user_auth_provider.provider_account_id, input.providerAccountId),
+                        eq(user_auth_provider.kilo_user_id, input.subject)
+                      )
+                    )
+                )
+              )
+            : eq(platform_integrations.platform_installation_id, input.providerInstallationId)
+        )
+      )
+      .for('update');
     if (!installation) return 'denied';
-    const actor = and(eq(platform_bot_grants.environment, setup.environment),
+    const actor = and(
+      eq(platform_bot_grants.environment, setup.environment),
       eq(platform_bot_grants.platform_integration_id, input.integrationId),
-      eq(platform_bot_grants.provider_account_id, input.providerAccountId));
-    const [current] = await tx.select({ subject: platform_bot_grants.kilo_user_id }).from(platform_bot_grants).where(and(actor, isNull(platform_bot_grants.revoked_at)));
+      eq(platform_bot_grants.provider_account_id, input.providerAccountId)
+    );
+    const [current] = await tx
+      .select({ subject: platform_bot_grants.kilo_user_id })
+      .from(platform_bot_grants)
+      .where(and(actor, isNull(platform_bot_grants.revoked_at)));
     if (current && current.subject !== input.subject) return 'denied';
     const answer = await setup.client.createWorkflowGrant(credential.handle, {
       ...consent[input.platform],
@@ -174,10 +320,15 @@ export async function enrollBotGrant(request: Request, input: Installation & { p
       ...(input.organizationId === null ? {} : { org: input.organizationId }),
     });
     if (answer.kind !== 'ok') {
-      const denied = answer.kind === 'invalid_session' || (answer.kind === 'failed' && answer.httpStatus === 403);
+      const denied =
+        answer.kind === 'invalid_session' ||
+        (answer.kind === 'failed' && answer.httpStatus === 403);
       return denied ? 'denied' : 'unavailable';
     }
-    await tx.update(platform_bot_grants).set({ revoked_at: sql`now()` }).where(and(actor, isNull(platform_bot_grants.revoked_at)));
+    await tx
+      .update(platform_bot_grants)
+      .set({ revoked_at: sql`now()` })
+      .where(and(actor, isNull(platform_bot_grants.revoked_at)));
     await tx.insert(platform_bot_grants).values({
       grant_id: answer.value,
       environment: setup.environment,
@@ -192,51 +343,96 @@ export async function enrollBotGrant(request: Request, input: Installation & { p
   });
 }
 
-export async function revokeBotGrant(input: { integrationId: string; providerAccountId: string; subject: string; grantId: string }): Promise<void> {
+export async function revokeBotGrant(input: {
+  integrationId: string;
+  providerAccountId: string;
+  subject: string;
+  grantId: string;
+}): Promise<void> {
   const environment = utsBrowserSessionServingEnvironment();
   if (!environment) return;
-  await db.update(platform_bot_grants).set({ revoked_at: sql`now()` }).where(and(
-    eq(platform_bot_grants.environment, environment),
-    isNull(platform_bot_grants.revoked_at),
-    eq(platform_bot_grants.platform_integration_id, input.integrationId),
-    eq(platform_bot_grants.provider_account_id, input.providerAccountId),
-    eq(platform_bot_grants.kilo_user_id, input.subject),
-    eq(platform_bot_grants.grant_id, input.grantId)
-  ));
+  await db
+    .update(platform_bot_grants)
+    .set({ revoked_at: sql`now()` })
+    .where(
+      and(
+        eq(platform_bot_grants.environment, environment),
+        isNull(platform_bot_grants.revoked_at),
+        eq(platform_bot_grants.platform_integration_id, input.integrationId),
+        eq(platform_bot_grants.provider_account_id, input.providerAccountId),
+        eq(platform_bot_grants.kilo_user_id, input.subject),
+        eq(platform_bot_grants.grant_id, input.grantId)
+      )
+    );
 }
-export async function validateBotGrant(input: Installation & { grantId: string }): Promise<boolean> {
+export async function validateBotGrant(
+  input: Installation & { grantId: string }
+): Promise<boolean> {
   return (await activeGrant(input)) !== null;
 }
 
-export async function retireInstallationBotGrants(tx: DrizzleTransaction, ids: string[]): Promise<void> {
+export async function retireInstallationBotGrants(
+  tx: DrizzleTransaction,
+  ids: string[]
+): Promise<void> {
   if (ids.length === 0) return;
-  await tx.update(platform_bot_grants).set({ revoked_at: sql`now()` }).where(and(
-    inArray(platform_bot_grants.platform_integration_id, ids),
-    isNull(platform_bot_grants.revoked_at)
-  ));
+  await tx
+    .update(platform_bot_grants)
+    .set({ revoked_at: sql`now()` })
+    .where(
+      and(
+        inArray(platform_bot_grants.platform_integration_id, ids),
+        isNull(platform_bot_grants.revoked_at)
+      )
+    );
 }
 
 export async function flushPendingBotGrantRevocations(): Promise<void> {
   const environment = utsBrowserSessionServingEnvironment();
   const deployment = await webStsDeployment();
-  if (!environment || !deployment || (
-    environment === 'development' ? deployment.issuer !== LOCAL_STS_ISSUER : environment !== deployment.environment
-  )) return;
-  const rows = await db.select({ grant_id: platform_bot_grants.grant_id, platform_integration_id: platform_bot_grants.platform_integration_id })
-    .from(platform_bot_grants).where(and(eq(platform_bot_grants.environment, environment), isNotNull(platform_bot_grants.revoked_at)))
-    .orderBy(platform_bot_grants.revoked_at, platform_bot_grants.grant_id).limit(20);
+  if (
+    !environment ||
+    !deployment ||
+    (environment === 'development'
+      ? deployment.issuer !== LOCAL_STS_ISSUER
+      : environment !== deployment.environment)
+  )
+    return;
+  const rows = await db
+    .select({
+      grant_id: platform_bot_grants.grant_id,
+      platform_integration_id: platform_bot_grants.platform_integration_id,
+    })
+    .from(platform_bot_grants)
+    .where(
+      and(
+        eq(platform_bot_grants.environment, environment),
+        isNotNull(platform_bot_grants.revoked_at)
+      )
+    )
+    .orderBy(platform_bot_grants.revoked_at, platform_bot_grants.grant_id)
+    .limit(20);
   await flushRevocations(UTS_ENDPOINTS[environment].issuer, deployment.issuer, rows);
 }
 
-export async function retireBotActorLink(input: { integrationId: string; providerAccountId: string; subject: string }): Promise<void> {
+export async function retireBotActorLink(input: {
+  integrationId: string;
+  providerAccountId: string;
+  subject: string;
+}): Promise<void> {
   const environment = utsBrowserSessionServingEnvironment();
   if (!environment) return;
-  const [observed] = await db.select({ grantId: platform_bot_grants.grant_id }).from(platform_bot_grants).where(and(
-    eq(platform_bot_grants.environment, environment),
-    eq(platform_bot_grants.platform_integration_id, input.integrationId),
-    eq(platform_bot_grants.provider_account_id, input.providerAccountId),
-    eq(platform_bot_grants.kilo_user_id, input.subject),
-    isNull(platform_bot_grants.revoked_at)
-  ));
+  const [observed] = await db
+    .select({ grantId: platform_bot_grants.grant_id })
+    .from(platform_bot_grants)
+    .where(
+      and(
+        eq(platform_bot_grants.environment, environment),
+        eq(platform_bot_grants.platform_integration_id, input.integrationId),
+        eq(platform_bot_grants.provider_account_id, input.providerAccountId),
+        eq(platform_bot_grants.kilo_user_id, input.subject),
+        isNull(platform_bot_grants.revoked_at)
+      )
+    );
   if (observed) await revokeBotGrant({ ...input, grantId: observed.grantId });
 }

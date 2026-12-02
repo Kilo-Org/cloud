@@ -1,6 +1,7 @@
 import {
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
+  UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_BOT_TOKEN_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
@@ -53,6 +54,7 @@ import type { ServiceTokenVerifier } from './subjects/service-tokens';
 import type { MetadataFetcher } from './third-party/metadata';
 import { type SignerAccess, signerAccess } from './token/mint';
 import { handleRuntimeDelegation } from './exchange/delegation-route';
+import { botRuntimeDelegations, issueBotRuntime } from './exchange/bot-runtime';
 import { temporarilyUnavailable } from './oauth/errors';
 import type { StsCallerVerifier } from './exchange/endpoint';
 import { newExchangeWindows } from './exchange/limits';
@@ -72,7 +74,10 @@ import {
 import { workflowGrantAccess } from './workflow-grants/store';
 import { handleWorkSourceDerive, handleWorkSourceRevoke } from './workflow-grants/work-source';
 import { workSources } from './workflow-grants/work-source-store';
-import { workGrantLinkValidator } from './workflow-grants/security-principal';
+import {
+  botRuntimeLinkValidator,
+  workGrantLinkValidator,
+} from './workflow-grants/security-principal';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -113,7 +118,11 @@ const probeWindows: AddressWindows = new Map();
 /** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
 const workflowWindows: HandleWindows = new Map();
 
-const delegationWindows = { renew: newExchangeWindows(), revoke: newExchangeWindows() };
+const delegationWindows = {
+  issue: newExchangeWindows(),
+  renew: newExchangeWindows(),
+  revoke: newExchangeWindows(),
+};
 
 /**
  * The bot-token mint of this environment's `BOT_TOKEN_POLICIES` (src/bot-token/). Its store
@@ -280,16 +289,49 @@ export async function handleRequest(
       : pathname === UTS_RUNTIME_DELEGATION_PATHS.revoke
         ? 'revoke'
         : null;
-  if (delegationOperation !== null) {
+  const botIssue = pathname === UTS_BOT_RUNTIME_ISSUE_PATH;
+  if (botIssue || delegationOperation !== null) {
+    const botEnabled =
+      env.UTS_WORK_SOURCES === 'on' &&
+      env.UTS_BOT_RUNTIME_DELEGATIONS === 'on' &&
+      config.environment !== 'staging';
+    if (botIssue && !botEnabled) return jsonResponse({ error: 'not_found' }, 404);
     if (oauth.kind !== 'ready') return temporarilyUnavailable();
-    return await handleRuntimeDelegation(request, delegationOperation, {
-      config,
-      callers: mint.runtimeDelegationCallers,
-      runtime: oauth.deps.exchange?.runtime,
-      sign: oauth.deps.sign,
-      now: Date.now,
-      windows: delegationWindows[delegationOperation],
-    });
+    const binding = botEnabled ? identityStoreBinding(env) : null;
+    const botRuntime =
+      binding?.kind === 'ready'
+        ? {
+            config,
+            store: botRuntimeDelegations(binding.connectionString, ctx),
+            validateLink: botRuntimeLinkValidator(env.STS, config, ctx),
+            publish: feedPublisher(env, config, ctx),
+            sign: oauth.deps.sign,
+          }
+        : undefined;
+    const runtime = oauth.deps.exchange?.runtime;
+    if (botIssue) {
+      const keys = oauth.deps.exchange?.keys;
+      if (botRuntime === undefined || runtime === undefined || keys === undefined)
+        return temporarilyUnavailable();
+      return await issueBotRuntime(request, botRuntime, {
+        callers: mint.serviceTokens,
+        keys,
+        pepper: runtime.pepper,
+        now: Date.now,
+        windows: delegationWindows.issue,
+      });
+    }
+    if (delegationOperation !== null) {
+      return await handleRuntimeDelegation(request, delegationOperation, {
+        config,
+        callers: mint.runtimeDelegationCallers,
+        runtime,
+        ...(botRuntime === undefined ? {} : { botRuntime }),
+        sign: oauth.deps.sign,
+        now: Date.now,
+        windows: delegationWindows[delegationOperation],
+      });
+    }
   }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
     if (request.method !== 'GET') {

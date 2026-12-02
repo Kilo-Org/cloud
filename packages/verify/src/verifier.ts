@@ -72,7 +72,9 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
 }).refine(
   claims =>
     claims.workflow_root === undefined ||
-    (claims.workflow_grant === true && claims.sid !== undefined && claims.sid !== claims.workflow_root)
+    (claims.workflow_grant === true &&
+      claims.sid !== undefined &&
+      claims.sid !== claims.workflow_root)
 );
 export type VerifiedAccessTokenClaims = z.infer<typeof VerifiedAccessTokenClaimsSchema>;
 

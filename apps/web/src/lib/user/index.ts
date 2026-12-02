@@ -1459,8 +1459,13 @@ export async function anonymizeCloudUserData(
     .delete(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, userId))
     .returning({ email: user_auth_provider.email });
-  await tx.update(platform_bot_grants)
-    .set({ kilo_user_id: null, provider_account_id: null, revoked_at: sql`coalesce(${platform_bot_grants.revoked_at}, now())` })
+  await tx
+    .update(platform_bot_grants)
+    .set({
+      kilo_user_id: null,
+      provider_account_id: null,
+      revoked_at: sql`coalesce(${platform_bot_grants.revoked_at}, now())`,
+    })
     .where(eq(platform_bot_grants.kilo_user_id, userId));
   await tx.delete(pending_auth_links).where(eq(pending_auth_links.kilo_user_id, userId));
   await tx.delete(uts_auth_import_handoffs).where(eq(uts_auth_import_handoffs.user_id, userId));
@@ -2756,7 +2761,8 @@ export async function unlinkAuthProviderFromUser(
 
   async function remove(executor: typeof db | DrizzleTransaction) {
     if (provider === 'discord') {
-      await executor.update(kilocode_users)
+      await executor
+        .update(kilocode_users)
         .set({ discord_server_membership_verified_at: null })
         .where(eq(kilocode_users.id, kiloUserId));
     }
@@ -2774,9 +2780,18 @@ export async function unlinkAuthProviderFromUser(
       });
 
     if (provider === 'discord') {
-      await executor.update(platform_bot_grants)
-        .set({ provider_account_id: null, revoked_at: sql`coalesce(${platform_bot_grants.revoked_at}, now())` })
-        .where(and(eq(platform_bot_grants.kilo_user_id, kiloUserId), eq(platform_bot_grants.platform, 'discord')));
+      await executor
+        .update(platform_bot_grants)
+        .set({
+          provider_account_id: null,
+          revoked_at: sql`coalesce(${platform_bot_grants.revoked_at}, now())`,
+        })
+        .where(
+          and(
+            eq(platform_bot_grants.kilo_user_id, kiloUserId),
+            eq(platform_bot_grants.platform, 'discord')
+          )
+        );
     }
     if ('rollback' in executor && webAuthorityEnabled()) {
       await enqueueUserAuthority(
@@ -2787,7 +2802,10 @@ export async function unlinkAuthProviderFromUser(
     }
     return removed;
   }
-  const removed = webAuthorityEnabled() || provider === 'discord' ? await db.transaction(remove) : await remove(db);
+  const removed =
+    webAuthorityEnabled() || provider === 'discord'
+      ? await db.transaction(remove)
+      : await remove(db);
 
   // Unlinking OpenAI drops the personal delegated ChatGPT credential: it
   // proves the same external identity. An organization connection is a separate

@@ -741,7 +741,10 @@ export async function discardDiscordGuildRows(
           )
         )
         .returning({ id: platform_integrations.id });
-      await retireInstallationBotGrants(tx, deleted.map(({ id }) => id));
+      await retireInstallationBotGrants(
+        tx,
+        deleted.map(({ id }) => id)
+      );
 
       return deleted.length;
     },
@@ -878,8 +881,12 @@ async function runLockedDiscordDisconnect(
             recordsDiscordGuildCondition(guildId),
             ...getOwnershipConditions(owner)
           )
-        ).returning({ id: platform_integrations.id });
-      await retireInstallationBotGrants(tx, removed.map(({ id }) => id));
+        )
+        .returning({ id: platform_integrations.id });
+      await retireInstallationBotGrants(
+        tx,
+        removed.map(({ id }) => id)
+      );
 
       return { kind: 'removal', removal };
     },
@@ -1027,8 +1034,14 @@ export async function removeDbRowOnly(owner: Owner) {
   }
 
   await db.transaction(async tx => {
-    const removed = await tx.delete(platform_integrations).where(eq(platform_integrations.id, integration.id)).returning({ id: platform_integrations.id });
-    await retireInstallationBotGrants(tx, removed.map(({ id }) => id));
+    const removed = await tx
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id))
+      .returning({ id: platform_integrations.id });
+    await retireInstallationBotGrants(
+      tx,
+      removed.map(({ id }) => id)
+    );
   });
 
   return { success: true };

@@ -732,6 +732,18 @@ export const IDENTITY_STORE_TABLES = {
     generation: z.number().int().positive(),
   }),
   runtime_delegation_revoked_keys: z.strictObject({ kid: z.string() }),
+  bot_runtime_delegations: z.strictObject({
+    id: uuid,
+    environment: z.enum(['production', 'development']),
+    work_grant_id: uuid,
+    launch_scope: z.string(),
+    launch_issued_at: timestamp,
+    launch_kid: z.string(),
+    deadline: timestamp,
+    pepper_generation: z.number().int().positive(),
+    pepper_tag: sha256,
+    revoked_at: timestamp.nullable(),
+  }),
   runtime_delegations: z.strictObject({
     id: uuid,
     actor: z.literal('cloud-agent-next'),

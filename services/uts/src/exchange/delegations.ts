@@ -11,14 +11,18 @@ const CreatedSchema = z.discriminatedUnion('outcome', [
     token_id: z.null(),
   }),
 ]);
-const RenewedSchema = z.object({
-  token_id: z.uuid(),
-  account_id: z.string(),
-  client_id: z.string(),
-  grant_id: z.uuid(),
-  org_id: z.uuid().nullable(),
-  lifetime_seconds: z.number().int().positive(),
-});
+const RenewedSchema = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('issued'),
+    token_id: z.uuid(),
+    account_id: z.string(),
+    client_id: z.string(),
+    grant_id: z.uuid(),
+    org_id: z.uuid().nullable(),
+    lifetime_seconds: z.number().int().positive(),
+  }),
+  z.object({ outcome: z.literal('pepper_unavailable') }),
+]);
 
 export type PepperProof = { generation: number; tag: Uint8Array };
 const PepperSchema = /^([1-9][0-9]{0,9}):([^\s]{32,})$/;

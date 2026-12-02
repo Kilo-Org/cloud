@@ -521,7 +521,8 @@ describe('review identity', () => {
     createdReviewIds.push(secondReviewId);
   });
 
-  it('persists Bitbucket reviews without provider UUID identity columns', async () => {
+  it('persists Bitbucket reviews with the immutable provider repository UUID', async () => {
+    const providerRepositoryId = '22222222-2222-4222-8222-222222222222';
     const reviewId = await createCodeReview({
       owner: { type: 'user', id: firstUser.id, userId: firstUser.id },
       platformIntegrationId: bitbucketIntegrationId,
@@ -534,6 +535,7 @@ describe('review identity', () => {
       headRef: 'feature/bitbucket',
       headSha: 'bitbucket-head-sha',
       platform: 'bitbucket',
+      providerRepositoryId,
     });
     createdReviewIds.push(reviewId);
 
@@ -542,6 +544,7 @@ describe('review identity', () => {
         platform: cloud_agent_code_reviews.platform,
         repoFullName: cloud_agent_code_reviews.repo_full_name,
         prAuthorGithubId: cloud_agent_code_reviews.pr_author_github_id,
+        providerRepositoryId: cloud_agent_code_reviews.provider_repository_id,
       })
       .from(cloud_agent_code_reviews)
       .where(eq(cloud_agent_code_reviews.id, reviewId));
@@ -550,6 +553,7 @@ describe('review identity', () => {
       platform: 'bitbucket',
       repoFullName: 'workspace/repository',
       prAuthorGithubId: null,
+      providerRepositoryId,
     });
   });
 

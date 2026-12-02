@@ -3357,8 +3357,15 @@ describe('User', () => {
       });
       try {
         await softDeleteUser(user.id);
-        const [link] = await db.select().from(platform_bot_grants).where(eq(platform_bot_grants.grant_id, grantId));
-        expect(link).toMatchObject({ kilo_user_id: null, provider_account_id: null, revoked_at: expect.any(String) });
+        const [link] = await db
+          .select()
+          .from(platform_bot_grants)
+          .where(eq(platform_bot_grants.grant_id, grantId));
+        expect(link).toMatchObject({
+          kilo_user_id: null,
+          provider_account_id: null,
+          revoked_at: expect.any(String),
+        });
       } finally {
         await db.delete(platform_bot_grants).where(eq(platform_bot_grants.grant_id, grantId));
       }

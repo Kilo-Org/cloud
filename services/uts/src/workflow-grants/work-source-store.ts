@@ -32,7 +32,12 @@ const Exchanged = z.discriminatedUnion('outcome', [
     org_id: z.uuid().nullable(),
     parent_grant_id: z.uuid().nullable(),
   }),
-  z.object({ outcome: z.literal('validate_link'), parent_grant_id: z.uuid(), root: z.string(), org_id: z.uuid().nullable() }),
+  z.object({
+    outcome: z.literal('validate_link'),
+    parent_grant_id: z.uuid(),
+    root: z.string(),
+    org_id: z.uuid().nullable(),
+  }),
   z.object({ outcome: z.literal('resolve_principal'), org_id: z.uuid() }),
   z.object({ outcome: z.literal('invalid_grant') }),
 ]);
@@ -93,10 +98,13 @@ export function workSources(connectionString: string, context: WaitUntil): WorkS
     },
     findRoot({ environment, grantId, actor, rule }) {
       return withIdentityStore(connectionString, context, store =>
-        store.maybeOne({
-          text: 'SELECT * FROM uts.find_work_source_root($1, $2, $3, $4, $5)',
-          values: [environment, grantId, actor, rule.purpose, rule.targetScope],
-        }, Root)
+        store.maybeOne(
+          {
+            text: 'SELECT * FROM uts.find_work_source_root($1, $2, $3, $4, $5)',
+            values: [environment, grantId, actor, rule.purpose, rule.targetScope],
+          },
+          Root
+        )
       );
     },
     async derive({ environment, grantId, actor, rule, target }) {

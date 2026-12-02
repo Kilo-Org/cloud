@@ -165,6 +165,35 @@ BEGIN
 END
 $$;
 
+CREATE OR REPLACE FUNCTION uts.maintain_guided_attempts() RETURNS TABLE (kind text, deleted integer)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  -- A bound import holds shared locks on its attempts through commit. Skip those rows before deleting.
+  WITH stale AS MATERIALIZED (
+    SELECT candidate.environment, candidate.intent_id FROM uts.guided_provider_attempts AS candidate
+    WHERE candidate.expires_at <= now()
+    ORDER BY candidate.expires_at, candidate.environment, candidate.intent_id
+    LIMIT 5000
+    FOR UPDATE OF candidate SKIP LOCKED
+  )
+  DELETE FROM uts.guided_provider_attempts AS attempt USING stale
+  WHERE attempt.environment = stale.environment AND attempt.intent_id = stale.intent_id;
+  kind := 'guided_provider_attempts';
+  GET DIAGNOSTICS deleted = ROW_COUNT;
+  RETURN NEXT;
+
+  DELETE FROM uts.guided_signin_continuations AS continuation
+  WHERE continuation.flow_id IN (
+    SELECT stale.flow_id FROM uts.guided_signin_continuations AS stale
+    WHERE stale.expires_at <= now() ORDER BY stale.expires_at LIMIT 5000
+  );
+  kind := 'guided_signin_continuations';
+  GET DIAGNOSTICS deleted = ROW_COUNT;
+  RETURN NEXT;
+END
+$$;
+
 GRANT EXECUTE ON FUNCTION
   uts.begin_bound_guided_provider_attempt(text, uuid, uts.sign_in_provider, text, bytea, timestamptz, uuid, text, uuid, uts.account_id, uuid, text),
   uts.import_bound_guided_account(text, text, text, text, uts.account_status, jsonb, jsonb, jsonb, text, bigint, boolean, text[], text, jsonb)

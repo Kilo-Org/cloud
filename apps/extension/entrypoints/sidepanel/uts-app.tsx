@@ -230,7 +230,8 @@ export function UtsApp({
       if (identityChange(status, identity.current, legacyRef.current) === 'change') {
         await clearAccountScopedState(queryClient);
       }
-      if (status.kind === 'signedIn' && legacyRef.current) {
+      // Removal is idempotent, so a confirmed session always retires a legacy token it finds.
+      if (status.kind === 'signedIn') {
         await retireLegacyCredential();
       }
       identity.current = signedInIdentity(status);

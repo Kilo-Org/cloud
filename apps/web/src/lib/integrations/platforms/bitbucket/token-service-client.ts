@@ -107,9 +107,7 @@ async function fetchBitbucketRepositoriesOutcome(
     // authentication refusal ends the session-backed call instead of looking like an outage.
     const refused =
       utsArm && !response.redirected && (response.status === 401 || response.status === 403);
-    return refused
-      ? { result: { status: 'not_connected' }, refusal: true }
-      : unavailable;
+    return refused ? { result: { status: 'not_connected' }, refusal: true } : unavailable;
   }
 
   try {
@@ -144,8 +142,9 @@ export async function fetchBitbucketWorkspaceAccessTokenRepositoriesFromTokenSer
   organizationId: string,
   mint?: ForgeBrowserSession
 ): Promise<BitbucketRepositoryListResult> {
-  return (await fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome(kiloUserId, organizationId, mint))
-    .result;
+  return (
+    await fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome(kiloUserId, organizationId, mint)
+  ).result;
 }
 
 const BITBUCKET_CODE_REVIEW_RESPONSE_MAX_BYTES = 256_000;

@@ -18,6 +18,7 @@ import { extractSandboxAnalysis as runSandboxExtraction } from './extraction.js'
 import {
   fetchLatestAssistantText as fetchSessionAssistantText,
   fetchAnalysisResult,
+  type AnalysisResultRead,
 } from './session-result.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
 import { trackSecurityAnalysisCompleted } from './posthog.js';
@@ -67,6 +68,13 @@ export type CallbackDisposition =
   | 'stale-attempt'
   | 'superseded'
   | 'already-terminal';
+
+type CompletedCallbackStatus =
+  | CallbackDisposition
+  | 'missing'
+  | 'completed-finalized'
+  | 'result-missing'
+  | 'result-too-large';
 
 export function classifyAnalysisCallback(
   finding: CallbackFindingState,
@@ -172,7 +180,7 @@ type MaybeAutoRemediateAnalysis = (params: {
 const COMPLETED_CALLBACK_MAX_ATTEMPTS = 3;
 const COMPLETED_CALLBACK_RETRY_DELAY_MS = 5000;
 
-type FetchLatestAssistantText = (params: { kiloSessionId: string }) => Promise<string | null>;
+type FetchLatestAssistantText = (params: { kiloSessionId: string }) => Promise<AnalysisResultRead>;
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -182,7 +190,7 @@ export async function resolveCompletedCallbackMarkdown(params: {
   payload: SecurityAnalysisCallbackPayload;
   fetchLatestAssistantText?: FetchLatestAssistantText;
   sleep?: (ms: number) => Promise<void>;
-}): Promise<string | null> {
+}): Promise<AnalysisResultRead> {
   const callbackText = params.payload.lastAssistantMessageText?.trim();
   if (callbackText) return callbackText;
   if (!params.payload.kiloSessionId || !params.fetchLatestAssistantText) return null;
@@ -193,7 +201,11 @@ export async function resolveCompletedCallbackMarkdown(params: {
     const snapshotText = await params.fetchLatestAssistantText({
       kiloSessionId: params.payload.kiloSessionId,
     });
-    const normalized = snapshotText?.trim();
+    if (typeof snapshotText !== 'string') {
+      if (snapshotText !== null) return snapshotText;
+      continue;
+    }
+    const normalized = snapshotText.trim();
     if (normalized) return normalized;
   }
   return null;
@@ -211,10 +223,10 @@ export async function finalizeCompletedAnalysisCallback(params: {
   fetchLatestAssistantText?: (params: {
     kiloSessionId: string;
     claim: string;
-  }) => Promise<string | null>;
+  }) => Promise<AnalysisResultRead>;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<{
-  status: 'missing' | CallbackDisposition | 'completed-finalized' | 'result-missing';
+  status: CompletedCallbackStatus;
 }> {
   const finding = await getSecurityFindingById(params.db, params.findingId);
   if (!finding) return { status: 'missing' };
@@ -271,20 +283,23 @@ export async function finalizeCompletedAnalysisCallback(params: {
       readResult && (({ kiloSessionId }) => readResult({ kiloSessionId, claim: attemptToken })),
     sleep: params.sleep,
   });
-  if (!rawMarkdown) {
-    const errorMessage = 'Analysis completed but callback result text was missing';
+  if (typeof rawMarkdown !== 'string') {
+    const oversized = rawMarkdown?.kind === 'too_large';
+    const errorMessage = oversized
+      ? 'Analysis completed but its result exceeded the read limit'
+      : 'Analysis completed but callback result text was missing';
     const lifecycleTransition = await transitionAnalysisCallbackLifecycle(params.db, {
       findingId: params.findingId,
       attemptToken,
       outcome: {
         type: 'failed',
         errorMessage,
-        failureCode: 'START_CALL_AMBIGUOUS',
+        failureCode: oversized ? 'STATE_GUARD_REJECTED' : 'START_CALL_AMBIGUOUS',
       },
     });
     if (lifecycleTransition.status === 'stale-attempt') return { status: 'stale-attempt' };
     if (lifecycleTransition.status === 'superseded') return { status: 'superseded' };
-    return { status: 'result-missing' };
+    return { status: oversized ? 'result-too-large' : 'result-missing' };
   }
 
   const sandboxAnalysis = await params.extractSandboxAnalysis({ finding, rawMarkdown });
@@ -463,7 +478,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
   payload: SecurityAnalysisCallbackPayload;
   ctx?: ExecutionContext;
 }): Promise<{
-  status: 'missing' | CallbackDisposition | 'completed-finalized' | 'result-missing';
+  status: CompletedCallbackStatus;
 }> {
   const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const result = await finalizeCompletedAnalysisCallback({
@@ -562,9 +577,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
       event: 'analysis_completed',
       ctx: params.ctx,
     });
-  } else if (result.status === 'result-missing') {
-    // The lifecycle transition wrote a failed audit event for the missing
-    // result text, so the push mirrors that terminal outcome.
+  } else if (result.status === 'result-missing' || result.status === 'result-too-large') {
     await dispatchSecurityLifecycleEventForFinding({
       env: params.env,
       db,
@@ -583,12 +596,7 @@ export async function finalizeAnalysisCallbackFromEnv(params: {
   payload: SecurityAnalysisCallbackPayload;
   ctx?: ExecutionContext;
 }): Promise<{
-  status:
-    | 'missing'
-    | CallbackDisposition
-    | 'failed-finalized'
-    | 'completed-finalized'
-    | 'result-missing';
+  status: CompletedCallbackStatus | 'failed-finalized';
 }> {
   return params.payload.status === 'completed'
     ? finalizeCompletedAnalysisCallbackFromEnv(params)

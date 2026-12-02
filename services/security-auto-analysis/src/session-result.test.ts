@@ -71,3 +71,9 @@ it('does not fall back when the scoped receiver rejects a private attempt', asyn
   await expect(fetchAnalysisResult(env, target, readLegacy)).rejects.toThrow('403');
   expect(readLegacy).not.toHaveBeenCalled();
 });
+
+it('reports the deterministic result bound without falling back', async () => {
+  const { env, readLegacy } = fixture(new Response(null, { status: 413 }));
+  await expect(fetchAnalysisResult(env, target, readLegacy)).resolves.toEqual({ kind: 'too_large' });
+  expect(readLegacy).not.toHaveBeenCalled();
+});

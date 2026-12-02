@@ -320,7 +320,22 @@ describe('finalizeCompletedAnalysisCallback', () => {
     });
   });
 
-  it('terminalizes completed callbacks when result markdown never becomes available', async () => {
+  it.each([
+    {
+      read: null,
+      calls: 3,
+      status: 'result-missing',
+      errorMessage: 'Analysis completed but callback result text was missing',
+      failureCode: 'START_CALL_AMBIGUOUS',
+    },
+    {
+      read: { kind: 'too_large' },
+      calls: 1,
+      status: 'result-too-large',
+      errorMessage: 'Analysis completed but its result exceeded the read limit',
+      failureCode: 'STATE_GUARD_REJECTED',
+    },
+  ] as const)('records a terminal $status with no further retrieval after a size refusal', async fixture => {
     const findingUpdates: unknown[] = [];
     const queueTransitions: unknown[] = [];
     const db = {
@@ -355,6 +370,7 @@ describe('finalizeCompletedAnalysisCallback', () => {
         return { rows: [] };
       },
     };
+    const read = vi.fn(async () => fixture.read);
 
     await expect(
       finalizeCompletedAnalysisCallback({
@@ -368,13 +384,14 @@ describe('finalizeCompletedAnalysisCallback', () => {
           kiloSessionId: 'ses-123',
           status: 'completed',
         },
-        fetchLatestAssistantText: async () => null,
+        fetchLatestAssistantText: read,
         extractSandboxAnalysis: async () => {
-          throw new Error('missing callback markdown must skip extraction');
+          throw new Error('A failed result must skip extraction');
         },
         sleep: async () => undefined,
       })
-    ).resolves.toEqual({ status: 'result-missing' });
+    ).resolves.toEqual({ status: fixture.status });
+    expect(read).toHaveBeenCalledTimes(fixture.calls);
 
     expect(findingUpdates).toHaveLength(0);
     expect(queueTransitions).toHaveLength(0);
@@ -383,8 +400,8 @@ describe('finalizeCompletedAnalysisCallback', () => {
       attemptToken: ATTEMPT_TOKEN,
       outcome: {
         type: 'failed',
-        errorMessage: 'Analysis completed but callback result text was missing',
-        failureCode: 'START_CALL_AMBIGUOUS',
+        errorMessage: fixture.errorMessage,
+        failureCode: fixture.failureCode,
       },
     });
   });

@@ -810,7 +810,11 @@ export class SessionIngestDO extends DurableObject<Env> {
         }
 
         const r2Key = r2References?.[item_id];
-        const itemDataJson = r2Key ? '{}' : JSON.stringify(item.data);
+        let itemDataJson = '{}';
+        if (!r2Key) itemDataJson = JSON.stringify(item.data);
+        else if (item.type === 'part') {
+          itemDataJson = item.data.type === 'text' ? '{"type":"text"}' : '{"type":"other"}';
+        }
         const itemDataR2Key = r2Key ?? null;
         // A message row stores its contribution beside the body it was decided from, so a
         // later version of the row moves the running total without reading that body. An
@@ -1564,8 +1568,7 @@ export class SessionIngestDO extends DurableObject<Env> {
               eq(ingestItems.item_type, 'part'),
               gte(ingestItems.item_id, range.start),
               lt(ingestItems.item_id, range.end),
-              // Parts offloaded to R2 (oversized items) store '{}' inline; skip them rather than
-              // fetching from R2 — this is a best-effort excerpt, not a full transcript.
+              // Skip parts offloaded to R2 rather than fetching them for a best-effort excerpt.
               isNull(ingestItems.item_data_r2_key),
               // Only text parts carry excerpt text. Filtering them in SQL keeps every other part
               // body (tool arguments, tool output) out of the row cap and out of the DO's memory.

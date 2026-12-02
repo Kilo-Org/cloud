@@ -123,6 +123,40 @@ describe('SessionIngestDO integration', () => {
       });
     });
 
+    it('reads the final answer without loading the offloaded tool result beside it', async () => {
+      const sessionId = 'ses_assistant_result_fixture03';
+      const stub = getStub(kiloUserId, sessionId);
+      const itemId = 'part/msg_result/part_tool';
+      const key = `items/${kiloUserId}/${sessionId}/${itemId}/1000`;
+      await env.SESSION_INGEST_R2.put(
+        key,
+        JSON.stringify({ type: 'tool', output: 'x'.repeat(2 * 1024 * 1024) })
+      );
+      try {
+        await stub.ingest(
+          [
+            { type: 'message', data: { id: 'msg_result', role: 'assistant' } },
+            { type: 'part', data: { id: 'part_tool', messageID: 'msg_result', type: 'other' } },
+            {
+              type: 'part',
+              data: { id: 'part_text', messageID: 'msg_result', type: 'text', text: 'Final result' },
+            },
+          ],
+          kiloUserId,
+          sessionId,
+          1,
+          1000,
+          { [itemId]: key }
+        );
+        await expect(stub.readLatestAssistantResult()).resolves.toEqual({
+          kind: 'value',
+          text: 'Final result',
+        });
+      } finally {
+        await env.SESSION_INGEST_R2.delete(key);
+      }
+    });
+
     it('refuses an over-limit UTF-8 result rather than returning a partial or older turn', async () => {
       const stub = getStub(kiloUserId, 'ses_assistant_result_fixture02');
       await stub.ingest(

@@ -45,7 +45,7 @@ type LatestAssistantResult =
 type AssistantResultPartRow = Pick<
   typeof ingestItems.$inferSelect,
   'id' | 'ingested_at' | 'item_id' | 'item_data_r2_key'
-> & { item_data: string | null };
+> & { item_data: string | null; part_kind: string | null };
 
 type KiloSdkHistoryReadPhase = 'message_scan' | 'page_parts';
 
@@ -292,6 +292,7 @@ export async function readLatestAssistantResult(
               string | null
             >`CASE WHEN length(CAST(${ingestItems.item_data} AS BLOB)) <= ${remainingBytes} THEN ${ingestItems.item_data} END`,
             item_data_r2_key: ingestItems.item_data_r2_key,
+            part_kind: sql<string | null>`json_extract(${ingestItems.item_data}, '$.type')`,
           })
           .from(ingestItems)
           .where(
@@ -300,8 +301,13 @@ export async function readLatestAssistantResult(
               gte(ingestItems.item_id, range.start),
               lt(ingestItems.item_id, range.end),
               or(
-                isNotNull(ingestItems.item_data_r2_key),
-                sql`json_extract(${ingestItems.item_data}, '$.type') = 'text'`
+                sql`json_extract(${ingestItems.item_data}, '$.type') = 'text'`,
+                // Historical offloads stored no inline kind. Try them under the read budget;
+                // an unclassified oversized blob is not proof that the result text is large.
+                and(
+                  isNotNull(ingestItems.item_data_r2_key),
+                  sql`json_type(${ingestItems.item_data}, '$.type') IS NULL`
+                )
               ),
               after ? gt(ingestItems.id, after.id) : undefined
             )
@@ -316,7 +322,9 @@ export async function readLatestAssistantResult(
         r2,
         remainingBytes
       );
-      if (item.kind === 'too_large') return { kind: 'too_large' };
+      if (item.kind === 'too_large') {
+        return { kind: row.part_kind === 'text' ? 'too_large' : 'unavailable' };
+      }
       if (item.kind !== 'value') return { kind: 'unavailable' };
       remainingBytes -= item.byteLength;
       const text = item.value.text;

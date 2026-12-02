@@ -83,11 +83,13 @@ const scopedResultSchema = z.strictObject({
     .nullable(),
 });
 
+export type AnalysisResultRead = string | null | { kind: 'too_large' };
+
 export async function fetchAnalysisResult(
   env: AnalysisResultEnv,
   target: AnalysisResultTarget,
   fetchLegacy: () => Promise<string | null>
-): Promise<string | null> {
+): Promise<AnalysisResultRead> {
   const mode = env.SECURITY_ANALYSIS_RESULT_READ_AUTH;
   if (mode === undefined || mode === '' || mode === 'legacy') return fetchLegacy();
   if (mode !== 'sts') throw new Error('Security analysis result credential mode is invalid');
@@ -101,7 +103,7 @@ export async function fetchAnalysisResult(
 async function fetchScopedAnalysisResult(
   env: AnalysisResultEnv,
   target: AnalysisResultTarget
-): Promise<string | null> {
+): Promise<AnalysisResultRead> {
   if (env.SESSION_INGEST_WORKER_URL !== SESSION_INGEST_PRODUCTION_ORIGIN) {
     throw new Error('Security analysis result origin is invalid');
   }
@@ -122,6 +124,7 @@ async function fetchScopedAnalysisResult(
     }
   );
   if (response.status === 404) return null;
+  if (response.status === 413) return { kind: 'too_large' };
   if (!response.ok) throw new Error(`Session ingest result read failed with ${response.status}`);
   return scopedResultSchema.parse(await response.json()).text;
 }

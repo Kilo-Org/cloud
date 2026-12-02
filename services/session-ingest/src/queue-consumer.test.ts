@@ -224,20 +224,33 @@ describe('queue', () => {
     expect(retry).toHaveBeenCalledWith({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
   });
 
-  it('passes a slim oversized message and its R2 reference into ingest', async () => {
+  it.each([
+    {
+      type: 'message',
+      data: { id: 'msg_compacted', sessionID: 'ses_compacted', content: 'x'.repeat(150) },
+      identity: 'message/msg_compacted',
+      projection: { id: 'msg_compacted' },
+    },
+    {
+      type: 'part',
+      data: {
+        id: 'part_compacted',
+        messageID: 'msg_compacted',
+        type: 'tool',
+        output: 'x'.repeat(150),
+      },
+      identity: 'part/msg_compacted/part_compacted',
+      projection: { id: 'part_compacted', messageID: 'msg_compacted', type: 'other' },
+    },
+  ])('passes the bounded oversized $type projection and R2 reference into ingest', async fixture => {
     const ingest = vi.fn(async () => ({ changes: [] }));
     mockIngestWithR2(ingest);
     const limit = vi.fn(async () => [{ session_id: 'ses_compacted' }]);
     const where = vi.fn(() => ({ limit }));
     const from = vi.fn(() => ({ where }));
     vi.mocked(getWorkerDb).mockReturnValue({ select: vi.fn(() => ({ from })) } as never);
-    const data = {
-      id: 'msg_compacted',
-      sessionID: 'ses_compacted',
-      time: { created: 123 },
-      content: 'x'.repeat(150),
-    };
-    const body = JSON.stringify({ data: [{ type: 'message', data }] });
+    const { type, data, identity, projection } = fixture;
+    const body = JSON.stringify({ data: [{ type, data }] });
     const put = vi.fn(async (_key: string, _body: ReadableStream<Uint8Array>) => undefined);
     const deleteObject = vi.fn(async () => undefined);
     const env = {
@@ -272,16 +285,16 @@ describe('queue', () => {
       ctx
     );
 
-    const expectedR2Key = 'items/usr_compacted/ses_compacted/message/msg_compacted/456';
+    const expectedR2Key = `items/usr_compacted/ses_compacted/${identity}/456`;
     expect(put).toHaveBeenCalledWith(expectedR2Key, expect.any(Uint8Array));
     expect(await new Response(put.mock.calls[0][1]).text()).toBe(JSON.stringify(data));
     expect(ingest).toHaveBeenCalledWith(
-      [{ type: 'message', data: { id: 'msg_compacted' } }],
+      [{ type, data: projection }],
       'usr_compacted',
       'ses_compacted',
       1,
       456,
-      { 'message/msg_compacted': expectedR2Key }
+      { [identity]: expectedR2Key }
     );
     expect(deleteObject).toHaveBeenCalledWith('staging/items');
     expect(ack).toHaveBeenCalledTimes(1);

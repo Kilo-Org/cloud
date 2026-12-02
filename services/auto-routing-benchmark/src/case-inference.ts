@@ -19,6 +19,7 @@
  * the payer. Only a trusted pre-upstream refusal may rotate to another candidate, and only
  * via the store's `refuse` transition (never a permanent account detach).
  */
+import { withTimeout } from '@kilocode/worker-utils';
 import {
   BENCHMARK_ASSIGNMENT_HEADER,
   BENCHMARK_CASE_ADMIT_PATH,
@@ -468,12 +469,28 @@ export function admittedReplyStream(
  * already have yielded usage that the native writer must record.
  */
 export async function forwardCaseInference(
-  deps: Pick<CaseInferenceDeps, 'gatewayBaseUrl' | 'gatewayToken' | 'fetchImpl'>,
-  input: { api: BenchmarkInferenceApi; body: string; headers: Record<string, string> }
+  deps: Pick<CaseInferenceDeps, 'gatewayBaseUrl' | 'gatewayToken' | 'fetchImpl' | 'now'>,
+  input: {
+    api: BenchmarkInferenceApi;
+    body: string;
+    headers: Record<string, string>;
+    deadline: number;
+    signal: AbortSignal;
+  }
 ): Promise<Response> {
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const serviceToken = await deps.gatewayToken?.();
+  const budget = input.deadline - (deps.now?.() ?? Date.now());
+  input.signal.throwIfAborted();
+  if (budget <= 0) throw new Error('benchmark dispatch deadline expired');
+  const serviceToken = deps.gatewayToken
+    ? await withTimeout(deps.gatewayToken(), budget, 'benchmark gateway token deadline expired')
+    : undefined;
   if (serviceToken === null) throw new Error('benchmark gateway service token is unavailable');
+  const body = JSON.stringify({ api: input.api, request: JSON.parse(input.body) as unknown });
+  input.signal.throwIfAborted();
+  if ((deps.now?.() ?? Date.now()) >= input.deadline) {
+    throw new Error('benchmark dispatch deadline expired');
+  }
   const upstream = await fetchImpl(
     serviceToken === undefined
       ? `${deps.gatewayBaseUrl.replace(/\/+$/, '')}${CASE_INFERENCE_GATEWAY_PATH}`
@@ -484,7 +501,7 @@ export async function forwardCaseInference(
         serviceToken === undefined
           ? input.headers
           : { ...input.headers, authorization: `Bearer ${serviceToken}` },
-      body: JSON.stringify({ api: input.api, request: JSON.parse(input.body) as unknown }),
+      body,
       redirect: 'manual',
     }
   );
@@ -666,6 +683,8 @@ export async function handleCaseInference(
           api: input.api,
           body: body.body,
           headers: caseUpstreamHeaders(input.request.headers, payer),
+          deadline: startTime + PAYER_ATTEMPT_DEADLINE_MS,
+          signal: input.request.signal,
         });
       } catch (error) {
         console.error(

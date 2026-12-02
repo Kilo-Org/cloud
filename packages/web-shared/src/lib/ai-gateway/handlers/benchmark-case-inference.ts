@@ -113,15 +113,30 @@ async function authenticateCaseInference(request: Request): Promise<BenchmarkAss
     ok: false,
     response: benchmarkRefusalResponse('admission_unavailable', true),
   });
-  const refused = (): BenchmarkAssignmentVerification => ({
+  const refused = (
+    status: 400 | 401 | 403 = 401,
+    headers: Record<string, string> = {}
+  ): BenchmarkAssignmentVerification => ({
     ok: false,
-    response: benchmarkRefusalResponse('assignment_invalid', false),
+    response: Response.json(
+      {
+        error: {
+          code: status === 403 ? 'insufficient_scope' : 'benchmark_assignment_invalid',
+          reason: 'assignment_invalid',
+          retryable: false,
+        },
+      },
+      { status, headers: { ...headers, 'x-kilo-benchmark-admission': 'refused' } }
+    ),
   });
   const mode = internalCredentialAcceptance(process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT);
   if (mode === null) return unavailable();
   if (!mode.legacy && !mode.sts) return refused();
   const authorization = request.headers.get('authorization');
-  if (authorization?.includes(',')) return refused();
+  const metadata = `resource_metadata="${metadataUrl}"`;
+  if (authorization?.includes(',')) {
+    return refused(400, { 'www-authenticate': `Bearer error="invalid_request", ${metadata}` });
+  }
   if (mode.legacy && (!mode.sts || !authorization || !JWS_BEARER.test(authorization))) {
     try {
       const secret = await readInternalApiSecret();
@@ -131,7 +146,14 @@ async function authenticateCaseInference(request: Request): Promise<BenchmarkAss
           response: Response.json({ error: { code: 'not_configured' } }, { status: 503 }),
         };
       }
-      return await verifyBenchmarkAssignment(request.headers, secret);
+      const checked = await verifyBenchmarkAssignment(request.headers, secret);
+      if (!checked.ok && checked.response.status === 401) {
+        checked.response.headers.set(
+          'www-authenticate',
+          authorization ? `Bearer error="invalid_token", ${metadata}` : `Bearer ${metadata}`
+        );
+      }
+      return checked;
     } catch {
       return unavailable();
     }
@@ -144,9 +166,16 @@ async function authenticateCaseInference(request: Request): Promise<BenchmarkAss
     resourceMetadataUrl: metadataUrl,
   });
   const result = await verifier.verify(authorization, { issuer: 'sts', scope }, { waitUntil });
-  if (!result.ok) return result.status >= 500 ? unavailable() : refused();
+  if (!result.ok) {
+    if (result.status >= 500) return unavailable();
+    const status = result.status === 403 ? 403 : result.status === 400 ? 400 : 401;
+    return refused(status, result.headers);
+  }
   if (result.caller.kind !== 'service' || result.caller.workload !== 'auto-routing-benchmark') {
-    return refused();
+    return refused(403, {
+      'cache-control': 'no-store',
+      'www-authenticate': `Bearer error="insufficient_scope", scope="${scope}", ${metadata}`,
+    });
   }
   const read = readBenchmarkAssignment(request.headers);
   if (read.ok) {

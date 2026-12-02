@@ -301,14 +301,20 @@ describe('denied-models service-token admission', () => {
     process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'sts-only';
     const scope = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope;
     for (const [workload, tokenScope, status] of [
-      ['auto-routing', scope, 401],
-      ['auto-routing-benchmark', STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope, 401],
+      ['auto-routing', scope, 403],
+      ['auto-routing-benchmark', STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ.scope, 403],
       ['auto-routing-benchmark', scope, 200],
     ] as const) {
       const request = await caseInferenceRequest(DELIVERED);
       request.headers.set('authorization', await bearer(workload, tokenScope));
       const response = await handleBenchmarkCaseInference(request);
       expect(response.status).toBe(status);
+      if (status === 403) {
+        expect(response.headers.get('www-authenticate')).toContain('error="insufficient_scope"');
+        await expect(response.json()).resolves.toMatchObject({
+          error: { code: 'insufficient_scope', reason: 'assignment_invalid', retryable: false },
+        });
+      }
       expect(request.bodyUsed).toBe(status === 200);
     }
     expect((await caseInference(DELIVERED)).status).toBe(401);

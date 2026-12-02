@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+  STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
@@ -339,7 +340,9 @@ describe('STS scope registry', () => {
       'auto-routing': {
         scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
       },
-      'ai-gateway': { scopes: ['ai-gateway:auto-routing.denied-models.read'] },
+      'ai-gateway': {
+        scopes: ['ai-gateway:auto-routing.denied-models.read', 'ai-gateway:benchmark-case.inference'],
+      },
       'auto-routing-benchmark': {
         scopes: [
           'auto-routing-benchmark:routing-tables.read',
@@ -542,6 +545,11 @@ describe('STS scope registry', () => {
       'ai-gateway:auto-routing.denied-models.read',
       'ai-gateway',
       STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
+    ],
+    [
+      'ai-gateway:benchmark-case.inference',
+      'ai-gateway',
+      STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
     ],
     [
       'auto-routing-benchmark:client-eval.execute',

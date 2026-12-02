@@ -229,6 +229,27 @@ describe('case inference handler', () => {
     expect(upstream).toEqual([]);
   });
 
+  it.each(['deadline', 'cancelled'])(
+    'does not dispatch after mint when the request is %s',
+    async reason => {
+      const abort = new AbortController();
+      let now = Date.now();
+      const response = await handleCaseInference(
+        deps({
+          now: () => now,
+          gatewayToken: async () => {
+            if (reason === 'deadline') now += 15_000;
+            else abort.abort();
+            return 'service-token';
+          },
+        }),
+        { api: 'chat/completions', request: new Request(await request(), { signal: abort.signal }), db }
+      );
+      expect(response.ok).toBe(false);
+      expect(upstream).toHaveLength(0);
+    }
+  );
+
   it('refuses an unsigned or tampered capability before any upstream call', async () => {
     const response = await handleCaseInference(deps(), {
       api: 'chat/completions',

@@ -28,6 +28,7 @@ import type * as ClassifierConfigModule from './classifier-config';
 import type * as CustomRouterStoreModule from './custom-router-store';
 import type * as ModelCapabilitiesModule from './model-capabilities';
 import type * as ModelClassifierModule from './model-classifier';
+import { stsBinding } from './test-support/sts-bundle';
 import { AUTO_ROUTING_UTS_AUDIENCE, AUTO_ROUTING_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   createUtsFixture,
@@ -248,6 +249,11 @@ const env = {
   HYPERDRIVE: { connectionString: 'postgres://worker' },
   AUTO_ROUTING_CONFIG: { get: async () => null, put: async () => {}, delete: async () => {} },
   BENCHMARK_SERVICE: { fetch: benchmarkFetch },
+  STS: stsBinding({
+    INTERNAL_API_SECRET: 'internal-secret',
+    NEXTAUTH_SECRET,
+    AUTO_ROUTING_DECISION_SECRET: DECISION_SECRET,
+  }),
   AUTO_ROUTING_CLASSIFIER_METRICS_V2: { writeDataPoint: () => {} },
   AUTO_ROUTING_DECISION_CACHE: {
     idFromName: cacheIdFromName,

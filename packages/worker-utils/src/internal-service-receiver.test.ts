@@ -171,6 +171,42 @@ describe('closed set', () => {
       authorization_servers: [STS_ISSUERS.staging],
     });
   });
+
+  it('uses the loopback issuer only for a loopback development receiver', async () => {
+    const issuer = 'http://localhost:8825';
+    const resource = 'http://localhost:8804';
+    const local = {
+      ...env(),
+      WORKER_ENV: 'development',
+      STS_ISSUER: issuer,
+      STS_RESOURCE_ORIGIN: resource,
+    };
+    fetchMock.mockImplementation(async (input: string) =>
+      new Response(JSON.stringify(jwks), {
+        status: input === `${issuer}/.well-known/jwks.json` ? 200 : 404,
+      })
+    );
+    const r = receiver();
+    const req = request({ authorization: `Bearer ${await token({ iss: issuer })}` });
+    expect(await r.admitSts(req, local, ROUTE, options)).toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${issuer}/.well-known/jwks.json`,
+      expect.objectContaining({ redirect: 'manual' })
+    );
+    expect(await r.stsProtectedResourceMetadata(local)?.json()).toMatchObject({
+      resource,
+      authorization_servers: [issuer],
+    });
+
+    fetchMock.mockClear();
+    const noLocalIssuer = { ...local, STS_ISSUER: ISSUER };
+    expect((await r.admitSts(req, noLocalIssuer, ROUTE, options))?.status).toBe(500);
+    expect(r.stsProtectedResourceMetadata(noLocalIssuer)).toBeNull();
+    expect(
+      (await r.admitSts(req, { ...local, STS_RESOURCE_ORIGIN: ORIGIN }, ROUTE, options))?.status
+    ).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('legacy-and-sts', () => {

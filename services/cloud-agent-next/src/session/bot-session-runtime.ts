@@ -42,7 +42,7 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     return { reservation: binding.data, lease: delegation.data };
   }
 
-  async function stop(): Promise<boolean> {
+  async function stop(cancelLocalWork: () => Promise<void>): Promise<boolean> {
     const [saved, status] = await Promise.all([
       ctx.storage.get(RESERVATION),
       ctx.storage.get(STOP),
@@ -50,6 +50,7 @@ export function createBotSessionRuntime(ctx: DurableObjectState, env: Env, sessi
     if (saved === undefined || status === 'revoked') return true;
     const reservation = botReservationSchema.parse(saved);
     if (status === undefined) await ctx.storage.put(STOP, 'pending');
+    await cancelLocalWork();
     try {
       await revokeBotRuntime(env, ctx, reservation.sessionId);
     } catch (error) {

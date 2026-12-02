@@ -1511,10 +1511,45 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           expect(stopRequest).toHaveBeenCalledTimes(2);
           return;
         }
+        const peer = new FakeSandboxPeer();
+        peer.prepareView = peer.view('ready');
+        instance.sandboxPeerFor = () => peer;
+        const live = promptPayload(messageId());
+        await expect(instance.send(live)).resolves.toEqual({ type: 'ok' });
+        expect(await instance.getSession()).toMatchObject({
+          messages: [{ messageId: live.messageId, state: 'accepted' }],
+        });
+        const permissionId = 'pending-bot-permission';
+        await instance.onEvents({
+          events: [
+            {
+              type: 'permission.asked',
+              properties: { id: permissionId, sessionID: registered.auth.kiloSessionId },
+            },
+          ],
+        });
+        expect((await instance.getPendingInteractions()).permissions).toMatchObject([
+          { id: permissionId },
+        ]);
         const lateMessage = promptPayload(messageId());
         const releaseSend = Promise.withResolvers<void>();
         const delayedSend = releaseSend.promise.then(() => instance.send(lateMessage));
         await expect(instance.stop()).resolves.toEqual({ state: 'workspace-stop-retry' });
+        await expect(
+          instance.answer({
+            sessionId,
+            reply: { action: 'permission', permissionId, response: 'once' },
+          })
+        ).resolves.toBe('not_connected');
+        expect(peer.answerCalls).toEqual([]);
+        expect(peer.abortCalls).toEqual([sessionId]);
+        expect(await instance.getSession()).toMatchObject({
+          messages: [{ messageId: live.messageId, state: 'cancelled' }],
+        });
+        await instance.onRoute(peer.view('ready'));
+        await instance.alarm();
+        expect(peer.prepareCalls).toHaveLength(1);
+        expect(peer.deliverCalls).toHaveLength(1);
         await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({
           state: 'revoked',
         });

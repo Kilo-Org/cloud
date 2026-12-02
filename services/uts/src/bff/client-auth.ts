@@ -330,11 +330,18 @@ export async function verifyBrowserStaffContinuation(
   }).safeParse(verified.claims);
   if (!claims.success) return null;
   const { iat, exp, generation, handle_hash, redirect_uri } = claims.data;
-  if (exp <= nowSeconds || !lifetimeOk(iat, exp, UTS_STAFF_CONTINUATION_LIFETIME_SECONDS, nowSeconds)) {
+  if (
+    exp <= nowSeconds ||
+    !lifetimeOk(iat, exp, UTS_STAFF_CONTINUATION_LIFETIME_SECONDS, nowSeconds)
+  ) {
     return null;
   }
-  return { generation, handleHash: Buffer.from(handle_hash, 'base64url'), redirectUri: redirect_uri,
-    expiresAt: new Date(exp * 1000) };
+  return {
+    generation,
+    handleHash: Buffer.from(handle_hash, 'base64url'),
+    redirectUri: redirect_uri,
+    expiresAt: new Date(exp * 1000),
+  };
 }
 
 /** Store a binding to the entire request in the code's PKCE slot. A raw S256 exchange cannot

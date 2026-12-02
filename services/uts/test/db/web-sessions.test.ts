@@ -958,11 +958,15 @@ describe('staff grants', () => {
     const { accountId, sessionId, issue, verify } = await staffSession({ passkeyAge: 0 });
     if (!verify) throw new Error('missing staff ceremony');
     const newHandle = token();
-    await expect(exchange(await issueWebCode(accountId, sessionId), newHandle)).resolves.toMatchObject({
+    await expect(
+      exchange(await issueWebCode(accountId, sessionId), newHandle)
+    ).resolves.toMatchObject({
       outcome: 'issued',
     });
     await expect(verify()).resolves.toEqual({ outcome: 'no_session' });
-    await expect(issue('192.0.2.4', newHandle)).resolves.toEqual({ outcome: 'staff_proof_required' });
+    await expect(issue('192.0.2.4', newHandle)).resolves.toEqual({
+      outcome: 'staff_proof_required',
+    });
   });
 
   it('accepts only the configured active WorkOS pair, even when another pair is active', async () => {

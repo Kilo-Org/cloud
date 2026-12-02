@@ -167,8 +167,11 @@ async function staffBinding(continuation: string, deps: SignInDeps) {
     Math.floor(Date.now() / 1000)
   );
   const client = firstPartyClient(KILO_WEB_CLIENT_ID);
-  if (staff === null || client?.kind !== 'confidential_web' ||
-    !isRegisteredWebRedirect(client, deps.config.environment, staff.redirectUri)) {
+  if (
+    staff === null ||
+    client?.kind !== 'confidential_web' ||
+    !isRegisteredWebRedirect(client, deps.config.environment, staff.redirectUri)
+  ) {
     return refused('no_session');
   }
   return staff;

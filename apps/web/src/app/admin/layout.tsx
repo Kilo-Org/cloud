@@ -41,7 +41,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           <p>Sign in with company SSO and verify this sign-in with your passkey.</p>
           {auth.staffProofUrl && <a href={auth.staffProofUrl}>Verify with a passkey</a>}
           {auth.staffSignInUrl && (
-            <p><a href={auth.staffSignInUrl}>Sign in with company SSO</a></p>
+            <p>
+              <a href={auth.staffSignInUrl}>Sign in with company SSO</a>
+            </p>
           )}
         </main>
       );

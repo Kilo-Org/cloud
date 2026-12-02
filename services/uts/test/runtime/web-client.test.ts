@@ -10,6 +10,7 @@ import {
   KILO_WEB_RECOVERY_REQUEST_TYP,
   KILO_WEB_STAFF_CONTINUATION_TYP,
   UTS_PASSKEY_OPTIONS_PATH,
+  UTS_PASSKEY_VERIFY_PATH,
   UTS_STAFF_STEP_UP_PAGE_PATH,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
@@ -37,7 +38,7 @@ import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bf
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleOAuthRequest } from '../../src/oauth/routes';
-import { handlePasskeyOptions } from '../../src/signin/passkey/ceremonies';
+import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
 import { SESSION_COOKIE } from '../../src/signin/session';
@@ -51,7 +52,7 @@ import {
   testScopes,
 } from './oauth-support';
 import { fakeSignIn } from './signin-support';
-import { config, noSignInMethods } from './test-env';
+import { config } from './test-env';
 
 /**
  * The web BFF `kilo-web` at the token endpoint and the browser-session API: client assertions,
@@ -768,11 +769,19 @@ describe('browser-session API', () => {
     });
   });
 
-  it('opens a staff challenge only with a valid continuation for this issuer', async () => {
+  it('ties the staff passkey challenge to the original signed continuation', async () => {
+    let issuedChallenge: Buffer | undefined;
     const store = fakeSignIn({
-      createChallenge: async () => ({ outcome: 'created', registration: null, passkeys: [] }),
+      createChallenge: async ({ challengeHash }) => {
+        issuedChallenge = Buffer.from(challengeHash);
+        return { outcome: 'created', registration: null, passkeys: [] };
+      },
+      readAssertion: async ({ challengeHash }) => ({
+        outcome: issuedChallenge?.equals(challengeHash) ? 'unknown_passkey' : 'unknown_challenge',
+      }),
     });
     const staff = {
+      ...store.deps,
       config: {
         ...config,
         staffCompany: {
@@ -781,28 +790,74 @@ describe('browser-session API', () => {
           organization: 'org_Company',
         },
       },
-      signIn: store.access,
-      methods: noSignInMethods,
       staffKeys: () => webClientKeys({ KILO_WEB_CLIENT_JWKS: KEY.jwks }),
     };
-    const request = (continuation: string) => new Request(`${ISSUER}${UTS_PASSKEY_OPTIONS_PATH}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json', origin: ISSUER,
-        'CF-Connecting-IP': '192.0.2.4', cookie: `${SESSION_COOKIE}=${randomCredential()}`,
-      },
-      body: JSON.stringify({ ceremony: 'staff_step_up', continuation }),
-    });
+    const cookie = `${SESSION_COOKIE}=${randomCredential()}`;
+    const request = (path: string, continuation: string, response?: object) =>
+      new Request(`${ISSUER}${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: ISSUER,
+          'CF-Connecting-IP': '192.0.2.4',
+          cookie,
+        },
+        body: JSON.stringify({ ceremony: 'staff_step_up', continuation, response }),
+      });
     const claims = {
-      iss: 'kilo-web', aud: `${ISSUER}${UTS_STAFF_STEP_UP_PAGE_PATH}`, iat: now(), exp: now() + 60,
-      generation: crypto.randomUUID(), handle_hash: randomCredential(), redirect_uri: REDIRECT,
+      iss: 'kilo-web',
+      aud: `${ISSUER}${UTS_STAFF_STEP_UP_PAGE_PATH}`,
+      iat: now(),
+      exp: now() + 60,
+      generation: crypto.randomUUID(),
+      handle_hash: randomCredential(),
+      redirect_uri: REDIRECT,
     };
-    const mismatchedAudience = await signed(KEY, { ...claims, aud: TOKEN_URL }, { typ: KILO_WEB_STAFF_CONTINUATION_TYP });
-    expect((await handlePasskeyOptions(request(mismatchedAudience), staff)).status).toBe(401);
+    const mismatchedAudience = await signed(
+      KEY,
+      { ...claims, aud: TOKEN_URL },
+      { typ: KILO_WEB_STAFF_CONTINUATION_TYP }
+    );
+    expect(
+      (await handlePasskeyOptions(request(UTS_PASSKEY_OPTIONS_PATH, mismatchedAudience), staff))
+        .status
+    ).toBe(401);
     expect(store.calls).toEqual([]);
     const continuation = await signed(KEY, claims, { typ: KILO_WEB_STAFF_CONTINUATION_TYP });
-    expect((await handlePasskeyOptions(request(continuation), staff)).status).toBe(200);
+    const options = await handlePasskeyOptions(request(UTS_PASSKEY_OPTIONS_PATH, continuation), staff);
+    expect(options.status).toBe(200);
     expect(store.calls).toHaveLength(1);
+    const {
+      options: { challenge },
+    } = await options.json<{ options: { challenge: string } }>();
+    const assertion = {
+      id: 'AQ',
+      rawId: 'AQ',
+      type: 'public-key',
+      clientExtensionResults: {},
+      response: {
+        clientDataJSON: Buffer.from(
+          JSON.stringify({ challenge, type: 'webauthn.get', origin: ISSUER })
+        ).toString('base64url'),
+        authenticatorData: 'AQ',
+        signature: 'AQ',
+      },
+    };
+    const replacement = await signed(
+      KEY,
+      { ...claims, generation: crypto.randomUUID() },
+      { typ: KILO_WEB_STAFF_CONTINUATION_TYP }
+    );
+    expect(
+      await errorOf(
+        await handlePasskeyVerify(request(UTS_PASSKEY_VERIFY_PATH, replacement, assertion), staff)
+      )
+    ).toBe('unknown_challenge');
+    expect(
+      await errorOf(
+        await handlePasskeyVerify(request(UTS_PASSKEY_VERIFY_PATH, continuation, assertion), staff)
+      )
+    ).toBe('unknown_passkey');
   });
 
   it('mints one token for one registered scope and its exact resource origin', async () => {
@@ -1051,7 +1106,11 @@ describe('browser-session API', () => {
     const staff = await call(
       formRequest(
         path('staff-grant'),
-        await fields('staff-grant', { client_ip: '192.0.2.4', web_generation: crypto.randomUUID() }, handle)
+        await fields(
+          'staff-grant',
+          { client_ip: '192.0.2.4', web_generation: crypto.randomUUID() },
+          handle
+        )
       ),
       web
     );

@@ -100,7 +100,13 @@ export type SignInResult =
 export type StepUpInput = PasskeyUse & {
   environment: UtsEnvironment;
   sessionTokenHash: Uint8Array;
-  staff?: { company: StaffCompany; ip: string; handleHash: Uint8Array; generation: string; expiresAt: Date };
+  staff?: {
+    company: StaffCompany;
+    ip: string;
+    handleHash: Uint8Array;
+    generation: string;
+    expiresAt: Date;
+  };
 };
 
 export type StepUpResult =
@@ -436,8 +442,20 @@ export function identityStoreSignIn(store: IdentityStore): SignInStore {
           ? 'SELECT * FROM uts.create_webauthn_challenge($1, $2, $3, $4, $5)'
           : 'SELECT * FROM uts.create_staff_webauthn_challenge($1, $2, $3, $4, $5)',
         input.staff === undefined
-          ? [input.ceremony, input.challengeHash, input.rpId, input.sessionTokenHash, input.newUserHandle]
-          : [input.challengeHash, input.rpId, input.sessionTokenHash, input.staff.handleHash, input.staff.expiresAt],
+          ? [
+              input.ceremony,
+              input.challengeHash,
+              input.rpId,
+              input.sessionTokenHash,
+              input.newUserHandle,
+            ]
+          : [
+              input.challengeHash,
+              input.rpId,
+              input.sessionTokenHash,
+              input.staff.handleHash,
+              input.staff.expiresAt,
+            ],
         ChallengeRowSchema
       );
       if (row.outcome !== 'created') return { outcome: row.outcome };

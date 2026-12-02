@@ -623,8 +623,15 @@ describe('staff authority', () => {
       code: 'FORBIDDEN',
     });
     authorizeGrant();
-    await expect(Promise.all([ctx.staffBrowser.checkGrant('192.0.2.4'), ctx.staffBrowser.checkGrant('192.0.2.4')]))
-      .resolves.toEqual([{ kind: 'granted', expiresAt: expiresAt * 1000 }, { kind: 'granted', expiresAt: expiresAt * 1000 }]);
+    await expect(
+      Promise.all([
+        ctx.staffBrowser.checkGrant('192.0.2.4'),
+        ctx.staffBrowser.checkGrant('192.0.2.4'),
+      ])
+    ).resolves.toEqual([
+      { kind: 'granted', expiresAt: expiresAt * 1000 },
+      { kind: 'granted', expiresAt: expiresAt * 1000 },
+    ]);
     expect(uts.calls.filter(call => call.path === UTS_BROWSER_STAFF_GRANT_PATH)).toHaveLength(4);
     uts.failNext(UTS_BROWSER_STAFF_GRANT_PATH, 403, { error: 'access_denied' });
     const pending = await ctx.staffBrowser.checkGrant('192.0.2.4');
@@ -632,7 +639,9 @@ describe('staff authority', () => {
       throw new Error('expected the scoped staff verification and re-sign-in paths');
     }
     expect(new URL(pending.proofUrl).pathname).toBe('/signin/staff-step-up');
-    expect(new URLSearchParams(new URL(pending.proofUrl).hash.slice(1)).has('continuation')).toBe(true);
+    expect(new URLSearchParams(new URL(pending.proofUrl).hash.slice(1)).has('continuation')).toBe(
+      true
+    );
     const signInUrl = new URL(pending.signInUrl, 'http://localhost:3000');
     expect(signInUrl.pathname).toBe('/api/auth/uts/start');
     expect(signInUrl.searchParams.get('callbackPath')).toBe('/admin');
@@ -713,14 +722,21 @@ describe('staff authority', () => {
     await expect(replacement.admin.users.resetAPIKey({ userId })).resolves.toEqual({
       accepted: true,
     });
-    await db.update(kilocode_users).set({ blocked_reason: 'fixture restricted' }).where(eq(kilocode_users.id, admin.id));
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'fixture restricted' })
+      .where(eq(kilocode_users.id, admin.id));
     await expect(readScopedUtsBrowserSession(rotatedCookie)).resolves.toMatchObject({
-      status: 'restricted', userId: admin.id,
+      status: 'restricted',
+      userId: admin.id,
     });
     const restricted = await getUserFromAuth({ adminOnly: true });
     expect(restricted).toMatchObject({ user: null, refusalReason: 'account_blocked' });
     expect(restricted.staffBrowser).toBeUndefined();
-    await db.update(kilocode_users).set({ blocked_reason: null }).where(eq(kilocode_users.id, admin.id));
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: null })
+      .where(eq(kilocode_users.id, admin.id));
     await db.update(kilocode_users).set({ is_admin: false }).where(eq(kilocode_users.id, admin.id));
     await expect(caller.admin.users.resetAPIKey({ userId })).rejects.toMatchObject({
       message: 'Admin access required',

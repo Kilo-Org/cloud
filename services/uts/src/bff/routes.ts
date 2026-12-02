@@ -160,7 +160,9 @@ async function serve(
         .union([z.ipv4(), z.ipv6()])
         .safeParse(ipParam.status === 'present' ? ipParam.value : null);
       const generation = params.one('web_generation');
-      const webGeneration = z.uuid().safeParse(generation.status === 'present' ? generation.value : null);
+      const webGeneration = z
+        .uuid()
+        .safeParse(generation.status === 'present' ? generation.value : null);
       if (!ip.success || !webGeneration.success) {
         return oauthError('invalid_request', 400, 'client_ip and web_generation are required once');
       }

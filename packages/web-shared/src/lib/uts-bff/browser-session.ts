@@ -801,7 +801,10 @@ export function staffBrowserAuthority(
     if (answer.kind === 'retryable') {
       return { kind: 'unavailable', retryAfterSeconds: answer.retryAfterSeconds };
     }
-    if (answer.kind === 'failed' && (answer.error === 'access_denied' || answer.error === 'insufficient_user_authentication')) {
+    if (
+      answer.kind === 'failed' &&
+      (answer.error === 'access_denied' || answer.error === 'insufficient_user_authentication')
+    ) {
       const signInUrl = `/api/auth/uts/start?${new URLSearchParams({
         callbackPath: '/admin',
         reauth: credentialSessionRef(generation),

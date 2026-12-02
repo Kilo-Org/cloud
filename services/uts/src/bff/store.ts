@@ -58,7 +58,13 @@ export type ReadResult =
 type StaffGrantInput = HandleInput & { company: StaffCompany; ip: string; generation: string };
 type StaffGrantResult =
   | { outcome: 'issued'; subject: string; sessionId: string; grantId: string; expiresAt: Date }
-  | { outcome: 'invalid_session' | 'assertion_replay' | 'staff_proof_required' | 'staff_sign_in_required' };
+  | {
+      outcome:
+        | 'invalid_session'
+        | 'assertion_replay'
+        | 'staff_proof_required'
+        | 'staff_sign_in_required';
+    };
 
 /** `orgId`: the organization the token binds to, or null for none. */
 export type MintInput = HandleInput & { scope: string; stepUp: boolean; orgId: string | null };
@@ -177,7 +183,12 @@ const StaffGrantRowSchema = z.discriminatedUnion('outcome', [
     grant_id: z.uuid(),
     grant_end: z.date(),
   }),
-  failure(['invalid_session', 'assertion_replay', 'staff_proof_required', 'staff_sign_in_required']),
+  failure([
+    'invalid_session',
+    'assertion_replay',
+    'staff_proof_required',
+    'staff_sign_in_required',
+  ]),
 ]);
 
 const MintRowSchema = z.discriminatedUnion('outcome', [

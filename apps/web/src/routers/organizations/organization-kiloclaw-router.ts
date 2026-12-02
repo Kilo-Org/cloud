@@ -433,7 +433,12 @@ export const organizationKiloclawRouter = createTRPCRouter({
       } satisfies KiloClawDashboardStatus;
     }
 
-    await requireClawBrowserGrant(ctx.user.id, instance, input.organizationId, CLAW_STATUS_READ_SCOPE);
+    await requireClawBrowserGrant(
+      ctx.user.id,
+      instance,
+      input.organizationId,
+      CLAW_STATUS_READ_SCOPE
+    );
     const client = new KiloClawInternalClient();
     const [status, inboundEmailAddress] = await Promise.all([
       client.getStatus(ctx.user.id, workerInstanceId(instance)),

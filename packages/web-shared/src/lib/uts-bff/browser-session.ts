@@ -774,7 +774,9 @@ export async function admitClawBrowserGrant(
     admission.decision !== 'admit' ||
     admission.userId !== userId ||
     !isBrowserSessionBindingCurrent(live.binding, admission.pepper)
-  ) return 'denied';
+  ) {
+    return 'denied';
+  }
 
   const minted = await setup.client.mintClawGrant(live.handle, target);
   if (minted.kind === 'retryable') return 'unavailable';

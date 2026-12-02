@@ -132,7 +132,10 @@ export type KiloWebClient = {
   }): Promise<KiloWebOutcome<{ handle: string; session: BrowserSession }>>;
   /** The live session a handle names. It moves no clock. */
   readSession(handle: string): Promise<KiloWebOutcome<BrowserSession>>;
-  mintClawGrant(handle: string, target: ClawBrowserGrantTarget): Promise<KiloWebOutcome<{ access_token: string }>>;
+  mintClawGrant(
+    handle: string,
+    target: ClawBrowserGrantTarget
+  ): Promise<KiloWebOutcome<{ access_token: string }>>;
   /** Mints the bootstrap scope and drops the token; UTS moves the idle clock at most every 5 min. */
   touchSession(handle: string): Promise<KiloWebOutcome<null>>;
   /** An account API bearer for server-to-server use only. */

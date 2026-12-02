@@ -7,7 +7,12 @@ import {
   browserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
-import { getActiveInstance, getActiveOrgInstance, isInstanceKeyed, type ActiveKiloClawInstance } from './instance-registry';
+import {
+  getActiveInstance,
+  getActiveOrgInstance,
+  isInstanceKeyed,
+  type ActiveKiloClawInstance,
+} from './instance-registry';
 
 export async function requireClawBrowserGrant(
   actor: string,
@@ -16,7 +21,7 @@ export async function requireClawBrowserGrant(
   scope: ClawBrowserGrantTarget['scope']
 ): Promise<void> {
   if (process.env.KILOCLAW_BROWSER_READ_GRANTS !== 'on') return;
-  if (instance.organizationId !== org || !isInstanceKeyed(instance)) {
+  if (instance.userId !== actor || instance.organizationId !== org || !isInstanceKeyed(instance)) {
     throw new TRPCError({ code: 'FORBIDDEN' });
   }
   if (org !== null) await ensureMemberOrganizationAccess({ id: actor }, org);
@@ -31,7 +36,8 @@ export async function requireClawBrowserGrant(
     throw new TRPCError({ code: result === 'unavailable' ? 'SERVICE_UNAVAILABLE' : 'FORBIDDEN' });
   }
   if (org !== null) await ensureMemberOrganizationAccess({ id: actor }, org);
-  const live = org === null ? await getActiveInstance(actor) : await getActiveOrgInstance(actor, org);
+  const live =
+    org === null ? await getActiveInstance(actor) : await getActiveOrgInstance(actor, org);
   if (live?.id !== instance.id || live.organizationId !== org || !isInstanceKeyed(live)) {
     throw new TRPCError({ code: 'FORBIDDEN' });
   }

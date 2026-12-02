@@ -21,6 +21,7 @@ import {
   type JWTPayload,
   SignJWT,
   calculateJwkThumbprint,
+  createLocalJWKSet,
   decodeJwt,
   exportJWK,
   jwtVerify,
@@ -49,6 +50,7 @@ import {
   testScopes,
 } from './oauth-support';
 import { fakeSignIn } from './signin-support';
+import { keySet } from './support';
 import { config } from './test-env';
 
 /**
@@ -692,44 +694,59 @@ describe('browser-session API', () => {
       const now = Date.now();
       const target = { scope, claw_instance: crypto.randomUUID(), org: crypto.randomUUID() };
       const live = fakeSessions({
-        read: async () => ({ outcome: 'active', session: session({ idleExpiresAt: new Date(now + 7_000) }) }),
+        read: async () => ({
+          outcome: 'active',
+          session: session({ idleExpiresAt: new Date(now + 7_000) }),
+        }),
       });
-      const { publicKey, privateKey } = await generateKeyPair('EdDSA');
       const deps = webDeps(live, {
         clawBrowserGrants: true,
         now: () => now,
-        sign: async (_id, claims) => ({
-          status: 'signed',
-          tokens: await Promise.all(claims.map(value => new SignJWT(value)
-            .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' }).sign(privateKey))),
-        }),
       });
-      const response = await call(formRequest(path('claw-grant'), await fields('claw-grant', target)), deps);
+      const response = await call(
+        formRequest(path('claw-grant'), await fields('claw-grant', target)),
+        deps
+      );
       expect(response.status).toBe(200);
       const { access_token } = await response.json<{ access_token: string }>();
-      const { payload } = await jwtVerify(access_token, publicKey, { audience: 'kilo-api', issuer: ISSUER });
+      const { payload } = await jwtVerify(access_token, createLocalJWKSet(await keySet()), {
+        audience: 'kilo-api',
+        issuer: ISSUER,
+      });
       expect(ClawBrowserGrantClaimsSchema.parse(payload)).toMatchObject({
-        ...target, sub: SUBJECT, sid: SESSION_ID, exp: Math.floor(now / 1000) + 7,
+        ...target,
+        sub: SUBJECT,
+        sid: SESSION_ID,
+        exp: Math.floor(now / 1000) + 7,
       });
     }
   );
 
-  it.each(['ended', 'bridged'] as const)('refuses a %s session before signing a Claw grant', async state => {
-    const sessions = fakeSessions({
-      read: async () => state === 'ended' ? { outcome: 'invalid_session' } : {
-        outcome: 'active', session: session({ amr: ['legacy_session'] }),
-      },
-    });
-    const deps = webDeps(sessions, { clawBrowserGrants: true });
-    const sign = vi.spyOn(deps, 'sign');
-    const response = await call(formRequest(path('claw-grant'), await fields('claw-grant', {
-      scope: CLAW_STATUS_READ_SCOPE,
-      claw_instance: crypto.randomUUID(),
-    })), deps);
-    expect(await errorOf(response)).toBe('invalid_session');
-    expect(sign).not.toHaveBeenCalled();
-  });
-
+  it.each(['ended', 'bridged'] as const)(
+    'refuses a %s session before signing a Claw grant',
+    async state => {
+      const sessions = fakeSessions({
+        read: async () =>
+          state === 'ended'
+            ? { outcome: 'invalid_session' }
+            : { outcome: 'active', session: session({ amr: ['legacy_session'] }) },
+      });
+      const deps = webDeps(sessions, { clawBrowserGrants: true });
+      const sign = vi.spyOn(deps, 'sign');
+      const response = await call(
+        formRequest(
+          path('claw-grant'),
+          await fields('claw-grant', {
+            scope: CLAW_STATUS_READ_SCOPE,
+            claw_instance: crypto.randomUUID(),
+          })
+        ),
+        deps
+      );
+      expect(await errorOf(response)).toBe('invalid_session');
+      expect(sign).not.toHaveBeenCalled();
+    }
+  );
 
   it('reads a live session and refuses every other handle with invalid_session', async () => {
     const live = fakeSessions({ read: async () => ({ outcome: 'active', session: session() }) });

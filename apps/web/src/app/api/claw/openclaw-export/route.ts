@@ -86,7 +86,13 @@ export async function POST(request: NextRequest): Promise<Response> {
       await requireKiloClawAccess(user.id);
       instance = await getActiveInstance(user.id);
     }
-    if (instance) await requireClawBrowserGrant(user.id, instance, organizationId ?? null, CLAW_WORKSPACE_EXPORT_SCOPE);
+    if (instance)
+      await requireClawBrowserGrant(
+        user.id,
+        instance,
+        organizationId ?? null,
+        CLAW_WORKSPACE_EXPORT_SCOPE
+      );
   } catch (err) {
     if (err instanceof TRPCError) {
       if (err.code === 'FORBIDDEN' || err.code === 'UNAUTHORIZED') {

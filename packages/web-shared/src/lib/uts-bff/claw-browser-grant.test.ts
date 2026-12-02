@@ -6,13 +6,13 @@ import { verifyClawBrowserGrant } from './claw-browser-grant';
 
 const expected = {
   issuer: 'http://127.0.0.1:8800',
-  environment: 'development' as const,
+  environment: 'development',
   actor: 'test-actor',
   sessionId: randomUUID(),
   claw_instance: randomUUID(),
   org: randomUUID(),
   scope: CLAW_STATUS_READ_SCOPE,
-};
+} as const;
 
 let privateKey: CryptoKey;
 let publicKey: CryptoKey;
@@ -37,12 +37,16 @@ function signedGrant(overrides: Record<string, unknown> = {}) {
     iat: now,
     exp: now + 10,
     ...overrides,
-  }).setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' }).sign(privateKey);
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' })
+    .sign(privateKey);
 }
 
 describe('Claw browser grant admission', () => {
   test('admits the exact signed target and operation', async () => {
-    expect(await verifyClawBrowserGrant(await signedGrant(), () => publicKey, expected)).toBe('admitted');
+    expect(await verifyClawBrowserGrant(await signedGrant(), () => publicKey, expected)).toBe(
+      'admitted'
+    );
   });
 
   test.each([
@@ -56,6 +60,8 @@ describe('Claw browser grant admission', () => {
     ['wrong audience', { aud: 'uts' }],
     ['delegated', { act: { sub: 'other-actor' } }],
   ])('denies a signed grant for %s', async (_case, overrides) => {
-    expect(await verifyClawBrowserGrant(await signedGrant(overrides), () => publicKey, expected)).toBe('denied');
+    expect(
+      await verifyClawBrowserGrant(await signedGrant(overrides), () => publicKey, expected)
+    ).toBe('denied');
   });
 });

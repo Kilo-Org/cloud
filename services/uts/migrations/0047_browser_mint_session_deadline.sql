@@ -1,5 +1,6 @@
 SET LOCAL ROLE uts_owner;
 
+-- A pre-sign bound, not a claim receipt: older issuers still sign the scope lifetime.
 CREATE FUNCTION uts.browser_token_lifetimes(p_scopes text[], p_deadline timestamptz) RETURNS jsonb
 LANGUAGE sql STABLE
 SET search_path = pg_catalog, pg_temp
@@ -174,7 +175,8 @@ BEGIN
       'tokenRefs', to_jsonb(token_ids::text[]),
       'scopes', to_jsonb(chosen.scopes),
       'audiences', to_jsonb(uts.scope_audiences(chosen.scopes)),
-      'tokenLifetimeSeconds', uts.browser_token_lifetimes(chosen.scopes, least(live.idle_expires_at, live.expires_at)),
+      'tokenLifetimeSeconds', uts.token_lifetimes(chosen.scopes),
+      'tokenLifetimeCapSeconds', uts.browser_token_lifetimes(chosen.scopes, least(live.idle_expires_at, live.expires_at)),
       'org', code.org_id
     )
   );
@@ -291,7 +293,8 @@ BEGIN
       'tokenRefs', to_jsonb(token_ids::text[]),
       'scopes', to_jsonb(p_scopes),
       'audiences', to_jsonb(uts.scope_audiences(p_scopes)),
-      'tokenLifetimeSeconds', uts.browser_token_lifetimes(p_scopes, least(created.idle_expires_at, created.expires_at))
+      'tokenLifetimeSeconds', uts.token_lifetimes(p_scopes),
+      'tokenLifetimeCapSeconds', uts.browser_token_lifetimes(p_scopes, least(created.idle_expires_at, created.expires_at))
     )
   );
   outcome := 'issued';
@@ -408,7 +411,8 @@ BEGIN
       'tokenRefs', to_jsonb(token_ids::text[]),
       'scopes', to_jsonb(token_scopes),
       'audiences', to_jsonb(uts.scope_audiences(token_scopes)),
-      'tokenLifetimeSeconds', uts.browser_token_lifetimes(token_scopes, session_deadline),
+      'tokenLifetimeSeconds', uts.token_lifetimes(token_scopes),
+      'tokenLifetimeCapSeconds', uts.browser_token_lifetimes(token_scopes, session_deadline),
       'org', p_org_id
     )
   );

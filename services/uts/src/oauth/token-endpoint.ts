@@ -260,7 +260,7 @@ export async function signMinted(
   grantId: string,
   minted: Minted,
   browserSession?: {
-    nowMs: number;
+    now: () => number;
     issuedAtSeconds: number;
     deadlineSeconds: number;
     ended: () => Response;
@@ -279,12 +279,12 @@ export async function signMinted(
       'the grant names no organization, or another role, for its scopes'
     );
   }
-  const nowMs = browserSession?.nowMs ?? Date.now();
+  const nowMs = browserSession?.now() ?? Date.now();
   const nowSeconds = Math.floor(nowMs / 1000);
   const issuedAtSeconds = browserSession?.issuedAtSeconds ?? nowSeconds;
   if (
     browserSession !== undefined &&
-    browserSession.deadlineSeconds <= Math.max(nowSeconds, issuedAtSeconds)
+    browserSession.deadlineSeconds <= Math.max(Math.ceil(nowMs / 1000), issuedAtSeconds)
   ) {
     return browserSession.ended();
   }
@@ -303,6 +303,13 @@ export async function signMinted(
       return browserSession.ended();
     }
     return oauthError('server_error', 500);
+  }
+  if (browserSession !== undefined) {
+    const responseNowMs = browserSession.now();
+    const responseSeconds = Math.ceil(responseNowMs / 1000);
+    if (browserSession.deadlineSeconds <= responseSeconds) return browserSession.ended();
+    if (claims.some(claim => claim.exp <= responseSeconds)) return temporarilyUnavailable();
+    return { claims, tokens: signed.tokens, nowMs: responseNowMs };
   }
   return { claims, tokens: signed.tokens, nowMs };
 }

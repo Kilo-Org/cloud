@@ -231,7 +231,7 @@ async function grantStatus(grantId: string): Promise<string> {
 }
 
 describe('kilo-web code exchange', () => {
-  it('audits the bounded token lifetime on a code exchange near absolute expiry', async () => {
+  it('audits the scope lifetime separately from the cap on a code exchange near expiry', async () => {
     const accountId = await insertAccount(owner);
     const sessionId = await insertBrowserSession(owner, accountId);
     const code = await issueWebCode(accountId, sessionId);
@@ -246,7 +246,8 @@ describe('kilo-web code exchange', () => {
       Math.floor(result.session.expiresAt.getTime() / 1000) -
       Math.floor(result.session.issuedAt.getTime() / 1000);
     expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
-      tokenLifetimeSeconds: [String(lifetime)],
+      tokenLifetimeSeconds: ['600'],
+      tokenLifetimeCapSeconds: [String(lifetime)],
     });
   });
 
@@ -567,13 +568,15 @@ describe('read and token', () => {
       orgId: null,
     });
     expect(result).toMatchObject({ outcome: 'issued', sessionDeadline: rows[0].expires_at });
-    const audit = (await auditRows(accountId)).at(-1)?.event.data.attributes.tokenLifetimeSeconds;
-    expect(audit).not.toEqual(['600']);
+    const audit = (await auditRows(accountId)).at(-1)?.event.data.attributes;
     if (result.outcome !== 'issued') throw new Error(`unexpected ${result.outcome}`);
     const lifetime =
       Math.floor(result.sessionDeadline.getTime() / 1000) -
       Math.floor(result.mintTime.getTime() / 1000);
-    expect(audit).toEqual([String(lifetime)]);
+    expect(audit).toMatchObject({
+      tokenLifetimeSeconds: ['600'],
+      tokenLifetimeCapSeconds: [String(lifetime)],
+    });
   });
 
   it('returns the refreshed deadline when another transaction wins the idle refresh', async () => {
@@ -960,6 +963,8 @@ describe('legacy bridge', () => {
     expect((await auditRows(accountId)).at(-1)?.event.data.attributes).toMatchObject({
       method: 'legacy_session',
       ssoVerified: false,
+      tokenLifetimeSeconds: ['600'],
+      tokenLifetimeCapSeconds: ['600'],
     });
   });
 

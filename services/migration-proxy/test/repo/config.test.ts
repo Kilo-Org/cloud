@@ -185,17 +185,28 @@ describe('the real wrangler.jsonc', () => {
 
   it('opts in to relayed minting for the pinned staging installation only', () => {
     const flag = { MIGRATION_PROXY_GITHUB_RELAY_MINT: 'staging' };
-    const off = readConfig(stagingVars());
-    const on = readConfig({ ...stagingVars(), ...flag });
+    const vars = stagingVars();
+    const off = readConfig(vars);
+    const on = readConfig({ ...vars, ...flag });
     expect(off.ok && off.config.github.relayMint).toBe(false);
     expect(on.ok && on.config.github.relayMint).toBe(true);
-    expect(readConfig({ ...topLevelVars(), ...SET_BY_E, ...flag }).ok).toBe(false);
     expect(
-      readConfig({ ...stagingVars(), ...flag, MIGRATION_PROXY_GITHUB_INSTALLATION_ID: '2' }).ok
-    ).toBe(false);
-    expect(
-      readConfig({ ...stagingVars(), ...flag, MIGRATION_PROXY_GITHUB_RELAY_URL: '' }).ok
-    ).toBe(false);
+      readConfig({
+        ...topLevelVars(),
+        ...SET_BY_E,
+        ...flag,
+        MIGRATION_PROXY_GITHUB_APP_ID: vars.MIGRATION_PROXY_GITHUB_APP_ID,
+        MIGRATION_PROXY_GITHUB_INSTALLATION_ID: vars.MIGRATION_PROXY_GITHUB_INSTALLATION_ID,
+        MIGRATION_PROXY_GITHUB_RELAY_URL: GITHUB_RELAY_URL,
+      })
+    ).toEqual({
+      ok: false,
+      problems: ['MIGRATION_PROXY_GITHUB_RELAY_MINT: requires the pinned staging installation'],
+    });
+    expect(readConfig({ ...vars, ...flag, MIGRATION_PROXY_GITHUB_INSTALLATION_ID: '2' }).ok).toBe(
+      false
+    );
+    expect(readConfig({ ...vars, ...flag, MIGRATION_PROXY_GITHUB_RELAY_URL: '' }).ok).toBe(false);
   });
 
   it('refuses port 6543 and a target without a port', () => {

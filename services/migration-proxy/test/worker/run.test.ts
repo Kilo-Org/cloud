@@ -46,7 +46,10 @@ describe('a run', () => {
       async proxy => {
         const { head } = await readyRun(proxy);
         const { jobWorkflowRef, workload } = expectedRun('staging');
-        proxy.sts.allow('tok', attested({ sha: head, environment: 'staging', jobWorkflowRef }, workload));
+        proxy.sts.allow(
+          'tok',
+          attested({ sha: head, environment: 'staging', jobWorkflowRef }, workload)
+        );
         proxy.container.status = runId => doneStatus(runId);
         const mintTokens = vi.fn<MintBinding['mintTokens']>(async ({ tokens }) => ({
           status: 'ok',
@@ -65,14 +68,19 @@ describe('a run', () => {
           if (url.origin !== relay) return new Response(null, { status: 503 });
           const headers = new Headers(init.headers);
           const mint = init.method === 'POST' && url.pathname === path;
-          const scope = mint ? STS_GITHUB_RELAY_MIGRATION_PROXY_MINT : STS_GITHUB_RELAY_MIGRATION_PROXY_READ;
+          const scope = mint
+            ? STS_GITHUB_RELAY_MIGRATION_PROXY_MINT
+            : STS_GITHUB_RELAY_MIGRATION_PROXY_READ;
           if (headers.get('Kilo-Relay-Authorization') !== `Bearer fixture:${scope.scope}`) {
             return new Response(null, { status: 403 });
           }
           if (mint) {
             relayCalls.push('mint');
             return Response.json(
-              { token: 'fixture-installation', expires_at: new Date(Date.now() + 3_600_000).toISOString() },
+              {
+                token: 'fixture-installation',
+                expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+              },
               { status: 201, headers: { 'cache-control': 'no-store' } }
             );
           }
@@ -80,7 +88,10 @@ describe('a run', () => {
             return new Response(null, { status: 401 });
           }
           relayCalls.push('read');
-          return await proxy.github.fetch(`http://127.0.0.1${url.pathname.slice('/migration-proxy'.length)}${url.search}`, init);
+          return await proxy.github.fetch(
+            `http://127.0.0.1${url.pathname.slice('/migration-proxy'.length)}${url.search}`,
+            init
+          );
         });
         const created = await post(proxy, head);
         await proxy.drive();

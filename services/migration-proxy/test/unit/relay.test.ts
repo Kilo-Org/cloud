@@ -232,6 +232,36 @@ describe('isolated GitHub mint proof', () => {
   });
 });
 
+describe('staging installation mint through the relay', () => {
+  it.each([401, 403, 307])('fails closed on relay status %i', async status => {
+    const credential = 'fixture-relay-mint';
+    const { fetcher, calls } = github(async () =>
+      Response.json(
+        { token: credential },
+        { status, headers: { location: 'http://127.0.0.1:1' } }
+      )
+    );
+    const invalidate = vi.fn();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const throughRelay = client(fetcher, {
+        url: GITHUB_RELAY_URL,
+        token: async () => 'fixture-relay-read',
+        invalidate: vi.fn(),
+        mint: { token: async () => credential, invalidate },
+      });
+      await expect(throughRelay.tree(SHA_A)).rejects.toThrow('github unavailable: relay mint failed');
+      expect(calls.map(call => [call.method, call.url, call.redirect])).toEqual([
+        ['POST', `${GITHUB_RELAY_URL}/mint`, 'manual'],
+      ]);
+      expect(invalidate.mock.calls).toEqual(status === 401 ? [[credential]] : []);
+      expect(JSON.stringify(warn.mock.calls).includes(credential)).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 describe('reads through the GitHub relay', () => {
   it('sends reads to the relay with both tokens, and the mint straight to GitHub without the relay token', async () => {
     const { fetcher, calls } = github(async () => Response.json({ status: 'ahead' }));

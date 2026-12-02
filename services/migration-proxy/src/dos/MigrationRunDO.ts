@@ -1203,7 +1203,9 @@ export class MigrationRunDO extends DurableObject<Env> {
   private githubRelay(url: string, mint: boolean) {
     const tokens = (this.serviceTokens ??= createWorkerServiceTokens(this.env.STS));
     const authorization = (
-      target: typeof STS_GITHUB_RELAY_MIGRATION_PROXY_READ | typeof STS_GITHUB_RELAY_MIGRATION_PROXY_MINT
+      target:
+        | typeof STS_GITHUB_RELAY_MIGRATION_PROXY_READ
+        | typeof STS_GITHUB_RELAY_MIGRATION_PROXY_MINT
     ) => ({
       token: () => tokens.get(target, { waitUntil: promise => this.ctx.waitUntil(promise) }),
       invalidate: (token: string) => tokens.invalidate(target, token),

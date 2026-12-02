@@ -3,8 +3,8 @@ import { z } from 'zod';
 import type { ContainerUsageBillingMode } from '@kilocode/db/schema';
 import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
-import { fetchWithinBudget } from '@/lib/bounded-service-fetch';
+import { STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ } from '@kilocode/sts-contracts';
+import { readCloudAgentBillingJson } from '@/lib/cloud-agent-next/sender-auth';
 
 /** Whether a user's personal Cloud Agent sandboxes of this size are charged or only metered. */
 export async function readPersonalContainersBillingMode(
@@ -13,11 +13,10 @@ export async function readPersonalContainersBillingMode(
 ): Promise<ContainerUsageBillingMode> {
   const baseUrl = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
   if (!baseUrl) throw new Error('Cloud Agent billing status is unavailable');
-  const response = await fetchWithinBudget(
-    `${baseUrl}/internal/containers/billing/user/${encodeURIComponent(userId)}/${instance}`,
-    { headers: { 'x-internal-api-key': await readInternalApiSecret() }, cache: 'no-store' }
+  const data = await readCloudAgentBillingJson(
+    baseUrl,
+    `/internal/containers/billing/user/${encodeURIComponent(userId)}/${instance}`,
+    STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ
   );
-  if (!response.ok) throw new Error('Cloud Agent billing status is unavailable');
-  return z.object({ billingMode: z.enum(['shadow', 'paid']) }).parse(await response.json())
-    .billingMode;
+  return z.object({ billingMode: z.enum(['shadow', 'paid']) }).parse(data).billingMode;
 }

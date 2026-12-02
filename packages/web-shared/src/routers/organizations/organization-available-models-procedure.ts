@@ -26,10 +26,11 @@ export async function loadAvailableModelsForOrganization(params: {
   userId: string;
   organizationId: string;
   audience: OrganizationModelAudience;
+  allowNonMember?: boolean;
   headersList?: Headers;
   fromDb?: ModelStatsLoadClient;
 }): Promise<OpenRouterModelsResponse> {
-  const { userId, organizationId, audience, headersList, fromDb } = params;
+  const { userId, organizationId, audience, headersList, fromDb, allowNonMember = true } = params;
 
   const result = await getAvailableModelsForOrganization(
     organizationId,
@@ -39,7 +40,7 @@ export async function loadAvailableModelsForOrganization(params: {
       // `ensureOrganizationAccess` also admits Kilo admins and parent-organization
       // owners, who hold no membership row and belong to no group; they resolve
       // against organization-level policy instead of being rejected.
-      allowNonMember: true,
+      allowNonMember,
     },
     audience,
     {

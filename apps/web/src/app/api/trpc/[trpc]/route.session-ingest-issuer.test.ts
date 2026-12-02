@@ -189,7 +189,13 @@ beforeEach(async () => {
         .setProtectedHeader({ alg: 'EdDSA' })
         .sign(privateKey);
       return Response.json(
-        { access_token: token, token_type: 'Bearer', expires_in: 300, scope },
+        {
+          access_token: token,
+          token_type: 'Bearer',
+          expires_in: 300,
+          session_deadline: 2_000_000_000,
+          scope,
+        },
         { headers: { 'cache-control': 'no-store' } }
       );
     }

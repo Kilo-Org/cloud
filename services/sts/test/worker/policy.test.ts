@@ -171,6 +171,7 @@ const WEB_PRODUCTION_SECRETS = [
 const WEB_PRODUCTION_AUDIENCES = [
   'usage-ingest',
   'o11y',
+  'byok-kms',
   'bouncer',
   'code-review',
   'user-data-export',
@@ -191,6 +192,8 @@ const WEB_PRODUCTION_AUDIENCES = [
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
+  'byok-kms:envelope.create',
+  'byok-kms:envelope.decrypt',
   'bouncer:decide',
   'bouncer:usage.write',
   'bouncer:signup.decide',
@@ -238,6 +241,7 @@ const GATEWAY_PRODUCTION_AUDIENCES = [
   'usage-ingest',
   'o11y',
   'ai-gateway-secure-proxy',
+  'byok-kms',
   'bouncer',
   'web',
   'auto-routing',
@@ -247,6 +251,8 @@ const GATEWAY_PRODUCTION_AUDIENCES = [
 ];
 const GATEWAY_PRODUCTION_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
+  'byok-kms:envelope.create',
+  'byok-kms:envelope.decrypt',
   'bouncer:decide',
   'bouncer:usage.write',
   'web:usage.region-handoff.record',
@@ -1533,6 +1539,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:security-notifications.dispatch': ['cloudflare-security-sync'],
     'web:security-notifications.lifecycle': ['security-auto-analysis'],
     'web:auto-routing.pool-pins.write': ['auto-routing-benchmark'],
+    'web:models-health.read': ['models-health-check'],
     'web:usage.receipts.read': ['auto-routing-benchmark'],
     'web:auto-routing.production-profile.read': ['auto-routing-benchmark'],
     'web:usage.benchmark-grader.record': ['auto-routing-benchmark'],
@@ -1588,6 +1595,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:client-eval.execute': ['auto-routing'],
     'ai-gateway:auto-routing.denied-models.read': ['auto-routing'],
     'web:bot-token.watch.mint': ['bouncer-watch'],
+    'byok-kms:envelope.create': ['ai-gateway', 'web'],
+    'byok-kms:envelope.decrypt': ['ai-gateway', 'web'],
     'ai-attribution:admin.read': ['web'],
     'ai-attribution:admin.write': ['web'],
   };
@@ -1597,6 +1606,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'cloudflare-scim-sync',
     'user-data-export',
     'cloudflare-security-sync',
+    'models-health-check',
     'security-auto-analysis',
     'auto-routing-benchmark',
     'auto-routing',

@@ -17,6 +17,7 @@ import {
   type ByokKmsFailure,
   type ByokKmsResult,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
+import { preferRetryableFailure } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-failure';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import {
   GatewayUserByokProviderIdSchema,
@@ -661,7 +662,7 @@ async function readByokResult(
 
 /**
  * The owner's enabled keys for `providerIds`, in `BYOK_KEY_ORDER`. When no key could be decrypted
- * and the KMS service failed for one, the first such failure is returned, so the request never
+ * and the KMS service failed for one, that failure is returned, a retryable one first, so the request never
  * falls back to Kilo-paid routing. A row that violates an invariant throws instead when no other
  * key decrypts.
  */
@@ -707,8 +708,9 @@ export async function getByokCredentials(
   }
 
   // Fail closed when no key could be decrypted so the request never falls back to Kilo-paid routing.
-  if (credentials.length === 0 && kmsFailures.length > 0) {
-    return { ok: false, failure: kmsFailures[0] };
+  const [firstKmsFailure, ...laterKmsFailures] = kmsFailures;
+  if (credentials.length === 0 && firstKmsFailure) {
+    return { ok: false, failure: laterKmsFailures.reduce(preferRetryableFailure, firstKmsFailure) };
   }
   if (credentials.length === 0 && thrown.length > 0) throw thrown[0];
   return { ok: true, value: credentials };

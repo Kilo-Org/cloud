@@ -13,5 +13,16 @@ export function byokKmsFailureName(failure: ByokKmsFailure): string {
   return failure.error instanceof Error ? failure.error.name : 'UnknownError';
 }
 
+/**
+ * The failure to report when several of one payer's credentials failed: a retryable one wins, since
+ * a retry can clear it and the client should be told to retry.
+ */
+export function preferRetryableFailure(
+  current: ByokKmsFailure | undefined,
+  next: ByokKmsFailure
+): ByokKmsFailure {
+  return current && (current.retryable || !next.retryable) ? current : next;
+}
+
 /** A stored credential the gateway reads through the KMS service before it routes a request. */
 export type UnreadableCredential = 'byok-key' | 'chatgpt-connection' | 'custom-llm';

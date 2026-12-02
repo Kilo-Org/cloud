@@ -71,6 +71,7 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import {
   byokKmsFailureName,
+  preferRetryableFailure,
   type ByokKmsFailure,
   type ByokKmsResult,
   type UnreadableCredential,
@@ -930,7 +931,7 @@ async function selectProvider(
         continue;
       }
       if (!resolved.ok) {
-        kmsFailure ??= resolved.failure;
+        kmsFailure = preferRetryableFailure(kmsFailure, resolved.failure);
         console.error('[getProvider] Skipping a BYOK key the KMS service did not open', {
           providerId,
           errorType: byokKmsFailureName(resolved.failure),

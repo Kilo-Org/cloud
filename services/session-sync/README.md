@@ -110,8 +110,9 @@ Direct UTS admission requires `UTS_SESSION_SYNC_ENABLED=true` as well as a `USER
 mode that admits UTS. When enabled, the exchange verifies the account and tenant and returns the
 issuer-signed token unchanged with the issuer's expiry. Data routes check both the live revocation
 feed and current account and organization access on each UTS request. Otherwise the exchange
-continues issuing Worker-signed grants to admitted credentials. The two bearer families never fall
-back into each other.
+continues issuing Worker-signed grants to admitted credentials. Until direct admission is enabled,
+existing signed grants and legacy socket tickets remain valid until expiry regardless of the
+exchange mode. The two bearer families never fall back into each other.
 
 The local Worker binds `FeedReader` on `uts-feed-local` as `session-sync-local`; production binds
 `uts-feed` as `session-sync`.

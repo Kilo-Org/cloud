@@ -263,7 +263,8 @@ describe('UTS token exchange against the account database', () => {
     subject: string,
     organizationID?: string,
     lifetime = 600,
-    tokenOrg: string | null = organizationID ?? null
+    tokenOrg: string | null = organizationID ?? null,
+    mode = 'legacy-and-uts'
   ) {
     const { feed, mint } = await fixture;
     const now = Math.floor(Date.now() / 1000);
@@ -277,7 +278,7 @@ describe('UTS token exchange against the account database', () => {
     });
     return exchange(request(token, organizationID), {
       ...env,
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      USER_BEARER_ACCEPT: mode,
       UTS_FEED: feed,
     });
   }
@@ -310,17 +311,15 @@ describe('UTS token exchange against the account database', () => {
     }
   });
 
-  it('keeps the existing signed exchange grant usable while direct admission is off', async () => {
+  it('keeps the uts-only exchange result usable while direct admission is off', async () => {
     const user = await account();
-    const response = await utsExchange(user.id);
+    const response = await utsExchange(user.id, undefined, 600, null, 'uts-only');
     expect(response.status).toBe(200);
     const { token } = exchangeResponseSchema.parse(await response.json());
     const data = new Request('https://session-sync.test/v1/sessions', {
       headers: { authorization: `Bearer ${token}` },
     });
-    await expect(
-      authorize(data, { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts' })
-    ).resolves.toEqual({
+    await expect(authorize(data, { ...env, USER_BEARER_ACCEPT: 'uts-only' })).resolves.toEqual({
       userID: user.id,
       tenant: { type: 'user', id: user.id },
     });

@@ -505,12 +505,12 @@ describe('authorize with a UTS access token', () => {
   });
 
   it('never falls back between bearer families', async () => {
-    // A legacy Worker grant is refused in uts-only mode.
+    // Direct admission requires the original UTS family in uts-only mode.
     expect(
       await errorCode(
         await authorize(
           dataRequest(await grant()),
-          env({ USER_BEARER_ACCEPT: 'uts-only' }),
+          env({ USER_BEARER_ACCEPT: 'uts-only', UTS_SESSION_SYNC_ENABLED: 'true' }),
           undefined,
           gate
         )

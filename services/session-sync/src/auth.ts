@@ -513,12 +513,25 @@ export async function exchange(
   }
 }
 
+export type SyncCredential = { principal: Principal; expiresAt: number };
+
+const LEGACY_SYNC_ONLY = { legacy: true, uts: false } as const;
+
+/** Before direct UTS admission, the bearer mode applies to exchange, not to signed sync grants. */
+export function syncBearerAcceptance(
+  env: Pick<AuthEnv, 'USER_BEARER_ACCEPT' | 'UTS_SESSION_SYNC_ENABLED'>
+) {
+  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
+  if (acceptance === null) return null;
+  return env.UTS_SESSION_SYNC_ENABLED === 'true' ? acceptance : LEGACY_SYNC_ONLY;
+}
+
 /** Validates a grant and exposes its deadline without accepting raw Kilo credentials. */
 export async function verifyGrant(
   token: string,
   env: AuthEnv,
   ctx?: SecretsExecutionContext
-): Promise<{ principal: Principal; expiresAt: number } | undefined> {
+): Promise<SyncCredential | undefined> {
   const key = await syncSigningKey(env, ctx);
   let payload: unknown;
   try {
@@ -575,7 +588,7 @@ async function verifyUtsCredential(
   env: AuthEnv,
   ctx: SecretsExecutionContext | undefined,
   gate: UtsUserGate<SessionSyncUserRoute>
-): Promise<Principal | Response | undefined> {
+): Promise<SyncCredential | Response | undefined> {
   const environment = env.ENVIRONMENT;
   if (!environment) {
     console.error('Session sync auth configuration error', { missing: 'ENVIRONMENT' });
@@ -600,7 +613,7 @@ async function verifyUtsCredential(
     if (!principal.success) return undefined;
     const denied = await authorizeUtsAccount(env, principal.data);
     if (denied) return denied;
-    return principal.data;
+    return { principal: principal.data, expiresAt: decision.claims.exp };
   } catch (error) {
     return unavailable('authorize', error);
   }
@@ -617,14 +630,14 @@ async function verifySyncToken(
   env: AuthEnv,
   ctx?: SecretsExecutionContext,
   gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
-): Promise<Principal | Response | undefined> {
-  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
+): Promise<SyncCredential | Response | undefined> {
+  const acceptance = syncBearerAcceptance(env);
   if (acceptance === null) {
     console.error('Session sync auth configuration error', { missing: 'USER_BEARER_ACCEPT' });
     return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
   if (userBearerFamily(token) === 'uts') {
-    if (!acceptance.uts || env.UTS_SESSION_SYNC_ENABLED !== 'true') {
+    if (!acceptance.uts) {
       return failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
     }
     return verifyUtsCredential(token, env, ctx, gate);
@@ -633,11 +646,23 @@ async function verifySyncToken(
     return failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
   }
   try {
-    const verified = await verifyGrant(token, env, ctx);
-    return verified?.principal;
+    return await verifyGrant(token, env, ctx);
   } catch (error) {
     return unavailable('authorize', error);
   }
+}
+
+/** Verifies the credential and retains its hard expiry for downstream delegation. */
+export async function authorizeSyncCredential(
+  request: Request,
+  env: AuthEnv,
+  ctx?: SecretsExecutionContext,
+  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
+): Promise<SyncCredential | Response> {
+  const token = extractBearerToken(request.headers.get('Authorization'));
+  if (!token) return failure(401, 'unauthenticated', 'A sync grant is required');
+  const verified = await verifySyncToken(token, env, ctx, gate);
+  return verified ?? failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
 }
 
 /** Verifies a sync credential. Raw Kilo credentials are never accepted here. */
@@ -647,10 +672,8 @@ export async function authorize(
   ctx?: SecretsExecutionContext,
   gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
 ): Promise<Principal | Response> {
-  const token = extractBearerToken(request.headers.get('Authorization'));
-  if (!token) return failure(401, 'unauthenticated', 'A sync grant is required');
-  const verified = await verifySyncToken(token, env, ctx, gate);
-  return verified ?? failure(401, 'invalid_grant', 'The sync grant is invalid or expired');
+  const credential = await authorizeSyncCredential(request, env, ctx, gate);
+  return credential instanceof Response ? credential : credential.principal;
 }
 
 const transcriptClaims = z.object({

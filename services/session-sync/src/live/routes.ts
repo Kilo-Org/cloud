@@ -3,7 +3,7 @@ import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base6
 import { sessionSyncLiveRoleSchema } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { z } from 'zod';
 
-import { authorize, authorizeUtsAccount, type Principal } from '../auth';
+import { authorizeSyncCredential, authorizeUtsAccount, type Principal } from '../auth';
 import { getSessionSyncDOStub } from '../dos/SessionSyncDO';
 import { getTenantStub } from '../dos/SessionSyncTenantDO';
 import { getPresenceStub } from '../dos/SessionPresenceDO';
@@ -33,10 +33,10 @@ function json(body: unknown, status = 200): Response {
 function error(code: string, message: string, status = 400): Response {
   return json({ error: { code, message } }, status);
 }
-async function principal(c: C): Promise<Principal | Response> {
-  const auth = await authorize(c.req.raw, c.env, requestContext(c));
+async function liveAuth(c: C) {
+  const auth = await authorizeSyncCredential(c.req.raw, c.env, requestContext(c));
   if (auth instanceof Response) return auth;
-  return (await rateLimit(c.env.USER_REQUEST_LIMITER, auth.userID)) ?? auth;
+  return (await rateLimit(c.env.USER_REQUEST_LIMITER, auth.principal.userID)) ?? auth;
 }
 async function body(c: C, max: number): Promise<unknown> {
   if (!c.req.raw.body) return error('invalid_request', 'A JSON body is required');
@@ -70,12 +70,12 @@ async function authorizeSession(
   return undefined;
 }
 async function sessionAuth(c: C) {
-  const auth = await principal(c);
+  const auth = await liveAuth(c);
   if (auth instanceof Response) return auth;
   const id = sessionIDSchema.safeParse(c.req.param('id'));
   if (!id.success) return error('invalid_request', 'Invalid session ID');
-  const denied = await authorizeSession(c.env, auth, id.data);
-  return denied ?? { principal: auth, sessionID: id.data };
+  const denied = await authorizeSession(c.env, auth.principal, id.data);
+  return denied ?? { ...auth, sessionID: id.data };
 }
 
 live.post('/sessions/:id/live-ticket', async c => {
@@ -115,10 +115,11 @@ live.get('/sessions/:id/live', async c => {
         : error('invalid_ticket', 'A valid session ticket is required', 401);
     }
     const ticket = redeemed.ticket;
+    const principal = { userID: ticket.userID, tenant: ticket.tenant };
     const denied =
-      (await rateLimit(c.env.USER_REQUEST_LIMITER, ticket.userID)) ??
-      (await authorizeUtsAccount(c.env, ticket)) ??
-      (await authorizeSession(c.env, ticket, id.data));
+      (await rateLimit(c.env.USER_REQUEST_LIMITER, principal.userID)) ??
+      (await authorizeUtsAccount(c.env, principal)) ??
+      (await authorizeSession(c.env, principal, id.data));
     if (denied) return denied;
     const forwarded = await forwardLiveTicket(c.req.raw, c.env, ticket, requestContext(c));
     return phase(
@@ -149,7 +150,7 @@ live.post('/sessions/:id/commands', async c => {
   if (command instanceof Response) return command;
   const ticket = await issueCommandTicket(
     c.env,
-    auth.principal,
+    auth,
     'session-relay',
     auth.sessionID,
     requestContext(c)
@@ -167,7 +168,7 @@ live.get('/sessions/:id/commands/:commandID', async c => {
   if (!commandID.success) return error('invalid_request', 'Invalid command ID');
   const ticket = await issueCommandTicket(
     c.env,
-    auth.principal,
+    auth,
     'session-relay',
     auth.sessionID,
     requestContext(c)
@@ -179,7 +180,7 @@ live.get('/sessions/:id/commands/:commandID', async c => {
 });
 
 live.post('/presence/ticket', async c => {
-  const auth = await principal(c);
+  const auth = await liveAuth(c);
   if (auth instanceof Response) return auth;
   const input = await body(c, 1024);
   if (input instanceof Response) return input;
@@ -190,7 +191,7 @@ live.post('/presence/ticket', async c => {
     await mintTicket(
       c.req.raw,
       c.env,
-      auth,
+      auth.principal,
       'session-presence',
       parsed.data.role,
       undefined,
@@ -239,7 +240,7 @@ live.get('/presence', async c => {
 });
 
 live.post('/presence/instances/:instanceID/commands', async c => {
-  const auth = await principal(c);
+  const auth = await liveAuth(c);
   if (auth instanceof Response) return auth;
   const instanceID = z.string().min(1).max(128).safeParse(c.req.param('instanceID'));
   if (!instanceID.success) return error('invalid_request', 'Invalid instance ID');
@@ -268,7 +269,7 @@ live.post('/presence/instances/:instanceID/commands', async c => {
     requestContext(c)
   );
   try {
-    return await getPresenceStub(c.env, auth.userID).command({
+    return await getPresenceStub(c.env, auth.principal.userID).command({
       ticket,
       command: { ...parsed.data, channel: 'commands', instanceID: instanceID.data },
     });
@@ -290,8 +291,9 @@ const cursorSchema = z.strictObject({
   target: z.string().max(2048),
 });
 live.get('/sessions', async c => {
-  const auth = await principal(c);
-  if (auth instanceof Response) return auth;
+  const credential = await liveAuth(c);
+  if (credential instanceof Response) return credential;
+  const auth = credential.principal;
   const limit = z.coerce
     .number()
     .int()

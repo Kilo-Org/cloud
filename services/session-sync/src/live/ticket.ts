@@ -7,15 +7,17 @@ import {
   sessionSyncRelayResource,
   type SessionSyncLiveRole,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { userBearerAcceptance, userBearerFamily } from '@kilocode/worker-uts-auth';
+import { userBearerFamily } from '@kilocode/worker-uts-auth';
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   AUTH_CLOCK_SKEW_SECONDS,
   authorizeUtsAccount,
+  syncBearerAcceptance,
   syncSigningKey,
   verifyGrant,
   type Principal,
+  type SyncCredential,
 } from '../auth';
 import type { Env } from '../env';
 import { principalSchema, sessionIDSchema, tenantSchema, userIDSchema } from '../protocol';
@@ -140,7 +142,7 @@ export async function forwardLiveTicket(
 /** A command RPC handoff is never a socket ticket, and never leaves the Worker. */
 export async function issueCommandTicket(
   env: Env,
-  principal: Principal,
+  { principal, expiresAt }: SyncCredential,
   audience: 'session-relay' | 'session-presence',
   sessionID?: string,
   ctx?: SecretsExecutionContext
@@ -154,9 +156,13 @@ export async function issueCommandTicket(
       userID: principal.userID,
       ...(sessionID === undefined ? {} : { sessionID }),
     },
-    Math.floor(Date.now() / 1000) + MAX_TICKET_SECONDS
+    expiresAt
   );
-  return signTicket(env, claims, COMMAND_HANDOFF_TYPE, ctx);
+  const token = await signTicket(env, claims, COMMAND_HANDOFF_TYPE, ctx);
+  if (claims.exp * 1_000 <= Date.now()) {
+    throw new LiveTicketError(401, 'invalid_grant', 'The sync grant is invalid or expired');
+  }
+  return token;
 }
 
 /** Exchanges the same, freshly verified grant that authorized the route. ACL checks precede this. */
@@ -171,7 +177,7 @@ export async function mintTicket(
 ): Promise<{ ticket: string; expiresAt: string }> {
   const token = extractBearerToken(request.headers.get('Authorization'));
   if (!token) throw new LiveTicketError(401, 'unauthenticated', 'A sync grant is required');
-  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
+  const acceptance = syncBearerAcceptance(env);
   if (!env.ENVIRONMENT || acceptance === null) {
     throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
   }
@@ -287,7 +293,7 @@ export async function verifyTicket(
   source: 'client' | 'upgrade' | 'command' = 'client'
 ): Promise<LiveTicket | undefined> {
   if (!env.ENVIRONMENT) return undefined;
-  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
+  const acceptance = syncBearerAcceptance(env);
   if (acceptance === null) return undefined;
   if (source === 'client' && !acceptance.legacy) return undefined;
   const key = await syncSigningKey(env, ctx);
@@ -321,8 +327,7 @@ export async function verifyTicket(
     source === 'upgrade' &&
     type === SOCKET_HANDOFF_TYPE &&
     ticket.sid !== undefined &&
-    acceptance.uts &&
-    env.UTS_SESSION_SYNC_ENABLED === 'true'
+    acceptance.uts
   ) {
     return ticket;
   }

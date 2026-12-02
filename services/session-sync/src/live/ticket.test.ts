@@ -336,6 +336,27 @@ describe('live tickets', () => {
   });
 });
 
+it('honors signed socket grants in exchange-only uts-only mode', async () => {
+  const exchangeOnly: Env = {
+    ...env,
+    USER_BEARER_ACCEPT: 'uts-only',
+    UTS_SESSION_SYNC_ENABLED: undefined,
+  };
+  const bearer = await grant();
+  const minted = await mintTicket(
+    request(bearer),
+    exchangeOnly,
+    principal,
+    'session-relay',
+    'viewer',
+    SESSION
+  );
+  expect(await verifyTicket(minted.ticket, exchangeOnly, 'session-relay')).toMatchObject({
+    sessionID: SESSION,
+    role: 'viewer',
+  });
+});
+
 describe('UTS one-use live tickets', () => {
   const SID = '11111111-1111-4111-8111-111111111111';
   const OPAQUE = 'A'.repeat(43);
@@ -565,10 +586,16 @@ describe('UTS one-use live tickets', () => {
       await verifyTicket(await sign(ticketClaims({ sid: SID })), utsEnv, 'session-relay')
     ).toBeUndefined();
     expect(await verifyLiveTicket(token, utsEnv, identity)).toBeUndefined();
-    const command = await issueCommandTicket(utsEnv, principal, 'session-relay', SESSION);
+    const expiresAt = nowSeconds() + 30;
+    const command = await issueCommandTicket(
+      utsEnv,
+      { principal, expiresAt },
+      'session-relay',
+      SESSION
+    );
     expect(
       await verifyTicket(command, utsEnv, 'session-relay', undefined, 'command')
-    ).toMatchObject({ role: 'controller' });
+    ).toMatchObject({ role: 'controller', exp: expiresAt });
     expect(
       await verifyTicket(command, utsEnv, 'session-relay', undefined, 'upgrade')
     ).toBeUndefined();

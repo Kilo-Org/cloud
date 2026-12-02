@@ -5,6 +5,9 @@ import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import { QueryClient } from '@tanstack/react-query';
 import { type TelemetryBreadcrumb, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 
+// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
+vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
+
 const httpLinkMock = vi.hoisted(() => vi.fn());
 const httpBatchLinkMock = vi.hoisted(() => vi.fn());
 const createTRPCClientMock = vi.hoisted(() => vi.fn());
@@ -73,6 +76,7 @@ vi.mock('expo-secure-store', () => ({
 
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'http://localhost:3000',
   E2E_LATENCY_MESSAGES_MS: 0,
   E2E_LATENCY_SESSION_MS: 0,
   // The secure-store read path reads this fault window; keep it closed.

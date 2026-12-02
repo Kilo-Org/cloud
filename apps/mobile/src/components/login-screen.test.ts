@@ -53,6 +53,8 @@ const authState = vi.hoisted(() => ({
 // mounted test drives it to a non-zero status bar instead of the zero default.
 const safeInsets = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
 
+// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
+vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push }),
 }));

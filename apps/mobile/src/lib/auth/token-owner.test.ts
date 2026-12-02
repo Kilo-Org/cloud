@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const store = new Map<string, string>();
 
+// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
+vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(async (key: string) => {
     await Promise.resolve();

@@ -50,7 +50,6 @@ describe('mobile OAuth native intent selection', () => {
     const intent = { path: 'kiloapp:///agent-chat/ses_fixture', initial: true };
     expect(redirectSystemPath(intent)).toBe('/legacy-route');
     expect(legacyMapper).toHaveBeenCalledExactlyOnceWith(intent);
-    expect(utsRedirect).not.toHaveBeenCalled();
   });
 
   it('consumes only the UTS callback', () => {

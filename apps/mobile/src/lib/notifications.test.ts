@@ -79,6 +79,8 @@ const mocks = vi.hoisted(() => ({
   languageResolved: 'en' as string,
 }));
 
+// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
+vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 vi.mock('react-native', () => ({
   Platform: mocks.platform,
   AppState: {

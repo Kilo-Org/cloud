@@ -6,6 +6,8 @@ const store = new Map<string, string>();
 // vi.mock is hoisted by Vitest before the real import resolves. This suite
 // exercises only the refresh rotation, so the sign-out teardown graph that
 // credentials.test.ts has to stub is never loaded here.
+// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
+vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 vi.mock('expo-secure-store', () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'WHEN_UNLOCKED_THIS_DEVICE_ONLY',
   getItemAsync: vi.fn(async (key: string) => {

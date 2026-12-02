@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   getTokenQuery: vi.fn<() => Promise<{ token: string; userId: string; expiresAt: string }>>(),
 }));
 
+// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
+vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 vi.mock('react', () => ({
   useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
 }));

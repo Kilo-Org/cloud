@@ -12,6 +12,8 @@ import {
 
 // Stub native/expo modules so pure-node Vitest can resolve the
 // module graph when importing from use-available-models.ts.
+// The legacy issuer path: the dual-accept fallback kept for sessions that have not moved.
+vi.mock('@/lib/auth/token-issuer', () => ({ MOBILE_USES_UTS: false }));
 vi.mock('expo-secure-store', () => ({}));
 vi.mock('@tanstack/react-query', () => ({}));
 vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));

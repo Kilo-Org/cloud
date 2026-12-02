@@ -332,24 +332,26 @@ describe('dispatchMaintenanceNotices', () => {
     const window = await insertWindow();
     let sends = 0;
 
-    const summary = await dispatchMaintenanceNotices(NOW, {
+    const first = await dispatchMaintenanceNotices(NOW, {
+      maxSends: 1,
       sender: {
         notice: async () => {
           sends++;
-          if (sends === 1) {
-            await db
-              .update(maintenance_windows)
-              .set({ status: 'cancelled', cancelled_at: sql`now()` })
-              .where(eq(maintenance_windows.id, window.id));
-          }
+          await db
+            .update(maintenance_windows)
+            .set({ status: 'cancelled', cancelled_at: sql`now()` })
+            .where(eq(maintenance_windows.id, window.id));
           return { sent: true as const };
         },
         cancellation: async () => ({ sent: true as const }),
       },
     });
+    const second = await dispatchMaintenanceNotices(NOW);
 
-    expect(summary.noticesSent).toBe(1);
-    expect(summary.cancellationsSent).toBe(1);
+    expect(sends).toBe(1);
+    expect(first.noticesSent).toBe(1);
+    expect(second.noticesSent).toBe(0);
+    expect(second.cancellationsSent).toBe(1);
     const notices = await notificationRows(window.id, 'notice');
     expect(notices).toHaveLength(1);
     const cancellations = await notificationRows(window.id, 'cancellation');

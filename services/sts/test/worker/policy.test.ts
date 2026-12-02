@@ -1640,11 +1640,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
-    'ai-attribution:admin.read': 'receiver contract only; the Web grant is separate',
-    'ai-attribution:admin.write': 'receiver contract only; the Web grant is separate',
     'session-ingest:account-erasure.delete-leaf': 'dormant receiver; the Web grant is separate',
-    'web:security-notifications.dispatch':
-      'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
     'web:bot-token.benchmark.mint': 'benchmark Web mint; grant requires rollout approval',
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',

@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the reconnect entry shares the mounted account settings fixtures */
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { AccountSettingsScreen } from '@/components/account-settings-screen';
@@ -110,9 +110,9 @@ vi.mock('@/lib/trpc', () => ({
   }),
 }));
 
-let view: Awaited<ReturnType<typeof renderWithProviders>> | undefined = undefined;
 async function mountAccount(settingsTarget?: string): Promise<ReactTestRenderer> {
-  view = await renderWithProviders(<AccountSettingsScreen settingsTarget={settingsTarget} />);
+  const view = await renderWithProviders(<AccountSettingsScreen settingsTarget={settingsTarget} />);
+  onTestFinished(view.unmount);
   await act(async () => {
     await vi.dynamicImportSettled();
   });

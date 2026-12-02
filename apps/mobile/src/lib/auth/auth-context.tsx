@@ -177,6 +177,8 @@ function readUserIdFromToken(token: string): string | null {
   }
 }
 
+type SignOut = (ended?: boolean, cause?: AuthSignOutCause, epoch?: number) => Promise<void>;
+
 type AuthContextValue = {
   token: string | undefined;
   utsUserId: string | undefined;
@@ -200,7 +202,7 @@ type AuthContextValue = {
   signIn: (token: string, refreshToken?: string, expiresIn?: number) => Promise<void>;
   signInWithUts: (signal: AbortSignal) => Promise<void>;
   reconnectWithUts: (signal: AbortSignal) => Promise<void>;
-  signOut: (ended?: boolean, cause?: AuthSignOutCause, expectedEpoch?: number) => Promise<void>;
+  signOut: SignOut;
 };
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -759,8 +761,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     }
   }, []);
 
-  const signOut = useCallback(
-    async (ended = false, cause: AuthSignOutCause = 'user', expectedEpoch?: number) => {
+  const signOut = useCallback<SignOut>(async (ended = false, cause = 'user', epoch) => {
       // The ENTIRE sign-out body runs inside the FIFO auth-transition queue.
       // Dedupe inside the queued run, not at enqueue: a sign-out queued behind
       // an in-flight sign-out (or after a completed teardown) no-ops, so
@@ -768,7 +769,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       await chainSave('auth-transition', async () => {
         if (
           isSignedOutReference.current ||
-          (expectedEpoch !== undefined && !isCurrentAuthEpoch(expectedEpoch))
+          (epoch !== undefined && !isCurrentAuthEpoch(epoch))
         ) {
           return;
         }
@@ -970,9 +971,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           }
         }
       });
-    },
-    []
-  );
+  }, []);
 
   // Unauthorized handler: try refresh first, sign out only on a refused 401.
   // A transient failure (network error, 5xx) keeps the active token.

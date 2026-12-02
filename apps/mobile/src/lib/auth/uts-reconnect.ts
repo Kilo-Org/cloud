@@ -1,6 +1,6 @@
 import { CONTROL_PLANE_DEADLINE_MS, withDeadline } from '@kilocode/event-service';
 import { type MobileRouter } from '@kilocode/trpc/mobile';
-import { createTRPCClient, httpLink } from '@trpc/client';
+import { createTRPCClient, httpLink, type TRPCClient } from '@trpc/client';
 import { fetch } from 'expo/fetch';
 import { z } from 'zod';
 
@@ -10,7 +10,7 @@ import { PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
 import { type MobileUtsSession } from './uts-session';
 
-const userIdSchema = z.string().min(1);
+const profileSchema = z.object({ id: z.string().min(1) });
 const requestUrlSchema = z.string();
 const requestBodySchema = z.string().optional();
 
@@ -24,26 +24,31 @@ function accountClient(origin: string, token: string) {
         methodOverride: 'POST',
         headers: () => buildAuthHeaders(token),
         fetch: async (input, init) => {
-          const response = await withDeadline(
-            CONTROL_PLANE_DEADLINE_MS,
-            async signal => {
-              const result = await fetch(requestUrlSchema.parse(input), {
-                method: init?.method,
-                headers: init?.headers,
-                body: requestBodySchema.parse(init?.body),
-                credentials: 'omit',
-                redirect: 'error',
-                signal,
-              });
-              return result;
-            },
-            init?.signal ?? undefined
-          );
+          const response = await fetch(requestUrlSchema.parse(input), {
+            method: init?.method,
+            headers: init?.headers,
+            body: requestBodySchema.parse(init?.body),
+            credentials: 'omit',
+            redirect: 'error',
+            signal: init?.signal ?? undefined,
+          });
           return response;
         },
       }),
     ],
   });
+}
+
+async function verifiedUserId(client: TRPCClient<MobileRouter>, signal: AbortSignal): Promise<string> {
+  const profile = await withDeadline(
+    CONTROL_PLANE_DEADLINE_MS,
+    async requestSignal => {
+      const result = await client.user.getMe.query(undefined, { signal: requestSignal });
+      return result;
+    },
+    signal
+  );
+  return profileSchema.parse(profile).id;
 }
 
 export async function verifyReconnectAccount(
@@ -57,19 +62,22 @@ export async function verifyReconnectAccount(
   }
   const incumbent = accountClient(API_BASE_URL, incumbentToken);
   const managed = accountClient(WEB_BASE_URL, profileToken.value);
-  const [existing, next] = await Promise.all([
-    incumbent.user.getMe.query(undefined, { signal }),
-    managed.user.getMe.query(undefined, { signal }),
+  const [userId, candidateUserId] = await Promise.all([
+    verifiedUserId(incumbent, signal),
+    verifiedUserId(managed, signal),
   ]);
-  const userId = userIdSchema.parse(existing.id);
-  if (next.id !== candidate.subject.userId) {
+  if (candidateUserId !== candidate.subject.userId) {
     throw new MobileUtsError('invalid_response');
   }
-  if (userId !== next.id) {
+  if (userId !== candidateUserId) {
     throw new MobileUtsError('account_mismatch');
   }
   return {
     userId,
-    revokeIncumbent: () => incumbent.user.revokeCurrentDeviceSession.mutate(),
+    async revokeIncumbent(this: void) {
+      await withDeadline(CONTROL_PLANE_DEADLINE_MS, async signal => {
+        await incumbent.user.revokeCurrentDeviceSession.mutate(undefined, { signal });
+      });
+    },
   };
 }

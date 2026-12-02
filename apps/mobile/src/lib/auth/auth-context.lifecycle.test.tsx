@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type * as AuthContextModule from './auth-context';
 import type * as ContextScopeModule from '../context-scope';
 import type * as TokenOwnerModule from './token-owner';
+import type * as UtsLoginModule from './uts-login';
 import type * as UtsProtocolModule from './uts-protocol';
 import {
   ATTEST_KEY_ID_KEY,
@@ -26,6 +27,19 @@ vi.mock('./uts-protocol', async importOriginal => {
   const actual = await importOriginal<typeof UtsProtocolModule>();
   return { ...actual, requestUtsTokens: uts.renew, revokeMobileGrant: uts.revoke };
 });
+
+const fixtureAttestation = vi.hoisted(() => vi.fn().mockResolvedValue('other'));
+vi.mock('./admission', () => ({ hasAttestationCapability: () => true }));
+vi.mock('./uts-attestation', () => ({ addUtsAttestation: fixtureAttestation }));
+vi.mock('./uts-browser', () => ({
+  openMobileUtsBrowser: vi.fn().mockResolvedValue({ kind: 'code', code: 'fixture-code' }),
+}));
+vi.mock('./uts-dpop', () => ({
+  createDpopKey: vi.fn().mockResolvedValue('a'.repeat(64)),
+  dpopThumbprint: vi.fn().mockResolvedValue('fixture-thumbprint'),
+  randomOAuthValue: vi.fn().mockResolvedValue('fixture-oauth-value'),
+  sha256Base64url: vi.fn().mockResolvedValue('fixture-challenge'),
+}));
 
 const identityWire = vi.hoisted(() => vi.fn<(url: string, init?: RequestInit) => Promise<Response>>());
 vi.mock('expo/fetch', () => ({ fetch: identityWire }));
@@ -4090,13 +4104,14 @@ describe('guided same-account reconnect', () => {
     const mounted = await mountAndGetContext();
     onTestFinished(mounted.unmount);
     const { MobileUtsError } = await import('./uts-error');
-    uts.authorize
-      .mockResolvedValueOnce(null)
-      .mockRejectedValueOnce(new MobileUtsError('attestation_required'));
+    const actual = await vi.importActual<typeof UtsLoginModule>('./uts-login');
+    uts.authorize.mockResolvedValueOnce(null).mockImplementationOnce(actual.authorizeMobile);
+    uts.renew.mockRejectedValueOnce(new MobileUtsError('attestation_required'));
     await mounted.ctx.reconnectWithUts(new AbortController().signal);
     await expect(mounted.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({
       code: 'attestation_required',
     });
+    expect(fixtureAttestation).toHaveBeenCalledWith(expect.any(URLSearchParams), 'fixture-code');
     expect(mounted.getCtx()).toMatchObject({ token: incumbentToken, utsUserId: undefined });
     expect(storage.writes()).toBe(0);
     expect(uts.revoke).not.toHaveBeenCalled();

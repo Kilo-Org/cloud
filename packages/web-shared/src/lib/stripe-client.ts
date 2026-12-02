@@ -191,8 +191,6 @@ type OrganizationConstrainedMetdata = {
     organizationId: string;
     /** The root organization of the family this organization pays through. */
     rootOrganizationId?: string;
-    /** The root organization's SSO domain, when it has one. */
-    ssoDomain?: string;
   };
 };
 

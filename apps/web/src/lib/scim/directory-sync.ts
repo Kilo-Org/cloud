@@ -54,6 +54,7 @@ import type { OrganizationAuthorityEffect } from '@kilocode/web-shared/lib/uts-b
 import { and, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm';
 
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
+import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
   invalidateMemberSessionAccess,
   removeUserFromOrganization,
@@ -553,6 +554,8 @@ export async function upsertDirectorySubOrganization(
         `No live sub-organization is bound to directory group ${directoryGroupId}`
       );
     }
+    // A rebind can move the child to a different family root; best-effort, the backfill repairs it.
+    await syncOrganizationStripeRootMetadata(existing.id);
     return { id: existing.id, created: false };
   }
 

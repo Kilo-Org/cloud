@@ -35,8 +35,9 @@ beforeEach(() => {
 });
 
 function lastRequestBody(): Record<string, unknown> {
-  const init = mockFetch.mock.calls[0]?.[1];
-  return JSON.parse(String(init?.body)) as Record<string, unknown>;
+  const body = mockFetch.mock.calls[0]?.[1]?.body;
+  if (typeof body !== 'string') throw new Error('expected a string request body');
+  return JSON.parse(body) as Record<string, unknown>;
 }
 
 async function childOfParent(facts: { ssoDomain?: string; freeTrialEndAt?: string }) {
@@ -78,7 +79,7 @@ describe('decideCheckoutCharge', () => {
     expect(lastRequestBody()).toMatchObject({
       requestId: 'checkout:r',
       accountId: `org:${parent.id}`,
-      trustedEnterprise: true,
+      trustedOrganization: true,
     });
   });
 
@@ -94,7 +95,7 @@ describe('decideCheckoutCharge', () => {
 
     expect(lastRequestBody()).toMatchObject({
       accountId: `org:${parent.id}`,
-      trustedEnterprise: false,
+      trustedOrganization: false,
     });
   });
 
@@ -108,6 +109,6 @@ describe('decideCheckoutCharge', () => {
     });
 
     expect(lastRequestBody()).toMatchObject({ accountId: `user:${person.id}` });
-    expect(lastRequestBody()).not.toHaveProperty('trustedEnterprise');
+    expect(lastRequestBody()).not.toHaveProperty('trustedOrganization');
   });
 });

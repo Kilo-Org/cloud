@@ -44,6 +44,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => (
 // mirrors `src/routers/organizations/organization-creation.test.ts:19`.
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn().mockResolvedValue('cus_test_scim_org'),
+  syncOrganizationStripeRootMetadata: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
@@ -79,6 +80,7 @@ const verifiedDomains = jest.requireMock<{
 
 const organizationBilling = jest.requireMock<{
   getOrCreateStripeCustomerIdForOrganization: jest.Mock;
+  syncOrganizationStripeRootMetadata: jest.Mock;
 }>('@/lib/organizations/organization-billing');
 
 import {
@@ -126,6 +128,7 @@ beforeEach(() => {
   verifiedDomains.listVerifiedDomains.mockReset();
   verifiedDomains.listVerifiedDomains.mockResolvedValue([]);
   organizationBilling.getOrCreateStripeCustomerIdForOrganization.mockClear();
+  organizationBilling.syncOrganizationStripeRootMetadata.mockClear();
   jest.mocked(createAnthropicUserProfile).mockReset();
 });
 
@@ -577,6 +580,7 @@ describe('upsertDirectorySubOrganization', () => {
 
     expect(renamed.id).toBe(first);
     expect(renamed.created).toBe(false);
+    expect(organizationBilling.syncOrganizationStripeRootMetadata).toHaveBeenCalledWith(first);
 
     const [child] = await db.select().from(organizations).where(eq(organizations.id, first));
     expect(child.name).toBe(`kilo-admins-${suffix}`);

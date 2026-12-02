@@ -1178,6 +1178,9 @@ export async function createOrganizationKiloPassCheckout(input: {
   const cadence = intervalToCadence(seatItem.price.recurring?.interval);
   const paidSeats = seatItem.quantity ?? 0;
   const period = periodForItem(seatItem);
+  // Read before any durable side effect: a failed read must not leave a staged fee item or an
+  // agreement that blocks the retry.
+  const trustMetadata = await getOrganizationPaymentTrustMetadata(input.organizationId);
 
   // Persist agreement and allocation intent before Stripe changes the subscription.
   const pending = await createPendingAgreement({
@@ -1231,7 +1234,6 @@ export async function createOrganizationKiloPassCheckout(input: {
     prepared,
     stripe: input.serviceFee?.stripe,
   });
-  const trustMetadata = await getOrganizationPaymentTrustMetadata(input.organizationId);
   let updated: Stripe.Subscription;
   try {
     updated = await stripe.subscriptions.update(subscription.id, {

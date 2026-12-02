@@ -11,6 +11,10 @@ import {
   type OrganizationUserLimitType,
 } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/db/schema-types';
+import {
+  ORGANIZATION_TRIAL_DURATION_DAYS,
+  PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
+} from '@kilocode/organization-entitlement';
 import { and, eq, inArray, isNull, not, sql } from 'drizzle-orm';
 import {
   activeOrganizationJoinCondition,
@@ -68,7 +72,7 @@ export function accountBalanceMicrodollars(account: {
  * The organization a bouncer report identifies as the payer, with the totals bouncer judges: the
  * root of the organization family (the parent when the organization has one, else the organization
  * itself), the sums over that root together with its child organizations, and the root facts that
- * tell an established paying enterprise from a trial. Organizations nest one level deep, so a child
+ * tell an established paying organization from a trial. Organizations nest one level deep, so a child
  * is never itself a root of another family.
  */
 export type OrganizationPayerFamily = {
@@ -84,11 +88,12 @@ export type OrganizationPayerFamily = {
   /** Sum of `total_microdollars_acquired` over the root and its children. */
   payerTotalMicrodollarsAcquired: number;
   /**
-   * Whether the family is an established paying enterprise: the root has left its trial, and the
-   * family has paid for credits or seats or proved its domain with SSO. Bouncer uses it to tell a
-   * sub-organization sharing its parent's card apart from card sharing.
+   * Whether the family is an established paying organization: the root has left its trial (a paid
+   * seat ends the trial), and the family has paid for credits or seats or proved its domain with
+   * SSO. Bouncer uses it to tell a sub-organization sharing its parent's card apart from card
+   * sharing.
    */
-  payerTrustedEnterprise: boolean;
+  payerTrustedOrganization: boolean;
 };
 
 // One row per organization holding its family root and the family's totals. It is correlated on the
@@ -100,34 +105,51 @@ const organizationFamily = sql`(
     root.free_trial_end_at as root_free_trial_end_at,
     root.sso_domain as root_sso_domain,
     coalesce(sum(member.microdollars_used), 0) as microdollars_used,
-    coalesce(sum(member.total_microdollars_acquired), 0) as total_microdollars_acquired,
-    exists (
-      select 1
-      from ${credit_transactions} paid
-      where paid.organization_id in (
-          select family_member.id
-          from organizations family_member
-          where family_member.id = root.id
-            or family_member.parent_organization_id = root.id
-        )
-        and paid.is_free = false
-        and paid.amount_microdollars > 0
-    ) or exists (
-      select 1
-      from ${organization_seats_purchases} seat
-      where seat.organization_id in (
-        select family_member.id
-        from organizations family_member
-        where family_member.id = root.id
-          or family_member.parent_organization_id = root.id
-      )
-    ) as has_paid
+    coalesce(sum(member.total_microdollars_acquired), 0) as total_microdollars_acquired
   from organizations root
   join organizations member
     on member.id = root.id or member.parent_organization_id = root.id
   where root.id = coalesce(${organizations.parent_organization_id}, ${organizations.id})
   group by root.id
 ) as organization_family`;
+
+// The root and its children, for paid evidence the trust predicate reads only when it must.
+const organizationFamilyMemberIds = sql`(
+  select family_member.id
+  from ${organizations} family_member
+  where family_member.id = organization_family.root_organization_id
+    or family_member.parent_organization_id = organization_family.root_organization_id
+)`;
+
+const paidOrganizationSeatStatuses = sql.join(
+  PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES.map(status => sql`${status}`),
+  sql`, `
+);
+
+// A seat row is payment evidence only when Stripe charged it: failed, incomplete, disputed and
+// 100%-discount rows carry no amount, and only the paid statuses mean the subscription is live.
+const organizationFamilyHasPaidSeat = sql`exists (
+  select 1
+  from ${organization_seats_purchases} seat
+  where seat.organization_id in ${organizationFamilyMemberIds}
+    and seat.amount_usd > 0
+    and seat.subscription_status in (${paidOrganizationSeatStatuses})
+)`;
+
+const organizationFamilyHasPaidCredits = sql`exists (
+  select 1
+  from ${credit_transactions} paid
+  where paid.organization_id in ${organizationFamilyMemberIds}
+    and paid.is_free = false
+    and paid.amount_microdollars > 0
+)`;
+
+// `getOrganizationTrialEndDate` reads an unset trial end as the creation time plus the standard
+// trial length.
+const organizationFamilyTrialEnded = sql`coalesce(
+  organization_family.root_free_trial_end_at,
+  organization_family.root_created_at + ${ORGANIZATION_TRIAL_DURATION_DAYS} * interval '1 day'
+) <= now()`;
 
 const organizationPayerFamily = {
   payerRootOrganizationId: sql<string>`organization_family.root_organization_id`,
@@ -137,15 +159,17 @@ const organizationPayerFamily = {
   payerMicrodollarsUsed: sql<number>`organization_family.microdollars_used`.mapWith(Number),
   payerTotalMicrodollarsAcquired:
     sql<number>`organization_family.total_microdollars_acquired`.mapWith(Number),
-  payerTrustedEnterprise: sql<boolean>`(
-    (
-      organization_family.root_free_trial_end_at is null
-      or organization_family.root_free_trial_end_at <= now()
-    )
-    and (
-      organization_family.has_paid
-      or organization_family.root_sso_domain is not null
-    )
+  // Ordered so the hot path reads only what decides: a trial root needs the paid-seat bypass alone,
+  // a past-trial SSO root needs no paid evidence, and only a past-trial non-SSO root checks both.
+  payerTrustedOrganization: sql<boolean>`(
+    case
+      when ${organizationFamilyTrialEnded} then
+        case
+          when organization_family.root_sso_domain is not null then true
+          else ${organizationFamilyHasPaidSeat} or ${organizationFamilyHasPaidCredits}
+        end
+      else ${organizationFamilyHasPaidSeat}
+    end
   )`,
 };
 

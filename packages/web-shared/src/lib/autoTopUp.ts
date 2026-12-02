@@ -21,6 +21,7 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { randomUUID } from 'crypto';
 import { reportChargeAttempted } from '@kilocode/web-shared/lib/bouncer/credit-events';
+import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import { sendAutoTopUpFailedEmail } from '@kilocode/web-shared/lib/email';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
@@ -351,6 +352,13 @@ async function performAutoTopUpForEntity(
         ? entity.user.id
         : (config.created_by_user_id ?? SYSTEM_AUTO_TOP_UP_USER_ID);
     const bouncerOrgId = entity.type === 'organization' ? entity.organization.id : undefined;
+    // The off-session invoice is the most frequent organization charge, so its metadata names the
+    // family root too. A failed read leaves the field out rather than failing the top-up.
+    const rootOrganizationId =
+      entity.type === 'organization'
+        ? ((await findOrganizationPayerFamily(db, entity.organization.id).catch(() => null))
+            ?.payerRootOrganizationId ?? entity.organization.id)
+        : undefined;
     // Read before the charge's try: a failed secret read is not a declined card, so it must not
     // disable the entity's auto top-up.
     const client = await getStripeClient();
@@ -361,7 +369,12 @@ async function performAutoTopUpForEntity(
       const invoiceMetadata: Record<string, string> =
         entity.type === 'user'
           ? { type: 'auto-topup', kiloUserId: entity.user.id, traceId }
-          : { type: 'org-auto-topup', organizationId: entity.organization.id, traceId };
+          : {
+              type: 'org-auto-topup',
+              organizationId: entity.organization.id,
+              rootOrganizationId: rootOrganizationId ?? entity.organization.id,
+              traceId,
+            };
       invoiceMetadata.paid_credit_policy = getPaidCreditTerms('stripe', new Date());
 
       const flow = entity.type === 'user' ? 'personal_auto_top_up' : 'organization_auto_top_up';

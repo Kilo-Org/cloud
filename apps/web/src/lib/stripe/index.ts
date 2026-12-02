@@ -236,8 +236,8 @@ function stripeReferenceId(reference: StripeReference): string | undefined {
 type BouncerCreditOwner = {
   userId: string;
   orgId: string | null;
-  /** The organization family's established-enterprise answer; absent for a personal payer. */
-  trustedEnterprise?: boolean;
+  /** The organization family's established-organization answer; absent for a personal payer. */
+  trustedOrganization?: boolean;
 };
 
 /**
@@ -267,7 +267,7 @@ async function resolveBouncerCreditOwner(params: {
     return {
       userId: actorUserId,
       orgId: family?.payerRootOrganizationId ?? params.organizationId,
-      trustedEnterprise: family?.payerTrustedEnterprise,
+      trustedOrganization: family?.payerTrustedOrganization,
     };
   }
   if (params.kiloUserId) {
@@ -287,7 +287,7 @@ async function resolveBouncerCreditOwner(params: {
   return {
     userId: organization.created_by_kilo_user_id,
     orgId: family?.payerRootOrganizationId ?? organization.id,
-    trustedEnterprise: family?.payerTrustedEnterprise,
+    trustedOrganization: family?.payerTrustedOrganization,
   };
 }
 
@@ -472,7 +472,7 @@ async function enforceDeclinedChargeStanding(params: {
       requestId: params.requestId,
       accountId: bouncerAccountId(params.payer.userId, params.payer.orgId),
       userId: params.payer.userId,
-      trustedEnterprise: params.payer.trustedEnterprise,
+      trustedOrganization: params.payer.trustedOrganization,
     });
     if (!verdict?.enforced) return;
     await expireOpenCheckoutSessionsForDeclinedCharge({
@@ -614,8 +614,6 @@ export type StripeTopupMetadata = {
   organizationId?: Organization['id'] | null;
   /** The root organization of the payer's family, for an organization purchase. */
   rootOrganizationId?: Organization['id'];
-  /** The root organization's SSO domain, when it has one. */
-  ssoDomain?: string;
   amountCents?: string;
   paid_credit_policy?: string;
   serviceFeeAssessmentKey?: string;

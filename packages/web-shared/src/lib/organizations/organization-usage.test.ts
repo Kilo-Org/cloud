@@ -1524,9 +1524,10 @@ describe('microdollars_used tracking', () => {
 
     // A child whose parent's trial end, paid purchases and SSO domain decide the family's trust.
     async function familyChildOfParent(facts: {
-      freeTrialEndAt: string;
+      freeTrialEndAt: string | null;
+      createdAt?: string;
       paidMicrodollars?: number;
-      paidSeats?: boolean;
+      paidSeat?: { amountUsd: number; status: 'active' | 'trialing' | 'incomplete' };
       ssoDomain?: string;
     }) {
       const owner = await insertTestUser();
@@ -1537,6 +1538,7 @@ describe('microdollars_used tracking', () => {
         .update(organizations)
         .set({
           free_trial_end_at: facts.freeTrialEndAt,
+          ...(facts.createdAt ? { created_at: facts.createdAt } : {}),
           ...(facts.ssoDomain ? { sso_domain: facts.ssoDomain } : {}),
         })
         .where(eq(organizations.id, parent.id));
@@ -1553,12 +1555,13 @@ describe('microdollars_used tracking', () => {
           description: 'Organization top-up',
         });
       }
-      if (facts.paidSeats) {
+      if (facts.paidSeat) {
         await db.insert(organization_seats_purchases).values({
           organization_id: parent.id,
           subscription_stripe_id: `sub_${crypto.randomUUID()}`,
           seat_count: 3,
-          amount_usd: 180,
+          amount_usd: facts.paidSeat.amountUsd,
+          subscription_status: facts.paidSeat.status,
           starts_at: TRIAL_ENDED,
           expires_at: TRIAL_RUNNING,
         });
@@ -1577,19 +1580,69 @@ describe('microdollars_used tracking', () => {
 
       expect(result.payer?.bouncer).toMatchObject({
         rootOrganizationId: parent.id,
-        trustedEnterprise: true,
+        trustedOrganization: true,
       });
     });
 
     test('trusts a sub-organization of a parent that paid for seats', async () => {
       const { member, child } = await familyChildOfParent({
         freeTrialEndAt: TRIAL_ENDED,
-        paidSeats: true,
+        paidSeat: { amountUsd: 180, status: 'active' },
       });
 
       const result = await getBalanceForOrganizationUser(child.id, member.id);
 
-      expect(result.payer?.bouncer?.trustedEnterprise).toBe(true);
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(true);
+    });
+
+    test('trusts a parent that bought seats during its trial', async () => {
+      const { member, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_RUNNING,
+        paidSeat: { amountUsd: 180, status: 'trialing' },
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(true);
+    });
+
+    test.each([
+      ['no charge', { amountUsd: 0, status: 'active' }],
+      ['an unpaid subscription', { amountUsd: 180, status: 'incomplete' }],
+    ] as const)('does not count a seat row with %s as payment', async (_name, paidSeat) => {
+      const { member, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_ENDED,
+        paidSeat: { ...paidSeat },
+      });
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(false);
+    });
+
+    test('reads an unset trial end as the standard trial length from creation', async () => {
+      const expired = await familyChildOfParent({
+        freeTrialEndAt: null,
+        createdAt: TRIAL_ENDED,
+        paidMicrodollars: 100_000,
+      });
+      const running = await familyChildOfParent({
+        freeTrialEndAt: null,
+        createdAt: new Date().toISOString(),
+        paidMicrodollars: 100_000,
+      });
+
+      const expiredResult = await getBalanceForOrganizationUser(
+        expired.child.id,
+        expired.member.id
+      );
+      const runningResult = await getBalanceForOrganizationUser(
+        running.child.id,
+        running.member.id
+      );
+
+      expect(expiredResult.payer?.bouncer?.trustedOrganization).toBe(true);
+      expect(runningResult.payer?.bouncer?.trustedOrganization).toBe(false);
     });
 
     test('trusts a parent that proved its domain with SSO without paid purchases', async () => {
@@ -1600,7 +1653,7 @@ describe('microdollars_used tracking', () => {
 
       const result = await getBalanceForOrganizationUser(child.id, member.id);
 
-      expect(result.payer?.bouncer?.trustedEnterprise).toBe(true);
+      expect(result.payer?.bouncer?.trustedOrganization).toBe(true);
     });
 
     test.each([
@@ -1616,7 +1669,7 @@ describe('microdollars_used tracking', () => {
 
       expect(result.payer?.bouncer).toMatchObject({
         rootOrganizationId: parent.id,
-        trustedEnterprise: false,
+        trustedOrganization: false,
       });
     });
 

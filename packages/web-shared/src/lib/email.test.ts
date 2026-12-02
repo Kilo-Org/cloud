@@ -715,7 +715,8 @@ describe('maintenance notice email', () => {
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).toContain('Cloud &lt;b&gt;Agents&lt;/b&gt;');
     expect(html).toContain('Line one<br />Line two');
-    expect(html).toContain('UTC');
+    expect(html).toMatch(/Dec 3, 2026, 12:00\sPM UTC/);
+    expect(html).toMatch(/Dec 3, 2026, 2:00\sPM UTC/);
     expect(html).toContain('Database upgrade');
   });
 });

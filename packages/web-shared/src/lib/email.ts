@@ -210,7 +210,7 @@ const maintenanceWindowInstantFormat: Intl.DateTimeFormatOptions = {
 export function formatMaintenanceWindowInstant(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return `${date.toLocaleString(undefined, maintenanceWindowInstantFormat)} UTC`;
+  return `${date.toLocaleString('en-US', maintenanceWindowInstantFormat)} UTC`;
 }
 
 export function buildMaintenanceAffectedServicesSection(services: readonly string[]): RawHtml {

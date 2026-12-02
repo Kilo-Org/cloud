@@ -1533,17 +1533,14 @@ async function resolveKiloApiBearer(
   // An org-bound invoke token acts only in its own tenant: a procedure whose own input names
   // another organization is refused before any database read. A personal token keeps the
   // procedure's live membership check.
-  const requestOrganizationId =
-    uts.requestOrganizationId === undefined
-      ? null
-      : canonicalOrganizationId(uts.requestOrganizationId);
-  if (
-    mcpCall &&
-    signedOrganizationId !== null &&
-    requestOrganizationId !== null &&
-    signedOrganizationId !== requestOrganizationId
-  ) {
-    return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
+  if (mcpCall && signedOrganizationId !== null) {
+    const requestOrganizationId = await uts.readRequestOrganizationId?.();
+    if (
+      requestOrganizationId !== undefined &&
+      canonicalOrganizationId(requestOrganizationId) !== signedOrganizationId
+    ) {
+      return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
+    }
   }
   const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
   if (

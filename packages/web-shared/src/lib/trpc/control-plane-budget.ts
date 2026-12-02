@@ -49,7 +49,7 @@ const TRPC_HTTP_PREFIX = '/api/trpc/';
  */
 export type ControlPlaneRequestInfo = {
   type?: ProcedureType | 'unknown';
-  calls?: ReadonlyArray<{ path: string; input?: unknown }>;
+  calls?: ReadonlyArray<{ path: string; getRawInput?: () => Promise<unknown> }>;
   url?: URL | null;
   /** tRPC's own flag: true for a batch request, even one with a single call. */
   isBatchCall?: boolean;

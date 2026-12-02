@@ -34,7 +34,7 @@ const single = (
   method: type === 'query' ? 'GET' : 'POST',
   isBatchCall: false,
   methodOverride: null,
-  calls: [{ path, ...(input === undefined ? {} : { input }) }],
+  calls: [{ path, ...(input === undefined ? {} : { getRawInput: async () => input }) }],
   ...overrides,
 });
 
@@ -66,9 +66,11 @@ describe('kiloApiUtsProcedurePolicy', () => {
   });
 
   test('one ordinary mutation takes the target-bound call scope', () => {
-    expect(
-      kiloApiUtsProcedurePolicy(single('mutation', 'agentProfiles.create', { name: 'x' }))
-    ).toEqual({ scope: KILO_API_MCP_CALL_SCOPE, target: 'agentProfiles.create', requiresSession: true });
+    expect(kiloApiUtsProcedurePolicy(single('mutation', 'agentProfiles.create'))).toEqual({
+      scope: KILO_API_MCP_CALL_SCOPE,
+      target: 'agentProfiles.create',
+      requiresSession: true,
+    });
   });
 
   test.each([
@@ -130,7 +132,11 @@ describe('kiloApiUtsProcedurePolicy', () => {
 
   test('a call token prefers its target even for a listed procedure', () => {
     expect(
-      kiloApiUtsProcedurePolicy(single('query', 'user.getMe'), KILO_API_INVOKE_PROCEDURES, KILO_API_MCP_CALL_SCOPE)
+      kiloApiUtsProcedurePolicy(
+        single('query', 'user.getMe'),
+        KILO_API_INVOKE_PROCEDURES,
+        KILO_API_MCP_CALL_SCOPE
+      )
     ).toEqual({ scope: KILO_API_MCP_CALL_SCOPE, target: 'user.getMe', requiresSession: true });
   });
 
@@ -146,12 +152,12 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ).toEqual({ scope: KILO_API_UTS_SCOPES.profileRead });
   });
 
-  test('the procedure input organization is the policy tenant', () => {
-    expect(
-      kiloApiUtsProcedurePolicy(
-        single('mutation', 'agentProfiles.create', { organizationId: 'org-1', name: 'x' })
-      )
-    ).toMatchObject({ scope: KILO_API_MCP_CALL_SCOPE, requestOrganizationId: 'org-1' });
+  test('the procedure input organization is the policy tenant', async () => {
+    const policy = kiloApiUtsProcedurePolicy(
+      single('mutation', 'agentProfiles.create', { organizationId: 'org-1', name: 'x' })
+    );
+    if (policy === undefined || 'refusal' in policy) throw new Error('call policy not admitted');
+    await expect(policy.readRequestOrganizationId?.()).resolves.toBe('org-1');
   });
 
   test.each([

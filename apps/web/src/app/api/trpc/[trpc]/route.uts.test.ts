@@ -545,10 +545,11 @@ describe('/api/trpc with an MCP invoke token', () => {
   }
 
   test('one ordinary query answers its signed target', async () => {
-    const response = await getSingle('models.list', await invokeToken(await insertTestUser(), 'models.list'));
+    const user = await insertTestUser();
+    const response = await getSingle('user.getMe', await invokeToken(user, 'user.getMe'));
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({ result: { data: expect.any(Array) } });
+    await expect(response.json()).resolves.toMatchObject({ result: { data: { id: user.id } } });
   });
 
   test('one ordinary mutation answers its signed target', async () => {

@@ -53,14 +53,16 @@ const KILO_API_UTS_CLIENT_ENFORCED_SCOPES: ReadonlySet<KiloApiUtsScope> = new Se
 type ProcedureKind = 'query' | 'mutation';
 type ProcedureEntries = Record<string, { _def?: { type?: unknown } }>;
 
-/** The authoritative kind of every router leaf, read once from the live router. */
+/** The kind of every invokable router leaf, read once from the live router. */
 function routerProcedureKinds(router: { _def?: unknown }): ReadonlyMap<string, ProcedureKind> {
   const kinds = new Map<string, ProcedureKind>();
   const procedures = (router._def as { procedures?: ProcedureEntries } | undefined)?.procedures;
   if (procedures === undefined) return kinds;
   for (const [path, entry] of Object.entries(procedures)) {
     const type = entry?._def?.type;
-    if (type === 'query' || type === 'mutation') kinds.set(path, type);
+    if ((type === 'query' || type === 'mutation') && isInvokableProcedurePath(path)) {
+      kinds.set(path, type);
+    }
   }
   return kinds;
 }
@@ -128,7 +130,6 @@ function invokeTarget(
   if (kind !== 'query' && kind !== 'mutation') return null;
   if (procedures.get(path) !== kind) return null;
   if (info.method !== undefined && info.method !== (kind === 'query' ? 'GET' : 'POST')) return null;
-  if (!isInvokableProcedurePath(path)) return null;
   return path;
 }
 
@@ -179,13 +180,14 @@ export function kiloApiUtsProcedurePolicy(
   }
   if (scope === undefined) return undefined;
   if (scope === KILO_API_MCP_CALL_SCOPE) {
-    const requestOrganizationId =
-      calls.length === 1 && calls[0] !== undefined ? inputOrganizationId(calls[0].input) : undefined;
+    const getRawInput = calls[0]?.getRawInput;
     return {
       scope,
       target: singleInvokeTarget ?? '',
       requiresSession: true,
-      ...(requestOrganizationId !== undefined && { requestOrganizationId }),
+      ...(getRawInput !== undefined && {
+        readRequestOrganizationId: async () => inputOrganizationId(await getRawInput()),
+      }),
     };
   }
   if (scope === KILO_API_MCP_READ_SCOPE) return { scope, requiresSession: true };

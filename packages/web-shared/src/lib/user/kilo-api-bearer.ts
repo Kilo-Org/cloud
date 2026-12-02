@@ -122,11 +122,12 @@ export type KiloApiUtsRoute = {
    */
   target?: string;
   /**
-   * The organization the procedure's own input names, read by the policy from the single call.
+   * Read the organization from the procedure's own input, after verifying the bearer.
+   * This uses the adapter's cached raw input, which context creation has not yet read.
    * An org-bound MCP call token must name the same organization; a personal one keeps its live
    * per-procedure membership check. Never passed to the verifier as the route organization.
    */
-  requestOrganizationId?: string;
+  readRequestOrganizationId?: () => Promise<string | undefined>;
   /**
    * The client ids this receiver admits, enforced here after the UTS verification. The shared
    * verifier must not enforce a registry client list itself: the Gateway applies its own CI

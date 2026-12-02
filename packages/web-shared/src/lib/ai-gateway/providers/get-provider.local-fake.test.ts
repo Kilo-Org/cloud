@@ -580,7 +580,7 @@ describe('getProvider ChatGPT connection routing order', () => {
     expect(result).toEqual({
       kind: 'delegated-billing-unsupported-api-kind',
       message: expect.stringContaining(
-        'it serves them only through the Responses API (/responses). This request used the Chat Completions API (/chat/completions), so it was refused rather than billed to Kilo credits.'
+        'it serves them only through the Responses API (/responses). This request used the Chat Completions API (/chat/completions), so it was refused rather than run on Kilo credits.'
       ),
     });
     expect(shouldRouteToVercel).not.toHaveBeenCalled();

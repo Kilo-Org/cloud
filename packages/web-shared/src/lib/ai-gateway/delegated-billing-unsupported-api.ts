@@ -32,5 +32,5 @@ export function delegatedBillingUnsupportedApiMessage(params: {
   manage: string;
 }): string {
   const supported = params.supportedApiKinds.map(apiName).join(' or ');
-  return `${params.payer} pays for requests to ${params.model}, and it serves them only through the ${supported}. This request used the ${apiName(params.apiKind)}, so it was refused rather than billed to Kilo credits. Send it with the ${supported}. ${params.manage}`;
+  return `${params.payer} pays for requests to ${params.model}, and it serves them only through the ${supported}. This request used the ${apiName(params.apiKind)}, so it was refused rather than run on Kilo credits. Send it with the ${supported}. ${params.manage}`;
 }

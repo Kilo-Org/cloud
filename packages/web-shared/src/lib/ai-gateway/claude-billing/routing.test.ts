@@ -464,7 +464,7 @@ describe('Claude customer-billed routing', () => {
     expect(await checkClaudeBilling({ ...input(), request: gatewayRequest })).toEqual({
       kind: 'unsupported-api-kind',
       supportedApiKinds: ['messages'],
-      message: `Your linked Claude organization pays for requests to ~anthropic/latest, and it serves them only through the Anthropic Messages API (/messages). This request used the ${name} API (${path}), so it was refused rather than billed to Kilo credits. Send it with the Anthropic Messages API (/messages). Manage the connection at ${APP_URL}/byok.`,
+      message: `Your linked Claude organization pays for requests to ~anthropic/latest, and it serves them only through the Anthropic Messages API (/messages). This request used the ${name} API (${path}), so it was refused rather than run on Kilo credits. Send it with the Anthropic Messages API (/messages). Manage the connection at ${APP_URL}/byok.`,
     });
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
     expect(isClaudeOperatorConfigured).not.toHaveBeenCalled();

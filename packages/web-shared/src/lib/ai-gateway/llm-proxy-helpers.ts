@@ -350,8 +350,8 @@ export function apiKindNotSupportedResponse(
 
 /**
  * Returned when the caller's ChatGPT subscription or Claude link would pay for the request, but not
- * over the request's API. The request was refused before any upstream call or charge, and the
- * message owns its complete text, naming the API the link serves.
+ * over the request's API. The request was refused before any upstream inference call or inference
+ * charge, and the message owns its complete text, naming the API the link serves.
  */
 export function delegatedBillingApiKindNotSupportedResponse(message: string) {
   warnExceptInTest(`[delegatedBillingApiKindNotSupportedResponse] ${message}`);
@@ -369,8 +369,8 @@ const UNREADABLE_CREDENTIAL_NAMES: Record<UnreadableCredential, string> = {
 
 /**
  * Returned when the KMS service did not open a stored credential the request needs. The request
- * was refused before any upstream call or charge, and never moved to another payer. A retryable
- * failure, such as a KMS outage, asks the client to retry shortly.
+ * was refused before any upstream inference call or inference charge, and never moved to another
+ * payer. A retryable failure, such as a KMS outage, asks the client to retry shortly.
  */
 export function credentialUnavailableResponse(
   credential: UnreadableCredential,
@@ -379,8 +379,8 @@ export function credentialUnavailableResponse(
   const name = UNREADABLE_CREDENTIAL_NAMES[credential];
   const notBilled =
     credential === 'chatgpt-connection'
-      ? 'so this request was not sent and was not billed to Kilo credits instead'
-      : 'so this request was not sent and nothing was charged';
+      ? 'so this request was not sent to a provider and its inference was not billed to Kilo credits instead'
+      : 'so this request was not sent to a provider and no inference was charged';
   const persistent =
     credential === 'chatgpt-connection'
       ? `If this keeps happening, reconnect ChatGPT at ${APP_URL}/byok or contact support.`

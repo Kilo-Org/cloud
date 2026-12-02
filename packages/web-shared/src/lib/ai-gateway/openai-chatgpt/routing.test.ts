@@ -1737,7 +1737,7 @@ describe('checkOpenAiChatGptUnsupportedApi', () => {
     await expect(checkOpenAiChatGptUnsupportedApi(chatInput())).resolves.toEqual({
       kind: 'unsupported-api-kind',
       supportedApiKinds: ['responses'],
-      message: `A connected ChatGPT subscription pays for requests to ${REQUESTED_MODEL}, and it serves them only through the Responses API (/responses). This request used the Chat Completions API (/chat/completions), so it was refused rather than billed to Kilo credits. Send it with the Responses API (/responses). Manage the ChatGPT connection at ${APP_URL}/byok.`,
+      message: `A connected ChatGPT subscription pays for requests to ${REQUESTED_MODEL}, and it serves them only through the Responses API (/responses). This request used the Chat Completions API (/chat/completions), so it was refused rather than run on Kilo credits. Send it with the Responses API (/responses). Manage the ChatGPT connection at ${APP_URL}/byok.`,
     });
     expect(readOpenAiChatGptStoredConnection).toHaveBeenCalledWith(USER_OWNER);
     expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();

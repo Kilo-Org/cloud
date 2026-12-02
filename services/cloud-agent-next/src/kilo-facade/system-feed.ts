@@ -44,6 +44,11 @@ const encoder = new TextEncoder();
 
 type JsonRecord = Record<string, unknown>;
 type FeedChannel = 'events' | 'sandbox';
+type FeedOpenResult = SessionStreamOpenResult | { kind: 'rejected' };
+type FeedStartupFailure = {
+  channel: FeedChannel;
+  upstream: Exclude<FeedOpenResult['kind'], 'open'> | 'ended' | 'replay_buffer_full';
+};
 
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -122,6 +127,29 @@ export function projectSystemFeedEvent(
   }
 }
 
+function systemFeedStartupFailure(failure: FeedStartupFailure): Response {
+  const liveRuntimeUnavailable = failure.channel === 'events' && failure.upstream === 'stopped';
+  const outcome = liveRuntimeUnavailable
+    ? 'KILO_LIVE_RUNTIME_UNAVAILABLE'
+    : 'KILO_SESSION_READ_RETRYABLE';
+  logger
+    .withFields({ event: 'system_feed_start', outcome, ...failure })
+    .warn('System feed startup failed');
+  return Response.json(
+    {
+      error: outcome,
+      message: liveRuntimeUnavailable
+        ? 'Cloud Agent live runtime is not available for the system feed; retry the request'
+        : 'Cloud Agent system feed is temporarily unavailable; retry the request',
+    },
+    { status: 503, headers: { 'Retry-After': '1' } }
+  );
+}
+
+function closeOpenedSocket(result: FeedOpenResult): void {
+  if (result.kind === 'open') result.socket.close();
+}
+
 /**
  * Opens the bounded SSE system feed for one owned hosted session. Backpressure
  * ends the subscriber and closes both upstreams; cancel does the same. The
@@ -129,6 +157,7 @@ export function projectSystemFeedEvent(
  */
 export async function openSystemFeedStream(params: {
   env: Env;
+  ctx?: Pick<ExecutionContext, 'waitUntil'>;
   userId: string;
   cloudAgentSessionId: string;
   kiloSessionId: string;
@@ -145,8 +174,7 @@ export async function openSystemFeedStream(params: {
     pendingBytes += frame.byteLength;
     return true;
   };
-  const startup: { failure?: { channel: FeedChannel; upstream: 'ended' | 'replay_buffer_full' } } =
-    {};
+  const startup: { failure?: FeedStartupFailure } = {};
   let onEnd = (channel: FeedChannel): void => {
     startup.failure ??= { channel, upstream: 'ended' };
   };
@@ -159,7 +187,7 @@ export async function openSystemFeedStream(params: {
     channel: FeedChannel,
     search: string,
     operationName: string
-  ): Promise<SessionStreamOpenResult | { kind: 'rejected' }> {
+  ): Promise<FeedOpenResult> {
     try {
       return await openSessionStreamSocket({
         stub: getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId),
@@ -183,15 +211,25 @@ export async function openSystemFeedStream(params: {
     }
   }
 
-  const [events, sandbox] = await Promise.all([
-    openChannel('events', `?eventTypes=${SYSTEM_FEED_EVENT_TYPES}`, 'systemFeedEvents'),
-    openChannel('sandbox', '?sandboxStatus=true', 'systemFeedSandboxStatus'),
-  ]);
+  const eventsOpening = openChannel(
+    'events',
+    `?eventTypes=${SYSTEM_FEED_EVENT_TYPES}`,
+    'systemFeedEvents'
+  );
+  const sandboxOpening = openChannel('sandbox', '?sandboxStatus=true', 'systemFeedSandboxStatus');
+  const events = await eventsOpening;
+  if (events.kind === 'stopped') {
+    const cleanup = sandboxOpening.then(closeOpenedSocket);
+    params.ctx?.waitUntil(cleanup);
+    return systemFeedStartupFailure({ channel: 'events', upstream: 'stopped' });
+  }
+
+  const sandbox = await sandboxOpening;
   const closeSockets = (): void => {
-    if (events.kind === 'open') events.socket.close();
-    if (sandbox.kind === 'open') sandbox.socket.close();
+    closeOpenedSocket(events);
+    closeOpenedSocket(sandbox);
   };
-  const failedOpen =
+  const failedOpen: FeedStartupFailure | undefined =
     events.kind !== 'open'
       ? { channel: 'events', upstream: events.kind }
       : sandbox.kind !== 'open'
@@ -199,22 +237,7 @@ export async function openSystemFeedStream(params: {
         : startup.failure;
   if (failedOpen !== undefined) {
     closeSockets();
-    const liveRuntimeUnavailable = events.kind === 'stopped';
-    const outcome = liveRuntimeUnavailable
-      ? 'KILO_LIVE_RUNTIME_UNAVAILABLE'
-      : 'KILO_SESSION_READ_RETRYABLE';
-    logger
-      .withFields({ event: 'system_feed_start', outcome, ...failedOpen })
-      .warn('System feed startup failed');
-    return Response.json(
-      {
-        error: outcome,
-        message: liveRuntimeUnavailable
-          ? 'Cloud Agent live runtime is not available for the system feed; retry the request'
-          : 'Cloud Agent system feed is temporarily unavailable; retry the request',
-      },
-      { status: 503, headers: { 'Retry-After': '1' } }
-    );
+    return systemFeedStartupFailure(failedOpen);
   }
 
   let closed = false;

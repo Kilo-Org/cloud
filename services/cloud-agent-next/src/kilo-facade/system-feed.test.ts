@@ -141,7 +141,10 @@ function socketDouble() {
 
 type FeedChannel = 'events' | 'sandbox';
 
-function openFeed(reply: (channel: FeedChannel) => Response | Promise<Response>) {
+function openFeed(
+  reply: (channel: FeedChannel) => Response | Promise<Response>,
+  ctx?: Pick<ExecutionContext, 'waitUntil'>
+) {
   const env = {
     SANDBOX_SESSION: {
       idFromName: () => 'test',
@@ -155,7 +158,7 @@ function openFeed(reply: (channel: FeedChannel) => Response | Promise<Response>)
       }),
     },
   } as unknown as Env;
-  return openSystemFeedStream({ env, userId: 'user-1', cloudAgentSessionId, kiloSessionId });
+  return openSystemFeedStream({ env, ctx, userId: 'user-1', cloudAgentSessionId, kiloSessionId });
 }
 
 async function readSseEvents(
@@ -236,6 +239,44 @@ describe('openSystemFeedStream', () => {
       }
     }
   );
+
+  it('returns the events stop before sandbox settles and closes the late sandbox socket', async () => {
+    vi.useFakeTimers();
+    const log = vi.spyOn(logger, 'withFields');
+    const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
+    const sandbox = socketDouble();
+    const sandboxOpening = Promise.withResolvers<Response>();
+    const reply = vi.fn((channel: FeedChannel) =>
+      channel === 'events' ? new Response(null, { status: 404 }) : sandboxOpening.promise
+    );
+    const settled = vi.fn<(response: Response) => void>();
+    const opening = openFeed(reply, { waitUntil });
+    void opening.then(settled);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reply).toHaveBeenCalledWith('sandbox');
+    expect(settled).toHaveBeenCalledOnce();
+    const response = await opening;
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('1');
+    expect(response.headers.get('content-type')).toBe('application/json');
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_LIVE_RUNTIME_UNAVAILABLE',
+    });
+    expect(log).toHaveBeenCalledExactlyOnceWith({
+      event: 'system_feed_start',
+      outcome: 'KILO_LIVE_RUNTIME_UNAVAILABLE',
+      channel: 'events',
+      upstream: 'stopped',
+    });
+    expect(waitUntil).toHaveBeenCalledOnce();
+    expect(sandbox.socket.close).not.toHaveBeenCalled();
+
+    sandboxOpening.resolve(sandbox.upgrade);
+    await Promise.all(waitUntil.mock.calls.map(([task]) => task));
+    expect(sandbox.socket.close).toHaveBeenCalledExactlyOnceWith(1000, 'Session stream closed');
+    expect(log).toHaveBeenCalledOnce();
+  });
 
   it('returns retryable JSON and closes the open sibling when an upgrade times out', async () => {
     vi.useFakeTimers();

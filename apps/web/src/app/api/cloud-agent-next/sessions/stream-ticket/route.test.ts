@@ -12,8 +12,13 @@ import { signStreamTicket } from '@/lib/cloud-agent/stream-ticket';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
-jest.mock('@/lib/cloud-agent/session-ownership');
-jest.mock('@/lib/cloud-agent/stream-ticket');
+jest.mock('@/lib/cloud-agent/session-ownership', () => ({
+  verifyUserOwnsSessionV2ByCloudAgentId: jest.fn(),
+  verifyOrgOwnsSessionV2ByCloudAgentId: jest.fn(),
+}));
+jest.mock('@/lib/cloud-agent/stream-ticket', () => ({
+  signStreamTicket: jest.fn(),
+}));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedVerifyUser = jest.mocked(verifyUserOwnsSessionV2ByCloudAgentId);

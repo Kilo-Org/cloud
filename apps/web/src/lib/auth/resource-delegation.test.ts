@@ -34,6 +34,15 @@ jest.mock('@/lib/organizations/organization-auth', () => ({ getAuthorizedOrgCont
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
   createAuditLog: jest.fn(),
 }));
+jest.mock('@/lib/auth/kilo-token-signing', () => {
+  const actual = jest.requireActual('@/lib/auth/kilo-token-signing');
+  return {
+    ...actual,
+    generateApiToken: jest.fn((...args: Parameters<typeof actual.generateApiToken>) =>
+      actual.generateApiToken(...args)
+    ),
+  };
+});
 jest.mock('../../../../../services/ai-attribution/src/util/logger', () => ({ logger: {} }));
 
 import {
@@ -893,7 +902,6 @@ describe('UTS Cloud Agent control tokens', () => {
     });
     mockBearerFamily.mockReturnValue('uts');
     mockVerifyUts.mockResolvedValue(verifiedCaller(current.id, organization.id, callerExp));
-    const generate = jest.spyOn(kiloTokenSigning, 'generateApiToken');
 
     const minted = await createControlTokenForRequest(current, 'cloud-agent-next', {
       headers: bearer(token),
@@ -901,7 +909,7 @@ describe('UTS Cloud Agent control tokens', () => {
       tokenSource: 'cloud-agent',
     });
 
-    expect(generate).not.toHaveBeenCalled();
+    expect(jest.mocked(kiloTokenSigning.generateApiToken)).not.toHaveBeenCalled();
     expect(mockVerifyUts).toHaveBeenCalledWith(
       expect.anything(),
       `Bearer ${token}`,

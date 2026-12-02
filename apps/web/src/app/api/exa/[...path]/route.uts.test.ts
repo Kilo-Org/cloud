@@ -196,7 +196,9 @@ describe('POST /api/exa with the UTS receiver', () => {
   it('keeps the flag off by default: a UTS search is refused before the provider', async () => {
     const user = await insertTestUser();
 
-    const response = await callRoute('/search', { authorization: `Bearer ${await searchToken(user)}` });
+    const response = await callRoute('/search', {
+      authorization: `Bearer ${await searchToken(user)}`,
+    });
     await flushAfterCallbacks();
 
     expect(response.status).toBe(401);

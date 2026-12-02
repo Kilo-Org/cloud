@@ -12,9 +12,8 @@ import { z } from 'zod';
  *   preview deployment set to `sts` sends nothing. A process outside Vercel (local development)
  *   sends only to o11y's local origin, minting from the issuer its own `STS_URL` names: staging
  *   STS, or the loopback issuer `sts-local` serves.
- * Any other value sends nothing. o11y must accept STS (`ADMIN_CREDENTIAL_ACCEPT=legacy-and-sts`
- * with its `STS_ENVIRONMENT`) before a sender moves to `sts`; rollback is this switch back to
- * `legacy`, before touching o11y.
+ * Any other value sends nothing. o11y accepts only STS service tokens now (`STS_ENVIRONMENT`
+ * names the issuer), so a `legacy` sender is refused; move the sender to `sts`.
  *
  * This module imports no STS code, so a `legacy` deployment never loads the token client or the
  * Vercel OIDC exchange; `api-metrics-sts.ts` holds them and is imported only for an STS send.

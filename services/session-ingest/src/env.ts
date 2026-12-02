@@ -23,12 +23,11 @@ export type Env = Omit<
   UTS_FEED?: UtsFeedBinding;
   /**
    * Which credentials `POST /internal/session-access/invalidate` accepts
-   * (`session-access-invalidate-auth.ts`): unset or `legacy-only` (`X-Internal-Secret`),
-   * `legacy-and-sts`, `sts-only` or `disabled`.
+   * (`session-access-invalidate-auth.ts`): now only the STS service token; the shared
+   * `X-Internal-Secret` is not read on that route.
    */
-  SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT?: string;
   SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
-  /** The STS environment for the service credential; read only in an STS mode. */
+  /** The STS environment for the service credential. */
   STS_ENVIRONMENT?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
   STS_ISSUER?: string;

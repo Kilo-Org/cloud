@@ -24,9 +24,6 @@
   // (services/sts/test/repo/worker-configs.ts).
   "observability": { "enabled": true, "traces": { "enabled": false } },
   "vars": {
-    "ADMIN_CREDENTIAL_ACCEPT": "legacy-and-sts",
-    "CASE_ADMIT_CREDENTIAL_ACCEPT": "legacy-and-sts",
-    "CLIENT_EVAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "BENCHMARK_SCHEDULER_CONFIG": "{}",
     // Base URL for reaching apps/web's /api/internal/* routes. Other workers

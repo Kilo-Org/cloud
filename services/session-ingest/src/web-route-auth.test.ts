@@ -334,7 +334,6 @@ it('grants no access to adjacent routes or to invalidation', async () => {
         method: 'POST',
         bearer: service,
         body: '{}',
-        env: { SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only' },
       })
     ).status
   ).toBe(403);

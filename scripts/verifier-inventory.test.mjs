@@ -164,7 +164,7 @@ const SURFACES = [
   {
     entry: 'services/o11y',
     dir: 'services/o11y',
-    evidence: [['services/o11y/src/admin-middleware.ts', 'primitive']],
+    evidence: [['services/o11y/src/admin-middleware.ts', 'verify-library']],
   },
   {
     entry: 'services/pages',
@@ -436,8 +436,8 @@ const EXCEPTIONS = {
   },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:
-      'Outside decision Q1: the review routes take the BACKEND_AUTH_TOKEN bearer, a Kilo shared secret, through backendAuthMiddleware (moved here from src/index.ts), or an STS service token for the code-review audience under BACKEND_CREDENTIAL_ACCEPT; recorded for a decision',
-    signals: { 'helper-call': 1, 'helper-import': 1, primitive: 1, 'verify-library': 1 },
+      'Outside decision Q1: `/health` and unmatched paths take the BACKEND_AUTH_TOKEN bearer, a Kilo shared secret, through backendAuthMiddleware; the review routes take an STS service token for the code-review audience only; recorded for a decision',
+    signals: { 'helper-call': 1, 'helper-import': 1, 'verify-library': 1 },
     pins: ['BACKEND_AUTH_TOKEN', 'audience: CODE_REVIEW_STS_AUDIENCE,'],
   },
   'services/code-review-infra/src/secrets-compare.ts': {

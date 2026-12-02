@@ -35,14 +35,13 @@ import {
   SESSION_ACCESS_INVALIDATE_SCOPE,
   SESSION_INGEST_STS_AUDIENCE,
   createInvalidateAuth,
-  invalidateCredentialAcceptance,
   type InvalidateCredentialEnv,
 } from './session-access-invalidate-auth';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
 
 const ISSUER = STS_ISSUERS.production;
 const JWKS_URL = `${ISSUER}/.well-known/jwks.json`;
-const SECRET = 'synthetic-internal-secret';
+const SECRET = '[REDACTED by s1-secret-redact]';
 const ROUTE = '/internal/session-access/invalidate';
 const METADATA_URL = 'https://ingest.kilosessions.ai/.well-known/oauth-protected-resource';
 const BODY = JSON.stringify({
@@ -65,10 +64,10 @@ beforeEach(() => {
   invalidateOrganization = vi.fn(async () => undefined);
   vi.mocked(getSessionAccessCacheDO).mockReturnValue({
     invalidateOrganization,
-  } as unknown as ReturnType<typeof getSessionAccessCacheDO>);
+  } as never);
   vi.mocked(getUserConnectionDO).mockReturnValue({
     closeViewerSockets: vi.fn(async () => 0),
-  } as unknown as ReturnType<typeof getUserConnectionDO>);
+  } as never);
 });
 
 afterEach(() => {
@@ -146,156 +145,10 @@ describe('the invalidation route contract', () => {
     expect(SESSION_INGEST_STS_AUDIENCE).toBe('session-ingest');
     expect(SESSION_ACCESS_INVALIDATE_SCOPE).toBe('session-ingest:session-access.invalidate');
   });
-
-  it('reads an unset or empty mode as legacy-only and refuses a value outside the set', () => {
-    expect(invalidateCredentialAcceptance(undefined)).toEqual({ legacy: true, sts: false });
-    expect(invalidateCredentialAcceptance('')).toEqual({ legacy: true, sts: false });
-    expect(invalidateCredentialAcceptance('sts')).toBeNull();
-    expect(invalidateCredentialAcceptance('LEGACY-ONLY')).toBeNull();
-  });
 });
 
-describe.each([undefined, '', 'legacy-only'])('mode %j (the default)', mode => {
-  const vars = {
-    SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: mode,
-    STS_ENVIRONMENT: 'production',
-  };
-
-  it('admits the shared secret, counted under its own route', async () => {
-    const fetches = stubFetch();
-    const log = vi.spyOn(console, 'log');
-    const { env } = makeEnv(vars);
-    const response = await call(env, { 'X-Internal-Secret': SECRET, 'x-kilo-caller': 'web' });
-    expect(response.status).toBe(204);
-    expect(invalidateOrganization).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111');
-    expect(fetches).toEqual([]);
-    expect(authLines(log)).toEqual([
-      expect.objectContaining({
-        receiver: 'session-ingest',
-        route: 'cloud_agent_internal',
-        auth: 'legacy_shared_secret',
-        caller: 'web',
-      }),
-    ]);
-  });
-
-  it('refuses an STS token as before, with no key-set fetch', async () => {
-    const fetches = stubFetch();
-    const { env } = makeEnv(vars);
-    const response = await call(env, { Authorization: `Bearer ${await token()}` });
-    expect(response.status).toBe(401);
-    expect(await response.json()).toEqual({ success: false, error: 'Unauthorized' });
-    expect(invalidateOrganization).not.toHaveBeenCalled();
-    expect(fetches).toEqual([]);
-  });
-
-  it('lets the shared secret decide when both credentials arrive, as before', async () => {
-    const fetches = stubFetch();
-    const { env } = makeEnv(vars);
-    const response = await call(env, {
-      Authorization: `Bearer ${await token()}`,
-      'X-Internal-Secret': SECRET,
-    });
-    expect(response.status).toBe(204);
-    expect(fetches).toEqual([]);
-  });
-
-  it('answers the metadata path with the ordinary 404', async () => {
-    const fetches = stubFetch();
-    const { env } = makeEnv(vars);
-    const response = await app.request(METADATA_URL, {}, env);
-    expect(response.status).toBe(404);
-    expect(fetches).toEqual([]);
-  });
-});
-
-describe('invalidation while the UTS user receiver is active', () => {
-  it('refuses a UTS bearer before invalidation credentials, even with a valid shared secret', async () => {
-    const fetches = stubFetch();
-    const { env: vars, reads } = makeEnv({
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
-      WORKER_ENV: 'production',
-    });
-    const fixture = await createUtsFixture('production');
-    const env = { ...vars, UTS_FEED: fixture.feed };
-    const minted = await fixture.mint({
-      aud: 'session-ingest',
-      scope: 'session-ingest:sessions.read',
-    });
-    const Authorization = `Bearer ${minted}`;
-
-    expect((await call(env, { Authorization })).status).toBe(401);
-    expect((await call(env, { Authorization, 'X-Internal-Secret': SECRET })).status).toBe(401);
-    expect(reads()).toBe(0);
-    expect(fetches).toEqual([]);
-    expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
-    expect(invalidateOrganization).not.toHaveBeenCalled();
-
-    expect((await call(env, { 'X-Internal-Secret': SECRET })).status).toBe(204);
-    expect(reads()).toBe(1);
-  });
-
-  it('still admits a valid STS bearer in an STS mode', async () => {
-    stubFetch();
-    const { env, reads } = makeEnv({
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
-      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'production',
-    });
-    const response = await call(env, { Authorization: `Bearer ${await token()}` });
-    expect(response.status).toBe(204);
-    expect(reads()).toBe(0);
-    expect(invalidateOrganization).toHaveBeenCalledOnce();
-  });
-
-  it('admits a signed STS bearer whose 43-character kid starts with the UTS prefix', async () => {
-    stubFetch();
-    const { env, reads } = makeEnv({
-      USER_BEARER_ACCEPT: 'legacy-and-uts',
-      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'production',
-    });
-    const response = await call(env, {
-      Authorization: `Bearer ${await token({}, 'web', prefixShapedStsSigner)}`,
-    });
-    expect(response.status).toBe(204);
-    expect(reads()).toBe(0);
-    expect(invalidateOrganization).toHaveBeenCalledOnce();
-  });
-});
-
-describe('a mode outside the set, and disabled', () => {
-  it('answers 500 for an unknown mode without reading the secret', async () => {
-    stubFetch();
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { env, reads } = makeEnv({ SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts' });
-    const response = await call(env, { 'X-Internal-Secret': SECRET });
-    expect(response.status).toBe(500);
-    expect(await response.json()).toEqual({ error: 'server_misconfigured' });
-    expect(reads()).toBe(0);
-    expect(invalidateOrganization).not.toHaveBeenCalled();
-  });
-
-  it('refuses both credentials when disabled', async () => {
-    const fetches = stubFetch();
-    const { env, reads } = makeEnv({
-      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'disabled',
-      STS_ENVIRONMENT: 'production',
-    });
-    const legacy = await call(env, { 'X-Internal-Secret': SECRET });
-    const sts = await call(env, { Authorization: `Bearer ${await token()}` });
-    expect([legacy.status, sts.status]).toEqual([401, 401]);
-    expect(reads()).toBe(0);
-    expect(fetches).toEqual([]);
-    expect(invalidateOrganization).not.toHaveBeenCalled();
-  });
-});
-
-describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
-  const vars = {
-    SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: mode,
-    STS_ENVIRONMENT: 'production',
-  };
+describe('invalidation credentials', () => {
+  const vars = { STS_ENVIRONMENT: 'production' };
 
   it('admits a web token without reading the secret and logs the sts admission', async () => {
     const fetches = stubFetch();
@@ -326,13 +179,32 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     expect(JSON.stringify(log.mock.calls)).not.toContain(bearer);
   });
 
+  it('admits a signed STS bearer whose 43-character kid starts with the UTS prefix', async () => {
+    stubFetch();
+    const { env, reads } = makeEnv(vars);
+    const response = await call(env, {
+      Authorization: `Bearer ${await token({}, 'web', prefixShapedStsSigner)}`,
+    });
+    expect(response.status).toBe(204);
+    expect(reads()).toBe(0);
+    expect(invalidateOrganization).toHaveBeenCalledOnce();
+  });
+
+  it('refuses the shared secret without reading it, with the STS challenge', async () => {
+    stubFetch();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { env, reads } = makeEnv(vars);
+    const response = await call(env, { 'X-Internal-Secret': SECRET });
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="${METADATA_URL}"`
+    );
+    expect(reads()).toBe(0);
+    expect(invalidateOrganization).not.toHaveBeenCalled();
+  });
+
   it.each<[string, () => Promise<string>, number, string]>([
-    [
-      'another audience',
-      () => token({ aud: 'web', scope: 'web:sts.canary' }),
-      403,
-      'insufficient_scope',
-    ],
+    ['another audience', () => token({ aud: 'web', scope: 'web:sts.canary' }), 403, 'insufficient_scope'],
     [
       'another session-ingest scope',
       () => token({ scope: 'session-ingest:sessions.read' }),
@@ -359,39 +231,22 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     ],
     ['a malformed token', async () => 'not.a.token', 401, 'invalid_token'],
     ['the shared secret sent as a bearer', async () => SECRET, 401, 'invalid_token'],
-  ])(
-    'refuses %s and never retries it as the shared secret',
-    async (_label, make, status, error) => {
-      stubFetch();
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      const log = vi.spyOn(console, 'log');
-      const { env, reads } = makeEnv(vars);
-      const bearer = await make();
-      const response = await call(env, { Authorization: `Bearer ${bearer}` });
-      expect(response.status).toBe(status);
-      expect(await response.json()).toMatchObject({ error });
-      expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(reads()).toBe(0);
-      expect(invalidateOrganization).not.toHaveBeenCalled();
-      expect(authLines(log)).toEqual([]);
-      const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
-      expect(logged).toContain('session_access_invalidate_sts_refused');
-      expect(logged).not.toContain(bearer);
-    }
-  );
-
-  it('refuses a request that carries both credentials without reading the secret', async () => {
+  ])('refuses %s', async (_label, make, status, error) => {
     stubFetch();
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log');
     const { env, reads } = makeEnv(vars);
-    const response = await call(env, {
-      Authorization: `Bearer ${await token()}`,
-      'X-Internal-Secret': SECRET,
-    });
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'invalid_request' });
+    const bearer = await make();
+    const response = await call(env, { Authorization: `Bearer ${bearer}` });
+    expect(response.status).toBe(status);
+    expect(await response.json()).toMatchObject({ error });
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(reads()).toBe(0);
     expect(invalidateOrganization).not.toHaveBeenCalled();
+    expect(authLines(log)).toEqual([]);
+    const logged = warn.mock.calls.map(([line]) => String(line)).join('\n');
+    expect(logged).toContain('session_access_invalidate_sts_refused');
+    expect(logged).not.toContain(bearer);
   });
 
   it('answers 503 with Retry-After while the STS key set is unreachable', async () => {
@@ -401,15 +256,10 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     );
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     // A fresh guard holds its own verifier, so no key set held from another test serves it.
-    const guard = createInvalidateAuth<{ Bindings: InvalidateCredentialEnv }>(async (_c, next) => {
-      await next();
-    });
+    const guard = createInvalidateAuth<{ Bindings: InvalidateCredentialEnv }>();
     const fresh = new Hono<{ Bindings: InvalidateCredentialEnv }>();
     fresh.post(ROUTE, guard, c => c.json({ ok: true }));
-    const { env } = makeEnv({
-      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: mode,
-      STS_ENVIRONMENT: 'production',
-    });
+    const { env } = makeEnv(vars);
     const response = await fresh.request(
       ROUTE,
       {
@@ -431,10 +281,7 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     stubFetch();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     for (const environment of [undefined, 'prod', 'staging']) {
-      const { env } = makeEnv({
-        SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: mode,
-        STS_ENVIRONMENT: environment,
-      });
+      const { env } = makeEnv({ STS_ENVIRONMENT: environment });
       const response = await call(env, { Authorization: `Bearer ${await token()}` });
       expect(response.status).toBe(500);
     }
@@ -566,41 +413,39 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
   });
 });
 
-describe('legacy-and-sts', () => {
-  it('runs the shared-secret check for a request without Authorization', async () => {
+describe('invalidation while the UTS user receiver is active', () => {
+  it('refuses a UTS bearer before invalidation credentials', async () => {
     const fetches = stubFetch();
-    const log = vi.spyOn(console, 'log');
-    const { env, reads } = makeEnv({
-      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    const { env: vars, reads } = makeEnv({
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      WORKER_ENV: 'production',
       STS_ENVIRONMENT: 'production',
     });
-    const response = await call(env, { 'X-Internal-Secret': SECRET });
-    expect(response.status).toBe(204);
-    expect(reads()).toBe(1);
-    expect(fetches).toEqual([]);
-    expect(authLines(log)).toEqual([
-      expect.objectContaining({
-        route: 'cloud_agent_internal',
-        auth: 'legacy_shared_secret',
-      }),
-    ]);
-  });
-});
+    const fixture = await createUtsFixture('production');
+    const env = { ...vars, UTS_FEED: fixture.feed };
+    const minted = await fixture.mint({
+      aud: 'session-ingest',
+      scope: 'session-ingest:sessions.read',
+    });
+    const Authorization = `Bearer ${minted}`;
 
-describe('sts-only', () => {
-  it('refuses the shared secret without reading it, with the STS challenge', async () => {
+    expect((await call(env, { Authorization })).status).toBe(401);
+    expect((await call(env, { Authorization, 'X-Internal-Secret': SECRET })).status).toBe(401);
+    expect(reads()).toBe(0);
+    expect(fetches).toEqual([]);
+    expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
+    expect(invalidateOrganization).not.toHaveBeenCalled();
+  });
+
+  it('still admits a valid STS bearer', async () => {
     stubFetch();
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { env, reads } = makeEnv({
-      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
       STS_ENVIRONMENT: 'production',
     });
-    const response = await call(env, { 'X-Internal-Secret': SECRET });
-    expect(response.status).toBe(401);
-    expect(response.headers.get('www-authenticate')).toBe(
-      `Bearer resource_metadata="${METADATA_URL}"`
-    );
+    const response = await call(env, { Authorization: `Bearer ${await token()}` });
+    expect(response.status).toBe(204);
     expect(reads()).toBe(0);
-    expect(invalidateOrganization).not.toHaveBeenCalled();
+    expect(invalidateOrganization).toHaveBeenCalledOnce();
   });
 });

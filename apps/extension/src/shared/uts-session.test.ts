@@ -274,7 +274,8 @@ describe('extension account session commitment', () => {
       throw new Error('expected a signed-in status');
     }
     const account = { grantId: signed.grantId, subject };
-    const rotated = `${UTS_REFRESH_TOKEN_PREFIX}${'A'.repeat(65)}`;
+    // A distinct canonical credential: the same bytes as the sign-in grant would need no rewrite.
+    const rotated = `${UTS_REFRESH_TOKEN_PREFIX}${'A'.repeat(21)}Q${'A'.repeat(43)}`;
     expect(FirstPartyRefreshTokenSchema.safeParse(rotated).success).toBe(true);
     const requests: URLSearchParams[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -35,6 +35,7 @@ import {
   fetchGitLabUser,
   findKiloProjectAccessToken,
   findKiloReviewNote,
+  observeKiloReviewNotes,
   findKiloWebhook,
   hasMRNoteWithMarker,
   GitLabAuthenticationError,
@@ -2030,6 +2031,86 @@ describe('findKiloReviewNote', () => {
     const result = await findKiloReviewNote('test-token', 'group/project', 7);
 
     expect(result).toEqual({ noteId: 17, body: 'bot text <!-- kilo-review -->' });
+  });
+});
+
+describe('observeKiloReviewNotes', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('returns current-author marker notes newest first and flags an other-author marker', async () => {
+    mockTokenUser();
+    mockNotePage([
+      makeNote({
+        id: 31,
+        body: 'older <!-- kilo-review -->',
+        authorId: 42,
+        updated_at: '2026-01-02T00:00:00Z',
+      }),
+      makeNote({
+        id: 32,
+        body: 'newer <!-- kilo-review -->',
+        authorId: 42,
+        updated_at: '2026-01-03T00:00:00Z',
+      }),
+      makeNote({ id: 33, body: 'stranger <!-- kilo-review -->', authorId: 77 }),
+    ]);
+
+    const observation = await observeKiloReviewNotes('test-token', 'group/project', 7);
+
+    expect(observation.complete).toBe(true);
+    expect(observation.otherAuthorMarker).toBe(true);
+    expect(observation.trustedNotes).toEqual([
+      { noteId: 32, body: 'newer <!-- kilo-review -->' },
+      { noteId: 31, body: 'older <!-- kilo-review -->' },
+    ]);
+    expect(JSON.stringify(observation)).not.toContain('stranger <!-- kilo-review -->');
+  });
+
+  it('reports a complete scan with no markers as no trusted note and no other author', async () => {
+    mockTokenUser();
+    mockNotePage([
+      makeNote({ id: 34, body: 'ordinary comment', authorId: 42 }),
+      makeNote({ id: 35, body: 'other comment', authorId: 77 }),
+    ]);
+
+    const observation = await observeKiloReviewNotes('test-token', 'group/project', 7);
+
+    expect(observation).toEqual({
+      complete: true,
+      trustedNotes: [],
+      otherAuthorMarker: false,
+    });
+  });
+
+  it('marks the scan incomplete when the body-byte budget stops it before the last page', async () => {
+    mockTokenUser();
+    const hugeBody = `<!-- kilo-review -->${'x'.repeat(MAX_MR_NOTE_BODY_BYTES)}`;
+    mockNotePageOf(
+      [makeNote({ id: 36, body: hugeBody, authorId: 42, updated_at: '2026-01-02T00:00:00Z' })],
+      2
+    );
+
+    const observation = await observeKiloReviewNotes('test-token', 'group/project', 7);
+
+    expect(observation.complete).toBe(false);
+    expect(observation.trustedNotes).toEqual([{ noteId: 36, body: hugeBody }]);
+  });
+
+  it('propagates identity lookup failures rather than reporting absence', async () => {
+    mockFetch.mockImplementationOnce((_url: string) =>
+      Promise.resolve({
+        ok: false,
+        status: 500,
+        text: async () => 'Server error',
+        headers: { get: () => null },
+      })
+    );
+
+    await expect(observeKiloReviewNotes('test-token', 'group/project', 7)).rejects.toThrow(
+      'GitLab user fetch failed: 500'
+    );
   });
 });
 

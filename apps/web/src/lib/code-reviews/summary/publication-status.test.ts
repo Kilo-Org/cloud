@@ -2,7 +2,14 @@ import {
   COUNCIL_VERDICT_BLOCK_END,
   COUNCIL_VERDICT_BLOCK_START,
 } from '@kilocode/worker-utils/code-review-council';
-import { classifyCodeReviewPublication } from './publication-status';
+import {
+  getCodeReviewTerminalReasonCopy,
+  REVIEW_SUMMARY_NOT_PUBLISHED_MARKER,
+} from '../terminal-reason-copy';
+import {
+  classifyCodeReviewPublication,
+  verifyGitLabReviewSummaryPublication,
+} from './publication-status';
 
 const KILO_REVIEW_MARKER = '<!-- kilo-review -->';
 
@@ -200,5 +207,170 @@ describe('classifyCodeReviewPublication', () => {
 
   it('passes an unknown observation through', () => {
     expect(classifyCodeReviewPublication({ kind: 'unknown' })).toBe('unknown');
+  });
+});
+
+describe('verifyGitLabReviewSummaryPublication', () => {
+  const failureNotice = [
+    KILO_REVIEW_MARKER,
+    '## Code Review Summary',
+    '',
+    '**This review did not publish a summary.**',
+    '',
+    REVIEW_SUMMARY_NOT_PUBLISHED_MARKER,
+  ].join('\n');
+
+  const previousWithFailureInHistory = [
+    KILO_REVIEW_MARKER,
+    '## Code Review Summary',
+    '',
+    '**Status:** No Issues Found | **Recommendation:** Merge',
+    '',
+    '<!-- kilo-review-history -->',
+    '<details>',
+    '<summary><b>Previous Review Summary</b></summary>',
+    '',
+    '<!-- kilo-review-history-entry -->',
+    '### Previous review',
+    '',
+    failureNotice,
+    '',
+    '</details>',
+    '<!-- /kilo-review-history -->',
+  ].join('\n');
+
+  function verify(params: {
+    complete?: boolean;
+    trustedNotes?: Array<{ noteId: number; body: string }>;
+    otherAuthorMarker?: boolean;
+    previousSummaryBody?: string | null;
+    previousSummaryObserved?: boolean | null;
+  }) {
+    return verifyGitLabReviewSummaryPublication({
+      observation: {
+        complete: params.complete ?? true,
+        trustedNotes: params.trustedNotes ?? [],
+        otherAuthorMarker: params.otherAuthorMarker ?? false,
+      },
+      previousSummaryBody: params.previousSummaryBody ?? null,
+      previousSummaryObserved: params.previousSummaryObserved ?? true,
+    });
+  }
+
+  it('verifies a genuine trusted note and reuses it', () => {
+    expect(verify({ trustedNotes: [{ noteId: 7, body: currentSummary }] })).toEqual({
+      kind: 'verified',
+      noteId: 7,
+      body: currentSummary,
+      status: 'published',
+    });
+  });
+
+  it('reports unchanged when the trusted note matches the prior summary', () => {
+    const result = verify({
+      trustedNotes: [{ noteId: 7, body: currentSummary }],
+      previousSummaryBody: previousSummaryWithHistoryFooter,
+      previousSummaryObserved: true,
+    });
+
+    expect(result).toMatchObject({ kind: 'verified', status: 'unchanged' });
+  });
+
+  it('confirms missing for a complete scan with no marker at all', () => {
+    expect(verify({})).toEqual({ kind: 'missing' });
+  });
+
+  it('confirms missing when the only trusted note is the fixed failure notice', () => {
+    expect(verify({ trustedNotes: [{ noteId: 8, body: failureNotice }] })).toEqual({
+      kind: 'missing',
+    });
+  });
+
+  it('confirms missing when a fixed legacy authored failure summary is the latest note', () => {
+    const outputLimitNotice =
+      getCodeReviewTerminalReasonCopy('assistant_output_limit')?.summaryBody;
+    if (!outputLimitNotice) throw new Error('expected output-limit copy');
+    expect(verify({ trustedNotes: [{ noteId: 14, body: outputLimitNotice }] })).toEqual({
+      kind: 'missing',
+    });
+  });
+
+  it('does not fall back to an older genuine note behind a newer authored notice', () => {
+    expect(
+      verify({
+        trustedNotes: [
+          { noteId: 8, body: failureNotice },
+          { noteId: 7, body: currentSummary },
+        ],
+      })
+    ).toEqual({ kind: 'missing' });
+  });
+
+  it('rejects a note whose canonical marker survives only inside collapsed history', () => {
+    const markerOnlyInHistory = [
+      '## Code Review Summary',
+      '',
+      '**Status:** No Issues Found',
+      '',
+      '<!-- kilo-review-history -->',
+      '<details>',
+      '<summary><b>Previous Review Summary</b></summary>',
+      '',
+      '<!-- kilo-review-history-entry -->',
+      '### Previous review',
+      '',
+      KILO_REVIEW_MARKER,
+      'old findings',
+      '',
+      '</details>',
+      '<!-- /kilo-review-history -->',
+    ].join('\n');
+
+    expect(verify({ trustedNotes: [{ noteId: 13, body: markerOnlyInHistory }] })).toEqual({
+      kind: 'missing',
+    });
+  });
+
+  it('confirms missing when the trusted note current section is empty', () => {
+    const emptyCurrent = [
+      KILO_REVIEW_MARKER,
+      '<!-- kilo-review-history -->',
+      '<details>',
+      '<summary><b>Previous Review Summary</b></summary>',
+      '',
+      '<!-- kilo-review-history-entry -->',
+      '### Previous review',
+      '',
+      'old findings',
+      '',
+      '</details>',
+      '<!-- /kilo-review-history -->',
+    ].join('\n');
+
+    expect(verify({ trustedNotes: [{ noteId: 9, body: emptyCurrent }] })).toEqual({
+      kind: 'missing',
+    });
+  });
+
+  it('ignores the failure subtype that appears only in collapsed history', () => {
+    expect(
+      verify({ trustedNotes: [{ noteId: 10, body: previousWithFailureInHistory }] })
+    ).toMatchObject({ kind: 'verified', noteId: 10 });
+  });
+
+  it('is unknown with a reason when another author carries the marker and no trusted note is genuine', () => {
+    expect(
+      verify({ otherAuthorMarker: true, trustedNotes: [{ noteId: 11, body: failureNotice }] })
+    ).toEqual({ kind: 'unknown', reason: 'other_author_marker' });
+  });
+
+  it('is unknown with a reason for an incomplete scan with no genuine trusted note', () => {
+    expect(verify({ complete: false })).toEqual({ kind: 'unknown', reason: 'incomplete_scan' });
+  });
+
+  it('verifies a genuine trusted note even when the scan is incomplete', () => {
+    expect(
+      verify({ complete: false, trustedNotes: [{ noteId: 12, body: currentSummary }] })
+    ).toMatchObject({ kind: 'verified', noteId: 12 });
   });
 });

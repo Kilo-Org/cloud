@@ -1,17 +1,22 @@
 import {
   assistantReportsNoActionableOutput,
+  classifyGitLabPublicationToolPart,
   classifyPublicationToolPart,
   decidePublicationRecovery,
+  isVerifiedPublicationSignal,
   messageInfoReportsAssistantError,
   type PublicationRecoverySignal,
 } from '../publication-recovery.js';
 import type { GitHubReviewTarget } from '../../../src/shared/github-review-target.js';
+import type { ControlPlaneReviewPublicationTarget } from '../../../src/shared/control-plane-protocol.js';
 import type { ActivityMessage, HarnessActivity } from './harness-activity.js';
 
 export const REVIEW_PUBLICATION_RECOVERY_SUBMIT_TIMEOUT_MS = 15_000;
 
 export function createReviewPublication(input: {
   target?: GitHubReviewTarget;
+  /** The trusted GitLab publication target; only a GitLab code review carries it. */
+  reviewPublicationTarget?: ControlPlaneReviewPublicationTarget;
   submit: (signal: AbortSignal) => Promise<void>;
   abortAndResume: () => void;
   warn: (message: string) => void;
@@ -22,9 +27,11 @@ export function createReviewPublication(input: {
     clearTimeout: (handle: ReturnType<typeof setTimeout>) => void;
   };
 }) {
+  const gitlabTarget = input.reviewPublicationTarget;
   let state: 'unused' | 'submitted' | 'running' | 'spent' | 'abandoned' = 'unused';
   let signal: PublicationRecoverySignal | null = null;
   let failure: unknown;
+  let unverifiedWarned = false;
   let assistantMessage: { id: string; created?: number } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const abort = new AbortController();
@@ -77,8 +84,11 @@ export function createReviewPublication(input: {
       }
       const messageId = activity.type === 'part' ? activity.part.messageId : activity.messageId;
       if (messages.get(messageId)?.role !== 'assistant') return;
-      if (signal?.kind !== 'verified' && activity.type === 'part' && activity.part.tool) {
-        const result = classifyPublicationToolPart(activity.part.tool);
+      if (!isVerifiedPublicationSignal(signal) && activity.type === 'part' && activity.part.tool) {
+        const result =
+          gitlabTarget === undefined
+            ? classifyPublicationToolPart(activity.part.tool)
+            : classifyGitLabPublicationToolPart(activity.part.tool, gitlabTarget);
         if (result) signal = result;
       }
       if (messageId !== assistantMessage?.id) return;
@@ -102,15 +112,27 @@ export function createReviewPublication(input: {
     },
     recover(): boolean {
       if (state === 'submitted' || state === 'running') return true;
-      if (
-        decidePublicationRecovery({
-          configured: input.target !== undefined,
-          turnFailed: failure !== undefined,
-          signal,
-          budgetUsed: state === 'spent' || state === 'abandoned',
-        }) === 'seal'
-      )
+      const decision = decidePublicationRecovery({
+        configured: input.target !== undefined || gitlabTarget !== undefined,
+        turnFailed: failure !== undefined,
+        signal,
+        budgetUsed: state === 'spent' || state === 'abandoned',
+      });
+      if (decision === 'seal') {
+        // A GitLab review whose summary was never verified is a distinct failure
+        // outcome the web backstop must recognize. Stable and countable, with no
+        // command text.
+        if (
+          gitlabTarget !== undefined &&
+          !unverifiedWarned &&
+          failure === undefined &&
+          signal === null
+        ) {
+          unverifiedWarned = true;
+          input.warn('Review summary was not verified as published');
+        }
         return false;
+      }
       state = 'submitted';
       timer = input.scheduler.setTimeout(() => {
         state = 'abandoned';

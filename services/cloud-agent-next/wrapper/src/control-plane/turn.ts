@@ -44,7 +44,10 @@ import type {
 } from './session-supervisor.js';
 import { runtimeKey } from './prepare.js';
 import { createReviewPublication } from './review-publication.js';
-import { PUBLICATION_RECOVERY_PROMPT } from '../publication-recovery.js';
+import {
+  GITLAB_PUBLICATION_RECOVERY_PROMPT,
+  PUBLICATION_RECOVERY_PROMPT,
+} from '../publication-recovery.js';
 import { createMessageId } from '../../../src/shared/message-id.js';
 import {
   gateResultFromProperties,
@@ -192,6 +195,7 @@ type TurnRoute = {
   runtimeKey: string;
   createdOnPlatform?: string;
   githubReviewTarget?: ControlPlaneRouteSpec['githubReviewTarget'];
+  reviewPublicationTarget?: ControlPlaneRouteSpec['reviewPublicationTarget'];
   secretEnvKeys?: readonly string[];
   automaticPermissions: Set<string>;
   automaticQuestions: Set<string>;
@@ -215,6 +219,19 @@ function sameReviewTarget(
   );
 }
 
+/** Whether two publication targets name the same GitLab merge request. */
+function samePublicationTarget(
+  first: ControlPlaneRouteSpec['reviewPublicationTarget'],
+  second: ControlPlaneRouteSpec['reviewPublicationTarget']
+): boolean {
+  if (first === undefined || second === undefined) return first === second;
+  return (
+    first.platform === second.platform &&
+    first.projectPath === second.projectPath &&
+    first.mergeRequestIid === second.mergeRequestIid
+  );
+}
+
 /**
  * Whether a re-registration still names the same workspace binding: the native
  * session turns dispatch to, the checkout they run in, the roots they commit and
@@ -228,6 +245,7 @@ function sameRegisteredBinding(previous: TurnRoute, next: TurnRoute): boolean {
     previous.directory === next.directory &&
     previous.createdOnPlatform === next.createdOnPlatform &&
     sameReviewTarget(previous.githubReviewTarget, next.githubReviewTarget) &&
+    samePublicationTarget(previous.reviewPublicationTarget, next.reviewPublicationTarget) &&
     sameRoots(previous.roots, next.roots)
   );
 }
@@ -558,7 +576,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
         sessionId: route.kiloSessionId,
         directory: route.directory,
         messageId: createMessageId(),
-        prompt: PUBLICATION_RECOVERY_PROMPT,
+        prompt:
+          route.reviewPublicationTarget === undefined
+            ? PUBLICATION_RECOVERY_PROMPT
+            : GITLAB_PUBLICATION_RECOVERY_PROMPT,
         ...(agent?.mode ? { agent: agent.mode } : {}),
         ...(agent?.model ? { model: agent.model } : {}),
         ...(agent?.variant ? { variant: agent.variant } : {}),
@@ -599,6 +620,9 @@ export function createTurnManager(deps: TurnManagerDeps) {
     if (route.createdOnPlatform === 'code-review') {
       turn.publication = createReviewPublication({
         target: route.githubReviewTarget,
+        ...(route.reviewPublicationTarget === undefined
+          ? {}
+          : { reviewPublicationTarget: route.reviewPublicationTarget }),
         awaitSubmissionResponse: turn.completion !== undefined,
         scheduler,
         submit: async signal => {
@@ -1739,6 +1763,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         runtimeKey: runtimeKey(spec),
         createdOnPlatform: spec.createdOnPlatform,
         githubReviewTarget: spec.githubReviewTarget,
+        reviewPublicationTarget: spec.reviewPublicationTarget,
         ...(spec.secretEnvKeys === undefined ? {} : { secretEnvKeys: spec.secretEnvKeys }),
         automaticPermissions: existing?.automaticPermissions ?? new Set(),
         automaticQuestions: existing?.automaticQuestions ?? new Set(),

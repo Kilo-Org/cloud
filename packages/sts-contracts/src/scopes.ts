@@ -235,8 +235,9 @@ export const STS_WEB_USAGE_RECORD_REGION_HANDOFF = {
 } as const;
 
 /**
- * The AI gateway in the US region reads a Claude payer state from the Frankfurt web app's primary
- * (`/api/internal/claude-billing/payer-state`). Only the `ai-gateway` workload may send it.
+ * Older AI gateway releases in the US region read a Claude payer state from the Frankfurt web
+ * app's primary (`/api/internal/claude-billing/payer-state`); current releases read the replica.
+ * Only the `ai-gateway` workload may send it. Retire it once no deployed gateway calls the route.
  */
 export const STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ = {
   audience: 'web',

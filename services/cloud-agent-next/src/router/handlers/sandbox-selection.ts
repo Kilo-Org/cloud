@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { TRPCError } from '@trpc/server';
 import {
   getSandboxAllocationRequest,
   sandboxSelectionCapabilitiesSchema,
@@ -10,10 +11,10 @@ import {
   resolveVercelSelectionReadiness,
 } from '../../sandbox-selection.js';
 import { resolveSavedSandboxAllocation } from '../../session/sandbox-allocation-resolution.js';
-import { protectedProcedure } from '../auth.js';
+import { cloudAgentAllocationOffersReadProcedure } from '../auth.js';
 import { assertOrganizationMembership } from './organization-membership.js';
 
-export const getSandboxSelectionOptions = protectedProcedure
+export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedure
   .input(
     z
       .object({
@@ -26,14 +27,28 @@ export const getSandboxSelectionOptions = protectedProcedure
   )
   .output(sandboxSelectionCapabilitiesSchema)
   .query(async ({ input, ctx }) => {
-    if (input.kilocodeOrganizationId) {
-      await assertOrganizationMembership(
-        getPgDb(ctx.env),
-        ctx.userId,
-        input.kilocodeOrganizationId
-      );
+    const scopedUserId = ctx.utsAllocationOffersUserId;
+    // The scope names one organization; a request for another (or for none) is refused.
+    if (
+      scopedUserId !== undefined &&
+      input.kilocodeOrganizationId?.toLowerCase() !== ctx.utsAllocationOffersOrganizationId
+    ) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Sandbox allocation offers access denied',
+      });
     }
-    const owner = { userId: ctx.userId, orgId: input.kilocodeOrganizationId };
+    const userId = scopedUserId ?? ctx.userId;
+    // A scoped read uses the verified canonical tenant everywhere; owner lookups match it
+    // case-sensitively. Legacy callers keep their input unchanged.
+    const organizationId =
+      scopedUserId === undefined
+        ? input.kilocodeOrganizationId
+        : ctx.utsAllocationOffersOrganizationId;
+    if (organizationId) {
+      await assertOrganizationMembership(getPgDb(ctx.env), userId, organizationId);
+    }
+    const owner = { userId, orgId: organizationId };
     const readiness = await resolveVercelSelectionReadiness(
       ctx.env,
       owner,

@@ -2,7 +2,11 @@ import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
-import { createUtsUserGate, type UserBearerEnv } from '@kilocode/worker-uts-auth';
+import {
+  createUtsUserGate,
+  type UserBearerEnv,
+  type UtsUserRoute,
+} from '@kilocode/worker-uts-auth';
 import type { HonoContext } from '../hono-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
@@ -23,33 +27,48 @@ const sessionReaderRoutes = {
   getPreparationAttempts: personalSessionRead,
 };
 
-const sessionReaderGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: sessionReaderRoutes,
-});
+const pendingInteractionsRead = {
+  scope: 'cloud-agent-next:pending-interactions.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
+const allocationOffersRead = {
+  scope: 'cloud-agent-next:allocation-offers.read',
+  requiresSession: true,
+  org: 'required',
+} as const;
 
 const pendingInteractionsReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: {
     ...sessionReaderRoutes,
-    getPendingInteractions: {
-      scope: 'cloud-agent-next:pending-interactions.read',
-      requiresSession: true,
-      org: 'forbidden',
-    },
+    getPendingInteractions: pendingInteractionsRead,
   },
 });
+
+const allocationOffersReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getSandboxSelectionOptions: allocationOffersRead },
+});
+
+function readerMetadataGate(env: HonoContext['Bindings']) {
+  const routes: Record<string, UtsUserRoute> = { ...sessionReaderRoutes };
+  if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
+    routes.getPendingInteractions = pendingInteractionsRead;
+  }
+  if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
+    routes.getSandboxSelectionOptions = allocationOffersRead;
+  }
+  return createUtsUserGate({ audience: 'cloud-agent-next', routes });
+}
 
 function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
   return { mode: env.USER_BEARER_ACCEPT, environment: env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
-  const gate =
-    c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
-      ? pendingInteractionsReaderGate
-      : sessionReaderGate;
-  const response = gate.metadata(sessionReaderEnv(c.env));
+  const response = readerMetadataGate(c.env).metadata(sessionReaderEnv(c.env));
   return response.status === 404 ? c.notFound() : response;
 }
 
@@ -96,27 +115,49 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
           ? 'getPendingInteractions'
           : sessionRead;
-      if (mode && mode !== 'legacy-only' && c.req.method === 'GET' && scopedRead !== null) {
-        const decision = await pendingInteractionsReaderGate.decide(
-          extractBearerToken(authHeader ?? null),
-          sessionReaderEnv(c.env),
-          scopedRead,
-          promise => executionCtx?.waitUntil(promise)
-        );
+      const offersRead =
+        pathname === '/trpc/getSandboxSelectionOptions' &&
+        c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true'
+          ? 'getSandboxSelectionOptions'
+          : null;
+      const readerRoute = offersRead ?? scopedRead;
+      if (mode && mode !== 'legacy-only' && c.req.method === 'GET' && readerRoute !== null) {
+        const decision =
+          readerRoute === 'getSandboxSelectionOptions'
+            ? await allocationOffersReaderGate.decide(
+                extractBearerToken(authHeader ?? null),
+                sessionReaderEnv(c.env),
+                readerRoute,
+                promise => executionCtx?.waitUntil(promise)
+              )
+            : await pendingInteractionsReaderGate.decide(
+                extractBearerToken(authHeader ?? null),
+                sessionReaderEnv(c.env),
+                readerRoute,
+                promise => executionCtx?.waitUntil(promise)
+              );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
             .warn('Session reader authentication refused');
-          return sessionReaderRefusal(decision.response, scopedRead);
+          return sessionReaderRefusal(decision.response, readerRoute);
         }
         if (decision.kind === 'uts') {
           // Keep the current app account check even while a block propagates to the UTS feed.
-          const { userId } = decision.caller;
+          const { userId, org } = decision.caller;
           const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
           if (!account || account.blocked) {
-            return buildTrpcErrorResponse(401, 'Invalid or expired token', scopedRead);
+            return buildTrpcErrorResponse(401, 'Invalid or expired token', readerRoute);
           }
-          c.set('utsSessionReaderUserId', userId);
+          if (readerRoute === 'getSandboxSelectionOptions') {
+            if (org === null) {
+              return buildTrpcErrorResponse(403, 'Offers access denied', readerRoute);
+            }
+            c.set('utsAllocationOffersUserId', userId);
+            c.set('utsAllocationOffersOrganizationId', org);
+          } else {
+            c.set('utsSessionReaderUserId', userId);
+          }
           return next();
         }
       }

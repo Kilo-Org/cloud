@@ -1,12 +1,13 @@
 import 'server-only';
 import { TRPCClientError } from '@trpc/client';
+import { TRPCError } from '@trpc/server';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import {
   ORGANIZATION_MANAGE_ROLES,
   canManageOrganization,
 } from '@kilocode/app-shared/organizations';
-import { cloud_agent_user_settings, type User } from '@kilocode/db/schema';
+import { cloud_agent_user_settings } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import * as z from 'zod';
 import {
@@ -84,21 +85,24 @@ function toRepositoryPlatform(platform: string): RepositoryPlatform {
 }
 
 async function loadSettingsCapabilities(
-  user: User,
-  headersList: Headers | undefined,
+  ctx: Parameters<typeof loadSandboxCapabilities>[0],
   organizationId: string | undefined
 ) {
   try {
-    const capabilities = await loadSandboxCapabilities(user, headersList, organizationId);
+    const capabilities = await loadSandboxCapabilities(ctx, organizationId);
     const [github, gitlab] = await Promise.all(
       (['github', 'gitlab'] as const).map(platform =>
-        loadSandboxCapabilities(user, headersList, organizationId, platform)
+        loadSandboxCapabilities(ctx, organizationId, platform)
       )
     );
     return { capabilities, capabilitiesByPlatform: { github, gitlab } };
   } catch (error) {
     const code: unknown =
-      error instanceof TRPCClientError ? (error.data?.code ?? error.shape?.data?.code) : undefined;
+      error instanceof TRPCError
+        ? error.code
+        : error instanceof TRPCClientError
+          ? (error.data?.code ?? error.shape?.data?.code)
+          : undefined;
     if (code !== 'SERVICE_UNAVAILABLE') throw error;
     return { capabilities: null, capabilitiesByPlatform: { github: null, gitlab: null } };
   }
@@ -130,7 +134,7 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
         builtinAgents,
         modelContextLimits,
       ] = await Promise.all([
-        loadSettingsCapabilities(ctx.user, ctx.headersList, organizationId),
+        loadSettingsCapabilities(ctx, organizationId),
         getSandboxAllocationSettings(db, owner),
         listBindings(db, owner),
         getBuiltinAgentSettings(db, ctx.user.id),
@@ -224,11 +228,7 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
         return { success: true };
       }
 
-      const capabilities = await loadSandboxCapabilities(
-        ctx.user,
-        ctx.headersList,
-        input.organizationId
-      );
+      const capabilities = await loadSandboxCapabilities(ctx, input.organizationId);
       assertAllocationOffered(capabilities, input.allocation);
       await setContextSandboxAllocation(db, owner, input.allocation);
       return { success: true };
@@ -262,8 +262,7 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
         )?.allocation;
         if (input.allocation !== currentAllocation) {
           const capabilities = await loadSandboxCapabilities(
-            ctx.user,
-            ctx.headersList,
+            ctx,
             input.organizationId,
             input.platform
           );

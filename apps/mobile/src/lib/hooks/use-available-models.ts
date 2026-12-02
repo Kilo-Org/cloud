@@ -1,16 +1,10 @@
-import {
-  type OrganizationModelAudience,
-  organizationModelsPath,
-} from '@kilocode/app-shared/organizations';
+import { type OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { type Effort } from '@kilocode/harness-sdk';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as z from 'zod';
 
-import { API_BASE_URL } from '@/lib/config';
-import { buildAuthHeaders } from '@/lib/auth/auth-header';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import { i18n } from '@/i18n';
 import { collator } from '@/lib/intl-cache';

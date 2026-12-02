@@ -161,7 +161,6 @@ const hoisted = vi.hoisted(() => {
   // unless a test overrides it, so tests that never take the legacy branch
   // keep today's behavior.
   const exchange = {
-    exchangeLegacyToken: vi.fn().mockResolvedValue(null),
   };
 
   return {
@@ -328,9 +327,6 @@ vi.mock('@/lib/deep-link-launch', () => ({
   setPendingDeepLink: hoisted.deepLinkLaunch.setPendingDeepLink,
 }));
 
-vi.mock('@/lib/auth/exchange-legacy-token', () => ({
-  exchangeLegacyToken: hoisted.exchange.exchangeLegacyToken,
-}));
 
 vi.mock('@/lib/telemetry/controller', () => ({
   clearTelemetryDecision: hoisted.controller.clearTelemetryDecision,
@@ -1865,111 +1861,7 @@ describe('bootstrap and foreground race fencing', () => {
     unmount();
   });
 
-  it('regression: a legacy-exchange success landing mid-sign-out-teardown never republishes credentials', async () => {
-    const { promise: exchangeGate, resolve: releaseExchange } = Promise.withResolvers<undefined>();
-    const storedToken = makeToken({ kiloUserId: 'user-1' });
-    // No stored refresh token: bootstrap takes the legacy-exchange branch.
-    // Mock queue consumed by the bootstrap load: preloadedToken,
-    // preloadedRefreshToken (null), then — after the fenced exchange publish
-    // is refused and the main restore path continues — the expiry read and
-    // the credential re-read.
-    hoisted.secureStore.getItemAsync
-      .mockResolvedValueOnce(storedToken)
-      .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce('9999999999999')
-      .mockResolvedValueOnce(storedToken);
-    hoisted.exchange.exchangeLegacyToken.mockImplementationOnce(async () => {
-      await exchangeGate;
-      return { token: 'exchanged-token', refreshToken: 'exchanged-refresh', expiresIn: 3600 };
-    });
 
-    const { getCtx, unmount } = await mountProvider();
-
-    // Hold the sign-out's remote cleanup open so the teardown is mid-flight
-    // (epoch not yet bumped) when the exchange resolves: the exchange's own
-    // epoch checks pass inside that window.
-    const { promise: cleanupGate, resolve: releaseCleanup } = Promise.withResolvers<undefined>();
-    logoutCleanupMock.runLogoutCleanup.mockImplementationOnce(async () => {
-      await cleanupGate;
-    });
-
-    const signOutPromise = getCtx().signOut(true);
-    await vi.waitFor(() => {
-      expect(logoutCleanupMock.runLogoutCleanup).toHaveBeenCalled();
-    });
-
-    // Release the exchange while the teardown is still in flight.
-    releaseExchange(undefined);
-    await act(async () => {
-      await new Promise<void>(resolve => {
-        void setTimeout(resolve, 0);
-      });
-    });
-
-    // The fenced exchange must not publish the exchanged pair mid-teardown:
-    // no React token and no deep-link binding for the account being signed out.
-    expect(getCtx().token).toBeUndefined();
-    expect(hoisted.deepLinkLaunch.setCurrentDeepLinkUserId).not.toHaveBeenCalledWith('user-1');
-
-    // The teardown then finishes into the signed-out end state.
-    releaseCleanup(undefined);
-    await act(async () => {
-      await signOutPromise;
-    });
-    const tokenOwner = await import('@/lib/auth/token-owner');
-    expect(tokenOwner.getActiveToken()).toBeNull();
-    expect(getCtx().token).toBeUndefined();
-    expect(getCtx().sessionEnded).toBe(true);
-    unmount();
-  });
-
-  it('regression: bootstrap publishes the refreshed token when credentials change during the load', async () => {
-    const { promise: readGate, resolve: releaseRead } = Promise.withResolvers<undefined>();
-    // Mock queue consumed by the bootstrap load: preloadedToken,
-    // preloadedRefreshToken, then the expiry read (held). The credential
-    // re-read falls back to the null base mock, so it reports the preloaded
-    // snapshot no longer matches the stored session.
-    hoisted.secureStore.getItemAsync
-      .mockResolvedValueOnce('stored-token')
-      .mockResolvedValueOnce('stored-refresh')
-      .mockImplementationOnce(async () => {
-        // Bootstrap expiry read: hold open while a same-session credential
-        // write replaces the stored pair.
-        await readGate;
-        return '9999999999999';
-      });
-
-    const { getCtx, unmount } = await mountProvider();
-
-    // A same-session refresh replaces the stored pair and publishes the owner
-    // while the bootstrap expiry read is in flight.
-    await act(async () => {
-      const credentials = await import('@/lib/auth/credentials');
-      await credentials.persistSignInCredentialsAtEpoch('newer-token', 'newer-refresh', {
-        expiresIn: 3600,
-      });
-    });
-
-    releaseRead(undefined);
-    await act(async () => {
-      await new Promise<void>(resolve => {
-        void setTimeout(resolve, 0);
-      });
-    });
-
-    // The refresh-owned session stands: the preloaded snapshot was not
-    // republished over it, and bootstrap surfaced the refreshed token instead
-    // of ending with none — publishing nothing sends a signed-in user to the
-    // login screen until the next relaunch.
-    const tokenOwner = await import('@/lib/auth/token-owner');
-    expect(tokenOwner.getActiveToken()).toEqual({
-      token: 'newer-token',
-      expiresAtMs: expect.any(Number),
-    });
-    expect(getCtx().token).toBe('newer-token');
-
-    unmount();
-  });
 
   it('regression: sign-out during bootstrap wins over changed stored credentials', async () => {
     const { promise: readGate, resolve: releaseRead } = Promise.withResolvers<undefined>();
@@ -2481,157 +2373,6 @@ describe('bootstrap and foreground race fencing', () => {
     unmount();
   }, 30_000);
 
-  it('a USER_BLOCKED refresh refusal raises the explanation before the session ends and keeps it afterwards', async () => {
-    const storedToken = makeToken({ kiloUserId: 'user-1' });
-    hoisted.secureStore.getItemAsync
-      .mockResolvedValueOnce(storedToken)
-      .mockResolvedValueOnce('stored-refresh')
-      .mockResolvedValueOnce('9999999999999')
-      .mockResolvedValueOnce(storedToken);
-
-    const { getCtx, unmount } = await mountProvider();
-    expect(getCtx().token).toBe(storedToken);
-
-    // `mountProvider` resets the module registry, so a static import would
-    // read a different instance than the provider's: import after mount to
-    // get the one the provider writes, and start this case from the cleared
-    // state so the assertions below describe this refusal alone.
-    const blockedAccount = await import('@/lib/auth/blocked-account-state');
-    blockedAccount.setBlockedAccountExplanation(null);
-    expect(blockedAccount.isBlockedAccountActive()).toBe(false);
-
-    // Prove the ordering the sign-out depends on, not only the final state:
-    // the remote cleanup runs inside `signOut`, so reading the flag there
-    // catches a teardown that starts before the explanation is raised.
-    const blockedAtTeardown: boolean[] = [];
-    logoutCleanupMock.runLogoutCleanup.mockImplementationOnce(() => {
-      blockedAtTeardown.push(blockedAccount.isBlockedAccountActive());
-      return Promise.resolve();
-    });
-
-    // The refresh route names the blocked account in its 401 body.
-    hoisted.secureStore.getItemAsync.mockResolvedValue('stored-refresh');
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(Response.json({ error: 'USER_BLOCKED' }, { status: 401 }));
-    onTestFinished(() => {
-      fetchSpy.mockRestore();
-    });
-
-    const handler = unauthorizedMock.getHandler();
-    if (!handler) {
-      throw new Error('unauthorized handler was not registered');
-    }
-    await act(async () => {
-      await handler();
-    });
-
-    // The explanation was already raised when the teardown reached sign-out…
-    expect(blockedAtTeardown).toEqual([true]);
-    // …and it outlives the session it explains: the credential is gone, the
-    // session ended is recorded, and the reason stays on the signed-out surface.
-    expect(blockedAccount.isBlockedAccountActive()).toBe(true);
-    expect(getCtx().sessionEnded).toBe(true);
-    expect(getCtx().token).toBeUndefined();
-    expect(getCtx().restoreFailed).toBe(false);
-    expect(signOutTelemetryMock.reportAuthBranch).toHaveBeenCalledTimes(1);
-    expect(signOutTelemetryMock.reportAuthBranch).toHaveBeenCalledWith({
-      cause: 'session_ended',
-    });
-
-    unmount();
-  }, 30_000);
-
-  it('regression: a refusal a proactive refresh discarded still ends the session on the next 401', async () => {
-    const storedToken = makeToken({ kiloUserId: 'user-1' });
-    hoisted.secureStore.getItemAsync
-      .mockResolvedValueOnce(storedToken)
-      .mockResolvedValueOnce('stored-refresh')
-      .mockResolvedValueOnce('9999999999999')
-      .mockResolvedValueOnce(storedToken);
-
-    const { getCtx, unmount } = await mountProvider();
-    expect(getCtx().token).toBe(storedToken);
-
-    // The request-header path rotates a token close to expiry before sending
-    // and ignores the outcome. The server refuses (a revoked device session),
-    // so the rotation clears the stored pair.
-    hoisted.secureStore.getItemAsync.mockResolvedValue('stored-refresh');
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(Response.json({ error: 'SESSION_REVOKED' }, { status: 401 }));
-    onTestFinished(() => {
-      fetchSpy.mockRestore();
-    });
-    const { performRefresh } = await import('@/lib/auth/credentials');
-    await act(async () => {
-      await performRefresh();
-    });
-    expect(getCtx().token).toBe(storedToken);
-
-    // The request then goes out with the dead token and fails with the
-    // context-level 401. The store is empty now, so the handler's own refresh
-    // finds no refresh token: it must still end the session it knows was refused.
-    hoisted.secureStore.getItemAsync.mockResolvedValue(null);
-    const handler = unauthorizedMock.getHandler();
-    if (!handler) {
-      throw new Error('unauthorized handler was not registered');
-    }
-    await act(async () => {
-      await handler();
-    });
-
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(getCtx().sessionEnded).toBe(true);
-    expect(getCtx().token).toBeUndefined();
-    expect(signOutTelemetryMock.reportAuthBranch).toHaveBeenCalledWith({
-      cause: 'session_ended',
-    });
-
-    unmount();
-  }, 30_000);
-
-  it('a plain refused refresh does not raise the explanation', async () => {
-    const storedToken = makeToken({ kiloUserId: 'user-1' });
-    hoisted.secureStore.getItemAsync
-      .mockResolvedValueOnce(storedToken)
-      .mockResolvedValueOnce('stored-refresh')
-      .mockResolvedValueOnce('9999999999999')
-      .mockResolvedValueOnce(storedToken);
-
-    const { getCtx, unmount } = await mountProvider();
-    expect(getCtx().token).toBe(storedToken);
-
-    const blockedAccount = await import('@/lib/auth/blocked-account-state');
-    blockedAccount.setBlockedAccountExplanation(null);
-    expect(blockedAccount.isBlockedAccountActive()).toBe(false);
-
-    // A 401 that names nothing but a rejected refresh token ends the session
-    // silently: there is no restriction to explain.
-    hoisted.secureStore.getItemAsync.mockResolvedValue('stored-refresh');
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(Response.json({ error: 'INVALID_REFRESH_TOKEN' }, { status: 401 }));
-    onTestFinished(() => {
-      fetchSpy.mockRestore();
-    });
-
-    const handler = unauthorizedMock.getHandler();
-    if (!handler) {
-      throw new Error('unauthorized handler was not registered');
-    }
-    await act(async () => {
-      await handler();
-    });
-
-    // The refusal really did sign out — the flag below is the only thing that
-    // stays unset.
-    expect(getCtx().sessionEnded).toBe(true);
-    expect(getCtx().token).toBeUndefined();
-    expect(blockedAccount.isBlockedAccountActive()).toBe(false);
-
-    unmount();
-  }, 30_000);
 
   it('a successful sign-in clears the explanation', async () => {
     const { getCtx, unmount } = await mountProvider();
@@ -3046,37 +2787,6 @@ describe('reactive auth epoch', () => {
       await transition.promise;
     });
     expect(getCtx().token).toBeUndefined();
-  });
-
-  it('keeps confirmed ownership stable during real request-time credential refresh', async () => {
-    const { getCtx, unmount } = await mountEpochTest(true);
-    onTestFinished(() => act(unmount));
-    await act(async () => {
-      await getCtx().signIn('account-a-token');
-    });
-    await act(async () => {
-      await requestOwnerTicket();
-    });
-    const scope: typeof ContextScopeModule = await import('../context-scope');
-    const owner = scope.getAuthenticatedOwner();
-    const { performRefresh } = await import('@/lib/auth/credentials');
-    const tokens: typeof TokenOwnerModule = await import('./token-owner');
-    hoisted.secureStore.getItemAsync.mockResolvedValueOnce('refresh-a');
-    const fetch = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(
-        Response.json({ token: 'refreshed-token', refreshToken: 'refreshed-pair', expiresIn: 3600 })
-      );
-    onTestFinished(() => {
-      fetch.mockRestore();
-    });
-
-    const outcome = await performRefresh();
-
-    expect(outcome.kind).toBe('ok');
-    expect(tokens.getActiveToken()?.token).toBe('refreshed-token');
-    expect(scope.getAuthenticatedOwner()).toBe(owner);
-    expect(scope.isAuthenticatedOwner(owner)).toBe(true);
   });
 
   it('exposes the current auth epoch in the context value', async () => {

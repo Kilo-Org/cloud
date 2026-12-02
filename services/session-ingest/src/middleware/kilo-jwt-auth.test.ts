@@ -117,6 +117,7 @@ function makeApp() {
   const app = new Hono<{ Bindings: TestEnv; Variables: KiloJwtAuthVariables }>();
   app.on('GET', '/api/me', selectUtsUserRoute('read'));
   app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
+  app.on('GET', '/api/user/cli', selectUtsUserRoute('dev-cli'));
   app.use('/api/*', kiloJwtAuthMiddleware);
   app.get('/api/me', c => {
     dbState.downstreamCalls++;
@@ -346,13 +347,25 @@ describe('kiloJwtAuthMiddleware', () => {
     // The roster read is one more user-pepper lookup; the two refusals stop at the gate.
     expect(dbState.queries).toBe(3);
 
+    // Account-wide fixture connections require the dedicated development scope.
+    const cliPath = '/api/user/cli';
+    expect((await request(liveConnect, { env, path: cliPath }).response).status).toBe(403);
+    expect(dbState.downstreamCalls).toBe(3);
+    const fixtureConnection = await fixture.mint({
+      ...claims,
+      scope: 'session-ingest:dev-connections.manage',
+    });
+    const connected = await request(fixtureConnection, { env, path: cliPath }).response;
+    expect(connected.status).toBe(200);
+    expect(await connected.json()).toEqual({ user_id: 'usr_123' });
+
     userRowByUserId.set('usr_123', { blockedReason: 'disabled' });
     expect((await request(token, { env }).response).status).toBe(401);
     dbState.fails = true;
     const unavailable = await request(token, { env }).response;
     expect(unavailable.status).toBe(503);
     expect(unavailable.headers.get('Retry-After')).toBe('5');
-    expect(dbState.downstreamCalls).toBe(3);
+    expect(dbState.downstreamCalls).toBe(4);
     expect(legacySecret).not.toHaveBeenCalled();
   });
 

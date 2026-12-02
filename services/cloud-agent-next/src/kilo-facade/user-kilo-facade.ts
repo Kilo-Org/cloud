@@ -184,12 +184,7 @@ export type KiloFacadeRequestDeps = {
    * Opens the bounded SSE system feed for an owned hosted session's
    * infrastructure lifecycle (preparation, Cloud status, sandbox status).
    */
-  systemFeed?: (params: {
-    env: Env;
-    userId: string;
-    cloudAgentSessionId: string;
-    kiloSessionId: string;
-  }) => Response;
+  systemFeed?: typeof openSystemFeedStream;
   globalEvents?: KiloFacadeGlobalEvents;
 };
 
@@ -1090,6 +1085,7 @@ async function resolvePublicEventTarget(params: {
 async function eventStreamResponse(params: {
   request: Request;
   env: Env;
+  ctx?: SecretsExecutionContext;
   userId: string;
   deps?: KiloFacadeRequestDeps;
   url: URL;
@@ -1122,9 +1118,9 @@ async function eventStreamResponse(params: {
     if (target instanceof Response) {
       return target;
     }
-    const openSystemFeed = deps?.systemFeed ?? openSystemFeedStream;
-    return openSystemFeed({
+    return (deps?.systemFeed ?? openSystemFeedStream)({
       env,
+      ctx: params.ctx,
       userId,
       cloudAgentSessionId: target.cloudAgentSessionId,
       kiloSessionId: target.kiloSessionId,
@@ -1214,7 +1210,7 @@ async function readOwnedKiloSession(params: {
 export async function handleKiloFacadeRequest(params: {
   request: Request;
   env: Env;
-  /** The invocation's context, for a secret read's bundle revalidation. */
+  /** The invocation's context for background cleanup and secret bundle revalidation. */
   ctx?: SecretsExecutionContext;
   userId: string;
   authToken?: string;
@@ -1224,7 +1220,15 @@ export async function handleKiloFacadeRequest(params: {
   const url = new URL(request.url);
   const kiloPath = kiloRelativePath(url.pathname);
 
-  const streamResponse = await eventStreamResponse({ request, env, userId, deps, url, kiloPath });
+  const streamResponse = await eventStreamResponse({
+    request,
+    env,
+    ctx,
+    userId,
+    deps,
+    url,
+    kiloPath,
+  });
   if (streamResponse) {
     return streamResponse;
   }

@@ -95,7 +95,6 @@ const SWITCHES = [
   'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
   'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
   'BYOC_CREDENTIALS_RECEIVER_AUTH',
-  'CLAUDE_BILLING_PAYER_STATE_RECEIVER_AUTH',
   'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
   'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
   'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
@@ -762,12 +761,12 @@ describe('security notifications bind each scope to its body', () => {
 describe('the /api/internal protected-resource metadata', () => {
   const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource/api/internal`;
 
-  it('advertises the Watch mint scope even when no receiver switches are enabled', async () => {
+  it('advertises the Watch mint and Claude payer-state scopes even when no receiver switches are enabled', async () => {
     process.env.SCIM_SYNC_RECEIVER_AUTH = 'bogus';
     const response = await internalResourceMetadata();
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      scopes_supported: ['web:bot-token.watch.mint'],
+      scopes_supported: ['web:bot-token.watch.mint', 'web:claude-billing.payer-state.read'],
     });
   });
 
@@ -786,6 +785,7 @@ describe('the /api/internal protected-resource metadata', () => {
       authorization_servers: [STS_ISSUERS.staging],
       scopes_supported: [
         'web:bot-token.watch.mint',
+        'web:claude-billing.payer-state.read',
         'web:scim.sync',
         'web:security-notifications.dispatch',
         'web:security-notifications.lifecycle',

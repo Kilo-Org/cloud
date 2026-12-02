@@ -2688,7 +2688,7 @@ describe('auto routing worker', () => {
   });
 
   it('returns empty analytics locally when the local Analytics Engine secret is absent', async () => {
-    analyticsTokenGet.mockRejectedValueOnce(new Error('Secret "O11Y_CF_AE_API_TOKEN" not found'));
+    analyticsTokenGet.mockRejectedValue(new Error('Secret "O11Y_CF_AE_API_TOKEN" not found'));
 
     const response = await localRequest('/admin/classifier-analytics?period=1h', {
       headers: { authorization: 'Bearer classifier-token' },

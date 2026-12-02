@@ -321,7 +321,14 @@ async function main() {
   mkdirSync(configDir, { recursive: true });
   const configPath = join(configDir, 'wrangler.dev.jsonc');
   writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
-  const varsPath = privateFile(`${service}.dev.vars`, () => '');
+  const varsPath =
+    service === 'security-auto-analysis'
+      ? privateFile('security-auto-analysis.launch.dev.vars', () =>
+          ['NEXTAUTH_SECRET', 'INTERNAL_API_SECRET', 'CALLBACK_TOKEN_SECRET']
+            .map(name => `${name}=${randomBytes(32).toString('base64url')}\n`)
+            .join('')
+        )
+      : privateFile(`${service}.dev.vars`, () => '');
   if (service === 'sts') {
     const identities = Object.fromEntries(
       Object.entries(localIdentityFiles()).map(([caller, file]) => [

@@ -163,6 +163,7 @@ app.on(
 );
 app.on('DELETE', '/api/session/:sessionId', selectUtsUserRoute('delete'));
 app.on('GET', '/api/sessions/active', requireWebRouteCredential('active', 'GET'));
+app.on('GET', '/api/instances/active', selectUtsUserRoute('instances'));
 app.on(
   'POST',
   '/api/session/:sessionId/rename-notify',

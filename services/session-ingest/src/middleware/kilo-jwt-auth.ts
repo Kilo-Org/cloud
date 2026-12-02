@@ -19,7 +19,11 @@ import {
   userBearerAcceptance,
   userBearerFamily,
 } from '@kilocode/worker-uts-auth';
-import { SESSION_INGEST_DELETE_SCOPE, signerOfTokenKid } from '@kilocode/uts-contracts';
+import {
+  SESSION_INGEST_DELETE_SCOPE,
+  SESSION_INGEST_INSTANCES_READ_SCOPE,
+  signerOfTokenKid,
+} from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH, PAT_PREFIX } from '@kilocode/verify';
 import { z } from 'zod';
 
@@ -32,7 +36,7 @@ import { deleteScopeEnabled } from '../services/session-delete-policy';
 export type KiloJwtAuthVariables = {
   user_id: string;
   deletionAudience?: boolean;
-  utsRoute?: 'read' | 'write' | 'share' | 'delete';
+  utsRoute?: 'read' | 'write' | 'share' | 'delete' | 'instances';
   userBearer?: 'uts';
 };
 
@@ -45,6 +49,11 @@ const userGate = createUtsUserGate({
     write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
     delete: { scope: SESSION_INGEST_DELETE_SCOPE, requiresSession: true, org: 'forbidden' },
+    instances: {
+      scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
+      requiresSession: true,
+      org: 'forbidden',
+    },
   },
 });
 
@@ -67,7 +76,7 @@ export async function userBearerMetadata(env: Env): Promise<Response | null> {
 }
 
 export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
-  const method = route === 'read' ? 'GET' : route === 'delete' ? 'DELETE' : 'POST';
+  const method = route === 'read' || route === 'instances' ? 'GET' : route === 'delete' ? 'DELETE' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     const mode = c.env.USER_BEARER_ACCEPT;
     if (route === 'delete' && !deleteScopeEnabled(c.env)) return next();

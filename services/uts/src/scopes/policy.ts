@@ -107,3 +107,20 @@ export function orgScopeRefusal(
   }
   return null;
 }
+
+/**
+ * The first of `scopes` that is account-only when `orgId` names an organization, or null:
+ * `/authorize` refuses to store a code for it, and the signing policy refuses to sign a mint
+ * that still carries one, so no token for an account-only scope ever names an organization.
+ */
+export function accountOnlyRefusal(
+  scopes: readonly string[],
+  orgId: string | null,
+  registry: ScopeRegistry
+): string | null {
+  if (orgId === null) return null;
+  for (const scope of scopes) {
+    if (registry(scope)?.accountOnly === true) return scope;
+  }
+  return null;
+}

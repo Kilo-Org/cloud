@@ -2861,8 +2861,15 @@
     {
       "idx": 408,
       "version": "7",
-      "when": 1796230854811,
-      "tag": "0408_session_retirements",
+      "when": 1796227378019,
+      "tag": "0408_secret_midnight",
+      "breakpoints": true
+    },
+    {
+      "idx": 409,
+      "version": "7",
+      "when": 1796242418931,
+      "tag": "0409_session_retirements",
       "breakpoints": true
     }
   ]

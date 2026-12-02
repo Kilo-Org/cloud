@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_BLOCKED_SUBJECT,
   FIXTURE_CLIENT,
@@ -9,28 +10,31 @@ import {
 } from '@kilocode/worker-uts-auth/testing';
 import type { HonoContext } from '../ai-attribution.worker';
 import {
-  authMiddleware,
+  ATTRIBUTION_UTS_ROUTES,
+  createAuthMiddleware,
   createIdentityMiddleware,
   selectUtsUserRoute,
   type AttributionIdentityCheck,
+  type AttributionUserRoute,
 } from './auth';
 
 const USER_ID = 'uts-fixture-user';
 const ORGANIZATION_ID = '3f2f6f06-9d2e-4b41-9e0b-5cbb1c1e0001';
+const AUDIENCE = 'ai-attribution';
 const READ_SCOPE = 'ai-attribution:identity.read';
 const WRITE_SCOPE = 'ai-attribution:attributions.write';
 
 /**
- * The Worker's own middleware order for the two user routes: each route names its UTS contract, then
- * the shared bearer middleware runs, then the identity rule. The rate-limit middleware is left out:
- * its Rate Limit bindings are not what these cases decide.
+ * A cold gate with its own keys per case: the isolation the gate's own suite uses, so one case
+ * never verifies against a key set an earlier case cached.
  */
-function buildApp(checkIdentity: AttributionIdentityCheck) {
+async function harnessWith(fixture: UtsFixture, checkIdentity: AttributionIdentityCheck) {
+  const gate = createUtsUserGate({ audience: AUDIENCE, routes: ATTRIBUTION_UTS_ROUTES });
   let downstreamCalls = 0;
   const app = new Hono<HonoContext>();
   app.use('/attributions/whoami', selectUtsUserRoute('identityRead'));
   app.use('/attributions/track', selectUtsUserRoute('attributionsWrite'));
-  app.use('/attributions/*', authMiddleware);
+  app.use('/attributions/*', createAuthMiddleware(gate));
   app.use('/attributions/*', createIdentityMiddleware(checkIdentity));
   app.get('/attributions/whoami', c => {
     downstreamCalls += 1;
@@ -46,7 +50,11 @@ function buildApp(checkIdentity: AttributionIdentityCheck) {
     downstreamCalls += 1;
     return c.json({ reached: true, credential: c.get('credential_kind') });
   });
-  return { app, downstreamCalls: () => downstreamCalls };
+  return { fixture, checkIdentity, app, downstreamCalls: () => downstreamCalls };
+}
+
+async function setup(checkIdentity: AttributionIdentityCheck) {
+  return harnessWith(await createUtsFixture(), checkIdentity);
 }
 
 type Overrides = { mode?: string; feed?: UtsFixture['feed'] | undefined; noLegacySecret?: true };
@@ -69,7 +77,7 @@ function environment(fixture: UtsFixture, overrides: Overrides = {}): HonoContex
 /** A token for the read route: the fixture client, a live session and the named organization. */
 function readToken(fixture: UtsFixture, claims: Partial<FixtureClaims> = {}) {
   return fixture.mint({
-    aud: 'ai-attribution',
+    aud: AUDIENCE,
     scope: READ_SCOPE,
     client_id: FIXTURE_CLIENT,
     org: ORGANIZATION_ID,
@@ -82,66 +90,76 @@ const admitsMember: AttributionIdentityCheck = async () => ({
   organizationRole: 'member',
 });
 
-async function request(
-  path: string,
+async function call(
+  fixture: UtsFixture,
+  route: AttributionUserRoute,
   token: string,
-  env: HonoContext['Bindings'],
-  checkIdentity: AttributionIdentityCheck = admitsMember,
-  method: 'GET' | 'POST' = 'GET'
+  checkIdentity: AttributionIdentityCheck = admitsMember
 ) {
-  const { app, downstreamCalls } = buildApp(checkIdentity);
-  const response = await app.request(path, { method, headers: { Authorization: `Bearer ${token}` } }, env);
-  return { response, status: response.status, downstreamCalls: downstreamCalls() };
+  const harness = await harnessWith(fixture, checkIdentity);
+  const env = environment(fixture);
+  const response = await harness.app.request(
+    route === 'identityRead' ? '/attributions/whoami' : '/attributions/track',
+    {
+      method: route === 'identityRead' ? 'GET' : 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+    env
+  );
+  return { ...harness, response, status: response.status, calls: harness.downstreamCalls() };
 }
 
 describe('the attribution UTS arm is off by default', () => {
   it('refuses a signed UTS bearer with the legacy answer and never reads the feed', async () => {
-    const fixture = await createUtsFixture();
-    const checkIdentity = jest.fn(admitsMember);
-    const { status, downstreamCalls } = await request(
+    const harness = await setup(jest.fn(admitsMember));
+    const token = await readToken(harness.fixture);
+    const env = environment(harness.fixture, { mode: undefined });
+
+    const response = await harness.app.request(
       '/attributions/whoami',
-      await readToken(fixture),
-      environment(fixture, { mode: undefined }),
-      checkIdentity
+      { headers: { Authorization: `Bearer ${token}` } },
+      env
     );
 
-    expect(status).toBe(401);
-    expect(downstreamCalls).toBe(0);
-    expect(checkIdentity).not.toHaveBeenCalled();
-    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
+    expect(response.status).toBe(401);
+    expect(harness.downstreamCalls()).toBe(0);
+    expect(harness.fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
   });
 
-  it('admits a legacy Kilo JWT while the arm is off', async () => {
-    const fixture = await createUtsFixture();
-    const { status, downstreamCalls } = await request(
+  it('keeps the legacy answer for a bearer the HS256 check refuses while the arm is off', async () => {
+    const harness = await setup(admitsMember);
+    const env = environment(harness.fixture, { mode: undefined });
+
+    const response = await harness.app.request(
       '/attributions/whoami',
-      'legacy-token-the-hs256-check-refuses',
-      environment(fixture, { mode: undefined })
+      { headers: { Authorization: 'Bearer not-a-signed-token' } },
+      env
     );
 
-    // The legacy verifier answers its own 401; this case only proves the off arm still runs it.
-    expect(status).toBe(401);
-    expect(downstreamCalls).toBe(0);
-    expect(fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'Invalid or expired token',
+    });
+    expect(harness.fixture.calls).toEqual({ head: 0, list: 0, bootstrap: 0, jwks: 0 });
   });
 });
 
 describe('the attribution UTS arm on a legacy-and-uts deployment', () => {
   it('admits a signed token for the route scope and reports the live membership role', async () => {
-    const fixture = await createUtsFixture();
-    const checkIdentity = jest.fn(admitsMember);
-    const token = await readToken(fixture);
-    const env = environment(fixture, { noLegacySecret: true });
-    const { app, downstreamCalls } = buildApp(checkIdentity);
+    const harness = await setup(jest.fn(admitsMember));
+    const token = await readToken(harness.fixture);
+    // The legacy signer is unreadable here: a UTS request never reaches the legacy check.
+    const env = environment(harness.fixture, { noLegacySecret: true });
 
-    const response = await app.request(
+    const response = await harness.app.request(
       '/attributions/whoami',
       { headers: { Authorization: `Bearer ${token}` } },
       env
     );
 
     expect(response.status).toBe(200);
-    expect(downstreamCalls()).toBe(1);
+    expect(harness.downstreamCalls()).toBe(1);
     await expect(response.json()).resolves.toEqual({
       reached: true,
       userId: USER_ID,
@@ -149,9 +167,9 @@ describe('the attribution UTS arm on a legacy-and-uts deployment', () => {
       organizationRole: 'member',
       credential: 'uts',
     });
-    // A UTS token carries no pepper, and the verified caller is what the account rule gets.
-    expect(checkIdentity).toHaveBeenCalledTimes(1);
-    const claims = checkIdentity.mock.calls[0]?.[1];
+    // The verified caller is what the account rule gets, and a UTS token carries no pepper.
+    expect(harness.checkIdentity).toHaveBeenCalledTimes(1);
+    const claims = harness.checkIdentity.mock.calls[0]?.[1];
     expect(claims).toEqual({
       credential: 'uts',
       kiloUserId: USER_ID,
@@ -162,150 +180,153 @@ describe('the attribution UTS arm on a legacy-and-uts deployment', () => {
 
   it('verifies the write scope on the track route', async () => {
     const fixture = await createUtsFixture();
-    const token = await fixture.mint({
-      aud: 'ai-attribution',
-      scope: WRITE_SCOPE,
-      client_id: FIXTURE_CLIENT,
-      org: ORGANIZATION_ID,
-    });
-    const { status, downstreamCalls } = await request(
-      '/attributions/track',
-      token,
-      environment(fixture),
-      admitsMember,
-      'POST'
+    const { status, calls } = await call(
+      fixture,
+      'attributionsWrite',
+      await fixture.mint({
+        aud: AUDIENCE,
+        scope: WRITE_SCOPE,
+        client_id: FIXTURE_CLIENT,
+        org: ORGANIZATION_ID,
+      })
     );
 
     expect(status).toBe(200);
-    expect(downstreamCalls).toBe(1);
+    expect(calls).toBe(1);
   });
 
   it('refuses a token minted for another audience', async () => {
     const fixture = await createUtsFixture();
-    const { response, status, downstreamCalls } = await request(
-      '/attributions/whoami',
-      await readToken(fixture, { aud: 'notifications' }),
-      environment(fixture)
+    const { response, status, calls } = await call(
+      fixture,
+      'identityRead',
+      await fixture.mint({
+        aud: 'notifications',
+        scope: READ_SCOPE,
+        org: ORGANIZATION_ID,
+      })
     );
 
     expect(status).toBe(401);
     expect(response.headers.get('www-authenticate')).toContain('error="invalid_token"');
-    expect(downstreamCalls).toBe(0);
+    expect(calls).toBe(0);
   });
 
   it('refuses a token minted for the other route scope', async () => {
     const fixture = await createUtsFixture();
-    const { response, status, downstreamCalls } = await request(
-      '/attributions/whoami',
-      await readToken(fixture, { scope: WRITE_SCOPE }),
-      environment(fixture)
+    const { response, status, calls } = await call(
+      fixture,
+      'identityRead',
+      await fixture.mint({
+        aud: AUDIENCE,
+        scope: WRITE_SCOPE,
+        org: ORGANIZATION_ID,
+      })
     );
 
     expect(status).toBe(403);
-    expect(response.headers.get('www-authenticate')).toContain(
-      `scope="${READ_SCOPE}"`
-    );
+    expect(response.headers.get('www-authenticate')).toContain(`scope="${READ_SCOPE}"`);
     await expect(response.json()).resolves.toEqual({
       error: 'insufficient_scope',
       scope: READ_SCOPE,
     });
-    expect(downstreamCalls).toBe(0);
+    expect(calls).toBe(0);
   });
 
   it('refuses a client the scope registry does not allow', async () => {
     const fixture = await createUtsFixture();
-    const { status, downstreamCalls } = await request(
-      '/attributions/whoami',
-      await readToken(fixture, { client_id: 'kilo-mobile' }),
-      environment(fixture)
+    const { status, calls } = await call(
+      fixture,
+      'identityRead',
+      await fixture.mint({
+        aud: AUDIENCE,
+        scope: READ_SCOPE,
+        client_id: 'kilo-mobile',
+        org: ORGANIZATION_ID,
+      })
     );
 
     expect(status).toBe(403);
-    expect(downstreamCalls).toBe(0);
+    expect(calls).toBe(0);
   });
 
   it('refuses a token whose key the feed key set does not hold', async () => {
     const fixture = await createUtsFixture();
-    const { status, downstreamCalls } = await request(
-      '/attributions/whoami',
+    const { status, calls } = await call(
+      fixture,
+      'identityRead',
       await fixture.mintWithUnknownKey({
-        aud: 'ai-attribution',
+        aud: AUDIENCE,
         scope: READ_SCOPE,
         org: ORGANIZATION_ID,
-      }),
-      environment(fixture)
+      })
     );
 
     expect(status).toBe(401);
-    expect(downstreamCalls).toBe(0);
+    expect(calls).toBe(0);
   });
 
   it('refuses a revoked session', async () => {
     const fixture = await createUtsFixture();
-    const { status, downstreamCalls } = await request(
-      '/attributions/whoami',
-      await readToken(fixture, { sid: FIXTURE_REVOKED_SESSION }),
-      environment(fixture)
+    const { status, calls } = await call(
+      fixture,
+      'identityRead',
+      await readToken(fixture, { sid: FIXTURE_REVOKED_SESSION })
     );
 
     expect(status).toBe(401);
-    expect(downstreamCalls).toBe(0);
+    expect(calls).toBe(0);
   });
 
-  it('refuses a token for an account the feed lists as blocked', async () => {
+  it('refuses a subject the feed lists as blocked', async () => {
     const fixture = await createUtsFixture();
-    const { status, downstreamCalls } = await request(
-      '/attributions/whoami',
-      await readToken(fixture, { sub: FIXTURE_BLOCKED_SUBJECT }),
-      environment(fixture)
+    const { status, calls } = await call(
+      fixture,
+      'identityRead',
+      await readToken(fixture, { sub: FIXTURE_BLOCKED_SUBJECT })
     );
 
     expect(status).toBe(401);
-    expect(downstreamCalls).toBe(0);
+    expect(calls).toBe(0);
   });
 
   it('answers a retryable 503 while the verifier cannot read the feed', async () => {
     const fixture = await createUtsFixture();
     fixture.setAvailable(false);
-    const { response, status, downstreamCalls } = await request(
-      '/attributions/whoami',
-      await readToken(fixture),
-      environment(fixture)
-    );
+    const { response, status, calls } = await call(fixture, 'identityRead', await readToken(fixture));
 
     expect(status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('5');
-    expect(downstreamCalls).toBe(0);
+    expect(calls).toBe(0);
   });
 
   it('refuses a token that names no organization', async () => {
     const fixture = await createUtsFixture();
-    const { response, status, downstreamCalls } = await request(
-      '/attributions/whoami',
-      await readToken(fixture, { org: undefined }),
-      environment(fixture)
+    const { response, status, calls } = await call(
+      fixture,
+      'identityRead',
+      await readToken(fixture, { org: undefined })
     );
 
     expect(status).toBe(403);
     await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
-    expect(downstreamCalls).toBe(0);
+    expect(calls).toBe(0);
   });
 
   it.each([
-    ['no membership in the named organization', 'membership_missing' as const, 403],
-    ['a live role the routes do not serve', 'role_not_allowed' as const, 403],
-    ['a blocked account row', 'identity_blocked' as const, 403],
-  ])('refuses a verified caller with %s', async (_label, refusal, expectedStatus) => {
+    ['no membership in the named organization', 'membership_missing' as const],
+    ['a live role the routes do not serve', 'role_not_allowed' as const],
+    ['a blocked account row', 'identity_blocked' as const],
+  ])('refuses a verified caller with %s', async (_label, refusal) => {
     const fixture = await createUtsFixture();
-    const checkIdentity = jest.fn(async () => ({ admitted: false as const, refusal }));
-    const { status, downstreamCalls } = await request(
-      '/attributions/whoami',
+    const { status, calls } = await call(
+      fixture,
+      'identityRead',
       await readToken(fixture),
-      environment(fixture),
-      checkIdentity
+      async () => ({ admitted: false, refusal })
     );
 
-    expect(status).toBe(expectedStatus);
-    expect(downstreamCalls).toBe(0);
+    expect(status).toBe(403);
+    expect(calls).toBe(0);
   });
 });

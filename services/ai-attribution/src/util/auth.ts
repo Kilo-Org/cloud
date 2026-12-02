@@ -8,6 +8,7 @@ import {
   createUtsUserGate,
   type UtsFeedBinding,
   type UserBearerEnv,
+  type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
 import { logger } from './logger';
 import type { HonoContext } from '../ai-attribution.worker';
@@ -129,80 +130,87 @@ export function selectUtsUserRoute(route: AttributionUserRoute): MiddlewareHandl
  * Hono middleware for authenticating requests with Kilo API tokens, or, on a route with a UTS
  * contract and a deployment that accepts UTS, with a verified UTS access token. It sets the claimed
  * identity on the context; the separate identity middleware decides whether that claim may act, so
- * a route can charge its budgets before that lookup.
+ * a route can charge its budgets before that lookup. `gate` is the module's own; tests pass one
+ * built on their own fixture keys.
  */
-export const authMiddleware = createMiddleware<HonoContext>(async (c, next) => {
-  const authHeader = c.req.header('Authorization') ?? null;
-  const presented = extractBearerToken(authHeader);
-  const utsRoute = c.get('uts_route');
-  if (utsRoute !== undefined) {
-    const ctx = requestContext(c);
-    const decision = await attributionUserGate.decide(
-      presented,
-      userBearerEnv(c.env),
-      utsRoute,
-      promise => ctx?.waitUntil(promise)
-    );
+export function createAuthMiddleware(
+  gate: UtsUserGate<AttributionUserRoute> = attributionUserGate
+): MiddlewareHandler<HonoContext> {
+  return createMiddleware<HonoContext>(async (c, next) => {
+    const authHeader = c.req.header('Authorization') ?? null;
+    const presented = extractBearerToken(authHeader);
+    const utsRoute = c.get('uts_route');
+    if (utsRoute !== undefined) {
+      const ctx = requestContext(c);
+      const decision = await gate.decide(
+        presented,
+        userBearerEnv(c.env),
+        utsRoute,
+        promise => ctx?.waitUntil(promise)
+      );
 
-    if (decision.kind === 'refused') {
-      logger.warn('Authentication refused', {
-        route: utsRoute,
-        status: decision.response.status,
-        reason: decision.reason,
-      });
-      return decision.response;
-    }
-
-    if (decision.kind === 'uts') {
-      const organizationId = decision.caller.org;
-      // The route contract requires an organization, so the gate refuses a token without one; this
-      // keeps the context's organization a string.
-      if (organizationId === null) {
-        return c.json({ success: false, error: 'Access denied' }, 403);
+      if (decision.kind === 'refused') {
+        logger.warn('Authentication refused', {
+          route: utsRoute,
+          status: decision.response.status,
+          reason: decision.reason,
+        });
+        return decision.response;
       }
 
-      c.set('credential_kind', 'uts');
-      c.set('user_id', decision.caller.userId);
-      c.set('organization_id', organizationId);
-      c.set('token_pepper', undefined);
-      if (presented !== null) c.set('token', presented);
+      if (decision.kind === 'uts') {
+        const organizationId = decision.caller.org;
+        // The route contract requires an organization, so the gate refuses a token without one;
+        // this keeps the context's organization a string.
+        if (organizationId === null) {
+          return c.json({ success: false, error: 'Access denied' }, 403);
+        }
 
-      logger.info('Request authenticated', {
-        userId: decision.caller.userId,
-        organizationId,
-        clientId: decision.caller.clientId,
-        route: utsRoute,
-      });
+        c.set('credential_kind', 'uts');
+        c.set('user_id', decision.caller.userId);
+        c.set('organization_id', organizationId);
+        c.set('token_pepper', undefined);
+        if (presented !== null) c.set('token', presented);
 
-      return next();
+        logger.info('Request authenticated', {
+          userId: decision.caller.userId,
+          organizationId,
+          clientId: decision.caller.clientId,
+          route: utsRoute,
+        });
+
+        return next();
+      }
     }
-  }
 
-  const result = await validateKiloToken(
-    authHeader,
-    await readAiAttributionSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c))
-  );
+    const result = await validateKiloToken(
+      authHeader,
+      await readAiAttributionSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c))
+    );
 
-  if (!result.success) {
-    logger.warn('Authentication failed', { error: result.error });
-    return c.json({ success: false, error: result.error }, 401);
-  }
+    if (!result.success) {
+      logger.warn('Authentication failed', { error: result.error });
+      return c.json({ success: false, error: result.error }, 401);
+    }
 
-  c.set('credential_kind', 'legacy');
-  c.set('user_id', result.kiloUserId);
-  c.set('token', result.token);
-  c.set('organization_id', result.organizationId);
-  c.set('organization_role', result.organizationRole);
-  c.set('token_pepper', result.apiTokenPepper);
+    c.set('credential_kind', 'legacy');
+    c.set('user_id', result.kiloUserId);
+    c.set('token', result.token);
+    c.set('organization_id', result.organizationId);
+    c.set('organization_role', result.organizationRole);
+    c.set('token_pepper', result.apiTokenPepper);
 
-  logger.info('Request authenticated', {
-    userId: result.kiloUserId,
-    organizationId: result.organizationId,
-    organizationRole: result.organizationRole,
+    logger.info('Request authenticated', {
+      userId: result.kiloUserId,
+      organizationId: result.organizationId,
+      organizationRole: result.organizationRole,
+    });
+
+    return next();
   });
+}
 
-  return next();
-});
+export const authMiddleware = createAuthMiddleware();
 
 /**
  * Hono middleware that admits a verified claim only while the identity it names still acts

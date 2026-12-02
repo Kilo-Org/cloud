@@ -1,37 +1,21 @@
 import { audienceOfScope, resourceOriginOf, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
-import * as SecureStore from 'expo-secure-store';
-import { type infer as Infer } from 'zod';
-
-import { AUTH_TOKEN_KEY, REFRESH_TOKEN_KEY, TOKEN_EXPIRES_AT_KEY } from '@/lib/storage-keys';
 import { WEB_BASE_URL } from '@/lib/config';
 import { isCurrentAuthEpoch } from './auth-epoch';
 import { isSignOutTeardownActive } from './auth-transition-state';
-import { readStoredValueWithRetry } from './secure-store-read';
-import { deleteStoredValue, writeStoredValue } from './secure-store-value';
 import { MOBILE_USES_UTS } from './token-issuer';
-import {
-  DELIVERY_SCOPE,
-  MOBILE_SCOPES,
-  mobileUtsConfig,
-  mobileUtsRecordKey,
-  PROFILE_SCOPE,
-} from './uts-config';
+import { DELIVERY_SCOPE, MOBILE_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { MobileUtsError } from './uts-error';
+import { readScopedTokens, requestUtsTokens, tokenSelection } from './uts-protocol';
 import {
-  readScopedTokens,
-  requestUtsTokens,
-  revokeMobileGrant,
-  tokenSelection,
-} from './uts-protocol';
-import { mobileGrantRecordSchema } from './uts-record-schema';
-
-const storageOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-type StoredRecord = Infer<typeof mobileGrantRecordSchema>;
-type StoredGrant = Exclude<StoredRecord, { kind: 'retired' }>;
-
-function retainLegacyRetirement(record: StoredRecord | null): boolean {
-  return MOBILE_USES_UTS || record?.kind === 'retired' || record?.legacyRetired === true;
-}
+  cleanupObligation,
+  clearRevokedRecord,
+  deleteRecord,
+  readRecord,
+  retainLegacyRetirement,
+  type StoredGrant,
+  type StoredRecord,
+  writeRecord,
+} from './uts-grant-store';
 
 export type MobileUtsSession = {
   key: string;
@@ -53,62 +37,6 @@ export function setMobileGrantRefusedHandler(
       onGrantRefused = undefined;
     }
   };
-}
-
-function storeKey(): string {
-  return mobileUtsRecordKey(mobileUtsConfig().environment);
-}
-
-async function readRecord() {
-  const raw = await readStoredValueWithRetry(storeKey(), storageOptions);
-  if (raw === null) {
-    return null;
-  }
-  try {
-    const value: unknown = JSON.parse(raw);
-    const parsed = mobileGrantRecordSchema.safeParse(value);
-    if (parsed.success) {
-      return parsed.data;
-    }
-  } catch {
-    throw new MobileUtsError('stored_grant_invalid');
-  }
-  throw new MobileUtsError('stored_grant_invalid');
-}
-
-async function writeRecord(record: StoredRecord): Promise<void> {
-  await writeStoredValue(storeKey(), JSON.stringify(record), storageOptions);
-}
-
-function cleanupObligation(record: StoredRecord | null) {
-  return record?.legacyCleanupPending === true ? { legacyCleanupPending: true as const } : {};
-}
-
-export async function resumeLegacyCredentialCleanup(): Promise<void> {
-  const record = await readRecord();
-  if (!record?.legacyCleanupPending) {
-    return;
-  }
-  const results = await Promise.allSettled([
-    deleteStoredValue(AUTH_TOKEN_KEY, storageOptions),
-    deleteStoredValue(REFRESH_TOKEN_KEY, storageOptions),
-    deleteStoredValue(TOKEN_EXPIRES_AT_KEY, storageOptions),
-  ]);
-  if (results.every(result => result.status === 'fulfilled')) {
-    const { legacyCleanupPending: _, ...clean } = record;
-    await writeRecord(clean);
-  }
-}
-
-async function clearRevokedRecord(record: StoredGrant): Promise<void> {
-  await revokeMobileGrant(record.refreshToken);
-  if (record.kind === 'revoking' && record.legacyAllowed === true) {
-    await deleteStoredValue(storeKey(), storageOptions);
-    return;
-  }
-  await (retainLegacyRetirement(record)
-    ? writeRecord({ kind: 'retired', ...cleanupObligation(record) })
-    : deleteStoredValue(storeKey(), storageOptions));
 }
 
 async function refresh(key: string, refreshToken: string, scope: string) {
@@ -278,13 +206,13 @@ export async function retireMobileGrant(allowLegacy = false): Promise<void> {
     }
     await (MOBILE_USES_UTS && !allowLegacy
       ? writeRecord({ kind: 'retired', legacyCleanupPending: true })
-      : deleteStoredValue(storeKey(), storageOptions));
+      : deleteRecord());
     active = undefined;
     return;
   }
   if (record === null || record.kind === 'retired') {
     if (allowLegacy && record?.kind === 'retired') {
-      await deleteStoredValue(storeKey(), storageOptions);
+      await deleteRecord();
     } else if (record === null && MOBILE_USES_UTS && !allowLegacy) {
       await writeRecord({ kind: 'retired', legacyCleanupPending: true });
     }

@@ -16,20 +16,23 @@ import {
 
 import { type SessionRestoreScope, type SessionRestoreScopeReader } from './session-follow-restore';
 
-const mocks = vi.hoisted(() => ({
-  managed: false,
-  owner: { kind: 'unresolved' } as ManagedAuthOwner,
-  endImmediate: vi.fn(),
-  isGlanceableRestoreUnavailable: vi.fn<() => boolean>(),
-  readOrganization: vi.fn<typeof readOrganizationForReconnect>(),
-  sweepStrayActivities: vi.fn(),
-  adoptNativeActivity: vi.fn(),
-  getLastGlanceableSnapshot: vi.fn<() => GlanceableAgentsSnapshot | null>(),
-  restorePersistedGlanceable: vi.fn().mockResolvedValue(undefined),
-  getItemAsync: vi.fn<(key: string) => Promise<string | null>>(),
-  restoreFollowedSessionCards: vi.fn<(read: SessionRestoreScopeReader) => Promise<void>>(),
-  reportSecureStoreFailure: vi.fn(),
-}));
+const mocks = vi.hoisted(() => {
+  const auth: { owner: ManagedAuthOwner } = { owner: { kind: 'unresolved' } };
+  return {
+    managed: false,
+    auth,
+    endImmediate: vi.fn(),
+    isGlanceableRestoreUnavailable: vi.fn<() => boolean>(),
+    readOrganization: vi.fn<typeof readOrganizationForReconnect>(),
+    sweepStrayActivities: vi.fn(),
+    adoptNativeActivity: vi.fn(),
+    getLastGlanceableSnapshot: vi.fn<() => GlanceableAgentsSnapshot | null>(),
+    restorePersistedGlanceable: vi.fn().mockResolvedValue(undefined),
+    getItemAsync: vi.fn<(key: string) => Promise<string | null>>(),
+    restoreFollowedSessionCards: vi.fn<(read: SessionRestoreScopeReader) => Promise<void>>(),
+    reportSecureStoreFailure: vi.fn(),
+  };
+});
 
 const KEYCHAIN_LOCKED = new Error('keychain unavailable');
 
@@ -41,7 +44,7 @@ vi.mock('@/lib/auth/token-issuer', () => ({
     return mocks.managed;
   },
 }));
-vi.mock('@/lib/auth/managed-owner', () => ({ getManagedAuthOwner: () => mocks.owner }));
+vi.mock('@/lib/auth/managed-owner', () => ({ getManagedAuthOwner: () => mocks.auth.owner }));
 vi.mock('@/lib/glanceable/live-activity-switch', () => ({ getLiveActivityEnabled: () => true }));
 vi.mock('@/lib/glanceable/scope', () => ({ readOrganizationForReconnect: mocks.readOrganization }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: mocks.getItemAsync }));
@@ -80,7 +83,7 @@ function restoredScope(): Promise<SessionRestoreScope | undefined> {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.managed = false;
-  mocks.owner = { kind: 'unresolved' };
+  mocks.auth.owner = { kind: 'unresolved' };
   mocks.isGlanceableRestoreUnavailable.mockReturnValue(false);
   mocks.readOrganization.mockResolvedValue({ status: 'value', value: null, isCurrent: () => true });
   mocks.restoreFollowedSessionCards.mockReset();
@@ -277,7 +280,7 @@ describe('managed Live Activity restore', () => {
     const ctx = { userId: 'managed-user', organizationId: null };
     const snapshot = { ...SNAPSHOT, scopeKey: buildOpaqueScopeKey(ctx) };
     mocks.getLastGlanceableSnapshot.mockReturnValue(snapshot);
-    mocks.owner = { kind: 'account', userId: ctx.userId, epoch: 3 };
+    mocks.auth.owner = { kind: 'account', userId: ctx.userId, epoch: 3 };
 
     await adoptPushStartedActivity();
 
@@ -288,7 +291,7 @@ describe('managed Live Activity restore', () => {
   it('retires an aggregate snapshot belonging to another scope without adopting its token', async () => {
     const ctx = { userId: 'managed-user', organizationId: null };
     mocks.getLastGlanceableSnapshot.mockReturnValue(SNAPSHOT);
-    mocks.owner = { kind: 'account', userId: ctx.userId, epoch: 3 };
+    mocks.auth.owner = { kind: 'account', userId: ctx.userId, epoch: 3 };
 
     await adoptPushStartedActivity();
 
@@ -297,7 +300,7 @@ describe('managed Live Activity restore', () => {
   });
 
   it('does not sweep cards while the organization is unreadable', async () => {
-    mocks.owner = { kind: 'account', userId: 'managed-user', epoch: 3 };
+    mocks.auth.owner = { kind: 'account', userId: 'managed-user', epoch: 3 };
     mocks.readOrganization.mockResolvedValueOnce({ status: 'unreadable', isCurrent: () => true });
 
     await adoptPushStartedActivity();
@@ -308,7 +311,7 @@ describe('managed Live Activity restore', () => {
   });
 
   it('ends cards on a confirmed managed sign-out even if the snapshot is unavailable', async () => {
-    mocks.owner = { kind: 'signedOut' };
+    mocks.auth.owner = { kind: 'signedOut' };
     mocks.isGlanceableRestoreUnavailable.mockReturnValue(true);
 
     await adoptPushStartedActivity();
@@ -318,10 +321,10 @@ describe('managed Live Activity restore', () => {
   });
 
   it('does not sweep for an account replaced during the organization read', async () => {
-    mocks.owner = { kind: 'account', userId: 'managed-user', epoch: 3 };
+    mocks.auth.owner = { kind: 'account', userId: 'managed-user', epoch: 3 };
     mocks.readOrganization.mockImplementationOnce(async () => {
       await Promise.resolve();
-      mocks.owner = { kind: 'account', userId: 'another-user', epoch: 4 };
+      mocks.auth.owner = { kind: 'account', userId: 'another-user', epoch: 4 };
       return { status: 'value', value: null, isCurrent: () => true };
     });
 

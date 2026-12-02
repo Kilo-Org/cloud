@@ -581,9 +581,10 @@ function snapshotOwnsSurface(snapshot: GlanceableAgentsSnapshot | null, now: num
  * woke to adopt survives a locked keychain or a launch whose read is still in
  * flight.
  */
-export function sweepStrayActivities(
-  managed?: { snapshot: GlanceableAgentsSnapshot | null; ctx: GlanceableSinkContext }
-): void {
+export function sweepStrayActivities(managed?: {
+  snapshot: GlanceableAgentsSnapshot | null;
+  ctx: GlanceableSinkContext;
+}): void {
   if (activityKitDeniedState) {
     return;
   }
@@ -593,7 +594,8 @@ export function sweepStrayActivities(
     void endNow();
     return;
   }
-  const snapshot = managed === undefined ? getGlanceableSnapshotForSignedInScope() : managed.snapshot;
+  const snapshot =
+    managed === undefined ? getGlanceableSnapshotForSignedInScope() : managed.snapshot;
   if (snapshot === null && !isGlanceableRestoreSettled()) {
     // The read has not finished yet, so a null snapshot means "unknown", not
     // "nothing can own the surface". This runs at import in the headless push
@@ -704,7 +706,10 @@ export function republishAggregateCard(): void {
       owner.kind !== 'account' ||
       lastSinkContext?.userId !== owner.userId ||
       snapshot.scopeKey !==
-        buildOpaqueScopeKey({ userId: owner.userId, organizationId: lastSinkContext.organizationId })
+        buildOpaqueScopeKey({
+          userId: owner.userId,
+          organizationId: lastSinkContext.organizationId,
+        })
     ) {
       return;
     }

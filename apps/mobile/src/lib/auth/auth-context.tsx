@@ -69,6 +69,7 @@ import {
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { DELIVERY_SCOPE, mobileUtsConfig } from '@/lib/auth/uts-config';
 import { MobileUtsError } from '@/lib/auth/uts-error';
+import { resumeLegacyCredentialCleanup } from '@/lib/auth/uts-grant-store';
 import { type GrantRestore, type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type AuthSignOutCause, reportAuthBranch } from '@/lib/auth/sign-out-telemetry';
 import { chainSave } from '@/lib/hooks/save-chain';
@@ -194,6 +195,7 @@ function readUserIdFromToken(token: string): string | null {
 }
 
 type SignOut = (ended?: boolean, cause?: AuthSignOutCause, epoch?: number) => Promise<void>;
+type DeliveryRecovery = { restore?: Parameters<ReconnectActivityRetirement['restoreUsing']>[0] };
 
 type AuthContextValue = {
   token: string | undefined;
@@ -289,7 +291,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           // writing. Wait for the transition to settle before taking its epoch.
           const restore = await chainSave('auth-transition', async () => {
             const store = await import('@/lib/auth/uts-session');
-            await store.resumeLegacyCredentialCleanup().catch(() => undefined);
+            await resumeLegacyCredentialCleanup();
             return { store, epoch: currentAuthEpoch() };
           });
           epoch = restore.epoch;
@@ -811,8 +813,8 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       assertIncumbent();
       const { verifyReconnectAccount } = await import('@/lib/auth/uts-reconnect');
       const userId = await verifyReconnectAccount(candidate, incumbentUserId, signal);
-      const token = candidate.tokens.get(DELIVERY_SCOPE);
-      if (!token || Date.now() >= token.expiresAt) {
+      const deliveryToken = candidate.tokens.get(DELIVERY_SCOPE);
+      if (!deliveryToken || Date.now() >= deliveryToken.expiresAt) {
         throw new MobileUtsError('invalid_response');
       }
       const store = await import('@/lib/auth/uts-session');
@@ -824,12 +826,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           }
         };
         const release = pauseActivityUpserts(epoch);
-        const recovery: { restore?: Parameters<ReconnectActivityRetirement['restoreUsing']>[0] } = {};
+        const recovery: DeliveryRecovery = {};
         try {
           await retireManagedDelivery({
             userId,
             signal,
-            getToken: () => token.value,
+            getToken: () => deliveryToken.value,
             assertCurrent: assertVerifiedIncumbent,
             restoreUsing: restore => {
               recovery.restore = restore;
@@ -848,11 +850,13 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         store.publishMobileGrant(candidate, currentAuthEpoch());
         const managedEpoch = currentAuthEpoch();
         setManagedAuthOwner({ kind: 'account', userId, epoch: managedEpoch });
-        void recovery.restore?.(() => {
-          if (!isCurrentAuthEpoch(managedEpoch) || isSignOutActive()) {
-            throw new MobileUtsError('superseded');
-          }
-        }).catch(() => undefined);
+        void recovery
+          .restore?.(() => {
+            if (!isCurrentAuthEpoch(managedEpoch) || isSignOutActive()) {
+              throw new MobileUtsError('superseded');
+            }
+          })
+          .catch(() => undefined);
         setCurrentDeepLinkUserId(userId);
         setAuthEpoch(currentAuthEpoch());
         setToken(undefined);
@@ -862,7 +866,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         setSessionEnded(false);
         setRestoreFailed(false);
         setBlockedAccountExplanation(null);
-        await store.resumeLegacyCredentialCleanup().catch(() => undefined);
+        await resumeLegacyCredentialCleanup();
       });
     } finally {
       if (!transition.committed) {
@@ -938,7 +942,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             writeSignedOutSnapshotAndEnd();
           }
           setManagedAuthOwner({ kind: 'signedOut' });
-          await store.resumeLegacyCredentialCleanup().catch(() => undefined);
+          await resumeLegacyCredentialCleanup();
         } catch {
           isSignedOutReference.current = false;
           setSignOutTeardownActive(false);
@@ -1300,14 +1304,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
 
   useEffect(() => {
     if (!MOBILE_USES_UTS) {
-      return;
+      return undefined;
     }
     const resume = () => {
       if (isProtectedDataAvailable()) {
-        void chainSave('auth-transition', async () => {
-          const { resumeLegacyCredentialCleanup } = await import('@/lib/auth/uts-session');
-          await resumeLegacyCredentialCleanup();
-        }).catch(() => undefined);
+        void chainSave('auth-transition', resumeLegacyCredentialCleanup);
       }
     };
     const unsubscribe = subscribeToProtectedDataAvailable(resume);
@@ -1324,7 +1325,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
 
   useEffect(() => {
     if (offlineUtsUserId === undefined) {
-      return;
+      return undefined;
     }
     const unsubscribe = onlineManager.subscribe(online => {
       if (online) {

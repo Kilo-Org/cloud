@@ -4194,7 +4194,9 @@ describe('guided same-account reconnect', () => {
         return { ok: true, tokens: [] };
       },
     });
-    onTestFinished(() => setGlanceableDelivery(base));
+    onTestFinished(() => {
+      setGlanceableDelivery(base);
+    });
     await act(async () => {
       await mounted.ctx.reconnectWithUts(new AbortController().signal);
     });

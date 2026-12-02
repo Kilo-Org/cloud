@@ -157,7 +157,7 @@ async function reconcileManagedActivities(): Promise<void> {
   if (initial.kind === 'unreadable' || initial.isCurrent?.() === false) {
     return;
   }
-  let reread: SessionRestoreScope | undefined;
+  let reread: SessionRestoreScope | undefined = undefined;
   await restoreFollowedSessionCards(async () => {
     const scope = reread ?? initial;
     if (scope.kind !== 'unreadable' && scope.isCurrent?.() === false) {

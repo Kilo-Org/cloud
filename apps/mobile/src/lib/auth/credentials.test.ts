@@ -51,6 +51,12 @@ vi.mock('@/lib/auth/account-metadata-write', () => ({
 vi.mock('@/lib/auth/logout-cleanup', () => ({
   runLogoutCleanup: vi.fn().mockResolvedValue(undefined),
 }));
+vi.mock('./managed-delivery-retirement', () => ({
+  retireManagedDelivery: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock('./uts-grant-store', () => ({
+  resumeLegacyCredentialCleanup: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock('@/lib/query-client', () => ({
   queryClient: { clear: vi.fn(), invalidateQueries: vi.fn() },
 }));

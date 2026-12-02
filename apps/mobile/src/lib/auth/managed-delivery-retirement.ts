@@ -58,18 +58,17 @@ export async function retireManagedDelivery(retirement: Retirement): Promise<voi
               { activityTokens: tokens.slice(offset, offset + MAX_TOKENS_PER_LOOKUP) },
               { signal }
             );
-            if (activity.length === 0) {
-              continue;
+            if (activity.length > 0) {
+              assertCurrent();
+              for (const { token: activityToken } of activity) {
+                dispatched.add(activityToken);
+              }
+              // eslint-disable-next-line no-await-in-loop -- each delete is conditional on the snapshot just read
+              await client.unregisterActivityToken.mutate(
+                { registrations: activity.map(({ id, updatedAt }) => ({ id, updatedAt })) },
+                { signal }
+              );
             }
-            assertCurrent();
-            for (const { token: activityToken } of activity) {
-              dispatched.add(activityToken);
-            }
-            // eslint-disable-next-line no-await-in-loop -- each delete is conditional on the snapshot just read
-            await client.unregisterActivityToken.mutate(
-              { registrations: activity.map(({ id, updatedAt }) => ({ id, updatedAt })) },
-              { signal }
-            );
           }
         },
       });

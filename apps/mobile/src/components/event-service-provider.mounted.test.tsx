@@ -43,7 +43,9 @@ vi.mock('@/lib/auth/auth-context', () => ({
   }),
 }));
 vi.mock('@/components/app-screen-layout', () => ({ appScreenLayout: vi.fn() }));
-vi.mock('@/components/hosted-feature-unavailable', () => ({ HostedFeatureUnavailable: () => null }));
+vi.mock('@/components/hosted-feature-unavailable', () => ({
+  HostedFeatureUnavailable: () => null,
+}));
 vi.mock('@/components/agents/user-web-connection-provider', () => ({
   UserWebConnectionProvider: () => null,
 }));

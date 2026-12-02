@@ -16,14 +16,14 @@ const requestUrl = z.string();
 const requestBody = z.string().optional();
 const url = '/api/trpc';
 
-const deliveryPaths: Readonly<Record<string, true>> = {
+const deliveryPaths = {
   'user.lookupDeliveryRegistrations': true,
   'user.registerActivityToken': true,
   'user.unregisterActivityToken': true,
   'user.getMyPushTokens': true,
   'user.registerPushToken': true,
   'user.unregisterPushToken': true,
-};
+} satisfies Readonly<Record<string, true>>;
 
 function scopedBatch(scope: string): TRPCLink<MobileRouter> {
   return httpBatchLink({

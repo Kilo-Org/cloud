@@ -69,7 +69,7 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
-import { GET as trpcGet } from './route';
+import { GET as trpcGet, POST as trpcPost } from './route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
@@ -151,6 +151,22 @@ function trpcBatch(
   return trpcGet(
     new Request(url, {
       headers: { ...headers, ...(token !== null && { authorization: `Bearer ${token}` }) },
+    })
+  );
+}
+
+/** A real `/api/trpc` batch POST through `fetchRequestHandler`, for a mutation procedure. */
+function trpcMutation(path: string, token: string | null): Promise<Response> {
+  const url = new URL(`http://localhost:3000/api/trpc/${path}`);
+  url.searchParams.set('batch', '1');
+  return trpcPost(
+    new Request(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token !== null && { authorization: `Bearer ${token}` }),
+      },
+      body: JSON.stringify({ '0': null }),
     })
   );
 }
@@ -258,7 +274,7 @@ describe('/api/trpc with a UTS token', () => {
       scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
     });
 
-    const response = await trpcBatch(['cloudAgentNext.prepareSession'], token);
+    const response = await trpcMutation('cloudAgentNext.prepareSession', token);
 
     expect(response.status).toBe(403);
     const [item] = (await response.json()) as BatchItem[];

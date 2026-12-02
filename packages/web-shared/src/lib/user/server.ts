@@ -1362,13 +1362,19 @@ export async function getUserFromAccountBearer(
 
 export async function getUserFromAccountBearerOrUts(
   headers: Headers,
-  policy: KiloApiUtsRoute
+  policy: KiloApiUtsRoute,
+  organizationMembership: 'route'
 ): Promise<GetAuthResponse> {
+  const authorization = headers.get('Authorization');
+  if (authorization === null) {
+    return withUtsDiscoveryChallenge(authError(401, 'Unauthorized', '?'), headers.get('Cookie'));
+  }
   const resolved = await resolveKiloApiBearer(
     KILO_API_UTS_ACCOUNT_PERMISSIONS,
     policy,
     headers,
-    headers.get('Authorization')
+    authorization,
+    organizationMembership
   );
   if (typeof resolved !== 'string') return resolved;
   return getUserFromAccountBearer(headers, { singleLegacyAudience: resolved === 'legacy-and-uts' });
@@ -1470,7 +1476,8 @@ async function resolveKiloApiBearer(
   opts: RequiredPermissions,
   uts: KiloApiUtsPolicy,
   headersList: Headers,
-  authorization: string | null
+  authorization: string | null,
+  organizationMembership: 'replica' | 'route' = 'replica'
 ): Promise<GetAuthResponse | LegacyBearerPath> {
   if (opts.adminOnly) throw new Error('an admin route cannot accept UTS tokens');
   if (opts.expectedAudience !== undefined && opts.expectedAudience !== KILO_API_AUDIENCE) {
@@ -1561,11 +1568,8 @@ async function resolveKiloApiBearer(
     return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
   }
 
-  // The token's own membership check: before any route code runs, its signed organization must
-  // still be one the subject belongs to, read from the replica like the rest of this path. Routes
-  // that need a role read their own primary rows afterwards (`getAuthorizedOrgContext`,
-  // `ensureOrganizationAccess`). Those rows differ in source, projection and role filter, so they
-  // are not shared with this check; a successful org-scoped UTS request pays one replica statement.
+  // Default to checking membership on the replica. A route may instead authorize with its
+  // own primary snapshot after this gate has verified the signed organization binding.
   let result: GetAuthResponse;
   try {
     const user = await findUserById(subject, readDb);
@@ -1574,7 +1578,8 @@ async function resolveKiloApiBearer(
       user,
       opts: KILO_API_UTS_ACCOUNT_PERMISSIONS,
       isNewUser: false,
-      organizationId: routeOrganizationId ?? undefined,
+      organizationId:
+        organizationMembership === 'replica' ? (routeOrganizationId ?? undefined) : undefined,
       fromDb: readDb,
       anonymousTelemetry: true,
     });

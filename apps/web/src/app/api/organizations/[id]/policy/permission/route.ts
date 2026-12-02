@@ -31,12 +31,16 @@ export async function GET(
     const rawId = (await params).id;
     const id = uuidSchema.safeParse(rawId);
     const auth = permissionPolicyUtsAuthEnabled()
-      ? await getUserFromAccountBearerOrUts(request.headers, {
-          scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
-          organizationId: rawId,
-          requiresSession: true,
-          allowedClients: ['kilo-cli'],
-        })
+      ? await getUserFromAccountBearerOrUts(
+          request.headers,
+          {
+            scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+            organizationId: rawId,
+            requiresSession: true,
+            allowedClients: ['kilo-cli'],
+          },
+          'route'
+        )
       : await getUserFromAccountBearer(request.headers);
     if (!auth.user) {
       auth.authFailedResponse.headers.set('Cache-Control', cacheControl);

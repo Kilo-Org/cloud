@@ -1,11 +1,25 @@
 const mockVerifierState = jest.fn();
+const mockReplicaAllowsMembership = jest.fn<boolean | undefined, []>();
 
 jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/user/kilo-api-uts-transport'),
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 
+jest.mock('@kilocode/worker-utils/organization-membership', () => {
+  const actual = jest.requireActual<typeof OrganizationMembership>(
+    '@kilocode/worker-utils/organization-membership'
+  );
+  return {
+    ...actual,
+    hasEffectiveOrganizationAccess: async (
+      ...args: Parameters<typeof actual.hasEffectiveOrganizationAccess>
+    ) => mockReplicaAllowsMembership() ?? actual.hasEffectiveOrganizationAccess(...args),
+  };
+});
+
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import type * as OrganizationMembership from '@kilocode/worker-utils/organization-membership';
 import {
   createKiloChatEventServiceTokenResponse,
   createKiloChatTokenResponse,
@@ -230,12 +244,30 @@ describe('organization permission policy with UTS', () => {
     expect((await request({ token })).status).toBe(401);
     expect((await request({ token: await accountToken(member) })).status).toBe(200);
     expect(mockVerifierState).not.toHaveBeenCalled();
+    const anonymousWhileOff = await request();
+    expect(anonymousWhileOff.status).toBe(401);
+    expect(anonymousWhileOff.headers.get('WWW-Authenticate')).toBeNull();
     expect((await (await getResourceMetadata()).json()).scopes_supported).not.toContain(scope);
 
     process.env[PERMISSION_POLICY_UTS_AUTH_ENV] = 'true';
     expect((await request({ token })).status).toBe(200);
     expect((await (await getResourceMetadata()).json()).scopes_supported).toContain(scope);
   });
+
+  test.each(['legacy-and-uts-additive', 'legacy-and-uts', 'uts-only'])(
+    'advertises UTS only to requests without credentials in %s mode',
+    async mode => {
+      process.env.KILO_API_BEARER_ACCEPT = mode;
+      const discovery = await request();
+      expect(discovery.status).toBe(401);
+      expect(discovery.headers.get('WWW-Authenticate')).toBe(
+        `Bearer resource_metadata="${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource"`
+      );
+      const refused = await request({ token: await tokenFor({ sid: revokedSession }) });
+      expect(refused.status).toBe(401);
+      expect(refused.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
+    }
+  );
 
   test('returns the same OS-specific representation and conditional response as the legacy bearer', async () => {
     await setAllowlist();
@@ -247,7 +279,13 @@ describe('organization permission policy with UTS', () => {
     const token = await tokenFor();
     const query = '?os=windows';
     const legacy = await request({ token: await accountToken(member), query });
-    const response = await request({ token, query });
+    mockReplicaAllowsMembership.mockReturnValue(false);
+    let response: Response;
+    try {
+      response = await request({ token, query });
+    } finally {
+      mockReplicaAllowsMembership.mockReset();
+    }
     expect(legacy.status).toBe(200);
     expect(response.status).toBe(200);
     expect(response.headers.get('Content-Type')).toBe(
@@ -278,7 +316,10 @@ describe('organization permission policy with UTS', () => {
           eq(organization_memberships.kilo_user_id, member.id)
         )
       );
-    expect((await request({ token, query, tag })).status).toBe(403);
+    const refused = await request({ token, query, tag });
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('ETag')).toBeNull();
+    expect(await refused.json()).toEqual({ error: 'Organization access denied' });
   });
 
   test.each([

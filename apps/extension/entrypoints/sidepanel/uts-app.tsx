@@ -20,7 +20,6 @@ import type { AccountGrant, AccountState, CleanupReason } from '@/src/shared/acc
 import { isolateAccountStorage } from '@/src/shared/account-storage';
 import { clearStoredAuth, loadStoredAuth } from '@/src/shared/auth';
 import type { StoredAuth } from '@/src/shared/auth';
-import type { UtsAuthFailure } from '@/src/shared/uts-auth-wire';
 import { sessionChanges } from '@/src/shared/uts-session-store';
 import { checkUtsSession, signInUts, signOutUts } from '@/src/shared/uts-session';
 import type { UtsSessionStatus } from '@/src/shared/uts-session';
@@ -32,14 +31,31 @@ import { SignedInView } from './auth-views';
 type Operation = 'checking' | 'authorizing' | 'signingOut';
 type ViewState = AccountState | { kind: Operation };
 
-const failureTextByReason: Record<string, string> = {
-  browser: 'Browser sign-in did not complete. Close the sign-in window and try again.',
-  callback: 'Kilo could not verify the sign-in response.',
-  denied: 'Access was denied.',
-  expired: 'Your Kilo session ended. Sign in again.',
-  issuer: 'Kilo sign-in is unavailable. Try again.',
-  profile: 'Kilo could not confirm the account for this session.',
-};
+function failureText(reason: string): string {
+  switch (reason) {
+    case 'browser': {
+      return 'Browser sign-in did not complete. Close the sign-in window and try again.';
+    }
+    case 'callback': {
+      return 'Kilo could not verify the sign-in response.';
+    }
+    case 'denied': {
+      return 'Access was denied.';
+    }
+    case 'expired': {
+      return 'Your Kilo session ended. Sign in again.';
+    }
+    case 'issuer': {
+      return 'Kilo sign-in is unavailable. Try again.';
+    }
+    case 'profile': {
+      return 'Kilo could not confirm the account for this session.';
+    }
+    default: {
+      return reason;
+    }
+  }
+}
 
 const buttonClassName =
   'h-9 rounded-md border border-border bg-surface-overlay px-3 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
@@ -142,7 +158,7 @@ function signedOutDetail(
   legacyDetected: boolean
 ): string | undefined {
   if (reason !== undefined) {
-    return failureTextByReason[reason] ?? reason;
+    return failureText(reason);
   }
   return legacyDetected
     ? 'Your old sign-in no longer works. Reconnect with your Kilo account.'
@@ -386,8 +402,8 @@ export function UtsApp({
           }
           await claimGrant(storage, grant);
         } else if (ownership === 'unknown' && legacyRef.current) {
-          // The returning account cannot be identified without sending its credential, so its
-          // data stays under a key no signed-in surface reads.
+          // Without the legacy credential this account cannot be identified, so the stores move
+          // under a key no signed-in surface reads instead of being deleted.
           update({ kind: 'cleaning', reason: 'switch', retry: signedInState(status) });
           await Promise.resolve(markCleanup(storage, ''));
           try {

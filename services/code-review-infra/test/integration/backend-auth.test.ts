@@ -254,7 +254,7 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
       })
     );
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    const { env: testEnv, reads } = makeEnv({
+    const { env: testEnv } = makeEnv({
       ...vars,
       STS_ENVIRONMENT: 'staging',
       STS_ISSUER: LOCAL_STS,

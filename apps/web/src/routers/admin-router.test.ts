@@ -1089,6 +1089,11 @@ test('CI bot provisioning requires step-up bound to the requested payer organiza
   });
   try {
     const admin = await insertTestUser({ is_admin: true });
+    await db.insert(passkey_credentials).values({
+      kilo_user_id: admin.id,
+      credential_id: `ci-bot-step-up-${crypto.randomUUID()}`,
+      public_key: 'unused-public-key',
+    });
     const caller = await createSessionCallerForUser(admin.id, { webSessionId: 'ci-bot-step-up' });
 
     for (const organizationId of [crypto.randomUUID(), crypto.randomUUID()]) {

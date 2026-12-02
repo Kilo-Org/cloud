@@ -513,7 +513,11 @@ export function UtsApp({
           }
           if (pending !== null) {
             await runBarrier(
-              { ...pending, grant: pending.grant ?? grant.grantId, subject: pending.subject ?? grant.subject },
+              {
+                ...pending,
+                grant: pending.grant ?? grant.grantId,
+                subject: pending.subject ?? grant.subject,
+              },
               signedInState(status)
             );
             return;

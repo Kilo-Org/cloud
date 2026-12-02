@@ -31,7 +31,8 @@ const opaqueToken = (): string => {
 
 const state = vi.hoisted(() => ({
   channel: undefined as EventTarget | undefined,
-  clearAccountScopedState: vi.fn<(queryClient?: unknown, subject?: string | null) => Promise<void>>(),
+  clearAccountScopedState:
+    vi.fn<(queryClient?: unknown, subject?: string | null) => Promise<void>>(),
   clearStoredAuth: vi.fn<() => Promise<void>>(),
   failingRemovals: new Set<string>(),
   isolate: vi.fn<() => Promise<void>>(),

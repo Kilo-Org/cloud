@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { clearAccountStorage, isolateAccountStorage, migrateAccountStorage } from './account-storage';
+import {
+  clearAccountStorage,
+  isolateAccountStorage,
+  migrateAccountStorage,
+} from './account-storage';
 import type { AccountStorageArea } from './account-storage';
 
 /* Mirrors WXT storage: `snapshot('local')` returns unprefixed keys, `removeItems` takes `local:` keys. */

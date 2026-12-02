@@ -193,10 +193,7 @@ export const saveRemoteMcpStore = async (
   storageArea: RemoteMcpStorageArea,
   store: RemoteMcpStore
 ): Promise<void> => {
-  await storageArea.setItem(
-    scopedStoreKey(REMOTE_MCP_STORAGE_KEY),
-    normalizeRemoteMcpStore(store)
-  );
+  await storageArea.setItem(scopedStoreKey(REMOTE_MCP_STORAGE_KEY), normalizeRemoteMcpStore(store));
 };
 
 const storeUpdateChain = createSerialAsyncChain();

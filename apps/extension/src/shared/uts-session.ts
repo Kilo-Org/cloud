@@ -275,8 +275,7 @@ export function signOutUts(
       // Unspecified or replaced: only this grant's own transition may revoke it.
       return { kind: 'signedOut' };
     }
-    const grantId =
-      current.kind === 'active' ? current.account.grantId : (current.grantId ?? null);
+    const grantId = current.kind === 'active' ? current.account.grantId : (current.grantId ?? null);
     if (current.kind === 'active') {
       // Stop local use before contacting UTS. Keep only the data needed for an idempotent retry.
       await writeSession(target.environment, {

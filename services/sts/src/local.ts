@@ -11,7 +11,7 @@ import { SecretsBroker as Broker, serveWorkerCall, serveWorkerMint } from './bro
 import { BundleDO as BrokerBundle } from './dos/BundleDO';
 import { RefresherDO as BrokerRefresher } from './dos/RefresherDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env } from './env';
-import { bundleResponse, handleRequest, mintResponse } from './http';
+import { bundleResponse, handleRequest, mintResponse, readCappedText } from './http';
 import { loadPolicies } from './policy/load';
 
 export {
@@ -22,6 +22,8 @@ export {
   TokenKeySetDO,
   TokenSignerDO,
 } from './index';
+
+const scopes = { ...STS_SCOPE_REGISTRY, 'fake-llm': { scopes: ['fake-llm:fixture.control'] } };
 
 const policies = loadPolicies(
   Object.fromEntries(
@@ -36,9 +38,10 @@ const policies = loadPolicies(
         scopes,
       }),
     ])
-  )
+  ),
+  { scopeRegistry: scopes }
 );
-const authority = { policies, scopes: STS_SCOPE_REGISTRY };
+const authority = { policies, scopes };
 
 export class SecretsBroker extends Broker {
   static override readonly mintAuthority = authority;
@@ -84,7 +87,14 @@ export default {
     const caller = localCaller(request, env);
     if (caller === null) return new Response(null, { status: 401 });
     const config = readConfig(env);
-    const body: unknown = await request.json().catch(() => undefined);
+    const raw = await readCappedText(request, 8192);
+    if (raw === null) return new Response(null, { status: 413 });
+    let body: unknown;
+    try {
+      body = raw === '' ? {} : JSON.parse(raw);
+    } catch {
+      return new Response(null, { status: 400 });
+    }
     const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
     if (url.pathname === '/v1/token') {
       return mintResponse(await serveWorkerMint(env, config, caller, body, waitUntil, authority));

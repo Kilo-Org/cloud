@@ -81,7 +81,12 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'session-ingest': {
     caller: 'session-ingest',
     feed: true,
-    vars: { KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false', SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only' },
+    vars: {
+      KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'false',
+      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'sts-only',
+      SESSION_INGEST_UTS_CLI: 'legacy-and-uts',
+      SESSION_INGEST_UTS_INGEST: 'legacy-and-uts',
+    },
   },
   'session-sync': { feed: true, profile: 'local' },
   'user-data-export': {
@@ -177,7 +182,11 @@ export function renderLocalWorker(directory: string, portOffset: number) {
     name: service === 'uts' ? config.name : local.caller ?? config.name,
     main: resolve(directory, service === 'sts' ? 'src/local.ts' : config.main),
     dev: { ...config.dev, port: localPort, ip: '127.0.0.1' },
-    ...(config.build === undefined ? {} : { build: { ...varsSchema.parse(config.build), cwd: directory } }),
+    build: {
+      ...varsSchema.parse(config.build ?? {}),
+      cwd: directory,
+      command: `test "$WRANGLER_COMMAND" = dev && ${z.object({ command: z.string().default('true') }).parse(config.build ?? {}).command}`,
+    },
     routes: [],
     workers_dev: false,
     preview_urls: false,
@@ -188,6 +197,7 @@ export function renderLocalWorker(directory: string, portOffset: number) {
     vars,
     services: bindings,
   };
+  Reflect.deleteProperty(generated, 'account_id');
   if (service === 'kilo-mcp') {
     Reflect.deleteProperty(generated, 'ai');
     Reflect.deleteProperty(generated, 'vectorize');
@@ -232,7 +242,8 @@ async function main() {
     ].map(([binding, role]) => [`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`, `postgres://uts_${role}_a:uts-local-${role}@127.0.0.1:${identityDbPort}/uts`])) : {}),
   };
   const child = spawn(join(dir, 'node_modules', '.bin', 'wrangler'), [
-    'dev', '--local', '--config', configPath, '--env-file', varsPath, '--persist-to', join(configDir, 'state'),
+    'dev', '--local', '--config', configPath, '--env-file', varsPath, '--persist-to',
+    isAuthWorker ? join(configDir, 'state') : join(dir, '.wrangler', 'state'),
     '--ip', isAuthWorker ? '127.0.0.1' : args.ip ?? '127.0.0.1',
     ...(!isAuthWorker && args.port ? ['--port', args.port] : []),
     ...(args['inspector-port'] ? ['--inspector-port', args['inspector-port']] : []),

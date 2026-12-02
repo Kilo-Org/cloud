@@ -227,10 +227,10 @@ async function localStackRequest(request: Request, env: DevEnv, ctx: ExecutionCo
       const binding = identityStoreBinding(env);
       if (binding.kind !== 'ready') return { status: 'denied' };
       const registered = await withIdentityStore(binding.connectionString, ctx, store => store.maybeOne(
-        { text: 'SELECT id, status FROM uts.account_of_email($1)', values: [email.data] },
-        z.object({ id: z.string(), status: z.string() })
+        { text: 'SELECT kilo_dev_fixture.active_account_matches($1, $2) AS matches', values: [account, email.data] },
+        z.object({ matches: z.boolean() })
       ));
-      if (registered?.id !== account || registered.status !== 'active') return { status: 'denied' };
+      if (!registered?.matches) return { status: 'denied' };
       return {
         status: 'approved',
         approval: { accountId: account, browserSessionId: null, authTime: new Date(), amr: ['passkey'], orgId: null, clientKind: 'first_party' },

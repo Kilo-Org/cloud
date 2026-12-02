@@ -722,11 +722,12 @@ the new binding.
 
 ## Bot-token mint
 
-A workload that runs as an internal bot account (`bot-internal-<slug>`), such as the bouncer watch
-or the auto-routing benchmark, gets one short-lived UTS access token for that account at
-`POST /internal/bot-tokens` (`src/bot-token/`; design 5.3 and 6.5). It replaces the web app's
-`/api/internal/bot-token` and its shared `BOT_TOKEN_MINT_SECRET`. The wire contract is
-`bot-token.ts` in `@kilocode/uts-contracts`.
+A workload that runs as a bot account gets one short-lived UTS access token for that account at
+`POST /internal/bot-tokens` (`src/bot-token/`; design 5.3 and 6.5). The account is either an
+internal bot (`bot-internal-<slug>`, such as the bouncer watch or the auto-routing benchmark) or a
+per-organization product bot (`bot-webhook-<organization uuid>`, the id the webhook ingest creates
+for an organization). It replaces the web app's `/api/internal/bot-token` and its shared
+`BOT_TOKEN_MINT_SECRET`. The wire contract is `bot-token.ts` in `@kilocode/uts-contracts`.
 
 - **Switch and allow-list.** The policies are the Worker var `BOT_TOKEN_POLICIES`, a JSON array
   per environment in `wrangler.jsonc`. Absent or `[]`: the route answers `404 not_found`. A value
@@ -753,9 +754,10 @@ or the auto-routing benchmark, gets one short-lived UTS access token for that ac
   (`botTokenCallers` in `src/sts-callers.ts`). A valid token from a workload with no policy gets a
   bare `403 insufficient_scope`. The development entry takes the stand-in bearer
   `uts-dev-sts:<workload>:uts:bot-token.mint`.
-- **Request.** JSON `{ "account": "bot-internal-…", "audience": "kilo-gateway",
-  "scope": "kilo-gateway:inference" }`: one audience and one scope of it per call. A workload that
-  calls two services mints one token per audience.
+- **Request.** JSON `{ "account": "bot-internal-bouncer-watch", "audience": "kilo-gateway",
+  "scope": "kilo-gateway:inference" }`: one account, one audience and one scope of it per call.
+  The account is an internal bot id or a product bot id (`bot-webhook-<organization uuid>`). A
+  workload that calls two services mints one token per audience.
 - **Answer.** `200 { access_token, token_type: "Bearer", expires_in, audience, scope }`, no refresh
   token. The token carries `sub` (the bot account), `client_id` and `req` (the workload), `org`
   (the policy's organization), `scope`, `aud`, `env`, `jti` and `bot_user: true`; no `sid`,
@@ -777,8 +779,9 @@ or the auto-routing benchmark, gets one short-lived UTS access token for that ac
   `test/db/bot-token.test.ts` proves the block's entries.
 - **Audit and cost.** Refusals before the statement (caller, body, account, scope) write a
   `uts.bot_token.refused` or `uts.internal.workload_refused` log line and cost no statement.
-  Otherwise one statement, `uts.mint_bot_token` (migration 0026), reads the account and its
-  membership (two primary-key probes) and writes `ai.kilo.uts.bot_token.issued` (with the token
+  Otherwise one statement, `uts.mint_bot_token` (migration 0026; migration 0038 widened its
+  account-id check to the product bot), reads the account and its membership (two primary-key
+  probes) and writes `ai.kilo.uts.bot_token.issued` (with the token
   id, organization, role, scope and lifetime) or `ai.kilo.uts.bot_token.denied`
   (`account_inactive`, or `membership_denied` for anything but an active `owner` or `member`), with
   the calling workload as actor; then one `signMany` call signs the token in the signer its `jti`

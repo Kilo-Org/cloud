@@ -89,12 +89,17 @@ afterEach(() => {
 });
 
 /** An env whose legacy secret read is counted, plus the switch settings under test. */
-function makeEnv(vars: Record<string, string | undefined> = {}, secret = LEGACY_SECRET) {
+function makeEnv(
+  vars: Record<string, string | undefined> = {},
+  secret = LEGACY_SECRET,
+  readFailure?: Error
+) {
   let secretReads = 0;
   const env = {
     INTERNAL_API_SECRET_PROD: {
       async get() {
         secretReads += 1;
+        if (readFailure !== undefined) throw readFailure;
         return secret;
       },
     },
@@ -209,6 +214,39 @@ describe('POST /internal/case-admit', () => {
     );
   });
 
+  it('keeps the case-admit legacy refusal body in dual mode without a second secret read', async () => {
+    for (const headers of [{}, bearer('wrong')]) {
+      const { env, secretReads } = makeEnv(CASE_DUAL);
+      const refused = await call(workerApp, 'caseAdmit', env, headers);
+      expect(refused.status).toBe(401);
+      await expect(refused.json()).resolves.toEqual({
+        error: { code: 'unauthorized', message: 'Not authorized.' },
+      });
+      expect(secretReads()).toBe(1);
+    }
+    const { env } = makeEnv(CASE_DUAL);
+    const admitted = await call(workerApp, 'caseAdmit', env, bearer(LEGACY_SECRET));
+    expect(admitted.status).toBe(400); // Reached the body check without any body.
+    await expect(admitted.json()).resolves.toMatchObject({ error: { code: 'invalid_admit' } });
+    expect(fetches).toEqual([]);
+  });
+
+  it('verifies a compact STS bearer when the shared-secret read fails', async () => {
+    const { env } = makeEnv(CASE_DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+    const response = await call(testApp(), 'caseAdmit', env, bearer(await token('caseAdmit')));
+    expect(response.status).toBe(200);
+    expect(counterLines()).toContainEqual(
+      expect.objectContaining({ route: 'case_admit', auth: 'sts', caller: 'ai-gateway' })
+    );
+  });
+
+  it('keeps the shared-secret read failure for a legacy-shaped case-admit bearer', async () => {
+    const { env } = makeEnv(CASE_DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+    const response = await call(testApp(), 'caseAdmit', env, bearer('not-a-jws'));
+    expect(response.status).toBe(500);
+    expect(counterLines()).toEqual([]);
+  });
+
   it('admits the legacy secret alone in dual mode and refuses it in strict mode', async () => {
     const dual = makeEnv(CASE_DUAL);
     const strict = makeEnv(CASE_ONLY);
@@ -320,6 +358,19 @@ describe('client eval', () => {
     }
     // One exact secret comparison per request, before the STS refusal.
     expect(secretReads()).toBe(2);
+  });
+
+  it('verifies a compact STS bearer when the shared-secret read fails', async () => {
+    const { env } = makeEnv(EVAL_DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+    const response = await call(testApp(), 'clientEval', env, bearer(await token('clientEval')));
+    expect(response.status).toBe(200);
+  });
+
+  it('keeps the shared-secret read failure for a legacy-shaped bearer', async () => {
+    const { env } = makeEnv(EVAL_DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+    const response = await call(testApp(), 'clientEval', env, bearer('not-a-jws'));
+    expect(response.status).toBe(500);
+    expect(counterLines()).toEqual([]);
   });
 
   it('accepts the signed caller and rejects legacy without reading the binding in strict mode', async () => {
@@ -498,6 +549,19 @@ describe('legacy-and-sts', () => {
     const response = await call(testApp(), 'adminRead', env, bearer('wrong'));
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+  });
+
+  it('verifies a compact STS bearer when the shared-secret read fails', async () => {
+    const { env } = makeEnv(DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+    const response = await call(testApp(), 'adminWrite', env, bearer(await token('adminWrite')));
+    expect(response.status).toBe(200);
+  });
+
+  it('keeps the shared-secret read failure for a legacy-shaped bearer', async () => {
+    const { env } = makeEnv(DUAL, LEGACY_SECRET, new Error('synthetic secrets-store outage'));
+    const response = await call(testApp(), 'adminRead', env, bearer('not-a-jws'));
+    expect(response.status).toBe(500);
+    expect(counterLines()).toEqual([]);
   });
 
   it('serves the protected-resource metadata on the real app', async () => {

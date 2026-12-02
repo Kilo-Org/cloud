@@ -346,6 +346,22 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     return verifier;
   }
 
+  /**
+   * True when the request carries the configured shared secret. `legacyCheck` owns the exact,
+   * constant-time comparison and its counter row; its refusal is discarded because the same bearer
+   * may still be an STS token.
+   */
+  async function admitsSharedSecret(
+    c: Context<HonoEnv>,
+    legacyCheck: MiddlewareHandler<HonoEnv>
+  ): Promise<boolean> {
+    let admittedBySecret = false;
+    await legacyCheck(c, async () => {
+      admittedBySecret = true;
+    });
+    return admittedBySecret;
+  }
+
   /** The STS check alone; a refusal here is final and never reaches the shared secret. */
   async function stsCheck(
     c: Context<HonoEnv>,
@@ -404,15 +420,22 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     if (!acceptance.legacy && !acceptance.sts) return unauthorized(c);
 
     const authorization = c.req.header('Authorization') ?? null;
+    // Under `legacy-and-sts`, compare the presented bearer with the configured shared secret
+    // first, exactly as every mode did before the switch: a secret may contain a comma or have a
+    // compact-JWS shape, and both worked before. Only a non-matching bearer is classified.
+    if (acceptance.legacy && (await admitsSharedSecret(c, legacyCheck))) {
+      return next();
+    }
     // Both credentials travel in `Authorization`, so a request carries two only as a repeated or
     // comma-joined header. Answer neither, so no request is decided by the weaker one.
     if (authorization?.includes(',')) {
       refusedLog(routeFamily(method, path), 400, 'mixed_credentials');
       return Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
     }
-    // Under `legacy-and-sts`, a bearer that is not a compact JWS is the shared secret or nothing.
+    // Under `legacy-and-sts`, a bearer that is not a compact JWS is the shared secret or nothing;
+    // the comparison above already refused it.
     if (acceptance.legacy && (authorization === null || !JWS_BEARER.test(authorization))) {
-      return legacyCheck(c, next);
+      return unauthorized(c);
     }
 
     const family = routeFamily(method, path);

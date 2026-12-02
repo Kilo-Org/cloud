@@ -57,29 +57,18 @@ export async function withinBudget<T>(work: Promise<T>, budgetMs: number): Promi
   }
 }
 
-/**
- * `withinBudget` for shared work: the caller stops waiting when its `signal`
- * aborts (rejecting with the caller's `reason`, as {@link fetchWithinBudget}
- * does), but `work` is not cancelled — a credential read belongs to the whole
- * process, so one caller giving up must not withdraw it from the others.
- */
-export async function withinBudgetUntilAborted<T>(
+export async function untilAborted<T>(
   work: Promise<T>,
-  budgetMs: number,
-  signal?: AbortSignal
+  signal: AbortSignal,
+  reason: () => unknown = () => signal.reason
 ): Promise<T> {
-  if (signal === undefined) return withinBudget(work, budgetMs);
-  if (signal.aborted) throw signal.reason;
-
-  const expired = Promise.withResolvers<never>();
   const aborted = Promise.withResolvers<never>();
-  const onAbort = () => aborted.reject(signal.reason);
-  const timer = setTimeout(() => expired.reject(new ServiceFetchTimeoutError(budgetMs)), budgetMs);
+  const onAbort = () => aborted.reject(reason());
   signal.addEventListener('abort', onAbort, { once: true });
+  if (signal.aborted) onAbort();
   try {
-    return await Promise.race([work, expired.promise, aborted.promise]);
+    return await Promise.race([work, aborted.promise]);
   } finally {
-    clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
   }
 }

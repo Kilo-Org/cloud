@@ -125,6 +125,14 @@ button, .button {
 }
 :is(button, .button):hover:not(:disabled) { background: var(--primary-hover); color: var(--primary-foreground); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
+/* A disabled primary is no longer the primary action: a secondary fill and a muted label,
+   rather than the brand fill at half opacity. Outline and link controls keep the dimmed
+   treatment, so a disabled Deny still reads as the outline button it was. */
+button:disabled:not(.button-outline, .account button, .app-list button) {
+  opacity: 1;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+}
 .button-outline, .app-list button {
   border-color: var(--border);
   background: transparent;

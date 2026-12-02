@@ -40,14 +40,7 @@ const failureTextByReason: Record<string, string> = {
   issuer: 'Kilo sign-in is unavailable. Try again.',
   profile: 'Kilo could not confirm the account for this session.',
 };
-const failureText = {
-  browser: 'Browser sign-in did not complete. Close the sign-in window and try again.',
-  callback: 'Kilo could not verify the sign-in response.',
-  denied: 'Access was denied.',
-  expired: 'Your Kilo session ended. Sign in again.',
-  issuer: 'Kilo sign-in is unavailable. Try again.',
-  profile: 'Kilo could not confirm the account for this session.',
-} satisfies Record<UtsAuthFailure, string>;
+
 const buttonClassName =
   'h-9 rounded-md border border-border bg-surface-overlay px-3 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
 const TRANSIENT_RECHECK_MS = 30_000;

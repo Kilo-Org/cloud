@@ -19,6 +19,8 @@ export interface CleanupIntent {
   readonly label?: string | undefined;
   readonly mode: 'clear' | 'isolate';
   readonly reason: CleanupReason;
+  /** The account whose data this transition removes; `null` when it cannot be named. */
+  readonly subject?: string | null;
 }
 
 /**
@@ -32,7 +34,12 @@ export type AccountState =
   | { kind: 'cleaning'; intent: CleanupIntent; retry: AccountState | null }
   | { kind: 'signedOut'; reason?: string }
   | { kind: 'revocationPending'; grant: string | null }
-  | { kind: 'unavailable'; action: 'check' | 'resume'; canSignOut: boolean };
+  | {
+      kind: 'unavailable';
+      action: 'check' | 'resume';
+      canSignOut: boolean;
+      grant: AccountGrant | null;
+    };
 
 /** Extension-storage markers survive failures and restarts, so unkeyed stores stay hidden. */
 export const ACCOUNT_OWNER_KEY = 'local:kiloAccountOwner';
@@ -55,6 +62,7 @@ const cleanupIntentSchema = z.object({
   label: markerTextSchema.optional(),
   mode: z.enum(['clear', 'isolate']),
   reason: z.enum(['absent', 'expired', 'signout', 'switch', 'legacy-different']),
+  subject: markerTextSchema.nullable().optional(),
 });
 const legacyTokenSchema = z.object({
   /** The claim a device-code token from `generateApiToken` carries. */

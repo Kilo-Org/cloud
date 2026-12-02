@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { conversationEventsSchema, storedConversationsSchema } from './agent-conversation-schemas';
+import { scopedStoreKey } from '@/src/shared/account-scope';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import { normalizeStoredConversations } from '@/src/shared/agent-conversation-tabs';
@@ -28,6 +29,9 @@ export type { StoredAgentConversation } from '@/src/shared/agent-conversation-ta
 
 const legacyConversationStorageKey = 'local:kiloAgentConversation';
 const conversationStorageKey = 'local:kiloAgentConversations';
+/* Both keys follow the panel's account, so a stale document writes only its own store. */
+const storedConversations = (): string => scopedStoreKey(conversationStorageKey);
+const storedLegacyConversations = (): string => scopedStoreKey(legacyConversationStorageKey);
 const conversationStoreQueryKey = ['side-panel', 'agent-conversations'] as const;
 
 // The retired page tools, mapped to the Playwright MCP tool that replaced each.
@@ -262,10 +266,10 @@ const loadStoredConversationStore = async (
   createDefaultEvents: () => AgentConversationEvent[]
 ): Promise<StoredAgentConversationStore> => {
   const storedConversations = normalizeStoredConversationStore(
-    await storage.getItem(conversationStorageKey)
+    await storage.getItem(storedConversations())
   );
   const legacyEvents = normalizeConversationEvents(
-    await storage.getItem(legacyConversationStorageKey)
+    await storage.getItem(storedLegacyConversations())
   );
 
   return normalizeStoredConversations({
@@ -299,8 +303,8 @@ export const useStoredAgentConversations = (
   }, [isSuccess, loadedStore]);
   useEffect(() => {
     if (isLoaded) {
-      void storage.setItem(conversationStorageKey, toPersistedConversationStore(store));
-      void storage.removeItem(legacyConversationStorageKey);
+      void storage.setItem(storedConversations(), toPersistedConversationStore(store));
+      void storage.removeItem(storedLegacyConversations());
     }
   }, [isLoaded, store]);
   return [store, setStore, isLoaded];

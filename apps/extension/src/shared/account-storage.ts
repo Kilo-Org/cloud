@@ -1,4 +1,5 @@
 import { ACCOUNT_CLEANUP_KEY, ACCOUNT_OWNER_KEY, LEGACY_RETIREMENT_KEY } from './account-lifecycle';
+import { ACCOUNT_SCOPED_STORE_KEYS, scopedKeyAccount } from './account-scope';
 import { AUTH_STORAGE_KEY } from './auth';
 import { LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './local-agents/endpoints';
 import { LOCAL_AGENT_SETTINGS_STORAGE_KEY } from './local-agents/settings';
@@ -64,17 +65,50 @@ const isReclaimable = (name: string): boolean => {
 };
 
 /*
- * Every `local:` key that is account data is removed, including keys added later
- * that are not listed here. Device-owned keys and the isolation archive stay.
+ * Every `local:` key of the account being cleaned is removed: its scoped stores, the unkeyed
+ * stores it migrated from, and keys of a build that predates scoping. Other accounts' scoped
+ * stores and the isolation archive stay.
  */
-export const clearAccountStorage = async (storageArea: AccountStorageArea): Promise<void> => {
+export const clearAccountStorage = async (
+  storageArea: AccountStorageArea,
+  subject: string | null
+): Promise<void> => {
   const accountKeys = Object.keys(await storageArea.snapshot('local'))
     .map((key): LocalStorageKey => `local:${key}`)
     .filter(key => !DEVICE_OWNED_LOCAL_STORAGE_KEYS.has(key))
     .filter(key => !LIFECYCLE_LOCAL_STORAGE_KEYS.has(key))
-    .filter(key => !isArchiveKey(key));
+    .filter(key => !isArchiveKey(key))
+    .filter(key => {
+      const owner = scopedKeyAccount(key);
+      return owner === null || (subject !== null && owner === subject);
+    });
 
   await storageArea.removeItems(accountKeys);
+};
+
+/*
+ * First admission under the stores lock: an install that still holds unkeyed account data of
+ * the account now being admitted has it moved to that account's keys. Data that another key
+ * already holds is left alone.
+ */
+export const migrateAccountStorage = async (
+  storageArea: AccountStorageArea,
+  subject: string
+): Promise<void> => {
+  const snapshot = await storageArea.snapshot('local');
+  const moves = ACCOUNT_SCOPED_STORE_KEYS.flatMap((base): [LocalStorageKey, unknown][] => {
+    const name = base.slice('local:'.length);
+    if (!Object.hasOwn(snapshot, name) || Object.hasOwn(snapshot, `${name}:${subject}`)) {
+      return [];
+    }
+    return [[base as LocalStorageKey, snapshot[name]]];
+  });
+  await Promise.all(
+    moves.map(async ([base, value]) => {
+      await storageArea.setItem(`${base}:${subject}` as LocalStorageKey, value);
+    })
+  );
+  await storageArea.removeItems(moves.map(([base]) => base));
 };
 
 /*

@@ -22,7 +22,7 @@ export type UtsSessionStatus =
       subject: string;
     }
   | { kind: 'unavailable'; canSignOut: boolean }
-  | { kind: 'revocationPending' };
+  | { grantId: string | null; kind: 'revocationPending' };
 
 /** The confirmed account a credential belongs to; a caller from another grant is stale. */
 export interface UtsAccount {
@@ -57,7 +57,7 @@ async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> 
     return { kind: 'signedOut' };
   }
   if (current.kind === 'revoking') {
-    return { kind: 'revocationPending' };
+    return { grantId: current.grantId ?? null, kind: 'revocationPending' };
   }
   const { keys } = current;
   if (keys === undefined) {
@@ -154,7 +154,7 @@ export function signInUts(
           await revokeGrant(target, refreshToken);
         } catch {
           await writeSession(target.environment, { kind: 'revoking', refreshToken });
-          return { kind: 'revocationPending' };
+          return { grantId: null, kind: 'revocationPending' };
         }
         if (signal.aborted) {
           return { kind: 'signedOut' };
@@ -284,6 +284,7 @@ export function signOutUts(
     if (current.kind === 'active') {
       // Stop local use before contacting UTS. Keep only the data needed for an idempotent retry.
       await writeSession(target.environment, {
+        grantId: current.account.grantId,
         kind: 'revoking',
         refreshToken: current.refreshToken,
       });
@@ -293,7 +294,7 @@ export function signOutUts(
       await writeSession(target.environment);
       return { kind: 'signedOut' };
     } catch {
-      return { kind: 'revocationPending' };
+      return { grantId: current.account.grantId, kind: 'revocationPending' };
     }
   });
 }

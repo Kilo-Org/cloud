@@ -26,8 +26,10 @@ export const scopedStoreKey = (key: AccountScopedStoreKey): `local:${string}` =>
   currentAccount === null ? key : accountStoreKey(key, currentAccount);
 
 /** One exact account's key, for cleanup and migration. */
-export const accountStoreKey = (key: string, subject: string): `local:${string}` =>
-  `${key}:${subject}`;
+export const accountStoreKey = <Key extends string>(
+  key: Key,
+  subject: string
+): `${Key}:${string}` => `${key}:${subject}`;
 
 /** The account a scoped key belongs to, or `null` for an unkeyed (legacy) key. */
 export const scopedKeyAccount = (key: string): string | null => {

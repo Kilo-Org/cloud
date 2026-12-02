@@ -48,6 +48,18 @@ vi.mock('#imports', () => ({
   browser: { identity: {} },
   storage: {
     getItem: (key: string) => Promise.resolve(state.storageValues.get(key)),
+    removeItems: (keys: string[]) => {
+      for (const key of keys) {
+        state.storageValues.delete(key);
+      }
+      return Promise.resolve();
+    },
+    snapshot: () =>
+      Promise.resolve(
+        Object.fromEntries(
+          [...state.storageValues].map(([key, value]) => [key.replace(/^local:/u, ''), value])
+        )
+      ),
     removeItem: (key: string) => {
       if (state.failingRemovals.has(key)) {
         state.failingRemovals.delete(key);

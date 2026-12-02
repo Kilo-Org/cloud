@@ -15,8 +15,8 @@ export const REMOTE_MCP_STORAGE_KEY = 'local:kiloRemoteMcpServers';
 type MaybePromise<Value> = Promise<Value> | Value;
 
 export interface RemoteMcpStorageArea {
-  getItem(key: typeof REMOTE_MCP_STORAGE_KEY): MaybePromise<unknown>;
-  setItem(key: typeof REMOTE_MCP_STORAGE_KEY, value: RemoteMcpStore): MaybePromise<void>;
+  getItem(key: `local:${string}`): MaybePromise<unknown>;
+  setItem(key: `local:${string}`, value: RemoteMcpStore): MaybePromise<void>;
 }
 
 export type RemoteMcpServerDraft = Pick<

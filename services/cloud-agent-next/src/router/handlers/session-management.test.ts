@@ -65,6 +65,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     lifecycle: { timestamp: 1, version: 1 },
   });
   const stub = {
+    stop: vi.fn(),
     kiloRequest: vi.fn().mockResolvedValue({
       ok: true,
       result: {
@@ -120,6 +121,28 @@ beforeEach(() => {
   vi.clearAllMocks();
   access.mockResolvedValue({ kiloSessionId, organizationId: null });
   getPgDb.mockReturnValue(database().db);
+});
+
+describe('interruptSession', () => {
+  it('returns a conflict with the retry prompt when workspace Stop is unconfirmed', async () => {
+    const { caller, stub } = setup();
+    stub.stop.mockResolvedValueOnce({ state: 'workspace-stop-retry' });
+
+    await expect(caller.interruptSession({ sessionId })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'Could not stop workspace preparation. Try Stop again.',
+    });
+  });
+
+  it('keeps unexpected Stop failures as internal errors', async () => {
+    const { caller, stub } = setup();
+    stub.stop.mockRejectedValueOnce(new Error('Stop failed'));
+
+    await expect(caller.interruptSession({ sessionId })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Failed to interrupt session: Stop failed',
+    });
+  });
 });
 
 describe('background activity authorization', () => {

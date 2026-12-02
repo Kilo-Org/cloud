@@ -50,8 +50,20 @@ async function enroll(hash: Buffer, source = review, jti = randomUUID(), jkt = r
   const { rows } = await app.query<{ outcome: string; grant_id: string | null }>(
     `SELECT * FROM uts.create_work_source($1, $2, $3, $4, now() + interval '5 minutes',
       $5, $6, $7, $8, $9, $10, $11, $12)`,
-    [environment, hash, jkt, jti, source.purpose, source.actor, [source.scope], source.org,
-      source.kind, source.audience, source.target, source.principal]
+    [
+      environment,
+      hash,
+      jkt,
+      jti,
+      source.purpose,
+      source.actor,
+      [source.scope],
+      source.org,
+      source.kind,
+      source.audience,
+      source.target,
+      source.principal,
+    ]
   );
   return rows[0];
 }
@@ -66,8 +78,18 @@ async function enrolled(hash: Buffer, source = review) {
 async function exchange(grant: string, source = review, subject: string | null = null) {
   const { rows } = await app.query(
     'SELECT * FROM uts.exchange_work_source($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)',
-    [environment, grant, source.actor, source.kind, source.audience, source.purpose,
-      source.scope, source.target, source.principal, subject]
+    [
+      environment,
+      grant,
+      source.actor,
+      source.kind,
+      source.audience,
+      source.purpose,
+      source.scope,
+      source.target,
+      source.principal,
+      subject,
+    ]
   );
   return rows[0];
 }
@@ -79,7 +101,10 @@ it('enrolls only with live browser authority and single-use client assertion', a
   const jkt = randomBytes(32);
   expect(await enroll(randomBytes(32))).toEqual({ outcome: 'invalid_session', grant_id: null });
   expect(await enroll(hash, review, jti, jkt)).toMatchObject({ outcome: 'created' });
-  expect(await enroll(hash, review, jti, jkt)).toEqual({ outcome: 'assertion_replay', grant_id: null });
+  expect(await enroll(hash, review, jti, jkt)).toEqual({
+    outcome: 'assertion_replay',
+    grant_id: null,
+  });
   await owner.query('DELETE FROM uts.browser_sessions WHERE id = $1', [session]);
   expect(await enroll(hash)).toEqual({ outcome: 'invalid_session', grant_id: null });
 });
@@ -98,7 +123,8 @@ it('binds exchange to the exact source and prevents unbound mint and direct tabl
     { principal: 'security_actor' },
   ]) {
     expect(await exchange(grant, { ...review, ...mismatch })).toMatchObject({
-      outcome: 'invalid_grant', token_id: null,
+      outcome: 'invalid_grant',
+      token_id: null,
     });
   }
   const { rows } = await app.query(
@@ -115,7 +141,9 @@ it('binds exchange to the exact source and prevents unbound mint and direct tabl
     expect(await sqlStateOf(() => app.query(statement, [grant]))).toBe('42501');
   }
   expect(await exchange(grant)).toMatchObject({
-    outcome: 'issued', subject_id: account, org_id: null,
+    outcome: 'issued',
+    subject_id: account,
+    org_id: null,
   });
 });
 
@@ -137,7 +165,8 @@ it('derives the Webhook bot at the issuer from the enrolled organization', async
   };
   await membership(authorizer, org, 'owner');
   await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
-    bot, `${bot}@example.test`,
+    bot,
+    `${bot}@example.test`,
   ]);
   await membership(bot, otherOrg, 'member');
   expect(await enroll(hash, source)).toMatchObject({ outcome: 'org_denied' });
@@ -147,7 +176,9 @@ it('derives the Webhook bot at the issuer from the enrolled organization', async
   });
   const grant = await enrolled(hash, source);
   expect(await exchange(grant, source, authorizer)).toMatchObject({
-    outcome: 'issued', subject_id: bot, org_id: org,
+    outcome: 'issued',
+    subject_id: bot,
+    org_id: org,
   });
   await owner.query(
     "UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1 AND account_id = $2",
@@ -179,25 +210,39 @@ it('requires Web resolution of a Security organization principal and rechecks me
   await membership(authorizer, org, 'owner');
   const grant = await enrolled(hash, source);
   expect(await exchange(grant, source)).toEqual({
-    outcome: 'resolve_principal', token_id: null, subject_id: null, org_id: org,
+    outcome: 'resolve_principal',
+    token_id: null,
+    subject_id: null,
+    org_id: org,
   });
   const resolved = await insertAccount(owner);
   await membership(resolved, randomUUID(), 'owner');
-  expect(await exchange(grant, source, resolved)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
+  expect(await exchange(grant, source, resolved)).toMatchObject({
+    outcome: 'invalid_grant',
+    token_id: null,
+  });
   await membership(resolved, org, 'admin');
-  expect(await exchange(grant, source, resolved)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
+  expect(await exchange(grant, source, resolved)).toMatchObject({
+    outcome: 'invalid_grant',
+    token_id: null,
+  });
   await owner.query(
     "UPDATE uts.org_memberships SET role = 'member' WHERE org_id = $1 AND account_id = $2",
     [org, resolved]
   );
   expect(await exchange(grant, source, resolved)).toMatchObject({
-    outcome: 'issued', subject_id: resolved, org_id: org,
+    outcome: 'issued',
+    subject_id: resolved,
+    org_id: org,
   });
   await owner.query(
     "UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1 AND account_id = $2",
     [org, resolved]
   );
-  expect(await exchange(grant, source, resolved)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
+  expect(await exchange(grant, source, resolved)).toMatchObject({
+    outcome: 'invalid_grant',
+    token_id: null,
+  });
 });
 
 it('allows only the enrolled producer and target to revoke, replaying the same feed entry', async () => {
@@ -205,15 +250,24 @@ it('allows only the enrolled producer and target to revoke, replaying the same f
   const grant = await enrolled(hash);
   async function revoke(actor: string, target: string) {
     const { rows } = await app.query('SELECT * FROM uts.revoke_work_source($1, $2, $3, $4)', [
-      environment, actor, grant, target,
+      environment,
+      actor,
+      grant,
+      target,
     ]);
     return rows[0];
   }
   expect(await revoke('web', review.target)).toEqual({ outcome: 'not_found', feed_entries: [] });
-  expect(await revoke(review.actor, 'installation/other')).toEqual({ outcome: 'not_found', feed_entries: [] });
+  expect(await revoke(review.actor, 'installation/other')).toEqual({
+    outcome: 'not_found',
+    feed_entries: [],
+  });
   expect(await exchange(grant)).toMatchObject({ outcome: 'issued' });
   const first = await revoke(review.actor, review.target);
-  expect(first).toMatchObject({ outcome: 'revoked', feed_entries: [{ kind: 'workflow_grant', id: grant }] });
+  expect(first).toMatchObject({
+    outcome: 'revoked',
+    feed_entries: [{ kind: 'workflow_grant', id: grant }],
+  });
   expect(await revoke(review.actor, review.target)).toEqual(first);
   expect(await exchange(grant)).toMatchObject({ outcome: 'invalid_grant', token_id: null });
 });

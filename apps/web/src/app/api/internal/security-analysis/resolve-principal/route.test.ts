@@ -36,6 +36,8 @@ const orgIds = [org, otherOrg];
 const userIds: string[] = [];
 const input = { org, target: `finding:${finding}`, grant_id: randomUUID() };
 const blockedAt = '2024-01-01T00:00:00Z';
+const deploymentNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+const savedDeployment = Object.fromEntries(deploymentNames.map(name => [name, process.env[name]]));
 let key: CryptoKey;
 let olderOwner: string;
 let newerOwner: string;
@@ -77,13 +79,16 @@ async function addUser(
 ) {
   const user = await insertTestUser({ created_at, ...blocked });
   userIds.push(user.id);
-  await db.insert(organization_memberships).values({ organization_id, kilo_user_id: user.id, role });
+  await db
+    .insert(organization_memberships)
+    .values({ organization_id, kilo_user_id: user.id, role });
   return user.id;
 }
 
 const enabledConfig = { auto_analysis_enabled: true };
 
 beforeAll(async () => {
+  for (const name of deploymentNames) delete process.env[name];
   const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
   key = pair.privateKey;
   const jwks = {
@@ -129,6 +134,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   jest.restoreAllMocks();
+  for (const name of deploymentNames) {
+    const saved = savedDeployment[name];
+    if (saved === undefined) delete process.env[name];
+    else process.env[name] = saved;
+  }
   await db
     .delete(organization_memberships)
     .where(inArray(organization_memberships.organization_id, orgIds));
@@ -165,16 +175,18 @@ describe('security analysis principal resolution', () => {
   });
 
   it('requires both an enabled security scan config and auto analysis', async () => {
-    const config = db.update(agent_configs);
     const ownConfig = eq(agent_configs.owned_by_organization_id, org);
     const headers = { authorization: await bearer() };
     try {
-      await config.set({ is_enabled: false }).where(ownConfig);
+      await db.update(agent_configs).set({ is_enabled: false }).where(ownConfig);
       expect((await resolve(input, headers)).status).toBe(404);
-      await config.set({ is_enabled: true, config: { auto_analysis_enabled: false } }).where(ownConfig);
+      await db
+        .update(agent_configs)
+        .set({ is_enabled: true, config: { auto_analysis_enabled: false } })
+        .where(ownConfig);
       expect((await resolve(input, headers)).status).toBe(404);
     } finally {
-      await config.set({ is_enabled: true, config: enabledConfig }).where(ownConfig);
+      await db.update(agent_configs).set({ is_enabled: true, config: enabledConfig }).where(ownConfig);
     }
   });
 

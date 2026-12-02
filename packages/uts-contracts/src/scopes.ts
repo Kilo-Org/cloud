@@ -409,6 +409,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-sync:grants.exchange': firstPartyScope('session-sync', [CLI, MOBILE], {
     requiresSession: true,
   }),
+  'session-sync-live:connect': firstPartyScope('session-sync-live', [CLI, MOBILE], {
+    requiresSession: true,
+  }),
   'notifications:badges.read': firstPartyScope('notifications', [MOBILE], {
     requiresSession: true,
   }),

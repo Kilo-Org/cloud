@@ -715,12 +715,19 @@ describe('Session Ingest personal browser deletion', () => {
     let fenceFree: boolean | undefined;
     ingestState.beforeErase.set(child, async () => {
       const result = await client.db.execute(sql`
-        SELECT pg_try_advisory_lock(
-          hashtextextended(jsonb_build_array('session-retirement', ${userId}::text, ${child})::text, 0)
+        SELECT EXISTS (
+          SELECT 1
+          FROM pg_locks
+          WHERE locktype = 'advisory'
+            AND objsubid = 2
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND (classid::bigint << 32 | objid::bigint) = hashtextextended(
+              jsonb_build_array('session-retirement', ${userId}::text, ${child}::text)::text,
+              0::bigint
+            )
         ) AS held
       `);
-      fenceFree = result.rows[0]?.held === true;
-      await client.db.execute(sql`SELECT pg_advisory_unlock_all()`);
+      fenceFree = result.rows[0]?.held === false;
     });
 
     expect((await request(path, deleteBearer, deletion, env)).status).toBe(200);

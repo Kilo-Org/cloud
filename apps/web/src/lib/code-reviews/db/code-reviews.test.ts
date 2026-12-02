@@ -549,9 +549,15 @@ describe('review identity', () => {
 
     const legacy = { ...scope, providerRepositoryId: null };
     expect(await findActiveReviewsForPR(legacy, 'other-head')).toEqual([rows[0]]);
-    expect((await cancelSupersededReviewsForPR(legacy, 'other-head')).map(row => row.id)).toEqual([rows[0]]);
-    expect(await findExistingReview({ ...scope, providerRepositoryId: firstIdentity }, 'shared-head')).toMatchObject({ id: rows[1], status: 'pending' });
-    expect(await findExistingReview({ ...scope, providerRepositoryId: secondIdentity }, 'shared-head')).toMatchObject({ id: rows[2], status: 'pending' });
+    expect((await cancelSupersededReviewsForPR(legacy, 'other-head')).map(row => row.id)).toEqual([
+      rows[0],
+    ]);
+    expect(
+      await findExistingReview({ ...scope, providerRepositoryId: firstIdentity }, 'shared-head')
+    ).toMatchObject({ id: rows[1], status: 'pending' });
+    expect(
+      await findExistingReview({ ...scope, providerRepositoryId: secondIdentity }, 'shared-head')
+    ).toMatchObject({ id: rows[2], status: 'pending' });
   });
 
   it('persists Bitbucket reviews with the immutable provider repository UUID', async () => {

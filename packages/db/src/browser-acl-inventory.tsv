@@ -1574,7 +1574,7 @@ services/uts/test/db/account.test.ts	a02b38ea800f17a58a4f750992729b4435b68145924
 services/uts/test/db/attestation.test.ts	3a5eda6760ab6feff0c1fb72fa314ef5cf2c89c8a5966a058e61eeabbb3a542f	none
 services/uts/test/db/audit-maintenance.test.ts	4e4e2e225b6ccf8f35ffd5d1891af7bbbdd3b937a493e0509a2994f7a2c393c4	none
 services/uts/test/db/audit-outbox.test.ts	a839559b238ab972d58cd3f1d18a3644d0b4f47449bf63466a1c5784335ab102	none
-services/uts/test/db/bot-token.test.ts	3ea9f57b48c7612b62b6e0a04a1e7537d36c1bb550b1e6d6e9896019b8dad16e	none
+services/uts/test/db/bot-token.test.ts	28dd0b4032ba9f07cbbc4426f70463887cee96567e31e858c367302f0e921a0d	none
 services/uts/test/db/bulk-import-readiness.test.ts	7a7b52c528afe9d369b4f51e6a4feea6476bc83915a07df67e30ed80bb156467	none
 services/uts/test/db/ci-token.test.ts	fd093faf0c7738ef19f7d8f46dbb8ebec0e6d6cdac9c396c27a46ff5d8606e3a	none
 services/uts/test/db/client.test.ts	2b32261e9010869cd09be1a9760c05ae150965001405bfcd6b6b5918cd384825	none

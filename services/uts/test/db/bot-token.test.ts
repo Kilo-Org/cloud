@@ -111,25 +111,28 @@ describe('uts.mint_bot_token', () => {
   it.each([
     [KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
     [KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE],
-  ])('mints the %s benchmark catalog scope only for owners and members', async (audience, scope) => {
-    for (const role of ['owner', 'member', 'admin', 'billing_manager']) {
-      const accountId = await insertBot(role);
-      const result = await store.mint(
-        input(accountId, { workload: 'auto-routing-benchmark', scope, lifetimeSeconds: 600 })
-      );
-      if (role === 'owner' || role === 'member') {
-        expect(result.outcome).toBe('issued');
-        const [row] = await auditRows(accountId);
-        expect(row.event.data.attributes).toMatchObject({
-          orgRole: role,
-          scopes: [scope],
-          audiences: [audience],
-        });
-      } else {
-        expect(result).toEqual({ outcome: 'membership_denied' });
+  ])(
+    'mints the %s benchmark catalog scope only for owners and members',
+    async (audience, scope) => {
+      for (const role of ['owner', 'member', 'admin', 'billing_manager']) {
+        const accountId = await insertBot(role);
+        const result = await store.mint(
+          input(accountId, { workload: 'auto-routing-benchmark', scope, lifetimeSeconds: 600 })
+        );
+        if (role === 'owner' || role === 'member') {
+          expect(result.outcome).toBe('issued');
+          const [row] = await auditRows(accountId);
+          expect(row.event.data.attributes).toMatchObject({
+            orgRole: role,
+            scopes: [scope],
+            audiences: [audience],
+          });
+        } else {
+          expect(result).toEqual({ outcome: 'membership_denied' });
+        }
       }
     }
-  });
+  );
 
   it('refuses a blocked or missing account and writes bot_token.denied', async () => {
     const blocked = await insertBot();

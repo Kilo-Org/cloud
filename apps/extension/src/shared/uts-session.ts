@@ -14,13 +14,7 @@ import { readSession, utsSessionStore, writeSession } from './uts-session-store'
 
 export type UtsSessionStatus =
   | { kind: 'signedOut'; reason?: UtsAuthFailure }
-  | {
-      kind: 'signedIn';
-      email: string;
-      grantId: string;
-      recheckAt: number;
-      subject: string;
-    }
+  | { email: string; grantId: string; kind: 'signedIn'; recheckAt: number; subject: string }
   | { kind: 'unavailable'; canSignOut: boolean }
   | { grantId: string | null; kind: 'revocationPending' };
 

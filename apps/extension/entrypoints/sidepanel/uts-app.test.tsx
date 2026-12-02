@@ -35,9 +35,9 @@ const state = vi.hoisted(() => ({
   clearStoredAuth: vi.fn<() => Promise<void>>(),
   failingRemovals: new Set<string>(),
   isolate: vi.fn<() => Promise<void>>(),
-  migrate: vi.fn<() => Promise<void>>(),
   loadStoredAuth: vi.fn<() => Promise<unknown>>(),
   lockNames: [] as string[],
+  migrate: vi.fn<() => Promise<void>>(),
   nextChecks: [] as unknown[],
   session: undefined as unknown,
   signOutUts: vi.fn<(grant: string | null) => Promise<unknown>>(),
@@ -49,18 +49,6 @@ vi.mock('#imports', () => ({
   browser: { identity: {} },
   storage: {
     getItem: (key: string) => Promise.resolve(state.storageValues.get(key)),
-    removeItems: (keys: string[]) => {
-      for (const key of keys) {
-        state.storageValues.delete(key);
-      }
-      return Promise.resolve();
-    },
-    snapshot: () =>
-      Promise.resolve(
-        Object.fromEntries(
-          [...state.storageValues].map(([key, value]) => [key.replace(/^local:/u, ''), value])
-        )
-      ),
     removeItem: (key: string) => {
       if (state.failingRemovals.has(key)) {
         state.failingRemovals.delete(key);
@@ -69,10 +57,22 @@ vi.mock('#imports', () => ({
       state.storageValues.delete(key);
       return Promise.resolve();
     },
+    removeItems: (keys: string[]) => {
+      for (const key of keys) {
+        state.storageValues.delete(key);
+      }
+      return Promise.resolve();
+    },
     setItem: (key: string, value: unknown) => {
       state.storageValues.set(key, value);
       return Promise.resolve();
     },
+    snapshot: () =>
+      Promise.resolve(
+        Object.fromEntries(
+          [...state.storageValues].map(([key, value]) => [key.replace(/^local:/u, ''), value])
+        )
+      ),
   },
 }));
 

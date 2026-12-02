@@ -253,7 +253,7 @@ function phaseContent({
       };
     }
     case 'unavailable': {
-      const grant = state.grant;
+      const { grant } = state;
       return {
         action: (
           <div className="flex gap-2">
@@ -715,7 +715,7 @@ export function UtsApp({
         }
       })();
     },
-    [runBarrier, withStoresLock]
+    [runBarrier, update, withStoresLock]
   );
 
   /* A background recheck never unmounts a working panel; its result decides the next attempt. */

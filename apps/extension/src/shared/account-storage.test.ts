@@ -95,10 +95,10 @@ describe('account storage on sign-out', () => {
   it('cleans one account’s scoped stores and leaves another account’s', async () => {
     const { local, storage } = createLocalStorage({
       'kiloAgentConversations:user-1': { conversations: ['old'] },
-      'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
       'kiloAgentConversations:user-2': { conversations: ['kept'] },
-      'kiloRemoteMcpServers:user-2': { servers: [] },
       kiloAgentDrafts: { unscoped: 'legacy' },
+      'kiloAgentDrafts:user-1': { 'conversation-1': 'half typed' },
+      'kiloRemoteMcpServers:user-2': { servers: [] },
     });
 
     await clearAccountStorage(storage, 'user-1');
@@ -127,7 +127,7 @@ describe('account storage on sign-out', () => {
     });
 
     await migrateAccountStorage(storage, 'user-2');
-    expect([...local.keys()].sort()).toStrictEqual([
+    expect([...local.keys()].toSorted()).toStrictEqual([
       'kiloAgentConversation:user-1',
       'kiloAgentConversations:user-1',
       'kiloAgentDrafts:user-1',

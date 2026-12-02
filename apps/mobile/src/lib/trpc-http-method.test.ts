@@ -74,25 +74,12 @@ const fetchStub = vi.hoisted(() => {
 
 const capturedRequests: CapturedRequest[] = fetchStub.requests;
 
-function lastRequest(): CapturedRequest {
-  const request = capturedRequests.at(-1);
-  if (!request) {
-    throw new Error('no HTTP request was made');
-  }
-  return request;
-}
-
 beforeEach(() => {
   capturedRequests.length = 0;
 });
 
 afterAll(() => {
   globalThis.fetch = fetchStub.originalFetch;
-});
-
-describe('tRPC HTTP method', () => {
-
-
 });
 
 it('never sends a held legacy credential and routes only hosted procedures', async () => {

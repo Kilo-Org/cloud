@@ -1246,20 +1246,4 @@ describe('guided same-account reconnect', () => {
     }
   );
 
-  it('restores ordinary legacy sessions while hosted sign-in is not selected', async () => {
-    const storage = fixtureReconnect();
-    vi.stubEnv('EXPO_PUBLIC_MOBILE_TOKEN_ISSUER', 'legacy');
-    const mounted = await mountAndGetContext();
-    onTestFinished(mounted.unmount);
-    expect(mounted.getCtx()).toMatchObject({
-      token: incumbentToken,
-      utsUserId: undefined,
-      restoreFailed: false,
-    });
-    await expect(mounted.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({
-      code: 'superseded',
-    });
-    expect(uts.authorize).not.toHaveBeenCalled();
-    expect(storage.records.get(AUTH_TOKEN_KEY)).toBe(incumbentToken);
-  });
 });

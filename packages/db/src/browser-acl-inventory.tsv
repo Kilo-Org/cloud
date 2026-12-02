@@ -607,7 +607,7 @@ apps/web/src/lib/stytch.test.ts	e09c26544e368744994032ab1d85c10bcae0a14be99c7719
 apps/web/src/lib/stytch.ts	0bdfd10c47b6821aa54a569ea06b7a86f7586e1015df924a1de5fb9b46633725	none
 apps/web/src/lib/usage-record-auth.test.ts	6053093209406c167fc8ca4b5164d02636db83e19c2cac26653d4d148e5336dd	none
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
-apps/web/src/lib/user-data-export-worker-client.test.ts	eedfb8e7f4b405d92a71b4262e8802daf114b19e453474756a49bcc9aed0e177	none
+apps/web/src/lib/user-data-export-worker-client.test.ts	58bf2b96fdd8fc71a78c7b8c6fc558e91704709ea2b403bff9b34bf1fac11838	none
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d302473d311ebee60fd993a9fda6a6c7f6fb055ce5f3fad47dd0ad5504	none
 apps/web/src/lib/user/index.test.ts	ea83eb4f7ac45d476eacfbbd409d40577ed3f8f3aa7d3c59c85124045bcc0ac4	none
 apps/web/src/lib/user/index.ts	71fa9f4b8f3b74dfc310d3d46c5079ce6c67a12ec798a13ce6238c9c7aa5ed3f	none

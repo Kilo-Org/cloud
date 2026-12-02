@@ -34,6 +34,7 @@ it('keeps generated response text out of logs', async () => {
 it('ends the run on a direct tool response without sending it back to the model', async () => {
   const direct = 'One-time link: https://example.test/consent?state=fixture';
   const completion = jest.mocked(sendProxiedChatCompletion);
+  completion.mockReset();
   completion.mockResolvedValue({
     ok: true,
     data: {

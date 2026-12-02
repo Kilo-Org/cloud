@@ -175,8 +175,16 @@ describe('Cloud Agent Next Web sender', () => {
   });
 
   it.each([
-    ['any Worker other than the pinned loopback origin', 'http://localhost:8825', 'http://localhost:9999'],
-    ['any STS origin other than the pinned local issuer', 'http://localhost:8790', 'http://localhost:8794'],
+    [
+      'any Worker other than the pinned loopback origin',
+      'http://localhost:8825',
+      'http://localhost:9999',
+    ],
+    [
+      'any STS origin other than the pinned local issuer',
+      'http://localhost:8790',
+      'http://localhost:8794',
+    ],
     ['a 127.0.0.1 spelling of the local issuer', 'http://127.0.0.1:8825', 'http://localhost:8794'],
   ])('refuses development STS to %s', async (_label, stsUrl, workerUrl) => {
     const { mintFrom, legacyRead, fetch, CloudAgentNextClient } = harness({

@@ -112,6 +112,32 @@ describe('checkDomainSignInEligibility with Postgres signup TLD settings', () =>
     }
   });
 
+  it("checks an existing user's stored domain against SSO", async () => {
+    const [organization] = await db
+      .insert(organizations)
+      .values({ name: 'Existing User SSO Organization' })
+      .returning({ id: organizations.id });
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: 'existing-sso.example',
+    });
+    jest.mocked(getWorkOSOrganization).mockResolvedValue({
+      id: 'workos_existing_user',
+    } as Awaited<ReturnType<typeof getWorkOSOrganization>>);
+    mockFindUser.mockResolvedValue({
+      id: 'existing-user',
+      google_user_email: 'person@existing-sso.example',
+    } as Awaited<ReturnType<typeof findUserByNormalizedEmail>>);
+
+    await expect(checkDomainSignInEligibility('alias@personal.example')).resolves.toEqual({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'workos_existing_user',
+    });
+    expect(getWorkOSOrganization).toHaveBeenCalledWith('existing-sso.example');
+  });
+
   it('honors an explicit empty Postgres list for new users', async () => {
     await insertSettings([]);
 

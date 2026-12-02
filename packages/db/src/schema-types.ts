@@ -1126,6 +1126,8 @@ export const AdminActionAuditAction = z.enum([
   'organization.service_fee_exemption.set',
   'organization.kilo_pass.payment_review_clear',
   'organization.member.admin_add',
+  'organization.sso.domain.set',
+  'organization.sso.domain.clear',
   'organization.sso.domain.add',
   'organization.sso.domain.remove',
   'coding_plan.inventory.upload_keys',

@@ -13,7 +13,11 @@ import {
   generateBoundedInternalServiceToken,
   TOKEN_EXPIRY,
 } from '@/lib/auth/kilo-token-signing';
-import { mintForgeAccountToken, type ForgeBrowserSession } from './forge-token-mint';
+import {
+  forgeTokenServiceOrigin,
+  mintForgeAccountToken,
+  type ForgeBrowserSession,
+} from './forge-token-mint';
 
 export const BitbucketRepositorySchema = z
   .object({
@@ -62,10 +66,26 @@ async function fetchBitbucketRepositoriesOutcome(
     result: { status: 'temporarily_unavailable' },
     refusal: false,
   };
-  if (!GIT_TOKEN_SERVICE_API_URL) return unavailable;
   // Only a request that arrived through a UTS browser session switches. The background cache
   // prime has no browser context, so it stays on the legacy arm until its own grant is decided.
   const utsArm = mint !== undefined && process.env.GIT_FORGE_TOKEN_ISSUER === 'uts';
+  if (!GIT_TOKEN_SERVICE_API_URL) {
+    return utsArm ? { result: { status: 'not_connected' }, refusal: true } : unavailable;
+  }
+  if (utsArm) {
+    // The org-scoped UTS bearer goes only to the origin the mint environment registers for this
+    // service: a missing, malformed or different target refuses before minting or sending.
+    let targetOrigin: string | null = null;
+    try {
+      targetOrigin = new URL(GIT_TOKEN_SERVICE_API_URL).origin;
+    } catch {
+      targetOrigin = null;
+    }
+    const registeredOrigin = forgeTokenServiceOrigin();
+    if (registeredOrigin === null || targetOrigin !== registeredOrigin) {
+      return { result: { status: 'not_connected' }, refusal: true };
+    }
+  }
   let serviceToken: string;
   if (utsArm) {
     // The scope requires the organization; refuse before minting rather than mint an unbounded

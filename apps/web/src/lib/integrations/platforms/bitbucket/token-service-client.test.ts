@@ -14,7 +14,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   };
 });
 
-jest.mock('./forge-token-mint', () => ({ mintForgeAccountToken: jest.fn() }));
+jest.mock('./forge-token-mint', () => ({
+  mintForgeAccountToken: jest.fn(),
+  forgeTokenServiceOrigin: jest.fn(),
+}));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   ...jest.requireActual('@/lib/auth/kilo-token-signing'),
   generateBoundedInternalServiceToken: jest.fn(async () => 'legacy-bounded-token'),
@@ -27,7 +30,7 @@ import {
   fetchBitbucketRepositoriesFromTokenService,
   fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome,
 } from './token-service-client';
-import { mintForgeAccountToken } from './forge-token-mint';
+import { forgeTokenServiceOrigin, mintForgeAccountToken } from './forge-token-mint';
 
 const REPOSITORY_LIST_RESPONSE_MAX_BYTES = 4_194_304;
 const REPOSITORY_LIST_URL = `${mockConfig.gitTokenServiceUrl}/internal/bitbucket/repositories`;
@@ -201,6 +204,7 @@ describe('fetchBitbucketRepositoriesFromTokenService', () => {
 describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
   const originalIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
   const mint = jest.mocked(mintForgeAccountToken);
+  const origin = jest.mocked(forgeTokenServiceOrigin);
   const signLegacy = jest.mocked(generateBoundedInternalServiceToken);
   const ORG = '123e4567-e89b-12d3-a456-426614174030';
   const session = {
@@ -214,6 +218,7 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
   beforeEach(() => {
     process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
     mint.mockReset();
+    origin.mockReset().mockReturnValue('https://git-token-service.example.test');
     signLegacy.mockClear();
   });
 
@@ -307,6 +312,34 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
     await expect(
       fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome('repository-list-user', ORG, session)
     ).resolves.toEqual({ result: { status: 'not_connected' }, refusal: false });
+  });
+
+  it('refuses to send the UTS bearer to an unregistered origin', async () => {
+    origin.mockReturnValue('https://elsewhere.example.test');
+    mint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+
+    await expect(
+      fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome('repository-list-user', ORG, session)
+    ).resolves.toEqual({ result: { status: 'not_connected' }, refusal: true });
+    expect(mint).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a malformed token-service URL before minting', async () => {
+    const previousUrl = mockConfig.gitTokenServiceUrl;
+    mockConfig.gitTokenServiceUrl = 'not a url';
+    mint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+    try {
+      await expect(
+        fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome('repository-list-user', ORG, session)
+      ).resolves.toEqual({ result: { status: 'not_connected' }, refusal: true });
+      expect(mint).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      mockConfig.gitTokenServiceUrl = previousUrl;
+    }
   });
 
   it('stays on the legacy arm without a browser context or with the flag off', async () => {

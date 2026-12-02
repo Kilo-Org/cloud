@@ -26,7 +26,10 @@ function prepareMocks(): void {
     );
     return { ...actual, GIT_TOKEN_SERVICE_API_URL: 'https://git-token-service.example.test' };
   });
-  jest.doMock('./forge-token-mint', () => ({ mintForgeAccountToken: mockMint }));
+  jest.doMock('./forge-token-mint', () => ({
+    mintForgeAccountToken: mockMint,
+    forgeTokenServiceOrigin: () => 'https://git-token-service.example.test',
+  }));
   jest.doMock('@/lib/auth/kilo-token-signing', () => ({
     ...jest.requireActual<typeof KiloTokenSigningModule>('@/lib/auth/kilo-token-signing'),
     generateBoundedInternalServiceToken: mockSignLegacy,

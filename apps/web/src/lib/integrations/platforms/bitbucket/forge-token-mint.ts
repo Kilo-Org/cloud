@@ -20,6 +20,15 @@ const GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
 const CLOCK_SKEW_SECONDS = 30;
 
 /**
+ * The registered origin of the git-token-service resource in the environment the browser session
+ * belongs to. A UTS bearer is only ever sent there; null means this environment registers none.
+ */
+export function forgeTokenServiceOrigin(): string | null {
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  return setup === null ? null : resourceOriginOf(setup.environment, GIT_TOKEN_SERVICE_AUDIENCE);
+}
+
+/**
  * The request facts a browser-originated git-token-service call may mint from. The tRPC context
  * supplies them; a caller with no UTS browser session supplies none of them.
  */

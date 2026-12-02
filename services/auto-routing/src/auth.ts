@@ -10,7 +10,7 @@ import {
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
 import { backendAuthMiddleware } from '@kilocode/worker-utils';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import type { Context, MiddlewareHandler, Next } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import type { HonoEnv } from './hono-env';
 import { readAutoRoutingSecret, requestContext } from './secrets';
 

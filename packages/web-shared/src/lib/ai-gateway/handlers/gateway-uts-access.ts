@@ -4,13 +4,14 @@ import {
   isGatewayCiClientId,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_WEB_CLIENT_ID,
+  UTS_RUNTIME_DELEGATION_ACTOR,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 const scopeEntry = utsScopeEntry(SCOPE);
-const GATEWAY_INFERENCE_ACTORS: readonly string[] = ['cloud-agent-next'];
+const GATEWAY_INFERENCE_ACTORS: readonly string[] = [UTS_RUNTIME_DELEGATION_ACTOR];
 const SLACK_SCOPE = 'kilo-gateway:slack.inference';
 const GITHUB_SCOPE = 'kilo-gateway:github-bot.inference';
 const BOT_ROUTE = { actorWorkloads: ['web'] } as const;
@@ -118,6 +119,40 @@ export async function verifyGatewayUtsAccess(
       grantId: claims.sid,
       purpose: scope === SLACK_SCOPE ? 'slack-bot' : 'github-bot',
     } as const;
+  }
+  // The bot runtime lease UTS mints for a Cloud Agent session: the linked user stays the
+  // subject, the runtime workload is both actor and requester, the installation grant is
+  // the workflow root, and the target names the exact workspace (session) the lease runs
+  // in. It serves only where direct bot grants serve (chat completions, selector on), and
+  // the request must bill the lease's signed tenant: its organization, or the personal
+  // account when it carries none. UTS revalidates the installation link at every renewal.
+  if (claims.req === UTS_RUNTIME_DELEGATION_ACTOR && claims.workflow_root !== undefined) {
+    if (
+      !ci?.allowBot ||
+      clientId !== KILO_WEB_CLIENT_ID ||
+      !actor ||
+      actor.sub !== UTS_RUNTIME_DELEGATION_ACTOR ||
+      actor.act !== undefined ||
+      claims.workflow_grant !== true ||
+      claims.sandbox_grant !== undefined ||
+      'bot_user' in claims ||
+      !claims.sid ||
+      !z.uuid().safeParse(claims.workflow_root).success ||
+      claims.workflow_root === claims.sid ||
+      claims.target !== `workspace_${claims.sid}`
+    ) {
+      return insufficientScope('bot_runtime_shape');
+    }
+    if (!scopeEntry || claims.exp - claims.iat > scopeEntry.maxLifetimeSeconds) {
+      return insufficientScope('lifetime');
+    }
+    if (claims.exp * 1000 <= Date.now()) {
+      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+    }
+    if (ci.requestedOrganizationId?.toLowerCase() !== (org ?? undefined)) {
+      return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'bot_payer' } as const;
+    }
+    return { kind: 'uts-bot-runtime', subject, organizationId: org } as const;
   }
   if (
     (actor !== null && !GATEWAY_INFERENCE_ACTORS.includes(actor.sub)) ||

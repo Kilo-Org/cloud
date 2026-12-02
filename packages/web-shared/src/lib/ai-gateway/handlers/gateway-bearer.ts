@@ -33,6 +33,7 @@ export type GatewayBearer =
   | { kind: 'uts'; subject: string; boundOrganizationId?: string }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
   | ({ kind: 'uts-bot' } & GatewayBotLink)
+  | { kind: 'uts-bot-runtime'; subject: string; organizationId: string | null }
   | { kind: 'refused'; auth: RefusedAuth };
 
 const LEGACY = { kind: 'legacy' } as const;
@@ -211,6 +212,10 @@ async function authorizePresentedBearer(
       });
     }
     if (!live) return refuse({ status: 403, error: 'access_denied', reason: 'bot_link_inactive' });
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId ?? undefined);
+  }
+  if (bearer.kind === 'uts') {
+  if (bearer.kind === 'uts-bot-runtime') {
     return getGatewayUtsAccount(bearer.subject, bearer.organizationId ?? undefined);
   }
   if (bearer.kind === 'uts') {

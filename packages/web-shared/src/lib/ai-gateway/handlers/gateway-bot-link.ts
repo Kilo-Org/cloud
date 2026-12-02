@@ -2,7 +2,10 @@ import 'server-only';
 import { z } from 'zod';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
+import {
+  parseInternalServiceEndpoint,
+  parseInternalServiceUrl,
+} from '@kilocode/web-shared/lib/internal-service-url';
 import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 
@@ -17,6 +20,22 @@ export type GatewayBotLink = {
   grantId: string;
 };
 
+/**
+ * The Web origin whose bot-link decision Gateway trusts, pinned per deployment so
+ * `APP_URL_OVERRIDE` cannot redirect validation to an arbitrary HTTPS origin that
+ * answers `{valid:true}`. A loopback `APP_URL` serves only outside a deployed
+ * environment (local development and tests).
+ */
+function validatorBase(): string | null {
+  if (process.env.VERCEL_TARGET_ENV === 'staging') return 'https://staging-app.kilo.ai';
+  if (process.env.NODE_ENV === 'production') return 'https://app.kilo.ai';
+  const local = parseInternalServiceUrl(APP_URL);
+  return local !== null &&
+    (local.hostname === 'localhost' || local.hostname === '127.0.0.1' || local.hostname === '[::1]')
+    ? APP_URL
+    : null;
+}
+
 export async function validateGatewayBotLink({
   subject,
   purpose,
@@ -24,7 +43,10 @@ export async function validateGatewayBotLink({
   organizationId,
   grantId,
 }: GatewayBotLink): Promise<boolean | null> {
-  const url = parseInternalServiceEndpoint(APP_URL, '/api/internal/work-grants/validate-bot-link');
+  const url = parseInternalServiceEndpoint(
+    validatorBase(),
+    '/api/internal/work-grants/validate-bot-link'
+  );
   if (!url) return null;
   try {
     const issuer = stsIssuerOfDeployment(process.env, STS_URL);

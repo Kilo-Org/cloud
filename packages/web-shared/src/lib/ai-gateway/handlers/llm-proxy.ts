@@ -82,6 +82,7 @@ import {
   readGatewayBalance,
   freeModelRateLimitRejection,
   gatewayAccountRateLimitRejection,
+  gatewayValidatedBotRateLimitRejection,
   resolveGatewayCaller,
   resolveBenchmarkCaller,
   type GatewayCaller,
@@ -405,6 +406,13 @@ export async function handleLlmProxyRequest(
   authSpan.end();
   if (caller.kind === 'rejected') return caller.response;
   if (caller.kind === 'anonymous' && !isPubliclyFreeModel) return paidModelAuthRequiredResponse();
+  // A bot bearer was IP-capped before authorization; now that the caller resolved
+  // (live link rechecked for a direct grant), charge the linked account itself.
+  const botAccountRateLimited =
+    caller.kind === 'signed-in'
+      ? await gatewayValidatedBotRateLimitRejection(request, gatewayBearer)
+      : null;
+  if (botAccountRateLimited) return botAccountRateLimited;
   const { user } = caller;
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
   const botId = caller.kind === 'signed-in' ? caller.botId : undefined;

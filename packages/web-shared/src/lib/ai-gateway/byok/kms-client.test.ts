@@ -170,6 +170,25 @@ describe('byok kms client', () => {
     expect(fakeFetch).not.toHaveBeenCalled();
   });
 
+  test('returns a briefly unavailable selected token as a retryable failure', async () => {
+    const { fakeFetch } = installFakeKms();
+    const read = jest.fn(async () => {
+      throw Object.assign(new Error('private reader detail'), {
+        name: 'SecretUnavailableError',
+        retryable: true,
+      });
+    });
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+
+    const result = await requestByokDataKey({ context, actorUserId });
+
+    expect(result).toMatchObject({ ok: false, failure: { retryable: true } });
+    expect(JSON.stringify(result)).not.toContain('private reader detail');
+    if (result.ok) throw new Error('expected a failure');
+    expect(String(result.failure.error)).not.toContain('private reader detail');
+    expect(fakeFetch).not.toHaveBeenCalled();
+  });
+
   test('creates a data key with identifiers and builds the envelope locally', async () => {
     const { calls } = installFakeKms();
 

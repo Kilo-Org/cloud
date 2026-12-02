@@ -66,7 +66,17 @@ async function getByokKmsClientConfig(): Promise<ByokKmsResult<ByokKmsClientConf
   const url = getEnvVariable('BYOK_KMS_SERVICE_URL');
   if (!url) return kmsFailure(new Error('BYOK_KMS_SERVICE_URL is required'));
 
-  const token = await readServerSecret('BYOK_KMS_SERVICE_TOKEN').catch(() => '');
+  let token: string;
+  try {
+    token = await readServerSecret('BYOK_KMS_SERVICE_TOKEN');
+  } catch (error) {
+    // The reader's own error can carry details, so only its retryability is kept: a secret store
+    // that is briefly unavailable can answer on retry, a missing or denied secret cannot.
+    if (isRetryableSecretFailure(error)) {
+      return kmsFailure(new Error('BYOK_KMS_SERVICE_TOKEN is temporarily unavailable'), true);
+    }
+    token = '';
+  }
   if (!token) {
     return kmsFailure(
       new Error('BYOK_KMS_SERVICE_TOKEN is required when BYOK_KMS_SERVICE_URL is set')
@@ -74,6 +84,16 @@ async function getByokKmsClientConfig(): Promise<ByokKmsResult<ByokKmsClientConf
   }
 
   return { ok: true, value: { url: url.replace(/\/+$/, ''), token } };
+}
+
+/** A `SecretUnavailableError` the secret store marks retryable, matched by shape. */
+function isRetryableSecretFailure(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'retryable' in error &&
+    error.retryable === true
+  );
 }
 
 /** A timeout or a connection failure: the only transport failures a repeat can change. */

@@ -1,10 +1,12 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
 
 // `worker-configuration.d.ts` cannot type an RPC service binding, so the reader's contract adds
-// the `SecretsBroker` handle the Worker's `STS` binding serves.
+// the `SecretsBroker` handle the Worker's `STS` binding serves. The same handle also mints web
+// service tokens, so call sites that use either surface share it.
 declare global {
   interface Env {
-    STS?: BundleBinding;
+    STS?: BundleBinding & MintBinding;
   }
 }
 

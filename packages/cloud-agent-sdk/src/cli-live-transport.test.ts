@@ -4346,7 +4346,7 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     transport.destroy();
   });
 
-  it('keeps root deltas live during a child refresh and requeues the child on reconnect', async () => {
+  it('keeps root deltas live and applies child removals after a requeued stale snapshot', async () => {
     jest.useFakeTimers();
     try {
       const child = kiloId(`ses_${'2'.repeat(26)}`);
@@ -4358,12 +4358,13 @@ describe('CliLiveTransport page-seam + reconnect', () => {
         ],
       };
       const held = deferred<SessionSnapshotPageOutcome>();
+      const reconnectRead = deferred<SessionSnapshotPageOutcome>();
       const { transport, userWebConnection, chatEvents, fetchSnapshotPage } = createPageTransport({
         fetchSnapshotPage: jest
           .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
           .mockResolvedValueOnce(makeLivePage())
           .mockReturnValueOnce(held.promise)
-          .mockResolvedValueOnce(makeLivePage())
+          .mockReturnValueOnce(reconnectRead.promise)
           .mockResolvedValueOnce(childPage),
       });
       transport.connect();
@@ -4392,6 +4393,14 @@ describe('CliLiveTransport page-seam + reconnect', () => {
       ]);
 
       userWebConnection.emitReconnect();
+      userWebConnection.emitCli({
+        sessionId: child,
+        parentSessionId: KILO_SESSION_ID,
+        event: 'message.removed',
+        data: { sessionID: child, messageID: part.messageID },
+      });
+      expect(chatEvents.map(event => event.type)).toEqual(['message.part.delta']);
+      reconnectRead.resolve(makeLivePage());
       await jest.advanceTimersByTimeAsync(1);
       expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([
         KILO_SESSION_ID,
@@ -4405,6 +4414,7 @@ describe('CliLiveTransport page-seam + reconnect', () => {
           part: expect.objectContaining({ id: part.id }),
         })
       );
+      expect(chatEvents.at(-1)).toMatchObject({ type: 'message.removed', messageId: part.messageID });
       held.resolve(makeLivePage({ id: child }));
       transport.destroy();
     } finally {

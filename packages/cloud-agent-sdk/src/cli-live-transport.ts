@@ -788,6 +788,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         resetOwnerState(previousOwnerConnectionId);
         let resyncTimer: ReturnType<typeof setTimeout> | undefined;
         const pendingRefreshes = new Map<KiloSessionId, number>();
+        const interruptedChildEvents = new Map<string, UserWebCliEvent[]>();
 
         let bufferedCliEvents: UserWebCliEvent[] | null = [];
         let bufferedSessionId = config.kiloSessionId;
@@ -840,15 +841,12 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             if (bufferedSessionId === sessionId) {
               bufferedEventsFromSupersededSnapshot.push(...bufferedCliEvents);
             } else {
-              for (const events of [bufferedEventsFromSupersededSnapshot, bufferedCliEvents]) {
-                for (const msg of events) {
-                  handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
-                }
-              }
+              interruptedChildEvents.set(bufferedSessionId, bufferedCliEvents);
               bufferedEventsFromSupersededSnapshot = [];
             }
           }
-          bufferedCliEvents = [];
+          bufferedCliEvents = interruptedChildEvents.get(sessionId) ?? [];
+          interruptedChildEvents.delete(sessionId);
           bufferedSessionId = sessionId;
 
           if (!config.fetchSnapshot && !config.fetchSnapshotPage) {
@@ -1042,7 +1040,9 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             }
             return;
           }
-          if (bufferedCliEvents !== null && msg.sessionId === bufferedSessionId) {
+          const rejoiningChild = interruptedChildEvents.get(msg.sessionId);
+          const buffered = msg.sessionId === bufferedSessionId ? bufferedCliEvents : rejoiningChild;
+          if (buffered) {
             const normalized = normalizeCliEvent(msg.event, msg.data);
             const shouldBuffer =
               normalized &&
@@ -1050,12 +1050,21 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 normalized.type === 'session.created' ||
                 normalized.type === 'session.updated');
             if (shouldBuffer) {
-              if (bufferedCliEvents.length < CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 1) {
-                bufferedCliEvents.push(msg);
+              if (buffered.length < CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 1) {
+                buffered.push(msg);
                 return;
               }
-              // A full buffer ends the read so the live stream can continue.
-              snapshotRead?.fail();
+              if (rejoiningChild) {
+                interruptedChildEvents.delete(msg.sessionId);
+                const child = kiloSessionIdSchema.safeParse(msg.sessionId).data;
+                if (child) pendingRefreshes.delete(child);
+                for (const event of rejoiningChild) {
+                  handleEventMessage(event.sessionId, event.parentSessionId, event.event, event.data);
+                }
+              } else {
+                // A full buffer ends the read so the live stream can continue.
+                snapshotRead?.fail();
+              }
             }
           }
           handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);

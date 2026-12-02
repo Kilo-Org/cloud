@@ -970,7 +970,7 @@ services/auto-routing/src/uts-route.test.ts	7de060c9721e2907d43c71a6c4b89d1cd6e2
 services/auto-routing/wrangler.jsonc	a1f581f17c347af38e1e390b304c40db8f94fdf4375cd1e65142985103af01de	none
 services/cloud-agent-next/.dev.vars.example	87f6750fe4521071e393d905b61206391eee0f27532a4362a270abb99086068a	none
 services/cloud-agent-next/DEBUG.md	ce4aef2963c284ad27e1264e98b5541e7cac6d7ddefa41da350e5d346aaba54f	none
-services/cloud-agent-next/docs/control-plane.md	eccb428caf73cf820ecbf6164a4930097387ef67459a4b129b03ac609d505e19	none
+services/cloud-agent-next/docs/control-plane.md	402220321277ffd57155e6fcd53b50e4b065e846f0d1d06a6aa9ed560743e54b	none
 services/cloud-agent-next/docs/runtime-rollout.md	5d9d2bee4fd50ca1c9ba61607ca10e74841bcd12c64af22ce45de71e22c2daa0	none
 services/cloud-agent-next/scripts/runtime-compatibility.ts	68e7282deb931e28ed27dea5ed561223d7da0e03b5195d3d5a4cc0774e2e420c	none
 services/cloud-agent-next/src/byoc/vercel-provider.test.ts	f4d1cbbb4339383fcb05b0c055da9941ddcf40e1eaeee708e7667eefeca0b27f	none
@@ -1025,7 +1025,7 @@ services/cloud-agent-next/src/control-plane/sandbox/worktree-deletion.ts	32a857a
 services/cloud-agent-next/src/control-plane/session/registration.ts	fafe3344d811415ede7aeca7b5448f36d3f55d094ac5dd26403fd9458a9576d7	none
 services/cloud-agent-next/src/control-plane/session/runtime-proxy-fence.test.ts	443591cad0df9238960af1fe5c42b256c09ffb2c57d5360c9eabb53cc7edc74a	none
 services/cloud-agent-next/src/control-plane/session/runtime-proxy-fence.ts	7b2e7f7c366de33ddf5b83d6f79e7030a437ca4466f53c6bbed40cec3d1ec4de	none
-services/cloud-agent-next/src/control-plane/session/session-do.ts	ee4788c06f9d4b751a65145a7dac62ca259c0da6ba7f2650069a7b2c85f25144	none
+services/cloud-agent-next/src/control-plane/session/session-do.ts	74b4e3eec12484e5160f3fe11069d89654c6c3613135299db6850864752e862d	none
 services/cloud-agent-next/src/control-plane/workspace/workspace-do.test.ts	35f31559b2848fc832de8077b8617d86e0762fa76c7d95d5752b55da25edde19	none
 services/cloud-agent-next/src/control-plane/workspace/workspace-do.ts	029e24d1ea50f13020f950cae194e1dd6d57d280e997ed20585c8662dcf9d238	none
 services/cloud-agent-next/src/e2e-surface/access-credentials.test.ts	a2c59d9cde413476a80a62d0da9c2c06be65f81343ebe49b5228442cc70b26e7	none
@@ -1104,9 +1104,9 @@ services/cloud-agent-next/src/session/runtime-authorization-recovery-preflight.t
 services/cloud-agent-next/src/session/sandbox-allocation-resolution.ts	5164284e470e02f9b9d11df5aa40dc458cc9e05ae379a38e313e47e81c451610	none
 services/cloud-agent-next/src/session/validate-repository-access.ts	d283b5ed2f61ae0a5e62ac9ad5e4fe3cab63de81271cc37934aa882414b0beff	none
 services/cloud-agent-next/src/shared/control-diagnostics.ts	267438e420a0e2a08e2887480165f9f90065a96d31976b8bfed94b24d3499d9d	none
-services/cloud-agent-next/src/shared/control-plane-protocol.ts	6de5d20570f02c273f621b1f2c296b988b759c9a0ad50233ebe33d1fba9c0e9c	none
-services/cloud-agent-next/src/shared/control-plane-timers.test.ts	17f0baf07a37effb4ede3bab3e78246d5e92a221a57284eb9ccb9d1632a2f000	none
-services/cloud-agent-next/src/shared/control-plane-timers.ts	2e5349a52910021979716ac81fe880d7ecb44aa538d405297de50ff034eba589	none
+services/cloud-agent-next/src/shared/control-plane-protocol.ts	ab278da1e3a9fbb58b3186b4694f4a20c89f7e07b4ec0aeebf389c54f97fca82	none
+services/cloud-agent-next/src/shared/control-plane-timers.test.ts	da8cdf39bf7d485b6195dbf93dfab02ad357573233b50ae077d004ef793c921e	none
+services/cloud-agent-next/src/shared/control-plane-timers.ts	b6da24c372bd360f5dc07ebadd88c7805ce43de59d0bd2c901910860226fedea	none
 services/cloud-agent-next/src/shared/environment-workspace.ts	325be81575d70d1028727d150567af1658e219bece3e8b64fdd9fcf387f263fe	none
 services/cloud-agent-next/src/shared/preview-tunnel-stream.test.ts	0fc5cee5a69e68278625589fa6f44d69cb47e47cbc42c8f0620ea9319d98e412	none
 services/cloud-agent-next/src/shared/preview-tunnel-stream.ts	ea28716d398d5b854ea1bf9763b2f34008db718463266938f3958de60bb555fc	none

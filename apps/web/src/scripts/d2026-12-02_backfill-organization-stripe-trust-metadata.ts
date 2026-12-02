@@ -2,9 +2,9 @@
  * Adds the payer-family metadata to existing organization Stripe customers.
  *
  * Every organization customer keeps its `organizationId` metadata; this backfill adds the family
- * root id and the root's SSO domain, the same fields new customers get at creation. A customer
- * whose metadata already matches is skipped, so the run is idempotent. Without `--execute` the
- * script only reports the customers it would change.
+ * root id, the same field new customers get at creation. A customer whose metadata already matches
+ * is skipped, so the run is idempotent. Without `--execute` the script only reports the customers
+ * it would change.
  *
  * Usage:
  *   pnpm --filter web script src/scripts/d2026-12-02_backfill-organization-stripe-trust-metadata.ts
@@ -13,8 +13,7 @@
 
 import '../lib/load-env';
 
-import { and, asc, gt, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
-import type Stripe from 'stripe';
+import { and, asc, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { organizations } from '@kilocode/db/schema';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
@@ -51,8 +50,6 @@ type OrganizationCustomer = {
   rootOrganizationId: string;
 };
 
-type TrustMetadata = { rootOrganizationId: string; ssoDomain: string | null };
-
 async function loadPage(
   afterOrganizationId: string | null,
   batchSize: number
@@ -87,40 +84,6 @@ async function loadPage(
   );
 }
 
-async function loadSsoDomains(rootOrganizationIds: string[]): Promise<Map<string, string | null>> {
-  if (rootOrganizationIds.length === 0) return new Map();
-  const roots = await db
-    .select({ id: organizations.id, ssoDomain: organizations.sso_domain })
-    .from(organizations)
-    .where(inArray(organizations.id, rootOrganizationIds));
-  return new Map(roots.map(root => [root.id, root.ssoDomain]));
-}
-
-function desiredMetadata(
-  customer: OrganizationCustomer,
-  ssoDomains: Map<string, string | null>
-): TrustMetadata {
-  return {
-    rootOrganizationId: customer.rootOrganizationId,
-    ssoDomain: ssoDomains.get(customer.rootOrganizationId) ?? null,
-  };
-}
-
-function currentMatches(customer: Stripe.Customer, desired: TrustMetadata): boolean {
-  return (
-    customer.metadata?.rootOrganizationId === desired.rootOrganizationId &&
-    (customer.metadata?.ssoDomain ?? null) === desired.ssoDomain
-  );
-}
-
-function metadataParams(desired: TrustMetadata): Stripe.MetadataParam {
-  return {
-    rootOrganizationId: desired.rootOrganizationId,
-    // Stripe removes a key whose value is the empty string.
-    ssoDomain: desired.ssoDomain ?? '',
-  };
-}
-
 async function backfill(options: Options): Promise<void> {
   const client = await getStripeClient();
   let afterOrganizationId: string | null = null;
@@ -134,31 +97,25 @@ async function backfill(options: Options): Promise<void> {
     const page = await loadPage(afterOrganizationId, options.batchSize);
     if (page.length === 0) break;
 
-    const ssoDomains = await loadSsoDomains([
-      ...new Set(page.map(customer => customer.rootOrganizationId)),
-    ]);
-
     for (const customer of page) {
       examined++;
-      const desired = desiredMetadata(customer, ssoDomains);
       try {
         const stripeCustomer = await client.customers.retrieve(customer.stripeCustomerId);
         if ('deleted' in stripeCustomer) {
           missing++;
           continue;
         }
-        if (currentMatches(stripeCustomer, desired)) {
+        if (stripeCustomer.metadata?.rootOrganizationId === customer.rootOrganizationId) {
           unchanged++;
           continue;
         }
         console.log(
           `${options.execute ? 'Updating' : 'Would update'} ${customer.stripeCustomerId}: ` +
-            `rootOrganizationId=${desired.rootOrganizationId}` +
-            (desired.ssoDomain ? ` ssoDomain=${desired.ssoDomain}` : '')
+            `rootOrganizationId=${customer.rootOrganizationId}`
         );
         if (options.execute) {
           await client.customers.update(customer.stripeCustomerId, {
-            metadata: metadataParams(desired),
+            metadata: { rootOrganizationId: customer.rootOrganizationId },
           });
         }
         updated++;
@@ -173,7 +130,9 @@ async function backfill(options: Options): Promise<void> {
       }
     }
 
-    afterOrganizationId = page[page.length - 1]!.organizationId;
+    const last = page.at(-1);
+    if (!last) break;
+    afterOrganizationId = last.organizationId;
     if (page.length < options.batchSize) break;
   }
 
@@ -187,6 +146,7 @@ async function backfill(options: Options): Promise<void> {
     for (const failure of failures) {
       console.log(`  ${failure.stripeCustomerId}: ${failure.error}`);
     }
+    process.exitCode = 1;
   }
   if (!options.execute && updated > 0) {
     console.log('\nDry run only. Re-run with --execute to write the changes.');

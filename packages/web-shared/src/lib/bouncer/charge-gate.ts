@@ -30,8 +30,8 @@ export type ChargeStandingRequest = {
   ip?: string | null;
   ja4?: string | null;
   flow?: CreditFlow;
-  /** The payer family's established-enterprise answer; absent for a personal payer. */
-  trustedEnterprise?: boolean;
+  /** The payer family's established-organization answer; absent for a personal payer. */
+  trustedOrganization?: boolean;
 };
 
 /**
@@ -90,7 +90,7 @@ export async function decideCheckoutCharge(
     ip: params.ip,
     ja4: params.ja4,
     flow: params.flow,
-    trustedEnterprise: family?.payerTrustedEnterprise,
+    trustedOrganization: family?.payerTrustedOrganization,
   });
 }
 

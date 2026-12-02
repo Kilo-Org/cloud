@@ -56,8 +56,8 @@ export type BalancePayer = {
     createdAt: string;
     microdollarsUsed: number;
     totalMicrodollarsAcquired: number;
-    /** Whether the family is an established paying enterprise rather than a trial. */
-    trustedEnterprise: boolean;
+    /** Whether the family is an established paying organization rather than a trial. */
+    trustedOrganization: boolean;
   };
 };
 
@@ -212,7 +212,7 @@ export async function getBalanceForOrganizationUser(
         row.payerTotalMicrodollarsAcquired -
         row.total_microdollars_acquired +
         total_microdollars_acquired,
-      trustedEnterprise: row.payerTrustedEnterprise,
+      trustedOrganization: row.payerTrustedOrganization,
     },
   };
 

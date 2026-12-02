@@ -203,26 +203,21 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     expect(result).toBe('cus_test_789');
   });
 
-  test('gives a sub-organization customer its family root and the root SSO domain', async () => {
+  test('gives a sub-organization customer its family root', async () => {
     const parent = await createOrganization('Parent Organization', testUser.id);
     const child = await createOrganization('Child Organization', testUser.id);
-    await db
-      .update(organizations)
-      .set({ sso_domain: 'parent.example.com' })
-      .where(eq(organizations.id, parent.id));
     await db
       .update(organizations)
       .set({ parent_organization_id: parent.id })
       .where(eq(organizations.id, child.id));
 
     const mockCreateStripeCustomer = async (params: {
-      metadata: { organizationId: string; rootOrganizationId?: string; ssoDomain?: string };
+      metadata: { organizationId: string; rootOrganizationId?: string };
     }): Promise<Stripe.Customer> => {
       expect(params).toEqual({
         metadata: {
           organizationId: child.id,
           rootOrganizationId: parent.id,
-          ssoDomain: 'parent.example.com',
         },
       });
       return { id: 'cus_child_123' } as Stripe.Customer;

@@ -100,7 +100,7 @@ describe('signedInBouncerRequest', () => {
         createdAt: '2026-01-01T00:00:00.000Z',
         microdollarsUsed: 500,
         totalMicrodollarsAcquired: 5_000,
-        trustedEnterprise: true,
+        trustedOrganization: true,
       },
     };
     await bouncer.decide({ tier: 'team', payer });
@@ -145,7 +145,7 @@ describe('signedInBouncerRequest', () => {
         createdAt: '2026-01-01T00:00:00.000Z',
         microdollarsUsed: 0,
         totalMicrodollarsAcquired: 0,
-        trustedEnterprise: false,
+        trustedOrganization: false,
       },
     };
     expect(await bouncer.usage(usageFields, Promise.resolve(payer))).toMatchObject({

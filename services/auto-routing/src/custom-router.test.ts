@@ -406,7 +406,7 @@ function memberBalanceRow(overrides: Partial<OrganizationMemberBalanceRow> = {})
     payerRootSsoDomain: null,
     payerMicrodollarsUsed: 0,
     payerTotalMicrodollarsAcquired: 10_000_000,
-    payerTrustedEnterprise: false,
+    payerTrustedOrganization: false,
     ...overrides,
   } satisfies OrganizationMemberBalanceRow;
 }

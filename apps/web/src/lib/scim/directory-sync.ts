@@ -58,6 +58,7 @@ import { isValidUUID } from '@/lib/utils';
 import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
+import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
   invalidateMemberSessionAccess,
   removeUserFromOrganization,
@@ -886,6 +887,8 @@ export async function upsertDirectorySubOrganization(
         `No live sub-organization is bound to directory group ${directoryGroupId}`
       );
     }
+    // A rebind can move the child to a different family root; best-effort, the backfill repairs it.
+    await syncOrganizationStripeRootMetadata(existing.id);
     return { id: existing.id, created: false };
   }
 

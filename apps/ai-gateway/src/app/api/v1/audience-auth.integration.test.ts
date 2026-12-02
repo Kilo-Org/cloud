@@ -118,11 +118,7 @@ const BENCHMARK_API_SCOPE = 'kilo-api:benchmark-catalog.read';
 let fixture: UtsFixture;
 
 function modelsRequest(token?: string, org?: string) {
-  currentHeaders = new Headers({
-    cookie: 'next-auth.session-token=valid-cookie',
-    // The address the platform observed; a PAT needs it for its per-address lookup limit.
-    'x-vercel-forwarded-for': '203.0.113.7',
-  });
+  currentHeaders = new Headers({ cookie: 'next-auth.session-token=valid-cookie' });
   if (token !== undefined) currentHeaders.set('authorization', `Bearer ${token}`);
   if (org !== undefined) currentHeaders.set('x-kilocode-organizationid', org);
   return models(new NextRequest('http://localhost/api/v1/models', { headers: currentHeaders }));
@@ -440,14 +436,27 @@ describe('gateway models audience authentication', () => {
       return { pat, record };
     }
 
+    // A fresh module instance, so the verifier is built from this test's transport: the route
+    // memoizes one verifier for the whole instance, and the other tests built theirs already.
+    async function authorize(pat: string) {
+      return await jest.isolateModulesAsync(async () => {
+        const fresh = await import(
+          '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer'
+        );
+        return await fresh.getGatewayUserFromAuth(
+          new Headers({
+            authorization: `Bearer ${pat}`,
+            'x-vercel-forwarded-for': '203.0.113.7',
+          })
+        );
+      });
+    }
+
     const live = await issuePat();
-    const accepted = await modelsRequest(live.pat);
-    expect(accepted.status).toBe(200);
-    expect(accepted.headers.get('cache-control')).toBe('private, no-store');
-    expect(await accepted.json()).toEqual({
-      data: [{ id: 'public/model' }, { id: 'private/byok' }],
-    });
-    expect(getDirectByokModelsForUser).toHaveBeenLastCalledWith(user.id);
+    const accepted = await authorize(live.pat);
+    expect(accepted.authFailedResponse).toBeNull();
+    expect(accepted.user?.id).toBe(user.id);
+    expect(accepted.userBearerFamily).toBe('uts');
 
     const refused = [
       [
@@ -461,23 +470,23 @@ describe('gateway models audience authentication', () => {
     ] as const;
     list.revoked_pat_ids.push(live.record.patId);
     for (const [scenario, presented, status] of refused) {
-      const response = await modelsRequest(presented.pat);
+      const refusedAuth = await authorize(presented.pat);
       expect({
         scenario,
-        status: response.status,
-        cache: response.headers.get('cache-control'),
+        status: refusedAuth.authFailedResponse?.status,
+        cache: refusedAuth.authFailedResponse?.headers.get('cache-control'),
       }).toEqual({ scenario, status, cache: 'no-store' });
     }
 
-    const unknown = await modelsRequest(createPatString());
-    expect(unknown.status).toBe(401);
+    const unknown = await authorize(createPatString());
+    expect(unknown.authFailedResponse?.status).toBe(401);
 
     patLookup.lookup = async () => {
       throw new Error('lookup unreachable');
     };
-    const unavailable = await modelsRequest((await issuePat()).pat);
-    expect(unavailable.status).toBe(503);
-    expect(unavailable.headers.get('retry-after')).not.toBeNull();
+    const unavailable = await authorize((await issuePat()).pat);
+    expect(unavailable.authFailedResponse?.status).toBe(503);
+    expect(unavailable.authFailedResponse?.headers.get('retry-after')).not.toBeNull();
   });
 
   test('Benchmark bot tokens reach only their own catalog, under a current direct membership', async () => {

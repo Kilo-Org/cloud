@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { readGitTokenServiceSecret } from '../../../git-token-service/src/secrets';
 import { readKiloChatSecret } from '../../../kilo-chat/src/secrets';
-import { readSessionIngestSecret } from '../../../session-ingest/src/secrets';
+import { BINDINGS as sessionIngestBindings, readSessionIngestSecret } from '../../../session-ingest/src/secrets';
+import { testSts as sessionIngestSts } from '../../../session-ingest/src/sts-test-fixture';
 import { PolicySchema, type Policy } from '../../src/policy/schema';
 import { repoRoot, SHARED_SECRET_NAMES, shippedPolicyDocuments } from './repo';
 import { parseWorkerConfig } from './worker-configs';
@@ -139,7 +140,11 @@ describe('the secrets copier table for batch D', () => {
       workload: 'session-ingest',
       configPath: 'services/session-ingest/wrangler.jsonc',
       names: ['NEXTAUTH_SECRET', 'INTERNAL_API_SECRET', 'SESSION_SHARE_JWT_SECRET'],
-      read: readSessionIngestSecret,
+      read: async (env, name) => {
+        const value = env[sessionIngestBindings[name]];
+        if (value === undefined) throw new Error('No matching manifest binding');
+        return readSessionIngestSecret({ STS: sessionIngestSts({ [name]: value }) }, name);
+      },
     });
     const kiloChat = await proveWorker({
       workload: 'kilo-chat',

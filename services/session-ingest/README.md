@@ -20,14 +20,8 @@ Secrets Store binding.
 
 ## Session share signing secret
 
-Production uses STS for signing and verifying share tokens (`SECRETS_SOURCE: "sts"`). With
-`SECRETS_COMPARE_ENABLED: "true"`, the first successfully signed or verified token per isolate
-registers a background comparison of `SESSION_SHARE_JWT_SECRET` against the other source. The check
-reports `match`, `mismatch`, or `unproven` in `session_ingest_secrets_compare` without logging a
-token, secret value, or digest. It does not compare the shared authentication secrets.
-
-Production disables comparison (`SECRETS_COMPARE_ENABLED: "false"`). The Secrets Store is retained
-only for rollback to `SECRETS_SOURCE: "secrets-store"`. Staging remains closed and has neither source bound.
+Production reads runtime secrets only from STS. Staging remains closed and has neither source
+bound. The existing production Secrets Store bindings remain configured but are not read.
 
 ## Session access invalidation credentials
 

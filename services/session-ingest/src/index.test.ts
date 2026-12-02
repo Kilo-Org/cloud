@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';
@@ -50,8 +51,7 @@ type TestBindings = {
   SESSION_ACCESS_CACHE_DO: unknown;
   NEXTAUTH_SECRET: unknown;
   NEXTAUTH_SECRET_RAW?: string;
-  INTERNAL_API_SECRET_PROD: { get(): Promise<string> };
-  SESSION_SHARE_JWT_SECRET_PROD: { get(): Promise<string> };
+  STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
 };
 
@@ -82,10 +82,11 @@ const defaultEnv: TestBindings = {
   SESSION_ACCESS_CACHE_DO: {},
   NEXTAUTH_SECRET: {},
   NEXTAUTH_SECRET_RAW: 'secret',
-  INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
-  SESSION_SHARE_JWT_SECRET_PROD: {
-    get: async () => 'session-share-secret-for-tests-32-bytes',
-  },
+  STS: testSts({
+    NEXTAUTH_SECRET: 'secret',
+    INTERNAL_API_SECRET: 'internal-secret',
+    SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes',
+  }),
   SESSION_SHARE_TOKEN_MIN_IAT: '0',
 };
 
@@ -249,11 +250,7 @@ describe('internal-secret middleware', () => {
       },
       {
         ...defaultEnv,
-        INTERNAL_API_SECRET_PROD: {
-          get: async () => {
-            throw new Error('secret store unavailable');
-          },
-        },
+        STS: { getBundle: async () => ({ status: 'denied', reason: 'identity_rejected' }) },
       }
     );
 

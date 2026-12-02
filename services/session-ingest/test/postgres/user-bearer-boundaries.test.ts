@@ -1,3 +1,4 @@
+import { testSts } from '../../src/sts-test-fixture';
 import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import { cli_sessions_v2, kilocode_users, organizations } from '@kilocode/db/schema';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
@@ -127,9 +128,11 @@ beforeEach(() => {
 function makeEnv(overrides: Partial<Env> = {}): Env {
   return {
     HYPERDRIVE: { connectionString },
-    NEXTAUTH_SECRET_PROD: { get: async () => legacySecret },
-    INTERNAL_API_SECRET_PROD: { get: async () => internalSecret },
-    SESSION_SHARE_JWT_SECRET_PROD: { get: async () => shareSecret },
+    STS: testSts({
+      NEXTAUTH_SECRET: legacySecret,
+      INTERNAL_API_SECRET: internalSecret,
+      SESSION_SHARE_JWT_SECRET: shareSecret,
+    }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
     USER_BEARER_ACCEPT: 'legacy-and-uts',
     WORKER_ENV: 'development',
@@ -189,7 +192,7 @@ describe('Session Ingest user bearer boundaries', () => {
       readBearer,
       { method: 'POST' },
       makeEnv({
-        NEXTAUTH_SECRET_PROD: { get: legacyRead },
+        STS: testSts({ NEXTAUTH_SECRET: legacyRead }),
       })
     );
     expect(response.status).toBe(401);
@@ -201,7 +204,7 @@ describe('Session Ingest user bearer boundaries', () => {
     const id = await seedSession();
     const internalRead = vi.fn(async () => internalSecret);
     const env = makeEnv({
-      INTERNAL_API_SECRET_PROD: { get: internalRead },
+      STS: testSts({ INTERNAL_API_SECRET: internalRead }),
       SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',
     });
     const calls = { ...fixture.calls };

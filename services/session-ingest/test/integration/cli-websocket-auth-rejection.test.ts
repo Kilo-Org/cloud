@@ -5,6 +5,7 @@ import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
 import { app } from '../../src/app';
 import type { Env } from '../../src/env';
+import { testSts } from '../../src/sts-test-fixture';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 const INVALID_TOKEN = 'not-a-jwt';
@@ -15,7 +16,7 @@ const CLI_URL = 'http://local/api/user/cli';
 // a local port nothing listens on, so a token that reaches the lookup meets a
 // database outage. The fixture stands in for the Worker's full binding set.
 const env = {
-  NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+  STS: testSts({ NEXTAUTH_SECRET: TEST_JWT_SECRET }),
   HYPERDRIVE: { connectionString: 'postgres://postgres:postgres@127.0.0.1:1/postgres' },
 } as unknown as Env;
 

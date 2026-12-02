@@ -1,5 +1,5 @@
 import { createMiddleware } from 'hono/factory';
-import { extractBearerToken, getCachedSecret } from '@kilocode/worker-utils';
+import { extractBearerToken } from '@kilocode/worker-utils';
 import {
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
@@ -256,10 +256,13 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   let auth;
   let deletionAudience = false;
   const activeReadRefusal: { reason?: KiloBearerRefusal } = {};
+  let nextAuthSecret: string;
   try {
+    nextAuthSecret = await readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', ctx);
+    if (!nextAuthSecret) throw new Error('NEXTAUTH_SECRET is not configured');
     const deletionAuth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
       token,
-      nextAuthSecret: { get: () => readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', ctx) },
+      nextAuthSecret,
       connectionString: c.env.HYPERDRIVE.connectionString,
       audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
       allowBlocked: true,
@@ -279,7 +282,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     } else {
       auth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
         token,
-        nextAuthSecret: { get: () => readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', ctx) },
+        nextAuthSecret,
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: SESSION_INGEST_AUDIENCE, mode: 'allow-legacy' },
         onRefusal: activeRead
@@ -316,13 +319,9 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   if (runtimeAuthorization.success) {
     let attested: boolean;
     try {
-      const secret = await getCachedSecret(
-        { get: () => readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', ctx) },
-        'NEXTAUTH_SECRET'
-      );
       attested = await verifyRuntimeProxyAttestation({
         value: c.req.header(RUNTIME_PROXY_ATTESTATION_HEADER),
-        secret,
+        secret: nextAuthSecret,
         audience: SESSION_INGEST_AUDIENCE,
         userId: auth.userId,
         authorizationId: runtimeAuthorization.data.id,

@@ -1,3 +1,4 @@
+import { testSts } from '../sts-test-fixture';
 import { Hono } from 'hono';
 import { SignJWT } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -91,9 +92,7 @@ function makeTicketStore(): TicketStore {
 }
 
 type TestEnv = {
-  NEXTAUTH_SECRET_PROD: {
-    get: () => Promise<string | null>;
-  };
+  STS: ReturnType<typeof testSts>;
   HYPERDRIVE: {
     connectionString: string;
   };
@@ -105,9 +104,7 @@ type TestEnv = {
 
 function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketStore()): TestEnv {
   return {
-    NEXTAUTH_SECRET_PROD: {
-      get: async () => secret,
-    },
+    STS: testSts(secret === null ? {} : { NEXTAUTH_SECRET: secret }),
     HYPERDRIVE: { connectionString: 'postgres://test' },
     CONNECTION_TICKET_DO: ticketStore.namespace,
   };
@@ -282,7 +279,7 @@ describe('kiloJwtAuthMiddleware', () => {
     });
     const env = {
       ...makeEnv(null),
-      NEXTAUTH_SECRET_PROD: { get: legacySecret },
+      STS: testSts({ NEXTAUTH_SECRET: legacySecret }),
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,

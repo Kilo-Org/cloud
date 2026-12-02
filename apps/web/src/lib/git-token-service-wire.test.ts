@@ -234,7 +234,7 @@ beforeEach(() => {
   process.env = { ...savedEnv };
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
-  delete process.env.GIT_FORGE_TOKEN_ISSUER;
+  delete process.env.GITHUB_DISCONNECT_TOKEN_ISSUER;
 });
 afterEach(async () => {
   jest.restoreAllMocks();
@@ -487,7 +487,7 @@ it.each(['sts', 'legacy'] as const)(
 
 it('requires both scoped STS workload and a live UTS browser actor before disconnect dispatch', async () => {
   process.env[senderFlag] = 'sts';
-  process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
+  process.env.GITHUB_DISCONNECT_TOKEN_ISSUER = 'uts';
   const { env, sent, mint, nextAuthGet } = await fixture('legacy-and-sts');
   const uts = await createUtsFixture();
   const browserScope = 'git-token-service:github-user-authorizations.disconnect';
@@ -518,7 +518,7 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   expect(nextAuthGet).not.toHaveBeenCalled();
   const captured = sent[0]?.headers;
   if (!captured) throw new Error('Missing disconnect request');
-  expect(captured.has(GIT_TOKEN_USER_ASSERTION_HEADER)).toBe(false);
+  expect(captured.get(GIT_TOKEN_USER_ASSERTION_HEADER)).toBe(token);
   expect(captured.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)).toBe(true);
   mockDisconnect.mockClear();
 
@@ -531,7 +531,7 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
   wrongRoute.set(INTERNAL_SERVICE_AUTHORIZATION_HEADER, `Bearer ${await mint(ghToken)}`);
   expect((await send(wrongRoute, expected, ghToken)).status).toBe(401);
   const revoked = new Headers(captured);
-  revoked.set('Authorization', `Bearer ${await uts.mint({ ...claims, sid: FIXTURE_REVOKED_SESSION })}`);
+  revoked.set(GIT_TOKEN_USER_ASSERTION_HEADER, await uts.mint({ ...claims, sid: FIXTURE_REVOKED_SESSION }));
   expect((await send(revoked)).status).toBe(401);
   expect((await send(captured, { ...expected, userId: 'other-user' })).status).toBe(400);
   mockBrowserAuthority.mockResolvedValueOnce({ kind: 'current', authority: { family: 'uts', user_id: 'other-user' } });

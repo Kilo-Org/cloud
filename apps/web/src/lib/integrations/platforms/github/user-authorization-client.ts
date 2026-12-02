@@ -70,14 +70,14 @@ export async function disconnectStoredGitHubUserAuthorization(
   const body = JSON.stringify(expected);
   let response: Response;
   try {
-    const useUts = process.env.GIT_FORGE_TOKEN_ISSUER === 'uts' && session?.scopedUtsBrowserSession === true;
+    const useUts = process.env.GITHUB_DISCONNECT_TOKEN_ISSUER === 'uts' && session?.scopedUtsBrowserSession === true;
     const bearer = useUts ? await mintDisconnectBearer(kiloUserId, session, new URL(GIT_TOKEN_SERVICE_API_URL)) : undefined;
     const { headers, redirect } = await gitTokenServiceAuth(path, kiloUserId, undefined, body, bearer);
     response = await fetch(useUts ? new URL(path, GIT_TOKEN_SERVICE_API_URL) : `${GIT_TOKEN_SERVICE_API_URL}${path}`, {
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' },
       body,
-      ...(useUts ? { redirect: 'error' } : redirect === undefined ? {} : { redirect }),
+      ...(redirect === undefined ? {} : { redirect }),
       signal: AbortSignal.timeout(30_000),
     });
   } catch {

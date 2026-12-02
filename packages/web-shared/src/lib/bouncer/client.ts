@@ -297,6 +297,12 @@ export type ChargeDecideRequest = {
   ja4?: string | null;
   stage: 'checkout' | 'failure';
   flow?: CreditFlow;
+  /**
+   * Whether the payer is an established paying enterprise. Bouncer uses it to tell an
+   * organization sharing its family's card apart from unrelated card sharing; omit it for a
+   * personal payer or an unknown answer.
+   */
+  trustedEnterprise?: boolean;
 };
 
 /** Bouncer's shape for a signup method (a Cloud `AuthProviderId`) and a step-up method. */
@@ -1019,6 +1025,7 @@ export async function chargeDecide(
     ja4: normalizeJa4(request.ja4),
     stage: request.stage,
     flow: request.flow,
+    trustedEnterprise: request.trustedEnterprise,
   });
   const response = await post(CHARGE_DECIDE_PATH, body, timeoutMs, signal);
   if (response === null) return null;

@@ -18,6 +18,7 @@ import {
   getStripePriceIdForKiloPass,
 } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
+import { getOrganizationPaymentTrustMetadata } from '@/lib/organizations/organization-billing';
 import {
   handleKiloPassInvoiceCreated,
   SERVICE_FEE_FAILURE_APPLICATION,
@@ -1230,6 +1231,7 @@ export async function createOrganizationKiloPassCheckout(input: {
     prepared,
     stripe: input.serviceFee?.stripe,
   });
+  const trustMetadata = await getOrganizationPaymentTrustMetadata(input.organizationId);
   let updated: Stripe.Subscription;
   try {
     updated = await stripe.subscriptions.update(subscription.id, {
@@ -1244,6 +1246,7 @@ export async function createOrganizationKiloPassCheckout(input: {
         tier: input.tier,
         cadence,
         paid_credit_policy: getPaidCreditTerms('pass'),
+        ...trustMetadata,
       },
       expand: ['latest_invoice.confirmation_secret', 'latest_invoice.lines'],
     });

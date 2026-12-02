@@ -8,6 +8,7 @@ import {
   getOrganizationMembers,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createStripeCustomer } from '@kilocode/web-shared/lib/stripe-client';
+import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type Stripe from 'stripe';
 import { resolveStripeReceiptUrl, type StripeConfig } from '@kilocode/web-shared/lib/credits';
@@ -28,11 +29,31 @@ import {
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { recordRefundDebtRepayment } from '@kilocode/db/credit-refund-repayments';
 
+/**
+ * The Stripe metadata that ties an organization customer or checkout to its payer family: the
+ * root organization, and the root's SSO domain when it has one. Bouncer reads it to see that a
+ * sub-organization paying with the family's card belongs to an established enterprise.
+ */
+export type OrganizationPaymentTrustMetadata = {
+  rootOrganizationId: string;
+  ssoDomain?: string;
+};
+
+export async function getOrganizationPaymentTrustMetadata(
+  organizationId: Organization['id']
+): Promise<OrganizationPaymentTrustMetadata> {
+  const family = await findOrganizationPayerFamily(db, organizationId);
+  return {
+    rootOrganizationId: family?.payerRootOrganizationId ?? organizationId,
+    ...(family?.payerRootSsoDomain ? { ssoDomain: family.payerRootSsoDomain } : {}),
+  };
+}
+
 export async function getOrCreateStripeCustomerIdForOrganization(
   organizationId: Organization['id'],
   mockCreateStripeCustomer?: (params: {
     name: string;
-    metadata: { organizationId: string };
+    metadata: { organizationId: string; rootOrganizationId?: string; ssoDomain?: string };
   }) => Promise<Stripe.Customer>
 ): Promise<string> {
   const org = await getOrganizationById(organizationId);
@@ -45,6 +66,8 @@ export async function getOrCreateStripeCustomerIdForOrganization(
     );
     return org.stripe_customer_id;
   }
+
+  const trustMetadata = await getOrganizationPaymentTrustMetadata(organizationId);
 
   // Serialize customer creation per organization using an advisory lock
   // to prevent concurrent requests from creating duplicate Stripe customers.
@@ -64,7 +87,7 @@ export async function getOrCreateStripeCustomerIdForOrganization(
     const stripeCustomerFn = mockCreateStripeCustomer || createStripeCustomer;
     const customer = await stripeCustomerFn({
       name: org.name,
-      metadata: { organizationId },
+      metadata: { organizationId, ...trustMetadata },
     });
 
     try {

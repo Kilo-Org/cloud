@@ -6,6 +6,9 @@ import {
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_GUIDED_CLAIM_SCOPE,
+  UTS_GUIDED_RESUME_SCOPE,
+  UTS_GUIDED_START_SCOPE,
   UTS_INTERNAL_WORKLOADS,
   UTS_SUBJECT_OPERATIONS,
   UTS_TOKEN_EXCHANGE_ACTOR,
@@ -48,6 +51,10 @@ const PRODUCTION_WEB_SCOPES: ReadonlySet<string> = new Set([
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ACCOUNT_CHECK_SCOPE,
 ]);
+const WEB_AUTHORITY_SCOPES: ReadonlySet<string> = new Set([
+  UTS_AUTHORITY_SCOPE,
+  ...Object.values(UTS_SUBJECT_OPERATIONS).map(operation => operation.scope),
+]);
 
 /**
  * Whether an environment admits `workload` for a route: its internal allow-list, or in production
@@ -59,14 +66,23 @@ function internalAdmission(
   environment: UtsEnvironment,
   workload: string,
   routeScope: string,
-  tokenScope: string
+  tokenScope: string,
+  webAuthorityEnabled: boolean
 ): boolean {
+  if (
+    routeScope === UTS_GUIDED_START_SCOPE ||
+    routeScope === UTS_GUIDED_CLAIM_SCOPE ||
+    routeScope === UTS_GUIDED_RESUME_SCOPE
+  ) {
+    return workload === PRODUCTION_WEB_WORKLOAD && tokenScope === routeScope;
+  }
   if (STS_CALLER_WORKLOADS[environment].internal.includes(workload)) return true;
   return (
     environment === 'production' &&
     workload === PRODUCTION_WEB_WORKLOAD &&
     tokenScope === routeScope &&
-    PRODUCTION_WEB_SCOPES.has(routeScope)
+    (PRODUCTION_WEB_SCOPES.has(routeScope) ||
+      (webAuthorityEnabled && WEB_AUTHORITY_SCOPES.has(routeScope)))
   );
 }
 
@@ -86,6 +102,9 @@ const UTS_STS_SCOPES = [
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
     UTS_AUTHORITY_SCOPE,
+    UTS_GUIDED_START_SCOPE,
+    UTS_GUIDED_CLAIM_SCOPE,
+    UTS_GUIDED_RESUME_SCOPE,
     UTS_APP_EVENTS_SCOPE,
     UTS_BOT_TOKEN_MINT_SCOPE,
   ]),
@@ -166,7 +185,8 @@ function retryAfterOf(failure: VerifyFailure): number {
 export function deployedStsCallers(
   config: UtsConfig,
   ctx: ExecutionContext,
-  jwks: (issuer: string) => JwksSource = httpJwksSource
+  jwks: (issuer: string) => JwksSource = httpJwksSource,
+  webAuthorityEnabled = false
 ): {
   serviceTokens: ServiceTokenVerifier;
   botTokenCallers: ServiceTokenVerifier;
@@ -200,7 +220,7 @@ export function deployedStsCallers(
     };
   return {
     serviceTokens: serviceTokenCheck((workload, routeScope, tokenScope) =>
-      internalAdmission(config.environment, workload, routeScope, tokenScope)
+      internalAdmission(config.environment, workload, routeScope, tokenScope, webAuthorityEnabled)
     ),
     botTokenCallers: serviceTokenCheck(() => true),
     // An environment that admits no exchange caller does not offer the exchange

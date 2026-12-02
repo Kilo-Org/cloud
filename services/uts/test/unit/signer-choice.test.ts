@@ -55,6 +55,7 @@ describe('signerOfObjectId', () => {
     endpoints: UTS_ENDPOINTS.production,
     jurisdiction: 'eu',
     relyingParty: { rpId: 'app.kilo.ai', origins: ['https://uts.kiloapps.io'] },
+    extensionReleaseClient: false,
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
   };
@@ -63,6 +64,7 @@ describe('signerOfObjectId', () => {
     endpoints: UTS_ENDPOINTS.development,
     jurisdiction: 'none',
     relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
+    extensionReleaseClient: false,
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
   };

@@ -51,7 +51,7 @@
     // The one `env` claim the STS canary verify route accepts; matches STS_URL's environment.
     "STS_ENVIRONMENT": "production",
     "WEB_STS_CANARY_URL": "https://app.kilo.ai/api/internal/sts-canary",
-    // Keep both credentials accepted while the publishers switch independently.
+    // Admit both credentials until every publisher switches; the writer selects STS.
     "USAGE_INGEST_PUBLISH_AUTH": "dual",
   },
   "queues": {
@@ -116,7 +116,7 @@
         "STS_URL": "https://sts-staging.kiloapps.io",
         "STS_ENVIRONMENT": "staging",
         "WEB_STS_CANARY_URL": "https://staging-app.kilo.ai/api/internal/sts-canary",
-        // Writer switch: README.md#usage_writer_auth-sender.
+        // Writer switch: README.md#usage_writer_auth-sender. Staging only; production stays legacy.
         "USAGE_WRITER_AUTH": "sts",
       },
       "triggers": { "crons": ["*/5 * * * *"] },

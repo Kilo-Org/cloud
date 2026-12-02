@@ -89,7 +89,16 @@ export const WEB_PRODUCTION_SECRET_NAMES = [
   'UPTIME_PROBE_SECRET',
   'USER_DELETION_AUDIT_HMAC_KEY',
   'USER_DELETION_ENCRYPTION_KEY',
+  'UTS_BROWSER_COHORT_KEY',
+  'UTS_KILO_WEB_CLIENT_KEY',
   'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
   'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
   'WORKOS_API_KEY',
 ] as const;
+
+/**
+ * Runtime names the Web app selects only in the staging custom environment
+ * (`VERCEL_ENV=preview`, `VERCEL_TARGET_ENV=staging`), which reads staging STS. Production
+ * selects the same names from `WEB_PRODUCTION_SECRET_NAMES`; every other target selects neither.
+ */
+export const WEB_CUSTOM_STAGING_SECRET_NAMES = ['UTS_BROWSER_COHORT_KEY'] as const;

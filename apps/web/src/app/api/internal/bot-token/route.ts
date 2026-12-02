@@ -4,8 +4,8 @@
  * benchmark. Each workload runs as its own bot user, so it gets its own
  * per-user gateway limits instead of sharing a human's.
  *
- * Auth: `Authorization: Bearer <BOT_TOKEN_MINT_SECRET>`. The secret only
- * authenticates this mint and fails closed when unset.
+ * The general mint uses `Authorization: Bearer <BOT_TOKEN_MINT_SECRET>`. Bouncer Watch can
+ * instead authenticate with its own scoped STS bearer to mint only its configured bot token.
  *
  * Only internal bots are eligible: the `bot-internal-` id prefix, `is_bot`,
  * not blocked, a non-empty API-token pepper, and an owner or member role in
@@ -49,6 +49,7 @@ import {
   isEligibleInternalBotAccount,
   isInternalBotOrganizationRole,
 } from '@/lib/bot-users/eligibility';
+import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
 
 const RequestSchema = z.object({
   userId: z.string().min(1),
@@ -57,8 +58,11 @@ const RequestSchema = z.object({
 });
 
 const ONE_HOUR_IN_SECONDS = 60 * 60;
+const WATCH_CALLER = 'bouncer-watch';
+const WATCH_USER_ID = 'bot-internal-bouncer-watch';
+const WATCH_ORG_ID = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
 
-export async function POST(req: NextRequest) {
+async function authorizeLegacyMint(req: NextRequest): Promise<NextResponse | null> {
   const secret = extractBearerToken(req.headers.get('authorization'));
   const mintSecret = await readServerSecret('BOT_TOKEN_MINT_SECRET').catch(() => '');
   if (!mintSecret || !secret || !timingSafeEqual(secret, mintSecret)) {
@@ -70,6 +74,22 @@ export async function POST(req: NextRequest) {
     'legacy_shared_secret',
     callerLabel(req.headers.get(INTERNAL_CALLER_HEADER))
   );
+  return null;
+}
+
+export async function POST(req: NextRequest) {
+  // The caller label selects the verifier, not the authority. An STS request never reads or
+  // falls back to the shared key.
+  const watch = req.headers.get(INTERNAL_CALLER_HEADER) === WATCH_CALLER;
+  const auth = watch
+    ? await authorizeInternalServiceRequest(
+        req,
+        'bouncer_watch_bot_mint',
+        'bot_token_mint_watch',
+        async () => NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+      )
+    : await authorizeLegacyMint(req);
+  if (auth instanceof Response) return auth;
 
   let body: unknown;
   try {
@@ -85,6 +105,12 @@ export async function POST(req: NextRequest) {
     );
   }
   const { userId, organizationId, audience } = parsed.data;
+  if (
+    watch &&
+    (userId !== WATCH_USER_ID || organizationId !== WATCH_ORG_ID || audience !== undefined)
+  ) {
+    return NextResponse.json({ error: 'Watch bot identity does not match' }, { status: 403 });
+  }
 
   const [user] = await db
     .select()

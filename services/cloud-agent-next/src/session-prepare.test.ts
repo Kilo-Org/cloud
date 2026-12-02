@@ -2,6 +2,7 @@ import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type * as SandboxPlacementModule from './sandbox-placement.js';
 import type * as SessionIdentityModule from './session-identity.js';
 import { TRPCError } from '@trpc/server';
+import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import {
   getSandboxAllocation,
   getSandboxAllocationRequest,
@@ -969,19 +970,25 @@ describe('prepareSession endpoint', () => {
   });
 
   it.each([
-    ['repository_not_installed', 'BAD_REQUEST'],
-    ['database_not_configured', 'SERVICE_UNAVAILABLE'],
+    ['repository_not_installed', 400],
+    ['database_not_configured', 503],
+    ['rpc_error', 503],
   ] as const)(
     'rejects unpinned webhook preparation on %s before registration',
-    async (reason, code) => {
+    async (reason, status) => {
       const doStub = createMockDOStub();
-      const authorize = vi.fn().mockResolvedValue({ success: false, reason });
+      const authorize = vi.fn();
+      if (reason === 'rpc_error') {
+        authorize.mockRejectedValue(new Error('authorizeCloudAgentGitHubRepo failed'));
+      } else {
+        authorize.mockResolvedValue({ success: false, reason });
+      }
       const caller = appRouter.createCaller(
         createInternalApiContext({ doStub, getTokenForRepo: authorize })
       );
 
-      await expect(
-        caller.prepareSession({
+      const result = await caller
+        .prepareSession({
           prompt: 'Run the webhook task',
           mode: 'code',
           model: 'claude-3',
@@ -989,10 +996,10 @@ describe('prepareSession endpoint', () => {
           autoInitiate: true,
           createdOnPlatform: 'webhook',
         })
-      ).rejects.toMatchObject({
-        code,
-        message: `GitHub repository authorization failed (${reason})`,
-      });
+        .catch((error: unknown) => error);
+      if (!(result instanceof TRPCError)) throw new Error('Expected prepareSession to reject');
+      expect(getHTTPStatusCodeFromError(result)).toBe(status);
+      expect(result.message).toBe(`GitHub repository authorization failed (${reason})`);
 
       expect(createCliSessionMock).not.toHaveBeenCalled();
       expect(selectControlPlaneSandboxMock).not.toHaveBeenCalled();

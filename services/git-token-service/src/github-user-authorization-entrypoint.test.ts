@@ -10,9 +10,10 @@ import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { createHmac } from 'node:crypto';
+import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitHubTokenServiceModule from './github-token-service.js';
+import type * as InstallationLookupModule from './installation-lookup-service.js';
 
 const serviceMocks = vi.hoisted(() => ({
   findManagedInstallationForRepo: vi.fn(),
@@ -20,7 +21,6 @@ const serviceMocks = vi.hoisted(() => ({
   updateAccountLogin: vi.fn(),
   getTokenForRepo: vi.fn(),
   getRepositoryOnlyToken: vi.fn(),
-  refreshInstallationAccountLoginIfDue: vi.fn(),
   selectUserAuthorization: vi.fn(),
   disconnectUserAuthorization: vi.fn(),
   getUserAccessToken: vi.fn(),
@@ -36,16 +36,19 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-vi.mock('./github-token-service.js', async importOriginal => ({
-  ...(await importOriginal<typeof GitHubTokenServiceModule>()),
-  GitHubTokenService: class GitHubTokenService {
-    getTokenForRepo = serviceMocks.getTokenForRepo;
-    getRepositoryOnlyToken = serviceMocks.getRepositoryOnlyToken;
-    refreshInstallationAccountLoginIfDue = serviceMocks.refreshInstallationAccountLoginIfDue;
-  },
-}));
+vi.mock('./github-token-service.js', async importOriginal => {
+  const actual = await importOriginal<typeof GitHubTokenServiceModule>();
+  return {
+    ...actual,
+    GitHubTokenService: class extends actual.GitHubTokenService {
+      getTokenForRepo = serviceMocks.getTokenForRepo;
+      getRepositoryOnlyToken = serviceMocks.getRepositoryOnlyToken;
+    },
+  };
+});
 
-vi.mock('./installation-lookup-service.js', () => ({
+vi.mock('./installation-lookup-service.js', async importOriginal => ({
+  ...(await importOriginal<typeof InstallationLookupModule>()),
   InstallationLookupService: class InstallationLookupService {
     findManagedInstallationForRepo = serviceMocks.findManagedInstallationForRepo;
     findRefreshCandidates = serviceMocks.findRefreshCandidates;
@@ -69,7 +72,10 @@ const disconnectExpected = { authorizationId: null, credentialVersion: null };
 
 import handler, { GitTokenRPCEntrypoint } from './index.js';
 import { GitHubSessionCapabilityCodec } from './github-session-capability.js';
-import { GitHubRepositoryPermissionsUnavailableError } from './github-token-service.js';
+import {
+  GitHubRepositoryPermissionsUnavailableError,
+  GitHubTokenService,
+} from './github-token-service.js';
 
 function createService(): GitTokenRPCEntrypoint {
   return new GitTokenRPCEntrypoint(
@@ -84,7 +90,10 @@ function createService(): GitTokenRPCEntrypoint {
 }
 
 describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
   beforeEach(() => {
     vi.stubGlobal(
       'fetch',
@@ -302,7 +311,10 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
         },
       ],
     });
-    serviceMocks.refreshInstallationAccountLoginIfDue.mockResolvedValue('acme');
+    vi.spyOn(
+      GitHubTokenService.prototype,
+      'refreshInstallationAccountLoginIfDue'
+    ).mockResolvedValueOnce('acme');
     serviceMocks.updateAccountLogin.mockResolvedValue(true);
     vi.spyOn(console, 'log').mockImplementation(() => {});
 
@@ -390,6 +402,81 @@ describe('GitTokenRPCEntrypoint.getCloudAgentAuthForRepo', () => {
     });
     expect(serviceMocks.selectUserAuthorization).not.toHaveBeenCalled();
   });
+});
+
+describe('Cloud Agent create authorization after an installation lookup miss', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ['transient failure', 503, { detail: 'fixture-only-provider-response' }, 'incomplete'],
+    ['unusable metadata', 200, { detail: 'fixture-only-provider-response' }, 'incomplete'],
+    ['confirmed missing installation', 404, {}, 'denied'],
+    ['confirmed lookup miss after refresh', 200, { account: { login: 'other-owner' } }, 'denied'],
+  ] as const)(
+    'preserves the outcome of %s during cooldown',
+    async (_case, status, data, outcome) => {
+      vi.clearAllMocks();
+      const github = vi.fn(async () => Response.json(data, { status }));
+      vi.stubGlobal('fetch', github);
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+      const cache = new Map<string, string>();
+      const env = {
+        GITHUB_APP_ID: '1',
+        GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+        TOKEN_CACHE: {
+          get: async (key: string) => cache.get(key) ?? null,
+          put: async (key: string, value: string) => {
+            cache.set(key, value);
+          },
+        },
+      } as unknown as CloudflareEnv;
+      serviceMocks.findManagedInstallationForRepo.mockResolvedValue({
+        success: false,
+        reason: 'no_installation_found',
+      });
+      serviceMocks.findRefreshCandidates.mockResolvedValue({
+        success: true,
+        candidates: [
+          {
+            integrationId: 'integration-1',
+            installationId: '123',
+            accountLogin: 'other-owner',
+            githubAppType: 'standard',
+          },
+        ],
+      });
+      const params = {
+        githubRepo: 'example/repo',
+        userId: 'user-1',
+        accessPurpose: 'workflow',
+      } as const;
+
+      for (let i = 0; i < 2; i++) {
+        const result = new GitTokenRPCEntrypoint(
+          {} as ExecutionContext,
+          env
+        ).authorizeCloudAgentGitHubRepo(params);
+        if (outcome === 'incomplete') {
+          await expect(result).rejects.toThrow(/^authorizeCloudAgentGitHubRepo failed$/);
+        } else {
+          await expect(result).resolves.toEqual({
+            success: false,
+            reason: 'no_installation_found',
+          });
+        }
+      }
+
+      expect(github).toHaveBeenCalledOnce();
+      expect(JSON.stringify([warn.mock.calls, error.mock.calls])).not.toContain(
+        'fixture-only-provider-response'
+      );
+    }
+  );
 });
 
 describe('Cloud Agent create authorization parity with capability issuance', () => {

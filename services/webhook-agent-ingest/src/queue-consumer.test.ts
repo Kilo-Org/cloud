@@ -400,6 +400,38 @@ describe('creator Cloud Agent dispatch', () => {
     );
   });
 
+  it.each([
+    [503, 'rpc_error'],
+    [400, 'repository_not_installed'],
+  ] as const)(
+    'handles GitHub preflight HTTP %s without starting a session',
+    async (status, reason) => {
+      const h = harness();
+      const message = `GitHub repository authorization failed (${reason})`;
+      h.fetch.mockResolvedValueOnce(Response.json({ error: { message } }, { status }));
+
+      await handleWebhookDeliveryBatch(h.batch, h.env);
+
+      expect(h.fetch).toHaveBeenCalledOnce();
+      const [request] = h.fetch.mock.calls[0];
+      expect(request.url).toContain('/trpc/prepareSession');
+      expect(await request.json()).not.toHaveProperty('githubIntegrationId');
+      if (status === 503) {
+        expect(h.retry).toHaveBeenCalledOnce();
+        expect(h.ack).not.toHaveBeenCalled();
+        expect(h.stub.failUnclaimedRequest).not.toHaveBeenCalled();
+      } else {
+        expect(h.retry).not.toHaveBeenCalled();
+        expect(h.ack).toHaveBeenCalledOnce();
+        expect(h.stub.failUnclaimedRequest).toHaveBeenCalledWith(
+          'req-1',
+          expect.objectContaining({ process_status: 'failed', error_message: message }),
+          null
+        );
+      }
+    }
+  );
+
   it('allows user GitHub authorization for scheduled creator dispatch', async () => {
     const h = harness('captured', null, 'profile-1', 'SCHEDULED');
     await handleWebhookDeliveryBatch(h.batch, h.env);

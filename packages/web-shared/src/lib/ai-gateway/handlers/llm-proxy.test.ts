@@ -1417,7 +1417,6 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           expect(mockedRewriteModelResponse).toHaveBeenCalledWith(
             expect.objectContaining({ keepAliveUntilFirstByte: true })
           );
-          await response.body?.cancel();
         },
         { KILO_GATEWAY_BOT_INFERENCE: 'true' }
       );

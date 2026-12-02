@@ -17,7 +17,7 @@ const memoryStorage = (initial: Record<string, string | boolean> = {}) => {
       values.delete(key);
       return Promise.resolve();
     },
-    setItem: (key: string, value: unknown) => {
+    setItem: (key: string, value: string | boolean) => {
       values.set(key, value);
       return Promise.resolve();
     },

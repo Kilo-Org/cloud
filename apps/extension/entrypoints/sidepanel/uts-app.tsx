@@ -240,10 +240,12 @@ export function UtsApp({
   const queryClient = useQueryClient();
   const mounted = useRef(false);
   const operation = useRef<AbortController | null>(null);
-  const stateRef = useRef(state);
-  // The ref mirrors state for async callbacks that run after a render.
-  // eslint-disable-next-line react/immutability -- a ref mirror, not a state read during initialization
-  stateRef.current = state;
+  const stateRef = useRef<ViewState>(state);
+  /* The mirror is written with the state, so an async callback or a click always sees the latest transition. */
+  const update = useCallback((next: ViewState): void => {
+    stateRef.current = next;
+    setState(next);
+  }, []);
   const legacyRef = useRef(legacyDetected);
   legacyRef.current = legacyDetected;
 
@@ -270,7 +272,7 @@ export function UtsApp({
    */
   const runCleanup = useCallback(
     async (reason: CleanupReason, forGrant: string, next: AccountState | null): Promise<void> => {
-      setState({ kind: 'cleaning', reason, retry: next });
+      update({ kind: 'cleaning', reason, retry: next });
       await Promise.resolve(markCleanup(storage, forGrant));
       try {
         await clearAccountScopedState(queryClient);
@@ -284,10 +286,10 @@ export function UtsApp({
         const revoked = await signOutUts(target).catch(
           () => ({ kind: 'revocationPending' }) as const
         );
-        setState(revoked.kind === 'signedOut' ? revoked : { kind: 'revocationPending' });
+        update(revoked.kind === 'signedOut' ? revoked : { kind: 'revocationPending' });
         return;
       }
-      setState(next ?? { kind: 'signedOut' });
+      update(next ?? { kind: 'signedOut' });
     },
     [queryClient, target]
   );
@@ -320,7 +322,8 @@ export function UtsApp({
           previous.kind === 'signedIn' &&
           grant !== null &&
           previous.grant.grantId === grant.grantId;
-        if (pending !== null && sameAsPanel === false) {
+        const mustResumeCleanup = pending !== null && !sameAsPanel;
+        if (mustResumeCleanup) {
           await runCleanup('switch', pending, signedInState(status));
           await claimGrant(storage, grant);
           if (await readLegacyRetirementPending(storage)) {
@@ -332,7 +335,7 @@ export function UtsApp({
           if (await readLegacyRetirementPending(storage)) {
             await retireLegacy();
           }
-          setState(signedInState(status));
+          update(signedInState(status));
           return;
         }
         const owner = await readOwner(storage).catch(() => null);
@@ -348,7 +351,7 @@ export function UtsApp({
           if (ownership === 'different') {
             await runCleanup('switch', owner?.grantId ?? '', null);
             await claimGrant(storage, grant);
-            setState(signedInState(status));
+            update(signedInState(status));
             return;
           }
           await claimGrant(storage, grant);
@@ -358,13 +361,13 @@ export function UtsApp({
           await runCleanup('switch', '', null);
           await isolateAccountStorage(storage, status.subject);
           await claimGrant(storage, grant);
-          setState(signedInState(status));
+          update(signedInState(status));
           return;
         } else {
           await claimGrant(storage, grant);
         }
         await retireLegacy();
-        setState(signedInState(status));
+        update(signedInState(status));
         return;
       }
 
@@ -373,7 +376,7 @@ export function UtsApp({
           // A transient failure keeps the working panel.
           return;
         }
-        setState({ canSignOut: status.canSignOut, kind: 'unavailable' });
+        update({ canSignOut: status.canSignOut, kind: 'unavailable' });
         return;
       }
 
@@ -385,7 +388,7 @@ export function UtsApp({
         await runCleanup(reason, '', { ...status } as AccountState);
         return;
       }
-      setState(status as AccountState);
+      update(status as AccountState);
     },
     [retireLegacy, runCleanup]
   );
@@ -397,7 +400,7 @@ export function UtsApp({
       }
       const capture = new AbortController();
       operation.current = capture;
-      setState({ kind });
+      update({ kind });
       void (async () => {
         try {
           if (kind === 'signingOut') {
@@ -409,7 +412,7 @@ export function UtsApp({
             const revoked = await signOutUts(target).catch(
               () => ({ kind: 'revocationPending' }) as const
             );
-            setState(revoked.kind === 'signedOut' ? revoked : { kind: 'revocationPending' });
+            update(revoked.kind === 'signedOut' ? revoked : { kind: 'revocationPending' });
             return;
           }
           const status = await operate(kind, target, capture.signal);
@@ -438,11 +441,11 @@ export function UtsApp({
     const capture = new AbortController();
     operation.current = capture;
     void (async () => {
-      let status: UtsSessionStatus = { canSignOut: true, kind: 'unavailable' };
+      const status: UtsSessionStatus = await checkUtsSession(target, capture.signal).catch(
+        (): UtsSessionStatus => ({ canSignOut: true, kind: 'unavailable' })
+      );
       try {
-        status = await checkUtsSession(target, capture.signal);
-      } catch {
-        status = { canSignOut: true, kind: 'unavailable' };
+        // The latch is released even when the check itself rejects.
       } finally {
         if (operation.current === capture) {
           operation.current = null;

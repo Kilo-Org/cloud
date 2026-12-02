@@ -39,8 +39,8 @@ const grantSchema = z.object({ grantId: z.uuid(), subject: z.string().min(1) });
 const markerTextSchema = z.string().min(1);
 const legacyTokenSchema = z.object({
   sub: z.string().min(1).optional(),
-  user_id: z.string().min(1).optional(),
   userId: z.string().min(1).optional(),
+  user_id: z.string().min(1).optional(),
 });
 const jsonObjectSchema = z.record(z.string(), z.unknown());
 

@@ -168,6 +168,16 @@ It also provisions the credential-envelope keypairs that the code-review provide
 
 These changes will allow you to do local testing with a fake account.
 
+#### c. Add or rotate a production secret
+
+Secrets live in Infisical Cloud EU, project `kilo`. Add or rotate the value in
+`/workloads/<workload>` (for example `/workloads/web`), or in `/shared` when several workloads
+read it; a GitHub Actions workload uses `/ci/<workload>`. Never put a secret value in a Vercel
+project or a tracked dotenv file. Grant the reading workload by adding the secret's name to
+`secrets:` in `services/sts/policy/<workload>.yaml`; the workload then reads it through STS.
+Non-secret configuration may still be set on the Vercel project. See
+[`services/sts/README.md`](services/sts/README.md) for the folder and grant rules.
+
 ### 4. Prepare the database
 
 The project uses PostgreSQL 18 with pgvector, running via Docker. Prepare the local database with:

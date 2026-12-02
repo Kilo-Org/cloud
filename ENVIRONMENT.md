@@ -16,7 +16,7 @@ This document lists all environment variables used in the Kilo Code cloud monore
 
 ## App (apps/web)
 
-Set shared web env vars on the `kilocode-app` and `kilocode-ai-gateway` Vercel projects for the environment that needs them.
+Secrets live in Infisical under the service's workload folder and are read through STS; non-secret configuration may still be set on the `kilocode-app` and `kilocode-ai-gateway` Vercel projects. See [DEVELOPMENT.md](DEVELOPMENT.md#c-add-or-rotate-a-production-secret).
 
 ### Personal access tokens and organization bot keys
 
@@ -54,8 +54,8 @@ across authorized callers for 60 seconds; simultaneous refreshes share one evalu
 
 Apply `packages/db/src/migrations/0307_review_window_index.sql` before deploying
 the application.
-For initial deployment or rotation, the owner sets
-`CODE_REVIEW_HEALTH_SECRET` on the `kilocode-app` Vercel project, supplies a newly generated secret, and
+For initial deployment or rotation, the owner adds a newly generated
+`CODE_REVIEW_HEALTH_SECRET` in Infisical under `/workloads/web` (else `/shared`), grants the `web` STS workload read, and
 coordinates the application deployment with the external monitor's header update.
 Verify the monitor after the deployment and header update. Only one configured
 secret is accepted; deployment and monitor configuration must agree.
@@ -70,8 +70,8 @@ ordinary local startup does not require this credential.
 `Authorization: Bearer <configured value>`. An unset or empty value disables access, and the
 endpoint accepts no other credential, including request parameters.
 
-For initial deployment or rotation, the owner sets
-`CLOUD_AGENT_DISPATCH_HEALTH_SECRET` on the `kilocode-app` Vercel project, supplies a newly generated secret, and
+For initial deployment or rotation, the owner adds a newly generated
+`CLOUD_AGENT_DISPATCH_HEALTH_SECRET` in Infisical under `/workloads/web` (else `/shared`), grants the `web` STS workload read, and
 coordinates the application deployment with the external monitor's header update.
 Verify the monitor after the deployment and header update. Only one configured
 secret is accepted; deployment and monitor configuration must agree.
@@ -86,8 +86,8 @@ The caller must send `Authorization: Bearer <configured value>`; an unset or emp
 answers `401` with `{ "healthy": false }`, and the endpoint accepts no other credential,
 including request parameters. Every response carries `Cache-Control: no-store`.
 
-For initial deployment or rotation, the owner sets
-`MODELS_HEALTH_SECRET` on the `kilocode-app` Vercel project, supplies a newly generated secret, and coordinates
+For initial deployment or rotation, the owner adds a newly generated
+`MODELS_HEALTH_SECRET` in Infisical under `/workloads/web` (else `/shared`), grants the `web` STS workload read, and coordinates
 the application deployment with the external monitor's header update. Order the cutover so no
 poll lands on an unroutable credential: set the secret first, then add the `Authorization:
 Bearer` header to the external monitor, then deploy the application. Verify the monitor after
@@ -109,8 +109,8 @@ the probe across authorized callers for 60 seconds, and simultaneous requests sh
 evaluation, so the endpoint performs at most one database read per instance per minute
 whatever the caller's request rate.
 
-Order the cutover so no poll lands on an unauthenticated endpoint: first set
-`UPTIME_PROBE_SECRET` on the `kilocode-app` Vercel project to a newly generated value, then add the
+Order the cutover so no poll lands on an unauthenticated endpoint: first add a newly generated
+`UPTIME_PROBE_SECRET` in Infisical under `/workloads/web` (else `/shared`) and grant the `web` STS workload read, then add the
 `Authorization: Bearer` header to the external monitor, then deploy the application. Verify
 the monitor after the deployment. Only one configured secret is accepted; deployment and
 monitor configuration must agree.
@@ -413,8 +413,8 @@ admission responses within the same slot and deadline.
 - `BYOK_KMS_SERVICE_TOKEN` - Bearer token for the BYOK KMS service; required when `BYOK_KMS_SERVICE_URL` is set. `[SECRET]`
 - `USER_DELETION_AUDIT_HMAC_KEY` - Base64 32-byte HMAC key for user-deletion email hashes and audit subjects. `[SECRET]`
 - `USER_DELETION_ENCRYPTION_KEY` - Base64 32-byte AES key for user-deletion effect checkpoints and provider credentials. `[SECRET]`
-- `BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID` - Server-only BytePlus access key ID for Coding Plan seat resolution and quota usage APIs. Optional at startup; install it in the deployment environment. `[SECRET]`
-- `BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY` - Server-only BytePlus secret access key for Coding Plan seat resolution and quota usage APIs. Optional at startup; install it in the deployment environment. `[SECRET]`
+- `BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID` - Server-only BytePlus access key ID for Coding Plan seat resolution and quota usage APIs. Optional at startup; add it in Infisical under `/workloads/web` (else `/shared`) and grant the `web` STS workload read. `[SECRET]`
+- `BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY` - Server-only BytePlus secret access key for Coding Plan seat resolution and quota usage APIs. Optional at startup; add it in Infisical under `/workloads/web` (else `/shared`) and grant the `web` STS workload read. `[SECRET]`
 - `CREDIT_CATEGORIES_ENCRYPTION_KEY` - Legacy encryption key for credit category labels/values, retained during key rotation for deployments running older source. `[SECRET]`
 - `CREDIT_CATEGORIES_ENCRYPTION_KEY_V2` - Active encryption key for credit category labels/values. Falls back to `CREDIT_CATEGORIES_ENCRYPTION_KEY` when unset. `[SECRET]`
 - `AGENT_ENV_VARS_PUBLIC_KEY` - RSA public key (base64) used to encrypt agent environment variables. [SERVER]
@@ -620,7 +620,7 @@ When `VERCEL_TARGET_ENV` is absent in local development or a script process, tra
 
 ## AI Gateway Secure Proxy (apps/ai-gateway-secure-proxy)
 
-Set manually on the `kilocode-ai-gateway-secure-proxy` Vercel project.
+Secret values here live in Infisical under `/workloads/ai-gateway-secure-proxy` (else `/shared`) and are read through STS with the workload grant; non-secret configuration is set on the `kilocode-ai-gateway-secure-proxy` Vercel project. See [DEVELOPMENT.md](DEVELOPMENT.md#c-add-or-rotate-a-production-secret).
 
 - `KILO_AI_GATEWAY_SECURE_PROXY_SECRET` - Dedicated legacy shared secret the gateway sends as `Authorization: Bearer <secret>`; read in `apps/ai-gateway-secure-proxy/src/lib/secure-proxy.ts` only in the `legacy-only` and `legacy-and-sts` modes of `KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT`. Admins store the same value as `proxy_secret` in `secure_proxy` custom LLM credentials. When unset in those modes, the proxy rejects every request with 500. `[SECRET]`
 - `KILO_AI_GATEWAY_SECURE_PROXY_CREDENTIAL_ACCEPT` - Which credentials the proxy accepts; read in `apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts`. Closed set: `legacy-only` (the shared secret only), `legacy-and-sts` (the shared secret, otherwise an STS service token), `sts-only` (an STS service token only; the shared secret is never read) and `disabled` (every request refused with 401). Unset or empty means `legacy-only`. Any other value refuses every request with 500. Rollback is a redeploy with the previous value. `[SERVER]`

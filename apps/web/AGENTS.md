@@ -8,7 +8,7 @@ For `apps/web`, that skill replaces the root `DESIGN.md`. Its `src/tokens.cloud.
 
 ## Web Environment Variables
 
-When a shared web environment variable needs to be added or rotated, tell the user to set it in the `kilocode-app` and `kilocode-ai-gateway` Vercel projects. Agents must not change deployment environment variables. See [DEVELOPMENT.md](../../DEVELOPMENT.md) for the local setup guide.
+When a shared web environment variable needs to be added or rotated, add or rotate the secret in Infisical under the service's workload folder and grant the STS workload read. See [DEVELOPMENT.md](../../DEVELOPMENT.md#c-add-or-rotate-a-production-secret). Non-secret configuration may still be set on the Vercel project.
 
 ## Client Server State
 

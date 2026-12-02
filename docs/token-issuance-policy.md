@@ -457,7 +457,7 @@ The disconnect reader accepts its dedicated operation audience or legacy audienc
 
 1. Confirm Phase 4 readers (including the web wrap-up) and the dedicated Git-disconnect reader are merged and deployed to every receiving environment. Building the shared workspace package does not deploy a Worker.
 2. Run issuer/reader and rollback tests with the flag off and on. Verify unchanged TTLs and omissions, exact audiences, internal/non-exchangeable claims, receiver acceptance, and cross-operation/exchange rejection.
-3. An operator can set `BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED` to `true` on the `kilocode-app` production environment only after deployment readiness is confirmed. Agents must not change deployment environment variables.
+3. An operator can set the non-secret flag `BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED` to `true` on the `kilocode-app` production Vercel environment only after deployment readiness is confirmed. Agents must not change deployment environment variables.
 4. Observe request success and sanitized audience-rejection metrics. Roll back the flag to `false` if required, retaining the defensive readers. Already-issued modern assertions expire after their existing 5-minute/1-hour lifetime and remain accepted by those readers; rollback does not revoke them.
 
 ### Explicit PR 5.2 allocation

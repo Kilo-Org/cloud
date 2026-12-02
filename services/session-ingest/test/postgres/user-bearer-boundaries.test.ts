@@ -3,6 +3,7 @@ import { cli_sessions_v2, kilocode_users, organizations } from '@kilocode/db/sch
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
 import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { eq, sql } from 'drizzle-orm';
+import { base64url, decodeJwt } from 'jose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { app } from '../../src/app';
@@ -14,22 +15,26 @@ vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class WorkerEntrypoint {},
 }));
 
-const { cache, getAccess, putValidated, consumeTicket } = vi.hoisted(() => {
-  type CacheEntry = {
-    sessionId: string;
-    organizationId: string | null;
-    cloudAgentSessionScopeId: string | null;
-  };
-  const cache = new Map<string, CacheEntry>();
-  return {
-    cache,
-    getAccess: vi.fn(async (id: string) => cache.get(id) ?? null),
-    putValidated: vi.fn(async (entry: CacheEntry) => {
-      cache.set(entry.sessionId, entry);
-    }),
-    consumeTicket: vi.fn(),
-  };
-});
+const { cache, getAccess, putValidated, consumeTicket, readDiff, readPersonalDiff } = vi.hoisted(
+  () => {
+    type CacheEntry = {
+      sessionId: string;
+      organizationId: string | null;
+      cloudAgentSessionScopeId: string | null;
+    };
+    const cache = new Map<string, CacheEntry>();
+    return {
+      cache,
+      getAccess: vi.fn(async (id: string) => cache.get(id) ?? null),
+      putValidated: vi.fn(async (entry: CacheEntry) => {
+        cache.set(entry.sessionId, entry);
+      }),
+      consumeTicket: vi.fn(),
+      readDiff: vi.fn(),
+      readPersonalDiff: vi.fn(),
+    };
+  }
+);
 
 vi.mock('../../src/dos/SessionAccessCacheDO', () => ({
   getSessionAccessCacheDO: vi.fn(() => ({ getAccess, putValidated })),
@@ -44,6 +49,8 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
       getSharedSessionStream: stream,
       captureShareInfo: () => Date.now(),
       deleteShareInfo: () => undefined,
+      readSessionDiff: readDiff,
+      readPersonalSessionDiff: readPersonalDiff,
     };
   },
 }));
@@ -176,6 +183,100 @@ function lookupShareToken(response: Response): Promise<string> {
     .json()
     .then(body => z.object({ share_token: z.string() }).parse(body).share_token);
 }
+
+it('serves the signed mobile bearer only on the authorized personal diff route', async () => {
+  const id = await seedSession();
+  const path = `/api/session/${id}`;
+  const claims = {
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  };
+  const signed = await fixture.mint(claims);
+  const diff = {
+    kind: 'value',
+    files: [{ file: 'change.ts', additions: 1, deletions: 0, patch: '@@' }],
+  };
+  readDiff.mockResolvedValue(diff);
+  readPersonalDiff.mockResolvedValue(diff);
+
+  const availability = await request(`${path}/diff?view=availability`, signed);
+  expect(availability.status).toBe(200);
+  expect(await availability.json()).toEqual({ kind: 'personal' });
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+
+  const admitted = await request(`${path}/diff`, signed);
+  expect(admitted.status).toBe(200);
+  expect(await admitted.json()).toEqual({ success: true, kiloSessionId: id, diff });
+  expect(readPersonalDiff).toHaveBeenCalledOnce();
+  readPersonalDiff.mockClear();
+
+  expect((await request(`${path}/export`, signed)).status).toBe(403);
+  expect((await request(`${path}/messages`, signed)).status).toBe(403);
+  expect((await request(`${path}/diff`, signed, { method: 'HEAD' })).status).toBe(401);
+  const orgBound = await fixture.mint({ ...claims, org: orgId });
+  const foreignClient = await fixture.mint({ ...claims, client_id: 'kilo-web' });
+  expect((await request(`${path}/diff`, foreignClient)).status).toBe(403);
+  expect((await request(`${path}/diff`, orgBound)).status).toBe(403);
+  const wrongSubject = await fixture.mint({ ...claims, sub: 'fixture-other-user' });
+  expect((await request(`${path}/diff`, wrongSubject)).status).toBe(401);
+  const [header, , signature] = readBearer.split('.');
+  const otherScope = base64url.encode(
+    JSON.stringify({ ...decodeJwt(readBearer), scope: claims.scope })
+  );
+  expect((await request(`${path}/diff`, `${header}.${otherScope}.${signature}`)).status).toBe(401);
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+  expect(readDiff).not.toHaveBeenCalled();
+
+  expect((await request(`${path}/export`, legacyBearer)).status).toBe(200);
+  expect(cache.get(id)?.organizationId).toBe(null);
+  await reclassify(id);
+  expect((await request(`${path}/diff?view=availability`, signed)).status).toBe(404);
+  expect((await request(`${path}/diff`, signed)).status).toBe(404);
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+  expect(readDiff).not.toHaveBeenCalled();
+  expect((await request(`${path}/diff`, readBearer)).status).toBe(404);
+  expect(
+    (
+      await request(
+        `${path}/diff`,
+        legacyBearer,
+        {},
+        makeEnv({ USER_BEARER_ACCEPT: 'legacy-only' })
+      )
+    ).status
+  ).toBe(200);
+});
+
+it('refuses HEAD with a mobile diff bearer before reading the diff', async () => {
+  const id = await seedSession();
+  const signed = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  readDiff.mockResolvedValue({ kind: 'value', files: [] });
+  expect((await request(`/api/session/${id}/diff`, signed, { method: 'HEAD' })).status).toBe(401);
+  expect(readDiff).not.toHaveBeenCalled();
+  expect(readPersonalDiff).not.toHaveBeenCalled();
+});
+
+it('discards a personal diff when authoritative ownership changes during the DO read', async () => {
+  const id = await seedSession();
+  const signed = await fixture.mint({
+    aud: 'session-ingest',
+    scope: 'session-ingest:sessions.diff',
+    client_id: 'kilo-mobile',
+    sub: userId,
+  });
+  readPersonalDiff.mockImplementationOnce(async () => {
+    await reclassify(id);
+    return { kind: 'value', files: [] };
+  });
+  expect((await request(`/api/session/${id}/diff`, signed)).status).toBe(404);
+});
 
 describe('Session Ingest user bearer boundaries', () => {
   it('refuses UTS ingest before legacy or feed I/O', async () => {

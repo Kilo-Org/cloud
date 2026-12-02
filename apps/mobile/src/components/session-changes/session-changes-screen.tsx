@@ -11,6 +11,7 @@ import { Pressable, View } from 'react-native';
 
 import { QueryError } from '@/components/query-error';
 import { type HeaderEyebrow, ScreenHeader } from '@/components/screen-header';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { SessionChangesBody } from '@/components/session-changes/session-changes-body';
 import { SessionChangesCommentDialog } from '@/components/session-changes/session-changes-comment-dialog';
 import { SessionChangesReviewSheet } from '@/components/session-changes/session-changes-review-sheet';
@@ -96,6 +97,8 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
     failure,
     refresh,
   } = data;
+  const sessionPending = !MOBILE_USES_UTS && sessionQuery.isPending;
+  const sessionFailed = !MOBILE_USES_UTS && sessionQuery.isError;
   const refreshing = feedback.status === 'pending';
   const {
     dialog,
@@ -154,9 +157,9 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
   let eyebrow: HeaderEyebrow = { kind: 'none' };
   if (asOf !== undefined) {
     eyebrow = { kind: 'ready', text: asOf };
-  } else if (sessionQuery.isPending || captureReadPending) {
+  } else if (sessionPending || captureReadPending) {
     eyebrow = { kind: 'loading' };
-  } else if (sessionQuery.isError || captureReadFailed) {
+  } else if (sessionFailed || captureReadFailed) {
     eyebrow = { kind: 'held' };
   }
   const eyebrowProps = eyebrowHeaderProps(eyebrow);
@@ -221,14 +224,15 @@ export function SessionChangesScreen({ sessionId }: Readonly<{ sessionId: string
           />
         ) : (
           <SessionChangesBody
-            sessionPending={sessionQuery.isPending}
-            sessionFailed={sessionQuery.isError}
+            sessionPending={sessionPending}
+            sessionFailed={sessionFailed}
             onRetrySession={() => {
               void sessionQuery.refetch();
             }}
             readOnly={readOnly}
             legacyFiles={legacyFiles}
             legacyTooLarge={legacyDiffQuery.data?.kind === 'too_large'}
+            legacyUnavailable={legacyDiffQuery.data?.kind === 'unavailable'}
             legacyPending={legacyDiffQuery.isPending}
             legacyFailed={legacyDiffQuery.isError}
             onRetryLegacy={() => {

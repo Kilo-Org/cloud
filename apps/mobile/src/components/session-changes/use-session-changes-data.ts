@@ -27,10 +27,14 @@ export function useSessionChangesData(sessionId: string) {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
 
-  const sessionQuery = useQuery(trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }));
-  const cloudAgentSessionId = parseCloudAgentSessionId(sessionQuery.data?.cloud_agent_session_id);
-  const organizationId = parseOrganizationScope(sessionQuery.data?.organization_id);
-  const readOnly = sessionQuery.isSuccess && cloudAgentSessionId === null;
+  const sessionQuery = useQuery({
+    ...trpc.cliSessionsV2.get.queryOptions({ session_id: sessionId }),
+    enabled: !MOBILE_USES_UTS,
+  });
+  const session = MOBILE_USES_UTS ? undefined : sessionQuery.data;
+  const cloudAgentSessionId = parseCloudAgentSessionId(session?.cloud_agent_session_id);
+  const organizationId = parseOrganizationScope(session?.organization_id);
+  const readOnly = MOBILE_USES_UTS || (sessionQuery.isSuccess && cloudAgentSessionId === null);
 
   const cloudSessionKey = [
     'session-changes',
@@ -77,13 +81,10 @@ export function useSessionChangesData(sessionId: string) {
   });
   const snapshot = changesQuery.data?.snapshot ?? null;
 
-  // A build whose sign-in asks for `session-ingest:sessions.diff` reads the diff from Session
-  // Ingest itself; an older build keeps the Web procedure it has always called. Only one of the
-  // two queries is ever enabled.
   const directDiffQuery = useQuery({
     queryKey: ['session-changes', 'session-ingest-diff', sessionId] as const,
     queryFn: ({ signal }) => fetchPersonalSessionDiff(sessionId, signal),
-    enabled: readOnly && MOBILE_USES_UTS,
+    enabled: MOBILE_USES_UTS,
   });
   const webDiffQuery = useQuery({
     ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),

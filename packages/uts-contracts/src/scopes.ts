@@ -59,6 +59,7 @@ export type UtsScopeEntry = {
    * through their scope registry port and compare the claim with the request (design 5.8, 7).
    */
   requiresOrgClaim: boolean;
+  forbidsOrgClaim?: true;
   /**
    * Whether a delegated token (RFC 8693, with an `act` actor chain, design 5.10) can carry it. A
    * token minted from a grant is never delegated; the sandbox broker's mint names only scopes
@@ -304,14 +305,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
   }),
-  // The native app's change view: the cumulative diff of one personal session and nothing else.
-  // It is a scope of its own so the app never holds `sessions.read`, which also returns the
-  // transcript. Only a sign-in that names it consents to it, and the app's code exchange must
-  // carry device attestation before any of its scopes are minted, so neither a grant issued
-  // before the app asked for it nor an unattested exchange can reach it.
-  'session-ingest:sessions.diff': firstPartyScope('session-ingest', [MOBILE], {
-    requiresSession: true,
-  }),
+  'session-ingest:sessions.diff': {
+    ...firstPartyScope('session-ingest', [MOBILE], { requiresSession: true }),
+    forbidsOrgClaim: true,
+  },
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),

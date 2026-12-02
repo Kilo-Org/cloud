@@ -138,6 +138,7 @@ type IngestMetaKey =
   | 'closeReason'
   | 'metricsEmitted'
   | 'deleted'
+  | 'personalDiffOrganizationFence'
   | 'sessionReadyNotified'
   | 'liveSummaryState'
   | 'lastLiveSummaryPersisted'
@@ -934,6 +935,13 @@ export class SessionIngestDO extends DurableObject<Env> {
             continue;
           const maybeValue = extractor.extract(item);
           if (maybeValue !== undefined) {
+            if (extractor.key === 'orgId' && maybeValue !== null) {
+              // The diff items commit before the asynchronous organization projection.
+              writeIngestMetaIfChanged(this.db, {
+                key: 'personalDiffOrganizationFence',
+                incomingValue: 'true',
+              });
+            }
             incomingByKey[extractor.key] = maybeValue;
           }
         }
@@ -1627,6 +1635,18 @@ export class SessionIngestDO extends DurableObject<Env> {
 
   async readSessionDiff(): Promise<SessionDiffRead> {
     return readSessionDiff(this.db, this.env.SESSION_INGEST_R2);
+  }
+
+  async readPersonalSessionDiff(): Promise<SessionDiffRead | null> {
+    const isPersonal = () =>
+      !this.isDeleted() &&
+      !hasIngestMeta(this.db, 'orgId') &&
+      !hasIngestMeta(this.db, 'personalDiffOrganizationFence');
+    if (!isPersonal()) return null;
+    // A cumulative diff cannot prove which files predate an organization move.
+    // Re-check after any R2 await, including when the reader reselects a newer row.
+    const diff = await this.readSessionDiff();
+    return isPersonal() ? diff : null;
   }
 
   /**

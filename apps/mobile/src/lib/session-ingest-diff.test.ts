@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONTROL_PLANE_DEADLINE_MS, RequestDeadlineError } from '@kilocode/event-service';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchPersonalSessionDiff } from './session-ingest-diff';
 
@@ -19,9 +20,14 @@ function answer(status: number, body: unknown) {
   });
 }
 
+beforeEach(() => {
+  deps.fetch.mockResolvedValueOnce(answer(200, { kind: 'personal' }));
+});
+
 afterEach(() => {
   deps.fetch.mockReset();
   deps.credential.mockReset();
+  vi.useRealTimers();
 });
 
 describe('the personal session diff read', () => {
@@ -39,7 +45,9 @@ describe('the personal session diff read', () => {
       kind: 'files',
       files: [FILE],
     });
-    expect(deps.fetch).toHaveBeenCalledExactlyOnceWith(
+    expect(deps.fetch).toHaveBeenCalledTimes(2);
+    expect(deps.fetch).toHaveBeenNthCalledWith(
+      2,
       `${ORIGIN}/api/session/${SESSION_ID}/diff`,
       expect.objectContaining({
         credentials: 'omit',
@@ -62,11 +70,11 @@ describe('the personal session diff read', () => {
     await expect(fetchPersonalSessionDiff(SESSION_ID)).resolves.toEqual({ kind: 'too_large' });
   });
 
-  it('treats a session it may not read as a read that found nothing', async () => {
+  it('treats a missing diff after positive admission as a terminal result', async () => {
     deps.credential.mockResolvedValue({ origin: ORIGIN, token: 'diff-token' });
     deps.fetch.mockResolvedValue(answer(404, { success: false, error: 'session_not_found' }));
 
-    await expect(fetchPersonalSessionDiff(SESSION_ID)).rejects.toThrow('Session not found');
+    await expect(fetchPersonalSessionDiff(SESSION_ID)).resolves.toEqual({ kind: 'unavailable' });
   });
 
   it('fails a read the receiver refused', async () => {
@@ -109,5 +117,60 @@ describe('the personal session diff read', () => {
 
     await expect(fetchPersonalSessionDiff(SESSION_ID)).rejects.toThrow('resource_not_available');
     expect(deps.fetch).not.toHaveBeenCalled();
+  });
+
+  it('does not dispatch after the caller aborts while credentials are pending', async () => {
+    const entered = Promise.withResolvers<void>();
+    const credential = Promise.withResolvers<{ origin: string; token: string }>();
+    deps.credential.mockImplementation(() => {
+      entered.resolve();
+      return credential.promise;
+    });
+    const controller = new AbortController();
+    const aborted = new Error('caller cancelled');
+    const pending = fetchPersonalSessionDiff(SESSION_ID, controller.signal);
+    const outcome = expect(pending).rejects.toBe(aborted);
+    await entered.promise;
+    controller.abort(aborted);
+    credential.resolve({ origin: ORIGIN, token: 'diff-token' });
+    await outcome;
+    expect(deps.fetch).not.toHaveBeenCalled();
+  });
+
+  it('times out a credential lookup without reaching HTTP', async () => {
+    vi.useFakeTimers();
+    deps.credential.mockReturnValue(new Promise(() => {}));
+    const outcome = expect(fetchPersonalSessionDiff(SESSION_ID)).rejects.toBeInstanceOf(
+      RequestDeadlineError
+    );
+    await vi.advanceTimersByTimeAsync(CONTROL_PLANE_DEADLINE_MS);
+    await outcome;
+    expect(deps.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['deadline', 'caller'] as const)('cancels the response body on %s', async mode => {
+    vi.useFakeTimers();
+    deps.credential.mockResolvedValue({ origin: ORIGIN, token: 'diff-token' });
+    const body = Promise.withResolvers<AbortSignal>();
+    deps.fetch.mockImplementationOnce(async (_url: string, init: RequestInit) => ({
+      ok: true,
+      json: () => {
+        if (!init.signal) throw new Error('missing signal');
+        body.resolve(init.signal);
+        return new Promise(() => {});
+      },
+    }));
+    const controller = new AbortController();
+    const cancelled = new Error('caller cancelled');
+    const pending = fetchPersonalSessionDiff(SESSION_ID, controller.signal);
+    const outcome =
+      mode === 'caller'
+        ? expect(pending).rejects.toBe(cancelled)
+        : expect(pending).rejects.toBeInstanceOf(RequestDeadlineError);
+    const signal = await body.promise;
+    if (mode === 'caller') controller.abort(cancelled);
+    else await vi.advanceTimersByTimeAsync(CONTROL_PLANE_DEADLINE_MS);
+    await outcome;
+    expect(signal.aborted).toBe(true);
   });
 });

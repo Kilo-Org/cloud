@@ -284,6 +284,7 @@ describe('the UTS scope registry', () => {
         privileged: false,
         requiresSession,
         requiresOrgClaim: orgClaim,
+        ...(scope === 'session-ingest:sessions.diff' && { forbidsOrgClaim: true }),
         delegable: false,
         issuance: 'grant',
         delegatesTo: [],
@@ -292,6 +293,14 @@ describe('the UTS scope registry', () => {
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     }
   );
+
+  it('refuses organization-bound authorization and minting for the native diff', () => {
+    const scope = 'session-ingest:sessions.diff';
+    const org = '4a091774-1b6e-49c9-9e13-899dffac2452';
+    expect(orgScopeRefusal([scope], org, undefined, utsScopeEntry)).toBe(scope);
+    expect(orgScopeRefusal([scope], org, 'owner', utsScopeEntry)).toBe(scope);
+    expect(orgScopeRefusal([scope], null, null, utsScopeEntry)).toBeNull();
+  });
 
   it.each([
     ['ai-attribution:identity.read', ['kilo-cli'], ['owner', 'member']],

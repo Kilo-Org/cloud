@@ -19,6 +19,22 @@ type ResolveAccessibleKiloSessionParams = {
   personalOnly?: boolean;
 };
 
+export async function isPersonalDiffSession(env: Env, kiloUserId: string, kiloSessionId: string) {
+  const [row] = await getWorkerDb(env.HYPERDRIVE.connectionString)
+    .select({ sessionId: cli_sessions_v2.session_id })
+    .from(cli_sessions_v2)
+    .where(
+      and(
+        eq(cli_sessions_v2.session_id, kiloSessionId),
+        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+        isNull(cli_sessions_v2.organization_id),
+        isNull(cli_sessions_v2.cloud_agent_session_id)
+      )
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
 export async function resolveAccessibleKiloSession(
   env: Env,
   params: ResolveAccessibleKiloSessionParams

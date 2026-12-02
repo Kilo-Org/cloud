@@ -95,6 +95,7 @@ export function selectUtsDiffRoute() {
     if (
       mode &&
       mode !== 'legacy-only' &&
+      c.req.raw.method === 'GET' &&
       token !== null &&
       presentedScope(token) === SESSION_INGEST_DIFF_SCOPE
     ) {

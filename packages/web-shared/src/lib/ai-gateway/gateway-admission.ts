@@ -103,7 +103,11 @@ export async function gatewayAccountRateLimitRejection(
 ): Promise<NextResponse | null> {
   let accountKey: string;
   try {
-    if (gatewayBearer?.kind === 'uts' || gatewayBearer?.kind === 'uts-ci') {
+    if (
+      gatewayBearer?.kind === 'uts' ||
+      gatewayBearer?.kind === 'uts-ci' ||
+      gatewayBearer?.kind === 'uts-watch'
+    ) {
       accountKey = gatewayBearer.subject;
     } else if (gatewayBearer?.kind === 'refused') accountKey = getAnonymousUserId(ipAddress ?? '');
     else {

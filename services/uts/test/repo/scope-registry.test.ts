@@ -1,5 +1,6 @@
 import {
   KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_API_WATCH_CATALOG_SCOPE,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   KILO_API_PROFILE_READ_SCOPE,
@@ -203,7 +204,11 @@ describe('the UTS scope registry', () => {
     });
   });
 
-  it.each([KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE, KILO_API_BENCHMARK_CATALOG_SCOPE])(
+  it.each([
+    KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+    KILO_API_BENCHMARK_CATALOG_SCOPE,
+    KILO_API_WATCH_CATALOG_SCOPE,
+  ])(
     'reserves %s for the organization-bound bot mint',
     scope => {
       expect(utsScopeEntry(scope)).toMatchObject({
@@ -419,6 +424,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:auto-routing.read',
       'kilo-api:auto-routing.write',
       KILO_API_BENCHMARK_CATALOG_SCOPE,
+      KILO_API_WATCH_CATALOG_SCOPE,
       'kilo-api:cloud-agent.sessions.read',
       'kilo-api:cloud-agent.sessions.write',
       'kilo-api:credits.redeem',

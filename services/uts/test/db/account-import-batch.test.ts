@@ -336,8 +336,9 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
   }
   expect(await pending).toEqual({ status: 503, retryAfter: '30', body: { error: 'temporarily_unavailable' } });
   expect(await present(accounts)).toEqual([first.app_user_id]);
+  // The account was never imported, so the removal records a versioned tombstone instead.
   expect(await subjects.syncCredentialRemoval({ environment, workload, request: removal }))
-    .toMatchObject({ outcome: 'applied' });
+    .toMatchObject({ outcome: 'no_subject' });
   expect(await subjects.authorityHold({ environment, workload, action: 'commit', request: reference })).toMatchObject({ outcome: 'committed' });
   const replay = await batch([first, { ...held, source_version: 5 }, last]);
   expect(replay).toMatchObject({ status: 200, body: { results: [

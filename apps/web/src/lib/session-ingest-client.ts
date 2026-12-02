@@ -809,7 +809,10 @@ export async function deleteSession(sessionId: string, userId: string): Promise<
       // A repeated write-write race is an upstream condition, not a workspace
       // conflict: the caller retries the same delete.
       if (parsed.data.error === SESSION_DELETE_RETRY) {
-        throw new SessionIngestUnavailableError(null);
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Session ingest delete was contended',
+        });
       }
       throw new TRPCError({ code: 'CONFLICT', message: parsed.data.error });
     }

@@ -330,6 +330,20 @@ describe('deleteSession', () => {
     expect(mockCaptureException).toHaveBeenCalled();
   });
 
+  it('maps a repeated delete race to the retryable answer', async () => {
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ success: false, error: 'session_delete_retry' }), {
+        status: 409,
+        statusText: 'Conflict',
+      })
+    );
+
+    await expect(deleteSession('ses_abc123', 'user_123')).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
   it('encodes session ID in URL', async () => {
     mockFetch.mockResolvedValue({ ok: true, status: 200 });
 

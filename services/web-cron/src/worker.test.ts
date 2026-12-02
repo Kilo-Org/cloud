@@ -72,15 +72,18 @@ describe('Web cron delivery', () => {
     { execution: 'not-started', retry: true },
     { execution: 'failed', retry: false },
     { execution: 'ambiguous', retry: false },
+    { execution: 'running', retry: false },
     { execution: null, retry: false },
-  ])('only requeues certified pre-execution failures ($execution)', async row => {
+    { execution: 'fetch-rejected', retry: true },
+  ])('retries transport loss or certified pre-execution refusals ($execution)', async row => {
     const fetch = vi.fn<typeof globalThis.fetch>();
-    if (row.execution === null) fetch.mockRejectedValue(new Error('fixture connection loss'));
-    else {
+    if (row.execution === 'fetch-rejected') {
+      fetch.mockRejectedValue(new Error('fixture connection loss'));
+    } else {
       fetch.mockResolvedValue(
         new Response(null, {
           status: 503,
-          headers: { [WEB_CRON_EXECUTION_HEADER]: row.execution },
+          headers: row.execution === null ? {} : { [WEB_CRON_EXECUTION_HEADER]: row.execution },
         })
       );
     }

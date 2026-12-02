@@ -79,7 +79,7 @@ async function deliver(message: Message<unknown>, env: Env, ctx: ExecutionContex
     });
   } catch {
     console.error(JSON.stringify({ event: 'web_cron_delivery_ambiguous', job, scheduledAt }));
-    message.ack();
+    message.retry();
     return;
   }
 

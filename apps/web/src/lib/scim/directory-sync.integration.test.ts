@@ -106,7 +106,6 @@ import {
   upsertDirectorySubOrganization,
   upsertDirectoryUser,
 } from './directory-sync';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 // WorkOS identifiers, shaped like the real ones from a directory-sync payload.
 let suffix: string;
@@ -799,18 +798,9 @@ describe('upsertDirectorySubOrganization', () => {
     expect(child.name).toBe(`kilo-admins-${suffix}`);
   });
 
-  test('refuses to rebind a group away from an enrolled directory root', async () => {
+  test('refuses to rebind a group under an enrolled directory root', async () => {
     const rootId = await seedOrganizationWithDomain(`held-${suffix}.test`);
     const childId = await seedSubOrganization();
-    const otherDirectoryId = `directory_rebind_${suffix}`;
-    trackOrganization(
-      (
-        await upsertDirectoryOrganization(otherDirectoryId, {
-          workOSOrganizationId: `org_rebind_${suffix}`,
-          name: 'Other directory',
-        })
-      ).id
-    );
     const previous = process.env;
     process.env = { ...previous, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on' };
     try {
@@ -822,8 +812,8 @@ describe('upsertDirectorySubOrganization', () => {
       });
       const response = await putSubOrganization(
         directoryRequest({
-          directoryId: otherDirectoryId,
-          directoryIdpId,
+          directoryId,
+          directoryIdpId: `idp_rebind_${suffix}`,
           name: 'Moved group',
         }),
         { params: Promise.resolve({ directoryGroupId }) }
@@ -834,6 +824,7 @@ describe('upsertDirectorySubOrganization', () => {
       });
       const [child] = await db.select().from(organizations).where(eq(organizations.id, childId));
       expect(child.parent_organization_id).toBe(rootId);
+      expect(child.directory_idp_id).toBe(directoryIdpId);
     } finally {
       process.env = previous;
       await db

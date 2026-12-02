@@ -322,6 +322,12 @@ export const gitlabRouter = createTRPCRouter({
         errorCount: webhookSyncResult.errors.length,
       });
     } catch (webhookError) {
+      updatedWebhooks = Object.fromEntries(
+        Object.entries(configuredWebhooks).map(([id, hook]) => [
+          id,
+          { ...hook, signing_key_version: undefined },
+        ])
+      );
       // Re-sync failure MUST NOT lose the new secret: persist it
       // anyway so the operator can recover via manual reconfiguration.
       logExceptInTest('[gitlab.regenerateWebhookSecret] Webhook re-sync failed', {

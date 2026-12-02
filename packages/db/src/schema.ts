@@ -6780,8 +6780,15 @@ export const cloud_agent_code_reviews = pgTable(
       .$onUpdateFn(() => sql`now()`),
   },
   table => [
-    uniqueIndex('UQ_cloud_agent_code_reviews_webhook_integration_repo_pr_sha')
-      .on(table.platform_integration_id, table.repo_full_name, table.pr_number, table.head_sha)
+    uniqueIndex('UQ_code_reviews_webhook_integration_repo_pr_sha_identity')
+      .on(
+        table.platform_integration_id,
+        table.repo_full_name,
+        table.pr_number,
+        table.head_sha,
+        sql`(CASE WHEN ${table.platform} = 'gitlab' THEN COALESCE(${table.provider_repository_id}, '') ELSE '' END)`
+      )
+      .concurrently()
       .where(sql`${table.manual_config} IS NULL`),
     uniqueIndex('UQ_cloud_agent_code_reviews_active_provider_publisher').on(
       table.platform_integration_id,

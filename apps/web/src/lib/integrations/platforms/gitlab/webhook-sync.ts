@@ -8,7 +8,10 @@ import {
   GitLabAuthenticationError,
   GitLabWebhookPermissionError,
 } from './adapter';
-import { deriveGitLabProjectWebhookToken } from './project-webhook-auth';
+import {
+  deriveGitLabProjectWebhookToken,
+  readGitLabProjectWebhookSigningKey,
+} from './project-webhook-auth';
 
 const DEFAULT_GITLAB_URL = 'https://gitlab.com';
 
@@ -32,7 +35,7 @@ export type ConfiguredWebhook = {
   hook_id: number;
   created_at: string;
   updated_at?: string;
-  project_bound?: boolean;
+  signing_key_version?: string;
 };
 
 export type WebhookSyncResult = {
@@ -64,8 +67,12 @@ export async function syncWebhooksForRepositories(
 
   // Retry missing hooks and upgrade recorded hooks that still use the shared token.
   // Rotation passes an empty previous selection to update every configured hook.
+  const signing =
+    webhook && selectedRepositoryIds.length > 0 ? await readGitLabProjectWebhookSigningKey() : null;
   const addedRepos = selectedRepositoryIds.filter(
-    id => !previousRepositoryIds.includes(id) || !configuredWebhooks[String(id)]?.project_bound
+    id =>
+      !previousRepositoryIds.includes(id) ||
+      configuredWebhooks[String(id)]?.signing_key_version !== signing?.version
   );
 
   const removedRepos = previousRepositoryIds.filter(id => !selectedRepositoryIds.includes(id));
@@ -79,15 +86,16 @@ export async function syncWebhooksForRepositories(
   });
 
   for (const projectId of addedRepos) {
-    if (!webhook) break;
+    if (!webhook || !signing) break;
     const webhookUrl = `${KILO_GITLAB_WEBHOOK_URL}?integration=${webhook.integrationId}&project=${projectId}`;
-    const webhookToken = deriveGitLabProjectWebhookToken(
-      webhook.secret,
-      webhook.integrationId,
-      projectId,
-      instanceUrl
-    );
     try {
+      const webhookToken = deriveGitLabProjectWebhookToken(
+        signing,
+        webhook.secret,
+        webhook.integrationId,
+        projectId,
+        instanceUrl
+      );
       const existingWebhook = await findKiloWebhook(
         accessToken,
         projectId,
@@ -111,7 +119,7 @@ export async function syncWebhooksForRepositories(
           hook_id: updated.id,
           created_at: existingWebhook.created_at,
           updated_at: new Date().toISOString(),
-          project_bound: true,
+          signing_key_version: signing.version,
         };
 
         logExceptInTest('[syncWebhooksForRepositories] Updated existing webhook', {
@@ -131,7 +139,7 @@ export async function syncWebhooksForRepositories(
         updatedWebhooks[String(projectId)] = {
           hook_id: created.id,
           created_at: new Date().toISOString(),
-          project_bound: true,
+          signing_key_version: signing.version,
         };
 
         logExceptInTest('[syncWebhooksForRepositories] Created new webhook', {
@@ -141,8 +149,8 @@ export async function syncWebhooksForRepositories(
       }
     } catch (error) {
       const recorded = configuredWebhooks[String(projectId)];
-      if (recorded?.project_bound) {
-        updatedWebhooks[String(projectId)] = { ...recorded, project_bound: false };
+      if (recorded?.signing_key_version) {
+        updatedWebhooks[String(projectId)] = { ...recorded, signing_key_version: undefined };
       }
       let errorMessage: string;
       if (error instanceof GitLabAuthenticationError) {

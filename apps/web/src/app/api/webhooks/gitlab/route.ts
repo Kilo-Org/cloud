@@ -9,6 +9,7 @@ import {
 } from '@/lib/integrations/db/platform-integrations';
 import {
   deriveGitLabProjectWebhookToken,
+  readGitLabProjectWebhookSigningKey,
   gitLabProjectWebhookQuery,
 } from '@/lib/integrations/platforms/gitlab/project-webhook-auth';
 import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
@@ -73,6 +74,7 @@ export async function POST(request: NextRequest) {
         ? {
             ...binding.integration,
             webhook_secret: deriveGitLabProjectWebhookToken(
+              await readGitLabProjectWebhookSigningKey(),
               metadata.data.webhook_secret,
               binding.integration.id,
               binding.projectId,

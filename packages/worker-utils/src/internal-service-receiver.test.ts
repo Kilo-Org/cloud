@@ -181,10 +181,11 @@ describe('closed set', () => {
       STS_ISSUER: issuer,
       STS_RESOURCE_ORIGIN: resource,
     };
-    fetchMock.mockImplementation(async (input: string) =>
-      new Response(JSON.stringify(jwks), {
-        status: input === `${issuer}/.well-known/jwks.json` ? 200 : 404,
-      })
+    fetchMock.mockImplementation(
+      async (input: string) =>
+        new Response(JSON.stringify(jwks), {
+          status: input === `${issuer}/.well-known/jwks.json` ? 200 : 404,
+        })
     );
     const r = receiver();
     const req = request({ authorization: `Bearer ${await token({ iss: issuer })}` });

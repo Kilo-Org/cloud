@@ -99,12 +99,12 @@ function jwk(signer: number, x = THUMBPRINT): UtsPublicJwk {
 describe('BFF attribution resource scopes', () => {
   it('offers attribution only with receiver readiness and a registered origin', () => {
     expect(bffAttributionResourceScopes({}, true)).toEqual([]);
-    expect(
-      bffAttributionResourceScopes({ AI_ATTRIBUTION_UTS_RECEIVER_READY: 'on' }, false)
-    ).toEqual([]);
-    expect(
-      bffAttributionResourceScopes({ AI_ATTRIBUTION_UTS_RECEIVER_READY: 'on' }, true)
-    ).toEqual(BFF_ATTRIBUTION_RESOURCE_SCOPES);
+    expect(bffAttributionResourceScopes({ AI_ATTRIBUTION_UTS_RECEIVER_READY: 'on' }, false)).toEqual(
+      []
+    );
+    expect(bffAttributionResourceScopes({ AI_ATTRIBUTION_UTS_RECEIVER_READY: 'on' }, true)).toEqual(
+      BFF_ATTRIBUTION_RESOURCE_SCOPES
+    );
   });
 });
 

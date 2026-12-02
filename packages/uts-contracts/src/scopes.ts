@@ -516,7 +516,7 @@ export const BFF_ORG_RESOURCE_SCOPES = [
 /**
  * The attribution scopes the organization route offers only once the attribution receiver accepts
  * UTS tokens for them (`AI_ATTRIBUTION_UTS_RECEIVER_READY=on`) and the environment registers its
- * origin. Adsorptions before that fail at the mint or at the receiver.
+ * origin.
  */
 export const BFF_ATTRIBUTION_RESOURCE_SCOPES = [
   'ai-attribution:identity.read',
@@ -545,7 +545,7 @@ export function bffAttributionResourceScopes(
   runtime: Readonly<Record<string, string | undefined>>,
   environmentHasOrigin: boolean
 ): readonly (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number][] {
-  return runtime.AI_ATTRIBUTION_UTS_RECEIVER_READY === 'on' && environmentHasOrigin
+  return runtime['AI_ATTRIBUTION_UTS_RECEIVER_READY'] === 'on' && environmentHasOrigin
     ? BFF_ATTRIBUTION_RESOURCE_SCOPES
     : [];
 }

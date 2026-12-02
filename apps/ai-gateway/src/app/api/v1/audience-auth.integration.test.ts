@@ -397,6 +397,7 @@ describe('gateway models audience authentication', () => {
     for (const [client_id, mode] of [
       ['kilo-cli', 'legacy-and-uts'],
       ['kilo-mobile', 'legacy-and-uts-additive'],
+      ['kilo-web', 'legacy-and-uts-additive'],
     ]) {
       process.env.KILO_GATEWAY_BEARER_ACCEPT = mode;
       const response = await modelsRequest(await fixture.token({ ...claims, client_id }));
@@ -420,7 +421,7 @@ describe('gateway models audience authentication', () => {
       ['audience', await fixture.token({ ...claims, aud: KILO_API_AUDIENCE }), 403],
       ['scope', await fixture.token({ ...claims, scope: 'kilo-api:profile.read' }), 403],
       ['environment', await fixture.token({ ...claims, env: 'staging' }), 401],
-      ['client', await fixture.token({ ...claims, client_id: 'kilo-web' }), 403],
+      ['client', await fixture.token({ ...claims, client_id: 'fixture-disallowed-client' }), 403],
       ['expired', await fixture.token({ ...claims, iat: 1, exp: 2 }), 401],
       ['STS', await fixture.token({ ...claims, iss: 'https://sts.test' }), 401],
       ['actor', await fixture.token({ ...claims, act: { sub: 'service:fixture' } }), 403],
@@ -445,8 +446,8 @@ describe('gateway models audience authentication', () => {
     }
     const wrongOrg = await modelsRequest(await fixture.token(claims), crypto.randomUUID());
     expect(wrongOrg.status).toBe(403);
-    expect(getEnhancedOpenRouterModels).toHaveBeenCalledTimes(2);
-    expect(getDirectByokModelsForUser).toHaveBeenCalledTimes(2);
+    expect(getEnhancedOpenRouterModels).toHaveBeenCalledTimes(3);
+    expect(getDirectByokModelsForUser).toHaveBeenCalledTimes(3);
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 

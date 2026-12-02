@@ -20,6 +20,7 @@ import {
   guidedLegacyIntent,
   guidedMigrationEnvironment,
   guidedPagePath,
+  guidedRefusalPath,
   MOVE_ACCOUNT_PATH,
 } from '@/lib/auth/guided-migration-config';
 import { completeGuidedEnrollment } from '@/lib/auth/guided-enrollment';
@@ -71,7 +72,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const { account } = facts;
     const provider = account.provider;
     if (provider === 'fake-login' || (await isEmailBlacklisted(account.google_user_email))) {
-      return refused();
+      return refused(guidedRefusalPath('another-method', intent.flow));
     }
 
     if (intent.kind === 'previous') {
@@ -84,14 +85,14 @@ export async function POST(request: NextRequest): Promise<Response> {
         isBlockedAccount(user) ||
         (authority.user_id !== null && authority.user_id !== user.id)
       ) {
-        return refused(`${MOVE_ACCOUNT_PATH}?result=another-method`);
+        return refused(guidedRefusalPath('another-method', intent.flow));
       }
       const workos =
         provider === 'workos'
           ? await verifyGuidedWorkosAccount(user, facts.guidedWorkosProfile)
           : undefined;
       if (provider === 'workos' && !workos)
-        return refused(`${MOVE_ACCOUNT_PATH}?result=company-help`);
+        return refused(guidedRefusalPath('company-help', intent.flow));
       if (!(await consumeBrowserContinuation(receipt, authority, 'legacy_sign_in', null)))
         return refused();
       const cookie = await guidedPreviousProofCookie(

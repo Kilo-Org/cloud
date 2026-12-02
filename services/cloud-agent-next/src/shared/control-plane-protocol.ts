@@ -194,6 +194,7 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'invalid_configuration',
   'network_secret_configuration_invalid',
   'sandbox_create_failed',
+  'sandbox_unreachable',
   'runtime_artifact_unauthorized',
   'runtime_artifact_invalid',
   'runtime_cli_probe_failed',
@@ -955,6 +956,11 @@ export const controlPlaneRouteUpdateSchema = z.discriminatedUnion('state', [
   controlPlaneRouteReconnectingSchema,
   controlPlaneRouteFailedSchema,
   controlPlaneRouteLostSchema,
+]);
+
+export const controlPlaneRouteNotificationSchema = z.union([
+  controlPlaneRouteUpdateSchema,
+  z.strictObject({ state: z.literal('workspace-preparation-settled') }),
 ]);
 
 export const controlPlaneEventSchema = z
@@ -1898,6 +1904,7 @@ export type ControlPlanePromptTurn = z.infer<typeof controlPlanePromptTurnSchema
 export type ControlPlanePromptPayload = z.infer<typeof controlPlanePromptPayloadSchema>;
 export type ControlPlaneRouteView = z.infer<typeof controlPlaneRouteViewSchema>;
 export type ControlPlaneRouteUpdate = z.infer<typeof controlPlaneRouteUpdateSchema>;
+export type ControlPlaneRouteNotification = z.infer<typeof controlPlaneRouteNotificationSchema>;
 export type ControlPlaneEvent = z.infer<typeof controlPlaneEventSchema>;
 export type ControlPlaneEventsNotification = z.infer<typeof controlPlaneEventsNotificationSchema>;
 export type ControlPlaneOutcome = z.infer<typeof controlPlaneOutcomeSchema>;

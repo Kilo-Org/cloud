@@ -61,39 +61,73 @@ export async function recordEnkryptCalls(
   }
 }
 
+export type EnkryptCallRecorder = {
+  /** Counts one call in `minute`; resolves once the write that includes it settled. */
+  add(minute: number): Promise<void>;
+};
+
+/**
+ * Writes the calls of all requests of this instance as they start, so other instances see them
+ * within about one write rather than after the request that made them. A gateway instance in
+ * `sfo1` writes to the Redis primary in `fra1`, so at most one write is in flight: calls that
+ * start meanwhile, or in the same tick, are batched into the next one. No request waits for it.
+ */
+export function createEnkryptCallRecorder(
+  store?: EnkryptCallCountStore,
+  limiter: Pick<EnkryptCallRateLimiter, 'recorded'> = enkryptCallRateLimiter
+): EnkryptCallRecorder {
+  let pending = new Map<number, number>();
+  let next: Promise<void> | null = null;
+  let previous: Promise<void> = Promise.resolve();
+
+  const write = async () => {
+    const calls = pending;
+    pending = new Map();
+    next = null;
+    if (await recordEnkryptCalls(calls, store)) limiter.recorded(calls);
+  };
+
+  return {
+    add(minute) {
+      pending.set(minute, (pending.get(minute) ?? 0) + 1);
+      if (!next) {
+        // Never rejects, so a failed write cannot stop the writes after it.
+        next = previous.then(write).catch(() => {});
+        previous = next;
+      }
+      return next;
+    },
+  };
+}
+
 export type EnkryptCallCounter = {
   /** `fetch` that counts each request it starts in the minute it starts in. */
   fetch: typeof fetch;
   /**
-   * Writes the calls counted since the last flush; pass it to `after()` once the guardrail made
-   * its last call. A gateway request in `sfo1` writes to the Redis primary in `fra1`, so the
-   * counts of a request are written together, after its calls rather than before each one.
+   * Resolves once the counts of the calls started so far are written or failed to be; pass it to
+   * `after()` once the guardrail made its last call, so the function lives until they are.
    */
-  flush: () => Promise<void>;
+  written: () => Promise<void>;
 };
 
 export function countEnkryptCalls(
   baseFetch: typeof fetch = fetch,
-  store?: EnkryptCallCountStore,
-  limiter: Pick<EnkryptCallRateLimiter, 'recorded'> = enkryptCallRateLimiter
+  recorder: EnkryptCallRecorder = enkryptCallRecorder
 ): EnkryptCallCounter {
-  let pending = new Map<number, number>();
+  const writes = new Set<Promise<void>>();
   return {
     fetch: (input, init) => {
-      const minute = enkryptCallMinute(Date.now());
-      pending.set(minute, (pending.get(minute) ?? 0) + 1);
+      writes.add(recorder.add(enkryptCallMinute(Date.now())));
       return baseFetch(input, init);
     },
-    flush: async () => {
-      const calls = pending;
-      pending = new Map();
-      if (await recordEnkryptCalls(calls, store)) limiter.recorded(calls);
+    written: async () => {
+      await Promise.all(writes);
     },
   };
 }
 
 /** How old the shared count a rate limit decision is based on may get. */
-export const ENKRYPT_CALL_RATE_REFRESH_MS = 5_000;
+export const ENKRYPT_CALL_RATE_REFRESH_MS = 1_000;
 
 export type EnkryptCallRateStore = {
   get(key: string): Promise<unknown>;
@@ -113,13 +147,13 @@ export type EnkryptCallRateLimiter = {
  * A coarse limit on the Enkrypt calls of all gateway instances together, per minute bucket.
  *
  * The estimate of the current minute's calls is the shared count of that minute, which the call
- * counter writes, plus the calls this instance admitted that the count does not include yet: those
+ * recorder writes, plus the calls this instance admitted that the count does not include yet: those
  * whose counts were not known to be written when the read started. The shared count
  * is read from the closest Redis replica, in the background at most every
  * `ENKRYPT_CALL_RATE_REFRESH_MS`, so a decision never waits for Redis and never crosses the
- * Atlantic. The estimate trails: other instances' calls appear once their requests flushed their
- * counts and the read after that refreshed it, and a new minute starts from this instance's calls
- * alone. A write of this instance that the replica does not show yet is missed until the next
+ * Atlantic. The estimate trails: other instances' calls appear once their recorder wrote them,
+ * usually within a write's round trip, and the next read picked that up. A new minute starts from
+ * this instance's calls alone. A write of this instance that the replica does not show yet is missed until the next
  * read, and one in flight during the read may be counted twice. A failed read keeps the last
  * count, so a Redis outage never stops calls.
  */
@@ -206,6 +240,9 @@ export function createEnkryptCallRateLimiter(
 
 /** The rate limiter shared by the guardrails of this instance. */
 export const enkryptCallRateLimiter = createEnkryptCallRateLimiter();
+
+/** The call recorder shared by the guardrails of this instance. */
+export const enkryptCallRecorder = createEnkryptCallRecorder();
 
 export type EnkryptCallCounts = {
   /** Start of each minute bucket, oldest first, as epoch milliseconds. */

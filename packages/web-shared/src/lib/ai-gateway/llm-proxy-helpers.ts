@@ -606,6 +606,20 @@ export function chatGptReconnectResponse(message: string) {
 }
 
 /**
+ * Returned when the caller's BYOK key or ChatGPT connection exists but the KMS service could not
+ * decrypt it, or could not seal a refreshed ChatGPT token, such as during an outage. The request
+ * was refused before any upstream call, and it must not be served on Kilo credits instead.
+ */
+export function credentialUnreadableResponse(credential: 'byok' | 'chatgpt') {
+  const subject = credential === 'byok' ? 'Your BYOK API key' : 'Your ChatGPT connection';
+  const error = `${subject} could not be accessed because Kilo's credential encryption service is unavailable. Please try again in a few minutes, and contact support if this persists.`;
+  return NextResponse.json(
+    { error, error_type: ProxyErrorType.temporarily_unavailable, message: error },
+    { status: 503, headers: { 'Retry-After': '30' } }
+  );
+}
+
+/**
  * Returned when the owner's Claude billing connection cannot bill. The request
  * was refused before any upstream call, and it must not be served on another
  * payer's allowance. Each caller-supplied message owns its complete text,

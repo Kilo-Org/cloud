@@ -1,5 +1,9 @@
 import jwt from 'jsonwebtoken';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
+import {
+  RuntimeAuthorizationExpiredError,
+  RuntimeAuthorizationRevokedError,
+} from '@kilocode/worker-utils/runtime-authorization';
 import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -17,15 +21,105 @@ import {
   type RuntimeProxyGrant,
 } from './runtime-credential-proxy.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
+import type { ScopeGrantView } from './control-plane/sandbox/scope-view.js';
+import type { AllocationView } from './control-plane/sandbox/allocation.js';
+import type { ControlPlaneRouteView } from './shared/control-plane-protocol.js';
 import {
   logRuntimeProxyRequestFailed,
   type RuntimeProxyRejectionStage,
 } from './runtime-credential-proxy-diagnostics.js';
 
+export type RuntimeProxyAuthorizationDenial = {
+  type: 'denied';
+  reason: 'revoked' | 'expired';
+};
+
+export type RuntimeProxyGrantIssuance = string | RuntimeProxyAuthorizationDenial | null;
+
+export type RuntimeProxyCredential = {
+  token: string;
+  organizationId?: string;
+  runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
+  scopeView?: ScopeGrantView;
+};
+
+export type RuntimeProxyGrantResolution =
+  | RuntimeProxyCredential
+  | RuntimeProxyAuthorizationDenial
+  | null;
+
+export function runtimeProxyAuthorizationDenial(
+  error: unknown
+): RuntimeProxyAuthorizationDenial | null {
+  if (error instanceof RuntimeAuthorizationRevokedError)
+    return { type: 'denied', reason: 'revoked' };
+  if (error instanceof RuntimeAuthorizationExpiredError)
+    return { type: 'denied', reason: 'expired' };
+  return null;
+}
+
 type Storage = {
   get<T = unknown>(key: string): Promise<T | undefined>;
   put(key: string, value: unknown): Promise<void>;
 };
+
+export async function confirmRuntimeProxyAuthorizationDenial(input: {
+  env: CloudAgentNextSecretsEnv;
+  ctx?: SecretsExecutionContext;
+  storage: Pick<Storage, 'get'>;
+  handle: string;
+  denial: RuntimeProxyAuthorizationDenial;
+  admittedSandboxId: string | undefined;
+  metadata: () => Promise<SessionMetadata | null>;
+  authorization: () => Promise<Pick<RuntimeAuthorization, 'id'> | null>;
+  allocation: (sandboxId: string) => Promise<AllocationView | null>;
+  route: (sandboxId: string) => Promise<ControlPlaneRouteView['state']>;
+}): Promise<RuntimeProxyAuthorizationDenial | null> {
+  const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx);
+  if (secret.length === 0) throw new Error('Runtime proxy signing secret is empty');
+  const claims = verifyRuntimeCredentialProxyHandleWithSecret(secret, input.handle);
+  if (!claims) return null;
+
+  const sandboxId = (await input.metadata())?.workspace?.sandboxId;
+  if (!sandboxId || sandboxId !== input.admittedSandboxId) return null;
+  const allocation = await input.allocation(sandboxId);
+  if (!allocation || (allocation.kind !== 'connected' && allocation.kind !== 'disconnected')) {
+    return null;
+  }
+  const { allocationId, connectionId, providerRef, wrapperId } = allocation;
+  if (
+    allocationId === null ||
+    connectionId === null ||
+    providerRef === null ||
+    wrapperId === null
+  ) {
+    return null;
+  }
+  if ((await input.route(sandboxId)) === 'unknown') return null;
+
+  const [latestMetadata, authorization, storedGrant] = await Promise.all([
+    input.metadata(),
+    input.authorization(),
+    input.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY),
+  ]);
+  const parsed = runtimeProxyGrantSchema.safeParse(storedGrant);
+  if (!parsed.success || latestMetadata?.workspace?.sandboxId !== sandboxId) return null;
+  const grant = parsed.data;
+  if (
+    grant.plane !== 'control' ||
+    !sameRuntimeProxyControlBinding(grant, {
+      allocationId,
+      providerInstanceId: providerRef,
+      wrapperInstanceId: wrapperId,
+    }) ||
+    !matchesRuntimeProxyGrantHandle(grant, claims) ||
+    authorization?.id !== grant.authorizationId ||
+    Date.now() >= claims.exp * 1000
+  ) {
+    return null;
+  }
+  return input.denial;
+}
 
 const RUNTIME_PROXY_LEASE_MS = 24 * 60 * 60_000;
 
@@ -160,11 +254,7 @@ export async function resolvePersistedRuntimeProxyCredential(input: {
   fence: () => Promise<RuntimeProxyFence | null>;
   token: (secret: string, beforeRenew: () => Promise<boolean>) => Promise<string | null>;
   now?: number;
-}): Promise<{
-  token: string;
-  organizationId?: string;
-  runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-} | null> {
+}): Promise<RuntimeProxyCredential | null> {
   const now = input.now ?? Date.now();
   // Resolve the signing secret before the fence: Secrets Store can yield to external I/O.
   const secret = await readCloudAgentNextSecret(input.env, 'NEXTAUTH_SECRET', input.ctx).catch(

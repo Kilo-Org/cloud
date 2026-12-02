@@ -21,6 +21,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 import { Skeleton } from '@/components/ui/skeleton';
 import type { SessionCommit } from '@kilocode/cloud-agent-sdk';
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { useCloudAgent, useManager } from './CloudAgentProvider';
 import { useWorktreeChatCreation, useWorktreeChatTabs } from './CloudSidebarLayout';
 import { MobileSidebarToggle } from './MobileSidebarToggle';
@@ -2135,6 +2136,10 @@ export default function CloudChatPage({
                                   }
                                   onStop={handleStopExecution}
                                   canInterrupt={canInterrupt}
+                                  canRetryStop={
+                                    canInterrupt &&
+                                    statusIndicator?.message === WORKSPACE_STOP_RETRY_MESSAGE
+                                  }
                                   conversationKey={sessionIdFromParams ?? 'new'}
                                   disabled={
                                     !canSend ||

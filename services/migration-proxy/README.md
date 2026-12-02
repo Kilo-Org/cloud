@@ -94,12 +94,18 @@ the deployed container `instance` name, neither of which workerd implements.
 | `MIGRATION_SESSION_SAMPLE_MINUTES` | `60` | `0` (required in direct mode) |
 | `MIGRATION_DB_TARGET` | the direct host, `<host>:5432/postgres` (set by setup) | `db.xrcpuwfztrhiazsslhuu.supabase.co:5432/postgres` |
 | `MIGRATION_PROXY_GITHUB_APP_ID`, `..._INSTALLATION_ID`, `MIGRATION_REVIEW_BASELINE_SHA` | set by setup | set by setup |
+| `MIGRATION_PROXY_GITHUB_RELAY_MINT` | not supported | unset (direct mint); `staging` uses the relay for minting |
 | `MIGRATION_PROXY_LOCAL` | unset | unset (only the local fixture sets `"1"`) |
 
 Until setup fills the empty values, every request answers `config_invalid`. The bundle
 (`/workloads/migration-proxy`) holds `MIGRATION_PROXY_DB_PASSWORD` and
 `MIGRATION_PROXY_GITHUB_APP_KEY`; production's password is the `kilo_migration_proxy` one, never
 `postgres`'s. The password reaches the container only in the `/apply` body.
+
+The mint opt-in requires the pinned staging App and installation and the read relay URL. It
+uses a separate staging STS scope from the read and proof routes. A refusal makes GitHub
+unavailable for that attempt; it does not fall back to a direct mint. See the GitHub relay
+README for the rollout and rollback order.
 
 ## GitHub mint proof (not wired to the Worker)
 

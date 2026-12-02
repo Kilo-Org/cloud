@@ -9,7 +9,6 @@ import { load } from 'js-yaml';
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
 const workflowPath = '.github/workflows/kilo-mcp-catalog.yml';
-const testPath = 'scripts/kilo-mcp-catalog.test.mjs';
 const prJobName = 'catalog-pr';
 const prepareJobName = 'catalog-prepare';
 const mergeJobName = 'catalog-merge';
@@ -111,7 +110,6 @@ const kiloInstallCommand = [
   'exit 1',
   '',
 ].join('\n');
-const mintCommand = 'api/internal/mcp-catalog/token';
 const mergeGate = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const verifierGate = `\${{ !cancelled() && ${mergeGate} }}`;
 const forkCondition = 'github.event.pull_request.head.repo.id != github.event.repository.id';
@@ -306,16 +304,11 @@ function detectionPattern(step, jobName) {
 }
 
 /**
- * Compiles the paths-filter patterns the backend uses: `**` across directories,
- * `*` within one and `prefix/!(literal/path)` for one exact exclusion.
+ * Compiles the paths-filter patterns the backend uses: `**` across directories
+ * and `*` within one.
  */
 function globToRegExp(glob) {
   const escape = text => text.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  const exclusion = /^([^*]+\/)!\(([^*()]+)\)$/.exec(glob);
-  if (exclusion) {
-    const [, prefix, excluded] = exclusion;
-    return new RegExp(`^${escape(prefix)}(?!${escape(excluded)}$).+$`);
-  }
   const escaped = escape(glob);
   // One pass: a `**` replaced first would leave a `*` behind for the single
   // star rule to eat.
@@ -656,10 +649,27 @@ function validate(workflow) {
   });
   assert.equal(
     mergeMint.env?.MCP_CATALOG_TOKEN_SECRET,
-    "${{ steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}",
-    'the legacy mint key is not used when STS is selected'
+    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' && (steps.sts.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET)) || '' }}",
+    'the selected service bearer never receives the legacy mint key'
   );
-  assert.equal(mergeMint['continue-on-error'], "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' }}");
+  assert.equal(
+    mergeMint.env.MCP_CATALOG_MINT_AUTH,
+    "${{ vars.CATALOG_MINT_SECRET_SOURCE == 'service-token' && vars.CATALOG_MINT_SECRET_SOURCE || 'legacy' }}"
+  );
+  assert.equal(mergeMint.run, 'bash scripts/ci/mcp-catalog-token.sh');
+  assert.equal(
+    mergeMint['continue-on-error'],
+    "${{ vars.CATALOG_MINT_SECRET_SOURCE != 'sts' && vars.CATALOG_MINT_SECRET_SOURCE != 'service-token' }}"
+  );
+  assert.deepEqual(mergeDump.env, {
+    KILO_API_KEY: '${{ steps.mint.outputs.token }}',
+    KILO_ORG_ID: '${{ steps.mint.outputs.organization_id }}',
+  });
+  assert.deepEqual(
+    merge.steps.filter(step => JSON.stringify(step).includes('steps.mint.outputs.')),
+    [mergeDump],
+    'only the dump receives the minted credential, not the artifact or skill steps'
+  );
   const unpack = findStep(
     merge,
     step => step.name === 'Verify and unpack catalog workspace',
@@ -928,12 +938,11 @@ test('the catalog publisher runs trusted main code with job-specific permissions
   }
 });
 
-test('the backend filter keeps database source but not the ACL review inventory', () => {
+test('the backend filter covers database source', () => {
   const patterns = webTestFilterPaths().map(globToRegExp);
   const matches = path => patterns.some(pattern => pattern.test(path));
   assert.equal(matches('packages/db/src/index.ts'), true);
-  assert.equal(matches('packages/db/src/subdir/browser-acl-inventory.tsv'), true);
-  assert.equal(matches('packages/db/src/browser-acl-inventory.tsv'), false);
+  assert.equal(matches('packages/db/src/migrations/0392_restrict_web_browser_readers.sql'), true);
 });
 
 test('change detection covers every workspace a catalog source reads', () => {

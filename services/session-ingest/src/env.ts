@@ -27,7 +27,8 @@ export type Env = Omit<
    * `legacy-and-sts`, `sts-only` or `disabled`.
    */
   SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT?: string;
-  /** The STS environment whose tokens that route accepts; read only in an STS mode. */
+  SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
+  /** The STS environment for the service credential; read only in an STS mode. */
   STS_ENVIRONMENT?: string;
   SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT?: string;
   STS_RESOURCE_ORIGIN?: string;

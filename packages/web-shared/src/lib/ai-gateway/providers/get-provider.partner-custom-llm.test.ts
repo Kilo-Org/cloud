@@ -295,7 +295,7 @@ describe('getProvider with a partner', () => {
       isFree: false,
       bypassAccessCheck: false,
     });
-    expect(kiloRoute.customLlmPricing).toBeUndefined();
+    expect(kiloRoute?.customLlmPricing).toBeUndefined();
     expect(decision.steps).toEqual([
       NO_CUSTOM_LLM,
       NO_DIRECT_BYOK_MODEL,
@@ -319,7 +319,7 @@ describe('getProvider with a partner', () => {
     const { result, decision } = await routeAndRecord();
 
     expect((await result.routes[0]()).provider.type).toBe('partner');
-    expect((await result.routes[1]()).provider.type).toBe('openrouter');
+    expect((await result.routes[1]())?.provider.type).toBe('openrouter');
     expect(decision.steps.at(-1)).toMatchObject({
       step: 'kilo',
       gateway: 'openrouter',
@@ -492,7 +492,7 @@ describe('getProvider skips the partner', () => {
       partnerId: MODEL,
       promptCacheKey: 'session-1',
     });
-    expect((await result.routes[1]()).onUpstreamFailure).toBeUndefined();
+    expect((await result.routes[1]())?.onUpstreamFailure).toBeUndefined();
   });
 
   test('for a request with a spend ceiling', async () => {

@@ -14,7 +14,6 @@ import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader'
 import { LIVE_LIMITS, socketTicket } from './protocol';
 import { LiveTicketError, issueTicket, mintTicket, verifyTicket } from './ticket';
 import {
-  NOTIFICATIONS_TICKET_RESOURCE,
   PRESENCE_TICKET_RESOURCE,
   isOpaqueUtsTicket,
   redeemUtsTicket,

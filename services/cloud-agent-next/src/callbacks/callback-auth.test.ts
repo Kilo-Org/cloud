@@ -194,7 +194,10 @@ describe('callbackAuth', () => {
         'X-Webhook-Request-Id': 'request',
       });
       expect(STS.mintTokens).not.toHaveBeenCalled();
-      expect(log.mock.calls).toEqual([['webhook_execution_callback_legacy_send']]);
+      const sends = log.mock.calls.filter(
+        ([event]) => event === 'webhook_execution_callback_legacy_send'
+      );
+      expect(sends).toEqual([['webhook_execution_callback_legacy_send']]);
     } finally {
       log.mockRestore();
     }

@@ -507,6 +507,7 @@ export type Env = {
   USER_BEARER_ACCEPT?: string;
   /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
   UTS_PREPARATION_READ_ACCEPT?: string;
+  UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
    * Where every runtime secret read goes: `secrets-store` (the bindings below) or `sts` (the
@@ -712,6 +713,7 @@ export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
 export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
   utsSessionReaderUserId?: string;
+  utsSoleWorktreeDeleteUserId?: string;
   env: Env;
   /**
    * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`

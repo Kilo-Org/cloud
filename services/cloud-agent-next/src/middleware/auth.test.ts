@@ -230,6 +230,7 @@ describe('UTS session-reader admission', () => {
     app.all('/trpc/*', c =>
       c.json({
         scoped: c.get('utsSessionReaderUserId'),
+        worktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
         userId: c.get('userId'),
         hasToken: c.get('authToken') !== undefined,
       })
@@ -372,5 +373,50 @@ describe('UTS session-reader admission', () => {
     }
     expect(calls).toEqual(before);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('accepts a live sole-worktree delete scope only on the enabled single POST', async () => {
+    const scope = 'cloud-agent-next:worktrees.delete-sole-session';
+    const path = '/trpc/deleteWorktree';
+    const options = {
+      path,
+      method: 'POST',
+      overrides: { UTS_SOLE_WORKTREE_DELETE_ACCEPT: 'true' },
+    };
+    const token = await mint({ scope });
+    const { response, secret } = await request(token, options);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ worktreeDeleteUserId: claims.sub, hasToken: false });
+    expect(validateKiloToken).not.toHaveBeenCalled();
+    expect(secret.get).not.toHaveBeenCalled();
+
+    for (const claims of [
+      { scope: 'cloud-agent-next:sessions.read' },
+      { scope, sid: FIXTURE_REVOKED_SESSION },
+      { scope, org: '11111111-1111-4111-8111-111111111111' },
+      { scope, client_id: 'kilo-cli' },
+    ]) {
+      expect([401, 403]).toContain((await request(await mint(claims), options)).response.status);
+    }
+    expect(validateKiloToken).not.toHaveBeenCalled();
+
+    for (const outside of [
+      { ...options, overrides: {} },
+      { ...options, method: 'GET' },
+      { ...options, path: `${path}?batch=1` },
+      { ...options, path: `${path},deleteSession?batch=1` },
+      { ...options, path: '/trpc/deleteHostedWorkspaceSession' },
+      { ...options, path: '/trpc/deleteSession' },
+    ]) {
+      expect((await request(token, outside)).response.status).toBe(401);
+    }
+
+    vi.mocked(validateKiloToken).mockResolvedValue({
+      success: true,
+      userId: 'legacy',
+      token: 'legacy',
+    });
+    const legacy = await request('legacy', options);
+    expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
   });
 });

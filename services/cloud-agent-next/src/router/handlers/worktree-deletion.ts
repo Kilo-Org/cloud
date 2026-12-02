@@ -25,7 +25,7 @@ import {
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics';
 import { withDORetry } from '../../utils/do-retry';
 import type { TRPCContext } from '../../types';
-import { protectedProcedure } from '../auth';
+import { cloudAgentSoleWorktreeDeleteProcedure } from '../auth';
 
 const ROOT_DELETION_CONCURRENCY = 8;
 const WORKTREE_IDENTITY_CONFLICT = 'worktree_identity_conflict';
@@ -501,7 +501,14 @@ export async function deleteWorktreeResources(
   }
 }
 
-export const deleteWorktree = protectedProcedure
+export const deleteWorktree = cloudAgentSoleWorktreeDeleteProcedure
   .input(DeleteWorktreeInput)
   .output(DeleteWorktreeOutput)
-  .mutation(({ input, ctx }) => deleteWorktreeResources(input, ctx));
+  .mutation(({ input, ctx }) => {
+    const scopedUserId = ctx.utsSoleWorktreeDeleteUserId;
+    if (scopedUserId === undefined) return deleteWorktreeResources(input, ctx);
+    if (input.kilocodeOrganizationId !== undefined || input.onlyIfSoleSessionId === undefined) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
+    }
+    return deleteWorktreeResources(input, { ...ctx, userId: scopedUserId });
+  });

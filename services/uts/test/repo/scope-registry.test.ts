@@ -247,6 +247,7 @@ describe('the UTS scope registry', () => {
     ['session-ingest:live.connect', ['kilo-cli', 'kilo-web'], true, 600, false],
     ['session-ingest:sessions.share', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.read', ['kilo-web'], true, 600, false],
+    ['cloud-agent-next:worktrees.delete-sole-session', ['kilo-web'], true, 600, false],
     ['user-data-export:exports.dispatch', ['kilo-web'], true, 300, false],
     ['user-data-export:exports.download', ['kilo-web'], true, 300, false],
     ['git-token-service:github-user-authorizations.disconnect', ['kilo-web'], true, 300, false],
@@ -524,7 +525,10 @@ describe('the UTS scope registry', () => {
 
 describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
-    'cloud-agent-next': ['cloud-agent-next:sessions.read'],
+    'cloud-agent-next': [
+      'cloud-agent-next:sessions.read',
+      'cloud-agent-next:worktrees.delete-sole-session',
+    ],
     'event-service': ['event-service:events.subscribe'],
     'kilo-chat': ['kilo-chat:chat.use'],
     'session-ingest': [

@@ -98,7 +98,10 @@ type AccountTokenTarget =
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
-  | { scope: 'cloud-agent-next:sessions.read'; org?: never };
+  | {
+      scope: 'cloud-agent-next:sessions.read' | 'cloud-agent-next:worktrees.delete-sole-session';
+      org?: never;
+    };
 
 export type KiloWebClient = {
   signRecoveryRequest(input: {
@@ -389,7 +392,8 @@ export function createKiloWebClient(config: {
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
         const resource =
-          target.scope === 'cloud-agent-next:sessions.read'
+          target.scope === 'cloud-agent-next:sessions.read' ||
+          target.scope === 'cloud-agent-next:worktrees.delete-sole-session'
             ? resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE)
             : target.scope === KILO_CHAT_USE_SCOPE
               ? resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE)

@@ -293,7 +293,7 @@ export type DeleteWorktreeInput = {
   onlyIfSoleSessionId?: string;
 };
 
-const deleteWorktreeOutputSchema = z.object({
+export const deleteWorktreeOutputSchema = z.object({
   success: z.literal(true),
   deletedSessionIds: z.array(z.string()),
   cleanup: z.enum(['complete', 'pending']).default('complete'),

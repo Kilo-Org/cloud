@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_memberships,
   organizations,
   user_auth_provider,
   uts_account_import_bulk_activation as activation,
@@ -589,8 +590,8 @@ it('queues unenrolled and unsettled users even after the scan label finishes', a
 });
 
 it('refuses a prepared dispatch after a nonmember organization claims the mailbox domain', async () => {
-  const restore = enableAdmission();
   const org = await createTestOrganization('Nonmember fixture', ids[1], 0);
+  const restore = enableAdmission();
   try {
     await db.insert(authorityVersions).values({
       stream: 'user',
@@ -633,6 +634,9 @@ it('refuses a prepared dispatch after a nonmember organization claims the mailbo
     restore.restore();
     await db.delete(authorityOutbox).where(eq(authorityOutbox.subject, org.id));
     await db.delete(authorityVersions).where(eq(authorityVersions.subject, org.id));
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, org.id));
     await db.delete(organizations).where(eq(organizations.id, org.id));
   }
 });
@@ -661,6 +665,9 @@ it('refuses nonempty bootstrap rosters without contacting UTS but still accepts 
     );
   } finally {
     await db.delete(authorityVersions).where(eq(authorityVersions.subject, org.id));
+    await db
+      .delete(organization_memberships)
+      .where(eq(organization_memberships.organization_id, org.id));
     await db.delete(organizations).where(eq(organizations.id, org.id));
   }
 });

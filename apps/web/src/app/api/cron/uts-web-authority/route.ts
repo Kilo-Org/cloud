@@ -10,6 +10,7 @@ import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web
 import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { lookupSso } from '@/lib/organizations/workos-authority';
+import { softDeleteUser } from '@/lib/user';
 
 export async function GET(request: Request) {
   if (
@@ -26,7 +27,7 @@ export async function GET(request: Request) {
   try {
     const [counts, holds, organizationHolds] = await Promise.all([
       drainWebAuthority({ lookupSso }),
-      drainWebAuthorityHold(),
+      drainWebAuthorityHold(undefined, softDeleteUser),
       drainWebOrganizationAuthorityHold(),
     ]);
     const publish = process.env.UTS_WEB_AUTHORITY_HEARTBEAT === 'on';

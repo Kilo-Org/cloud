@@ -38,7 +38,14 @@ import { createOrganization } from '@kilocode/web-shared/lib/organizations/organ
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { planSsoAuthorityEffect } from '@/lib/organizations/held-sso-mutation';
+import { planSsoAuthorityEffect, runHeldSsoMutation } from '@/lib/organizations/held-sso-mutation';
+
+jest.mock('@/lib/organizations/held-sso-mutation', () => ({
+  ...jest.requireActual('@/lib/organizations/held-sso-mutation'),
+  runHeldSsoMutation: jest.fn(
+    jest.requireActual('@/lib/organizations/held-sso-mutation').runHeldSsoMutation
+  ),
+}));
 
 const { mockWorkOSInstance } = jest.requireMock('@workos-inc/node') as {
   mockWorkOSInstance: {
@@ -497,6 +504,36 @@ describe('organization SSO router', () => {
       deleteOrganization.mockReset();
       getOrganizationByExternalId.mockResolvedValue(null);
       deleteOrganization.mockResolvedValue({});
+    });
+
+    test('records the admin audit after a held local-only release', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Held local SSO', 'held-local.test');
+      await db.insert(uts_web_authority_versions).values({
+        stream: 'organization',
+        subject: target.id,
+        hold_required: true,
+        source_version: 1,
+        workos_organization_id: 'org_absent',
+      });
+      const previous = process.env;
+      process.env = { ...previous, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on' };
+      try {
+        jest
+          .mocked(runHeldSsoMutation)
+          .mockImplementationOnce(input => db.transaction(input.apply));
+        await caller.organizations.sso.deleteConfig({ organizationId: target.id });
+        await expect(readSsoDomain(target.id)).resolves.toBeNull();
+        expect(deleteOrganization).not.toHaveBeenCalled();
+        await expect(readAdminActions(target.id)).resolves.toEqual([
+          expect.objectContaining({ action: 'organization.sso.config.delete' }),
+        ]);
+      } finally {
+        process.env = previous;
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, target.id));
+      }
     });
 
     test('releases the SSO domain together with the WorkOS configuration', async () => {

@@ -22,6 +22,7 @@ import {
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
 } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityReadiness } from './web-authority-readiness';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { webAuthorityEnabled, acquireWebAuthoritySenderFence } from './web-authority-outbox';
 
@@ -265,7 +266,13 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
     return request;
   });
   if (!request) return null;
-  const answer = await send(request);
+  const answer =
+    send === production
+      ? await withWebAuthorityReadiness(AbortSignal.timeout(30_000), () => send(request), {
+          stream: 'organization',
+          intentId: request.intent_id,
+        })
+      : await send(request);
   const owned = and(eq(intents.intent_id, request.intent_id), eq(intents.lease_id, leaseId));
   if (
     answer?.outcome === 'refused' &&

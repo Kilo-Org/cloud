@@ -25,6 +25,7 @@ import { scrubUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
+import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { getWorkOsClient } from '@/lib/workos';
 import type { User } from '@kilocode/db/schema';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
@@ -251,20 +252,17 @@ function getSignupIp(requestHeaders?: Headers): string | null {
 }
 
 async function checkNormalizedEmailUnique(
+  email: string,
   normalizedEmail: string,
   tx: DrizzleTransaction
 ): Promise<OptionalError<'EMAIL-ALREADY-USED'>> {
-  const [existing] = await tx
-    .select({ id: kilocode_users.id })
-    .from(kilocode_users)
-    .where(eq(kilocode_users.normalized_email, normalizedEmail))
-    .limit(1);
+  const existing = await lockAndFindConflictingPrimaryMailbox(tx, email, normalizedEmail);
 
   if (!existing) return successResult();
 
   console.warn('[auth] Signup rejected: normalized_email already in use', {
     normalized_email: normalizedEmail,
-    existing_user_id: existing.id,
+    existing_user_id: existing,
   });
 
   return failureResult('EMAIL-ALREADY-USED');
@@ -952,7 +950,11 @@ export async function createOrUpdateUser(
   let caughtError: unknown;
   try {
     txResult = await db.transaction(async tx => {
-      const dedupResult = await checkNormalizedEmailUnique(newUser.normalized_email, tx);
+      const dedupResult = await checkNormalizedEmailUnique(
+        args.google_user_email,
+        newUser.normalized_email,
+        tx
+      );
       if (!dedupResult.success) return dedupResult;
 
       if (

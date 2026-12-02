@@ -438,6 +438,42 @@ describe('control-plane file log archive', () => {
     }
   );
 
+  it.each([
+    ['spaced diagnostics', '\n\nINFO stage completed\n\n'],
+    ['file inventory', `INFO files: ${'workspace-output/source-map.json '.repeat(100)}\n`],
+  ])('uploads a large final archive within 2 seconds (%s)', async (_label, line) => {
+    const files = await fixture();
+    const sample = 'synthetic-archive-secret';
+    const last = `Authorization: Bearer ${sample}\nINFO shutdown complete\n`;
+    const count = Math.floor((1024 * 1024 - Buffer.byteLength(last)) / Buffer.byteLength(line));
+    const log = line.repeat(count) + last;
+    await writeFile(files.wrapperLogPath, log);
+    let body: Buffer | undefined;
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      environment: {},
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async (_url, init) => {
+        body = Buffer.from(await new Response(init.body).arrayBuffer());
+        return new Response(null, { status: 204 });
+      },
+    });
+    uploaders.push(uploader);
+
+    const deadlineMs = 2_000;
+    const start = performance.now();
+    await uploader.finalize(deadlineMs);
+    expect(performance.now() - start).toBeLessThan(deadlineMs);
+    if (!body) throw new Error('Expected the final archive upload');
+    const archive = await extract(body, files.root);
+    const wrapper = archive.get('kilocode-control-wrapper.log')?.toString();
+    expect(wrapper?.includes(line)).toBe(true);
+    expect(wrapper?.endsWith(last.replace(sample, '[REDACTED]'))).toBe(true);
+    expect(gunzipSync(body).includes(sample)).toBe(false);
+  });
+
   it('bounds file count and still captures an oversized wrapper log', async () => {
     const files = await fixture();
     await writeFile(

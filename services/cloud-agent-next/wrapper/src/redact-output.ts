@@ -18,8 +18,10 @@ const SECRET_PATTERNS: { pattern: RegExp; replacement: string }[] = [
   },
   {
     // Compact JWS/JWT, for example sandbox transfer grants renewed at runtime.
-    pattern: /\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,}/g,
-    replacement: REDACTED,
+    // Keep the prefix in the replacement; try only the first JWT start in each segment.
+    pattern:
+      /(?<![A-Za-z0-9_-])(?=([A-Za-z0-9_-]*?)\beyJ)\1eyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,}/g,
+    replacement: `$1${REDACTED}`,
   },
   {
     pattern: /(Authorization\s*:\s*Bearer\s+)(\S+)/gi,
@@ -30,17 +32,17 @@ const SECRET_PATTERNS: { pattern: RegExp; replacement: string }[] = [
     replacement: `$1${REDACTED}`,
   },
   {
-    pattern: /(Authorization\s*:\s*)(?!\s*(?:Bearer|Basic)\b)[^\r\n]+/gi,
+    pattern: /(Authorization\s*:)(?!\s*(?:Bearer|Basic)\b)(\s*)[^\r\n]+/gi,
+    replacement: `$1$2${REDACTED}`,
+  },
+  {
+    pattern:
+      /^([^\S\r\n\u2028\u2029]*(?=[A-Za-z0-9_-]*(?:secret|token|password|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key))[A-Za-z0-9_-]+\s*:[ \t]*)\S[^\r\n]*/gim,
     replacement: `$1${REDACTED}`,
   },
   {
     pattern:
-      /^(\s*[A-Za-z0-9_-]*(?:secret|token|password|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key)[A-Za-z0-9_-]*\s*:[ \t]*)\S[^\r\n]*/gim,
-    replacement: `$1${REDACTED}`,
-  },
-  {
-    pattern:
-      /(("|')[A-Za-z0-9_.-]*(?:secret|token|password|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key|authorization|cookie)[A-Za-z0-9_.-]*\2\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
+      /(("|')(?=[A-Za-z0-9_.-]*(?:secret|token|password|passphrase|credential|api[_-]?key|private[_-]?key|access[_-]?key|authorization|cookie))[A-Za-z0-9_.-]+\2\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi,
     replacement: `$1"${REDACTED}"`,
   },
   {
@@ -49,12 +51,14 @@ const SECRET_PATTERNS: { pattern: RegExp; replacement: string }[] = [
   },
   {
     pattern:
-      /(\\+"[A-Za-z0-9_.-]*(?:secret|token|password|passphrase|credential|key|authorization|cookie|access|refresh)[A-Za-z0-9_.-]*\\+"\s*:\s*)[^\r\n]+/gi,
+      /(?<!\\)(\\+"(?=[A-Za-z0-9_.-]*(?:secret|token|password|passphrase|credential|key|authorization|cookie|access|refresh))[A-Za-z0-9_.-]+\\+"\s*:\s*)[^\r\n]+/gi,
     replacement: `$1${REDACTED}`,
   },
   {
-    pattern: /(https?:\/\/[^\s<>"'\\?]+)\?[^\s<>"'\\]*/gi,
-    replacement: `$1?${REDACTED}`,
+    // The lookahead selects the first URL in a run without retrying from later prefixes.
+    pattern:
+      /(?<![^\s<>"'\\?])(?=([^\s<>"'\\?]*?)https?:\/\/)\1(https?:\/\/[^\s<>"'\\?]+)\?[^\s<>"'\\]*/gi,
+    replacement: `$1$2?${REDACTED}`,
   },
   {
     pattern: /(https?:\/\/)[^\s/@]+@/gi,
@@ -65,14 +69,16 @@ const SECRET_PATTERNS: { pattern: RegExp; replacement: string }[] = [
     replacement: `$1${REDACTED}`,
   },
   {
+    // Match each complete name once, including hyphens before the original word boundary.
     pattern:
-      /\b([A-Za-z0-9_-]*(?:SECRET|TOKEN|PASSWORD|PASSPHRASE|CREDENTIAL|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?KEY)[A-Za-z0-9_-]*)\s*=\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
+      /(?<![A-Za-z0-9_-])(?=[A-Za-z0-9_-]*(?:SECRET|TOKEN|PASSWORD|PASSPHRASE|CREDENTIAL|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?KEY))([A-Za-z0-9_-]+)\s*=\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
     replacement: `$1=${REDACTED}`,
   },
   {
+    // Commit to the first flag prefix in a name run. A later prefix cannot reach a different suffix.
     pattern:
-      /(--[A-Za-z0-9-]*(?:token|password|secret|key|apikey|api-key|passphrase|credential)[A-Za-z0-9-]*(?:\s+|=))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
-    replacement: `$1${REDACTED}`,
+      /(?<![A-Za-z0-9-])(?=([A-Za-z0-9-]*?)--)\1(--(?=[A-Za-z0-9-]*(?:token|password|secret|key|apikey|api-key|passphrase|credential))[A-Za-z0-9-]+(?:\s+|=))(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s\r\n]+)/gi,
+    replacement: `$1$2${REDACTED}`,
   },
   {
     // npm credential keys (`_authToken`, base64 `_auth`, `_password`) can be
@@ -85,7 +91,7 @@ const SECRET_PATTERNS: { pattern: RegExp; replacement: string }[] = [
     // curl/basic-auth shorthand carries the credential as user:password. A
     // bare `-u <name>` (for example `git push -u origin`) is not a credential.
     pattern:
-      /(^|\s)((?:-u|--user)(?:\s+|=))(?:"[^"\r\n]*:[^"\r\n]*"|'[^'\r\n]*:[^'\r\n]*'|[^\s\r\n:]+:[^\s\r\n]+)/gi,
+      /(^|\s)((?:-u|--user)(?:\s+|=))(?:"[^":\r\n]*:[^"\r\n]*"|'[^':\r\n]*:[^'\r\n]*'|[^\s\r\n:]+:[^\s\r\n]+)/gi,
     replacement: `$1$2${REDACTED}`,
   },
 ];

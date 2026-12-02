@@ -32,6 +32,12 @@ async function setup(mode = 'legacy-and-uts') {
       read: { scope: READ, requiresSession: true, org: 'forbidden' },
       write: { scope: WRITE, requiresSession: true, org: 'forbidden' },
       org: { scope: ORG, requiresSession: true, org: 'required' },
+      workflow: {
+        scope: READ,
+        requiresSession: true,
+        org: 'forbidden',
+        actorWorkloads: ['web'],
+      },
     },
     scopeRegistry: fixtureScopeRegistry({
       [READ]: { allowedClients: [FIXTURE_CLIENT] },
@@ -43,7 +49,7 @@ async function setup(mode = 'legacy-and-uts') {
   const pending: Promise<unknown>[] = [];
   const decide = async (
     token: string | null,
-    route: 'read' | 'write' | 'org' = 'read',
+    route: 'read' | 'write' | 'org' | 'workflow' = 'read',
     overrides: Partial<UserBearerEnv> = {},
     requestOrg?: string
   ) => {
@@ -271,6 +277,20 @@ describe('a UTS user token', () => {
     expect(refused.headers.get('www-authenticate')).toBe(
       `Bearer error="insufficient_scope", scope="${READ}", resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"`
     );
+  });
+
+  it('admits one delegation hop only on a route that names the actor workload', async () => {
+    const { fixture, decide } = await setup();
+    const admitted = await decide(await read(fixture, { act: { sub: 'web' } }), 'workflow');
+    expect(admitted.kind).toBe('uts');
+    const otherWorkload = await refusal(
+      decide(await read(fixture, { act: { sub: 'kilo-bot' } }), 'workflow')
+    );
+    expect([otherWorkload.status, otherWorkload.reason]).toEqual([403, 'delegation']);
+    const twoHops = await refusal(
+      decide(await read(fixture, { act: { sub: 'web', act: { sub: 'other' } } }), 'workflow')
+    );
+    expect([twoHops.status, twoHops.reason]).toEqual([403, 'delegation']);
   });
 
   it('refuses a token that outlives the scope registry lifetime', async () => {

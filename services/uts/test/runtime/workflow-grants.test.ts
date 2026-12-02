@@ -196,7 +196,6 @@ describe('POST /account/workflow-grants', () => {
       UTS_WORKFLOW_GRANTS_PATH,
       deps
     );
-    if (response === null) throw new Error('the path is not served');
     return response;
   }
 
@@ -234,7 +233,7 @@ describe('POST /account/workflow-grants', () => {
       UTS_WORKFLOW_GRANTS_PATH,
       grantDeps()
     );
-    expect(unasserted?.status).toBe(401);
+    expect(unasserted.status).toBe(401);
   });
 
   it('answers the statement refusals', async () => {
@@ -258,8 +257,8 @@ describe('POST /internal/workflow-tokens', () => {
       mintRequest({ grant_id: crypto.randomUUID(), scope: SCOPE }, await stsToken(WORKLOAD)),
       tokenDeps({ grants: store.access })
     );
-    expect(response?.status).toBe(200);
-    const body = (await response?.json()) as Record<string, unknown>;
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
     expect(body).toMatchObject({
       token_type: 'Bearer',
       expires_in: 300,
@@ -292,29 +291,29 @@ describe('POST /internal/workflow-tokens', () => {
 
   it('refuses a missing token, another scope and a workload without a policy', async () => {
     const deps = tokenDeps({ sign: unexpectedSigner });
-    expect((await handleWorkflowTokenRequest(mintRequest({}, null), deps))?.status).toBe(401);
+    expect((await handleWorkflowTokenRequest(mintRequest({}, null), deps)).status).toBe(401);
     expect(
       (await handleWorkflowTokenRequest(mintRequest({}, await stsToken(WORKLOAD, 'uts:authority')), deps))
-        ?.status
+        .status
     ).toBe(403);
     const otherWorkload = await handleWorkflowTokenRequest(
       mintRequest({ grant_id: crypto.randomUUID(), scope: SCOPE }, await stsToken('security-auto-analysis')),
       deps
     );
-    expect(otherWorkload?.status).toBe(400);
+    expect(otherWorkload.status).toBe(400);
   });
 
   it('refuses a bad body and a scope the caller policy does not grant', async () => {
     const token = await stsToken(WORKLOAD);
     expect(
       (await handleWorkflowTokenRequest(mintRequest({ grant_id: 'not-a-uuid' }, token), tokenDeps()))
-        ?.status
+        .status
     ).toBe(400);
     expect(
       (await handleWorkflowTokenRequest(
         mintRequest({ grant_id: crypto.randomUUID(), scope: 'kilo-gateway:inference' }, token),
         tokenDeps()
-      ))?.status
+      )).status
     ).toBe(400);
   });
 
@@ -335,7 +334,7 @@ describe('POST /internal/workflow-tokens', () => {
         mintRequest({ grant_id: crypto.randomUUID(), scope: SCOPE }, await stsToken(WORKLOAD)),
         deps
       );
-      expect(response?.status).toBe(status);
+      expect(response.status).toBe(status);
     }
   });
 });

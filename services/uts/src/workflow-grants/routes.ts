@@ -154,8 +154,7 @@ export async function handleWorkflowGrantRequest(
   request: Request,
   pathname: string,
   deps: WorkflowGrantDeps
-): Promise<Response | null> {
-  if (pathname !== '/account/workflow-grants') return null;
+): Promise<Response> {
   if (request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
   }
@@ -197,7 +196,7 @@ export async function handleWorkflowGrantRequest(
 export async function handleWorkflowTokenRequest(
   request: Request,
   deps: WorkflowTokenDeps
-): Promise<Response | null> {
+): Promise<Response> {
   const off = policiesOff(deps.policies);
   if (off !== null) return off;
   if (request.method !== 'POST') {

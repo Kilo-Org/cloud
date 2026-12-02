@@ -29,6 +29,16 @@ export const STS_SECURE_PROXY_FORWARD = {
   scope: 'ai-gateway-secure-proxy:request.forward',
 } as const;
 
+export const STS_BYOK_KMS_CREATE = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.create',
+} as const;
+
+export const STS_BYOK_KMS_DECRYPT = {
+  audience: 'byok-kms',
+  scope: 'byok-kms:envelope.decrypt',
+} as const;
+
 /** A publisher (the AI Gateway or the web app) sends usage to Usage Ingest's publisher routes. */
 export const STS_USAGE_PUBLISH = {
   audience: 'usage-ingest',
@@ -397,6 +407,11 @@ export const STS_SESSION_INGEST_SESSION_RENAME_NOTIFY = {
   scope: 'session-ingest:session-rename.notify',
 } as const;
 
+export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:security-analysis.result.read',
+} as const;
+
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 
 /**
@@ -714,6 +729,13 @@ export const STS_WEB_MCP_CATALOG_TOKEN_MINT = {
   scope: 'web:mcp-catalog-token.mint',
 } as const;
 
+export const STS_WEB_MODELS_HEALTH_READ = {
+  audience: 'web',
+  scope: 'web:models-health.read',
+} as const;
+
+export const MODELS_HEALTH_OUTCOME_HEADER = 'x-kilo-models-health-outcome';
+
 /** Lets Bouncer Watch request its own short-lived CLI credential from the web app. */
 export const STS_WEB_WATCH_BOT_TOKEN_MINT = {
   audience: 'web',
@@ -727,8 +749,7 @@ export const STS_WEB_BENCHMARK_BOT_TOKEN_MINT = {
 } as const;
 
 /**
- * Kilo-Org/kilocode's watch-opencode-releases job asks the community contributions dashboard to
- * sync a new upstream opencode release (`POST /api/opencode/sync`).
+ * The OpenCode release watcher is retired. `opencode.sync` remains registered but ungranted.
  */
 export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
   audience: 'community-contributions-dashboard',
@@ -823,6 +844,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope,
       STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
       STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
+      STS_WEB_MODELS_HEALTH_READ.scope,
       STS_WEB_WATCH_BOT_TOKEN_MINT.scope,
       STS_WEB_BENCHMARK_BOT_TOKEN_MINT.scope,
     ],
@@ -846,6 +868,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },
+  [STS_BYOK_KMS_CREATE.audience]: {
+    scopes: [STS_BYOK_KMS_CREATE.scope, STS_BYOK_KMS_DECRYPT.scope],
+  },
   o11y: {
     scopes: [
       STS_O11Y_API_METRICS_WRITE.scope,
@@ -903,6 +928,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
       STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
+      STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ.scope,
     ],
   },
   'model-eval-ingest': {

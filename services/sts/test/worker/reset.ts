@@ -70,6 +70,8 @@ export async function resetTokenKeySetObject(stub: DurableObjectStub): Promise<v
   await runInDurableObject(stub, async (_instance, state) => {
     const documents = await state.storage.list({ prefix: 'token-key-set:' });
     await state.storage.delete([...documents.keys()]);
+    const snapshotKeys = await state.storage.list({ prefix: 'snapshot-signing-key:' });
+    await state.storage.delete([...snapshotKeys.keys()]);
     await state.storage.deleteAlarm();
   });
   await runInDurableObject(stub, (_instance, state) => state.abort('test reset')).catch(

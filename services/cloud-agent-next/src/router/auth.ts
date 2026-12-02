@@ -19,6 +19,7 @@ import {
   logStsRefusal,
   verifyServiceToken,
 } from '../internal-service-auth.js';
+import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 
 export const t = initTRPC.context<TRPCContext>().create({
   errorFormatter({ shape, error }) {
@@ -40,7 +41,13 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-function customerProcedure(utsPath?: 'getPreparationAttempts') {
+type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' | 'deleteWorktree';
+
+function utsIdentityFor(path: string, customerPath?: string): boolean {
+  return customerPath === path || kiloApiWriteSessionKey(path) !== undefined;
+}
+
+function customerProcedure(utsPath?: UtsCustomerPath) {
   return t.procedure.use(({ ctx, next, path }) => {
     if (ctx.cloudAgentAuthority) {
       throw new TRPCError({
@@ -48,7 +55,17 @@ function customerProcedure(utsPath?: 'getPreparationAttempts') {
         message: 'Cloud Agent authority only permits preparation',
       });
     }
-    if (!(path === utsPath && ctx.utsSessionReaderUserId) && (!ctx.userId || !ctx.authToken)) {
+    const scopedUserId =
+      path === utsPath
+        ? utsPath === 'deleteWorktree'
+          ? ctx.utsSoleWorktreeDeleteUserId
+          : utsPath === 'getSandboxSelectionOptions'
+            ? ctx.utsAllocationOffersUserId
+            : ctx.utsSessionReaderUserId
+        : utsIdentityFor(path, utsPath)
+          ? ctx.utsSessionReaderUserId
+          : undefined;
+    if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'Authentication required',
@@ -60,6 +77,10 @@ function customerProcedure(utsPath?: 'getPreparationAttempts') {
 
 export const protectedProcedure = customerProcedure();
 export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
+export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
+export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
+  'getSandboxSelectionOptions'
+);
 
 /**
  * Protected procedure that additionally accepts a Cloud Agent parent authority
@@ -79,7 +100,7 @@ function managedProcedure(utsPath?: 'getSession' | 'getPendingInteractions') {
         rawInput: await getRawInput(),
       });
     } else if (
-      !(path === utsPath && ctx.utsSessionReaderUserId) &&
+      !(utsIdentityFor(path, utsPath) && ctx.utsSessionReaderUserId) &&
       (!ctx.userId || !ctx.authToken)
     ) {
       throw new TRPCError({

@@ -48,7 +48,7 @@ function storeSecret(value: string) {
 function legacyEnv(
   name: CloudAgentNextSecretName,
   value: LegacyValue,
-  extra: { STS?: BundleBinding; SECRETS_SOURCE?: string } = {}
+  extra: { STS?: BundleBinding; ENVIRONMENT?: string; SECRETS_SOURCE?: string } = {}
 ): CloudAgentNextSecretsEnv {
   const bindings: Partial<Record<CloudAgentNextSecretName, LegacyValue>> = {};
   bindings[name] = value;
@@ -60,12 +60,22 @@ describe('secretsSource', () => {
     expect(secretsSource({})).toBe('secrets-store');
   });
 
-  it.each(['secrets-store', 'sts'] as const)('accepts %s', source => {
-    expect(secretsSource({ SECRETS_SOURCE: source })).toBe(source);
+  it.each(['secrets-store', 'sts'] as const)('accepts %s outside production', source => {
+    expect(secretsSource({ ENVIRONMENT: 'development', SECRETS_SOURCE: source })).toBe(source);
   });
 
-  it('fails closed on an unknown source', () => {
-    expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
+  it('pins production to the bundle whatever the selector says', () => {
+    expect(secretsSource({ ENVIRONMENT: 'production' })).toBe('sts');
+    expect(secretsSource({ ENVIRONMENT: 'production', SECRETS_SOURCE: 'secrets-store' })).toBe(
+      'sts'
+    );
+    expect(secretsSource({ ENVIRONMENT: 'production', SECRETS_SOURCE: 'infisical' })).toBe('sts');
+  });
+
+  it('fails closed on an unknown source outside production', () => {
+    expect(() =>
+      secretsSource({ ENVIRONMENT: 'development', SECRETS_SOURCE: 'infisical' })
+    ).toThrow(/SECRETS_SOURCE/);
   });
 });
 
@@ -94,6 +104,19 @@ describe('readCloudAgentNextSecret', () => {
       expect(sts.getBundle).toHaveBeenCalledOnce();
     }
   );
+
+  it('reads production from the bundle without a selector', async () => {
+    const store = storeSecret('legacy-value');
+    const sts = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-value' }));
+    const env = legacyEnv('NEXTAUTH_SECRET', store.secret, {
+      ENVIRONMENT: 'production',
+      SECRETS_SOURCE: 'secrets-store',
+      STS: sts.binding,
+    });
+
+    expect(await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-value');
+    expect(store.get).not.toHaveBeenCalled();
+  });
 
   it('reads a plain Worker secret, which arrives as a string', async () => {
     expect(

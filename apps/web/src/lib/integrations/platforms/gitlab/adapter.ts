@@ -1408,6 +1408,9 @@ export async function fetchGitLabMergeRequest(params: {
   return readGitLabObject<GitLabMergeRequestDetail>(response, 'MR fetch');
 }
 
+/** Canonical marker that identifies a Kilo review summary note. */
+const KILO_REVIEW_NOTE_MARKER = '<!-- kilo-review -->';
+
 /**
  * Looks for the <!-- kilo-review --> marker in MR notes.
  *
@@ -1428,16 +1431,106 @@ export async function findKiloReviewNote(
   mrIid: number,
   instanceUrl: string = DEFAULT_GITLAB_URL
 ): Promise<{ noteId: number; body: string } | null> {
+  const { trustedNotes, notesRead, complete } = await scanKiloReviewNotes(
+    accessToken,
+    projectId,
+    mrIid,
+    instanceUrl
+  );
+
+  logExceptInTest('[findKiloReviewNote] Fetched notes', {
+    projectId,
+    mrIid,
+    totalNotes: notesRead,
+    candidateNotes: trustedNotes.length,
+    complete,
+  });
+
+  const latestNote = trustedNotes[0];
+  if (latestNote !== undefined) {
+    logExceptInTest('[findKiloReviewNote] Found note with marker', {
+      projectId,
+      mrIid,
+      noteId: latestNote.noteId,
+      markedNotesCount: trustedNotes.length,
+    });
+    return { noteId: latestNote.noteId, body: latestNote.body };
+  }
+
+  if (!complete) throw new Error('GitLab MR note listing was incomplete');
+
+  logExceptInTest('[findKiloReviewNote] No existing Kilo review note found', {
+    projectId,
+    mrIid,
+    totalNotes: notesRead,
+  });
+
+  return null;
+}
+
+type ScannedKiloReviewNote = { noteId: number; body: string; updatedAt: string };
+
+type KiloReviewNotesScan = {
+  complete: boolean;
+  /** Current-credential-author marker notes, newest first. */
+  trustedNotes: ScannedKiloReviewNote[];
+  /** A non-system note by another author carried the canonical marker. */
+  otherAuthorMarker: boolean;
+  /** Every note row read, for the caller's diagnostic. */
+  notesRead: number;
+};
+
+function nextNotesPage(
+  headers: Headers,
+  page: number,
+  pageFull: boolean
+): number | 'end' | 'incomplete' {
+  const nextHeader = headers.get('x-next-page')?.trim();
+  const links = headers.get('link');
+  const nextLink = links?.match(/<([^>]+)>\s*;\s*rel\s*=\s*"?next"?(?=\s*(?:[,;]|$))/i);
+  if (nextHeader || nextLink) {
+    const linkedPage =
+      nextLink && URL.parse(nextLink[1], DEFAULT_GITLAB_URL)?.searchParams.get('page');
+    const next = page + 1;
+    if ((nextHeader && nextHeader !== String(next)) || (nextLink && linkedPage !== String(next))) {
+      return 'incomplete';
+    }
+    return next;
+  }
+
+  const totalHeader = headers.get('x-total-pages');
+  if (totalHeader !== null) {
+    if (!/^\d+$/.test(totalHeader)) return 'incomplete';
+    return page < Number(totalHeader) ? page + 1 : 'end';
+  }
+  if (nextHeader === '' || links?.match(/<[^>]+>\s*;\s*rel\s*=\s*"?(?:prev|first|last)"?/i)) {
+    return 'end';
+  }
+  return pageFull || links ? 'incomplete' : 'end';
+}
+
+/**
+ * The one bounded notes scan shared by {@link findKiloReviewNote} and
+ * {@link observeKiloReviewNotes}. Only notes by the GitLab account that owns
+ * the access token and carrying the canonical marker are retained, so the
+ * provider's other note text never enters web memory, and the read stops at
+ * MAX_MR_NOTE_BODY_BYTES. It throws on a user or notes lookup failure.
+ */
+async function scanKiloReviewNotes(
+  accessToken: string,
+  projectId: string | number,
+  mrIid: number,
+  instanceUrl: string
+): Promise<KiloReviewNotesScan> {
   const tokenUser = await fetchGitLabUser(accessToken, instanceUrl);
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
 
-  // Only candidate notes are kept: the provider's other note text is never retained, and the
-  // retained bytes are bounded by MAX_MR_NOTE_BODY_BYTES across pages.
-  const candidateNotes: Array<{ id: number; body: string; updated_at: string }> = [];
+  const trustedNotes: ScannedKiloReviewNote[] = [];
+  let otherAuthorMarker = false;
   let retainedNoteBytes = 0;
   let notesRead = 0;
-  let reachedByteLimit = false;
+  let complete = true;
   let page = 1;
   const perPage = 100;
   const budget = new GitLabListingBudget('MR note listing');
@@ -1465,62 +1558,96 @@ export async function findKiloReviewNote(
 
       const data = await readGitLabList<GitLabNote>(response, 'MR notes fetch');
       notesRead += data.length;
+      if (notesRead > MAX_GITLAB_PAGINATION_ITEMS) {
+        complete = false;
+        break;
+      }
 
       for (const note of data) {
-        if (note.system || note.author.id !== tokenUser.id) continue;
-        if (!note.body?.includes('<!-- kilo-review -->')) continue;
+        if (note.system) continue;
+        if (!note.body?.includes(KILO_REVIEW_NOTE_MARKER)) continue;
+        if (note.author.id !== tokenUser.id) {
+          otherAuthorMarker = true;
+          continue;
+        }
 
         // The body is written back to this note when Kilo updates the summary, so it stays
         // whole; only its size counts against the read budget.
         retainedNoteBytes += Buffer.byteLength(note.body);
-        candidateNotes.push({ id: note.id, body: note.body, updated_at: note.updated_at });
+        trustedNotes.push({ noteId: note.id, body: note.body, updatedAt: note.updated_at });
         if (retainedNoteBytes >= MAX_MR_NOTE_BODY_BYTES) {
-          reachedByteLimit = true;
+          complete = false;
           break;
         }
       }
 
-      const parsedTotalPages = parseInt(response.headers.get('x-total-pages') || '1', 10);
-      const totalPages = Number.isFinite(parsedTotalPages) ? parsedTotalPages : 1;
-      checkGitLabPaginationBounds(totalPages, notesRead, 'MR note listing');
-      if (reachedByteLimit) break;
-      if (page >= totalPages) break;
-      page++;
+      if (!complete) break;
+      const next = nextNotesPage(response.headers, page, data.length >= perPage);
+      const totalPages = Number(response.headers.get('x-total-pages'));
+      if (totalPages > MAX_GITLAB_PAGINATION_PAGES) {
+        complete = false;
+        break;
+      }
+      if (next === 'end') break;
+      if (next === 'incomplete' || next > MAX_GITLAB_PAGINATION_PAGES) {
+        complete = false;
+        break;
+      }
+      page = next;
     }
   } finally {
     budget.dispose();
   }
 
-  logExceptInTest('[findKiloReviewNote] Fetched notes', {
+  trustedNotes.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  return { complete, trustedNotes, otherAuthorMarker, notesRead };
+}
+
+/**
+ * Bounded read of a merge request's notes for the web publication gate.
+ *
+ * The richer view over {@link scanKiloReviewNotes}: it keeps the same byte
+ * budget and page bounds, and additionally reports who authored each marker
+ * note and whether the scan finished. An incomplete scan must not be read as
+ * absence. It throws on a user or notes lookup failure; the caller treats a
+ * throw as an unverifiable publication,
+ * never as a confirmed missing one.
+ */
+export type GitLabKiloReviewNotesObservation = {
+  complete: boolean;
+  /** Current-credential-author marker notes, newest first. */
+  trustedNotes: ScannedKiloReviewNote[];
+  /** A non-system note by another author carried the canonical marker. */
+  otherAuthorMarker: boolean;
+};
+
+export async function observeKiloReviewNotes(
+  accessToken: string,
+  projectId: string | number,
+  mrIid: number,
+  instanceUrl: string = DEFAULT_GITLAB_URL
+): Promise<GitLabKiloReviewNotesObservation> {
+  const { complete, trustedNotes, otherAuthorMarker, notesRead } = await scanKiloReviewNotes(
+    accessToken,
+    projectId,
+    mrIid,
+    instanceUrl
+  );
+
+  logExceptInTest('[observeKiloReviewNotes] Fetched notes', {
     projectId,
     mrIid,
     totalNotes: notesRead,
-    candidateNotes: candidateNotes.length,
-    reachedByteLimit,
+    trustedNotes: trustedNotes.length,
+    otherAuthorMarker,
+    complete,
   });
 
-  if (candidateNotes.length > 0) {
-    const latestNote = candidateNotes.sort((a, b) => {
-      return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
-    })[0];
-
-    logExceptInTest('[findKiloReviewNote] Found note with marker', {
-      projectId,
-      mrIid,
-      noteId: latestNote.id,
-      markedNotesCount: candidateNotes.length,
-    });
-
-    return { noteId: latestNote.id, body: latestNote.body };
-  }
-
-  logExceptInTest('[findKiloReviewNote] No existing Kilo review note found', {
-    projectId,
-    mrIid,
-    totalNotes: notesRead,
-  });
-
-  return null;
+  return {
+    complete,
+    trustedNotes,
+    otherAuthorMarker,
+  };
 }
 
 export async function updateKiloReviewNote(

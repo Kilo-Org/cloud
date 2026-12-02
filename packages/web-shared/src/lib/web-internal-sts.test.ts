@@ -29,7 +29,10 @@ import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { ServiceTokenError } from '@kilocode/service-token-client';
 import type { EnkryptUsageWriteInput, UsageRecordRequest } from '@kilocode/usage-contracts';
-import { getAuthoritativeClaudeBillingState } from './ai-gateway/claude-billing/payer-state';
+import {
+  getAuthoritativeClaudeBillingState,
+  PAYER_STATE_TOKEN_WAIT_MS,
+} from './ai-gateway/claude-billing/payer-state';
 import { recordEnkryptUsageInPrimaryRegion } from './ai-gateway/enkrypt-guardrail/usage-primary-region';
 import { ATTEMPT_TIMEOUT_MS, recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
 import { installServerSecretRead } from './server-secret';
@@ -427,8 +430,8 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     );
   });
 
-  it('the Claude payer-state read presents a held web:claude-billing.payer-state.read token', async () => {
-    heldToken.mockResolvedValue({ kind: 'token', token: 'sts-payer-state-token' });
+  it('the Claude payer-state read presents a web:claude-billing.payer-state.read token', async () => {
+    mintedToken.mockResolvedValue('sts-payer-state-token');
     fetchMock.mockResolvedValue(Response.json({ connection: null }));
     await expect(
       getAuthoritativeClaudeBillingState({ kind: 'personal', kiloUserId: 'owner' })
@@ -436,26 +439,27 @@ describe('the US-region senders under WEB_INTERNAL_SENDER_AUTH=sts', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
       'https://app.example.com/api/internal/claude-billing/payer-state'
     );
-    expect(heldToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
-    expect(mintedToken).not.toHaveBeenCalled();
+    expect(mintedToken).toHaveBeenCalledWith('staging', STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ);
+    expect(heldToken).not.toHaveBeenCalled();
     expect(sentHeaders().get('authorization')).toBe('Bearer sts-payer-state-token');
     expect(sentHeaders().has('x-internal-api-key')).toBe(false);
     expect(secretRead).not.toHaveBeenCalled();
   });
 
-  it('the Claude payer-state read makes no blocking call without a held token and fails retryably', async () => {
+  it('the Claude payer-state read cuts a slow mint off at its wait and fails retryably', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
-    heldToken.mockResolvedValue({ kind: 'not_held' });
+    mintedToken.mockImplementation(slowMint);
+    const timers = expireTokenWait(PAYER_STATE_TOKEN_WAIT_MS);
     await expect(
       getAuthoritativeClaudeBillingState({ kind: 'personal', kiloUserId: 'owner' })
     ).rejects.toThrow('Claude payer-state token is unavailable; retry');
-    expect(mintedToken).not.toHaveBeenCalled();
+    expect(timers).toHaveBeenCalledWith(expect.any(Function), PAYER_STATE_TOKEN_WAIT_MS);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('the Claude payer-state read fails retryably when STS refuses the token', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
-    heldToken.mockResolvedValue({ kind: 'failed', error: new Error('STS unreachable') });
+    mintedToken.mockRejectedValue(new Error('STS unreachable'));
     await expect(
       getAuthoritativeClaudeBillingState({ kind: 'personal', kiloUserId: 'owner' })
     ).rejects.toThrow('Claude payer-state token is unavailable; retry');

@@ -150,9 +150,6 @@ async function writeSecurityAgentConfigWithRevision(
     isEnabled?: boolean;
   }
 ) {
-  if (params.platform === 'github') {
-    await assertGitHubAutomationCanBeEnabled(params.owner, tx);
-  }
   const ownerValues = agentConfigOwnerValues(params.owner);
 
   if (params.expectedRevision === null) {
@@ -230,8 +227,10 @@ export async function saveSecurityAgentConfigWithRevision(params: {
   expectedRevision: number | null;
   platform?: string;
   isEnabled?: boolean;
-  enrollWorkGrant?: EnrollWorkGrant;
-  assertWorkGrantTarget?: (config: SecurityAgentConfig) => Promise<void>;
+  workGrant?: {
+    enroll: EnrollWorkGrant;
+    integration: (tx: DrizzleTransaction, config: SecurityAgentConfig) => Promise<string>;
+  };
   enqueueAnalysis?: { owner: SecurityReviewOwner; minSeverity: AutoAnalysisMinSeverity };
   enqueueRemediation?: { owner: SecurityReviewOwner };
 }): Promise<SecurityConfigSaveOutcome> {
@@ -246,6 +245,12 @@ export async function saveSecurityAgentConfigWithRevision(params: {
     params.owner.type === 'org' ? { organizationId: params.owner.id } : { userId: params.owner.id };
 
   const outcome = await db.transaction(async tx => {
+    if (platform === 'github') await assertGitHubAutomationCanBeEnabled(params.owner, tx);
+    const workGrant = platform === 'github' &&
+      (params.isEnabled ?? existingConfig?.isEnabled) && isNowAutoAnalysisEnabled
+      ? params.workGrant
+      : undefined;
+    const integrationId = await workGrant?.integration(tx, fullConfig);
     const { row, revision: newRevision } = await writeSecurityAgentConfigWithRevision(tx, {
       owner: params.owner,
       fullConfig,
@@ -255,23 +260,21 @@ export async function saveSecurityAgentConfigWithRevision(params: {
       isEnabled: params.isEnabled,
     });
     const shouldAuthorize = row.enabled && isNowAutoAnalysisEnabled && platform === 'github';
-    const enroll = shouldAuthorize ? params.enrollWorkGrant : undefined;
+    const enroll = shouldAuthorize ? workGrant?.enroll : undefined;
     if (enroll || row.runtimeState?.uts_work_grants) {
-      const authorize = enroll && (async (target: Parameters<EnrollWorkGrant>[0]) => {
-        await params.assertWorkGrantTarget?.(fullConfig);
-        return enroll(target);
-      });
       const previous = existingConfig?.config;
+      const previousIds = previous?.selected_repository_ids ?? [];
+      const currentIds = fullConfig.selected_repository_ids ?? [];
       const selectionChanged =
         previous?.repository_selection_mode !== fullConfig.repository_selection_mode ||
-        previous.selected_repository_ids.length !== fullConfig.selected_repository_ids.length ||
-        previous.selected_repository_ids.some(id => !fullConfig.selected_repository_ids.includes(id));
+        previousIds.length !== currentIds.length ||
+        previousIds.some(id => !currentIds.includes(id));
       await reconcileWorkGrants(
         tx,
         row.id,
         'security-config:',
-        new Set(shouldAuthorize ? [`security-config:${row.id}`] : []),
-        authorize,
+        shouldAuthorize ? { target: `security-config:${row.id}`, integrationId } : null,
+        enroll,
         selectionChanged
       );
     }
@@ -345,7 +348,7 @@ export async function setSecurityAgentEnabled(
       )).returning(workGrantColumns);
       if (!row) return null;
       if (row.runtimeState?.uts_work_grants) {
-        await reconcileWorkGrants(tx, row.id, 'security-config:', new Set());
+        await reconcileWorkGrants(tx, row.id, 'security-config:', null);
       }
       return row.runtimeState?.uts_work_grants || row.runtimeState?.uts_pending_work_grant_revocations
         ? row.id

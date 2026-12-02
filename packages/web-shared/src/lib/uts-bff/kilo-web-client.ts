@@ -239,16 +239,16 @@ export function createKiloWebClient(config: {
     let response: Response;
     let text: string;
     try {
-      const body = new URLSearchParams(fields);
-      body.set('client_assertion_type', UTS_CLIENT_ASSERTION_TYPE);
-      body.set('client_assertion', assertion);
+      const form = new URLSearchParams(fields);
+      form.set('client_assertion_type', UTS_CLIENT_ASSERTION_TYPE);
+      form.set('client_assertion', assertion);
       response = await fetchImpl(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           Accept: 'application/json',
         },
-        body,
+        body: form,
         redirect: 'manual',
         cache: 'no-store',
         signal,

@@ -4,6 +4,7 @@ import {
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
 } from '@kilocode/db';
+import { fenceInstallationWorkGrants, removedWorkGrantRepositories } from '@kilocode/db/unattended-work-grants';
 import { eq, and, or, isNull, inArray, asc, desc, sql, ne } from 'drizzle-orm';
 import type {
   GitHubRequester,
@@ -31,6 +32,7 @@ import {
   type CancelledReviewRow,
 } from '@/lib/code-reviews/db/code-reviews';
 import { getPostgresErrorCode, RETRYABLE_TRANSACTION_SQLSTATES } from '@/lib/db-errors';
+import { buildGitLabPlatformRepositoryId, GitLabInstanceUrlError } from '../platforms/gitlab/instance-url';
 
 /**
  * Exact app-type scope. The writers below must not reach a row whose app type
@@ -425,6 +427,7 @@ export async function updateRepositoriesForIntegration(
             state: github_app_installations.lifecycle_state,
             suspendedAt: github_app_installations.suspended_at,
             deletedAt: github_app_installations.deleted_at,
+            repositories: github_app_installations.repositories,
           })
           .from(github_app_installations)
           .where(
@@ -487,7 +490,7 @@ export async function updateRepositoriesForIntegration(
           .update(github_app_installations)
           .set({ repositories, repositories_synced_at: now, observed_at: now, updated_at: now })
           .where(eq(github_app_installations.id, canonical.id));
-        await tx
+        const affected = await tx
           .update(platform_integrations)
           .set({
             repositories,
@@ -503,10 +506,20 @@ export async function updateRepositoriesForIntegration(
               isNull(platform_integrations.github_disconnected_at),
               isNull(platform_integrations.suspended_at)
             )
-          );
+          )
+          .returning({ id: platform_integrations.id });
+        await fenceInstallationWorkGrants(
+          tx,
+          affected.map(row => row.id),
+          removedWorkGrantRepositories(canonical.repositories, repositories)
+        );
         return;
       }
 
+      const [previous] = await tx.select({
+        repositories: platform_integrations.repositories,
+        metadata: platform_integrations.metadata,
+      }).from(platform_integrations).where(eq(platform_integrations.id, integrationId)).for('update');
       await tx
         .update(platform_integrations)
         .set({
@@ -517,6 +530,23 @@ export async function updateRepositoriesForIntegration(
           updated_at: now,
         })
         .where(eq(platform_integrations.id, integrationId));
+      if (previous && (identity.platform === PLATFORM.GITLAB || identity.platform === PLATFORM.BITBUCKET)) {
+        let removed = removedWorkGrantRepositories(previous.repositories, repositories);
+        if (identity.platform === PLATFORM.GITLAB) {
+          const instance = previous.metadata?.gitlab_instance_url;
+          try {
+            removed = removed.map(id => buildGitLabPlatformRepositoryId({
+              instanceUrl: typeof instance === 'string' ? instance : undefined,
+              projectId: Number(id),
+            }));
+          } catch (error) {
+            if (!(error instanceof GitLabInstanceUrlError)) throw error;
+            await fenceInstallationWorkGrants(tx, [integrationId]);
+            return;
+          }
+        }
+        await fenceInstallationWorkGrants(tx, [integrationId], removed);
+      }
     });
   } catch (error) {
     const code = getPostgresErrorCode(error);
@@ -691,12 +721,13 @@ export async function deleteGitHubInstallationRecords(
       );
     }
     if (associations.length > 0) {
-      await tx.delete(platform_integrations).where(
+      const deleted = await tx.delete(platform_integrations).where(
         inArray(
           platform_integrations.id,
           associations.map(association => association.id)
         )
-      );
+      ).returning({ id: platform_integrations.id });
+      await fenceInstallationWorkGrants(tx, deleted.map(row => row.id));
     }
     return cancelled;
   });
@@ -1187,7 +1218,15 @@ export async function deleteIntegrationForOwner(
 ) {
   const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
 
-  await db.delete(platform_integrations).where(and(...conditions));
+  if (platform !== PLATFORM.GITHUB && platform !== PLATFORM.GITLAB && platform !== PLATFORM.BITBUCKET) {
+    await db.delete(platform_integrations).where(and(...conditions));
+    return;
+  }
+  await db.transaction(async tx => {
+    const deleted = await tx.delete(platform_integrations).where(and(...conditions))
+      .returning({ id: platform_integrations.id });
+    await fenceInstallationWorkGrants(tx, deleted.map(row => row.id));
+  });
 }
 
 /**
@@ -1206,7 +1245,8 @@ export async function suspendIntegrationForOwner(
 ) {
   const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
 
-  await db
+  await db.transaction(async tx => {
+    const suspended = await tx
     .update(platform_integrations)
     .set({
       integration_status: INTEGRATION_STATUS.SUSPENDED,
@@ -1214,7 +1254,12 @@ export async function suspendIntegrationForOwner(
       suspended_by: suspendedBy,
       updated_at: new Date().toISOString(),
     })
-    .where(and(...conditions));
+    .where(and(...conditions))
+    .returning({ id: platform_integrations.id });
+    if (platform === PLATFORM.GITHUB || platform === PLATFORM.GITLAB || platform === PLATFORM.BITBUCKET) {
+      await fenceInstallationWorkGrants(tx, suspended.map(row => row.id));
+    }
+  });
 }
 
 /**

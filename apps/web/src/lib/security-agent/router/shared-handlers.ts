@@ -21,7 +21,10 @@ import {
   saveSecurityAgentConfigWithRevision,
   setSecurityAgentEnabled,
 } from '@/lib/security-agent/db/security-config';
-import { securityWorkGrantEnrollment } from '@/lib/agent-config/db/unattended-work-grants';
+import {
+  lockWorkGrantIntegration,
+  workGrantEnrollment,
+} from '@/lib/agent-config/db/unattended-work-grants';
 import {
   listSecurityFindings,
   getSecurityFindingById,
@@ -1088,6 +1091,11 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         const resourceId = deps.resolveResourceId(ctx, input);
 
         const existingConfig = await getSecurityAgentConfigWithStatus(owner);
+        const enrollWorkGrant = workGrantEnrollment(
+          ctx,
+          'security-auto-analysis',
+          owner.type === 'org' ? owner.id : undefined
+        );
         const existingTriageModelSlug =
           existingConfig?.storedConfig.triage_model_slug ??
           existingConfig?.storedConfig.model_slug ??
@@ -1233,22 +1241,23 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
           },
           createdBy: ctx.user.id,
           expectedRevision: input.expectedRevision,
-          enrollWorkGrant: securityWorkGrantEnrollment(
-            ctx,
-            owner.type === 'org' ? owner.id : undefined
-          ),
-          assertWorkGrantTarget: async config => {
-            const integration = await deps.getIntegration(ctx, input);
-            if (
-              !integration ||
-              !hasSecurityReviewPermissions(integration) ||
-              getRepoFullNamesInScope(owner, integration, config).length === 0
-            ) {
-              throw new TRPCError({
-                code: 'PRECONDITION_FAILED',
-                message: 'Select an accessible repository before enabling automatic analysis.',
-              });
-            }
+          workGrant: enrollWorkGrant && {
+            enroll: enrollWorkGrant,
+            integration: async (tx, config) => {
+              const selected = await deps.getIntegration(ctx, input);
+              const integration = selected && await lockWorkGrantIntegration(tx, selected.id, owner, 'github');
+              if (
+                !integration ||
+                !hasSecurityReviewPermissions(integration) ||
+                getRepoFullNamesInScope(owner, integration, config).length === 0
+              ) {
+                throw new TRPCError({
+                  code: 'PRECONDITION_FAILED',
+                  message: 'Select an accessible repository before enabling automatic analysis.',
+                });
+              }
+              return integration.id;
+            },
           },
           enqueueAnalysis: shouldEnqueueAnalysis
             ? {
@@ -1445,8 +1454,9 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
 
         const enableTransition = input.isEnabled && !existingConfig?.isEnabled;
         const scopeConfigChanged = storedSelectionKey !== requestedSelectionKey;
-        const enrollWorkGrant = securityWorkGrantEnrollment(
+        const enrollWorkGrant = workGrantEnrollment(
           ctx,
+          'security-auto-analysis',
           owner.type === 'org' ? owner.id : undefined
         );
 
@@ -1474,7 +1484,19 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
             isEnabled: true,
             createdBy: ctx.user.id,
             expectedRevision: existingConfig?.configRevision ?? null,
-            enrollWorkGrant,
+            workGrant: enrollWorkGrant && integration
+              ? {
+                  enroll: enrollWorkGrant,
+                  integration: async (tx, config) => {
+                    const locked = await lockWorkGrantIntegration(tx, integration.id, owner, 'github');
+                    if (!locked || !hasSecurityReviewPermissions(locked) ||
+                      getRepoFullNamesInScope(owner, locked, config).length === 0) {
+                      throw new TRPCError({ code: 'PRECONDITION_FAILED', message: 'Select an accessible repository before enabling automatic analysis.' });
+                    }
+                    return locked.id;
+                  },
+                }
+              : undefined,
           });
 
           if (

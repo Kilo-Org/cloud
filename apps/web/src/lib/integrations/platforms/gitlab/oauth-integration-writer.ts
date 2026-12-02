@@ -10,6 +10,7 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
+import { fenceInstallationWorkGrants } from '@kilocode/db/unattended-work-grants';
 import { and, eq, isNull } from 'drizzle-orm';
 import { encryptGitLabOAuthCredentials } from './credential-encryption';
 import {
@@ -237,6 +238,9 @@ export async function storeGitLabOAuthIntegration(
           updated_at: new Date().toISOString(),
         })
         .where(eq(platform_integrations.id, integrationId));
+      if (changedInstance || changedAccount) {
+        await fenceInstallationWorkGrants(tx, [integrationId]);
+      }
 
       if (changedInstance) {
         await tx

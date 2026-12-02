@@ -15,6 +15,7 @@ import {
   microdollar_usage_metadata,
 } from '@kilocode/db/schema';
 import { admitOperation, type LedgerDatabase } from '@kilocode/db/operation-ledger';
+import { reconcileWorkGrants, revokePendingWorkGrants } from '@/lib/agent-config/db/unattended-work-grants';
 import {
   eq,
   and,
@@ -2417,10 +2418,10 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
   integrationId: string;
 }): Promise<CancelledReviewRow[]> {
   try {
-    const cancelled = await db.transaction(async tx => {
+    const { cancelled, revokeConfigId } = await db.transaction(async tx => {
       const lockKey = bitbucketCodeReviewerLifecycleLockKey(input.integrationId);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
-      await tx
+      const [config] = await tx
         .update(agent_configs)
         .set({ is_enabled: false, updated_at: new Date().toISOString() })
         .where(
@@ -2429,8 +2430,12 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
             eq(agent_configs.agent_type, 'code_review'),
             eq(agent_configs.platform, 'bitbucket')
           )
-        );
-      return cancelActiveCodeReviewsForIntegrationWithDatabase(
+        )
+        .returning({ id: agent_configs.id, state: agent_configs.runtime_state });
+      if (config?.state?.uts_work_grants) {
+        await reconcileWorkGrants(tx, config.id, 'review-installation:', null);
+      }
+      const cancelled = await cancelActiveCodeReviewsForIntegrationWithDatabase(
         tx,
         {
           owner: { type: 'org', id: input.organizationId },
@@ -2439,10 +2444,17 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
         },
         'Bitbucket Code Reviewer disabled'
       );
+      return {
+        cancelled,
+        revokeConfigId: config?.state?.uts_work_grants || config?.state?.uts_pending_work_grant_revocations
+          ? config.id
+          : null,
+      };
     });
     // Settle best-effort after commit: a settle failure must not roll back the
     // disable or the cancel.
     await settleCancelledReviews(cancelled, 'user_cancelled');
+    if (revokeConfigId) await revokePendingWorkGrants(revokeConfigId);
     return cancelled;
   } catch (error) {
     captureException(error, {

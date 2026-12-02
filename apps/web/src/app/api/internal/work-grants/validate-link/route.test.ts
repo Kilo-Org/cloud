@@ -19,12 +19,21 @@ import type * as StsContracts from '@kilocode/sts-contracts';
 import { UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type { verifyGitHubInstallationRepository as VerifyGitHubRepository } from '@/lib/integrations/platforms/github/adapter';
 import type * as GitLabAdapter from '@/lib/integrations/platforms/gitlab/adapter';
 import type { POST as LinkPost } from './route';
 
+jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
+  verifyGitHubInstallationRepository: jest.fn(),
+}));
+
+let githubAccess: jest.MockedFunction<typeof VerifyGitHubRepository>;
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   fetchGitLabMergeRequest: jest.fn(),
   fetchGitLabProjectAccessLevel: jest.fn(),
+  GITLAB_ACCESS_LEVELS: jest.requireActual<typeof GitLabAdapter>(
+    '@/lib/integrations/platforms/gitlab/adapter'
+  ).GITLAB_ACCESS_LEVELS,
   GitLabAuthenticationError: jest.requireActual<typeof GitLabAdapter>(
     '@/lib/integrations/platforms/gitlab/adapter'
   ).GitLabAuthenticationError,
@@ -233,6 +242,11 @@ beforeAll(async () => {
   });
   // Load the route after Jest has installed the loopback deployment fixture.
   POST = (await import('./route')).POST;
+  const { verifyGitHubInstallationRepository } = await import(
+    '@/lib/integrations/platforms/github/adapter'
+  );
+  githubAccess = jest.mocked(verifyGitHubInstallationRepository);
+  githubAccess.mockResolvedValue(true);
 
   const user = await insertTestUser();
   userId = user.id;
@@ -489,6 +503,9 @@ it('shares the GitLab webhook project allowlist regardless of stored mode', asyn
       String(gitlabProject),
       gitlabInstance
     );
+    projectAccess.mockResolvedValueOnce(10);
+    await expectNotFound(gitlabQueued);
+    projectAccess.mockResolvedValueOnce(20);
     await expectValid(gitlabQueued);
   } finally {
     await db
@@ -516,6 +533,19 @@ it('does not infer canonical GitLab authority from a legacy decimal repository I
 });
 
 it('validates a running resume session on the canonical GitHub installation', async () => {
+  await expectValid(githubResumed);
+});
+
+it('refuses a cached GitHub repository when the exact installation no longer has live access', async () => {
+  githubAccess.mockResolvedValueOnce(false);
+  await expectNotFound(githubResumed);
+  expect(githubAccess).toHaveBeenLastCalledWith({
+    integrationId: githubIntegrationId,
+    installationId,
+    appType: 'standard',
+    repositoryId: Number(githubRepositoryId),
+    repositoryFullName: githubRepositories[0].full_name,
+  });
   await expectValid(githubResumed);
 });
 

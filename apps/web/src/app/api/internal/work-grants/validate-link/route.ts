@@ -4,6 +4,7 @@ import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { verifyGitHubInstallationRepository } from '@/lib/integrations/platforms/github/adapter';
 import {
   fetchGitLabProjectAccessLevel,
+  GITLAB_ACCESS_LEVELS,
   GitLabAuthenticationError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import {
@@ -228,12 +229,15 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
   const attemptId = input.target.slice('review-attempt:'.length);
   const [match] = await db
     .select({
+      platform: integrations.platform,
+      providerRepositoryId: reviews.provider_repository_id,
+      githubInstallationId: installations.installation_id,
+      githubAppType: installations.github_app_type,
+      repositoryFullName: reviews.repo_full_name,
       gitLabInstance: sql<string | null>`CASE WHEN ${integrations.platform} = 'gitlab'
         THEN ${integrations.metadata} ->> 'gitlab_instance_url' END`,
       gitLabProjectId: sql<number | null>`CASE WHEN ${integrations.platform} = 'gitlab'
         THEN ${reviews.platform_project_id} END`,
-      gitLabRepositoryId: sql<string | null>`CASE WHEN ${integrations.platform} = 'gitlab'
-        THEN ${reviews.provider_repository_id} END`,
       gitLabUserId: sql<string | null>`CASE WHEN ${integrations.platform} = 'gitlab'
         THEN ${integrations.owned_by_user_id} END`,
     })
@@ -303,12 +307,23 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
     )
     .limit(1);
   if (!match) return false;
+  if (match.platform === 'github') {
+    const repositoryId = z.number().int().positive().safeParse(Number(match.providerRepositoryId));
+    if (!repositoryId.success || !match.githubInstallationId || !match.githubAppType) return false;
+    return verifyGitHubInstallationRepository({
+      integrationId,
+      installationId: match.githubInstallationId,
+      appType: match.githubAppType,
+      repositoryId: repositoryId.data,
+      repositoryFullName: match.repositoryFullName,
+    });
+  }
   if (match.gitLabProjectId === null) return true;
   try {
     const instanceUrl = match.gitLabInstance ?? undefined;
     if (
       buildGitLabPlatformRepositoryId({ instanceUrl, projectId: match.gitLabProjectId }) !==
-      match.gitLabRepositoryId
+      match.providerRepositoryId
     )
       return false;
     const userId =
@@ -324,10 +339,8 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
         ...(input.org === null ? {} : { organizationId: input.org }),
       }
     );
-    return (
-      (await fetchGitLabProjectAccessLevel(token, String(match.gitLabProjectId), instanceUrl)) !==
-      null
-    );
+    const access = await fetchGitLabProjectAccessLevel(token, String(match.gitLabProjectId), instanceUrl);
+    return access !== null && access >= GITLAB_ACCESS_LEVELS.REPORTER;
   } catch (error) {
     if (
       error instanceof GitLabInstanceUrlError ||

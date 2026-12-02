@@ -48,6 +48,7 @@ import {
   observeCmdline,
   type MainProcessIdentity,
   type MainProcessObservation,
+  type MainProcessProbePhase,
   type NativeMainProcess,
 } from './main-process.js';
 import {
@@ -1294,11 +1295,13 @@ export class SandboxContainers extends DurableObject<Env> {
     command: ProviderStartupCommand,
     deadlineAt: number
   ): Promise<MainProcessObservation> {
+    let phase: MainProcessProbePhase = 'exec';
     try {
       const proc = await this.awaitContainerCall(
         container.exec(['cat', '/proc/1/cmdline']),
         deadlineAt
       );
+      phase = 'output';
       const output = await this.awaitContainerCall(proc.output(), deadlineAt);
       if (output.exitCode !== 0) {
         return { kind: 'exit_code', identity: 'ambiguous', exitCode: output.exitCode };
@@ -1306,7 +1309,7 @@ export class SandboxContainers extends DurableObject<Env> {
       return observeCmdline(new Uint8Array(output.stdout), command);
     } catch (error) {
       if (error instanceof WrapperExecTimeoutError)
-        return { kind: 'deadline', identity: 'ambiguous' };
+        return { kind: 'deadline', identity: 'ambiguous', phase };
       return { kind: 'error', identity: 'ambiguous', error };
     }
   }
@@ -1376,6 +1379,7 @@ export class SandboxContainers extends DurableObject<Env> {
       if (Date.now() >= deadlineAt) {
         this.logSupervisorConfirm('timeout', start, issuedAt, checks, {
           finalCutOff: observation.kind === 'deadline',
+          timeoutPhase: observation.kind === 'deadline' ? observation.phase : undefined,
           ...mainProcessObservationFields(lastCompleted),
         });
         throw new WrapperExecTimeoutError();

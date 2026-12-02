@@ -2203,7 +2203,7 @@ describe('SandboxContainers native start confirmation', () => {
     expect(lines[0]?.fields).not.toHaveProperty('lastSeen');
   });
 
-  it('logs the last PID 1 reading that completed when confirmation times out', async () => {
+  it('logs stalled PID 1 exec admission and the last completed reading', async () => {
     vi.useFakeTimers();
     const { diagnostics } = captureLogs();
     const { instance, container } = setup();
@@ -2231,12 +2231,48 @@ describe('SandboxContainers native start confirmation', () => {
           elapsedMs: 90_000,
           checks: 2,
           finalCutOff: true,
+          timeoutPhase: 'exec',
           lastSeen: 'cmdline',
           lastIdentity: 'sleep',
           lastCmdline: 'sleep_infinity',
           lastCmdlineBytes: 14,
         }),
       ],
+    ]);
+  });
+
+  it('logs stalled PID 1 output at the same deadline after exec admission', async () => {
+    vi.useFakeTimers();
+    const { diagnostics } = captureLogs();
+    const { instance, container } = setup();
+    const admission = Promise.withResolvers<ExecProcess>();
+    const exec = vi.spyOn(container, 'exec').mockReturnValue(admission.promise);
+    const process = makeExecProcess();
+    const output = vi.spyOn(process, 'output').mockReturnValue(new Promise(() => {}));
+
+    const failed = expect(launch(instance, REF_A)).rejects.toThrow('wrapper exec timed out');
+    await vi.advanceTimersByTimeAsync(89_000);
+    expect(exec.mock.calls.map(([cmd]) => cmd)).toEqual([['cat', '/proc/1/cmdline']]);
+    admission.resolve(process);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(output).toHaveBeenCalledTimes(1);
+    expect(diagnostics('supervisor_confirm')).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(diagnostics('supervisor_confirm')).toMatchObject([
+      {
+        level: 'warn',
+        fields: {
+          result: 'timeout',
+          elapsedMs: 90_000,
+          checks: 1,
+          finalCutOff: true,
+          timeoutPhase: 'output',
+          lastSeen: 'none',
+        },
+      },
     ]);
   });
 

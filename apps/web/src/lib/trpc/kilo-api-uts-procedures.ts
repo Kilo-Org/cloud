@@ -62,6 +62,7 @@ export function hostedRepositoryUtsPolicy(
       allowedClients: [KILO_CLI_CLIENT_ID],
     };
   }
+  return undefined;
 }
 
 /**

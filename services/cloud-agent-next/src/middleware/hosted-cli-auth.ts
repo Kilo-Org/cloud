@@ -1,7 +1,6 @@
 import type { Context } from 'hono';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
-import { KILO_CLI_CLIENT_ID } from '@kilocode/uts-contracts';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
@@ -17,6 +16,7 @@ import type { HonoContext } from '../hono-context.js';
 import { requestContext } from '../request-context.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 
+const CLI_CLIENT = 'kilo-cli';
 const procedures: Readonly<Record<string, 'read' | 'write' | 'delete'>> = {
   'GET /trpc/listHostedWorkspaces': 'read',
   'GET /trpc/getHostedWorkspace': 'read',
@@ -76,7 +76,7 @@ function isHostedCliToken(token: string): boolean {
   if (userBearerFamily(token) !== 'uts') return false;
   try {
     const claims = decodeJwt(token);
-    return claims.aud === CLOUD_AGENT_NEXT_AUDIENCE && claims.client_id === KILO_CLI_CLIENT_ID;
+    return claims.aud === CLOUD_AGENT_NEXT_AUDIENCE && claims.client_id === CLI_CLIENT;
   } catch {
     return false;
   }
@@ -101,7 +101,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       promise => ctx?.waitUntil(promise)
     );
     if (decision.kind === 'refused') return decision.response;
-    if (decision.kind !== 'uts' || decision.caller.clientId !== KILO_CLI_CLIENT_ID) {
+    if (decision.kind !== 'uts' || decision.caller.clientId !== CLI_CLIENT) {
       return refusal(403, 'Credential does not permit this hosted operation');
     }
     const { userId } = decision.caller;

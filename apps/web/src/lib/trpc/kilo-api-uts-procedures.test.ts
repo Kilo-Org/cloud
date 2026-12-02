@@ -7,6 +7,7 @@ import { rootRouter } from '@/routers/root-router';
 import { collectCatalogLeaves } from '@/scripts/mcp-catalog/catalog';
 import {
   KILO_API_UTS_PROCEDURE_SCOPES,
+  hostedRepositoryUtsPolicy,
   kiloApiUtsProcedurePolicy,
 } from './kilo-api-uts-procedures';
 
@@ -83,6 +84,27 @@ describe('kiloApiUtsProcedurePolicy', () => {
         calls('query', 'modelPreferences.get', 'modelPreferences.addFavorite')
       )
     ).toBe(KILO_API_UTS_MIXED_SCOPES);
+  });
+});
+
+describe('hosted CLI GitHub inventory authorization', () => {
+  test.each([
+    'cloudAgentNext.listGitHubRepositories',
+    'organizations.cloudAgentNext.listGitHubRepositories',
+  ])('opts in only a single GET of %s', path => {
+    const url = new URL(`https://fixture.test/api/trpc/${path}?input=%7B%7D`);
+    const info = { ...calls('query', path), url };
+    expect(hostedRepositoryUtsPolicy('GET', info)).toEqual({
+      scope: KILO_API_UTS_SCOPES.hostedRepositoriesRead,
+      requiresSession: true,
+      allowedClients: ['kilo-cli'],
+    });
+    expect(hostedRepositoryUtsPolicy('POST', info)).toBeUndefined();
+    expect(hostedRepositoryUtsPolicy('GET', { ...info, calls: [...info.calls, { path }] })).toBeUndefined();
+    url.searchParams.set('batch', '1');
+    expect(hostedRepositoryUtsPolicy('GET', info)).toBeUndefined();
+    expect(hostedRepositoryUtsPolicy('GET', { ...calls('query', 'cloudAgentNext.listGitLabRepositories'), url }))
+      .toBeUndefined();
   });
 });
 

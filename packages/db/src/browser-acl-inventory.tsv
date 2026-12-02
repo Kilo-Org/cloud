@@ -27,7 +27,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	c2220eaad01081012e3cdcf29766ff1b0c42689bf666cc5b4bdc641d102da632	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	fcfeb2fe4b6c769c7ccbce900052f2aa0b5ebbeb077a3146e72d9c1892da1077	none
+ENVIRONMENT.md	476ad8dbec53c3e011aad289b36939369878029fc8bad0edebc8af225f25e2d8	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	eaf5a1e9ca52dc64a13146e902012b5ceafcca9e31fd62c23fe1cfca408233ba	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -595,7 +595,7 @@ apps/web/src/lib/security-agent/db/security-audit-report.test.ts	2e000137edd6b6c
 apps/web/src/lib/security-agent/router/audit-report-staff-guard.test.ts	29a53a5b538a176289ced22d0e0f14f1662f4abe42c89ec6cac8ba20d540fc49	none
 apps/web/src/lib/security-agent/router/shared-handlers.ts	a3a3fc56f30b4fed383d17bd72aa74c459e8838f6cc672c83721252b20c470e8	none
 apps/web/src/lib/security-agent/services/audit-log-service.ts	62eabbb52205fb3af00a9172df96f8ae4079279a43cc62aac6c3f4a5cb176a06	none
-apps/web/src/lib/session-ingest-client.ts	ec95be78d9c90dd4ccb36a48a3e34bb8c31bdb5e0e044895d16155e8ad60a4b9	none
+apps/web/src/lib/session-ingest-client.ts	0b8a580b5f49971e1ac7a63425d2ceb5122da5194507d806a24b55d7b47583c0	none
 apps/web/src/lib/signup-source.test.ts	3a2b4b3206985ecd85716d2dcc8d79e2a51f9217ad7dcfbe539c07e337d890a4	none
 apps/web/src/lib/signup-source.ts	932299bb2ae98c6bda64f38def8053a20f54f9ef923beb92d7c2ae0e17301068	none
 apps/web/src/lib/slack-bot/model-allow-list.test.ts	f47eccb19269c6e7de7fe2d2a0c38bbe013fc9c546a80442e1468590be1e9265	none
@@ -900,14 +900,14 @@ packages/web-shared/src/lib/sts-secret-read-failure.ts	79160eadfcd754d58435956fe
 packages/web-shared/src/lib/sts-secret-reader.test.ts	ed9fda5cff35c2a3d69821c4bd833ea3065a096dcca0f9fc2be5b4fabbb2782e	none
 packages/web-shared/src/lib/sts-secret-transport.test.ts	2623098e6790d651562ea77b32905205abc515ed296db4488b6899c5d0fbc018	none
 packages/web-shared/src/lib/trpc/init.test.ts	dffb6fd39173effe6a3a894f9bcb7315acbbcadd36262650d98034877faf08c8	none
-packages/web-shared/src/lib/trpc/init.ts	4ac19079d1ef857126a69c82264e89e3933e2e0dd23430b13c614ac92a4b2251	none
+packages/web-shared/src/lib/trpc/init.ts	e9acb76d65ef7b9574aadc04b4179b75d1496d410ad403347bb85fa7ad46b8c5	none
 packages/web-shared/src/lib/trpc/transport.test.ts	a32a7313c4089cee2d6e2efebf94f5be4e67c9e424d86242bfefcd41940bb4a7	none
 packages/web-shared/src/lib/user/kilo-api-uts-transport.test.ts	a8728f9c5484a0b4815d265bfacf125eccd1a6f0398d15bc31009885653ba48e	none
 packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	20fecce9255a0b5fee18a0181d7494d9a4eee5ecaff2a29b3f379cd9afc9b444	none
 packages/web-shared/src/lib/user/server.ts	0d902bc7cec9f7a2d79f1d80ea7ec651d4d02953f0bb4498226cc11910ba803e	none
 packages/web-shared/src/lib/uts-bff/browser-session.test.ts	e1bb7dbbf21c517e404cb2030c3898e15362b3742639bedfb6ff0992b496cdd8	none
 packages/web-shared/src/lib/uts-bff/browser-session.ts	f400986a81067e92d7595df9ce94deb4d11801772669ebf3c69b3e1238d50962	none
-packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	814702fb1cd83d939223d84cd56c1887c1f7e3dda31dc088c31d0c36276c1f7f	none
+packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	f35269e3b0816b38eff158d98445cdfe3acd7b2de738e78cb237b376ebc5bedf	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.test.ts	f6bb17ae75e9f2ac91a4a39998667106eb34d210d49dbd15a5964068e90550c2	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.ts	ab5b9fe8f82d8cfb57e1db34f3768e9e64d70ebaf944e74ed96e552059eeb46e	none
 packages/web-shared/src/lib/uts-bff/web-authority-drain.ts	96e95434b698c934bc596c04b7519b9536194f2810941debc7d8fef21ccc148f	none

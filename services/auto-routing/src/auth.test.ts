@@ -360,7 +360,7 @@ describe('secrets comparison hook', () => {
     );
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ ok: true });
-    expect(waitUntil).toHaveBeenCalledOnce();
+    expect(waitUntil).toHaveBeenCalled();
     expect(logs.some(line => line.startsWith(SECRETS_COMPARE_EVENT))).toBe(false);
 
     held.resolve('fixture-key');

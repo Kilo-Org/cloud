@@ -63,7 +63,10 @@ it('allows only the login rotation caller to read its scoped production bundle',
       ...policy.secrets,
       ...Object.values(policy.environmentGrants).flatMap(grant => grant?.secrets ?? []),
     ];
-    expect(granted.filter(name => ROTATION_SECRETS.includes(name)), policy.workload).toEqual([]);
+    expect(
+      granted.filter(name => ROTATION_SECRETS.includes(name)),
+      policy.workload
+    ).toEqual([]);
   }
 });
 

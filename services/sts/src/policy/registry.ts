@@ -11,6 +11,7 @@ export const POLICY_FILES = [
   'notifications.yaml',
   'usage-ingest.yaml',
   'uts.yaml',
+  'uts-login-rotation.yaml',
   'web.yaml',
   'ci-deploy-bouncer.yaml',
   'ci-deploy-cloud.yaml',

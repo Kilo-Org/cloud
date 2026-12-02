@@ -44,7 +44,7 @@ export function rotationCredentials(binding: BundleBinding, ctx: SecretsExecutio
   const secrets = stsSecrets(binding);
   return {
     switchToken: () => secrets.get(SWITCH_TOKEN, ctx),
-    async readLoginSeed(login: LoginName): Promise<SeedRead> {
+    readLoginSeed: async (login: LoginName): Promise<SeedRead> => {
       try {
         const value = await secrets.get(LOGIN_SEED_NAMES[login], ctx);
         return value === '' ? { status: 'missing' } : { status: 'present', value };

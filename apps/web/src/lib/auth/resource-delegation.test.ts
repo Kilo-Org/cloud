@@ -957,6 +957,25 @@ describe('UTS Cloud Agent control tokens', () => {
     ).rejects.toMatchObject({ status: 403 });
   });
 
+  test('forwards the same write bearer to every Cloud Agent call of one request', async () => {
+    const current = await user();
+    const callerExp = Math.floor(Date.now() / 1000) + 600;
+    const token = utsBearer({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite, exp: callerExp });
+    mockBearerFamily.mockReturnValue('uts');
+    mockVerifyUts.mockResolvedValue(verifiedCaller(current.id, null, callerExp));
+
+    const first = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: bearer(token),
+    });
+    // `sendMessage` reads the session before it writes, and both calls share the one grant.
+    const second = await createControlTokenForRequest(current, 'cloud-agent-next', {
+      headers: bearer(token),
+    });
+
+    expect(first.token).toBe(token);
+    expect(second.token).toBe(token);
+  });
+
   test('refuses a UTS bearer without a Cloud Agent session scope before verification', async () => {
     const current = await user();
     const token = utsBearer({

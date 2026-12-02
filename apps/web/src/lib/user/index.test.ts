@@ -7,10 +7,6 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
-  enqueueUserAuthority,
-  primaryEmailAuthorityEvent,
-} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import {
   payment_methods,
   kilocode_users,
   uts_account_import_outbox,

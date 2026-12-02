@@ -608,7 +608,7 @@ apps/web/src/lib/stytch.ts	0bdfd10c47b6821aa54a569ea06b7a86f7586e1015df924a1de5f
 apps/web/src/lib/usage-record-auth.test.ts	6053093209406c167fc8ca4b5164d02636db83e19c2cac26653d4d148e5336dd	none
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d302473d311ebee60fd993a9fda6a6c7f6fb055ce5f3fad47dd0ad5504	none
-apps/web/src/lib/user/index.test.ts	d867517e321d151273e97f7d96ed742ebb0ab3d5cebee04bd9fc46da21063f7d	none
+apps/web/src/lib/user/index.test.ts	ea83eb4f7ac45d476eacfbbd409d40577ed3f8f3aa7d3c59c85124045bcc0ac4	none
 apps/web/src/lib/user/index.ts	023a93300cf74cd4adc6be2764b1826f68c037683c4983332f8dfc799d8d4181	none
 apps/web/src/lib/user/web-authority-hold-http.test.ts	c4ecc824117ca8db52b2b1755047c99fd156d8d8d5e918bb0effa58fe41f3e48	none
 apps/web/src/lib/user/next-auth-options.test.ts	3a96b2767f628c9b5cd267147bc91b6fac1f492f2f0dd292f1d0e8d287aaf04f	none

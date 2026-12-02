@@ -1,18 +1,21 @@
+import { createHmac } from 'node:crypto';
+
 const mockFindGitLabIntegrationByWebhookToken = jest.fn();
 const mockHandleMergeRequest = jest.fn();
 const mockLogWebhookEvent = jest.fn();
 const mockUpdateWebhookEvent = jest.fn();
 const STORED_WEBHOOK_EVENT = { id: 'event-1', createdAt: '2026-11-19T10:00:00.000Z' };
+const mockGetIntegrationById = jest.fn();
 const mockVerifyGitLabWebhookToken = jest.fn();
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
+  getIntegrationById: (id: string) => mockGetIntegrationById(id),
   findGitLabIntegrationByWebhookToken: (token: string) =>
     mockFindGitLabIntegrationByWebhookToken(token),
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/webhook-handlers', () => ({
-  handleMergeRequest: (payload: unknown, integration: unknown) =>
-    mockHandleMergeRequest(payload, integration),
+  handleMergeRequest: (...args: unknown[]) => mockHandleMergeRequest(...args),
 }));
 
 jest.mock('@/lib/integrations/db/webhook-events', () => ({
@@ -26,6 +29,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 }));
 
 import { NextRequest } from 'next/server';
+import { deriveGitLabProjectWebhookToken } from '@/lib/integrations/platforms/gitlab/project-webhook-auth';
 import { POST } from './route';
 import type { GitLabWebhookIntegration } from '@/lib/integrations/db/platform-integrations';
 
@@ -76,12 +80,16 @@ function integration(overrides: Partial<GitLabWebhookIntegration> = {}): GitLabW
   };
 }
 
-function gitlabRequest(token: string | null, body: unknown = mergeRequestPayload()): NextRequest {
+function gitlabRequest(
+  token: string | null,
+  body: unknown = mergeRequestPayload(),
+  query = ''
+): NextRequest {
   const headers = new Headers({ 'content-type': 'application/json' });
   headers.set('x-gitlab-event', 'Merge Request Hook');
   headers.set('x-gitlab-event-uuid', 'event-uuid-1');
   if (token !== null) headers.set('x-gitlab-token', token);
-  return new NextRequest('https://app.example.com/api/webhooks/gitlab', {
+  return new NextRequest(`https://app.example.com/api/webhooks/gitlab${query}`, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
@@ -114,6 +122,55 @@ describe('GitLab webhook route', () => {
       handlers_triggered: ['code_review'],
       errors: null,
     });
+  });
+
+  it('authenticates the configured project against the instance that issued its hook', async () => {
+    const row = {
+      ...integration(),
+      platform: 'gitlab',
+      metadata: { webhook_secret: WEBHOOK_SECRET },
+    };
+    mockGetIntegrationById.mockResolvedValue(row);
+    mockVerifyGitLabWebhookToken.mockImplementation((received, expected) => received === expected);
+    const token = await deriveGitLabProjectWebhookToken(
+      WEBHOOK_SECRET,
+      row.id,
+      123,
+      'https://gitlab.com'
+    );
+    const query = `?integration=${row.id}&project=123`;
+
+    const accepted = await POST(gitlabRequest(token, mergeRequestPayload(), query));
+    expect(accepted.status).toBe(202);
+
+    const legacyDerived = createHmac('sha256', WEBHOOK_SECRET)
+      .update(`kilo:gitlab:project-webhook:v1\0${row.id}\0https://gitlab.com/-/projects/123`)
+      .digest('hex');
+    expect((await POST(gitlabRequest(legacyDerived, mergeRequestPayload(), query))).status).toBe(
+      401
+    );
+
+    mockGetIntegrationById.mockResolvedValue({
+      ...row,
+      metadata: { ...row.metadata, gitlab_instance_url: 'https://gitlab.example.com/subpath' },
+    });
+    const oldInstance = await POST(gitlabRequest(token, mergeRequestPayload(), query));
+    expect(oldInstance.status).toBe(401);
+    expect(mockHandleMergeRequest).toHaveBeenCalledTimes(1);
+    expect(mockFindGitLabIntegrationByWebhookToken).not.toHaveBeenCalled();
+  });
+
+  it('rejects repeated project-routing parameters before looking up an integration', async () => {
+    const response = await POST(
+      gitlabRequest(
+        WEBHOOK_SECRET,
+        mergeRequestPayload(),
+        `?integration=${integration().id}&project=123&project=123`
+      )
+    );
+    expect(response.status).toBe(401);
+    expect(mockGetIntegrationById).not.toHaveBeenCalled();
+    expect(mockFindGitLabIntegrationByWebhookToken).not.toHaveBeenCalled();
   });
 
   it('acknowledges a delivery when the integration is inactive by status', async () => {

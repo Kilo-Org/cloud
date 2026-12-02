@@ -521,6 +521,45 @@ describe('review identity', () => {
     createdReviewIds.push(secondReviewId);
   });
 
+  it('isolates GitLab webhook reviews after the same integration reconnects to another instance', async () => {
+    const scope = {
+      owner: { type: 'user' as const, id: firstUser.id, userId: firstUser.id },
+      platform: 'gitlab' as const,
+      platformIntegrationId: firstGitLabIntegrationId,
+      repoFullName: `${REPO}-gitlab-reconnect`,
+      prNumber: 24,
+    };
+    const firstIdentity = 'https://gitlab-a.example.com/-/projects/42';
+    const secondIdentity = 'https://gitlab-b.example.com/-/projects/42';
+    const rows = [];
+    for (const providerRepositoryId of [undefined, firstIdentity, secondIdentity]) {
+      const id = await createCodeReview({
+        ...scope,
+        providerRepositoryId,
+        prUrl: 'https://gitlab.example.com/group/repo/-/merge_requests/24',
+        prTitle: 'GitLab repository identity',
+        prAuthor: 'gitlab-user',
+        baseRef: 'main',
+        headRef: 'feature',
+        headSha: 'shared-head',
+      });
+      rows.push(id);
+      createdReviewIds.push(id);
+    }
+
+    const legacy = { ...scope, providerRepositoryId: null };
+    expect(await findActiveReviewsForPR(legacy, 'other-head')).toEqual([rows[0]]);
+    expect((await cancelSupersededReviewsForPR(legacy, 'other-head')).map(row => row.id)).toEqual([
+      rows[0],
+    ]);
+    expect(
+      await findExistingReview({ ...scope, providerRepositoryId: firstIdentity }, 'shared-head')
+    ).toMatchObject({ id: rows[1], status: 'pending' });
+    expect(
+      await findExistingReview({ ...scope, providerRepositoryId: secondIdentity }, 'shared-head')
+    ).toMatchObject({ id: rows[2], status: 'pending' });
+  });
+
   it('persists Bitbucket reviews with the immutable provider repository UUID', async () => {
     const providerRepositoryId = '22222222-2222-4222-8222-222222222222';
     const reviewId = await createCodeReview({

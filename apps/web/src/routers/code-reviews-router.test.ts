@@ -741,7 +741,7 @@ describe('personalReviewAgent.createManualReviewJob', () => {
           state: 'open',
           draft: false,
           user: { login: 'octocat', id: 583231 },
-          base: { ref: 'main', repo: { full_name: repo } },
+          base: { ref: 'main', repo: { id: 123, full_name: repo } },
           head: { ref: 'feature/manual', sha: 'manual-sha' },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -2229,7 +2229,7 @@ describe('review agent config REVIEW.md setting', () => {
 
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202, 303],
       [101, 202],
       {},
@@ -2551,7 +2551,7 @@ describe('review agent config REVIEW.md setting', () => {
     // sync runs for the selection the client sent.
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202],
       [],
       {},
@@ -4097,7 +4097,7 @@ describe('personalReviewAgent.patchReviewConfig', () => {
 
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202, 303],
       [101, 202],
       {},
@@ -4313,7 +4313,7 @@ describe('personalReviewAgent.patchReviewConfig', () => {
 
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-token',
-      'webhook-secret',
+      { secret: 'webhook-secret', integrationId: expect.any(String) },
       [202, 303],
       [101, 202],
       {},
@@ -4548,7 +4548,7 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-access-token',
-      result.webhookSecret,
+      { secret: result.webhookSecret, integrationId: expect.any(String) },
       [101, 202],
       [],
       configured,
@@ -4615,7 +4615,7 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledTimes(1);
     expect(mockSyncWebhooksForRepositories).toHaveBeenCalledWith(
       'gitlab-access-token',
-      result.webhookSecret,
+      { secret: result.webhookSecret, integrationId: expect.any(String) },
       [1],
       [],
       configuredSelf,
@@ -4649,7 +4649,7 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
 
   it('persists the NEW secret even when the access-token lookup throws', async () => {
     const configured = {
-      '505': { hook_id: 9050, created_at: '2026-03-02T00:00:00Z' },
+      '505': { hook_id: 9050, created_at: '2026-03-02T00:00:00Z', project_bound: true },
     };
     await seedPersonalGitLabIntegration(testUser.id, {
       gitlab_instance_url: 'https://gitlab.example.com',
@@ -4664,6 +4664,12 @@ describe('gitlab.regenerateWebhookSecret P1-D-32 (self-only, re-syncs)', () => {
     expect(result.webhookSync.errors).toHaveLength(1);
     expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
     expect(await readPersonalWebhookSecret(testUser.id)).toBe(result.webhookSecret);
+    const integration = await db.query.platform_integrations.findFirst({
+      where: eq(platform_integrations.owned_by_user_id, testUser.id),
+    });
+    expect(integration?.metadata).toMatchObject({
+      configured_webhooks: { '505': { hook_id: 9050, project_bound: false } },
+    });
   });
 });
 

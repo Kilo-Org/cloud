@@ -1,0 +1,2 @@
+DROP INDEX "UQ_cloud_agent_code_reviews_webhook_integration_repo_pr_sha";--> statement-breakpoint
+DROP INDEX "UQ_cloud_agent_code_reviews_active_provider_publisher";

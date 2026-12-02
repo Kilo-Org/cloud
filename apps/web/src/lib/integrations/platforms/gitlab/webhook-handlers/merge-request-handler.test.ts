@@ -14,6 +14,7 @@ const mockIsMergeCommit = jest.fn();
 const mockGetIntegrationById = jest.fn();
 const mockGetOrCreateProjectAccessToken = jest.fn();
 const mockGetValidGitLabToken = jest.fn();
+const mockFetchGitLabMergeRequest = jest.fn();
 
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
   getBotUserId: (...args: unknown[]) => mockGetBotUserId(...args),
@@ -45,6 +46,7 @@ jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
 
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   addReactionToMR: (...args: unknown[]) => mockAddReactionToMR(...args),
+  fetchGitLabMergeRequest: (...args: unknown[]) => mockFetchGitLabMergeRequest(...args),
   isMergeCommit: (...args: unknown[]) => mockIsMergeCommit(...args),
   setCommitStatus: (...args: unknown[]) => mockSetCommitStatus(...args),
 }));
@@ -63,6 +65,7 @@ import {
   shouldSkipUpdateForMergeCommit,
 } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-handler';
 import type { MergeRequestPayload } from '@/lib/integrations/platforms/gitlab/webhook-schemas';
+import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { GitLabWebhookIntegration } from '@/lib/integrations/db/platform-integrations';
 
 function mergeRequestPayload(overrides: Partial<MergeRequestPayload> = {}): MergeRequestPayload {
@@ -146,6 +149,96 @@ beforeEach(() => {
   });
   mockGetOrCreateProjectAccessToken.mockResolvedValue('prat-token');
   mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
+});
+
+describe('project-bound GitLab webhook reviews', () => {
+  const instanceUrl = 'https://gitlab.example.com/gitlab';
+  const row = platformIntegration({ owned_by_user_id: 'user-1', owned_by_organization_id: null });
+  const integration: PlatformIntegration = {
+    ...row,
+    platform: 'gitlab',
+    metadata: { gitlab_instance_url: instanceUrl },
+    created_by_user_id: null,
+    integration_type: 'pat',
+    platform_installation_id: null,
+    platform_account_id: null,
+    platform_account_login: null,
+    permissions: null,
+    scopes: null,
+    repository_access: null,
+    repositories: null,
+    repositories_synced_at: null,
+    auth_invalid_at: null,
+    auth_invalid_reason: null,
+    platform_requester_account_id: null,
+    suspended_by: null,
+    github_app_type: null,
+    github_installation_id: null,
+    github_disconnected_at: null,
+    github_connection_role: null,
+    github_authorized_by_user_id: null,
+    github_authorized_user_id: null,
+    github_authorized_at: null,
+    installed_at: '2026-01-01T00:00:00.000Z',
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z',
+  };
+  const payload = mergeRequestPayload();
+  payload.object_attributes = {
+    ...payload.object_attributes,
+    action: 'open',
+    url: `${instanceUrl}/acme/widgets/-/merge_requests/42`,
+    source_project_id: 999,
+  };
+  const provider = {
+    iid: 42,
+    state: 'opened',
+    web_url: payload.object_attributes.url,
+    source_project_id: 999,
+    target_project_id: 123,
+    source_branch: 'feature/widgets',
+    target_branch: 'main',
+    sha: 'abc123',
+  };
+  const claimDelivery = jest.fn().mockResolvedValue(true);
+  const binding = { projectId: 123, integration, instanceUrl, claimDelivery };
+
+  beforeEach(() => {
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: { selected_repository_ids: [123] },
+    });
+  });
+
+  it('records the canonical repository identity and fork checkout for a verified request', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
+
+    const response = await handleMergeRequestCodeReview(payload, row, binding);
+
+    expect(response.status).toBe(202);
+    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerRepositoryId: `${instanceUrl}/-/projects/123`,
+        headRef: 'refs/merge-requests/42/head',
+      })
+    );
+  });
+
+  it.each([
+    { web_url: `${instanceUrl}/acme/other/-/merge_requests/42` },
+    { target_project_id: 456 },
+    { source_branch: 'different-branch' },
+    { sha: 'different-head' },
+    { draft: true },
+  ])('does not queue a review when GitLab reports a different checkout (%j)', async difference => {
+    mockFetchGitLabMergeRequest.mockResolvedValueOnce({ ...provider, ...difference });
+
+    await handleMergeRequestCodeReview(payload, row, binding);
+
+    expect(claimDelivery).not.toHaveBeenCalled();
+    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
+  });
 });
 
 describe('shouldSkipUpdateForMergeCommit', () => {
@@ -257,6 +350,7 @@ describe('handleMergeRequestCodeReview', () => {
         },
         platform: 'gitlab',
         platformIntegrationId: '8b2ff443-8396-4b07-99ae-7015789da7dd',
+        providerRepositoryId: null,
         prNumber: 42,
         repoFullName: 'acme/widgets',
       },
@@ -305,7 +399,7 @@ describe('handleMergeRequestCodeReview', () => {
         platformIntegrationId: '8b2ff443-8396-4b07-99ae-7015789da7dd',
         repoFullName: 'acme/widgets',
         platformProjectId: 123,
-        providerRepositoryId: '123',
+        providerRepositoryId: undefined,
         triggerSource: 'webhook',
       })
     );

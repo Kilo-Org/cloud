@@ -124,7 +124,8 @@ export type KiloWebClient = {
    */
   mintAccountTokenWithDeadline(
     handle: string,
-    target: AccountTokenTarget
+    target: AccountTokenTarget,
+    signal?: AbortSignal
   ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
@@ -212,10 +213,14 @@ export function createKiloWebClient(config: {
     path: string,
     fields: Record<string, string>,
     schema: z.ZodType<T>,
-    recovery?: BrowserRecoveryBinding
+    recovery?: BrowserRecoveryBinding,
+    outerSignal?: AbortSignal
   ): Promise<KiloWebOutcome<T>> {
-    // One budget covers the key read, signing, the request and the body.
-    const signal = AbortSignal.timeout(CALL_BUDGET_MS);
+    // One budget covers the key read, signing, the request and the body. A caller's remaining
+    // budget tightens it.
+    const timeout = AbortSignal.timeout(CALL_BUDGET_MS);
+    const signal = outerSignal === undefined ? timeout : AbortSignal.any([timeout, outerSignal]);
+    if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
     const key = await readSigningKey(signal);
     if (key.kind !== 'ok') return key;
     const url = `${config.issuer}${path}`;
@@ -326,7 +331,8 @@ export function createKiloWebClient(config: {
 
   async function requestAccountToken(
     handle: string,
-    target: AccountTokenTarget
+    target: AccountTokenTarget,
+    outerSignal?: AbortSignal
   ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>> {
     // The one resource indicator a scope may name: its audience's service origin here.
     const resource = resourceOriginOf(config.environment, audienceOfScope(target.scope));
@@ -342,7 +348,9 @@ export function createKiloWebClient(config: {
         resource,
         ...(target.org === undefined ? {} : { org: target.org }),
       },
-      BrowserMintResponseSchema
+      BrowserMintResponseSchema,
+      undefined,
+      outerSignal
     );
     if (answer.kind !== 'ok') return answer;
     return answer.value.scope === target.scope
@@ -358,8 +366,9 @@ export function createKiloWebClient(config: {
 
   const mintAccountTokenWithDeadline: KiloWebClient['mintAccountTokenWithDeadline'] = (
     handle,
-    target
-  ) => onHandle(handle, () => requestAccountToken(handle, target));
+    target,
+    outerSignal
+  ) => onHandle(handle, () => requestAccountToken(handle, target, outerSignal));
 
   return {
     async signRecoveryRequest(input) {

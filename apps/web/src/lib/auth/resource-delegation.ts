@@ -20,7 +20,11 @@ import {
   BFF_ATTRIBUTION_RESOURCE_SCOPES,
   BFF_ORG_RESOURCE_SCOPES,
   BFF_PERSONAL_RESOURCE_SCOPES,
+  bffAttributionResourceScopes,
+  resourceOriginOf,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
+import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
@@ -67,11 +71,17 @@ export type OrgResourceScope =
  * readiness switch is off by default, so staging never advertises them (it registers no origin).
  */
 export function orgResourceScopes(
-  runtime: Readonly<Record<string, string | undefined>> = process.env
+  runtime: Readonly<Record<string, string | undefined>> = process.env,
+  environment: UtsEnvironment | null = browserSessionSetup(undefined, undefined, 'existing')
+    ?.environment ?? null
 ): readonly OrgResourceScope[] {
-  return runtime.AI_ATTRIBUTION_UTS_RECEIVER_READY === 'on'
-    ? [...BFF_ORG_RESOURCE_SCOPES, ...BFF_ATTRIBUTION_RESOURCE_SCOPES]
-    : BFF_ORG_RESOURCE_SCOPES;
+  const attribution = bffAttributionResourceScopes(
+    runtime,
+    environment !== null && resourceOriginOf(environment, 'ai-attribution') !== null
+  );
+  return attribution.length === 0
+    ? BFF_ORG_RESOURCE_SCOPES
+    : [...BFF_ORG_RESOURCE_SCOPES, ...BFF_ATTRIBUTION_RESOURCE_SCOPES];
 }
 
 export function isOrgResourceScope(value: unknown): value is OrgResourceScope {

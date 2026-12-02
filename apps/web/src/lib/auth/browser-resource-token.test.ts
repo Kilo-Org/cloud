@@ -182,40 +182,6 @@ it('refuses a mint answer without a session deadline', async () => {
   });
 });
 
-it.each([
-  ['sso', ['sso'], 'issued'],
-  ['passkey', ['passkey'], 'refused'],
-] as const)('enforces the SSO requirement with a %s session', async (_label, amr, outcome) => {
-  const { mint } = issuedWith();
-  const setup = setupWith(mint);
-  mockBrowserSessionSetup.mockReturnValue({
-    ...setup,
-    client: { ...setup.client, readSession: jest.fn(async () => ({ kind: 'ok', value: { amr } })) },
-  });
-
-  const result = await mintBrowserResourceToken({ ...INPUT, requireSso: true });
-  if (outcome === 'issued') {
-    expect(result).toMatchObject({ kind: 'issued' });
-  } else {
-    expect(result).toMatchObject({ kind: 'refused', reason: 'denied', error: 'sso_required' });
-  }
-});
-
-it('refuses a stale session when the SSO check reads it', async () => {
-  const { mint } = issuedWith();
-  mockBrowserSessionSetup.mockReturnValue({
-    ...setupWith(mint),
-    client: {
-      ...setupWith(mint).client,
-      readSession: jest.fn(async () => ({ kind: 'invalid_session' })),
-    },
-  });
-  await expect(mintBrowserResourceToken({ ...INPUT, requireSso: true })).resolves.toMatchObject({
-    kind: 'refused',
-    reason: 'no_session',
-  });
-});
-
 it('refuses without a browser-session setup and never mints', async () => {
   const mint = jest.fn();
   mockBrowserSessionSetup.mockReturnValue(null);

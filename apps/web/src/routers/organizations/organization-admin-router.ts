@@ -96,7 +96,6 @@ import {
   setOrganizationServiceFeeExemption,
 } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
 import { createDefaultOrganizationServiceFeeExemptionStore } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
-import { enqueueInheritedMembershipReconciliation } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { invalidateOrganizationSessionAccessForUsers } from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
 import { pullAnthropicUserProfileStatus } from '@/lib/admin/anthropic-user-profile-status';
@@ -448,12 +447,6 @@ export const organizationAdminRouter = createTRPCRouter({
                 : { parent_organization_id: null, anthropic_user_profile_id: null }
             )
             .where(eq(organizations.id, input.organizationId));
-
-          await enqueueInheritedMembershipReconciliation(
-            tx,
-            input.organizationId,
-            before?.parent_organization_id ?? null
-          );
 
           return before;
         });

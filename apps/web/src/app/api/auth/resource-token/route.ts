@@ -139,9 +139,6 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
   });
   if (authFailedResponse) {
     if (authFailedResponse.status === 401) return refusal('uts_session_stale', 401);
-    if (authFailedResponse.status === 503) {
-      authFailedResponse.headers.set('Retry-After', String(DEFAULT_RETRY_AFTER_SECONDS));
-    }
     return authFailedResponse;
   }
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

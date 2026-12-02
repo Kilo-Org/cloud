@@ -12,7 +12,6 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
 import {
-  enqueueInheritedMembershipReconciliation,
   enqueueSsoAuthority,
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
@@ -425,14 +424,6 @@ export async function upsertDirectorySubOrganization(
           parent_organization_id: newParent.id,
         })
         .where(eq(organizations.id, existing.id));
-      // A rename or replay that keeps the parent changes no membership row.
-      if (rowCount === 1 && child.parent_organization_id !== newParent.id) {
-        await enqueueInheritedMembershipReconciliation(
-          tx,
-          existing.id,
-          child.parent_organization_id
-        );
-      }
       return rowCount === 1;
     });
     if (!updated) {

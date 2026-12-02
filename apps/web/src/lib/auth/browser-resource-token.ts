@@ -56,8 +56,6 @@ export async function mintBrowserResourceToken(input: {
   scope: string;
   /** The organization the credential binds to; omitted for a personal credential. */
   org?: string | undefined;
-  /** The organization's effective SSO policy requires an SSO sign-in for this session. */
-  requireSso?: boolean;
   cookieHeader: string | null;
 }): Promise<BrowserResourceTokenMint> {
   // `existing`: a live session can be served while new browser sign-in issuance is off.
@@ -97,15 +95,6 @@ export async function mintBrowserResourceToken(input: {
       return refused('invalid_request', minted.error ?? 'invalid_scope');
     }
     return refused('unavailable', 'resource_token_unavailable', DEFAULT_RETRY_AFTER_SECONDS);
-  }
-
-  if (input.requireSso === true) {
-    const session = await setup.client.readSession(credential.handle);
-    if (session.kind === 'invalid_session') return refused('no_session', 'uts_session_stale');
-    if (session.kind !== 'ok') {
-      return refused('unavailable', 'resource_token_unavailable', DEFAULT_RETRY_AFTER_SECONDS);
-    }
-    if (!session.value.amr.includes('sso')) return refused('denied', 'sso_required');
   }
 
   const claims = claimsOf(minted.value.token);

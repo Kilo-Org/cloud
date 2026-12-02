@@ -15,7 +15,7 @@ import {
   TypedResourceDelegationError,
 } from '@/lib/auth/resource-delegation';
 import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { hasDirectOrganizationMembership } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 
 const UtsOrgResourceTokenBodySchema = z.strictObject({
@@ -70,9 +70,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (utsIssuer && result.nextResponse.status === 401) {
       return refusal('uts_session_stale', 401);
     }
-    if (result.nextResponse.status === 503) {
-      result.nextResponse.headers.set('Retry-After', String(DEFAULT_RETRY_AFTER_SECONDS));
-    }
     return result.nextResponse;
   }
 
@@ -87,7 +84,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
 
   // `ORG_RESOURCE_TOKEN_ISSUER=uts` selects the exact-scope mint (G4-07a) and closes the unscoped
   // legacy organization mint (G4-07c); every other value keeps the legacy arms byte-identical.
-  if (utsIssuer) {
+  // The switched arm serves only a direct member: UTS re-checks that membership and the child's
+  // own SSO policy unchanged. An inherited-only member keeps the legacy producer arm until a
+  // hierarchy-aware issuer exists.
+  if (utsIssuer && (await hasDirectOrganizationMembership(user.id, organization.id))) {
     return issueUtsOrganizationResourceToken(request, body, {
       user,
       organization,
@@ -214,13 +214,11 @@ async function issueUtsOrganizationResourceToken(
     );
   }
 
-  const ssoPolicy = await resolveEffectiveOrganizationSsoPolicy(organization.id);
   const minted = await mintBrowserResourceToken({
     user,
     webSessionId,
     scope,
     org: organization.id,
-    requireSso: ssoPolicy.status === 'required',
     cookieHeader: request.headers.get('cookie'),
   });
   if (minted.kind === 'refused') {

@@ -491,6 +491,20 @@ export const BFF_PERSONAL_RESOURCE_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
 ] as const;
 
+/**
+ * The attribution scopes the organization route offers: only when the attribution receiver accepts
+ * UTS tokens AND the environment registers its origin. Staging registers none, so it never offers
+ * them whatever the readiness switch says.
+ */
+export function bffAttributionResourceScopes(
+  runtime: Readonly<Record<string, string | undefined>>,
+  environmentHasOrigin: boolean
+): readonly (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number][] {
+  return runtime.AI_ATTRIBUTION_UTS_RECEIVER_READY === 'on' && environmentHasOrigin
+    ? BFF_ATTRIBUTION_RESOURCE_SCOPES
+    : [];
+}
+
 /** The registry entry of `scope`, or null when the registry does not list it. */
 export function utsScopeEntry(scope: string): UtsScopeEntry | null {
   const entry = Object.hasOwn(UTS_SCOPE_REGISTRY, scope) ? UTS_SCOPE_REGISTRY[scope] : undefined;

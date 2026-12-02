@@ -2616,9 +2616,7 @@ describe('review agent config REVIEW.md setting', () => {
   });
 
   it('still removes the GitLab project webhook after immediate root publication fails', async () => {
-    const deployment = jest
-      .mocked(browserSessions.browserSessionSetup)
-      .mockReturnValueOnce(undefined);
+    const deployment = jest.mocked(browserSessions.browserSessionSetup).mockReturnValueOnce(null);
     const [integration] = await db
       .insert(platform_integrations)
       .values({

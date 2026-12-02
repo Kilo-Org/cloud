@@ -266,7 +266,7 @@ describe('GET /v1/attachments/:id/url (user)', () => {
 });
 
 describe('GET /bot/v1/sandboxes/:sandboxId/attachments/:id/url (bot)', () => {
-  it.each(['sts', 'local'] as const)('returns a signed GET url for a member bot (%s)', async source => {
+  it.each(['sts', 'local'] as const)('signs GET URLs for a member bot (%s)', async source => {
     const { userId, sandboxId, conversationId, testEnv } = await setupConversation(
       `att-get-bot-${source}`,
       source

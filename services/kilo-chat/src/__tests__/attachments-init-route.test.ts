@@ -252,9 +252,7 @@ describe('POST /bot/v1/sandboxes/:sandboxId/attachments/init (bot)', () => {
     }>();
     expect(body.attachmentId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(body.putUrl).toContain('.r2.cloudflarestorage.com/');
-    expect(new URL(body.putUrl).searchParams.get('X-Amz-Credential')).toMatch(
-      /^AKIA-TEST\//
-    );
+    expect(new URL(body.putUrl).searchParams.get('X-Amz-Credential')).toMatch(/^AKIA-TEST\//);
     expect(body.putHeaders['Content-Type']).toBe('image/png');
     expect(body.putHeaders['Content-Length']).toBe('256');
     expect(typeof body.putUrlExpiresAt).toBe('number');

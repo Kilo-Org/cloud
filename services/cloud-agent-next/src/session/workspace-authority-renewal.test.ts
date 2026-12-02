@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
-import type { BundleBinding } from '@kilocode/secrets-client';
 import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime-authorization';
 import type { Env } from '../types.js';
 
@@ -22,26 +21,15 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importActual => ({
   sealRuntimeAuthorization: async () => 'fresh-workspace-seal',
 }));
 
+vi.mock('../secrets.js', () => ({
+  readCloudAgentNextSecret: async () => 'fixture-secret',
+}));
+
 const { renewWorkspaceAuthorityForUserSend } = await import('./workspace-authority-renewal.js');
 
 const userId = 'oauth/owner';
 const workspaceSessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
-const NEXTAUTH_SECRET = 'fixture-secret';
-/** Production reads only the STS bundle; one bundle per binding serves the isolate. */
-const sts = {
-  getBundle: async () => ({
-    status: 'ok' as const,
-    workload: 'cloud-agent-next',
-    environment: 'production' as const,
-    etag: '"fixture"',
-    stale: false,
-    fetchedAt: '2026-11-27T00:00:00.000Z',
-    secrets: { NEXTAUTH_SECRET: { value: NEXTAUTH_SECRET, version: 1 } },
-    missing: [],
-  }),
-} satisfies BundleBinding;
 const env = {
-  STS: sts,
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
   ENVIRONMENT: 'production',
 } as unknown as Env;

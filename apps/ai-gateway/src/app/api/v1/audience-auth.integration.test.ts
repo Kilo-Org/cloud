@@ -2,6 +2,20 @@ let currentHeaders = new Headers();
 const mockHeaders = jest.fn(() => currentHeaders);
 const mockGetServerSession = jest.fn();
 const mockUtsTransport = jest.fn<UtsEnvironmentTransportConfig, []>();
+let mockReplicaSelectOverride: (() => never) | undefined;
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual<typeof drizzle>('@kilocode/web-shared/lib/drizzle');
+  return {
+    ...actual,
+    readDb: new Proxy(actual.readDb, {
+      get(target, key, receiver) {
+        if (key === 'select' && mockReplicaSelectOverride) return mockReplicaSelectOverride;
+        return Reflect.get(target, key, receiver);
+      },
+    }),
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
   utsEnvironmentTransport: () => mockUtsTransport(),
@@ -54,10 +68,18 @@ import { GET as models } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  blacklisted_domains,
+  kilocode_users,
+  organization_memberships,
+  organizations,
+} from '@kilocode/db/schema';
+import * as drizzle from '@kilocode/web-shared/lib/drizzle';
 import { eq } from 'drizzle-orm';
+import { authorizeBenchmarkCatalog } from '@kilocode/web-shared/lib/ai-gateway/handlers/benchmark-catalog-auth';
 import { getGatewayUserFromAuth } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
+import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import type { UtsEnvironmentTransportConfig } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import {
   createUtsFixture,
@@ -69,6 +91,8 @@ import {
   KILO_GATEWAY_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+
+const { db, readDb } = drizzle;
 
 const { getEnhancedOpenRouterModels } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter'
@@ -124,6 +148,9 @@ describe('gateway models audience authentication', () => {
   });
 
   afterEach(() => {
+    mockReplicaSelectOverride = undefined;
+    jest.restoreAllMocks();
+    clearEmailBlacklistCache();
     if (originalGatewayMode === undefined) delete process.env.KILO_GATEWAY_BEARER_ACCEPT;
     else process.env.KILO_GATEWAY_BEARER_ACCEPT = originalGatewayMode;
     if (originalBenchmarkMode === undefined) delete process.env.BENCHMARK_CATALOG_BEARER_ACCEPT;
@@ -371,7 +398,12 @@ describe('gateway models audience authentication', () => {
 
   test('Benchmark bot tokens reach only their own catalog, under a current direct membership', async () => {
     const organizationId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-    const user = await insertTestUser({ id: 'bot-internal-benchmark', is_bot: true });
+    const domain = 'benchmark-catalog.invalid';
+    const user = await insertTestUser({
+      id: 'bot-internal-benchmark',
+      is_bot: true,
+      google_user_email: `catalog@${domain}`,
+    });
     await db
       .insert(organizations)
       .values({ id: organizationId, name: 'Benchmark catalog fixture' });
@@ -422,6 +454,28 @@ describe('gateway models audience authentication', () => {
     expect((await orgRequest(apiBot)).status).toBe(401);
     expect(mockUtsTransport).not.toHaveBeenCalled();
     process.env.BENCHMARK_CATALOG_BEARER_ACCEPT = 'legacy-and-uts';
+    const replicaSelect = jest.fn(() => {
+      throw new Error('benchmark authorization must not use the replica');
+    });
+    expect(readDb).not.toBe(db);
+    mockReplicaSelectOverride = replicaSelect;
+    const primarySelect = jest.spyOn(db, 'select');
+    for (const [token, route] of [
+      [gatewayBot, { kind: 'gateway' }],
+      [apiBot, { kind: 'organization', organizationId }],
+    ] as const) {
+      const request = new Request('http://localhost', {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      await expect(authorizeBenchmarkCatalog(request, route)).resolves.toEqual({
+        kind: 'benchmark',
+        userId: user.id,
+        organizationId,
+      });
+    }
+    expect(primarySelect).toHaveBeenCalledTimes(3);
+    primarySelect.mockRestore();
+    mockReplicaSelectOverride = undefined;
     for (const response of [
       await modelsRequest(gatewayBot, organizationId),
       await orgRequest(apiBot),
@@ -468,6 +522,16 @@ describe('gateway models audience authentication', () => {
     );
     expect(rejectedInference.authFailedResponse?.status).toBe(403);
 
+    // A stale replica answer must not mask a block recorded on the primary.
+    clearEmailBlacklistCache();
+    mockReplicaSelectOverride = undefined;
+    await expect(isUserBlacklistedByDomain(user, readDb)).resolves.toBe(false);
+    mockReplicaSelectOverride = replicaSelect;
+    await db.insert(blacklisted_domains).values({ domain });
+    expect((await modelsRequest(gatewayBot)).status).toBe(403);
+    expect((await orgRequest(apiBot)).status).toBe(403);
+    await db.delete(blacklisted_domains).where(eq(blacklisted_domains.domain, domain));
+    clearEmailBlacklistCache();
     await db
       .update(kilocode_users)
       .set({ blocked_reason: 'fixture-blocked' })
@@ -486,6 +550,7 @@ describe('gateway models audience authentication', () => {
       .delete(organization_memberships)
       .where(eq(organization_memberships.kilo_user_id, user.id));
     expect((await modelsRequest(gatewayBot)).status).toBe(403);
+    expect(replicaSelect).not.toHaveBeenCalled();
     expect(getAvailableModelsForOrganization).toHaveBeenCalledTimes(2);
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });

@@ -24,7 +24,7 @@ import {
   directOrganizationMembershipCondition,
 } from '@kilocode/worker-utils/organization-membership';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -141,7 +141,7 @@ export async function authorizeBenchmarkCatalog(request: Request, route: Catalog
     return refuse(403, 'insufficient_scope');
   }
   try {
-    const [account] = await readDb
+    const [account] = await db
       .select({ user: kilocode_users })
       .from(organization_memberships)
       .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
@@ -162,7 +162,7 @@ export async function authorizeBenchmarkCatalog(request: Request, route: Catalog
     if (
       !account?.user.is_bot ||
       isBlockedAccount(account.user) ||
-      (await isUserBlacklistedByDomain(account.user, readDb))
+      (await isUserBlacklistedByDomain(account.user, db))
     ) {
       return refuse(403, 'access_denied');
     }

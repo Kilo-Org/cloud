@@ -4,6 +4,12 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_BENCHMARK_CATALOG_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
+} from '@kilocode/uts-contracts';
+import {
   type BotTokenInput,
   type BotTokenStore,
   identityStoreBotTokens,
@@ -99,6 +105,29 @@ describe('uts.mint_bot_token', () => {
           tokenLifetimeSeconds: ['3600'],
         },
       });
+    }
+  });
+
+  it.each([
+    [KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE],
+    [KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE],
+  ])('mints the %s benchmark catalog scope only for owners and members', async (audience, scope) => {
+    for (const role of ['owner', 'member', 'admin', 'billing_manager']) {
+      const accountId = await insertBot(role);
+      const result = await store.mint(
+        input(accountId, { workload: 'auto-routing-benchmark', scope, lifetimeSeconds: 600 })
+      );
+      if (role === 'owner' || role === 'member') {
+        expect(result.outcome).toBe('issued');
+        const [row] = await auditRows(accountId);
+        expect(row.event.data.attributes).toMatchObject({
+          orgRole: role,
+          scopes: [scope],
+          audiences: [audience],
+        });
+      } else {
+        expect(result).toEqual({ outcome: 'membership_denied' });
+      }
     }
   });
 

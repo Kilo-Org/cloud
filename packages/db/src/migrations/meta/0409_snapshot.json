@@ -1,5 +1,5 @@
 {
-  "id": "b2e07dbd-0e87-47d0-9367-821dafecb89e",
+  "id": "c67be40b-a4b1-49b5-98a0-f853990e253f",
   "prevId": "dbf22e18-26e0-4ed7-87f0-cf4ae2de4a03",
   "version": "7",
   "dialect": "postgresql",
@@ -28817,6 +28817,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "restrict_to_organization": {
+          "name": "restrict_to_organization",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -41579,37 +41586,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "grant_id": {
-          "name": "grant_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "grant_revision": {
-          "name": "grant_revision",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "grant_expires_at": {
-          "name": "grant_expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "retired_at": {
-          "name": "retired_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "operation_sequence": {
-          "name": "operation_sequence",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
         },
         "created_at": {
           "name": "created_at",

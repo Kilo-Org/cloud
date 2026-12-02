@@ -7,6 +7,6 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
  * surface adds its own conditions on top of this rule (catalog currency, the inference route
  * plan), so a surface that skips a term here states why in its own doc.
  */
-export function isKiloFundedModel(modelId: string): boolean {
-  return isFreeModel(modelId) || isAutoSmallFreeModel(modelId);
+export async function isKiloFundedModel(modelId: string): Promise<boolean> {
+  return isAutoSmallFreeModel(modelId) || (await isFreeModel(modelId));
 }

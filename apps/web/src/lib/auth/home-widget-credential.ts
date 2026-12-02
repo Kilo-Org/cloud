@@ -10,7 +10,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
-import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';

@@ -40,12 +40,13 @@ export function accessTokenClaims(
   clientId: string,
   grantId: string,
   minted: Minted,
-  nowSeconds: number
+  nowSeconds: number,
+  expiresAtSeconds = Infinity
 ): UtsAccessTokenClaims[] {
   return minted.scopes.map((scope, index) =>
     UtsAccessTokenClaimsSchema.parse({
       iss: config.endpoints.issuer,
-      exp: nowSeconds + accessTokenLifetimeSeconds(scope),
+      exp: Math.min(nowSeconds + accessTokenLifetimeSeconds(scope), expiresAtSeconds),
       aud: audienceOfScope(scope),
       sub: minted.subjectId,
       client_id: clientId,
@@ -76,7 +77,7 @@ export function accessTokenClaims(
 export type SignOutcome =
   | { status: 'signed'; tokens: string[] }
   | { status: 'unavailable' }
-  | { status: 'misconfigured' };
+  | { status: 'misconfigured'; reason?: string };
 
 export type SignerAccess = (
   grantId: string,
@@ -104,7 +105,7 @@ export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
     console.error(
       JSON.stringify({ event: 'uts.mint.sign_refused', signer, reason: result.reason })
     );
-    return { status: 'misconfigured' };
+    return { status: 'misconfigured', reason: result.reason };
   };
 }
 
@@ -116,12 +117,13 @@ export function tokenResponseBody(
   claims: readonly UtsAccessTokenClaims[],
   tokens: readonly string[],
   refresh: { token: string; expiresAt: Date } | null,
-  nowMs: number
+  nowMs: number,
+  accessLifetimeFromSeconds?: number
 ): TokenResponse {
   const issued: IssuedToken[] = claims.map((claimSet, index) => ({
     access_token: tokens[index],
     token_type: 'Bearer',
-    expires_in: claimSet.exp - claimSet.iat,
+    expires_in: claimSet.exp - (accessLifetimeFromSeconds ?? claimSet.iat),
     audience: claimSet.aud,
     scope: claimSet.scope,
   }));

@@ -18,6 +18,7 @@ import { requestNetwork } from '../signin/network';
 import {
   type MintClient,
   type ScopeRegistry,
+  accountOnlyRefusal,
   clientScopeRefusal,
   orgScopeRefusal,
 } from '../scopes/policy';
@@ -258,7 +259,13 @@ export async function signMinted(
   deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes'>,
   client: MintClient,
   grantId: string,
-  minted: Minted
+  minted: Minted,
+  browserSession?: {
+    now: () => number;
+    issuedAtSeconds: number;
+    deadlineSeconds: number;
+    ended: () => Response;
+  }
 ): Promise<SignedMint | Response> {
   const clientId = client.clientId;
   if (clientScopeRefusal(minted.scopes, client, deps.scopes) !== null) {
@@ -273,12 +280,46 @@ export async function signMinted(
       'the grant names no organization, or another role, for its scopes'
     );
   }
-  const nowMs = Date.now();
+  if (accountOnlyRefusal(minted.scopes, minted.orgId, deps.scopes) !== null) {
+    console.error(JSON.stringify({ event: 'uts.token.account_scope_refused', client: clientId }));
+    return oauthError(
+      'invalid_grant',
+      400,
+      'the grant names an organization for an account-only scope'
+    );
+  }
+  const nowMs = browserSession?.now() ?? Date.now();
   const nowSeconds = Math.floor(nowMs / 1000);
-  const claims = accessTokenClaims(deps.config, clientId, grantId, minted, nowSeconds);
+  const issuedAtSeconds = browserSession?.issuedAtSeconds ?? nowSeconds;
+  if (
+    browserSession !== undefined &&
+    browserSession.deadlineSeconds <= Math.max(Math.ceil(nowMs / 1000), issuedAtSeconds)
+  ) {
+    return browserSession.ended();
+  }
+  const claims = accessTokenClaims(
+    deps.config,
+    clientId,
+    grantId,
+    minted,
+    issuedAtSeconds,
+    browserSession?.deadlineSeconds
+  );
   const signed = await deps.sign(grantId, claims);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
-  if (signed.status === 'misconfigured') return oauthError('server_error', 500);
+  if (signed.status === 'misconfigured') {
+    if (browserSession !== undefined && signed.reason === 'already_expired') {
+      return browserSession.ended();
+    }
+    return oauthError('server_error', 500);
+  }
+  if (browserSession !== undefined) {
+    const responseNowMs = browserSession.now();
+    const responseSeconds = Math.ceil(responseNowMs / 1000);
+    if (browserSession.deadlineSeconds <= responseSeconds) return browserSession.ended();
+    if (claims.some(claim => claim.exp <= responseSeconds)) return temporarilyUnavailable();
+    return { claims, tokens: signed.tokens, nowMs: responseNowMs };
+  }
   return { claims, tokens: signed.tokens, nowMs };
 }
 

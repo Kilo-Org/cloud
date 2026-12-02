@@ -42,16 +42,22 @@ function memoryStore() {
   const store: EnkryptCallCountStore = {
     pipeline() {
       pipelines++;
-      const commands: Array<() => void> = [];
+      const commands: Array<() => unknown> = [];
       return {
         incrby(key: string, increment: number) {
-          commands.push(() => counts.set(key, (counts.get(key) ?? 0) + increment));
+          commands.push(() => {
+            counts.set(key, (counts.get(key) ?? 0) + increment);
+            return counts.get(key);
+          });
         },
         expire(key: string, seconds: number) {
-          commands.push(() => expiries.set(key, seconds));
+          commands.push(() => {
+            expiries.set(key, seconds);
+            return 1;
+          });
         },
         async exec() {
-          for (const command of commands) command();
+          return commands.map(command => command());
         },
       };
     },
@@ -82,7 +88,9 @@ describe('Enkrypt call counter', () => {
       ]),
       store
     );
-    await recordEnkryptCalls(new Map([[MINUTE_OF_NOW, 3]]), store);
+    await expect(recordEnkryptCalls(new Map([[MINUTE_OF_NOW, 3]]), store)).resolves.toEqual(
+      new Map([[MINUTE_OF_NOW, 5]])
+    );
 
     expect(Object.fromEntries(counts)).toEqual({
       [`enkrypt:calls:v1:${MINUTE_OF_NOW}`]: 5,
@@ -97,8 +105,8 @@ describe('Enkrypt call counter', () => {
 
   it('writes nothing without calls', async () => {
     const { store, pipelines } = memoryStore();
-    await expect(recordEnkryptCalls(new Map(), store)).resolves.toBe(false);
-    await expect(recordEnkryptCalls(new Map())).resolves.toBe(false);
+    await expect(recordEnkryptCalls(new Map(), store)).resolves.toBeNull();
+    await expect(recordEnkryptCalls(new Map())).resolves.toBeNull();
     expect(pipelines()).toBe(0);
     expect(getDeferredRedisClient).not.toHaveBeenCalled();
   });
@@ -124,7 +132,7 @@ describe('Enkrypt call counter', () => {
       }),
       mget: async () => [],
     };
-    await expect(recordEnkryptCalls(new Map([[MINUTE_OF_NOW, 1]]), store)).resolves.toBe(false);
+    await expect(recordEnkryptCalls(new Map([[MINUTE_OF_NOW, 1]]), store)).resolves.toBeNull();
     const warning = `[enkrypt-guardrail] call count write ${category}`;
     expect(warnExceptInTest).toHaveBeenCalledWith(warning, { calls: 1 });
   });
@@ -137,11 +145,33 @@ describe('Enkrypt call counter', () => {
       .mockRejectedValueOnce(new Error('token read failed'));
     const calls = new Map([[MINUTE_OF_NOW, 1]]);
 
-    await expect(recordEnkryptCalls(calls)).resolves.toBe(true);
-    await expect(recordEnkryptCalls(calls)).resolves.toBe(false);
+    await expect(recordEnkryptCalls(calls)).resolves.toEqual(new Map([[MINUTE_OF_NOW, 1]]));
+    await expect(recordEnkryptCalls(calls)).resolves.toBeNull();
     expect(pipelines()).toBe(1);
     expect(getter).toHaveBeenCalledTimes(2);
     expect(getRedisClient).not.toHaveBeenCalled();
+  });
+
+  it('returns the counts the write replied with, leaving out replies that are not counts', async () => {
+    const replies: unknown[][] = [[7, 1, '3', 1, null, 1, 'OK', 1], { 0: 1 } as never];
+    const store: EnkryptCallCountStore = {
+      pipeline: () => ({ incrby: () => {}, expire: () => {}, exec: async () => replies.shift() }),
+      mget: async () => [],
+    };
+    const calls = new Map([
+      [MINUTE_OF_NOW, 1],
+      [MINUTE_OF_NOW + 1, 1],
+      [MINUTE_OF_NOW + 2, 1],
+      [MINUTE_OF_NOW + 3, 1],
+    ]);
+
+    await expect(recordEnkryptCalls(calls, store)).resolves.toEqual(
+      new Map([
+        [MINUTE_OF_NOW, 7],
+        [MINUTE_OF_NOW + 1, 3],
+      ])
+    );
+    await expect(recordEnkryptCalls(calls, store)).resolves.toEqual(new Map());
   });
 
   it('writes calls as they start, batching those of a tick and those during a write', async () => {
@@ -285,7 +315,7 @@ describe('Enkrypt call rate limiter', () => {
     expect(get).toHaveBeenCalledTimes(1);
 
     // Once this instance's calls are written, a later read counts them only once.
-    limiter.recorded(new Map([[Math.floor(NOW / MINUTE), 2]]));
+    limiter.recorded(new Map([[Math.floor(NOW / MINUTE), 2]]), new Map());
     values[key] = '10';
     now += ENKRYPT_CALL_RATE_REFRESH_MS;
     limiter.tryAcquire(20);
@@ -338,12 +368,12 @@ describe('Enkrypt call rate limiter', () => {
     expect(get).toHaveBeenCalledTimes(1);
     expect(limiter.tryAcquire(10)).toBe(false);
 
-    values[key] = null;
+    values[key] = '9';
     now += ENKRYPT_CALL_RATE_REFRESH_MS;
     expect(limiter.tryAcquire(10)).toBe(false);
     await flushPromises();
     expect(get).toHaveBeenCalledTimes(2);
-    expect(limiter.tryAcquire(10)).toBe(true);
+    expect(limiter.tryAcquire(11)).toBe(false);
   });
 
   it('keeps counting its own calls that a read does not include yet', async () => {
@@ -369,7 +399,7 @@ describe('Enkrypt call rate limiter', () => {
     limiter.tryAcquire(2);
     now += MINUTE;
     limiter.tryAcquire(2);
-    limiter.recorded(new Map([[Math.floor(NOW / MINUTE), 1]]));
+    limiter.recorded(new Map([[Math.floor(NOW / MINUTE), 1]]), new Map());
     now += ENKRYPT_CALL_RATE_REFRESH_MS;
     limiter.tryAcquire(2);
     await flushPromises();
@@ -404,6 +434,71 @@ describe('Enkrypt call rate limiter', () => {
     await flushPromises();
     expect(limiter.tryAcquire(2)).toBe(true);
     expect(limiter.tryAcquire(2)).toBe(false);
+  });
+
+  it('counts the calls of others that its writes return, without waiting for a read', async () => {
+    let now = NOW;
+    const key = enkryptCallsMinuteRedisKey(MINUTE_OF_NOW);
+    const { store, get, values } = rateStore({ [key]: '1' });
+    const limiter = createEnkryptCallRateLimiter(store, () => now);
+
+    expect(limiter.tryAcquire(10)).toBe(true);
+    await flushPromises();
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(limiter.tryAcquire(10)).toBe(true);
+
+    // The primary's count after writing this instance's 2 calls: 6 of other instances.
+    limiter.recorded(new Map([[MINUTE_OF_NOW, 2]]), new Map([[MINUTE_OF_NOW, 8]]));
+    expect([1, 2, 3].map(() => limiter.tryAcquire(10))).toEqual([true, true, false]);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    // A replica read that trails the write does not lower the estimate.
+    values[key] = '4';
+    now += ENKRYPT_CALL_RATE_REFRESH_MS;
+    limiter.tryAcquire(10);
+    await flushPromises();
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(limiter.tryAcquire(10)).toBe(false);
+
+    // A read that shows more calls of others raises it.
+    values[key] = '9';
+    now += ENKRYPT_CALL_RATE_REFRESH_MS;
+    limiter.tryAcquire(20);
+    await flushPromises();
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(limiter.tryAcquire(12)).toBe(false);
+    expect(limiter.tryAcquire(13)).toBe(true);
+  });
+
+  it('ignores the counts of a write for another minute', () => {
+    const limiter = createEnkryptCallRateLimiter(rateStore().store, () => NOW);
+    expect(limiter.tryAcquire(5)).toBe(true);
+    limiter.recorded(new Map([[MINUTE_OF_NOW, 1]]), new Map([[MINUTE_OF_NOW, 3]]));
+    limiter.recorded(new Map([[MINUTE_OF_NOW - 1, 1]]), new Map([[MINUTE_OF_NOW - 1, 50]]));
+    limiter.recorded(new Map([[MINUTE_OF_NOW + 1, 1]]), new Map([[MINUTE_OF_NOW + 1, 50]]));
+    expect([1, 2, 3].map(() => limiter.tryAcquire(5))).toEqual([true, true, false]);
+  });
+
+  it('takes out its own calls written while a read was in flight', async () => {
+    const read = Promise.withResolvers<string>();
+    const limiter = createEnkryptCallRateLimiter({ get: () => read.promise }, () => NOW);
+    expect(limiter.tryAcquire(10)).toBe(true);
+    expect(limiter.tryAcquire(10)).toBe(true);
+    await flushPromises();
+
+    // The write returns a count from before another instance's 2 calls; the read shows them.
+    limiter.recorded(new Map([[MINUTE_OF_NOW, 2]]), new Map([[MINUTE_OF_NOW, 2]]));
+    read.resolve('4');
+    await flushPromises();
+    expect([1, 2, 3, 4, 5, 6, 7].map(() => limiter.tryAcquire(10))).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
   });
 
   it('ignores a read that finishes after its minute ended', async () => {
@@ -458,7 +553,10 @@ describe('Enkrypt call recorder and rate limiter', () => {
     const recorder = createEnkryptCallRecorder(store, limiter);
     void recorder.add(MINUTE_OF_NOW);
     await recorder.add(MINUTE_OF_NOW);
-    expect(limiter.recorded).toHaveBeenCalledWith(new Map([[MINUTE_OF_NOW, 2]]));
+    expect(limiter.recorded).toHaveBeenCalledWith(
+      new Map([[MINUTE_OF_NOW, 2]]),
+      new Map([[MINUTE_OF_NOW, 2]])
+    );
 
     let down = true;
     const flaky: EnkryptCallCountStore = {
@@ -478,7 +576,22 @@ describe('Enkrypt call recorder and rate limiter', () => {
     // A failed write does not hold back the next one.
     down = false;
     await flakyRecorder.add(MINUTE_OF_NOW);
-    expect(limiter.recorded).toHaveBeenLastCalledWith(new Map([[MINUTE_OF_NOW, 1]]));
+    expect(limiter.recorded).toHaveBeenLastCalledWith(
+      new Map([[MINUTE_OF_NOW, 1]]),
+      new Map([[MINUTE_OF_NOW, 3]])
+    );
+  });
+
+  it('raises the estimate with the count its own write returns', async () => {
+    const { store, counts } = memoryStore();
+    counts.set(enkryptCallsMinuteRedisKey(MINUTE_OF_NOW), 5);
+    const limiter = createEnkryptCallRateLimiter({ get: async () => null }, () => NOW);
+    const recorder = createEnkryptCallRecorder(store, limiter);
+
+    expect(limiter.tryAcquire(7)).toBe(true);
+    await recorder.add(MINUTE_OF_NOW);
+    expect(limiter.tryAcquire(7)).toBe(true);
+    expect(limiter.tryAcquire(7)).toBe(false);
   });
 
   it('keeps writing after a write rejects unexpectedly', async () => {

@@ -10,9 +10,9 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   kiloApiBearerFamily,
-  kiloApiUserVerifier,
   prewarmsFeedToken,
-} from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { kiloApiUserVerifier } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import { TRPCError } from '@trpc/server';
 import { waitUntil } from '@vercel/functions';
 import { and, eq } from 'drizzle-orm';

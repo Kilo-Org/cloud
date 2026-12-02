@@ -115,6 +115,9 @@ export const UTS_FEED_READER_ENTRYPOINT = 'FeedReader';
  */
 export const UTS_FEED_READS_ENTRYPOINT = 'FeedReads';
 
+/** The mint Worker's named entrypoint that answers widget-grant liveness for the feed Worker. */
+export const UTS_WIDGET_GRANT_READS_ENTRYPOINT = 'WidgetGrantReads';
+
 const Bytes = z.instanceof(Uint8Array);
 
 const Refused = z.strictObject({ status: z.literal('refused') });

@@ -505,6 +505,8 @@ export type Env = {
   ENVIRONMENT?: string;
   /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
   USER_BEARER_ACCEPT?: string;
+  /** Enable only after the Web UTS write admission endpoint is deployed and verified. */
+  UTS_KILO_API_WRITE_ACCEPT?: string;
   /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
   UTS_PREPARATION_READ_ACCEPT?: string;
   UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
@@ -513,9 +515,9 @@ export type Env = {
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
-   * Where every runtime secret read goes: `secrets-store` (the bindings below) or `sts` (the
-   * bundle over the `STS` binding). Absent means `secrets-store`; see secrets.ts. Never read the
-   * credential fields below directly.
+   * Where every runtime secret read goes outside production: `secrets-store` (the bindings below)
+   * or `sts` (the bundle over the `STS` binding). Absent means `secrets-store`. Production ignores
+   * it and always reads STS; see secrets.ts. Never read the credential fields below directly.
    */
   SECRETS_SOURCE?: string;
   /**
@@ -716,6 +718,11 @@ export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
 export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
   utsSessionReaderUserId?: string;
+  /** The organization a scoped UTS read named; absent for a personal read. */
+  utsSessionReaderOrganizationId?: string;
+  /** The verified write grant for the UTS-only billing endpoint, never a runtime token. */
+  utsWriteBearer?: string;
+  utsAdmittedModelId?: string;
   /** Set only by the opted-in organization-scoped allocation-offers read. */
   utsAllocationOffersUserId?: string;
   /** The organization that scope names; `null` never reaches this procedure. */

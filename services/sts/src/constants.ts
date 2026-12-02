@@ -335,6 +335,7 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     production: [
       '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
       '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai (cloud-agent-next's zone route; Igor, 2026-11-27)
+      '3edc43fcb932d0f7678af035a2dc1faf', // kiloclaw.ai
       '947a49e543b03ac79e48ac4d37159165', // kilosessions.ai
       'c37507f74abf24160449831e998a03cc', // kilousercontent.com
     ],

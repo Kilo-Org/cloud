@@ -8,7 +8,9 @@ import { useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
+import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { parseCloudAgentSessionId, parseOrganizationScope } from '@/lib/cloud-agent-scope';
+import { fetchPersonalSessionDiff } from '@/lib/session-ingest-diff';
 import { sessionDiffFileToPrReviewFile } from '@/lib/session-changes';
 import { type SessionChangesSnapshot } from '@/lib/session-changes-review';
 import { trpcClient, useTRPC } from '@/lib/trpc';
@@ -75,10 +77,19 @@ export function useSessionChangesData(sessionId: string) {
   });
   const snapshot = changesQuery.data?.snapshot ?? null;
 
-  const legacyDiffQuery = useQuery({
-    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
-    enabled: readOnly,
+  // A build whose sign-in asks for `session-ingest:sessions.diff` reads the diff from Session
+  // Ingest itself; an older build keeps the Web procedure it has always called. Only one of the
+  // two queries is ever enabled.
+  const directDiffQuery = useQuery({
+    queryKey: ['session-changes', 'session-ingest-diff', sessionId] as const,
+    queryFn: ({ signal }) => fetchPersonalSessionDiff(sessionId, signal),
+    enabled: readOnly && MOBILE_USES_UTS,
   });
+  const webDiffQuery = useQuery({
+    ...trpc.cliSessionsV2.getSessionDiff.queryOptions({ session_id: sessionId }),
+    enabled: readOnly && !MOBILE_USES_UTS,
+  });
+  const legacyDiffQuery = MOBILE_USES_UTS ? directDiffQuery : webDiffQuery;
 
   const refreshMutation = useMutation({
     mutationFn: () => {

@@ -304,6 +304,14 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'session-ingest:sessions.share': firstPartyScope('session-ingest', [BFF], {
     requiresSession: true,
   }),
+  // The native app's change view: the cumulative diff of one personal session and nothing else.
+  // It is a scope of its own so the app never holds `sessions.read`, which also returns the
+  // transcript. Only a sign-in that names it consents to it, and the app's code exchange must
+  // carry device attestation before any of its scopes are minted, so neither a grant issued
+  // before the app asked for it nor an unattested exchange can reach it.
+  'session-ingest:sessions.diff': firstPartyScope('session-ingest', [MOBILE], {
+    requiresSession: true,
+  }),
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),

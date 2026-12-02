@@ -19,6 +19,7 @@ import {
 
 import {
   kiloJwtAuthMiddleware,
+  selectUtsDiffRoute,
   selectUtsUserRoute,
   type KiloJwtAuthVariables,
 } from './kilo-jwt-auth';
@@ -116,10 +117,15 @@ function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketSto
 function makeApp() {
   const app = new Hono<{ Bindings: TestEnv; Variables: KiloJwtAuthVariables }>();
   app.on('GET', '/api/me', selectUtsUserRoute('read'));
+  app.on('GET', '/api/session/:sessionId/diff', selectUtsUserRoute('read'), selectUtsDiffRoute());
   app.use('/api/*', kiloJwtAuthMiddleware);
   app.get('/api/me', c => {
     dbState.downstreamCalls++;
     return c.json({ user_id: c.get('user_id') });
+  });
+  app.get('/api/session/:sessionId/diff', c => {
+    dbState.downstreamCalls++;
+    return c.json({ user_id: c.get('user_id'), userBearer: c.get('userBearer') ?? null });
   });
   app.get('/api/user/cli', c => {
     dbState.downstreamCalls++;
@@ -318,6 +324,59 @@ describe('kiloJwtAuthMiddleware', () => {
     expect(unavailable.headers.get('Retry-After')).toBe('5');
     expect(dbState.downstreamCalls).toBe(2);
     expect(legacySecret).not.toHaveBeenCalled();
+  });
+
+  it('serves the native diff scope on the diff path alone', async () => {
+    // Production, because the gate holds one verifier per environment for the whole isolate and
+    // the development one is already bound to the fixture of the test above.
+    const fixture = await createUtsFixture('production');
+    const env = {
+      ...makeEnv(null),
+      NEXTAUTH_SECRET_PROD: { get: async () => TEST_JWT_SECRET },
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      WORKER_ENV: 'production',
+      UTS_FEED: fixture.feed,
+    };
+    userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
+    const claims = {
+      aud: SESSION_INGEST_AUDIENCE,
+      sub: 'usr_123',
+      scope: 'session-ingest:sessions.diff',
+      client_id: 'kilo-mobile',
+    };
+    const diffToken = await fixture.mint(claims);
+
+    const diff = await request(diffToken, { env, path: '/api/session/ses_abc/diff' }).response;
+    expect(diff.status).toBe(200);
+    expect(await diff.json()).toEqual({ user_id: 'usr_123', userBearer: 'uts' });
+
+    // The diff scope opens the diff and no other read: the transcript stays behind the read scope.
+    expect((await request(diffToken, { env }).response).status).toBe(403);
+
+    // A read credential keeps the diff access it had before the diff scope existed.
+    const readToken = await fixture.mint({
+      ...claims,
+      scope: 'session-ingest:sessions.read',
+      client_id: 'kilo-cli',
+    });
+    const read = await request(readToken, { env, path: '/api/session/ses_abc/diff' }).response;
+    expect(read.status).toBe(200);
+
+    // Another client cannot hold the diff scope, whatever its token says.
+    const foreign = await fixture.mint({ ...claims, client_id: 'kilo-web' });
+    expect(
+      (await request(foreign, { env, path: '/api/session/ses_abc/diff' }).response).status
+    ).toBe(403);
+
+    // With UTS off the same token takes the legacy verifier, which refuses it.
+    expect(
+      (
+        await request(diffToken, {
+          env: { ...env, USER_BEARER_ACCEPT: 'legacy-only' },
+          path: '/api/session/ses_abc/diff',
+        }).response
+      ).status
+    ).toBe(401);
   });
 
   it('leaves unlisted legacy auth reachable when the configured routes are disabled', async () => {

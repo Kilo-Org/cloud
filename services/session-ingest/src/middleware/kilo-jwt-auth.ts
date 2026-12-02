@@ -30,11 +30,14 @@ import { resolveConnectionTicket } from '../dos/connection-ticket';
 export type KiloJwtAuthVariables = {
   user_id: string;
   deletionAudience?: boolean;
-  utsRoute?: 'read' | 'write' | 'share';
+  utsRoute?: 'read' | 'write' | 'share' | 'diff';
   userBearer?: 'uts';
 };
 
 type KiloJwtAuthEnv = { Bindings: Env; Variables: KiloJwtAuthVariables };
+
+/** The native app's cumulative diff scope: the one route `diff` serves, personal sessions only. */
+export const SESSION_INGEST_DIFF_SCOPE = 'session-ingest:sessions.diff';
 
 const userGate = createUtsUserGate({
   audience: SESSION_INGEST_AUDIENCE,
@@ -42,6 +45,7 @@ const userGate = createUtsUserGate({
     read: { scope: 'session-ingest:sessions.read', requiresSession: true, org: 'forbidden' },
     write: { scope: 'session-ingest:sessions.write', requiresSession: true, org: 'forbidden' },
     share: { scope: 'session-ingest:sessions.share', requiresSession: true, org: 'forbidden' },
+    diff: { scope: SESSION_INGEST_DIFF_SCOPE, requiresSession: true, org: 'forbidden' },
   },
 });
 
@@ -56,10 +60,46 @@ export function userBearerMetadata(env: Env): Response | null {
 }
 
 export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
-  const method = route === 'read' ? 'GET' : 'POST';
+  const method = route === 'read' || route === 'diff' ? 'GET' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     const mode = c.env.USER_BEARER_ACCEPT;
     if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
+    return next();
+  });
+}
+
+/**
+ * The unverified `scope` of a presented bearer. It only picks which route's checks a token
+ * meets: the gate verifies the token itself, and a token naming any other scope keeps the route
+ * the path registered first.
+ */
+function presentedScope(token: string): string | null {
+  try {
+    const { scope } = decodeJwt(token);
+    return typeof scope === 'string' ? scope : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The diff path serves two credentials: the native app's `session-ingest:sessions.diff` alone,
+ * and any read credential that reached the diff before that scope existed. The route follows the
+ * scope the presented bearer names, so an existing CLI or Web read token keeps the access it has
+ * and the app's token still cannot reach the export or the message pages.
+ */
+export function selectUtsDiffRoute() {
+  return createMiddleware<KiloJwtAuthEnv>((c, next) => {
+    const mode = c.env.USER_BEARER_ACCEPT;
+    const token = extractBearerToken(c.req.header('Authorization'));
+    if (
+      mode &&
+      mode !== 'legacy-only' &&
+      token !== null &&
+      presentedScope(token) === SESSION_INGEST_DIFF_SCOPE
+    ) {
+      c.set('utsRoute', 'diff');
+    }
     return next();
   });
 }

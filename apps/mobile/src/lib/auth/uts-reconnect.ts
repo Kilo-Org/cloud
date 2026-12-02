@@ -14,15 +14,22 @@ import { MobileUtsError } from './uts-error';
 import { type MobileUtsSession } from './uts-session';
 
 const profileSchema = z.object({ id: z.string().min(1) });
-const pushRows = z.array(
-  z.object({
+const registrationVersion = z.object({ id: z.uuid(), updatedAt: z.string().min(1).max(64) });
+const expoRows = z.array(
+  registrationVersion.extend({
     token: z.string().min(1),
     platform: z.enum(['ios', 'android']),
     appVersion: z.string().nullable(),
     locale: z.string().nullable(),
   })
 );
-type PushRow = z.infer<typeof pushRows>[number];
+const deliveryVersionsSchema = z.object({
+  reconnectDelivery: z.object({
+    expo: expoRows,
+    activity: z.array(registrationVersion.extend({ token: z.string().min(1) })),
+  }),
+});
+type PushRow = z.infer<typeof expoRows>[number];
 type ReconnectDeliveryRecovery = {
   expo?: PushRow;
   activity?: (assertOwner: () => void) => Promise<void>;
@@ -92,16 +99,24 @@ export async function verifyReconnectAccount(
     throw new MobileUtsError('account_mismatch');
   }
   const recovery: ReconnectDeliveryRecovery = {};
+  async function readDeliveryVersions(activityTokens: readonly string[], readSignal: AbortSignal) {
+    const response = await incumbent.user.getNotificationPreferences.query(
+      { reconnectDelivery: { activityTokens: [...activityTokens] } },
+      { signal: readSignal }
+    );
+    const parsed = deliveryVersionsSchema.safeParse(response);
+    if (!parsed.success) {
+      throw new MobileUtsError('push_cleanup_unavailable');
+    }
+    return parsed.data.reconnectDelivery;
+  }
   return {
     userId,
     unregisterIncumbentPush: async (assertCurrent: () => void) => {
       await withDeadline(
         CONTROL_PLANE_DEADLINE_MS,
         async cleanupSignal => {
-          const result = await incumbent.user.getMyPushTokens.query(undefined, {
-            signal: cleanupSignal,
-          });
-          const rows = pushRows.parse(result);
+          const { expo: rows } = await readDeliveryVersions([], cleanupSignal);
           const platform = getPlatform();
           if (rows.some(row => row.platform === platform)) {
             const token = await getInstallationPushToken();
@@ -109,7 +124,14 @@ export async function verifyReconnectAccount(
             if (registered && !cleanupSignal.aborted) {
               assertCurrent();
               recovery.expo = registered;
-              await incumbent.user.unregisterPushToken.mutate({ token }, { signal: cleanupSignal });
+              const { id, updatedAt } = registered;
+              const removed = await incumbent.user.unregisterPushToken.mutate(
+                { registration: { id, updatedAt } },
+                { signal: cleanupSignal }
+              );
+              if (!removed.success) {
+                throw new MobileUtsError('push_cleanup_unavailable');
+              }
             }
           }
         },
@@ -123,15 +145,30 @@ export async function verifyReconnectAccount(
         restoreUsing: restore => {
           recovery.activity = restore;
         },
-        deleteToken: async token => {
-          // Once dispatched, drain the request even if the person cancels.
-          // No later token can dispatch until the owner and signal pass again.
-          await withDeadline(CONTROL_PLANE_DEADLINE_MS, async deleteSignal => {
-            await incumbent.user.unregisterActivityToken.mutate(
-              { token },
-              { signal: deleteSignal }
-            );
+        deleteTokens: async (tokens, dispatched) => {
+          const { activity: versions } = await withDeadline(
+            CONTROL_PLANE_DEADLINE_MS,
+            async readSignal => readDeliveryVersions(tokens, readSignal),
+            signal
+          );
+          if (versions.length === 0) {
+            return;
+          }
+          assertCurrent();
+          const registrations = versions.map(({ token, id, updatedAt }) => {
+            dispatched.add(token);
+            return { id, updatedAt };
           });
+          // Do not abort an already dispatched write when the user cancels.
+          const removed = await withDeadline(CONTROL_PLANE_DEADLINE_MS, async deleteSignal =>
+            incumbent.user.unregisterActivityToken.mutate(
+              { registrations },
+              { signal: deleteSignal }
+            )
+          );
+          if (!removed.success) {
+            throw new MobileUtsError('push_cleanup_unavailable');
+          }
         },
       });
       if (!activity.ok) {

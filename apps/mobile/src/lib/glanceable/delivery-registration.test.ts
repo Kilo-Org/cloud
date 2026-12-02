@@ -94,6 +94,7 @@ import {
 } from './live-activity-switch';
 import { GlanceablePublisher } from './publisher';
 import { getGlanceableDelivery } from './sink-registry';
+import { recordOrganizationForReconnect } from './scope';
 // Import side effect: registers the real delivery under the mocks above.
 import {
   _resetDeliveryRegistrationForTests,
@@ -630,19 +631,19 @@ describe('delivery registerTokens', () => {
       await held.promise;
     });
     const controller = new AbortController();
-    const deleteToken = vi.fn<(token: string) => Promise<void>>().mockResolvedValue(undefined);
+    const deleteTokens = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     const cleanup = getGlanceableDelivery().unregisterTokens(undefined, undefined, {
       userId: 'u1',
       signal: controller.signal,
       assertCurrent: () => undefined,
       restoreUsing: () => undefined,
-      deleteToken,
+      deleteTokens,
     });
     controller.abort();
     held.resolve(undefined);
     await front;
     await expect(cleanup).rejects.toMatchObject({ code: 'superseded' });
-    expect(deleteToken).not.toHaveBeenCalled();
+    expect(deleteTokens).not.toHaveBeenCalled();
     expect(rows.has('queued-start')).toBe(true);
   });
 
@@ -652,6 +653,8 @@ describe('delivery registerTokens', () => {
     expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'fixture-start' });
     activityMock.getPushToken.mockResolvedValue('fixture-active');
     const delivery = getGlanceableDelivery();
+    bumpAuthEpoch();
+    recordOrganizationForReconnect('org-1');
     delivery.registerTokens(snapshot(), 'org-1', 'u1');
     const before = new Map([
       ['fixture-start', 'org-1'],
@@ -678,12 +681,11 @@ describe('delivery registerTokens', () => {
           restoreUsing: restore => {
             recovery.run = restore;
           },
-          deleteToken: async token => {
+          deleteTokens: async (_tokens, dispatched) => {
             await Promise.resolve();
-            if (token === 'fixture-active') {
-              throw new Error('Fixture delete failed');
-            }
-            rows.delete(token);
+            dispatched.add('fixture-start');
+            rows.delete('fixture-start');
+            throw new Error('Fixture delete failed');
           },
         })
       ).rejects.toThrow('Fixture delete failed');
@@ -699,6 +701,76 @@ describe('delivery registerTokens', () => {
     await vi.waitFor(() => {
       expect(rows).toEqual(before);
     });
+  });
+
+  it('restores activity only to the organization selected while the reconnect write was pending', async () => {
+    bumpAuthEpoch();
+    recordOrganizationForReconnect('old-org');
+    const rows = trackRemoteTokens();
+    setLiveActivityEnabledValue(true);
+    expoWidgetsMock.pushToStartListener?.({ activityPushToStartToken: 'scope-start' });
+    activityMock.getPushToken.mockResolvedValue('scope-active');
+    const delivery = getGlanceableDelivery();
+    delivery.registerTokens(snapshot(), 'old-org', 'u1');
+    await vi.waitFor(() => {
+      expect(rows).toEqual(
+        new Map([
+          ['scope-start', 'old-org'],
+          ['scope-active', 'old-org'],
+        ])
+      );
+    });
+
+    const writeStarted = Promise.withResolvers<void>();
+    const write = Promise.withResolvers<void>();
+    const recovery: { run?: (assertOwner: () => void) => Promise<void> } = {};
+    const assertOwner = () => undefined;
+    const release = pauseActivityUpserts(currentAuthEpoch());
+    const transition = (async () => {
+      try {
+        await delivery.unregisterTokens(undefined, undefined, {
+          userId: 'u1',
+          signal: new AbortController().signal,
+          assertCurrent: assertOwner,
+          restoreUsing: restore => {
+            recovery.run = restore;
+          },
+          deleteTokens: async tokens => {
+            await Promise.resolve();
+            for (const token of tokens) {
+              rows.delete(token);
+            }
+          },
+        });
+        writeStarted.resolve();
+        await write.promise;
+      } catch (error) {
+        release();
+        await recovery.run?.(assertOwner);
+        throw error;
+      } finally {
+        release();
+      }
+    })();
+    const failed = expect(transition).rejects.toThrow('Fixture write rejected');
+    await writeStarted.promise;
+    trpcMock.registerActivityToken.mutate.mockClear();
+    writePrivacySnapshotAndEnd();
+    recordOrganizationForReconnect('new-org');
+    delivery.registerTokens(snapshot(), 'new-org', 'u1');
+    write.reject(new Error('Fixture write rejected'));
+    await failed;
+    await vi.waitFor(() => {
+      expect(rows).toEqual(
+        new Map([
+          ['scope-start', 'new-org'],
+          ['scope-active', 'new-org'],
+        ])
+      );
+    });
+    expect(
+      trpcMock.registerActivityToken.mutate.mock.calls.map(([input]) => input.organizationId)
+    ).toEqual(['new-org', 'new-org']);
   });
 
   it('keeps both stable iOS tokens in the new org after the old deletes settle', async () => {

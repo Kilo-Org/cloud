@@ -4024,10 +4024,10 @@ function fixtureIdentity(assignedUser: string) {
       }
     }
     if (
-      target.pathname === '/api/trpc/user.getMyPushTokens' &&
+      target.pathname === '/api/trpc/user.getNotificationPreferences' &&
       token === `Bearer ${incumbentToken}`
     ) {
-      return Response.json({ result: { data: [] } });
+      return Response.json({ result: { data: { reconnectDelivery: { expo: [], activity: [] } } } });
     }
     if (
       target.href === 'https://api.example.com/api/trpc/user.revokeCurrentDeviceSession' &&
@@ -4082,7 +4082,7 @@ describe('guided same-account reconnect', () => {
     expect(identityWire.mock.calls.map(([input]) => new URL(input).pathname)).toEqual([
       '/api/trpc/user.getMe',
       '/api/trpc/user.getMe',
-      '/api/trpc/user.getMyPushTokens',
+      '/api/trpc/user.getNotificationPreferences',
       '/api/trpc/user.revokeCurrentDeviceSession',
     ]);
     expect(uts.revoke).not.toHaveBeenCalled();
@@ -4230,7 +4230,33 @@ describe('guided same-account reconnect', () => {
     expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
   });
 
-  it.each(['cutover', 'lost reply', 'failed write', 'partial activity'] as const)(
+  it('keeps the incumbent and sends no delete when the server omits registration versions', async () => {
+    const storage = fixtureReconnect();
+    mockUtsAuthorization(incumbentUserId);
+    fixtureIdentity(incumbentUserId);
+    const original = identityWire.getMockImplementation();
+    if (!original) {
+      throw new Error('Expected identity fixture');
+    }
+    identityWire.mockImplementation(async (url, init) => {
+      if (new URL(url).pathname === '/api/trpc/user.getNotificationPreferences') {
+        return Response.json({ result: { data: { chatMessages: true } } });
+      }
+      return original(url, init);
+    });
+    const first = await mountAndGetContext();
+    onTestFinished(first.unmount);
+    await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({
+      code: 'push_cleanup_unavailable',
+    });
+    expect(first.getCtx()).toMatchObject({ token: incumbentToken, utsUserId: undefined });
+    expect(storage.records.has(utsStorageKey)).toBe(false);
+    expect(identityWire.mock.calls.map(([url]) => new URL(url).pathname)).not.toContain(
+      '/api/trpc/user.unregisterPushToken'
+    );
+  });
+
+  it.each(['cutover', 'lost reply', 'late delete', 'failed write', 'partial activity'] as const)(
     'retires Expo and activity registrations at cutover and recovers the incumbent after %s when needed',
     async mode => {
       const storage = fixtureReconnect({
@@ -4257,6 +4283,14 @@ describe('guided same-account reconnect', () => {
         appVersion: '1.2.3',
         locale: 'en',
       };
+      const registration = {
+        id: '00000000-0000-4000-8000-000000000001',
+        updatedAt: '946684800.000000',
+      };
+      let registeredVersion = registration.updatedAt;
+      const deleteSent = Promise.withResolvers<void>();
+      const finishDelete = Promise.withResolvers<void>();
+      const deleteFinished = Promise.withResolvers<void>();
       const rows = new Set([pushRow]);
       const startRows = new Set(['push-to-start-fixture', 'live-activity-fixture']);
       identityWire.mockImplementation(async (url, init) => {
@@ -4265,12 +4299,31 @@ describe('guided same-account reconnect', () => {
           new Headers(init?.headers).get('authorization') === `Bearer ${incumbentToken}`
         ) {
           switch (new URL(url).pathname) {
-            case '/api/trpc/user.getMyPushTokens': {
-              return Response.json({ result: { data: [...rows] } });
+            case '/api/trpc/user.getNotificationPreferences': {
+              return Response.json({
+                result: {
+                  data: {
+                    reconnectDelivery: {
+                      expo: [...rows].map(row => ({ ...row, ...registration })),
+                      activity: [],
+                    },
+                  },
+                },
+              });
             }
             case '/api/trpc/user.unregisterPushToken': {
-              expect(init?.body).toBe(JSON.stringify({ token: pushRow.token }));
-              rows.delete(pushRow);
+              if (mode === 'late delete') {
+                deleteSent.resolve();
+                await finishDelete.promise;
+              }
+              const guardedBody = JSON.stringify({ registration });
+              if (init?.body !== guardedBody || registeredVersion === registration.updatedAt) {
+                rows.delete(pushRow);
+              }
+              deleteFinished.resolve();
+              if (mode !== 'late delete') {
+                expect(init?.body).toBe(guardedBody);
+              }
               if (mode === 'lost reply') {
                 throw new Error('Fixture reply unavailable');
               }
@@ -4279,6 +4332,7 @@ describe('guided same-account reconnect', () => {
             case '/api/trpc/user.registerPushToken': {
               expect(init?.body).toBe(JSON.stringify(pushRow));
               rows.add(pushRow);
+              registeredVersion = '946684801.000001';
               return Response.json({ result: { data: { success: true } } });
             }
             default: {
@@ -4323,14 +4377,33 @@ describe('guided same-account reconnect', () => {
         expect(startRows.size).toBe(0);
         expect(first.getCtx()).toMatchObject({ token: undefined, utsUserId: undefined });
       } else {
-        const failure = {
-          'lost reply': 'Fixture reply unavailable',
-          'failed write': 'Fixture storage unavailable',
-          'partial activity': 'Fixture activity cleanup unavailable',
-        }[mode];
-        await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toThrow(
-          failure
-        );
+        if (mode === 'late delete') {
+          const { CONTROL_PLANE_DEADLINE_MS, RequestDeadlineError } =
+            await import('@kilocode/event-service');
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+          try {
+            const attempt = first.ctx.reconnectWithUts(new AbortController().signal);
+            const refused = expect(attempt).rejects.toBeInstanceOf(RequestDeadlineError);
+            await deleteSent.promise;
+            await vi.advanceTimersByTimeAsync(CONTROL_PLANE_DEADLINE_MS);
+            await refused;
+            expect(registeredVersion).not.toBe(registration.updatedAt);
+            finishDelete.resolve();
+            await deleteFinished.promise;
+          } finally {
+            vi.useRealTimers();
+            finishDelete.resolve();
+          }
+        } else {
+          const failure = {
+            'lost reply': 'Fixture reply unavailable',
+            'failed write': 'Fixture storage unavailable',
+            'partial activity': 'Fixture activity cleanup unavailable',
+          }[mode];
+          await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toThrow(
+            failure
+          );
+        }
         expect(first.getCtx().token).toBe(incumbentToken);
         expect(rows).toEqual(new Set([pushRow]));
         expect(startRows).toEqual(new Set(['push-to-start-fixture', 'live-activity-fixture']));

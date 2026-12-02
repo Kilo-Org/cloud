@@ -144,7 +144,7 @@ export type ReconnectActivityRetirement = {
   readonly userId: string;
   readonly signal: AbortSignal;
   readonly assertCurrent: () => void;
-  readonly deleteToken: (token: string) => Promise<void>;
+  readonly deleteTokens: (tokens: readonly string[], dispatched: Set<string>) => Promise<void>;
   readonly restoreUsing: (restore: (assertOwner: () => void) => Promise<void>) => void;
 };
 

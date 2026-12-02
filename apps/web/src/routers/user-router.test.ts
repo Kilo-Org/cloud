@@ -1742,6 +1742,32 @@ describe('user router - register push token', () => {
       .where(inArray(kilocode_users.id, [tokenUser.id, otherTokenUser.id]));
   });
 
+  it('keeps the recovered Expo registration when the reconnect delete arrives late', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = 'reconnect-expo';
+    await caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.0' });
+    const legacy = await caller.user.getNotificationPreferences();
+    expect(legacy).not.toHaveProperty('reconnectDelivery');
+    const snapshot = await caller.user.getNotificationPreferences({
+      reconnectDelivery: { activityTokens: [] },
+    });
+    const initial = snapshot.reconnectDelivery?.expo.find(row => row.token === token);
+    if (!initial) {
+      throw new Error('Expected an Expo registration version');
+    }
+    const { id, updatedAt } = initial;
+
+    await caller.user.registerPushToken({ token, platform: 'ios', appVersion: '1.0.1' });
+    await expect(
+      caller.user.unregisterPushToken({ registration: { id, updatedAt } })
+    ).resolves.toEqual({
+      success: false,
+    });
+    expect(await caller.user.getMyPushTokens()).toEqual([
+      { token, platform: 'ios', appVersion: '1.0.1', locale: null },
+    ]);
+  });
+
   it('stores the app version when provided', async () => {
     const caller = await createCallerForUser(tokenUser.id);
 
@@ -2367,6 +2393,41 @@ describe('user router - register activity token', () => {
       .from(user_activity_tokens)
       .where(eq(user_activity_tokens.user_id, tokenUser.id));
     expect(afterOwn).toHaveLength(0);
+  });
+
+  it('keeps the recovered activity registration when the reconnect delete arrives late', async () => {
+    const caller = await createCallerForUser(tokenUser.id);
+    const token = 'reconnect-activity';
+    const activity = {
+      token,
+      platform: 'ios',
+      kind: 'ios_push_to_start',
+      organizationId: null,
+    } as const;
+    await caller.user.registerActivityToken(activity);
+    const snapshot = await caller.user.getNotificationPreferences({
+      reconnectDelivery: { activityTokens: [token] },
+    });
+    const initial = snapshot.reconnectDelivery?.activity.find(row => row.token === token);
+    if (!initial) {
+      throw new Error('Expected an activity registration version');
+    }
+    const { id, updatedAt } = initial;
+
+    await caller.user.registerActivityToken(activity);
+    await expect(
+      caller.user.unregisterActivityToken({ registrations: [{ id, updatedAt }] })
+    ).resolves.toEqual({
+      success: false,
+    });
+    expect(
+      await db
+        .select({ token: user_activity_tokens.token })
+        .from(user_activity_tokens)
+        .where(
+          and(eq(user_activity_tokens.user_id, tokenUser.id), eq(user_activity_tokens.token, token))
+        )
+    ).toEqual([{ token }]);
   });
 
   describe('session cards', () => {

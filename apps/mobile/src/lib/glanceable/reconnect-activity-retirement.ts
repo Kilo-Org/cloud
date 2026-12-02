@@ -1,7 +1,7 @@
 import { Platform } from 'react-native';
 
 import { MobileUtsError } from '@/lib/auth/uts-error';
-import { getSelectedOrganizationId } from './scope';
+import { readOrganizationForReconnect } from './scope';
 import { forgetRetiredAndroidActivityTokens } from './session-activity-tokens-android';
 import { type ReconnectActivityRetirement } from './sink-registry';
 
@@ -17,36 +17,38 @@ export async function retireReconnectActivityTokens(
   attempt: ReconnectActivityRetirement,
   dispatched: Set<string>
 ): Promise<void> {
-  for (const token of tokens) {
-    assertActivityRetirementCurrent(attempt);
-    dispatched.add(token);
-    // eslint-disable-next-line no-await-in-loop -- drain each sent delete before recovering any row
-    await attempt.deleteToken(token);
+  assertActivityRetirementCurrent(attempt);
+  if (tokens.length > 0) {
+    await attempt.deleteTokens(tokens, dispatched);
   }
   assertActivityRetirementCurrent(attempt);
 }
 
 export function rememberActivityRecovery(
   attempt: ReconnectActivityRetirement,
-  publishedOrganization: string | null | undefined,
   registerCurrentActivity: (organizationId: string | null, userId: string) => void
 ): Set<string> {
   const dispatched = new Set<string>();
   attempt.restoreUsing(async assertOwner => {
-    const organizationId =
-      publishedOrganization === undefined
-        ? await getSelectedOrganizationId()
-        : publishedOrganization;
+    async function readCurrentScope() {
+      const selection = await readOrganizationForReconnect();
+      assertOwner();
+      return {
+        ctx: { userId: attempt.userId, organizationId: selection.organizationId },
+        isCurrent: () => {
+          assertOwner();
+          return selection.isCurrent();
+        },
+      };
+    }
     assertOwner();
-    registerCurrentActivity(organizationId, attempt.userId);
     if (Platform.OS === 'ios') {
       // Only the iOS recovery path loads the native Live Activity reconciler.
       const { restoreFollowedSessionCards } =
         await import('@/glanceable-ios/session-follow-restore');
+      assertOwner();
       await restoreFollowedSessionCards(async () => {
-        await Promise.resolve();
-        assertOwner();
-        return { kind: 'account', ctx: { userId: attempt.userId, organizationId } };
+        return { kind: 'account', ...(await readCurrentScope()) };
       });
     } else {
       forgetRetiredAndroidActivityTokens(dispatched);
@@ -54,8 +56,14 @@ export function rememberActivityRecovery(
       const { restoreFollowedSessionCardsFromStorage } =
         await import('@/glanceable-android/session-follow-storage');
       assertOwner();
-      await restoreFollowedSessionCardsFromStorage();
+      await restoreFollowedSessionCardsFromStorage(readCurrentScope);
     }
+    let scope = await readCurrentScope();
+    while (!scope.isCurrent()) {
+      // eslint-disable-next-line no-await-in-loop -- an organization choice superseded this read
+      scope = await readCurrentScope();
+    }
+    registerCurrentActivity(scope.ctx.organizationId, scope.ctx.userId);
   });
   return dispatched;
 }

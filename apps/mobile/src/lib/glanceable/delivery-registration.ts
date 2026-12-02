@@ -367,9 +367,7 @@ function registerCurrentActivity(
 
 function prepareActivityReconnect(reconnect: ReconnectActivityRetirement): Set<string> {
   assertActivityRetirementCurrent(reconnect);
-  const scope =
-    scopeRegistration?.userId === reconnect.userId ? scopeRegistration.organizationId : undefined;
-  return rememberActivityRecovery(reconnect, scope, registerCurrentActivity);
+  return rememberActivityRecovery(reconnect, registerCurrentActivity);
 }
 
 if (Platform.OS === 'ios') {

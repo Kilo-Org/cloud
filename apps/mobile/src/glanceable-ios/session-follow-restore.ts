@@ -23,7 +23,7 @@ import {
  * Android).
  */
 export type SessionRestoreScope =
-  | { kind: 'account'; ctx: SessionFollowContext }
+  | { kind: 'account'; ctx: SessionFollowContext; isCurrent?: () => boolean }
   | { kind: 'signedOut' }
   | { kind: 'unreadable' };
 
@@ -86,7 +86,11 @@ export async function restoreFollowedSessionCards(
   // write after this snapshot, so the prune below keeps it, while a restore
   // from a surface it read before the snapshot cannot resurrect a record.
   const records = await cardScopes.readSessionCardScopes();
-  const stored = await readScope();
+  let stored = await readScope();
+  while (stored.kind === 'account' && stored.isCurrent?.() === false) {
+    // eslint-disable-next-line no-await-in-loop -- an organization choice superseded this read
+    stored = await readScope();
+  }
   if (stored.kind === 'unreadable') {
     // A keychain that cannot answer says nothing about the stored account, so
     // it may not cost a card: the next foreground reads it again.

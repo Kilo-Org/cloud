@@ -35,6 +35,7 @@ const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'web_authority_readiness.environment': 'development',
   'web_organization_authority_holds.state': 'prepared',
   'refresh_grants.audit_environment': 'development',
+  'kiloclaw_access_tickets.environment': 'development',
 };
 
 const SCALAR_SAMPLES: Record<string, string> = {

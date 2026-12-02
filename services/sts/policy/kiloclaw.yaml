@@ -1,4 +1,16 @@
-# Registration only: services/kiloclaw/wrangler.jsonc. No environment, identity or grant.
 workload: kiloclaw
-registered: true
-secrets: []
+environments:
+  - production
+identity:
+  kind: worker-binding
+audiences:
+  - uts
+scopes:
+  - uts:kiloclaw-access.consume
+secrets:
+  - AGENT_ENV_VARS_PRIVATE_KEY
+  - FLY_API_TOKEN
+  - GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
+  - GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY
+  - NF_API_TOKEN
+  - NF_EDGE_HEADER_VALUE

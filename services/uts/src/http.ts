@@ -2,6 +2,8 @@ import {
   UTS_ACCOUNT_IMPORT_PATH,
   UTS_AUTHORIZATION_SERVER_METADATA_PATH,
   UTS_BOT_TOKEN_PATH,
+  UTS_KILOCLAW_ACCESS_CONSUME_PATH,
+  UTS_KILOCLAW_ACCESS_ISSUE_PATH,
   UTS_PAT_PROBE_PATH,
   UTS_ORGANIZATION_AUTHORITY_HOLD_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
@@ -52,6 +54,8 @@ import { deployedStsCallers } from './sts-callers';
 import { botTokenPolicies } from './bot-token/policy';
 import { type BotTokenDeps, handleBotTokenRequest } from './bot-token/route';
 import { botTokenAccess } from './bot-token/store';
+import { consumeKiloClawAccessTicket, issueKiloClawAccessTicket } from './tickets/kiloclaw-access';
+import { temporarilyUnavailable } from './oauth/errors';
 
 /**
  * What only the development entry adds: a choice of the synthetic sign-in hand-off, a failing
@@ -200,6 +204,25 @@ export async function handleRequest(
   }
   const secrets = requestSecrets(env, config, ctx);
   const oauth = oauthService(env, ctx, config, mint, secrets);
+  if (
+    pathname === UTS_KILOCLAW_ACCESS_ISSUE_PATH ||
+    pathname === UTS_KILOCLAW_ACCESS_CONSUME_PATH
+  ) {
+    if (env.UTS_KILOCLAW_ACCESS_TICKETS !== 'on') return jsonResponse({ error: 'not_found' }, 404);
+    const binding = identityStoreBinding(env);
+    if (binding.kind !== 'ready') return temporarilyUnavailable();
+    if (pathname === UTS_KILOCLAW_ACCESS_CONSUME_PATH) {
+      return consumeKiloClawAccessTicket(
+        request,
+        config.environment,
+        mint.serviceTokens,
+        binding.connectionString,
+        ctx
+      );
+    }
+    if (oauth.kind !== 'ready') return webClientUnavailable();
+    return issueKiloClawAccessTicket(request, oauth.deps.web, binding.connectionString, ctx);
+  }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });

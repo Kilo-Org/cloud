@@ -154,6 +154,7 @@ export async function runMaintenance(store: IdentityStore): Promise<void> {
   await step('partition_alerts', () => partitionAlerts(store, kept));
   await step('oauth_rows', () => rowMaintenance(store, 'oauth_rows'));
   await step('sign_in_rows', () => rowMaintenance(store, 'sign_in_rows'));
+  await step('kiloclaw_access_tickets', () => rowMaintenance(store, 'kiloclaw_access_tickets'));
   await step('provider_sign_in_rows', () => rowMaintenance(store, 'provider_sign_in_rows'));
   await step('guided_attempts', () => rowMaintenance(store, 'guided_attempts'));
   await step('subject_operation_rows', () => rowMaintenance(store, 'subject_operation_rows'));

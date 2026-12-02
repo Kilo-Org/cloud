@@ -22,6 +22,7 @@ export type KiloClawEnv = {
   SNAPSHOT_RESTORE_QUEUE?: Queue<SnapshotRestoreMessage>;
 
   STS?: BundleBinding & MintBinding;
+  PROVIDER_SECRETS_SOURCE?: string;
   SECRETS_COMPARE_ENABLED?: string;
   UTS_ACCESS_TICKETS?: Fetcher;
   UTS_KILOCLAW_ACCESS_TICKETS?: string;

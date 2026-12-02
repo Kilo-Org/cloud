@@ -5,8 +5,14 @@ import {
   organization_membership_removals,
   organization_memberships,
   organizations,
+  routing_usage_hourly_hours,
   usage_hourly_hours,
 } from '@kilocode/db/schema';
+import {
+  ROUTING_OUTCOME_CODES,
+  SUBTASK_TYPE_CODES,
+  TASK_TYPE_CODES,
+} from '@kilocode/usage-contracts';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -15,9 +21,12 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/routing-usage-cohort';
 import {
   insertUsageHourly,
+  insertRoutingUsageHourly,
   recordUsageHours,
+  type RoutingUsageHourlyFixture,
   type UsageHourlyFixture,
 } from '@/tests/helpers/usage-hourly.helper';
 import {
@@ -42,6 +51,7 @@ const BUILT_FROM = '2026-11-01T00:00:00.000Z';
 const BUILT_UNTIL = '2026-12-15T12:00:00.000Z';
 
 const HOUR_10 = '2026-11-10T10:00:00.000Z';
+const HOUR_11 = '2026-11-10T11:00:00.000Z';
 const baseInput = {
   startDate: '2026-11-10T00:00:00.000Z',
   endDate: '2026-11-11T00:00:00.000Z',
@@ -62,6 +72,26 @@ function callerFor(testUser: TestUser = user) {
 /** A usage row of `user` in the personal scope, at 10:00 on Nov 10 unless overridden. */
 function usage(overrides: Partial<UsageHourlyFixture> = {}): Promise<void> {
   return insertUsageHourly({ hour: HOUR_10, userNumericId: numericId(user), ...overrides });
+}
+
+async function usageInBothRollups(overrides: Partial<RoutingUsageHourlyFixture> = {}) {
+  const fixture = {
+    hour: HOUR_10,
+    userNumericId: numericId(user),
+    autoModel: 'kilo-auto/efficient',
+    ...overrides,
+  };
+  await insertUsageHourly(fixture);
+  await insertRoutingUsageHourly(fixture);
+}
+
+async function recordRoutingHourComparison(hour: string, rows: number, matches = true) {
+  await db.insert(routing_usage_hourly_hours).values({
+    hour,
+    rows,
+    general_usage_built_at: sql`(SELECT built_at FROM ${usage_hourly_hours} WHERE hour = ${hour})`,
+    general_usage_matches: matches,
+  });
 }
 
 async function summaryRequests(input: Record<string, unknown>, as: TestUser = user) {
@@ -250,13 +280,20 @@ describe('coverage clamping', () => {
     await expect(callerFor().getTimeseries({ ...input, metric: 'cost' })).resolves.toEqual({
       timeseries: [],
       effectiveGranularity: 'day',
+      dataAvailableSince: null,
     });
     await expect(
       callerFor().getBreakdown({ ...input, dimension: 'model', metric: 'cost' })
-    ).resolves.toEqual({ breakdown: [], totalValue: 0, effectiveGranularity: 'day' });
+    ).resolves.toEqual({
+      breakdown: [],
+      totalValue: 0,
+      effectiveGranularity: 'day',
+      dataAvailableSince: null,
+    });
     await expect(callerFor().getTable({ ...input, groupBy: ['model'] })).resolves.toEqual({
       rows: [],
       effectiveGranularity: 'day',
+      dataAvailableSince: null,
     });
   });
 
@@ -890,7 +927,307 @@ describe('model dimension', () => {
   });
 });
 
+describe('task and subtask groupings', () => {
+  const firstHour = '2026-11-10 10:00:00';
+  const secondHour = '2026-11-10 11:00:00';
+  const date = '2026-11-10';
+  const implementation = TASK_TYPE_CODES.implementation;
+  const development = SUBTASK_TYPE_CODES.feature_development;
+
+  beforeEach(async () => {
+    const model = 'served/model';
+    await usageInBothRollups({
+      taskType: implementation,
+      subtaskType: development,
+      requestCount: 2,
+      cost: 20,
+      marketCost: 40,
+      model,
+    });
+    await usageInBothRollups({
+      hour: HOUR_11,
+      taskType: implementation,
+      subtaskType: development,
+      requestCount: 3,
+      cost: 30,
+      marketCost: 70,
+      model,
+    });
+    await usageInBothRollups({
+      taskType: implementation,
+      subtaskType: null,
+      cost: 4,
+      marketCost: 8,
+      model,
+    });
+    await usageInBothRollups({
+      taskType: null,
+      subtaskType: SUBTASK_TYPE_CODES.bug_fixing,
+      cost: 9,
+      marketCost: 18,
+      model,
+    });
+    await usageInBothRollups({ cost: 6, marketCost: 12, model });
+    await usageInBothRollups({
+      taskType: 32_767,
+      subtaskType: 32_767,
+      cost: 7,
+      marketCost: 14,
+      model,
+    });
+    await usageInBothRollups({
+      taskType: implementation,
+      subtaskType: development,
+      cost: 5,
+      marketCost: 10,
+      model: 'other/model',
+    });
+    await usageInBothRollups({
+      taskType: implementation,
+      subtaskType: development,
+      requestCount: 100,
+      cost: 1000,
+      userNumericId: numericId(other),
+      model,
+    });
+    await recordRoutingHourComparison(HOUR_10, 7);
+    await recordRoutingHourComparison(HOUR_11, 1);
+  });
+
+  test.each([
+    {
+      granularity: 'hour',
+      costSource: 'cost',
+      expected: [
+        [secondHour, 'implementation', 'feature_development', 'served/model', 3, 30],
+        [firstHour, 'implementation', 'feature_development', 'served/model', 2, 20],
+        [firstHour, 'unknown', 'unknown', 'served/model', 2, 13],
+        [firstHour, 'unknown', 'bug_fixing', 'served/model', 1, 9],
+        [firstHour, 'implementation', 'feature_development', 'other/model', 1, 5],
+        [firstHour, 'implementation', 'unknown', 'served/model', 1, 4],
+      ],
+    },
+    {
+      granularity: 'day',
+      costSource: 'market',
+      expected: [
+        [date, 'implementation', 'feature_development', 'served/model', 5, 110],
+        [date, 'unknown', 'unknown', 'served/model', 2, 26],
+        [date, 'unknown', 'bug_fixing', 'served/model', 1, 18],
+        [date, 'implementation', 'feature_development', 'other/model', 1, 10],
+        [date, 'implementation', 'unknown', 'served/model', 1, 8],
+      ],
+    },
+  ] as const)(
+    'reconciles $granularity $costSource across two task dimensions and a model',
+    async ({ granularity, costSource, expected }) => {
+      const input = { ...baseInput, granularity, costSource };
+      const { rows, dataAvailableSince } = await callerFor().getTable({
+        ...input,
+        groupBy: ['taskType', 'subtaskType', 'model'],
+      });
+      expect(dataAvailableSince).toBeNull();
+
+      expect(
+        rows.map(row => [
+          row.datetime,
+          row.dimensions.taskType,
+          row.dimensions.subtaskType,
+          row.dimensions.model,
+          row.requestCount,
+          row.costMicrodollars,
+        ])
+      ).toEqual(expected);
+
+      const { requestCount, costMicrodollars } = await callerFor().getSummary(input);
+      expect(rows.reduce((sum, row) => sum + row.requestCount, 0)).toBe(requestCount);
+      expect(rows.reduce((sum, row) => sum + row.costMicrodollars, 0)).toBe(costMicrodollars);
+    }
+  );
+
+  test('uses the same labels in split series and a single-dimension breakdown', async () => {
+    await expect(
+      callerFor().getTimeseries({
+        ...baseInput,
+        metric: 'requests',
+        splitBy: 'taskType',
+      })
+    ).resolves.toEqual({
+      timeseries: [
+        { datetime: date, label: 'implementation', value: 7 },
+        { datetime: date, label: 'unknown', value: 3 },
+      ],
+      effectiveGranularity: 'day',
+      dataAvailableSince: null,
+    });
+    await expect(breakdownOf('subtaskType')).resolves.toEqual({
+      feature_development: 6,
+      unknown: 3,
+      bug_fixing: 1,
+    });
+  });
+});
+
+test('task groupings preserve filtered totals when routing parity is missing or stale', async () => {
+  const hour12 = '2026-11-10T12:00:00.000Z';
+  const hour13 = '2026-11-10T13:00:00.000Z';
+  const hour14 = '2026-11-10T14:00:00.000Z';
+  const hour15 = '2026-11-10T15:00:00.000Z';
+  const hour16 = '2026-11-10T16:00:00.000Z';
+  const requestedModel = 'requested/model';
+  const model = { requestedModel, model: 'served/model' };
+  const routed = { ...model, taskType: TASK_TYPE_CODES.implementation };
+
+  await usage({ ...model, cost: 10, marketCost: 25 });
+  await usageInBothRollups({
+    ...routed,
+    hour: HOUR_11,
+    autoModel: 'kilo-auto/custom/router',
+    routingOutcome: ROUTING_OUTCOME_CODES.fallback,
+    requestCount: 2,
+    cost: 20,
+    marketCost: 51,
+  });
+  await usage({ ...model, hour: HOUR_11, cost: 11, marketCost: 24 });
+  await usageInBothRollups({
+    ...routed,
+    hour: hour12,
+    requestCount: 3,
+    cost: 30,
+    marketCost: 60,
+  });
+  await usageInBothRollups({
+    ...routed,
+    hour: hour13,
+    requestCount: 4,
+    cost: 40,
+    marketCost: 90,
+  });
+  await usage({ ...model, hour: hour14, requestCount: 5, cost: 50, marketCost: 105 });
+  await usageInBothRollups({
+    ...routed,
+    hour: hour16,
+    requestCount: 6,
+    cost: 60,
+    marketCost: 131,
+  });
+  await usage({ model: 'excluded/model', requestCount: 100, cost: 1000 });
+  await usageInBothRollups({
+    ...routed,
+    hour: HOUR_11,
+    model: 'excluded/model',
+    requestedModel: 'excluded/model',
+    requestCount: 100,
+    cost: 1000,
+  });
+
+  await recordRoutingHourComparison(HOUR_11, 2);
+  await recordRoutingHourComparison(hour13, 1, false);
+  await recordRoutingHourComparison(hour14, 0);
+  await recordRoutingHourComparison(hour15, 0);
+  await recordRoutingHourComparison(hour16, 1);
+  await usage({
+    ...model,
+    hour: hour16,
+    autoModel: 'kilo-auto/efficient',
+    cost: 9,
+    marketCost: 16,
+  });
+  await db
+    .update(usage_hourly_hours)
+    .set({ built_at: sql`${usage_hourly_hours.built_at} + interval '1 microsecond'` })
+    .where(eq(usage_hourly_hours.hour, hour16));
+
+  const cases = [
+    { costSource: 'cost', knownCost: 20, unknownCost: 210 },
+    { costSource: 'market', knownCost: 51, unknownCost: 451 },
+  ] as const;
+  for (const { costSource, knownCost, unknownCost } of cases) {
+    const input = { ...baseInput, models: [requestedModel], costSource };
+    const { rows } = await callerFor().getTable({
+      ...input,
+      groupBy: ['model', 'taskType'],
+    });
+    expect(rows).toMatchObject([
+      {
+        dimensions: { model: requestedModel, taskType: 'unknown' },
+        requestCount: 21,
+        costMicrodollars: unknownCost,
+      },
+      {
+        dimensions: { model: requestedModel, taskType: 'implementation' },
+        requestCount: 2,
+        costMicrodollars: knownCost,
+      },
+    ]);
+    await expect(callerFor().getTable({ ...input, groupBy: ['model'] })).resolves.toMatchObject({
+      rows: [
+        {
+          dimensions: { model: requestedModel },
+          requestCount: 23,
+          costMicrodollars: knownCost + unknownCost,
+        },
+      ],
+    });
+  }
+
+  await expect(
+    callerFor().getTimeseries({
+      ...baseInput,
+      models: [requestedModel],
+      costSource: 'market',
+      metric: 'costPerRequest',
+      splitBy: 'taskType',
+    })
+  ).resolves.toMatchObject({
+    timeseries: [
+      { label: 'implementation', value: 51 / 2 },
+      { label: 'unknown', value: 451 / 21 },
+    ],
+  });
+});
+
+test('an aliasless classifier at a compatible hour contributes its measures once', async () => {
+  await usageInBothRollups({
+    autoModel: null,
+    model: ROUTING_CLASSIFIER_MODEL,
+    cost: 15,
+  });
+  await usage({ model: null, requestCount: 2, cost: 4 });
+  await recordRoutingHourComparison(HOUR_10, 1);
+
+  const result = await callerFor().getTable({ ...baseInput, groupBy: ['taskType', 'model'] });
+  expect(result.rows).toMatchObject([
+    {
+      dimensions: { taskType: 'unknown', model: ROUTING_CLASSIFIER_MODEL },
+      requestCount: 1,
+      costMicrodollars: 15,
+    },
+    { dimensions: { taskType: 'unknown', model: 'unknown' }, requestCount: 2, costMicrodollars: 4 },
+  ]);
+});
+
 describe('breakdown and table limits', () => {
+  test('default subtask breakdown includes every label and the least-used unknown group', async () => {
+    for (const subtaskType of Object.values(SUBTASK_TYPE_CODES)) {
+      await usageInBothRollups({ subtaskType, requestCount: 2, cost: 10 });
+    }
+    await usageInBothRollups({ cost: 1 });
+    await recordRoutingHourComparison(HOUR_10, Object.keys(SUBTASK_TYPE_CODES).length + 1);
+
+    const result = await callerFor().getBreakdown({
+      ...baseInput,
+      dimension: 'subtaskType',
+      metric: 'cost',
+    });
+
+    expect(result.breakdown.map(item => item.key).sort()).toEqual(
+      [...Object.keys(SUBTASK_TYPE_CODES), 'unknown'].sort()
+    );
+    expect(result.totalValue).toBe((await callerFor().getSummary(baseInput)).costMicrodollars);
+    expect(result.dataAvailableSince).toBeNull();
+  });
+
   test('breakdown limit keeps the largest values in descending order', async () => {
     await usage({ model: 'small', requestCount: 1 });
     await usage({ model: 'large', requestCount: 30 });
@@ -1062,6 +1399,50 @@ describe('scopes', () => {
     expect(summary.distinctUsers).toBe(2);
   });
 
+  test('task breakdowns retain the requested organization and user scope', async () => {
+    const routed = { hour: HOUR_11, taskType: TASK_TYPE_CODES.implementation };
+    await usageInBothRollups({
+      ...routed,
+      organizationNumericId: orgA.organization_numeric_id,
+      requestCount: 4,
+      cost: 40,
+    });
+    await usageInBothRollups({
+      ...routed,
+      organizationNumericId: orgA.organization_numeric_id,
+      userNumericId: numericId(other),
+      requestCount: 16,
+      cost: 160,
+    });
+    await usageInBothRollups({
+      ...routed,
+      organizationNumericId: orgB.organization_numeric_id,
+      requestCount: 32,
+      cost: 320,
+    });
+    await recordRoutingHourComparison(HOUR_11, 3);
+
+    const input = { ...baseInput, organizationId: orgA.id };
+    await expect(callerFor().getTable({ ...input, groupBy: ['taskType'] })).resolves.toMatchObject({
+      rows: [
+        { dimensions: { taskType: 'implementation' }, requestCount: 4 },
+        { dimensions: { taskType: 'unknown' }, requestCount: 2 },
+      ],
+    });
+    await expect(
+      callerFor().getTable({
+        ...input,
+        groupBy: ['taskType'],
+        viewAs: 'org-wide',
+      })
+    ).resolves.toMatchObject({
+      rows: [
+        { dimensions: { taskType: 'implementation' }, requestCount: 20 },
+        { dimensions: { taskType: 'unknown' }, requestCount: 10 },
+      ],
+    });
+  });
+
   test('a billing manager may read org-wide', async () => {
     await db
       .update(organization_memberships)
@@ -1145,11 +1526,21 @@ describe('scopes', () => {
       getSummary: (input: Record<string, unknown>, as: TestUser = user) =>
         callerFor(as).getSummary({ ...baseInput, ...input }),
       getTimeseries: (input: Record<string, unknown>, as: TestUser = user) =>
-        callerFor(as).getTimeseries({ ...baseInput, metric: 'cost', ...input }),
+        callerFor(as).getTimeseries({
+          ...baseInput,
+          metric: 'cost',
+          splitBy: 'taskType',
+          ...input,
+        }),
       getBreakdown: (input: Record<string, unknown>, as: TestUser = user) =>
-        callerFor(as).getBreakdown({ ...baseInput, dimension: 'model', metric: 'cost', ...input }),
+        callerFor(as).getBreakdown({
+          ...baseInput,
+          dimension: 'subtaskType',
+          metric: 'cost',
+          ...input,
+        }),
       getTable: (input: Record<string, unknown>, as: TestUser = user) =>
-        callerFor(as).getTable({ ...baseInput, groupBy: [], ...input }),
+        callerFor(as).getTable({ ...baseInput, groupBy: ['taskType', 'subtaskType'], ...input }),
       getBenchmarkCharges: (input: Record<string, unknown>, as: TestUser = user) =>
         callerFor(as).getBenchmarkCharges({ ...baseInput, ...input }),
     };
@@ -1536,13 +1927,13 @@ describe('input validation', () => {
     expect(
       TableInputSchema.safeParse({
         ...baseInput,
-        groupBy: ['provider', 'inferenceProvider', 'project'],
+        groupBy: ['taskType', 'subtaskType', 'project'],
       }).success
     ).toBe(true);
     expect(
       TableInputSchema.safeParse({
         ...baseInput,
-        groupBy: ['provider', 'inferenceProvider', 'project', 'feature'],
+        groupBy: ['taskType', 'subtaskType', 'project', 'feature'],
       }).success
     ).toBe(false);
   });

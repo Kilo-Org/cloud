@@ -50,6 +50,8 @@ export const DimensionSchema = z.enum([
   'project',
   'autoModel',
   'inferenceProvider',
+  'taskType',
+  'subtaskType',
 ]);
 export type Dimension = z.infer<typeof DimensionSchema>;
 
@@ -194,19 +196,36 @@ const TimeseriesPointSchema = z.object({
   label: z.string().optional(),
 });
 
+const taskBreakdownCoverageShape = {
+  dataAvailableSince: z.iso
+    .datetime()
+    .nullable()
+    .describe('First verified date for task and subtask breakdowns in the requested scope.'),
+};
+
 export const TimeseriesOutputSchema = z.object({
   timeseries: z.array(TimeseriesPointSchema),
   effectiveGranularity: GranularitySchema,
+  ...taskBreakdownCoverageShape,
 });
 
 export const BreakdownInputSchema = UsageAnalyticsFiltersSchema.extend({
   dimension: BreakdownDimensionSchema,
   metric: z.enum(['cost', 'requests', 'tokens']),
-  limit: z.number().int().min(1).max(MAX_SCOPE_ORGANIZATION_IDS).default(15),
-}).refine(input => input.dimension === 'organization' || input.limit <= 100, {
-  message: 'Limit cannot exceed 100 for this breakdown dimension',
-  path: ['limit'],
-});
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_SCOPE_ORGANIZATION_IDS)
+    .optional()
+    .describe('Defaults to 100 for subtaskType and 15 for other dimensions.'),
+}).refine(
+  input => input.dimension === 'organization' || input.limit === undefined || input.limit <= 100,
+  {
+    message: 'Limit cannot exceed 100 for this breakdown dimension',
+    path: ['limit'],
+  }
+);
 
 const BreakdownItemSchema = z.object({
   key: z.string(),
@@ -219,6 +238,7 @@ export const BreakdownOutputSchema = z.object({
   breakdown: z.array(BreakdownItemSchema),
   totalValue: z.number(),
   effectiveGranularity: GranularitySchema,
+  ...taskBreakdownCoverageShape,
 });
 
 export const TableInputSchema = UsageAnalyticsFiltersSchema.extend({
@@ -241,6 +261,7 @@ const TableRowSchema = z.object({
 export const TableOutputSchema = z.object({
   rows: z.array(TableRowSchema),
   effectiveGranularity: GranularitySchema,
+  ...taskBreakdownCoverageShape,
 });
 
 /**

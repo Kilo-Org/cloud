@@ -1,6 +1,13 @@
 import { sql, type SQL } from 'drizzle-orm';
 
 import { BENCHMARK_PROJECT_PREFIX } from '@kilocode/auto-routing-contracts';
+import {
+  routing_usage_hourly,
+  routing_usage_hourly_hours,
+  usage_hourly,
+  usage_hourly_hours,
+} from '@kilocode/db/schema';
+import { SUBTASK_TYPE_CODES, TASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import { KILO_AUTO_MODEL_PREFIX } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -13,6 +20,7 @@ import {
   UNKNOWN_FEATURE,
 } from '@/lib/usage-analytics/canonical-features';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
+import { isRoutingUsageRollupRow } from '@/lib/usage-analytics/routing-usage-cohort';
 import type {
   BreakdownDimension,
   CostSource,
@@ -213,8 +221,14 @@ type LookupDimension = {
   placeholder: string;
 };
 
+type CodedDimension = {
+  idColumn: string;
+  codes: Readonly<Record<string, number>>;
+  placeholder: string;
+};
+
 /**
- * How each API dimension maps onto `usage_hourly`. `model` is the requested
+ * How API dimensions map onto hourly usage. `model` is the requested
  * model, or the served one for routed models (see `responseModelIdSql`), and `provider` the
  * gateway provider. Placeholders keep the values the Snowflake rollup coalesced
  * missing values to.
@@ -283,7 +297,19 @@ const DIMENSIONS = {
     tableValue: 'id::text',
     placeholder: '',
   },
-} as const satisfies Record<BreakdownDimension, LookupDimension>;
+  taskType: {
+    idColumn: 'task_type',
+    codes: TASK_TYPE_CODES,
+    placeholder: 'unknown',
+  },
+  subtaskType: {
+    idColumn: 'subtask_type',
+    codes: SUBTASK_TYPE_CODES,
+    placeholder: 'unknown',
+  },
+} as const satisfies Record<BreakdownDimension, LookupDimension | CodedDimension>;
+
+type LookupDimensionName = Exclude<BreakdownDimension, 'taskType' | 'subtaskType'>;
 
 /** Feature values are canonicalized; every other lookup value is used as stored. */
 function canonicalValueSql(dimension: BreakdownDimension, value: SQL): SQL {
@@ -342,6 +368,7 @@ function lookupAlias(dimension: BreakdownDimension): string {
 /** `LEFT JOIN` that labels a dimension's grouped id in the outer query. */
 function lookupJoin(dimension: BreakdownDimension): SQL {
   const def = DIMENSIONS[dimension];
+  if ('codes' in def) return sql``;
   const alias = lookupAlias(dimension);
   return sql.raw(
     `LEFT JOIN ${def.table} ${alias} ON ${alias}.${def.tableId} = agg.d_${def.idColumn}`
@@ -351,6 +378,12 @@ function lookupJoin(dimension: BreakdownDimension): SQL {
 /** The API value of a dimension in the outer query, with the placeholder for missing values. */
 function labelSql(dimension: BreakdownDimension): SQL {
   const def = DIMENSIONS[dimension];
+  if ('codes' in def) {
+    const labels = Object.entries(def.codes).map(
+      ([label, code]) => sql`WHEN ${code} THEN ${label}`
+    );
+    return sql`CASE ${aggIdColumn(dimension)} ${sql.join(labels, sql` `)} ELSE ${def.placeholder} END`;
+  }
   const value = sql.raw(`${lookupAlias(dimension)}.${def.tableValue}`);
   return sql`COALESCE(${canonicalValueSql(dimension, value)}, ${def.placeholder})`;
 }
@@ -361,7 +394,7 @@ function labelSql(dimension: BreakdownDimension): SQL {
  * well as a stored value equal to it, like the Snowflake rollup's COALESCE.
  */
 function dimensionFilterSql(
-  dimension: BreakdownDimension,
+  dimension: LookupDimensionName,
   values: readonly string[],
   exclude: boolean
 ): SQL {
@@ -387,7 +420,7 @@ const FILTERED_DIMENSIONS = [
   ['inferenceProvider', 'inferenceProviders', 'excludedInferenceProviders'],
   ['project', 'projects', 'excludedProjects'],
 ] as const satisfies readonly (readonly [
-  BreakdownDimension,
+  LookupDimensionName,
   keyof UsageAnalyticsFilters,
   keyof UsageAnalyticsFilters,
 ])[];
@@ -491,7 +524,7 @@ const TRUNC_UNIT: Record<Granularity, string> = {
 };
 
 /**
- * A grouped read of `usage_hourly`: the `agg` CTE groups the window's rows by
+ * A grouped usage read: the `agg` CTE groups the window's rows by
  * the bucket and the dimensions' ids, and the outer query labels the ids and
  * regroups by label, because several ids can share one label (feature aliases,
  * a placeholder and a missing value). Lookups then only touch grouped rows.
@@ -525,7 +558,6 @@ export function groupedUsageSql({
     outerColumns.push(sql.raw(`to_char(agg.bucket AT TIME ZONE 'UTC', '${format}') AS bucket`));
   }
   for (const dimension of dimensions) {
-    innerColumns.push(sql`${idSql(dimension)} AS ${aggIdColumn(dimension)}`);
     outerColumns.push(sql`${labelSql(dimension)} AS ${sql.identifier(`dim_${dimension}`)}`);
   }
   const groupPositions = (count: number) =>
@@ -533,13 +565,46 @@ export function groupedUsageSql({
       ? sql``
       : sql.raw(`GROUP BY ${Array.from({ length: count }, (_, i) => i + 1).join(', ')}`);
 
+  const aggregate = (
+    table: typeof usage_hourly | typeof routing_usage_hourly,
+    sourceCondition: SQL
+  ) => {
+    const groupColumns = [
+      ...innerColumns,
+      ...dimensions.map(dimension => {
+        const def = DIMENSIONS[dimension];
+        const value =
+          table === usage_hourly && 'codes' in def ? sql`NULL::smallint` : idSql(dimension);
+        return sql`${value} AS ${aggIdColumn(dimension)}`;
+      }),
+    ];
+    return sql`
+      SELECT ${sql.join([...groupColumns, measureSumsSql(costSource)], sql`, `)}
+      FROM ${table} u
+      WHERE ${where} ${sourceCondition}
+      ${groupPositions(groupColumns.length)}
+    `;
+  };
+
+  const hasRoutingDimension = dimensions.some(dimension => 'codes' in DIMENSIONS[dimension]);
+  // Only use labels proven against the current general build. SQL timestamp
+  // equality preserves microseconds, and both arms read the same snapshot.
+  const compatibleHour = sql`EXISTS (
+    SELECT 1
+    FROM ${routing_usage_hourly_hours} r
+    JOIN ${usage_hourly_hours} g ON g.hour = r.hour
+    WHERE r.hour = u.hour
+      AND r.general_usage_matches
+      AND r.general_usage_built_at = g.built_at
+  )`;
+  const routingCohort = isRoutingUsageRollupRow(sql`u.auto_model_id`, sql`u.model_id`);
+  const grouped = hasRoutingDimension
+    ? sql`${aggregate(routing_usage_hourly, sql`AND ${compatibleHour}`)}
+      UNION ALL ${aggregate(usage_hourly, sql`AND NOT (${compatibleHour} AND ${routingCohort})`)}`
+    : aggregate(usage_hourly, sql.empty());
+
   return sql`
-    WITH agg AS (
-      SELECT ${sql.join([...innerColumns, measureSumsSql(costSource)], sql`, `)}
-      FROM usage_hourly u
-      WHERE ${where}
-      ${groupPositions(innerColumns.length)}
-    )
+    WITH agg AS (${grouped})
     SELECT ${sql.join([...outerColumns, select], sql`, `)}
     FROM agg
     ${sql.join(dimensions.map(lookupJoin), sql` `)}

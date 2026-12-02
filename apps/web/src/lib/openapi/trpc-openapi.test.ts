@@ -193,6 +193,7 @@ describe('generateTrpcOpenApiDocument', () => {
                 properties: {
                   groupBy: {
                     type: 'array',
+                    maxItems: 3,
                     items: {
                       enum: [
                         'feature',
@@ -203,6 +204,8 @@ describe('generateTrpcOpenApiDocument', () => {
                         'project',
                         'autoModel',
                         'inferenceProvider',
+                        'taskType',
+                        'subtaskType',
                       ],
                     },
                   },
@@ -227,10 +230,13 @@ describe('generateTrpcOpenApiDocument', () => {
                     properties: {
                       data: {
                         type: 'object',
-                        required: ['rows', 'effectiveGranularity'],
+                        required: ['rows', 'effectiveGranularity', 'dataAvailableSince'],
                         properties: {
                           rows: { type: 'array' },
                           effectiveGranularity: { enum: ['hour', 'day', 'week', 'month'] },
+                          dataAvailableSince: {
+                            anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }],
+                          },
                         },
                       },
                     },

@@ -33,7 +33,7 @@ vi.mock('../../sandbox-control/stub', () => ({
 }));
 vi.mock('../../db/pg', () => ({ getPgDb: mocks.getDb }));
 
-const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
 const organizationId = '22222222-2222-4222-8222-222222222222';
 const userId = 'oauth/google:worktree-owner';
 const location = { sandboxId: 'usr-original-route', provider: 'cloudflare' as const };

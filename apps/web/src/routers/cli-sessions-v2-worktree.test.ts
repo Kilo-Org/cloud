@@ -2034,11 +2034,11 @@ describe('cliSessionsV2 deleteWorktree adapter', () => {
       expect(mockGenerateCloudAgentToken).toHaveBeenCalledTimes(5);
       expect(mockDeleteScopedSoleWorktree).not.toHaveBeenCalled();
 
-      const result = {
+      const result: DeleteWorktreeOutput = {
         success: true,
         deletedSessionIds: [SESSION_ID],
         cleanup: 'pending',
-      } as const;
+      };
       mockDeleteScopedSoleWorktree.mockResolvedValueOnce(result);
       await expect(createCaller(scopedContext).deleteWorktree(guarded)).resolves.toEqual(result);
       expect(mockDeleteScopedSoleWorktree).toHaveBeenLastCalledWith(scopedContext, {

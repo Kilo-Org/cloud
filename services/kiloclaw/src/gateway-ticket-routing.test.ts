@@ -209,7 +209,9 @@ describe('access ticket and scoped gateway route', () => {
       expect(headers.get('fly-force-instance-id')).toBe('machine-fixture');
       expect(headers.has('cookie')).toBe(false);
     }
-    expect(new Headers(upstream.mock.calls[0]?.[1].headers).get('authorization')).toBe(authorization);
+    expect(new Headers(upstream.mock.calls[0]?.[1].headers).get('authorization')).toBe(
+      authorization
+    );
     const upgradeHeaders = new Headers(upstream.mock.calls[1]?.[1].headers);
     expect(upgradeHeaders.get('upgrade')).toBe('websocket');
     expect(upgradeHeaders.has('authorization')).toBe(false);

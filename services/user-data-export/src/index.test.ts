@@ -315,8 +315,7 @@ describe('export service and user credentials', () => {
     expect(await legacy.json()).toEqual({ error: 'Invalid export dispatch' });
     expect(await dualLegacy.json()).toEqual({ error: 'Invalid export dispatch' });
     expect(fetchKeys).not.toHaveBeenCalled();
-    expect(legacyRead).toHaveBeenCalledTimes(2);
-    legacyRead.mockClear();
+    expect(legacyRead).not.toHaveBeenCalled();
 
     const dualSts = await send('dispatch', 'legacy-and-sts', webDispatch, user);
     const strict = await send('download', 'sts-only', webDownload, user);
@@ -398,22 +397,16 @@ describe('export service and user credentials', () => {
     expect(readyObject).toHaveBeenLastCalledWith(exportId, 'other');
     // The fixture bundle has no signing credentials; a non-owner stops before needing them.
 
-    const right = await send(
-      'download',
-      'sts-only',
-      webDownload,
-      await assertion('owner'),
-      {
-        ...options,
-        env: {
-          STS: testSts({
-            NEXTAUTH_SECRET: nextAuth,
-            R2_ACCESS_KEY_ID: 'fixture-serving-id',
-            R2_SECRET_ACCESS_KEY: 'fixture-serving-key',
-          }),
-        },
-      }
-    );
+    const right = await send('download', 'sts-only', webDownload, await assertion('owner'), {
+      ...options,
+      env: {
+        STS: testSts({
+          NEXTAUTH_SECRET: nextAuth,
+          R2_ACCESS_KEY_ID: 'fixture-serving-id',
+          R2_SECRET_ACCESS_KEY: 'fixture-serving-key',
+        }),
+      },
+    });
     expect(right.status).toBe(200);
     expect(readyObject).toHaveBeenLastCalledWith(exportId, 'owner');
     const { downloadUrl } = (await right.json()) as { downloadUrl: string };
@@ -427,6 +420,7 @@ describe('export service and user credentials', () => {
 describe('export download signing', () => {
   afterEach(() => {
     vi.useRealTimers();
+    readyObject.mockReset();
   });
 
   async function pipelineDownload(exportExpiresAt: string, advanceClock: () => void) {
@@ -434,20 +428,13 @@ describe('export download signing', () => {
     const userId = 'fixture-export-owner';
     const internal = 'fixture-internal-key';
     const nextAuth = 'fixture-nextauth-secret-that-is-long-enough';
-    const sts = testSts({
-      INTERNAL_API_SECRET: internal,
-      NEXTAUTH_SECRET: nextAuth,
-      R2_ACCESS_KEY_ID: 'fixture-serving-id',
-      R2_SECRET_ACCESS_KEY: 'fixture-serving-key',
-    });
     const env = exportEnv({
-      STS: {
-        ...sts,
-        async getBundle(request) {
-          advanceClock();
-          return sts.getBundle(request);
-        },
-      },
+      STS: testSts({
+        INTERNAL_API_SECRET: internal,
+        NEXTAUTH_SECRET: nextAuth,
+        R2_ACCESS_KEY_ID: 'fixture-serving-id',
+        R2_SECRET_ACCESS_KEY: 'fixture-serving-key',
+      }),
     });
     const { token } = await signKiloToken({
       userId,
@@ -456,9 +443,9 @@ describe('export download signing', () => {
       expiresInSeconds: 300,
       audience: USER_DATA_EXPORT_AUDIENCE,
     });
-    readyObject.mockResolvedValueOnce({
-      r2_object_key: 'fixture-object',
-      expires_at: exportExpiresAt,
+    readyObject.mockImplementationOnce(async () => {
+      advanceClock();
+      return { r2_object_key: 'fixture-object', expires_at: exportExpiresAt };
     });
     const request = new Request('https://worker.test/internal/exports/download', {
       method: 'POST',
@@ -468,7 +455,7 @@ describe('export download signing', () => {
     return { request, env, exportId };
   }
 
-  it('dates the signature after the key read so the URL never outlives its deadline', async () => {
+  it('dates the signature using the remaining export lifetime', async () => {
     const start = Date.parse('2026-08-09T03:00:00.000Z');
     const exportExpiresAt = new Date(start + 290_000).toISOString();
     vi.useFakeTimers({ now: start });
@@ -496,7 +483,7 @@ describe('export download signing', () => {
     expect(Date.parse(expiresAt)).toBeLessThanOrEqual(Date.parse(exportExpiresAt));
   });
 
-  it('refuses when the key read leaves less than a second before the export deadline', async () => {
+  it('refuses when preparation leaves less than a second before expiry', async () => {
     const start = Date.parse('2026-08-09T03:00:00.000Z');
     const exportExpiresAt = new Date(start + 290_000).toISOString();
     vi.useFakeTimers({ now: start });
@@ -537,7 +524,7 @@ describe('export download signing', () => {
     }
   });
 
-  it('refuses when the export expires while the signing key is read', async () => {
+  it('refuses when the export expires before signing', async () => {
     const start = Date.parse('2026-08-09T03:00:00.000Z');
     const exportExpiresAt = new Date(start + 10_000).toISOString();
     vi.useFakeTimers({ now: start });

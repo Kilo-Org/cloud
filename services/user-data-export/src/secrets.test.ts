@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import {
-  readUserDataExportSecret,
-  type UserDataExportSecretName,
-} from './secrets';
+import { readUserDataExportSecret, type UserDataExportSecretName } from './secrets';
 
 const NAMES: UserDataExportSecretName[] = [
   'INTERNAL_API_SECRET',

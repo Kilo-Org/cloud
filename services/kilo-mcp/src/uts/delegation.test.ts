@@ -69,7 +69,12 @@ it('terminates a hung exchange at its deadline without another request and ignor
 });
 
 it('keys each invoke target separately and passes it to the exchange', async () => {
-  const subject = { subjectToken: 'subject', tokenId: 'token', sid: 'sid', expiresAt: 700 };
+  const subject = {
+    subjectToken: 'subject',
+    tokenId: 'token',
+    sid: 'sid',
+    expiresAt: Date.now() / 1000 + 600,
+  };
   const authorizer = createKiloApiAuthorizer();
   const delegation = vi.fn(
     async (request: KiloApiDelegationRequest): Promise<KiloApiDelegationResult> => ({

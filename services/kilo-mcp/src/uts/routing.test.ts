@@ -320,7 +320,7 @@ describe('authorization server switch', () => {
     expect(await metadata.json()).toEqual({
       resource,
       authorization_servers: ['http://localhost:8800'],
-      scopes_supported: ['kilo-mcp:catalog.read'],
+      scopes_supported: ['kilo-mcp:catalog.read', 'kilo-mcp:catalog.invoke'],
       bearer_methods_supported: ['header'],
     });
     const dcr = mcpAuthorizationRoute(

@@ -948,7 +948,11 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
 
     it('bills an org-bound delegation only to its matching organization and only for members', async () => {
       const organizationId = randomUUID();
-      await db.insert(organizations).values({ id: organizationId, name: 'Delegated payer fixture' });
+      const otherOrganizationId = randomUUID();
+      await db.insert(organizations).values([
+        { id: organizationId, name: 'Delegated payer fixture' },
+        { id: otherOrganizationId, name: 'Other payer fixture' },
+      ]);
       await runWithDualMode(async () => {
         mockedGetProvider.mockResolvedValue(
           providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
@@ -968,13 +972,15 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           );
 
         expect((await infer(organizationId)).status).toBe(403);
-        await db.insert(organization_memberships).values({
-          organization_id: organizationId,
-          kilo_user_id: user.id,
-          role: 'member',
-        });
+        await db.insert(organization_memberships).values(
+          [organizationId, otherOrganizationId].map(organization_id => ({
+            organization_id,
+            kilo_user_id: user.id,
+            role: 'member' as const,
+          }))
+        );
         expect((await infer()).status).toBe(403);
-        expect((await infer(randomUUID())).status).toBe(403);
+        expect((await infer(otherOrganizationId)).status).toBe(403);
         expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
         expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
 

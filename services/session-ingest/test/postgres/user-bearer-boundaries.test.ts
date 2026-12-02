@@ -109,7 +109,7 @@ vi.mock('../../src/dos/SessionIngestDO', () => ({
       getSharedSessionStream: stream,
       captureShareInfo: () => Date.now(),
       deleteShareInfo: () => undefined,
-      clear: () => clear(params.sessionId),
+      clear: () => clear(),
       seal: (generation: string, entries?: readonly EraseEntry[]) =>
         seal(params.sessionId, generation, entries),
       ownsGeneration: (generation: string) => ownsGeneration(params.sessionId, generation),

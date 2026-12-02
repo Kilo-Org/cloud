@@ -23,6 +23,7 @@
     "ENVIRONMENT": "production",
     "API_URL": "https://app.kilo.ai",
     "CLOUD_AGENT_NEXT_URL": "https://cloud-agent-next.kilosessions.ai",
+    "CLOUD_AGENT_NEXT_CALLER_AUTH": "binding",
     // Where every runtime secret read goes: `secrets-store` (the Worker secrets set with
     // `wrangler secret put`) or `sts` (the bundle over the `STS` binding). An absent value means
     // `secrets-store`; any other value refuses every read. The `sts` source never falls back to

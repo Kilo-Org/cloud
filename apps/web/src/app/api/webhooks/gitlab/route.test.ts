@@ -1,7 +1,10 @@
+import { createHmac } from 'node:crypto';
+
 const mockFindGitLabIntegrationByWebhookToken = jest.fn();
 const mockHandleMergeRequest = jest.fn();
 const mockLogWebhookEvent = jest.fn();
 const mockUpdateWebhookEvent = jest.fn();
+const mockReleaseWebhookEvent = jest.fn();
 const STORED_WEBHOOK_EVENT = { id: 'event-1', createdAt: '2026-11-19T10:00:00.000Z' };
 const mockGetIntegrationById = jest.fn();
 const mockVerifyGitLabWebhookToken = jest.fn();
@@ -19,6 +22,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/webhook-handlers', () => ({
 jest.mock('@/lib/integrations/db/webhook-events', () => ({
   logWebhookEvent: (input: unknown) => mockLogWebhookEvent(input),
   updateWebhookEvent: (id: string, input: unknown) => mockUpdateWebhookEvent(id, input),
+  releaseWebhookEvent: (...args: unknown[]) => mockReleaseWebhookEvent(...args),
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
@@ -27,7 +31,11 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
 }));
 
 import { NextRequest } from 'next/server';
-import { deriveGitLabProjectWebhookToken } from '@/lib/integrations/platforms/gitlab/project-webhook-auth';
+import {
+  deriveGitLabProjectWebhookToken,
+  readGitLabProjectWebhookSigningKey,
+} from '@/lib/integrations/platforms/gitlab/project-webhook-auth';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { POST } from './route';
 import type { GitLabWebhookIntegration } from '@/lib/integrations/db/platform-integrations';
 
@@ -122,15 +130,30 @@ describe('GitLab webhook route', () => {
     });
   });
 
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+
   it('authenticates the configured project against the instance that issued its hook', async () => {
     const row = {
       ...integration(),
       platform: 'gitlab',
       metadata: { webhook_secret: WEBHOOK_SECRET },
     };
+    let rotated = false;
+    let previous = true;
+    const read = jest.fn(async (name: string) =>
+      name === 'GITLAB_PROJECT_WEBHOOK_SIGNING_KEY'
+        ? (rotated ? 'b' : 'a').repeat(64)
+        : previous
+          ? 'a'.repeat(64)
+          : ''
+    );
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
     mockGetIntegrationById.mockResolvedValue(row);
     mockVerifyGitLabWebhookToken.mockImplementation((received, expected) => received === expected);
     const token = deriveGitLabProjectWebhookToken(
+      await readGitLabProjectWebhookSigningKey(),
       WEBHOOK_SECRET,
       row.id,
       123,
@@ -138,8 +161,21 @@ describe('GitLab webhook route', () => {
     );
     const query = `?integration=${row.id}&project=123`;
 
+    expect(read).toHaveBeenCalledWith('GITLAB_PROJECT_WEBHOOK_SIGNING_KEY', '');
     const accepted = await POST(gitlabRequest(token, mergeRequestPayload(), query));
     expect(accepted.status).toBe(202);
+    rotated = true;
+    expect((await POST(gitlabRequest(token, mergeRequestPayload(), query))).status).toBe(202);
+    previous = false;
+    expect((await POST(gitlabRequest(token, mergeRequestPayload(), query))).status).toBe(401);
+    rotated = false;
+
+    const legacyDerived = createHmac('sha256', WEBHOOK_SECRET)
+      .update(`kilo:gitlab:project-webhook:v1\0${row.id}\0https://gitlab.com/-/projects/123`)
+      .digest('hex');
+    expect((await POST(gitlabRequest(legacyDerived, mergeRequestPayload(), query))).status).toBe(
+      401
+    );
 
     mockGetIntegrationById.mockResolvedValue({
       ...row,
@@ -147,8 +183,17 @@ describe('GitLab webhook route', () => {
     });
     const oldInstance = await POST(gitlabRequest(token, mergeRequestPayload(), query));
     expect(oldInstance.status).toBe(401);
-    expect(mockHandleMergeRequest).toHaveBeenCalledTimes(1);
+    expect(mockHandleMergeRequest).toHaveBeenCalledTimes(2);
     expect(mockFindGitLabIntegrationByWebhookToken).not.toHaveBeenCalled();
+  });
+
+  it('releases a retryable delivery without marking it processed', async () => {
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(integration());
+    mockHandleMergeRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    const response = await POST(gitlabRequest(WEBHOOK_SECRET));
+    expect(response.status).toBe(503);
+    expect(mockReleaseWebhookEvent).toHaveBeenCalledWith(STORED_WEBHOOK_EVENT, 'event-uuid-1');
+    expect(mockUpdateWebhookEvent).not.toHaveBeenCalled();
   });
 
   it('rejects repeated project-routing parameters before looking up an integration', async () => {

@@ -63,7 +63,7 @@ const CODE_REVIEW_BILLING_NOTICE_BODY = `${CODE_REVIEW_BILLING_NOTICE_MARKER}
 
 type BillingNoticeReview = Pick<
   CloudAgentCodeReview,
-  'platform' | 'repo_full_name' | 'pr_number' | 'platform_project_id'
+  'platform' | 'repo_full_name' | 'pr_number' | 'platform_project_id' | 'gitlab_instance_url'
 >;
 
 /**
@@ -107,7 +107,11 @@ export async function postCodeReviewBillingNotice(
     const instanceUrl = getGitLabInstanceUrl(integration);
     const accessToken =
       options.gitlabAccessToken ??
-      (await resolveGitLabAccessToken(integration, review.platform_project_id));
+      (await resolveGitLabAccessToken(
+        integration,
+        review.platform_project_id,
+        review.gitlab_instance_url
+      ));
     const alreadyPosted = await hasMRNoteWithMarker(
       accessToken,
       review.repo_full_name,
@@ -176,7 +180,11 @@ async function closeProviderGate(
   }
 
   if (review.platform === PLATFORM.GITLAB) {
-    const accessToken = await resolveGitLabAccessToken(integration, review.platform_project_id);
+    const accessToken = await resolveGitLabAccessToken(
+      integration,
+      review.platform_project_id,
+      review.gitlab_instance_url
+    );
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,

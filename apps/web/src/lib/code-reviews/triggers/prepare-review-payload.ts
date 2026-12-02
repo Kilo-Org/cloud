@@ -1,3 +1,4 @@
+import { normalizeGitLabInstanceUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
 /**
  * Prepare Code Review Payload
  *
@@ -544,10 +545,10 @@ export async function prepareReviewPayload(
         // Unlike GitHub, we cannot fall back to no-token for GitLab private repos,
         // so auth errors here are hard failures that must propagate.
         const metadata = integration.metadata as GitLabIntegrationMetadata | null;
-        gitlabInstanceUrl = (metadata?.gitlab_instance_url || 'https://gitlab.com').replace(
-          /\/+$/,
-          ''
-        );
+        gitlabInstanceUrl = normalizeGitLabInstanceUrl(metadata?.gitlab_instance_url);
+        if (review.gitlab_instance_url !== gitlabInstanceUrl) {
+          throw new Error('GitLab review instance is unknown or no longer connected');
+        }
         const instanceUrl = gitlabInstanceUrl;
 
         logExceptInTest('[prepareReviewPayload] GitLab integration found', {
@@ -724,6 +725,12 @@ export async function prepareReviewPayload(
                 platform,
                 repoFullName: review.repo_full_name,
                 prNumber: review.pr_number,
+                ...(platform === PLATFORM.GITLAB
+                  ? {
+                      providerRepositoryId: review.provider_repository_id,
+                      gitLabInstanceUrl: review.gitlab_instance_url ?? undefined,
+                    }
+                  : {}),
                 platformIntegrationId: requireProviderIntegrationId(
                   review.platform_integration_id,
                   reviewId

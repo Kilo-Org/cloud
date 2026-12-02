@@ -6752,6 +6752,7 @@ export const cloud_agent_code_reviews = pgTable(
 
     // Platform-specific project ID (e.g., GitLab numeric project ID)
     platform_project_id: integer(),
+    gitlab_instance_url: text(),
 
     // Immutable provider repository identity: GitHub numeric repository ID,
     // instance-qualified GitLab project ID, or Bitbucket repository UUID.
@@ -6803,14 +6804,24 @@ export const cloud_agent_code_reviews = pgTable(
       .$onUpdateFn(() => sql`now()`),
   },
   table => [
-    uniqueIndex('UQ_cloud_agent_code_reviews_webhook_integration_repo_pr_sha')
-      .on(table.platform_integration_id, table.repo_full_name, table.pr_number, table.head_sha)
+    uniqueIndex('UQ_code_reviews_webhook_integration_repo_pr_sha_identity')
+      .on(
+        table.platform_integration_id,
+        table.repo_full_name,
+        table.pr_number,
+        table.head_sha,
+        sql`(CASE WHEN ${table.platform} = 'gitlab' THEN COALESCE(${table.provider_repository_id}, '') ELSE '' END)`
+      )
+      .concurrently()
       .where(sql`${table.manual_config} IS NULL`),
-    uniqueIndex('UQ_cloud_agent_code_reviews_active_provider_publisher').on(
-      table.platform_integration_id,
-      table.repo_full_name,
-      table.pr_number
-    ).where(sql`${table.platform_integration_id} IS NOT NULL
+    uniqueIndex('UQ_code_reviews_active_publisher_instance')
+      .on(
+        table.platform_integration_id,
+        table.repo_full_name,
+        table.pr_number,
+        sql`COALESCE(${table.gitlab_instance_url}, '')`
+      )
+      .concurrently().where(sql`${table.platform_integration_id} IS NOT NULL
         AND ${table.status} IN ('pending', 'queued', 'running')
         AND (${table.manual_config} IS NULL OR ${table.manual_config}->>'outputMode' = 'provider')`),
     // Manual-start retry identity, one index per owner branch for the same

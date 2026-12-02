@@ -103,6 +103,7 @@ type ResolvedManualReviewSource = {
   headRef: string;
   headSha: string;
   platformProjectId?: number;
+  gitLabInstanceUrl?: string;
   providerRepositoryId?: string;
 };
 
@@ -290,6 +291,7 @@ export async function createManualCodeReviewJob(params: {
       platformIntegrationId: source.integrationId,
       repoFullName: source.repoFullName,
       prNumber: source.prNumber,
+      gitLabInstanceUrl: source.gitLabInstanceUrl,
     });
     if (activePublisher) {
       throw new TRPCError({
@@ -320,6 +322,7 @@ export async function createManualCodeReviewJob(params: {
       headSha: source.headSha,
       platform: source.platform,
       platformProjectId: source.platformProjectId,
+      gitLabInstanceUrl: source.gitLabInstanceUrl,
       providerRepositoryId: source.providerRepositoryId,
       manualConfig,
       manualOperationKey: operationKey ?? undefined,
@@ -353,6 +356,7 @@ export async function createManualCodeReviewJob(params: {
           platformIntegrationId: source.integrationId,
           repoFullName: source.repoFullName,
           prNumber: source.prNumber,
+          gitLabInstanceUrl: source.gitLabInstanceUrl,
         });
         if (activePublisher) {
           throw new TRPCError({
@@ -474,12 +478,7 @@ async function resolveLocalPublicSource(
       projectPath: parsed.projectPath,
       integrationId: undefined,
       platformProjectId: mergeRequest.target_project_id ?? mergeRequest.project_id,
-      // Local mode has no authorized cache to cross-check. Use only the
-      // provider's target project; `project_id` may name a fork's source.
-      providerRepositoryId:
-        mergeRequest.target_project_id === undefined
-          ? undefined
-          : String(mergeRequest.target_project_id),
+      providerRepositoryId: undefined,
     });
   } catch (error) {
     // The local (DEBUG_SHOW_DEV_UI) path reads the pull request from the provider's
@@ -666,6 +665,7 @@ async function resolveConnectedGitLabSource(
       projectPath: access.projectPath,
       integrationId: access.integrationId,
       platformProjectId: access.repositoryId,
+      gitLabInstanceUrl: access.instanceUrl,
       providerRepositoryId: resolveGitLabProviderRepositoryId({
         providerTargetProjectId: mergeRequest.target_project_id,
         authorizedProjectId: access.repositoryId,
@@ -702,6 +702,7 @@ function buildGitLabSource(params: {
   projectPath: string;
   integrationId: string | undefined;
   platformProjectId: number | undefined;
+  gitLabInstanceUrl?: string;
   providerRepositoryId: string | undefined;
 }): ResolvedManualReviewSource {
   return {
@@ -716,6 +717,7 @@ function buildGitLabSource(params: {
     headRef: `refs/merge-requests/${params.mergeRequest.iid}/head`,
     headSha: params.mergeRequest.sha,
     platformProjectId: params.platformProjectId,
+    gitLabInstanceUrl: params.gitLabInstanceUrl,
     providerRepositoryId: params.providerRepositoryId,
   };
 }

@@ -1,3 +1,4 @@
+import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { NextResponse } from 'next/server';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
 import type { MergeRequestPayload } from '../webhook-schemas';
@@ -6,7 +7,9 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   cancelActiveCodeReviewsById,
   createCodeReview,
+  createVerifiedGitLabWebhookReview,
   cancelSupersededReviewsForPR,
+  findActiveProviderPublishingReview,
   findExistingReview,
   findActiveReviewsForPR,
   updateReviewHeadShaAndCheckRun,
@@ -223,39 +226,37 @@ export async function handleMergeRequestCodeReview(
       providerRepositoryId = buildGitLabPlatformRepositoryId(binding);
     }
 
+    const fullIntegration = binding?.integration ?? (await getIntegrationById(integration.id));
+    const metadata = fullIntegration?.metadata as {
+      gitlab_instance_url?: string;
+    } | null;
+    const instanceUrl = normalizeGitLabInstanceUrl(metadata?.gitlab_instance_url);
     const reviewScope = {
       owner,
       platform: 'gitlab',
       repoFullName: project.path_with_namespace,
       prNumber: mr.iid,
       platformIntegrationId: integration.id,
+      providerRepositoryId: providerRepositoryId ?? null,
+      gitLabInstanceUrl: instanceUrl,
     } satisfies ReviewScope;
+    const dedupScope = providerRepositoryId
+      ? reviewScope
+      : { ...reviewScope, gitLabInstanceUrl: undefined };
 
     // Skip merge commits on update (e.g. merging base branch into feature branch).
     // Runs before cancellation so that an in-flight review at an earlier SHA is preserved:
     // a merge commit introduces no new feature work and should not supersede the existing review.
     if (
-      await shouldSkipUpdateForMergeCommit({
+      !binding &&
+      (await shouldSkipUpdateForMergeCommit({
         action: mr.action,
         check: async () => {
-          if (binding && boundAccessToken) {
-            return isMergeCommit(
-              boundAccessToken,
-              mr.source_project_id,
-              headSha,
-              binding.instanceUrl
-            );
-          }
-          const integrationForCheck = await getIntegrationById(integration.id);
-          if (!integrationForCheck) return false;
-          const checkMetadata = integrationForCheck.metadata as {
-            gitlab_instance_url?: string;
-          } | null;
-          const checkInstanceUrl = checkMetadata?.gitlab_instance_url || 'https://gitlab.com';
-          const accessToken = await getValidGitLabToken(integrationForCheck, credentialActor);
-          return isMergeCommit(accessToken, mr.source_project_id, headSha, checkInstanceUrl);
+          if (!fullIntegration) return false;
+          const accessToken = await getValidGitLabToken(fullIntegration, credentialActor);
+          return isMergeCommit(accessToken, mr.source_project_id, headSha, instanceUrl);
         },
-      })
+      }))
     ) {
       logExceptInTest('Skipping merge commit:', {
         mr_iid: mr.iid,
@@ -305,11 +306,6 @@ export async function handleMergeRequestCodeReview(
     // Status cleanup must run before the duplicate-review return so
     // redeliveries still clean up stale statuses on superseded SHAs even
     // when the new review already exists.
-    const fullIntegration = binding?.integration ?? (await getIntegrationById(integration.id));
-    const metadata = fullIntegration?.metadata as {
-      gitlab_instance_url?: string;
-    } | null;
-    const instanceUrl = normalizeGitLabInstanceUrl(metadata?.gitlab_instance_url);
 
     if (cancelledReviews.length > 0 && fullIntegration) {
       await setCancelledGitLabStatuses({
@@ -321,9 +317,15 @@ export async function handleMergeRequestCodeReview(
       });
     }
 
-    const existingReview = await findExistingReview(reviewScope, headSha);
+    const existingReview = await findExistingReview(dedupScope, headSha);
 
     if (existingReview) {
+      if (!binding || existingReview.gitlab_instance_url !== binding.instanceUrl) {
+        return NextResponse.json(
+          { message: 'Review already exists for this commit' },
+          { status: 200 }
+        );
+      }
       logExceptInTest(
         `Duplicate code review detected for ${project.path_with_namespace}!${mr.iid} @ ${headSha}`
       );
@@ -337,10 +339,24 @@ export async function handleMergeRequestCodeReview(
       );
     }
 
+    if (
+      await findActiveProviderPublishingReview({
+        platformIntegrationId: integration.id,
+        repoFullName: project.path_with_namespace,
+        prNumber: mr.iid,
+        gitLabInstanceUrl: providerRepositoryId ? null : instanceUrl,
+      })
+    ) {
+      return NextResponse.json(
+        { message: 'A review is already publishing for this merge request' },
+        { status: 503 }
+      );
+    }
+
     const { checkoutRef } = resolveMergeRequestCheckoutRef(payload);
 
     // The review record's session_id is updated async.
-    const reviewId = await createCodeReview({
+    const reviewParams = {
       owner,
       platformIntegrationId: integration.id,
       repoFullName: project.path_with_namespace,
@@ -353,9 +369,33 @@ export async function handleMergeRequestCodeReview(
       headSha,
       platform: PLATFORM.GITLAB,
       platformProjectId: project.id,
+      gitLabInstanceUrl: instanceUrl,
       providerRepositoryId,
       triggerSource: 'webhook',
-    });
+    } as const;
+    let reviewId: string;
+    if (providerRepositoryId && fullIntegration) {
+      const verified = await createVerifiedGitLabWebhookReview({
+        ...reviewParams,
+        providerRepositoryId,
+      });
+      reviewId = verified.reviewId;
+      if (verified.cancelled.length > 0) {
+        await interruptCancelledReviews(verified.cancelled, SUPERSEDED_BY_NEW_PUSH_REASON, {
+          repo: project.path_with_namespace,
+          prNumber: mr.iid,
+        });
+        await setCancelledGitLabStatuses({
+          cancelledReviews: verified.cancelled,
+          fullIntegration,
+          instanceUrl,
+          description: SUPERSEDED_BY_NEW_PUSH_REASON,
+          credentialActor,
+        });
+      }
+    } else {
+      reviewId = await createCodeReview(reviewParams);
+    }
 
     logExceptInTest(`Created code review ${reviewId} for ${project.path_with_namespace}!${mr.iid}`);
 
@@ -435,6 +475,19 @@ export async function handleMergeRequestCodeReview(
       { status: 202 }
     );
   } catch (error) {
+    const constraint = getUniqueViolationConstraint(error);
+    if (constraint === 'UQ_code_reviews_webhook_integration_repo_pr_sha_identity') {
+      return NextResponse.json(
+        { message: 'Review already exists for this commit' },
+        { status: 200 }
+      );
+    }
+    if (constraint === 'UQ_code_reviews_active_publisher_instance') {
+      return NextResponse.json(
+        { message: 'A review is already publishing for this merge request' },
+        { status: 503 }
+      );
+    }
     logExceptInTest('Error processing code review:', error);
     captureException(error, {
       tags: { source: 'merge_request_webhook' },
@@ -592,6 +645,7 @@ async function migrateInFlightReviewsToMergeCommitHead(args: {
     if (!fullIntegration) return;
     const metadata = fullIntegration.metadata as { gitlab_instance_url?: string } | null;
     const instanceUrl = normalizeGitLabInstanceUrl(metadata?.gitlab_instance_url);
+    if (instanceUrl !== args.reviewScope.gitLabInstanceUrl) return;
 
     try {
       // Update the DB row first. If this fails we never touched the new SHA,

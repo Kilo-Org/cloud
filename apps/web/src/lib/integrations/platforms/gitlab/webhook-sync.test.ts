@@ -1,3 +1,5 @@
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { readGitLabProjectWebhookSigningKey } from './project-webhook-auth';
 import {
   createProjectWebhook,
   deleteProjectWebhook,
@@ -51,6 +53,13 @@ function makeWebhook(id: number, projectId: number): GitLabWebhook {
 
 describe('syncWebhooksForRepositories', () => {
   beforeEach(() => {
+    installServerSecretRead(Object.assign(async () => 'a'.repeat(64), { fromSts: () => true }));
+  });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+  beforeEach(() => {
     jest.clearAllMocks();
     mockFindKiloWebhook.mockResolvedValue(null);
   });
@@ -77,8 +86,13 @@ describe('syncWebhooksForRepositories', () => {
   });
 
   it('leaves a selected repository alone when its project-bound webhook is already recorded', async () => {
+    const signing = await readGitLabProjectWebhookSigningKey();
     const { result } = await syncWebhooksForRepositories('token', webhook, [123], [123], {
-      '123': { hook_id: 42, created_at: '2025-12-01T00:00:00.000Z', project_bound: true },
+      '123': {
+        hook_id: 42,
+        created_at: '2025-12-01T00:00:00.000Z',
+        signing_key_version: signing.version,
+      },
     });
 
     expect(mockCreateProjectWebhook).not.toHaveBeenCalled();
@@ -101,7 +115,7 @@ describe('syncWebhooksForRepositories', () => {
     );
 
     expect(result.updated).toEqual([{ projectId: 123, hookId: 42 }]);
-    expect(updatedWebhooks['123']?.project_bound).toBe(true);
+    expect(updatedWebhooks['123']?.signing_key_version).toMatch(/^[0-9a-f]{24}$/);
     expect(mockCreateProjectWebhook).not.toHaveBeenCalled();
     expect(mockUpdateProjectWebhook).toHaveBeenCalledWith(
       'token',
@@ -111,6 +125,31 @@ describe('syncWebhooksForRepositories', () => {
       expect.not.stringMatching(/^webhook-secret$/),
       'https://gitlab.com'
     );
+  });
+
+  it('retries a recorded removal even when selection is unchanged and signing is unavailable', async () => {
+    mockDeleteProjectWebhook.mockRejectedValueOnce(new Error('GitLab unavailable'));
+    mockDeleteProjectWebhook.mockResolvedValueOnce(undefined);
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          throw new Error('STS unavailable');
+        },
+        { fromSts: () => true }
+      )
+    );
+    const recorded = { '123': { hook_id: 42, created_at: '2026-01-01T00:00:00.000Z' } };
+    const failed = await syncWebhooksForRepositories('token', webhook, [456], [456], recorded);
+    expect(failed.updatedWebhooks).toEqual(recorded);
+    const retried = await syncWebhooksForRepositories(
+      'token',
+      webhook,
+      [456],
+      [456],
+      failed.updatedWebhooks
+    );
+    expect(retried.result.deleted).toEqual([{ projectId: 123, hookId: 42 }]);
+    expect(retried.updatedWebhooks).toEqual({});
   });
 
   it('still deletes a repository dropped from the selection', async () => {

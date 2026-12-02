@@ -1,9 +1,11 @@
+const mockCreateVerifiedGitLabWebhookReview = jest.fn();
 const mockGetBotUserId = jest.fn();
 const mockGetAgentConfigForOwner = jest.fn();
 const mockCreateCodeReview = jest.fn();
 const mockCancelActiveCodeReviewsById = jest.fn();
 const mockCancelSupersededReviewsForPR = jest.fn();
 const mockFindExistingReview = jest.fn();
+const mockFindActiveProviderPublishingReview = jest.fn();
 const mockFindActiveReviewsForPR = jest.fn();
 const mockUpdateReviewHeadShaAndCheckRun = jest.fn();
 const mockTryDispatchPendingReviews = jest.fn();
@@ -27,8 +29,12 @@ jest.mock('@/lib/agent-config/db/agent-configs', () => ({
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
   cancelActiveCodeReviewsById: (...args: unknown[]) => mockCancelActiveCodeReviewsById(...args),
   createCodeReview: (...args: unknown[]) => mockCreateCodeReview(...args),
+  createVerifiedGitLabWebhookReview: (...args: unknown[]) =>
+    mockCreateVerifiedGitLabWebhookReview(...args),
   cancelSupersededReviewsForPR: (...args: unknown[]) => mockCancelSupersededReviewsForPR(...args),
   findExistingReview: (...args: unknown[]) => mockFindExistingReview(...args),
+  findActiveProviderPublishingReview: (...args: unknown[]) =>
+    mockFindActiveProviderPublishingReview(...args),
   findActiveReviewsForPR: (...args: unknown[]) => mockFindActiveReviewsForPR(...args),
   updateReviewHeadShaAndCheckRun: (...args: unknown[]) =>
     mockUpdateReviewHeadShaAndCheckRun(...args),
@@ -130,8 +136,10 @@ beforeEach(() => {
   mockGetAgentConfigForOwner.mockResolvedValue(null);
   mockCancelActiveCodeReviewsById.mockResolvedValue([]);
   mockCreateCodeReview.mockResolvedValue('review-1');
+  mockCreateVerifiedGitLabWebhookReview.mockResolvedValue({ reviewId: 'review-1', cancelled: [] });
   mockCancelSupersededReviewsForPR.mockResolvedValue([]);
   mockFindExistingReview.mockResolvedValue(null);
+  mockFindActiveProviderPublishingReview.mockResolvedValue(null);
   mockFindActiveReviewsForPR.mockResolvedValue([]);
   mockUpdateReviewHeadShaAndCheckRun.mockResolvedValue(undefined);
   mockTryDispatchPendingReviews.mockResolvedValue({
@@ -186,7 +194,7 @@ describe('project-bound GitLab webhook reviews', () => {
   const payload = mergeRequestPayload();
   payload.object_attributes = {
     ...payload.object_attributes,
-    action: 'open',
+    action: 'update',
     url: `${instanceUrl}/acme/widgets/-/merge_requests/42`,
     source_project_id: 999,
   };
@@ -207,13 +215,14 @@ describe('project-bound GitLab webhook reviews', () => {
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
   });
 
-  it('records the canonical repository identity and fork checkout for a verified request', async () => {
+  it('records the verified fork checkout even when the first verified update is a merge commit', async () => {
+    mockIsMergeCommit.mockResolvedValue(true);
     mockFetchGitLabMergeRequest.mockResolvedValueOnce(provider);
 
     const response = await handleMergeRequestCodeReview(payload, row, binding);
 
     expect(response.status).toBe(202);
-    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+    expect(mockCreateVerifiedGitLabWebhookReview).toHaveBeenCalledWith(
       expect.objectContaining({
         providerRepositoryId: `${instanceUrl}/-/projects/123`,
         headRef: 'refs/merge-requests/42/head',
@@ -233,7 +242,7 @@ describe('project-bound GitLab webhook reviews', () => {
     await handleMergeRequestCodeReview(payload, row, binding);
 
     expect(claimDelivery).not.toHaveBeenCalled();
-    expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    expect(mockCreateVerifiedGitLabWebhookReview).not.toHaveBeenCalled();
     expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
   });
 });
@@ -287,6 +296,32 @@ describe('shouldSkipUpdateForMergeCommit', () => {
 });
 
 describe('handleMergeRequestCodeReview', () => {
+  it.each([null, 'https://other.gitlab.example.com'])(
+    'acknowledges a legacy duplicate without identifiers (%s)',
+    async gitlab_instance_url => {
+      mockGetBotUserId.mockResolvedValue('bot-user-1');
+      mockGetAgentConfigForOwner.mockResolvedValue({
+        is_enabled: true,
+        config: { selected_repository_ids: [123] },
+      });
+      mockFindExistingReview.mockImplementation(async scope =>
+        scope.gitLabInstanceUrl === undefined && scope.providerRepositoryId === null
+          ? { id: 'historical-review', session_id: 'historical-session', gitlab_instance_url }
+          : null
+      );
+
+      const response = await handleMergeRequestCodeReview(
+        mergeRequestPayload(),
+        platformIntegration()
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        message: 'Review already exists for this commit',
+      });
+      expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    }
+  );
+
   it('cancels superseded DB rows, interrupts queued/running only, and creates the new review', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
@@ -341,6 +376,8 @@ describe('handleMergeRequestCodeReview', () => {
         },
         platform: 'gitlab',
         platformIntegrationId: '8b2ff443-8396-4b07-99ae-7015789da7dd',
+        providerRepositoryId: null,
+        gitLabInstanceUrl: 'https://gitlab.example.com',
         prNumber: 42,
         repoFullName: 'acme/widgets',
       },

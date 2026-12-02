@@ -28,10 +28,10 @@ const user = { id: 'synthetic-user' } as User;
 const sessionId = 'workspace_84e4feae-4ad1-417d-8174-d733b7452a2f';
 const session = { sessionId, userId: user.id, execution: null, timestamp: 1, version: 1 };
 
-function context(scopedUtsBrowserSession: true | undefined = true): TRPCContext {
+function context(scoped: { uts?: boolean } = {}): TRPCContext {
   return {
     user,
-    scopedUtsBrowserSession,
+    scopedUtsBrowserSession: scoped.uts === false ? undefined : true,
     headersList: new Headers(),
     webSessionId: 'synthetic-web-session',
     webSessionPepper: null,
@@ -56,7 +56,7 @@ it('selects the UTS read only for a personal scoped UTS browser session', () => 
   expect(
     usesEnvironmentSetupUtsRead(context(), 'org_84e4feae-4ad1-417d-8174-d733b7452a2f')
   ).toBe(false);
-  expect(usesEnvironmentSetupUtsRead(context(undefined), undefined)).toBe(false);
+  expect(usesEnvironmentSetupUtsRead(context({ uts: false }), undefined)).toBe(false);
 
   delete process.env[flag];
   expect(usesEnvironmentSetupUtsRead(context(), undefined)).toBe(false);

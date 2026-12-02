@@ -293,6 +293,11 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'verify-library': 1 },
     pins: ["'@kilocode/verify'"],
   },
+  'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-catalog-auth.ts': {
+    reason: `${sharedWeb}: admits only the benchmark bot at the two catalog scopes`,
+    signals: { 'verify-library': 1 },
+    pins: ['KILO_API_BENCHMARK_CATALOG_SCOPE', 'KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE'],
+  },
   'packages/web-shared/src/lib/ai-gateway/handlers/benchmark-case-inference.ts': {
     reason: sharedWeb,
     signals: { primitive: 1 },
@@ -376,9 +381,13 @@ const EXCEPTIONS = {
   },
   'packages/worker-utils/src/internal-service-receiver.ts': {
     reason:
-      'The shared internal-route STS receiver (design section 6.5, decision D59), gated by INTERNAL_CREDENTIAL_ACCEPT; its adopting Workers (session-sync, notifications, model-eval-ingest, security-auto-analysis, security-sync, webhook-agent-ingest) are the surfaces',
-    signals: { 'verify-library': 1 },
-    pins: ['export function createInternalServiceReceiver(', 'INTERNAL_CREDENTIAL_ACCEPT_MODES'],
+      'The shared internal-route STS receiver and bearer-scope hint use @kilocode/verify; the hint only selects a receiver, and that receiver verifies the token. Adopting Workers are the verification surfaces.',
+    signals: { 'verify-library': 2 },
+    pins: [
+      'export function createInternalServiceReceiver(',
+      'INTERNAL_CREDENTIAL_ACCEPT_MODES',
+      "export { inspectBearerScope, type BearerInspection } from '@kilocode/verify'",
+    ],
   },
   'packages/worker-utils/src/kilo-token-auth.ts': {
     reason: sharedWorker,

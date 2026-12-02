@@ -31,12 +31,8 @@
     // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
     // value refuses every read. The `sts` source never falls back to the Secrets Store.
     "SECRETS_SOURCE": "sts",
-    // Background check that the STS bundle and the Secrets Store hold the same
-    // SESSION_SHARE_JWT_SECRET bytes, under either source (src/secrets-compare.ts): once per
-    // isolate, on the first share token signed or accepted with this request's own read. Only
-    // `true` turns it on; it never changes the serving source or a response. Rollback is `false`
-    // and a redeploy.
-    "SECRETS_COMPARE_ENABLED": "true",
+    // The completed cutover no longer compares the retained Store value on share-token use.
+    "SECRETS_COMPARE_ENABLED": "false",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "WORKER_ENV": "production",
     "USER_BEARER_ACCEPT": "legacy-and-uts",
@@ -142,8 +138,6 @@
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
     // session-ingest.yaml grants NEXTAUTH_SECRET, INTERNAL_API_SECRET and SESSION_SHARE_JWT_SECRET.
-    // While SECRETS_SOURCE is `secrets-store`, the only reader is the background comparison that
-    // SECRETS_COMPARE_ENABLED turns on.
     {
       "binding": "STS",
       "service": "sts",

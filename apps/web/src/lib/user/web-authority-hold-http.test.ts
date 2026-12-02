@@ -1,0 +1,498 @@
+import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { sign, createPrivateKey, randomBytes, randomUUID, type KeyObject } from 'node:crypto';
+import { STS_ISSUERS, STS_UTS_ACCOUNTS_IMPORT } from '@kilocode/sts-contracts';
+import { createUtsAuthorityHeartbeat } from '@kilocode/web-shared/lib/uts-bff/account-import-readiness';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { eq, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  organizations,
+  organization_memberships,
+  passkey_credentials,
+  user_auth_provider,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
+import * as sharedDrizzle from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUserAndGoogleAuth } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { loadUtsAccountSnapshot } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
+import {
+  createWebAuthorityHoldTransport,
+  drainWebAuthorityHold,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import type { blockUser as BlockUser } from './block';
+import type { unlinkAuthProviderFromUser as Unlink, softDeleteUser as SoftDelete } from './index';
+import type { removeHeldPasskey as RemoveHeldPasskey } from '@/lib/auth/passkey';
+import type { upsertDirectoryUser as UpsertDirectoryUser } from '@/lib/scim/directory-sync';
+import type { addUserToOrganization as AddUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+
+const { db } = sharedDrizzle;
+
+let blockUser: typeof BlockUser;
+let unlinkAuthProviderFromUser: typeof Unlink;
+let softDeleteUser: typeof SoftDelete;
+let removeHeldPasskey: typeof RemoveHeldPasskey;
+let upsertDirectoryUser: typeof UpsertDirectoryUser;
+let addUserToOrganization: typeof AddUserToOrganization;
+
+const proof = process.env.UTS_WEB_AUTHORITY_LOCAL_HOLD_RECEIVER === 'on' ? describe : describe.skip;
+const issuer = 'http://127.0.0.1:8806';
+let signingKey: KeyObject;
+async function signedToken(scope: string) {
+  const now = Math.floor(Date.now() / 1000);
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const jwt = `${encode({ alg: 'EdDSA', typ: 'at+jwt', kid: 'web-hold-proof' })}.${encode({
+    client_id: 'web',
+    req: 'web',
+    scope,
+    env: 'staging',
+    iss: STS_ISSUERS.staging,
+    aud: 'uts',
+    sub: 'service:web',
+    jti: randomUUID(),
+    iat: now,
+    exp: now + 300,
+  })}`;
+  return `${jwt}.${sign(null, Buffer.from(jwt), signingKey).toString('base64url')}`;
+}
+const transport = createWebAuthorityHoldTransport({ issuer, mint: signedToken });
+const heartbeat = createUtsAuthorityHeartbeat(issuer, ({ scope }) => signedToken(scope));
+
+function expireHeartbeat() {
+  const admin = new URL(process.env.UTS_WEB_HOLD_LOCAL_ADMIN_URL ?? '');
+  if (admin.hostname !== '127.0.0.1' || admin.port !== '55436' || admin.pathname !== '/uts') {
+    throw new Error('Authority proof accepts only its isolated local UTS database');
+  }
+  execFileSync(
+    'psql',
+    [
+      '--dbname',
+      admin.href,
+      '--set',
+      'ON_ERROR_STOP=1',
+      '--command',
+      "SET ROLE uts_owner; UPDATE uts.web_authority_readiness SET fresh_until = '-infinity' WHERE environment = 'development'",
+    ],
+    { stdio: 'ignore' }
+  );
+}
+const previous = {
+  capture: process.env.UTS_WEB_AUTHORITY_OUTBOX,
+  scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
+  hold: process.env.UTS_WEB_AUTHORITY_HOLD,
+};
+let fixture: string | undefined;
+
+async function setup(addGithub?: string, passkeys: string[] = []) {
+  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+  expect(await heartbeat(AbortSignal.timeout(5000))).toBe(true);
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: `${randomUUID()}@gmail.com`,
+  });
+  fixture = user.id;
+  if (addGithub)
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'github',
+      provider_account_id: addGithub,
+      email: user.google_user_email,
+      avatar_url: '',
+    });
+  if (passkeys.length > 0)
+    await db.insert(passkey_credentials).values(
+      passkeys.map(credential_id => ({
+        kilo_user_id: user.id,
+        credential_id,
+        public_key: randomBytes(64).toString('base64url'),
+        sign_count: 0,
+        device_type: 'multiDevice',
+        backed_up: true,
+      }))
+    );
+  const source = await loadUtsAccountSnapshot(user.id);
+  if (source.outcome !== 'snapshot') throw new Error('Owned fixture was not importable');
+  const imported = await fetch(new URL('/internal/accounts/import', issuer), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${await signedToken(STS_UTS_ACCOUNTS_IMPORT.scope)}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(source.snapshot),
+    signal: AbortSignal.timeout(4000),
+  });
+  expect(imported.status).toBe(200);
+  await expect(imported.json()).resolves.toMatchObject({
+    outcome: 'imported',
+    account_id: user.id,
+  });
+  await db.insert(uts_web_authority_versions).values({
+    stream: 'user',
+    subject: user.id,
+    source_version: source.snapshot.source_version,
+    hold_required: true,
+  });
+  return user.id;
+}
+
+async function committedIntent(subject: string) {
+  const [row] = await db
+    .select()
+    .from(uts_web_authority_intents)
+    .where(eq(uts_web_authority_intents.subject, subject));
+  if (row?.phase !== 'committed' || !row.batch_digest)
+    throw new Error('Web did not commit its exact prepared intent');
+  const ref = { subject, intent_id: row.intent_id, batch_digest: row.batch_digest };
+  await expect(transport.command('status', ref)).resolves.toMatchObject({
+    outcome: 'prepared',
+    applied_count: 0,
+  });
+  return { ref, request: row.request };
+}
+
+async function converge(subject: string) {
+  let outcome = await drainWebAuthorityHold(transport);
+  for (let attempt = 0; outcome === 'failed' && attempt < 5; attempt++) {
+    await sleep(1000);
+    await db
+      .update(uts_web_authority_intents)
+      .set({ due_at: sql`now()` })
+      .where(eq(uts_web_authority_intents.subject, subject));
+    outcome = await drainWebAuthorityHold(transport);
+  }
+  expect(outcome).toBe('committed');
+}
+
+async function proveRefusals(
+  subject: string,
+  mutate: () => Promise<unknown>,
+  readState: () => Promise<unknown>
+) {
+  const state = await readState();
+  const [version] = await db
+    .select()
+    .from(uts_web_authority_versions)
+    .where(eq(uts_web_authority_versions.subject, subject));
+  if (!version) throw new Error('missing subject enrollment');
+  const intent_id = randomUUID();
+  const other = await transport.command('prepare', {
+    intent_id,
+    subject,
+    predecessor_version: version.source_version,
+    mutation_digest: 'b'.repeat(64),
+    effects: [
+      {
+        kind: 'revoke',
+        body: {
+          operation_id: randomUUID(),
+          subject,
+          source_version: version.source_version + 1,
+          actor: 'system:competing-fixture',
+          reason: 'access_block',
+        },
+      },
+    ],
+  });
+  if (other?.outcome !== 'prepared') throw new Error('missing competing receiver hold');
+  await expect(mutate()).rejects.toThrow('Try again shortly');
+  expect(await readState()).toEqual(state);
+  await expect(
+    transport.command('abort', { intent_id, subject, batch_digest: other.batch_digest })
+  ).resolves.toMatchObject({ outcome: 'aborted' });
+  await db
+    .update(uts_web_authority_intents)
+    .set({ due_at: sql`clock_timestamp()` })
+    .where(eq(uts_web_authority_intents.subject, subject));
+  await expect(drainWebAuthorityHold(transport)).resolves.toBe('aborted');
+  expireHeartbeat();
+  await expect(mutate()).rejects.toThrow('Try again shortly');
+  expect(await readState()).toEqual(state);
+  expect(await heartbeat(AbortSignal.timeout(5000))).toBe(true);
+}
+
+proof('Web hold source adapters with a real UTS receiver', () => {
+  beforeAll(() => {
+    const keyPath = process.env.UTS_WEB_HOLD_LOCAL_PRIVATE_KEY;
+    if (!keyPath) throw new Error('The signed HTTP proof requires an ephemeral fixture key');
+    signingKey = createPrivateKey(readFileSync(keyPath));
+    jest.isolateModules(() => {
+      jest.doMock('@kilocode/web-shared/lib/drizzle', () => sharedDrizzle);
+      jest.doMock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
+        const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
+          '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
+        );
+        const run: typeof actual.runHeldWebAuthorityMutation = mutation =>
+          actual.runHeldWebAuthorityMutation(mutation, transport);
+        return { ...actual, runHeldWebAuthorityMutation: run };
+      });
+      blockUser = jest.requireActual<{ blockUser: typeof BlockUser }>('./block').blockUser;
+      unlinkAuthProviderFromUser = jest.requireActual<{
+        unlinkAuthProviderFromUser: typeof Unlink;
+      }>('./index').unlinkAuthProviderFromUser;
+      softDeleteUser = jest.requireActual<{ softDeleteUser: typeof SoftDelete }>(
+        './index'
+      ).softDeleteUser;
+      removeHeldPasskey = jest.requireActual<{ removeHeldPasskey: typeof RemoveHeldPasskey }>(
+        '@/lib/auth/passkey'
+      ).removeHeldPasskey;
+      upsertDirectoryUser = jest.requireActual<{ upsertDirectoryUser: typeof UpsertDirectoryUser }>(
+        '@/lib/scim/directory-sync'
+      ).upsertDirectoryUser;
+      addUserToOrganization = jest.requireActual<{
+        addUserToOrganization: typeof AddUserToOrganization;
+      }>('@kilocode/web-shared/lib/organizations/organizations').addUserToOrganization;
+    });
+  });
+
+  it('renews only from a settled sender and never from quarantined or leased work', async () => {
+    const subject = await setup();
+    expireHeartbeat();
+    const signal = AbortSignal.timeout(5000);
+    const verifyScopes = async () => undefined;
+    await expect(renewWebAuthorityReadiness(signal, verifyScopes, heartbeat)).resolves.toBe(true);
+    await expect(transport.ready()).resolves.toBe(true);
+
+    const operation_id = randomUUID();
+    await db.insert(uts_web_authority_outbox).values({
+      operation_id,
+      stream: 'user',
+      subject,
+      source_version: 1,
+      kind: 'revoke',
+      body: { actor: 'system:fixture', reason: 'access_block' },
+      lease_id: randomUUID(),
+      due_at: sql`clock_timestamp() + interval '30 seconds'`,
+    });
+    try {
+      expireHeartbeat();
+      await expect(renewWebAuthorityReadiness(signal, verifyScopes, heartbeat)).resolves.toBe(false);
+      await db.update(uts_web_authority_outbox)
+        .set({ lease_id: null, dead_reason: 'credential_recovery_required' })
+        .where(eq(uts_web_authority_outbox.operation_id, operation_id));
+      await expect(renewWebAuthorityReadiness(signal, verifyScopes, heartbeat)).resolves.toBe(false);
+      await expect(transport.ready()).resolves.toBe(false);
+    } finally {
+      await db.delete(uts_web_authority_outbox).where(eq(uts_web_authority_outbox.operation_id, operation_id));
+    }
+  });
+  afterEach(async () => {
+    if (previous.capture === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    else process.env.UTS_WEB_AUTHORITY_OUTBOX = previous.capture;
+    if (previous.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+    else process.env.UTS_WEB_AUTHORITY_SCRUB = previous.scrub;
+    if (previous.hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
+    else process.env.UTS_WEB_AUTHORITY_HOLD = previous.hold;
+    if (fixture) {
+      await db
+        .delete(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, fixture));
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, fixture));
+      fixture = undefined;
+    }
+  });
+
+  it('refuses source blocking when the signed heartbeat is stale', async () => {
+    const subject = await setup();
+    expireHeartbeat();
+    await expect(blockUser({ kiloUserId: subject, reason: 'fixture' })).rejects.toThrow(
+      'Try again shortly'
+    );
+    const [user] = await db
+      .select({ blockedAt: kilocode_users.blocked_at })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, subject));
+    expect(user?.blockedAt).toBeNull();
+    expect(await heartbeat(AbortSignal.timeout(5000))).toBe(true);
+    await expect(blockUser({ kiloUserId: subject, reason: 'fixture' })).resolves.toBe(true);
+    await converge(subject);
+  }, 15_000);
+
+  it('holds the direct access block before committing source and drains the exact effect', async () => {
+    const subject = await setup();
+    await proveRefusals(
+      subject,
+      () => blockUser({ kiloUserId: subject, reason: 'fixture' }),
+      () =>
+        db
+          .select({ reason: kilocode_users.blocked_reason })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, subject))
+    );
+    await expect(blockUser({ kiloUserId: subject, reason: 'fixture' })).resolves.toBe(true);
+    const { ref, request } = await committedIntent(subject);
+    expect(request.effects).toMatchObject([{ kind: 'revoke', body: { reason: 'access_block' } }]);
+    const [user] = await db
+      .select({ reason: kilocode_users.blocked_reason })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, subject));
+    expect(user?.reason).toBe('fixture');
+    await converge(subject);
+    await expect(transport.command('status', ref)).resolves.toMatchObject({
+      outcome: 'committed',
+      applied_count: 1,
+    });
+  }, 15_000);
+
+  it('commits credential unlink only under the exact legacy-key hold', async () => {
+    const legacySubject = randomUUID();
+    const subject = await setup(legacySubject);
+    await proveRefusals(
+      subject,
+      () => unlinkAuthProviderFromUser(subject, 'github'),
+      () => db.select().from(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, subject))
+    );
+    await expect(unlinkAuthProviderFromUser(subject, 'github')).resolves.toMatchObject({
+      success: true,
+    });
+    const { ref, request } = await committedIntent(subject);
+    expect(request.effects).toMatchObject([
+      {
+        kind: 'credential-removal',
+        body: {
+          credential: { kind: 'identity', provider: 'github', provider_subject: legacySubject },
+        },
+      },
+    ]);
+    await converge(subject);
+    await expect(transport.command('status', ref)).resolves.toMatchObject({
+      outcome: 'committed',
+      applied_count: 1,
+    });
+  }, 15_000);
+
+  it('commits direct anonymization only after the terminal deletion hold exists', async () => {
+    const subject = await setup();
+    await proveRefusals(
+      subject,
+      () => softDeleteUser(subject),
+      () =>
+        db
+          .select({ email: kilocode_users.google_user_email })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, subject))
+    );
+    await softDeleteUser(subject);
+    const { ref, request } = await committedIntent(subject);
+    expect(request.effects).toMatchObject([
+      { kind: 'revoke', body: { reason: 'account_deleted' } },
+    ]);
+    await expect(loadUtsAccountSnapshot(subject)).resolves.toMatchObject({
+      outcome: 'no_available_account',
+    });
+    await converge(subject);
+    await expect(transport.command('status', ref)).resolves.toMatchObject({
+      outcome: 'committed',
+      applied_count: 1,
+    });
+  }, 15_000);
+
+  it('holds precise passkey removal without attesting downgrade', async () => {
+    const credentialId = randomBytes(32).toString('base64url');
+    const subject = await setup(undefined, [credentialId, randomBytes(32).toString('base64url')]);
+    await proveRefusals(
+      subject,
+      () => removeHeldPasskey({ userId: subject, credentialId, authorize: async () => true }),
+      () =>
+        db
+          .select()
+          .from(passkey_credentials)
+          .where(eq(passkey_credentials.credential_id, credentialId))
+    );
+    await expect(
+      removeHeldPasskey({ userId: subject, credentialId, authorize: async () => true })
+    ).resolves.not.toBeNull();
+    const { ref, request } = await committedIntent(subject);
+    expect(request.effects).toMatchObject([
+      {
+        kind: 'credential-removal',
+        body: {
+          credential: { kind: 'passkey', credential_id: credentialId },
+          assurance: { kind: 'not_attested' },
+        },
+      },
+    ]);
+    await converge(subject);
+    await expect(transport.command('status', ref)).resolves.toMatchObject({
+      outcome: 'committed',
+      applied_count: 1,
+    });
+  }, 15_000);
+
+  it('holds membership grants and commits only the matching role', async () => {
+    const subject = await setup();
+    const organization = randomUUID();
+    await db.insert(organizations).values({ id: organization, name: 'held fixture' });
+    const mutate = () => addUserToOrganization(organization, subject, 'member');
+    await proveRefusals(subject, mutate, () =>
+      db
+        .select()
+        .from(organization_memberships)
+        .where(eq(organization_memberships.kilo_user_id, subject))
+    );
+    await expect(mutate()).resolves.toBe(true);
+    const { ref, request } = await committedIntent(subject);
+    expect(request.effects).toMatchObject([
+      { kind: 'membership', body: { app_organization_id: organization, role: 'member' } },
+    ]);
+    await converge(subject);
+    await expect(transport.command('status', ref)).resolves.toMatchObject({ outcome: 'committed' });
+  }, 15_000);
+
+  it('holds SCIM mailbox moves as exact unconfirmed authority', async () => {
+    const subject = await setup();
+    const domain = `${randomUUID()}.example.test`;
+    const email = `new@${domain}`;
+    const directoryId = `directory_${randomUUID()}`;
+    const externalId = `directory_user_${randomUUID()}`;
+    await db
+      .insert(organizations)
+      .values({ name: 'directory fixture', directory_id: directoryId, sso_domain: domain });
+    await db
+      .update(kilocode_users)
+      .set({ external_id: externalId })
+      .where(eq(kilocode_users.id, subject));
+    const mutate = () =>
+      upsertDirectoryUser(externalId, {
+        directoryId,
+        email,
+        firstName: 'Test',
+        lastName: 'Fixture',
+      });
+    await proveRefusals(subject, mutate, () =>
+      db
+        .select({ email: kilocode_users.google_user_email })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, subject))
+    );
+    await expect(mutate()).resolves.toEqual({ id: subject, created: false });
+    const { ref, request } = await committedIntent(subject);
+    expect(request.effects).toMatchObject([
+      { kind: 'email', body: { primary_email: email, move: { kind: 'unconfirmed' } } },
+    ]);
+    await converge(subject);
+    await expect(transport.command('status', ref)).resolves.toMatchObject({ outcome: 'committed' });
+  }, 15_000);
+
+  it('keeps the legacy block with switches off and does not reserve a hold', async () => {
+    const subject = await setup();
+    delete process.env.UTS_WEB_AUTHORITY_HOLD;
+    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+    expireHeartbeat();
+    await expect(blockUser({ kiloUserId: subject, reason: 'legacy fixture' })).resolves.toBe(true);
+    expect(
+      await db
+        .select()
+        .from(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject))
+    ).toEqual([]);
+  }, 15_000);
+});

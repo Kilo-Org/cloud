@@ -1842,7 +1842,7 @@ describe('organizations members trpc router', () => {
         const rollbackError = new Error('Demotion rolled back');
         const demotion = db
           .transaction(async tx => {
-            await updateUserRoleInOrganization(child.id, memberUser.id, 'member', tx);
+            await updateUserRoleInOrganization(child.id, memberUser.id, 'member', { tx });
             const result = await tx.execute<{ pid: number }>(
               sql`SELECT pg_backend_pid()::int AS pid`
             );

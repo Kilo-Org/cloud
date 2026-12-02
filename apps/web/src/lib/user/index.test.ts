@@ -1,6 +1,10 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import {
+  enqueueUserAuthority,
+  primaryEmailAuthorityEvent,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import {
   enqueueUserAuthority,

@@ -14,6 +14,11 @@ import {
   providerRemovalEvent,
   webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  requiresWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+  WebAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isUtsAccountImportScrubEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { scrubUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
@@ -652,6 +657,7 @@ export async function createOrUpdateUser(
     if (shouldLink) {
       let linkedUser = userByEmail;
       if (args.provider === 'workos') {
+        if (await requiresWebAuthorityHold(userByEmail.id)) throw new WebAuthorityHoldUnavailable();
         // A sign-in that settles onto the WorkOS row it already has is a
         // no-op re-link, which stays silent (.specs/account-linking.md).
         const isNewWorkosLink = !existingProviders.some(
@@ -1329,7 +1335,8 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  */
 export async function anonymizeCloudUserData(
   tx: DrizzleTransaction,
-  userId: string
+  userId: string,
+  captureAuthority = true
 ): Promise<void> {
   // GitHub identity writers take this lock before the user row. Keep the same order.
   await lockGitHubIdentityWrites(tx, userId);
@@ -2327,7 +2334,7 @@ export async function anonymizeCloudUserData(
     .update(security_advisor_scans)
     .set({ kilo_user_id: 'deleted', public_ip: null })
     .where(eq(security_advisor_scans.kilo_user_id, userId));
-  await captureDeletedUserAuthority(tx, userId, 'system:account-deletion');
+  if (captureAuthority) await captureDeletedUserAuthority(tx, userId, 'system:account-deletion');
 }
 
 export async function softDeleteUser(userId: string) {
@@ -2335,8 +2342,36 @@ export async function softDeleteUser(userId: string) {
   if (!user) return;
 
   await assertUserCanBeSoftDeleted(userId);
-  await deleteUserClaudeProfiles(userId);
+  if (await requiresWebAuthorityHold(userId)) {
+    const effects = [
+      { kind: 'revoke', body: { actor: 'system:account-deletion', reason: 'account_deleted' } },
+    ] as const;
+    await runHeldWebAuthorityMutation({
+      subject: userId,
+      beforeApply: () => deleteUserClaudeProfiles(userId),
+      async plan(tx) {
+        await lockGitHubIdentityWrites(tx, userId);
+        const [current] = await tx
+          .select({
+            id: kilocode_users.id,
+            email: kilocode_users.google_user_email,
+            blockedReason: kilocode_users.blocked_reason,
+          })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, userId))
+          .for('update');
+        if (!current || isSoftDeletedBlockedReason(current.blockedReason)) return null;
+        return { mutation: ['direct-account-deletion', current.id, current.email], effects };
+      },
+      async apply(tx) {
+        await anonymizeCloudUserData(tx, userId, false);
+        return { value: undefined, effects };
+      },
+    });
+    return;
+  }
 
+  await deleteUserClaudeProfiles(userId);
   await db.transaction(async tx => {
     await anonymizeCloudUserData(tx, userId);
   });
@@ -2672,6 +2707,7 @@ export async function linkAuthProviderToUser(
     }
     return failureResult('PROVIDER-ALREADY-LINKED');
   }
+  if (await requiresWebAuthorityHold(kiloUserId)) throw new WebAuthorityHoldUnavailable();
 
   const insert = (executor: typeof db | DrizzleTransaction) =>
     executor.insert(user_auth_provider).values(authProviderData).returning();
@@ -2750,7 +2786,13 @@ export async function unlinkAuthProviderFromUser(
   const unlinkable = await checkAuthProviderUnlink(kiloUserId, provider);
   if (!unlinkable.success) return unlinkable;
 
-  async function remove(executor: typeof db | DrizzleTransaction) {
+  const removalEffects = (rows: { provider_account_id: string }[]) =>
+    rows
+      .sort((left, right) => left.provider_account_id.localeCompare(right.provider_account_id))
+      .map(row => providerRemovalEvent({ ...row, provider }, `user:${kiloUserId}`))
+      .filter(event => event !== undefined);
+
+  async function remove(executor: typeof db | DrizzleTransaction, capture = true) {
     const removed = await executor
       .delete(user_auth_provider)
       .where(
@@ -2770,16 +2812,45 @@ export async function unlinkAuthProviderFromUser(
         .set({ discord_server_membership_verified_at: null })
         .where(eq(kilocode_users.id, kiloUserId));
     }
-    if ('rollback' in executor) {
-      await enqueueUserAuthority(
-        executor,
-        kiloUserId,
-        ...removed.map(row => providerRemovalEvent({ ...row, provider }, `user:${kiloUserId}`))
-      );
+    if (capture && 'rollback' in executor) {
+      await enqueueUserAuthority(executor, kiloUserId, ...removalEffects(removed));
     }
     return removed;
   }
-  const removed = webAuthorityEnabled() ? await db.transaction(remove) : await remove(db);
+  const removed = (await requiresWebAuthorityHold(kiloUserId))
+    ? ((await runHeldWebAuthorityMutation({
+        subject: kiloUserId,
+        async plan(tx) {
+          await lockGitHubIdentityWrites(tx, kiloUserId);
+          const rows = await tx
+            .select({
+              provider: user_auth_provider.provider,
+              provider_account_id: user_auth_provider.provider_account_id,
+              created_at: user_auth_provider.created_at,
+            })
+            .from(user_auth_provider)
+            .where(eq(user_auth_provider.kilo_user_id, kiloUserId))
+            .orderBy(user_auth_provider.provider_account_id)
+            .for('update');
+          const selected = rows.filter(row => row.provider === provider);
+          if (selected.length === 0 || rows.length <= selected.length) return null;
+          return {
+            mutation: [
+              'credential-unlink',
+              provider,
+              ...selected.flatMap(row => [row.provider_account_id, row.created_at]),
+            ],
+            effects: removalEffects(selected),
+          };
+        },
+        async apply(tx) {
+          const rows = await remove(tx, false);
+          return { value: rows, effects: removalEffects(rows) };
+        },
+      })) ?? [])
+    : webAuthorityEnabled()
+      ? await db.transaction(remove)
+      : await remove(db);
 
   // Unlinking OpenAI drops the personal delegated ChatGPT credential: it
   // proves the same external identity. An organization connection is a separate

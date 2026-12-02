@@ -398,35 +398,28 @@ export const organizationsMembersRouter = createTRPCRouter({
           const updatedUser = await findUserById(memberId);
           const updatedUserEmail = updatedUser?.google_user_email || 'unknown';
 
-          await db.transaction(async tx => {
-            const updateResult = await updateUserRoleInOrganization(
-              organizationId,
-              memberId,
-              role,
-              tx
-            );
-            if (!updateResult.success) {
-              throw new TRPCError({
-                code: 'NOT_FOUND',
-                message: 'Failed to update user role',
+          const updateResult = await updateUserRoleInOrganization(organizationId, memberId, role, {
+            async afterUpdate(tx) {
+              await createAuditLog({
+                action: 'organization.member.change_role',
+                actor_email: user.google_user_email,
+                actor_id: user.id,
+                actor_name: user.google_user_name,
+                details: {
+                  id: 'member.role',
+                  email: updatedUserEmail,
+                  previous: targetMember.role,
+                  next: role,
+                },
+                message: `Changed role for user ${updatedUserEmail} from ${targetMember.role} to ${role}`,
+                organization_id: organizationId,
+                tx,
               });
-            }
-            await createAuditLog({
-              action: 'organization.member.change_role',
-              actor_email: user.google_user_email,
-              actor_id: user.id,
-              actor_name: user.google_user_name,
-              details: {
-                id: 'member.role',
-                email: updatedUserEmail,
-                previous: targetMember.role,
-                next: role,
-              },
-              message: `Changed role for user ${updatedUserEmail} from ${targetMember.role} to ${role}`,
-              organization_id: organizationId,
-              tx,
-            });
+            },
           });
+          if (!updateResult.success) {
+            throw new TRPCError({ code: 'NOT_FOUND', message: 'Failed to update user role' });
+          }
 
           if (dailyUsageLimitUsd !== undefined) {
             await updateOrganizationUserLimit(organizationId, memberId, dailyUsageLimitUsd);

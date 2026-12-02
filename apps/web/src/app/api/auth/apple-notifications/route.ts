@@ -14,9 +14,15 @@ import { APPLE_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { AppleJwtClientError, verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
+  credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
-  providerRemovalEvent,
+  webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  requiresWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -72,14 +78,26 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
   if (type === 'consent-revoked' || type === 'account-delete') {
     // Compatibility: the old handler deleted the provider row only. Keep the
     // extra web/device revocation until Apple stops sending these events.
-    const unlinkedUserIds = await db.transaction(async tx => {
+    const appleKey = and(
+      eq(user_auth_provider.provider, 'apple'),
+      eq(user_auth_provider.provider_account_id, sub)
+    );
+    const actor = 'system:apple-notification';
+    const effects = [
+      { kind: 'end-browser-sessions', body: { actor, reason: 'apple_consent_revoked' } },
+      { kind: 'end-device-sessions', body: { actor, reason: 'apple_consent_revoked' } },
+      credentialRemovalAuthorityEvent(
+        { kind: 'identity', provider: 'apple', provider_subject: sub },
+        actor
+      ),
+    ] as const;
+    const apply = async (tx: DrizzleTransaction, subject?: string) => {
       const deletedProviders = await tx
         .delete(user_auth_provider)
         .where(
-          and(
-            eq(user_auth_provider.provider, 'apple'),
-            eq(user_auth_provider.provider_account_id, sub)
-          )
+          subject === undefined
+            ? appleKey
+            : and(appleKey, eq(user_auth_provider.kilo_user_id, subject))
         )
         .returning({ kilo_user_id: user_auth_provider.kilo_user_id });
       if (deletedProviders.length === 0) return [];
@@ -109,17 +127,39 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
               isNull(device_refresh_tokens.consumed_at)
             )
           );
-        const actor = 'system:apple-notification';
-        await enqueueUserAuthority(
-          tx,
-          kilo_user_id,
-          { kind: 'end-browser-sessions', body: { actor, reason: 'apple_consent_revoked' } },
-          { kind: 'end-device-sessions', body: { actor, reason: 'apple_consent_revoked' } },
-          providerRemovalEvent({ provider: 'apple', provider_account_id: sub }, actor)
-        );
+        if (subject === undefined) await enqueueUserAuthority(tx, kilo_user_id, ...effects);
       }
       return [...new Set(deletedProviders.map(provider => provider.kilo_user_id))];
-    });
+    };
+    const [candidate] = webAuthorityEnabled()
+      ? await db
+          .select({ id: user_auth_provider.kilo_user_id })
+          .from(user_auth_provider)
+          .where(appleKey)
+      : [];
+    const unlinkedUserIds =
+      candidate && (await requiresWebAuthorityHold(candidate.id))
+        ? ((await runHeldWebAuthorityMutation({
+            subject: candidate.id,
+            async plan(tx) {
+              const [current] = await tx
+                .select({
+                  id: user_auth_provider.kilo_user_id,
+                  created: user_auth_provider.created_at,
+                })
+                .from(user_auth_provider)
+                .where(appleKey)
+                .for('update');
+              return current?.id === candidate.id
+                ? { mutation: ['apple-revocation', type, current.created], effects }
+                : null;
+            },
+            async apply(tx) {
+              const value = await apply(tx, candidate.id);
+              return { value, effects: value.length === 1 ? effects : [] };
+            },
+          })) ?? [])
+        : await db.transaction(apply);
     logExceptInTest(`Removed apple auth provider for sub=${sub} (${type})`);
     return unlinkedAccountsWithEmail(unlinkedUserIds);
   }

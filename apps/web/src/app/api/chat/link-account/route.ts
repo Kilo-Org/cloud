@@ -1,4 +1,5 @@
-import { getBot, getBotState, restoreBotThread } from '@/lib/bot';
+import { getBot, restoreBotThread } from '@/lib/bot';
+import { getBotState } from '@/lib/bot/state';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { captureException } from '@sentry/nextjs';
 import { after } from 'next/server';

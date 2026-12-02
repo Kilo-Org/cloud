@@ -236,6 +236,7 @@ async function continueBotAgentAfterCallback(params: {
       return await runBotAgent({
         thread: params.thread,
         message: callbackMessage,
+        callbackSourceMessage: originalMessage ?? undefined,
         platformIntegration: params.platformIntegration,
         user,
         botRequestId: params.botRequestId,

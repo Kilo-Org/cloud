@@ -90,7 +90,10 @@ export async function getAuthoritativeClaudeBillingState(
   }
   // This read precedes the LLM call. Use a held STS token without waiting for a mint;
   // if none is held, fail retryably while that mint serves the next request.
-  const credential = await webInternalStsCredential(STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ, 'held');
+  const credential = await webInternalStsCredential(
+    STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ,
+    'held'
+  );
   if (credential.kind === 'unavailable') {
     throw new Error(
       credential.reason === 'token_not_held' || credential.reason === 'token_unavailable'

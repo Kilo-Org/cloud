@@ -651,6 +651,46 @@ export const kilocode_users = pgTable(
 
 export type User = typeof kilocode_users.$inferSelect;
 
+export const web_uts_authority_schema = pgSchema('web_uts_authority');
+
+export const uts_web_authority_versions = web_uts_authority_schema.table(
+  'uts_web_authority_versions',
+  {
+    stream: text().notNull(),
+    subject: text().notNull(),
+    source_version: bigint({ mode: 'number' }).notNull(),
+    workos_organization_id: text(),
+    deleted: boolean().notNull().default(false),
+  },
+  table => [primaryKey({ columns: [table.stream, table.subject] })]
+);
+
+export const uts_web_authority_outbox = web_uts_authority_schema.table(
+  'uts_web_authority_outbox',
+  {
+    operation_id: uuid().primaryKey(),
+    stream: text().notNull(),
+    subject: text().notNull(),
+    source_version: bigint({ mode: 'number' }).notNull(),
+    kind: text().notNull(),
+    body: jsonb().$type<Record<string, unknown>>().notNull(),
+    attempts: integer().notNull().default(0),
+    due_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+    lease_id: uuid(),
+    dead_reason: text(),
+  },
+  table => [
+    unique('uts_web_authority_outbox_stream_version').on(
+      table.stream,
+      table.subject,
+      table.source_version
+    ),
+    index('uts_web_authority_outbox_due_idx')
+      .on(table.due_at, table.operation_id)
+      .where(sql`${table.dead_reason} IS NULL`),
+  ]
+);
+
 /**
  * Durable control-plane state for an asynchronous user data export. Export
  * content is stored externally; this table intentionally stores only its

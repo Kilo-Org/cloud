@@ -25,7 +25,7 @@ export default defineConfig({
         },
         id:
           browser === 'firefox' &&
-          loadEnv(mode, import.meta.dirname, 'VITE_')['VITE_EXTENSION_TOKEN_ISSUER'] === 'uts'
+          loadEnv(mode, import.meta.dirname, 'VITE_')['VITE_EXTENSION_UTS_TARGET'] === 'dev'
             ? 'browser-agent-uts-local@kilo.ai'
             : 'browser-agent@kilo.ai',
       },

@@ -109,8 +109,8 @@ describe('kiloApiUtsProcedurePolicy', () => {
     [
       'unlisted procedures',
       {
-        type: 'query',
-        method: 'GET',
+        type: 'query' as const,
+        method: 'GET' as const,
         isBatchCall: false,
         methodOverride: null,
         calls: [{ path: 'user.listDeviceSessions' }, { path: 'admin.users.list' }],

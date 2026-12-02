@@ -474,6 +474,40 @@ describe('control-plane file log archive', () => {
     expect(gunzipSync(body).includes(sample)).toBe(false);
   });
 
+  it('preserves wrapper log formatting and the shutdown marker in the final archive', async () => {
+    const files = await fixture();
+    const sample = 'synthetic-archive-secret';
+    const shutdown = 'control-plane wrapper stopping exitCode=1 reason=SIGTERM';
+    const lines = ['INFO session started', '', `\tAuthorization: Bearer ${sample}`, '', shutdown];
+    await writeFile(files.wrapperLogPath, `${lines.join('\n')}\n`);
+    const uploads: Array<{ url: string; body: Buffer }> = [];
+    const uploader = createControlFileLogUploader({
+      uploadUrl: 'https://control.example/logs',
+      uploadGrant: 'synthetic-grant',
+      environment: {},
+      wrapperLogPath: files.wrapperLogPath,
+      homeRoots: [files.homeRoot],
+      fetch: async (url, init) => {
+        uploads.push({ url, body: Buffer.from(await new Response(init.body).arrayBuffer()) });
+        return new Response(null, { status: 204 });
+      },
+    });
+    uploaders.push(uploader);
+
+    await uploader.finalize();
+
+    expect(uploads.map(upload => new URL(upload.url).pathname)).toEqual([
+      `/logs/${CONTROL_FINAL_LOG_ARCHIVE_NAME}`,
+    ]);
+    const upload = uploads[0];
+    if (!upload) throw new Error('Expected the final archive upload');
+    const archive = await extract(upload.body, files.root);
+    expect(archive.get('kilocode-control-wrapper.log')?.toString()).toBe(
+      `INFO session started\n\n\tAuthorization: Bearer [REDACTED]\n\n${shutdown}\n`
+    );
+    expect(gunzipSync(upload.body).includes(sample)).toBe(false);
+  });
+
   it('bounds file count and still captures an oversized wrapper log', async () => {
     const files = await fixture();
     await writeFile(

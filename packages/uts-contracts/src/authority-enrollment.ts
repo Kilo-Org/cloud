@@ -151,6 +151,7 @@ export const AuthorityImportReceiptSchema = z.strictObject({
     .nullable(),
   applied: z.boolean(),
 });
+export type AuthorityImportReceipt = z.infer<typeof AuthorityImportReceiptSchema>;
 
 const ImportAdmissionReference = z.strictObject({
   epoch: z.uuid(),

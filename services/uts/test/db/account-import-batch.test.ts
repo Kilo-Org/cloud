@@ -335,7 +335,7 @@ it('serves an import receipt to the Web caller only', async () => {
   const body = JSON.stringify({ subject: item.app_user_id });
   const receiptDeps = {
     ...deps,
-    importEnrollment: enrollmentImportHandler(env, context, config),
+    importEnrollment: enrollmentImportHandler(cohortEnvironment([item]), context, config),
   };
   expect(
     (

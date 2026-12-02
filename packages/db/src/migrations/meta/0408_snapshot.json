@@ -1,6 +1,6 @@
 {
-  "id": "4a5f74d7-b043-4bd5-87e7-8c4fed672290",
-  "prevId": "bb4ac91c-1019-4756-95ca-9d354ea46de8",
+  "id": "cc942e92-5a4a-47c9-b112-6a626f4b52c2",
+  "prevId": "4a5f74d7-b043-4bd5-87e7-8c4fed672290",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -44660,6 +44660,297 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "web_uts_import.uts_account_import_bulk_activation": {
+      "name": "uts_account_import_bulk_activation",
+      "schema": "web_uts_import",
+      "columns": {
+        "singleton": {
+          "name": "singleton",
+          "type": "boolean",
+          "primaryKey": true,
+          "notNull": true,
+          "default": true
+        },
+        "mode": {
+          "name": "mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scan": {
+          "name": "scan",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generation": {
+          "name": "generation",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "starts_per_second": {
+          "name": "starts_per_second",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "uts_import_bulk_activation_singleton": {
+          "name": "uts_import_bulk_activation_singleton",
+          "value": "\"web_uts_import\".\"uts_account_import_bulk_activation\".\"singleton\""
+        },
+        "uts_import_bulk_activation_mode": {
+          "name": "uts_import_bulk_activation_mode",
+          "value": "\"web_uts_import\".\"uts_account_import_bulk_activation\".\"mode\" IN ('off', 'dry-run', 'all')"
+        },
+        "uts_import_bulk_activation_rate": {
+          "name": "uts_import_bulk_activation_rate",
+          "value": "\"web_uts_import\".\"uts_account_import_bulk_activation\".\"starts_per_second\" BETWEEN 1 AND 2000"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "web_uts_import.uts_account_import_bulk_checkpoint": {
+      "name": "uts_account_import_bulk_checkpoint",
+      "schema": "web_uts_import",
+      "columns": {
+        "range_id": {
+          "name": "range_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mode": {
+          "name": "mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scan": {
+          "name": "scan",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "cursor": {
+          "name": "cursor",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "finished": {
+          "name": "finished",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "candidate_count": {
+          "name": "candidate_count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "eligible_count": {
+          "name": "eligible_count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "queued_count": {
+          "name": "queued_count",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "refusal_counts": {
+          "name": "refusal_counts",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "uts_import_bulk_checkpoint_range_fk": {
+          "name": "uts_import_bulk_checkpoint_range_fk",
+          "tableFrom": "uts_account_import_bulk_checkpoint",
+          "tableTo": "uts_account_import_bulk_range",
+          "schemaTo": "web_uts_import",
+          "columnsFrom": [
+            "range_id"
+          ],
+          "columnsTo": [
+            "range_id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "uts_account_import_bulk_checkpoint_range_id_mode_scan_pk": {
+          "name": "uts_account_import_bulk_checkpoint_range_id_mode_scan_pk",
+          "columns": [
+            "range_id",
+            "mode",
+            "scan"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "uts_import_bulk_checkpoint_mode": {
+          "name": "uts_import_bulk_checkpoint_mode",
+          "value": "\"web_uts_import\".\"uts_account_import_bulk_checkpoint\".\"mode\" IN ('dry-run', 'all')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "web_uts_import.uts_account_import_bulk_pacing": {
+      "name": "uts_account_import_bulk_pacing",
+      "schema": "web_uts_import",
+      "columns": {
+        "singleton": {
+          "name": "singleton",
+          "type": "boolean",
+          "primaryKey": true,
+          "notNull": true,
+          "default": true
+        },
+        "next_dispatch_at": {
+          "name": "next_dispatch_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "cooldown_until": {
+          "name": "cooldown_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "uts_import_bulk_pacing_singleton": {
+          "name": "uts_import_bulk_pacing_singleton",
+          "value": "\"web_uts_import\".\"uts_account_import_bulk_pacing\".\"singleton\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "web_uts_import.uts_account_import_bulk_partition": {
+      "name": "uts_account_import_bulk_partition",
+      "schema": "web_uts_import",
+      "columns": {
+        "partition": {
+          "name": "partition",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "owner_id": {
+          "name": "owner_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_expires_at": {
+          "name": "lease_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "uts_import_bulk_partition_count": {
+          "name": "uts_import_bulk_partition_count",
+          "value": "\"web_uts_import\".\"uts_account_import_bulk_partition\".\"partition\" BETWEEN 0 AND 31"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "web_uts_import.uts_account_import_bulk_range": {
+      "name": "uts_account_import_bulk_range",
+      "schema": "web_uts_import",
+      "columns": {
+        "range_id": {
+          "name": "range_id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "owner_partition": {
+          "name": "owner_partition",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "lower_id": {
+          "name": "lower_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "upper_id": {
+          "name": "upper_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "uts_import_bulk_range_owner_fk": {
+          "name": "uts_import_bulk_range_owner_fk",
+          "tableFrom": "uts_account_import_bulk_range",
+          "tableTo": "uts_account_import_bulk_partition",
+          "schemaTo": "web_uts_import",
+          "columnsFrom": [
+            "owner_partition"
+          ],
+          "columnsTo": [
+            "partition"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "uts_import_bulk_range_bounds": {
+          "name": "uts_import_bulk_range_bounds",
+          "value": "\"web_uts_import\".\"uts_account_import_bulk_range\".\"lower_id\" < \"web_uts_import\".\"uts_account_import_bulk_range\".\"upper_id\""
+        }
+      },
+      "isRLSEnabled": false
+    },
     "web_uts_import.uts_account_import_checkpoint": {
       "name": "uts_account_import_checkpoint",
       "schema": "web_uts_import",
@@ -44886,6 +45177,28 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "uts_import_outbox_range_due_idx": {
+          "name": "uts_import_outbox_range_due_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "available_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"web_uts_import\".\"uts_account_import_outbox\".\"status\" = 'pending'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {},
@@ -45044,6 +45357,62 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_uts_auth_import_handoffs_active_hold": {
+          "name": "IDX_uts_auth_import_handoffs_active_hold",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "hold_until",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"web_uts_import\".\"uts_auth_import_handoffs\".\"cancelled\" = false AND \"web_uts_import\".\"uts_auth_import_handoffs\".\"receipt_at\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_uts_auth_import_handoffs_snapshot_receipt": {
+          "name": "IDX_uts_auth_import_handoffs_snapshot_receipt",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "receipt_provider",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "receipt_method",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "receipt_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"web_uts_import\".\"uts_auth_import_handoffs\".\"cancelled\" = false AND \"web_uts_import\".\"uts_auth_import_handoffs\".\"receipt_at\" IS NOT NULL",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         },
@@ -45487,6 +45856,18 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "enrolled_epoch": {
+          "name": "enrolled_epoch",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "settled_sso": {
+          "name": "settled_sso",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},

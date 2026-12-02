@@ -1,0 +1,11 @@
+workload: community-contributions-dashboard
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  projectId: prj_rEjsp2eMbXCHHtD1dKkMie3DwT4h
+  projectName: community-contributions-dashboard
+  environments: [production]
+secrets: [CRON_SECRET, GITHUB_TOKEN, SUPABASE_SECRET_KEY, TRIAGE_PASSWORD]
+localOnlySecrets: [CRON_SECRET, GITHUB_TOKEN, SUPABASE_SECRET_KEY, TRIAGE_PASSWORD]

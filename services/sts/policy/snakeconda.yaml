@@ -1,0 +1,11 @@
+workload: snakeconda
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  projectId: prj_UnOWoVxw631a5hb4UzEUw0NDYPAq
+  projectName: snakeconda
+  environments: [production]
+secrets: [DATABASE_URL]
+localOnlySecrets: [DATABASE_URL]

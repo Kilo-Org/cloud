@@ -1,0 +1,11 @@
+workload: share-kilo-love
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  projectId: prj_9dGFyKbMPeQZ243ZMUJYJwe9aQA6
+  projectName: share-kilo-love
+  environments: [production]
+secrets: [GITHUB_TOKEN]
+localOnlySecrets: [GITHUB_TOKEN]

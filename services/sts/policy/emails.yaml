@@ -1,0 +1,11 @@
+workload: emails
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  projectId: prj_OWOZ53AdmpPYGy2htdSTs419UJbR
+  projectName: emails
+  environments: [production]
+secrets: [CUSTOMER_IO_API_KEY]
+localOnlySecrets: [CUSTOMER_IO_API_KEY]

@@ -1,0 +1,11 @@
+workload: voting-app-builder
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  projectId: prj_4EKLm2qaiPZEeNy6uftdo3YnmTek
+  projectName: voting-app-builder
+  environments: [production]
+secrets: [DATABASE_URL]
+localOnlySecrets: [DATABASE_URL]

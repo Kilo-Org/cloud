@@ -1,0 +1,11 @@
+workload: affiliate-automation
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  projectId: prj_A8jHUI7gZJWsmdVIpVAsGbQKNAzc
+  projectName: kilo-affiliate-automation
+  environments: [production]
+secrets: [CRON_SECRET, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN, MANUAL_JOB_SECRET]
+localOnlySecrets: [CRON_SECRET, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN, MANUAL_JOB_SECRET]

@@ -133,9 +133,11 @@ describe('appShellSessionToken', () => {
       stateHash: createHash('sha256').update(state).digest('hex'),
     };
     const payloadWithoutFreshness = (token: string) => {
-      const { iat: _iat, nonce: _nonce, ...payload } = JSON.parse(
-        Buffer.from(token.split('.')[0], 'base64url').toString('utf8')
-      );
+      const {
+        iat: _iat,
+        nonce: _nonce,
+        ...payload
+      } = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString('utf8'));
       return JSON.stringify(payload);
     };
     expect(payloadWithoutFreshness(await createAppShellSessionToken(session))).toBe(

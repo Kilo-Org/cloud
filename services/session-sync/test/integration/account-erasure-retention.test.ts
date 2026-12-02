@@ -372,7 +372,7 @@ describe('internal erasure under legacy-and-sts', () => {
     return response;
   }
 
-  async function token(scope = STS_SESSION_SYNC_INTERNAL_CALL.scope) {
+  async function token(scope: string = STS_SESSION_SYNC_INTERNAL_CALL.scope) {
     return await signToken(signer, {
       ...serviceClaims({
         issuer: ISSUER,
@@ -419,8 +419,9 @@ describe('internal erasure under legacy-and-sts', () => {
     });
     expect(response.status).toBe(403);
     await expect(response.json()).resolves.toMatchObject({ error: 'insufficient_scope' });
-    expect(
-      await fixture.stub.getState({ principal, sessionID: fixture.sessionID })
-    ).toMatchObject({ ok: true, value: { deleted: false } });
+    expect(await fixture.stub.getState({ principal, sessionID: fixture.sessionID })).toMatchObject({
+      ok: true,
+      value: { deleted: false },
+    });
   });
 });

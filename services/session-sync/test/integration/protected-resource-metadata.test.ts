@@ -92,6 +92,9 @@ describe('protected-resource metadata', () => {
 
   it('publishes only the static internal document under the production switches', async () => {
     const legacy = testEnv.INTERNAL_API_SECRET_PROD;
+    if (legacy === undefined) {
+      throw new Error('INTERNAL_API_SECRET_PROD is not configured for tests');
+    }
     const secret = typeof legacy === 'string' ? legacy : await legacy.get();
     const response = await app.request(
       'https://session-sync.kiloapps.io/.well-known/oauth-protected-resource/internal',

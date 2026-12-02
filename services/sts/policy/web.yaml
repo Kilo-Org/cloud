@@ -94,6 +94,7 @@ environmentGrants:
       - UTS_BROWSER_COHORT_KEY
   production:
     audiences:
+      - byok-kms
       - bouncer
       - code-review
       - user-data-export
@@ -112,6 +113,8 @@ environmentGrants:
       - ai-attribution
       - uts-feed
     scopes:
+      - byok-kms:envelope.create
+      - byok-kms:envelope.decrypt
       - bouncer:decide
       - bouncer:usage.write
       - bouncer:signup.decide

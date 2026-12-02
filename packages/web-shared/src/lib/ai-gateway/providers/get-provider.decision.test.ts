@@ -1339,6 +1339,68 @@ describe('getProvider with a delegated billing link over an unsupported API', ()
     }
   );
 
+  test.each([
+    ['would serve over Responses', chatGptRefusal],
+    [
+      'cannot be read',
+      {
+        kind: 'credential-unavailable',
+        failure: { error: new Error('BYOK KMS /decrypt failed'), retryable: true },
+      },
+    ],
+  ] as const)(
+    'serves an auto-routed request on Kilo’s route when the connection %s',
+    async (_name, refusal) => {
+      const user = await insertTestUser();
+      jest.mocked(checkOpenAiChatGptUnsupportedApi).mockResolvedValue(refusal);
+      jest.mocked(shouldRouteToVercel).mockClear();
+      const decisions: ProviderRoutingDecision[] = [];
+
+      const result = await getProvider(
+        getProviderInput({
+          requestedModel: OPENAI_MODEL,
+          request: openAiChatRequest(),
+          user,
+          organizationId: undefined,
+          autoRouted: true,
+          onDecision: decision => decisions.push(decision),
+        })
+      );
+
+      expect((await onlyRoute(result)).userByok).toBeNull();
+      expect(shouldRouteToVercel).toHaveBeenCalled();
+      expect(decisions[0].steps).toContainEqual({
+        step: 'chatgpt',
+        outcome: 'skipped',
+        reason: 'auto-routed',
+      });
+      expect(decisions[0].result).toMatchObject({ route: 'kilo', payer: 'kilo' });
+    }
+  );
+
+  test('still serves an auto-routed Responses request through the ChatGPT connection', async () => {
+    const user = await insertTestUser();
+    jest.mocked(checkOpenAiChatGptByok).mockResolvedValue({
+      kind: 'provider',
+      provider: { ...OPENROUTER, type: 'openai-chatgpt' },
+      userByok: null,
+      bypassAccessCheck: false,
+      skipBalanceCheck: true,
+    });
+
+    const result = await getProvider(
+      getProviderInput({
+        requestedModel: OPENAI_MODEL,
+        request: { kind: 'responses', body: { model: OPENAI_MODEL, input: 'hi' } },
+        user,
+        organizationId: undefined,
+        autoRouted: true,
+      })
+    );
+
+    expect((await onlyRoute(result)).provider.type).toBe('openai-chatgpt');
+  });
+
   test('keeps the Kilo route when no ChatGPT connection would serve the request', async () => {
     const user = await insertTestUser();
     jest.mocked(shouldRouteToVercel).mockClear();

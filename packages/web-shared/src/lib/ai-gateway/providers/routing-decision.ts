@@ -143,7 +143,11 @@ const RoutingDecisionStepSchema = z.union([
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('skipped'),
-    reason: z.literal('unavailable'),
+    /**
+     * `auto-routed`: auto routing picked a model the connection serves only over another API, so
+     * Kilo's route served it instead of refusing.
+     */
+    reason: z.enum(['unavailable', 'auto-routed']),
   }),
   /** The connection would serve the model over another API, and no other route the caller pays for serves it. */
   z.object({

@@ -43,6 +43,11 @@ describe('describeStep', () => {
     expect(describeStep({ step: 'chatgpt', outcome: 'rejected', reason: 'reconnect' }).detail).toBe(
       'The ChatGPT connection must be reconnected.'
     );
+    expect(
+      describeStep({ step: 'chatgpt', outcome: 'skipped', reason: 'auto-routed' }).detail
+    ).toBe(
+      'Auto routing picked a model the ChatGPT subscription serves only through another API, so Kilo credits paid instead.'
+    );
   });
 
   test('explains a Claude organization refusing another API', () => {

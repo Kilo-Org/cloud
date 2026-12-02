@@ -743,6 +743,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           isAnonymous: true,
         }),
         organizationId: undefined,
+        autoRouted: false,
       })
     );
     expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
@@ -5232,6 +5233,8 @@ describe('auto-routing shadow classifier', () => {
     expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledWith(
       expect.objectContaining({ requestedModel: 'kilo-auto/balanced' })
     );
+    // Auto routing picked the model, so a delegated API mismatch falls back to Kilo's route.
+    expect(mockedGetProvider).toHaveBeenCalledWith(expect.objectContaining({ autoRouted: true }));
     // The decide registers its lifetime and lease-release callback with after().
     expect(mockedAfter).toHaveBeenCalledWith(expect.any(Function));
   });

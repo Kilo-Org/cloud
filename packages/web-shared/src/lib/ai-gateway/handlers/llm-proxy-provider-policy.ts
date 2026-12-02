@@ -211,6 +211,7 @@ export async function resolveProviderAndPolicy(
     kiloIgnoredProviders: getIgnoredProviders(model, isNonTrialEnterprise),
     openRouterDisabled: organizationGatewaySettings.openRouterDisabled,
     managedRoutesOnly: input.managedRoutesOnly,
+    autoRouted: modelResolution.kind === 'routed',
     onDecision: decision => input.providerMetadataCapture?.captureRoutingDecision(decision),
     loadStoredByokKeys: input.loadStoredByokKeys,
   });

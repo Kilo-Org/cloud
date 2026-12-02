@@ -285,6 +285,10 @@ function describeChatGpt(step: RequestLogRoutingStep): string {
         : 'The ChatGPT connection must be reconnected.';
     case 'deferred':
       return 'A higher-ranked BYOK key serves this model, so the connection was not checked.';
+    case 'skipped':
+      return step.reason === 'auto-routed'
+        ? 'Auto routing picked a model the ChatGPT subscription serves only through another API, so Kilo credits paid instead.'
+        : 'No ChatGPT connection is available.';
     default:
       return 'No ChatGPT connection is available.';
   }

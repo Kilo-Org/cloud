@@ -644,6 +644,12 @@ export type GetProviderInput = {
    * different account. Organization model and provider policy still apply.
    */
   managedRoutesOnly?: boolean;
+  /**
+   * Auto routing picked the model, not the caller. A ChatGPT connection that would serve it only
+   * over the Responses API then lets Kilo's route serve another API instead of refusing it: the
+   * caller did not choose a model their subscription pays for.
+   */
+  autoRouted?: boolean;
   /** The provider routing settings, from the organization or group policy and otherwise the
    * request's own `provider`. Decides whether the Vercel AI Gateway key serves and which gateway
    * Kilo's route uses. Direct BYOK and custom LLM routes do not use it. */
@@ -1057,7 +1063,8 @@ async function selectProvider(
       case 'kilo': {
         recordNoKeyServed();
         // Kilo pays for this route and its partner. A ChatGPT connection that would serve the
-        // model over the Responses API takes the request instead, by refusing it.
+        // model over the Responses API takes the request instead, by refusing it, unless auto
+        // routing picked the model.
         const chatGptUnsupported = await checkOpenAiChatGptUnsupportedApi({
           request,
           requestedModel,
@@ -1065,10 +1072,12 @@ async function selectProvider(
           organizationId,
           botId,
         });
-        if (chatGptUnsupported?.kind === 'credential-unavailable') {
+        if (chatGptUnsupported && input.autoRouted) {
+          // An unreadable connection could not serve this API either, so it falls back too.
+          decision.step({ step: 'chatgpt', outcome: 'skipped', reason: 'auto-routed' });
+        } else if (chatGptUnsupported?.kind === 'credential-unavailable') {
           return rejectUnreadableChatGpt(chatGptUnsupported.failure);
-        }
-        if (chatGptUnsupported) {
+        } else if (chatGptUnsupported) {
           decision.step({
             step: 'chatgpt',
             outcome: 'rejected',

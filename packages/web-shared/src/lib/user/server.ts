@@ -118,6 +118,10 @@ import {
   kiloApiBearerAcceptance,
   type KiloApiUtsPolicy,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import {
+  kiloApiBearerFamily,
+  prewarmsFeedToken,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import type { KiloApiUtsRefusalCode } from '@kilocode/web-shared/lib/trpc/transport';
 
 // NextAuth calls a user-provided `debug` logger regardless of the `debug` option,
@@ -264,8 +268,16 @@ async function readSessionWithVerifiedExpiry(cookieHeader: string | null): Promi
   return { session, expires: new Date(verifiedExp * 1000).toISOString() };
 }
 
+type RestrictedUtsBrowserSession = {
+  status: 'restricted';
+  userId: string;
+  sessionId: string;
+  webSessionPepper: string | null;
+};
+
 type UtsBrowserSessionResolution = {
   auth: GetAuthResponse;
+  restrictedSession?: RestrictedUtsBrowserSession;
   /** Set only for an authorized session. */
   expires: string | null;
   /**
@@ -369,7 +381,18 @@ async function resolveUtsBrowserSession(
         ssoSourceOrganizationId: sso.ssoSourceOrganizationId,
       },
     });
-    if (!auth.user) return refused(auth);
+    if (!auth.user) {
+      const result = refused(auth);
+      if (scopedCredential !== undefined && auth.refusalReason) {
+        result.restrictedSession = {
+          status: 'restricted',
+          userId: user.id,
+          sessionId: session.session_id,
+          webSessionPepper: pepper,
+        };
+      }
+      return result;
+    }
     if (
       !isBlockedAccount(auth.user) &&
       !opts.allowRefusedAccountSelfCleanup &&
@@ -457,6 +480,7 @@ function reportAccountCheckFailure(path: 'bearer' | 'browser_session', failure: 
 
 type ScopedBrowserSession = {
   auth: GetAuthResponse;
+  restrictedSession?: RestrictedUtsBrowserSession;
   family: BrowserAuthorityFamily | null;
   expires: string | null;
   ended?: 'none' | 'pending' | null;
@@ -479,7 +503,8 @@ const ScopedLegacyClaims = z.strictObject({
 async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
-  cookieHeader: string | null
+  cookieHeader: string | null,
+  utsOnly = false
 ): Promise<ScopedBrowserSession | null> {
   if (!acceptsBrowserSessions()) return null;
   const secure = NEXTAUTH_URL.startsWith('https://');
@@ -511,16 +536,18 @@ async function resolveScopedBrowserSession(
   const { credential, authority: current } = authority;
   if (current.family === 'uts') {
     const result = await resolveUtsBrowserSession(opts, fromDb, null, credential);
-    if (result === null || (result.auth.user && result.auth.user.id !== current.user_id))
-      return ended();
+    const userId = result?.auth.user?.id ?? result?.restrictedSession?.userId;
+    if (result === null || (userId !== undefined && userId !== current.user_id)) return ended();
     return {
       auth: result.auth.user ? { ...result.auth, scopedUtsBrowserSession: true } : result.auth,
+      restrictedSession: result.restrictedSession,
       family: 'uts',
       expires: result.expires,
       ended: result.ended,
       authProvider: result.auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
     };
   }
+  if (utsOnly) return null;
   if (current.family !== 'nextauth' || current.user_id === null) return ended();
   const secret = await readBrowserSessionSigner();
   const token = ScopedLegacyClaims.safeParse(
@@ -556,6 +583,23 @@ async function resolveScopedBrowserSession(
     expires: new Date(current.expires_at).toISOString(),
     authProvider: token.data.authProvider,
   };
+}
+
+export type ScopedUtsBrowserSession =
+  | { status: 'active'; user: User; userId: string; sessionId: string }
+  | RestrictedUtsBrowserSession;
+
+/** Resolves only the current scoped UTS authority, never a bearer or a fallback cookie. */
+export async function readScopedUtsBrowserSession(
+  cookieHeader: string | null
+): Promise<ScopedUtsBrowserSession | null> {
+  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader, true);
+  if (resolved?.family !== 'uts') return null;
+  if (resolved.restrictedSession) return resolved.restrictedSession;
+  const { user, webSessionId } = resolved.auth;
+  return user && webSessionId
+    ? { status: 'active', user, userId: user.id, sessionId: webSessionId }
+    : null;
 }
 
 /**
@@ -654,6 +698,7 @@ export type RequiredPermissions = {
    */
   allowRefusedAccountSelfCleanup?: boolean;
   expectedAudience?: string;
+  singleLegacyAudience?: boolean;
   // Derive from an actual Request URL or fixed route path, never a request header.
   requestPathname?: string;
   /** The actual Request method when the caller has one; preferred over headers. */
@@ -1402,11 +1447,7 @@ async function resolveKiloApiBearer(
   // Loaded here, not statically: the verifier, key-set, feed and STS client code stay out of
   // every route that imports this module until a mode admits UTS, so the default mode pays none.
   const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
-  if (
-    authorization === null ||
-    token === null ||
-    transport.kiloApiBearerFamily(token) === 'legacy'
-  ) {
+  if (authorization === null || token === null || kiloApiBearerFamily(token) === 'legacy') {
     if (benchmarkBotOnly) return 'legacy-only';
     if (acceptance.legacy)
       return acceptance.singleLegacyAudience ? 'legacy-and-uts' : 'legacy-only';
@@ -1432,7 +1473,7 @@ async function resolveKiloApiBearer(
     uts.organizationId === undefined ? null : canonicalOrganizationId(uts.organizationId);
   // Read the feed's workload token alongside verification, so a cold feed or bootstrap call does
   // not spend its deadline minting it. Scheduling only: the verifier below decides.
-  if (transport.prewarmsFeedToken(token)) verifierState.prewarmFeedToken(waitUntil);
+  if (prewarmsFeedToken(token)) verifierState.prewarmFeedToken(waitUntil);
   const verified = await transport.verifyKiloApiUtsBearer(
     verifierState.verifier,
     authorization,
@@ -1465,6 +1506,12 @@ async function resolveKiloApiBearer(
     (verified.claims.req !== undefined || verified.claims.bot_user !== undefined);
   if (uts.benchmarkBotOnly ? !isBenchmarkBotGrant(verified.claims) : benchmarkGrant) {
     return utsInsufficientScope('benchmark_grant_not_allowed', verifierState.resource, uts.scope);
+  }
+  // The receiver's own client allow-list, after verification and before any account read. Only
+  // the receivers that name one enforce it; the shared verifier does not, because a scope's
+  // registry clients do not bound every receiver (the Gateway applies its own CI policy).
+  if (uts.allowedClients !== undefined && !uts.allowedClients.includes(verified.caller.clientId)) {
+    return utsInsufficientScope('client_not_allowed', verifierState.resource, uts.scope);
   }
   // A signed `org` must equal the route's organization, so an org-bound token never reaches a
   // personal route, and an organization header may only repeat it, so a header never upgrades a
@@ -1673,7 +1720,7 @@ async function resolveUserFromAuth(
       runtimeProxyAttestationVerified,
       requestPathname: opts.requestPathname,
       observeAdmission: true,
-      singleLegacyAudience: dualMode,
+      singleLegacyAudience: dualMode || opts.singleLegacyAudience === true,
     });
     if (authorizationValidationResult.error != undefined) {
       // Only the Q40 refusal of a dual-mode route (a token the audience policy admitted, but with

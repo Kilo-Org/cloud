@@ -8,6 +8,7 @@ export type HonoContext = {
     utsSessionReaderUserId?: string;
     utsAllocationOffersUserId?: string;
     utsAllocationOffersOrganizationId?: string;
+    utsSoleWorktreeDeleteUserId?: string;
     userId?: string;
     authToken?: string;
     botId?: string;

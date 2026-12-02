@@ -103,7 +103,7 @@ async function holdWrites(count: number) {
       return item.promise;
     })
   );
-  const work = pending.map((_, index) => POST(request(index % 2 ? 'queue_vercel' : 'queue')));
+  const work = pending.map(() => POST(request('queue')));
   await started.promise;
   return {
     pending,
@@ -115,7 +115,7 @@ async function holdWrites(count: number) {
   };
 }
 
-it.each(['queue', 'queue_vercel'])(
+it.each(['queue'])(
   'shares eight held slots and rejects the ninth %s without persistence',
   async source => {
     const held = await holdWrites(8);
@@ -173,7 +173,7 @@ it('returns the unchanged 429 body when no slot frees within the wait', async ()
   const held = await holdWrites(8);
   try {
     const startedAt = Date.now();
-    const response = await POST(request('queue_vercel'));
+    const response = await POST(request('queue'));
     expect(Date.now() - startedAt).toBeGreaterThanOrEqual(200);
     expect(response.status).toBe(429);
     await expect(response.json()).resolves.toEqual({
@@ -182,7 +182,7 @@ it('returns the unchanged 429 body when no slot frees within the wait', async ()
     });
     expect(persist).toHaveBeenCalledTimes(8);
     expect(JSON.parse(jest.mocked(console.warn).mock.calls[0][0])).toMatchObject({
-      writer_caller: 'queue_vercel',
+      writer_caller: 'queue',
       reason: 'queue_limit',
       usage_id: payload.core.id,
       waited: true,
@@ -263,7 +263,7 @@ it('keeps auth and validation ahead of admission even when the pool is overloade
 
 it.each([
   ['queue', { totalCount: 10, idleCount: 2, waitingCount: 0 }, 'pool_busy'],
-  ['queue_vercel', { totalCount: 10, idleCount: 0, waitingCount: 1 }, 'pool_waiting'],
+  ['queue', { totalCount: 10, idleCount: 0, waitingCount: 1 }, 'pool_waiting'],
 ] as const)('rejects %s for %s before persistence', async (source, gauges, reason) => {
   Object.assign(writerPool, gauges);
   const response = await POST(request(source));
@@ -276,32 +276,36 @@ it.each([
   });
 });
 
-it.each([undefined, 'region_handoff', 'unknown', 'QUEUE', 'sensitive-arbitrary-source'])(
-  'preserves bypass caller %s under full queue and pool pressure',
-  async source => {
-    const held = await holdWrites(8);
-    try {
-      writerPool.waitingCount = 1;
-      const acquire = jest.spyOn(queueWriterAdmission, 'acquire');
-      const response = await POST(request(source));
-      expect(response.status).toBe(200);
-      expect(acquire).not.toHaveBeenCalled();
-      expect(persist).toHaveBeenLastCalledWith(
-        payload.core,
-        payload.metadata,
-        payload.prior_microdollar_usage,
-        payload.posthog_distinct_id,
-        payload.bouncer_usage_event,
-        {
-          entrypoint: 'writer_endpoint',
-          writer_caller: source === 'region_handoff' ? source : 'unknown',
-        }
-      );
-    } finally {
-      await held.drain();
-    }
+it.each([
+  undefined,
+  'region_handoff',
+  'queue_vercel',
+  'unknown',
+  'QUEUE',
+  'sensitive-arbitrary-source',
+])('preserves bypass caller %s under full queue and pool pressure', async source => {
+  const held = await holdWrites(8);
+  try {
+    writerPool.waitingCount = 1;
+    const acquire = jest.spyOn(queueWriterAdmission, 'acquire');
+    const response = await POST(request(source));
+    expect(response.status).toBe(200);
+    expect(acquire).not.toHaveBeenCalled();
+    expect(persist).toHaveBeenLastCalledWith(
+      payload.core,
+      payload.metadata,
+      payload.prior_microdollar_usage,
+      payload.posthog_distinct_id,
+      payload.bouncer_usage_event,
+      {
+        entrypoint: 'writer_endpoint',
+        writer_caller: source === 'region_handoff' ? source : 'unknown',
+      }
+    );
+  } finally {
+    await held.drain();
   }
-);
+});
 
 it.each(['recorded', 'duplicate', 'null', 'throw'] as const)(
   'releases the last slot after %s while other writes remain pending',
@@ -325,7 +329,7 @@ it.each(['recorded', 'duplicate', 'null', 'throw'] as const)(
         );
       }
       // A leaked slot would reject this request: seven peers are still held.
-      expect((await POST(request('queue_vercel'))).status).toBe(200);
+      expect((await POST(request('queue'))).status).toBe(200);
       expect(persist).toHaveBeenCalledTimes(9);
     } finally {
       await held.drain();
@@ -359,7 +363,7 @@ it('emits redacted bounded admission diagnostics and preserves writes when loggi
   jest.mocked(Math.random).mockReturnValue(0);
   expect((await POST(request('queue'))).status).toBe(200);
   writerPool.waitingCount = 1;
-  expect((await POST(request('queue_vercel'))).status).toBe(429);
+  expect((await POST(request('queue'))).status).toBe(429);
   const logs = [console.log, console.info, console.warn, console.error].flatMap(
     log => jest.mocked(log).mock.calls
   );
@@ -383,7 +387,7 @@ it('emits redacted bounded admission diagnostics and preserves writes when loggi
   ]);
   expect(admission[1]).toEqual({
     ...admission[0],
-    writer_caller: 'queue_vercel',
+    writer_caller: 'queue',
     outcome: 'rejected',
     reason: 'pool_waiting',
     active: 0,

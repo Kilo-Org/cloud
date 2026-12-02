@@ -1,5 +1,10 @@
 import { test, describe, expect, beforeEach, afterEach } from '@jest/globals';
 import { version } from 'uuid';
+import {
+  RoutingUsageMetadataSchema,
+  toUsageRecordWireBody,
+  UsageRecordRequestSchema,
+} from '@kilocode/usage-contracts';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { MicrodollarUsageStats, MicrodollarUsageContext } from './processUsage.types';
 import {
@@ -43,12 +48,15 @@ import {
   microdollar_usage_daily_repairs,
   inference_region,
   microdollar_usage_metadata,
+  routing_model,
+  routing_variant,
+  routing_table_version,
   microdollar_usage_view,
   organization_user_usage,
   organizations,
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { eq, getTableColumns } from 'drizzle-orm';
+import { eq, getTableColumns, inArray } from 'drizzle-orm';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { Readable } from 'node:stream';
 import { getFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
@@ -58,7 +66,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/header-limits';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
-import { PgDialect } from 'drizzle-orm/pg-core';
+import { PgDialect, alias } from 'drizzle-orm/pg-core';
 import {
   customLlmDefinition,
   deleteCustomLlmForTest,
@@ -101,6 +109,48 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
 
 const mockedReportUsageEvent = jest.mocked(reportUsageEvent);
 const mockedDeliverUsageEventWireBody = jest.mocked(deliverUsageEventWireBody);
+
+async function readRoutingMetadata(id: string) {
+  const pickedModel = alias(routing_model, 'picked_routing_model');
+  const freshModel = alias(routing_model, 'fresh_routing_model');
+  const pickedVariant = alias(routing_variant, 'picked_routing_variant');
+  const freshVariant = alias(routing_variant, 'fresh_routing_variant');
+  const [stored] = await db
+    .select({
+      ...getTableColumns(microdollar_usage_metadata),
+      picked_model: pickedModel.routing_model,
+      fresh_pick_model: freshModel.routing_model,
+      picked_variant: pickedVariant.routing_variant,
+      fresh_pick_variant: freshVariant.routing_variant,
+      routing_table_version: routing_table_version.routing_table_version,
+    })
+    .from(microdollar_usage_metadata)
+    .leftJoin(
+      pickedModel,
+      eq(microdollar_usage_metadata.picked_model_id, pickedModel.routing_model_id)
+    )
+    .leftJoin(
+      freshModel,
+      eq(microdollar_usage_metadata.fresh_pick_model_id, freshModel.routing_model_id)
+    )
+    .leftJoin(
+      pickedVariant,
+      eq(microdollar_usage_metadata.picked_variant_id, pickedVariant.routing_variant_id)
+    )
+    .leftJoin(
+      freshVariant,
+      eq(microdollar_usage_metadata.fresh_pick_variant_id, freshVariant.routing_variant_id)
+    )
+    .leftJoin(
+      routing_table_version,
+      eq(
+        microdollar_usage_metadata.routing_table_version_id,
+        routing_table_version.routing_table_version_id
+      )
+    )
+    .where(eq(microdollar_usage_metadata.id, id));
+  return stored;
+}
 
 describe('processOpenRouterUsage', () => {
   const coreProps = {
@@ -2177,6 +2227,226 @@ describe('logMicrodollarUsage', () => {
     expect(memberUsage?.microdollarUsage).toBe(300);
   });
 
+  test('persists nullable routing snapshots and bounded candidates without changing billing or redelivery', async () => {
+    const user = await insertTestUser({
+      id: 'test-routing-report-user',
+      microdollars_used: 0,
+      google_user_email: 'routing-report@example.com',
+    });
+    const candidates = [
+      {
+        model: 'vendor/fresh',
+        variant: 'low',
+        accuracy: 0,
+        avgCostUsd: 0,
+        estimatedRequestCostUsd: 0,
+      },
+      {
+        model: 'vendor/second',
+        variant: null,
+        accuracy: 1,
+        avgCostUsd: 0.03,
+        estimatedRequestCostUsd: null,
+      },
+    ];
+    const populated = RoutingUsageMetadataSchema.parse({
+      fresh_pick_mode: 2,
+      routing_mode_setting: 3,
+      routing_mode_source: 1,
+      routing_mode_override: 2,
+      fresh_pick_model: 'vendor/fresh',
+      fresh_pick_variant: 'low',
+      routing_candidates: candidates,
+      routing_candidate_count: 12,
+      task_type: 2,
+      subtask_type: 4,
+      context_complexity: 1,
+      reasoning_complexity: 2,
+      risk_level: 3,
+      execution_mode: 2,
+      routing_outcome: 1,
+      classification_source: 3,
+      switch_reason: null,
+      model_switched: false,
+      requires_tools: false,
+      picked_model: 'vendor/incumbent',
+      picked_variant: null,
+      routing_table_version: 'snapshot-qa',
+      parent_session_id: 'parent-qa',
+    });
+    for (const fields of [
+      RoutingUsageMetadataSchema.parse({}),
+      populated,
+      { ...populated, routing_candidates: [], model_switched: true },
+      { ...populated, routing_candidates: [{ ...candidates[0], model: '\ud800' }] },
+      { ...populated, routing_candidates: Array.from({ length: 11 }, () => candidates[0]) },
+    ]) {
+      const fixture = await defineMicrodollarUsage();
+      const core = { ...fixture.core, kilo_user_id: user.id, cost: 700 };
+      const metadata = { ...fixture.metadata, ...fields };
+      await insertUsageRecord(core, metadata);
+      await insertUsageRecord(core, metadata);
+      const stored = await readRoutingMetadata(core.id);
+      expect(stored).toMatchObject(RoutingUsageMetadataSchema.parse(fields));
+    }
+    expect((await findUserById(user.id))?.microdollars_used).toBe(3500);
+  });
+
+  test('routing dictionaries preserve wire values, independent nulls and index-safe identity', async () => {
+    const user = await insertTestUser({
+      id: 'routing-dictionary-wire-user',
+      google_user_email: 'routing-dictionary-wire@example.com',
+    });
+    const cases = [
+      {
+        picked_model: ' Dict/Model ',
+        fresh_pick_model: ' Dict/Model ',
+        picked_variant: 'variant',
+        fresh_pick_variant: 'variant',
+        routing_table_version: 'version1',
+      },
+      {
+        picked_model: null,
+        fresh_pick_model: 'only-model',
+        picked_variant: 'only-variant',
+        fresh_pick_variant: null,
+        routing_table_version: null,
+      },
+      {
+        picked_model: '界'.repeat(512),
+        fresh_pick_model: null,
+        picked_variant: '界'.repeat(128),
+        fresh_pick_variant: null,
+        routing_table_version: '界'.repeat(512),
+      },
+      {
+        picked_model: 'x'.repeat(513),
+        fresh_pick_model: null,
+        picked_variant: 'v'.repeat(129),
+        fresh_pick_variant: null,
+        routing_table_version: 'bad\0version',
+      },
+    ];
+    for (const values of cases) {
+      const fixture = await defineMicrodollarUsage();
+      // The queue/writer contract keeps string values; storage alone resolves the IDs.
+      const body = UsageRecordRequestSchema.parse(
+        JSON.parse(
+          JSON.stringify(
+            toUsageRecordWireBody({
+              core: { ...fixture.core, kilo_user_id: user.id, cost: 70 },
+              metadata: { ...fixture.metadata, ...values },
+              prior_microdollar_usage: 0,
+              posthog_distinct_id: null,
+            })
+          )
+        )
+      );
+      expect(body.metadata).toMatchObject(values);
+      expect(await insertUsageRecord(body.core, body.metadata)).not.toBeNull();
+      expect(await insertUsageRecord(body.core, body.metadata)).not.toBeNull();
+      const row = await readRoutingMetadata(body.core.id);
+      if (values.picked_model === 'x'.repeat(513)) {
+        expect(row).toMatchObject({
+          picked_model: null,
+          picked_variant: null,
+          routing_table_version: null,
+        });
+      } else expect(row).toMatchObject(values);
+      if (values.picked_model === ' Dict/Model ') {
+        expect(row?.picked_model_id).toBe(row?.fresh_pick_model_id);
+        expect(row?.picked_variant_id).toBe(row?.fresh_pick_variant_id);
+      }
+    }
+    expect((await findUserById(user.id))?.microdollars_used).toBe(280);
+  });
+
+  test('routing dictionaries deduplicate concurrent unseen keys and opposite pairs without double billing', async () => {
+    const models = ['concurrent-routing/A', 'concurrent-routing/B'];
+    const variants = ['concurrent-routing/low', 'concurrent-routing/high'];
+    const outcomes = await Promise.all(
+      Array.from({ length: 8 }, async (_, i) => {
+        const user = await insertTestUser({
+          id: `routing-concurrent-${i}`,
+          google_user_email: `routing-concurrent-${i}@example.com`,
+        });
+        const fixture = await defineMicrodollarUsage();
+        const core = { ...fixture.core, kilo_user_id: user.id, cost: 50 };
+        const values = {
+          picked_model: models[i % 2],
+          fresh_pick_model: models[i % 3 === 0 ? i % 2 : (i + 1) % 2],
+          picked_variant: i % 4 === 0 ? null : variants[i % 2],
+          fresh_pick_variant: i % 4 === 0 ? null : variants[i % 3 === 0 ? i % 2 : (i + 1) % 2],
+          routing_table_version: 'concurrent-routing/version',
+        };
+        const metadata = { ...fixture.metadata, ...values };
+        const result = await insertUsageRecord(core, metadata);
+        const replay = await insertUsageRecord(core, metadata);
+        expect(await readRoutingMetadata(core.id)).toMatchObject(values);
+        expect((await findUserById(user.id))?.microdollars_used).toBe(50);
+        return [result, replay];
+      })
+    );
+    for (const pair of outcomes) for (const result of pair) expect(result).not.toBeNull();
+    expect(
+      await db.select().from(routing_model).where(inArray(routing_model.routing_model, models))
+    ).toHaveLength(2);
+    expect(
+      await db
+        .select()
+        .from(routing_variant)
+        .where(inArray(routing_variant.routing_variant, variants))
+    ).toHaveLength(2);
+    expect(
+      await db
+        .select()
+        .from(routing_table_version)
+        .where(eq(routing_table_version.routing_table_version, 'concurrent-routing/version'))
+    ).toHaveLength(1);
+  });
+
+  test('routing dictionary misses roll back with billing and retry without duplicate keys or charges', async () => {
+    const user = await insertTestUser({
+      id: 'routing-retry-user',
+      google_user_email: 'routing-retry@example.com',
+    });
+    const fixture = await defineMicrodollarUsage();
+    const core = { ...fixture.core, kilo_user_id: user.id, cost: 50 };
+    const values = {
+      picked_model: 'retry-routing/model',
+      fresh_pick_model: 'retry-routing/model',
+      picked_variant: 'retry-routing/variant',
+      fresh_pick_variant: 'retry-routing/variant',
+      routing_table_version: 'retry-routing/version',
+    };
+    const metadata = { ...fixture.metadata, ...values };
+    const originalTransaction = db.transaction.bind(db);
+    const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce((work, config) =>
+      originalTransaction(async tx => {
+        await work(tx);
+        throw Object.assign(new Error('synthetic serialization failure after the write'), {
+          code: '40001',
+        });
+      }, config)
+    );
+    try {
+      expect(await insertUsageRecord(core, metadata)).not.toBeNull();
+      expect(transaction).toHaveBeenCalledTimes(2);
+      expect(await readRoutingMetadata(core.id)).toMatchObject(values);
+      expect(
+        await db
+          .select()
+          .from(routing_model)
+          .where(eq(routing_model.routing_model, values.picked_model))
+      ).toHaveLength(1);
+      expect((await findUserById(user.id))?.microdollars_used).toBe(50);
+      expect(await insertUsageRecord(core, metadata)).toMatchObject({ wasRedelivery: true });
+      expect((await findUserById(user.id))?.microdollars_used).toBe(50);
+    } finally {
+      transaction.mockRestore();
+    }
+  });
+
   // A redelivery of the same usage id can reach the write while, or after, the
   // first delivery commits: `recordUsageInPrimaryRegion` retries a 10s attempt
   // timeout, and after exhausting its retries the SFO caller falls back to
@@ -3229,6 +3499,36 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
       ttfb_ms: null,
       ...overrides,
     }) satisfies MicrodollarUsageContext;
+
+  test('nulls malformed lookup identities before sanitization and preserves valid siblings through billing', async () => {
+    const user = await insertTestUser({
+      id: 'routing-sender-nul-user',
+      google_user_email: 'routing-sender-nul@example.com',
+    });
+    const context = {
+      ...extractUsageContextInfo(makeUsageContext({ kiloUserId: user.id })),
+      picked_model: 'a\0b',
+      picked_variant: 'variant\0key',
+      routing_table_version: 'version\0key',
+      fresh_pick_model: ' Valid/Model ',
+      fresh_pick_variant: 'valid-variant',
+    };
+    const { core, metadata } = await toInsertableDbUsageRecord(baseUsageStats, context);
+    const expected = {
+      picked_model: null,
+      picked_variant: null,
+      routing_table_version: null,
+      fresh_pick_model: ' Valid/Model ',
+      fresh_pick_variant: 'valid-variant',
+    };
+    expect(metadata).toMatchObject(expected);
+    expect(await insertUsageRecord(core, metadata)).not.toBeNull();
+    expect(await readRoutingMetadata(core.id)).toMatchObject(expected);
+    expect(
+      await db.select().from(routing_model).where(eq(routing_model.routing_model, 'ab'))
+    ).toHaveLength(0);
+    expect((await findUserById(user.id))?.microdollars_used).toBe(500);
+  });
 
   test('strips NUL bytes from body- and upstream-sourced string fields', async () => {
     // Fields whose values cross the CTE insert as individual SQL parameters.

@@ -68,11 +68,18 @@ import {
   type SessionMetadata,
 } from '../../persistence/session-metadata.js';
 import {
+  confirmRuntimeProxyAuthorizationDenial,
   issuePersistedRuntimeProxyGrant,
   resolvePersistedRuntimeProxyCredential,
+  runtimeProxyAuthorizationDenial,
+  type RuntimeProxyAuthorizationDenial,
+  type RuntimeProxyCredential,
+  type RuntimeProxyGrantIssuance,
+  type RuntimeProxyGrantResolution,
 } from '../../runtime-credential-proxy-rpc.js';
 import { classifyRuntimeProxyFenceError, readRuntimeProxyFence } from './runtime-proxy-fence.js';
 import type { ScopeHandleResolution } from '../sandbox/accepted-handles.js';
+import type { AllocationView } from '../sandbox/allocation.js';
 import {
   getRuntimeAuthorizationRecoveryState as readRuntimeAuthorizationRecoveryState,
   issuedRuntimeTokenAuth,
@@ -122,7 +129,7 @@ import {
   controlPlaneOutcomeSchema,
   controlPlanePromptPayloadSchema,
   controlPlaneRegistrationRouteSpecSchema,
-  controlPlaneRouteUpdateSchema,
+  controlPlaneRouteNotificationSchema,
   controlPlaneRouteViewSchema,
   controlPlaneSetupEventSchema,
   controlPlaneWorkspaceStoppedPayloadSchema,
@@ -144,6 +151,7 @@ import {
   type ControlPlanePreparationStep,
   type ControlPlanePromptPayload,
   type ControlPlaneRouteUpdate,
+  type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
   type ControlPlaneSessionRefPayload,
   type ControlPlaneReleasePayload,
@@ -582,6 +590,7 @@ export type ControlPlaneSessionMetadataSummary = {
  * `SANDBOX_CONTROL` binding; tests may inject a fake through `sandboxPeerFor`.
  */
 export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
+  getAllocationState(): Promise<AllocationView>;
   status(payload: ControlPlaneSessionRefPayload): Promise<ControlPlaneStatusResult>;
   prepare(input: ControlPlanePrepareInputWithSelection): Promise<ControlPlaneRouteView>;
   deliver(payload: ControlPlaneDeliverPayload): Promise<ControlPlaneDeliverResult>;
@@ -1577,18 +1586,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /**
    * H4/R1: mints and persists the runtime credential proxy handle for a connected
    * route. The Sandbox DO reads its own allocation fence and passes it in, so this
-   * never calls back into the Sandbox DO queue. `null` means no active runtime
-   * authorization (or no backing token); the caller fails the route closed.
+   * never calls back into the Sandbox DO queue. `null` means no handle was minted
+   * without a confirmed authorization denial.
    */
   async issueRuntimeCredentialProxyGrant(
     fence: ControlRuntimeCredentialProxyFence
-  ): Promise<string | null> {
+  ): Promise<RuntimeProxyGrantIssuance> {
     await this.initialized;
     // Read the backing token first so metadata/authorization are read after it and
     // reflect the latest state at issuance time (parity with the legacy
     // `SandboxSession.ts` token-then-fence read order). Only its expiry is read,
     // and every destination's token shares it.
-    const token = await this.getRuntimeToken('kilo-api');
+    const token = await this.getRuntimeToken('kilo-api').catch((error: unknown) => {
+      const denial = runtimeProxyAuthorizationDenial(error);
+      if (denial) return denial;
+      throw error;
+    });
+    if (token !== null && typeof token !== 'string') return token;
     const metadata = await this.getMetadata();
     const authorization = RuntimeAuthorizationSchema.safeParse(
       await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
@@ -1614,34 +1628,29 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     handle: string,
     originProof?: string,
     destination?: RuntimeTokenDestination
-  ): Promise<{
-    token: string;
-    organizationId?: string;
-    runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-    scopeView?: ScopeGrantView;
-  } | null> {
+  ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
     const target = RuntimeTokenDestinationSchema.optional().parse(destination);
-    let local: {
-      token: string;
-      organizationId?: string;
-      runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-    } | null = null;
+    let local: RuntimeProxyCredential | null = null;
     let localScopeView: ScopeGrantView | undefined;
-    let localError: unknown = null;
+    let localDenial: RuntimeProxyAuthorizationDenial | null = null;
+    let admittedSandboxId: string | undefined;
+    const readers = {
+      env: this.env,
+      ctx: this.ctx,
+      storage: this.ctx.storage,
+      handle,
+      metadata: () => this.getMetadata(),
+      authorization: async () => {
+        const parsed = RuntimeAuthorizationSchema.safeParse(
+          await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
+        );
+        return parsed.success ? parsed.data : null;
+      },
+    };
     try {
       local = await resolvePersistedRuntimeProxyCredential({
-        env: this.env,
-        ctx: this.ctx,
-        storage: this.ctx.storage,
-        handle,
-        metadata: () => this.getMetadata(),
-        authorization: async () => {
-          const parsed = RuntimeAuthorizationSchema.safeParse(
-            await this.ctx.storage.get<unknown>(RUNTIME_AUTHORIZATION_KEY)
-          );
-          return parsed.success ? parsed.data : null;
-        },
+        ...readers,
         fence: async () => {
           const metadata = await this.getMetadata();
           const kiloSessionId = metadata?.auth.kiloSessionId;
@@ -1660,6 +1669,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             },
             correlation: { sessionId: metadata.identity.sessionId, kiloSessionId, sandboxId },
           });
+          if (result) admittedSandboxId ??= sandboxId;
           localScopeView = result?.scopeView;
           return result?.fence ?? null;
         },
@@ -1673,34 +1683,61 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (fenceOutcome === 'retry') throw error;
       // A revoked or expired local runtime authorization is the one outcome
       // that scope resolution serves, through a surviving member.
-      localError = error;
+      localDenial = fenceOutcome;
     }
     if (local)
       return localScopeView === undefined ? local : { ...local, scopeView: localScopeView };
-    if (!this.hasSharedScope()) {
-      // Legacy/non-worktree sessions never have a scope grant, so an ordinary
-      // 401 must not pay for a Sandbox DO round trip.
-      if (localError !== null) throw localError;
-      return null;
-    }
-    // A caller without a destination cannot be served under a split issuer
-    // mode, so it never asks the scope members. An invalid mode throws here.
-    if (target === undefined && runtimeTokenAudienceMode(this.env) !== 'combined') {
-      logRuntimeAuthorizationDiagnostic(
-        this.metadata?.identity.sessionId,
-        'renewal',
-        'destination_required'
+    if (this.hasSharedScope()) {
+      // A caller without a destination cannot be served under a split issuer
+      // mode, so it never asks the scope members. An invalid mode throws here.
+      if (target === undefined && runtimeTokenAudienceMode(this.env) !== 'combined') {
+        logRuntimeAuthorizationDiagnostic(
+          this.metadata?.identity.sessionId,
+          'renewal',
+          'destination_required'
+        );
+        return null;
+      }
+      const fromScope = await this.resolveRuntimeCredentialProxyGrantFromScope(
+        handle,
+        originProof,
+        target
       );
-      return null;
+      if (fromScope === undefined && localDenial !== null) {
+        throw new Error('Runtime credential proxy scope resolution unavailable');
+      }
+      if (fromScope) return fromScope;
     }
-    const fromScope = await this.resolveRuntimeCredentialProxyGrantFromScope(
-      handle,
-      originProof,
-      target
+    if (!localDenial) return null;
+    return confirmRuntimeProxyAuthorizationDenial({
+      ...readers,
+      denial: localDenial,
+      admittedSandboxId,
+      allocation: sandboxId =>
+        this.readRuntimeProxyDenialState(sandboxId, 'getAllocationState', peer =>
+          peer.getAllocationState()
+        ),
+      route: async sandboxId =>
+        (
+          await this.readRuntimeProxyDenialState(sandboxId, 'status', peer =>
+            peer.status({ sessionId: this.sessionId })
+          )
+        ).view.state,
+    });
+  }
+
+  private async readRuntimeProxyDenialState<T>(
+    sandboxId: string,
+    operation: 'getAllocationState' | 'status',
+    read: (peer: ControlPlaneSandboxPeer) => Promise<T>
+  ): Promise<T> {
+    const peer = this.sandboxPeerFor(sandboxId);
+    if (!peer) throw new Error('Runtime credential proxy sandbox peer unavailable');
+    return withTimeout(
+      withDORetry(() => this.sandboxPeerFor(sandboxId) ?? peer, read, operation),
+      this.sessionTimers().scopeResolutionMs,
+      `Runtime credential proxy ${operation} timed out`
     );
-    if (fromScope) return fromScope;
-    if (localError !== null) throw localError;
-    return null;
   }
 
   /** Whether this Session DO can have a canonical scope grant in the sandbox. */
@@ -1713,22 +1750,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /**
    * Asks the Sandbox DO to serve the handle through a surviving member of the
    * canonical scope when this Session DO cannot serve it locally (revoked or
-   * expired grant, no metadata, fence gone, wipe). `denied` is a 401 as today;
-   * any failure to reach a decision within the total bound throws so the facade
-   * returns its existing retryable 503 `Credential unavailable`.
+   * expired grant, no metadata, fence gone, wipe). A denied scope returns null;
+   * no peer returns undefined, and transport or lookup faults throw.
    */
   private async resolveRuntimeCredentialProxyGrantFromScope(
     handle: string,
     originProof: string | undefined,
     destination: RuntimeTokenDestination | undefined
-  ): Promise<{
-    token: string;
-    organizationId?: string;
-    runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
-    scopeView: ScopeGrantView;
-  } | null> {
+  ): Promise<RuntimeProxyCredential | null | undefined> {
     const peer = this.scopeResolutionPeer();
-    if (peer === null) return null;
+    if (peer === null) return undefined;
     let outcome: ScopeHandleResolution;
     try {
       outcome = await withTimeout(
@@ -2118,7 +2149,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return 'ok';
   }
 
-  async stop(): Promise<{ interrupted: boolean }> {
+  async stop(): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
     await this.initialized;
     if (this.registration === null) return { interrupted: false };
     return this.enqueue(async () => {
@@ -2160,7 +2191,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             this.sandboxRpcConfig(this.transportPass())
           );
         } catch {
-          throw new Error('Could not stop workspace preparation. Try Stop again.');
+          return { state: 'workspace-stop-retry' };
         }
         await this.settleWorkspaceStop(
           result.stopEpoch,
@@ -2623,13 +2654,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
   }
 
-  async onRoute(update: ControlPlaneRouteUpdate): Promise<void> {
+  async onRoute(update: ControlPlaneRouteNotification): Promise<void> {
     await this.initialized;
     if (this.registration === null) return;
-    const parsed = controlPlaneRouteUpdateSchema.parse(update);
+    const parsed = controlPlaneRouteNotificationSchema.parse(update);
     await this.enqueue(async () => {
       // A delete queued ahead of this notification wiped the session.
       if (this.registration === null) return;
+      if (parsed.state === 'workspace-preparation-settled') {
+        this.emitSynthetic(
+          'cloud.workspace.preparation.settled',
+          {},
+          'workspace-preparation-settled'
+        );
+        return;
+      }
       // Retired attempts must not revive a route that is now `unknown`.
       if (parsed.state !== 'unknown' && this.workspaceStop.attempts.includes(parsed.attemptId)) {
         return;

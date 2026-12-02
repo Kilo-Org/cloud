@@ -85,17 +85,29 @@ describe('Session Sync binding-only authorization', () => {
       await f.service.authorizeUpload({ handle: f.handle, sessionID: f.kiloSessionId })
     ).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
   });
-  it('rejects a signed handle after its current runtime grant is revoked', async () => {
+  it.each(['revoked', 'expired'])('rejects a signed handle with %s authorization', async reason => {
     const f = await fixture();
     await runInDurableObject(f.stub, instance => {
       vi.spyOn(
         Object.getPrototypeOf(instance),
         'resolveRuntimeCredentialProxyGrant'
-      ).mockResolvedValue(null);
+      ).mockResolvedValue({ type: 'denied', reason });
     });
     expect(
       await f.service.authorizeUpload({ handle: f.handle, sessionID: f.kiloSessionId })
     ).toBeNull();
+  });
+  it('propagates grant resolution faults so the uploader can retry', async () => {
+    const f = await fixture();
+    await runInDurableObject(f.stub, instance => {
+      vi.spyOn(
+        Object.getPrototypeOf(instance),
+        'resolveRuntimeCredentialProxyGrant'
+      ).mockRejectedValue(new Error('storage unavailable'));
+    });
+    await expect(
+      f.service.authorizeUpload({ handle: f.handle, sessionID: f.kiloSessionId })
+    ).rejects.toThrow('storage unavailable');
   });
   it('rejects forged handles and caller-supplied identity fields', async () => {
     const f = await fixture();

@@ -64,6 +64,7 @@ afterEach(() => {
   jest.restoreAllMocks();
   if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
   else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+  mockWorkerUrl = LEGACY_WORKER_URL;
   mockMint.mockReset();
   mockAssertion.mockClear();
 });
@@ -201,6 +202,7 @@ describe('user data export Worker client', () => {
     await expect(
       __test__.postExportWorker('/internal/exports/dispatch', 'user-id', {}, fetchImpl)
     ).resolves.toBeNull();
+    expect(mockMint).toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 

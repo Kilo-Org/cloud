@@ -1227,6 +1227,19 @@ export async function revokeAllDirectoryMemberships(
 export async function deleteDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult> {
+  const first = await retireDirectoryOrganization(directoryId);
+  if (first) return first;
+  const retry = await retireDirectoryOrganization(directoryId);
+  if (retry) return retry;
+  throw new DirectorySyncConflictError(
+    'directory_not_found',
+    'Directory hierarchy changed; retry the disconnect'
+  );
+}
+
+async function retireDirectoryOrganization(
+  directoryId: string
+): Promise<DirectorySyncDeleteResult | null> {
   return db.transaction(async tx => {
     const ownerRows = await tx
       .select({ id: organizations.id })
@@ -1241,7 +1254,7 @@ export async function deleteDirectoryOrganization(
     }
     await lockOrganizationHierarchyMutations(tx, [owner.id]);
 
-    const children = await tx
+    const liveChildren = tx
       .select({
         id: organizations.id,
         directoryGroupId: organizations.directory_group_id,
@@ -1249,16 +1262,16 @@ export async function deleteDirectoryOrganization(
       .from(organizations)
       .where(and(eq(organizations.parent_organization_id, owner.id), liveOrganization));
 
-    const groupIds = children
+    const groupIds = (await liveChildren)
       .filter(child => child.directoryGroupId !== null)
       .map(child => child.id);
-    const stranded = children.filter(child => child.directoryGroupId === null);
 
     const retiring = await tx
       .select({
         id: organizations.id,
         directoryId: organizations.directory_id,
         parentId: organizations.parent_organization_id,
+        groupId: organizations.directory_group_id,
         domain: organizations.sso_domain,
       })
       .from(organizations)
@@ -1274,6 +1287,23 @@ export async function deleteDirectoryOrganization(
     if (!root || root.directoryId !== directoryId || root.parentId !== null) {
       return { id: '', deleted: false };
     }
+
+    // Older writers take a different hierarchy key. The final locked rows and fresh roster
+    // must agree before retiring anything; a changed roster restarts in ascending lock order.
+    const lockedGroups = new Set(
+      retiring.filter(row => row.parentId === root.id && row.groupId !== null).map(row => row.id)
+    );
+    const children = await liveChildren;
+    if (
+      lockedGroups.size !== groupIds.length ||
+      retiring.length !== lockedGroups.size + 1 ||
+      children
+        .filter(child => child.directoryGroupId !== null)
+        .some(child => !lockedGroups.has(child.id))
+    ) {
+      return null;
+    }
+    const stranded = children.filter(child => child.directoryGroupId === null);
 
     await lockSsoDomainAuthorities(
       tx,

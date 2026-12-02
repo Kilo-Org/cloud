@@ -161,10 +161,6 @@ export async function createChildOrganization(
   userId?: string
 ) {
   const organization = await db.transaction(async tx => {
-    if (userId) {
-      await enforceOrganizationCreationLimit(tx, userId);
-    }
-
     const parentOrganizationId =
       typeof parent === 'string' ? parent.toLowerCase() : await parent.resolveParentId(tx);
     await lockOrganizationHierarchyMutations(tx, [parentOrganizationId]);
@@ -174,6 +170,8 @@ export async function createChildOrganization(
         message: 'Directory organization changed; retry the operation',
       });
     }
+
+    if (userId) await enforceOrganizationCreationLimit(tx, userId);
 
     const [parentOrganization] = await tx
       .select({

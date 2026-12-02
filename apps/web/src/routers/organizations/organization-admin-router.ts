@@ -376,12 +376,6 @@ export const organizationAdminRouter = createTRPCRouter({
             input.organizationId,
             input.parentOrganizationId
           );
-          await validateParentOrganizationChange(
-            input.organizationId,
-            input.parentOrganizationId,
-            tx
-          );
-
           await assertOrganizationHierarchyChangeAllowed(
             tx,
             input.organizationId,
@@ -417,6 +411,17 @@ export const organizationAdminRouter = createTRPCRouter({
             .for('update');
           const lockedById = new Map(lockedRows.map(row => [row.id, row]));
           const before = lockedById.get(input.organizationId);
+          await validateParentOrganizationChange(
+            input.organizationId,
+            input.parentOrganizationId,
+            tx
+          );
+          if (before?.parent_organization_id !== currentParentId) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: 'Organization hierarchy changed; retry the operation',
+            });
+          }
 
           await lockSsoDomainAuthorities(tx, [
             before?.sso_domain,

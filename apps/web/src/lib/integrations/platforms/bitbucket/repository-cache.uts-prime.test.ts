@@ -10,9 +10,8 @@ import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import type * as KiloTokenSigningModule from '@/lib/auth/kilo-token-signing';
 import type { ForgeAccountToken, ForgeBrowserSession } from './forge-token-mint';
 
-const mockMint = jest.fn<
-  (session: ForgeBrowserSession, organizationId: string) => Promise<ForgeAccountToken>
->();
+const mockMint =
+  jest.fn<(session: ForgeBrowserSession, organizationId: string) => Promise<ForgeAccountToken>>();
 const mockSignLegacy = jest.fn<(kiloUserId: string, options: unknown) => Promise<string>>(
   async () => 'legacy-bounded-token'
 );
@@ -22,8 +21,9 @@ const mockSignLegacy = jest.fn<(kiloUserId: string, options: unknown) => Promise
 function prepareMocks(): void {
   jest.resetModules();
   jest.doMock('@kilocode/web-shared/lib/config.server', () => {
-    const actual =
-      jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server');
+    const actual = jest.requireActual<typeof ServerConfig>(
+      '@kilocode/web-shared/lib/config.server'
+    );
     return { ...actual, GIT_TOKEN_SERVICE_API_URL: 'https://git-token-service.example.test' };
   });
   jest.doMock('./forge-token-mint', () => ({ mintForgeAccountToken: mockMint }));

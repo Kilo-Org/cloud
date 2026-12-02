@@ -1,5 +1,5 @@
 /* eslint-disable max-lines, vitest/no-conditional-in-test -- one suite covers the extension session's commit, refresh and per-scope token supply */
-import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
+import { FirstPartyRefreshTokenSchema, UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { TestContext } from 'vitest';
@@ -275,6 +275,7 @@ describe('extension account session commitment', () => {
     }
     const account = { grantId: signed.grantId, subject };
     const rotated = `${UTS_REFRESH_TOKEN_PREFIX}${'A'.repeat(65)}`;
+    expect(FirstPartyRefreshTokenSchema.safeParse(rotated).success).toBe(true);
     const requests: URLSearchParams[] = [];
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = input instanceof Request ? input : new Request(input, init);

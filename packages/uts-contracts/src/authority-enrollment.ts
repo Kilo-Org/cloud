@@ -153,6 +153,12 @@ export const AuthorityImportReceiptSchema = z.strictObject({
 });
 export type AuthorityImportReceipt = z.infer<typeof AuthorityImportReceiptSchema>;
 
+export const AuthorityImportReceiptAnswerSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('present'), receipt: AuthorityImportReceiptSchema }),
+  z.strictObject({ kind: z.literal('absent') }),
+]);
+export type AuthorityImportReceiptAnswer = z.infer<typeof AuthorityImportReceiptAnswerSchema>;
+
 const ImportAdmissionReference = z.strictObject({
   epoch: z.uuid(),
   subject: AuthorityEnrollmentSubjectSchema,

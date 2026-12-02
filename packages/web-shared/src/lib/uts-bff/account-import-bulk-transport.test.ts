@@ -4,7 +4,7 @@ import { createUtsBulkImportTransport } from './account-import-bulk-transport';
 
 const issuer = 'http://127.0.0.1:1';
 const accounts = [{ app_user_id: 'fixture' }, { app_user_id: 'fixture-peer' }];
-const wire = { accounts, body: JSON.stringify({ accounts }) };
+const wire = { accounts, body: JSON.stringify({ accounts }), preparedUntil: Infinity };
 const deadline = AbortSignal.timeout(10_000);
 const allowed = async () => performance.now() + 500;
 
@@ -40,6 +40,7 @@ it('preserves Retry-After but never acknowledges uncorrelated results', async ()
   const send = createUtsBulkImportTransport({ issuer, mint: async () => 'fixture', fetchImpl });
   expect(await send(wire, allowed, deadline)).toEqual({
     kind: 'unavailable',
+    credentialStarted: true,
     reason: 'invalid_receipt',
     status: 200,
     retryAfterMs: 30_000,
@@ -64,6 +65,7 @@ it('reports an HTTP status and its requested cooldown separately from a lost rec
   });
   expect(await send(wire, allowed, deadline)).toEqual({
     kind: 'unavailable',
+    credentialStarted: true,
     reason: 'http_status',
     status: 503,
     retryAfterMs: 120_000,
@@ -85,6 +87,25 @@ it('does not send credentials when the final confirmation refuses', async () => 
     kind: 'fenced',
   });
   expect(fetchImpl).toHaveBeenCalledTimes(1);
+});
+
+it('discards a snapshot that expires during final confirmation', async () => {
+  jest.useFakeTimers();
+  try {
+    const fetchImpl = jest.fn();
+    const send = createUtsBulkImportTransport({ issuer, mint: async () => 'fixture', fetchImpl });
+    const confirm = jest.fn(async () => {
+      jest.advanceTimersByTime(1);
+      return true;
+    });
+    await expect(
+      send({ ...wire, preparedUntil: performance.now() + 1 }, allowed, deadline, confirm)
+    ).resolves.toEqual({ kind: 'not_started' });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 it('does not write an admission after the paced permit is refused', async () => {
@@ -122,6 +143,7 @@ it('does not dispatch snapshots if an admission receipt names different evidence
   const send = createUtsBulkImportTransport({ issuer, mint: async () => 'fixture', fetchImpl });
   expect(await send({ ...wire, admissions }, beforeStart, deadline)).toMatchObject({
     kind: 'unavailable',
+    credentialStarted: false,
     reason: 'invalid_receipt',
   });
   expect(beforeStart).toHaveBeenCalledTimes(1);

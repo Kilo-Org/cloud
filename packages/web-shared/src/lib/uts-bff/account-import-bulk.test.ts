@@ -995,42 +995,212 @@ it('shares the temporary SSO classification with the drain', () => {
   expect(isDeferredUtsImportSource('sso_policy_misconfigured')).toBe(true);
 });
 
-it('parks an unresolved receipt for reconciliation after bounded retries', async () => {
-  const restore = enableAdmission();
-  try {
-    await db.insert(authorityVersions).values({
-      stream: 'user',
-      subject: ids[0],
-      source_version: 7,
-      hold_required: true,
-      enrolled_epoch: randomUUID(),
-    });
-    const subjects = await keyUtsImportSubjects([ids[0]]);
-    await db.transaction(tx => admitUtsImportPage(tx, subjects));
-    await db.update(outbox).set({ attempts: 3 }).where(eq(outbox.user_id, ids[0]));
-    await setUtsBulkImportMode({ ...live, startsPerSecond: 500 });
-    const send: UtsBulkSend = async ({ accounts }, beforeStart, signal) => {
-      if ((await beforeStart(signal)) === null) return { kind: 'not_started' };
-      return {
-        kind: 'answered',
-        retryAfterMs: 0,
-        answer: {
-          results: accounts.map(({ app_user_id }) => ({
-            app_user_id,
-            outcome: 'refused',
-            error: 'enrollment_not_admitted',
-          })),
-        },
+async function prepareEnrolledBulk() {
+  const epoch = randomUUID();
+  await db.insert(authorityVersions).values({
+    stream: 'user',
+    subject: ids[0],
+    source_version: 7,
+    hold_required: true,
+    enrolled_epoch: epoch,
+  });
+  const subjects = await keyUtsImportSubjects([ids[0]]);
+  await db.transaction(tx => admitUtsImportPage(tx, subjects));
+  await setUtsBulkImportMode({ ...live, startsPerSecond: 500 });
+  return epoch;
+}
+
+it.each(['lost_reply', 'stale'] as const)(
+  'preserves the snapshot sent on %s without sending a later digest',
+  async outcome => {
+    const restore = enableAdmission();
+    try {
+      const epoch = await prepareEnrolledBulk();
+      await db.insert(passkeyCredentials).values({
+        kilo_user_id: ids[0],
+        credential_id: `fixture-${randomUUID()}`,
+        public_key: 'fixture-key',
+        sign_count: 0,
+        device_type: 'singleDevice',
+      });
+      let recordedAtFetch: string | null = null;
+      let sentDigest = '';
+      const credentialCall = jest.fn(async (body: string) => {
+        const [{ enrollment, ...snapshot }] = AccountImportBatchRequestSchema.parse(
+          JSON.parse(body)
+        ).accounts;
+        const digest = await accountImportSnapshotDigest(snapshot);
+        expect(enrollment).toEqual({ epoch, snapshotDigest: digest });
+        const [row] = await db.select().from(outbox).where(eq(outbox.user_id, ids[0]));
+        sentDigest = digest;
+        recordedAtFetch = row.last_outcome;
+        await db
+          .update(passkeyCredentials)
+          .set({ sign_count: 1 })
+          .where(eq(passkeyCredentials.kilo_user_id, ids[0]));
+        if (outcome === 'lost_reply') throw new Error('response lost');
+        return Response.json({
+          results: [{ app_user_id: ids[0], outcome: 'refused', error: 'stale' }],
+        });
+      });
+      const fetchImpl: typeof fetch = async (url, init) => {
+        if (typeof init?.body !== 'string') throw new Error('Missing request body');
+        if (String(url).endsWith(UTS_AUTHORITY_IMPORT_ADMISSION_PATH)) {
+          const { admissions } = AuthorityImportAdmissionRequestSchema.parse(JSON.parse(init.body));
+          return Response.json({
+            results: admissions.map(ref => ({ ...ref, outcome: 'admitted' })),
+          });
+        }
+        return credentialCall(init.body);
       };
-    };
-    expect(await runUtsBulkImport(live, send, deadline())).toMatchObject({ conflict_count: 1 });
-    const [row] = await db.select().from(outbox).where(eq(outbox.user_id, ids[0]));
-    expect(row.status).toBe('conflict');
-    expect(row.last_outcome).toMatch(/^needs_reconciliation:[a-f0-9]{64}$/);
-  } finally {
-    restore.restore();
+      const send = createUtsBulkImportTransport({
+        issuer: 'http://127.0.0.1:1',
+        mint: async () => 'fixture',
+        fetchImpl,
+      });
+      const result = await runUtsBulkImport(live, send, deadline());
+      expect(result).toMatchObject({
+        conflict_count: 1,
+        dispatch_request_count: 1,
+        drainRefusals: { needs_reconciliation: 1 },
+      });
+      if (!result.active) throw new Error('Missing live fixture run');
+      expect(
+        Object.keys(result.drainRefusals).filter(reason =>
+          reason.startsWith('needs_reconciliation')
+        )
+      ).toEqual(['needs_reconciliation']);
+      expect(recordedAtFetch).toBe(`dispatch:${epoch}:7:${sentDigest}`);
+      const prepared = await loadUtsAccountSnapshot(ids[0], 'bulk');
+      if (prepared.outcome !== 'snapshot') throw new Error('Missing revised fixture snapshot');
+      const [row] = await db.select().from(outbox).where(eq(outbox.user_id, ids[0]));
+      expect(row).toMatchObject({ status: 'conflict', last_outcome: recordedAtFetch });
+      expect(await accountImportSnapshotDigest(prepared.snapshot)).not.toBe(sentDigest);
+      await db
+        .update(outbox)
+        .set({ available_at: new Date(0) })
+        .where(eq(outbox.user_id, ids[0]));
+      await db.update(pacing).set({ cooldown_until: new Date(0) });
+      expect(await runUtsBulkImport(live, send, deadline())).toMatchObject({
+        dispatch_request_count: 0,
+      });
+      expect(credentialCall).toHaveBeenCalledTimes(1);
+    } finally {
+      restore.restore();
+      await db.delete(passkeyCredentials).where(eq(passkeyCredentials.kilo_user_id, ids[0]));
+    }
   }
+);
+
+it.each(['mint', 'admission', 'definitive_refusal'] as const)(
+  'does not park previous non-dispatching claims on %s',
+  async stage => {
+    const restore = enableAdmission();
+    try {
+      await prepareEnrolledBulk();
+      await db.update(outbox).set({ attempts: 3 }).where(eq(outbox.user_id, ids[0]));
+      const fetchImpl = jest.fn(async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        if (stage === 'admission') return new Response(null, { status: 503 });
+        if (String(url).endsWith(UTS_AUTHORITY_IMPORT_ADMISSION_PATH)) {
+          const { admissions } = AuthorityImportAdmissionRequestSchema.parse(
+            JSON.parse(String(init?.body))
+          );
+          return Response.json({
+            results: admissions.map(ref => ({ ...ref, outcome: 'admitted' })),
+          });
+        }
+        return Response.json({
+          results: [{ app_user_id: ids[0], outcome: 'refused', error: 'enrollment_not_admitted' }],
+        });
+      });
+      const send = createUtsBulkImportTransport({
+        issuer: 'http://127.0.0.1:1',
+        mint: async () => {
+          if (stage === 'mint') throw new Error('mint failed');
+          return 'fixture';
+        },
+        fetchImpl,
+      });
+      const credentialCount = stage === 'definitive_refusal' ? 1 : 0;
+      expect(await runUtsBulkImport(live, send, deadline())).toMatchObject({
+        conflict_count: 0,
+        dispatch_request_count: credentialCount,
+        ...(credentialCount === 0 ? { dispatch_bytes: 0 } : {}),
+      });
+      const [row] = await db.select().from(outbox).where(eq(outbox.user_id, ids[0]));
+      expect(row.status).toBe('pending');
+      expect(row.last_outcome).not.toMatch(/^dispatch:/);
+    } finally {
+      restore.restore();
+    }
+  }
+);
+
+it('does not move the dispatch clock for a stopped generation', async () => {
+  await setUtsBulkImportMode({ ...live, startsPerSecond: 500 });
+  const run = await readUtsBulkRun(live);
+  const partition = (await listUtsBulkPartitions()).find(row => row.lowerId === '10');
+  if (!run || !partition) throw new Error('Missing test lane');
+  const owner = await acquireUtsBulkPartition(partition, run);
+  if (!owner) throw new Error('Missing test owner');
+  const subjects = await keyUtsImportSubjects([ids[0]]);
+  await db.transaction(tx => admitUtsImportPage(tx, subjects));
+  const claims = await claimUtsBulkAccounts(owner, run, 1);
+  expect(claims).toHaveLength(1);
+  const next = new Date(0);
+  await db.update(pacing).set({ next_dispatch_at: next });
+  await setUtsBulkImportMode({ mode: 'off' });
+  expect(await reserveUtsBulkDispatch(owner, run, claims)).toEqual({ kind: 'stopped' });
+  expect(await db.select({ next: pacing.next_dispatch_at }).from(pacing)).toEqual([{ next }]);
 });
+
+it.each(['direct', 'parent'] as const)(
+  'fences pending or contended authority on a %s organization outside the mailbox domain',
+  async relation => {
+    const restore = enableAdmission();
+    const parent = await createTestOrganization('Related parent fixture', ids[1], 0);
+    const child = await createTestOrganization('Direct fixture', ids[0], 0);
+    const related = relation === 'direct' ? child.id : parent.id;
+    try {
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: parent.id })
+        .where(eq(organizations.id, child.id));
+      await prepareEnrolledBulk();
+      const prepared = await loadUtsAccountSnapshot(ids[0], 'bulk');
+      if (prepared.outcome !== 'snapshot' || !prepared.fence)
+        throw new Error('Missing fixture fence');
+      const fence = prepared.fence;
+      const holds = () => db.transaction(tx => holdsMatchImportVersions(tx, [fence]));
+      expect(await holds()).toBe(true);
+      await db.transaction(async tx => {
+        await tx
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.id, related))
+          .for('update');
+        expect(await holds()).toBe(false);
+        await enqueueSsoAuthority(tx, related, {
+          actor: 'system:fixture',
+          domain: 'different.test',
+          released: false,
+        });
+      });
+      expect(await holds()).toBe(false);
+      await db.delete(authorityOutbox).where(eq(authorityOutbox.subject, related));
+      expect(await holds()).toBe(true);
+    } finally {
+      restore.restore();
+      await db.delete(authorityOutbox).where(eq(authorityOutbox.subject, related));
+      await db.delete(authorityVersions).where(eq(authorityVersions.subject, related));
+      await db
+        .delete(organizationMemberships)
+        .where(inArray(organizationMemberships.organization_id, [child.id, parent.id]));
+      await db.delete(organizations).where(eq(organizations.id, child.id));
+      await db.delete(organizations).where(eq(organizations.id, parent.id));
+    }
+  }
+);
 
 it('keeps a committed import queued when its Web source advances in flight', async () => {
   const restore = jest.replaceProperty(process, 'env', {

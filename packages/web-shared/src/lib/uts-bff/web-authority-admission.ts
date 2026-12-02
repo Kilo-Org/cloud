@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_memberships,
+  organizations,
   passkey_credentials,
   user_auth_provider,
   uts_auth_import_handoffs as proofHolds,
@@ -10,6 +12,7 @@ import {
   uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions as versions,
+  uts_web_organization_authority_intents,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -196,6 +199,53 @@ async function readPasskeyStates(tx: DrizzleTransaction, ids: string[]) {
   return groupByAccount(rows);
 }
 
+async function lockSettledImportOrganizations(tx: DrizzleTransaction, ids: string[]) {
+  const { rows } = await tx.execute<{ id: string; parent: string | null; locked: boolean }>(sql`
+    WITH related AS MATERIALIZED (
+      SELECT DISTINCT relation.id
+      FROM ${organization_memberships} AS membership
+      JOIN ${organizations} AS child ON child.id = membership.organization_id
+      CROSS JOIN LATERAL (VALUES (child.id), (child.parent_organization_id)) AS relation(id)
+      WHERE membership.kilo_user_id = ANY(${sql.param(ids)}::text[]) AND relation.id IS NOT NULL
+    ), locked AS MATERIALIZED (
+      SELECT org.id, org.parent_organization_id AS parent
+      FROM ${organizations} AS org JOIN related USING (id)
+      ORDER BY org.id FOR SHARE OF org SKIP LOCKED
+    )
+    SELECT related.id, locked.parent, locked.id IS NOT NULL AS locked
+    FROM related LEFT JOIN locked USING (id)
+  `);
+  if (rows.length === 0) return true;
+  const related = new Set(rows.map(row => row.id));
+  if (rows.some(row => !row.locked || (row.parent !== null && !related.has(row.parent))))
+    return false;
+
+  const orgIds = sql`${sql.param([...related])}`;
+  const {
+    rows: [lock],
+  } = await tx.execute<{ acquired: boolean }>(sql`
+    WITH locked AS MATERIALIZED (
+      SELECT subject FROM ${versions}
+      WHERE stream = 'organization' AND subject = ANY(${orgIds}::text[])
+      ORDER BY subject FOR SHARE SKIP LOCKED
+    )
+    SELECT NOT EXISTS (
+      SELECT subject FROM ${versions} WHERE stream = 'organization' AND subject = ANY(${orgIds}::text[])
+      EXCEPT SELECT subject FROM locked
+    ) AS acquired
+  `);
+  if (!lock.acquired) return false;
+  const {
+    rows: [work],
+  } = await tx.execute<{ pending: boolean }>(sql`
+    SELECT EXISTS (SELECT 1 FROM ${uts_web_organization_authority_intents}
+      WHERE organization_id = ANY(${orgIds}::uuid[])) OR
+      EXISTS (SELECT 1 FROM ${uts_web_authority_outbox}
+        WHERE stream = 'organization' AND subject = ANY(${orgIds}::text[])) AS pending
+  `);
+  return !work.pending;
+}
+
 export async function holdsMatchImportVersions(
   tx: DrizzleTransaction,
   expected: readonly ImportAuthorityFence[]
@@ -238,8 +288,6 @@ export async function holdsMatchImportVersions(
     LIMIT 1
   `);
   if (conflicts.length > 0) return false;
-  // SSO writers also lock unclaimed domains, including claims by unrelated organizations.
-  if (!(await tryLockSsoDomainAuthorities(tx, domains))) return false;
   const ids = expected.map(row => row.subject);
   const mailboxes = new Map(
     (
@@ -276,6 +324,10 @@ export async function holdsMatchImportVersions(
     .orderBy(versions.subject)
     .for('share', { skipLocked: true });
   if (versionsLocked.length !== ids.length) return false;
+  // Membership holds require the user version lock; hierarchy and policy writers lock these
+  // related organization rows or versions before the domain check. Never queue behind them.
+  if (!(await lockSettledImportOrganizations(tx, ids))) return false;
+  if (!(await tryLockSsoDomainAuthorities(tx, domains))) return false;
   const current = await readWebAuthorityAdmission(tx, ids);
   const proofs = await readProofFences(tx, ids);
   const authorities = await resolveSsoAuthoritiesForDomains(domains, tx);

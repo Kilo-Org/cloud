@@ -3,6 +3,7 @@ import {
   AuthorityImportFinalizationSchema,
   AuthorityImportReceiptRequestSchema,
   AuthorityImportReceiptSchema,
+  SourceVersionSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
@@ -19,6 +20,9 @@ export type EnrollmentImportHandler = (
 
 const Accepted = z.object({ accepted: z.boolean() });
 const noStore = { 'Cache-Control': 'no-store' };
+const StoredReceipt = AuthorityImportReceiptSchema.extend({
+  sourceVersion: z.bigint().transform(Number).pipe(SourceVersionSchema),
+});
 
 export function enrollmentImportHandler(
   env: Env,
@@ -69,18 +73,20 @@ export function enrollmentImportHandler(
           store.maybeOne(
             {
               text: `SELECT subject, epoch,
-                source_version::int AS "sourceVersion",
+                source_version AS "sourceVersion",
                 snapshot_digest AS "snapshotDigest",
                 applied
               FROM uts.read_enrolled_bulk_import($1, $2)`,
               values: [config.environment, parsed.data.subject],
             },
-            AuthorityImportReceiptSchema
+            StoredReceipt
           )
         );
-        return receipt
-          ? jsonResponse(receipt, 200, noStore)
-          : jsonResponse({ error: 'not_found' }, 404, noStore);
+        return jsonResponse(
+          receipt ? { kind: 'present', receipt } : { kind: 'absent' },
+          200,
+          noStore
+        );
       }
 
       const parsed = AuthorityImportAdmissionRequestSchema.safeParse(body);

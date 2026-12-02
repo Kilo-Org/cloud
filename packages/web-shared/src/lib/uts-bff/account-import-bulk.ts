@@ -6,7 +6,6 @@ import {
   accountImportSnapshotDigest,
   AccountImportRequestSchema,
 } from '@kilocode/uts-contracts';
-import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { UtsBulkImportRun } from './account-import-config';
 import { loadUtsAccountSnapshots } from './account-snapshot';
 import { isDeferredUtsImportSource } from './account-import-source';
@@ -16,10 +15,10 @@ import { readUtsBulkProgress, scanUtsBulkPartitionPage } from './account-import-
 import {
   acquireUtsBulkPartition,
   claimUtsBulkAccounts,
-  checkUtsBulkDispatch,
   listUtsBulkPartitions,
   pauseUtsBulkDispatch,
   readUtsBulkRun,
+  recordUtsBulkDispatch,
   releaseUtsBulkPartition,
   reserveUtsBulkDispatch,
   settleUtsBulkAccounts,
@@ -29,7 +28,6 @@ import {
 } from './account-import-bulk-state';
 import type { UtsBulkAdmission, UtsBulkSend } from './account-import-bulk-transport';
 import type { ImportAuthorityFence } from './web-authority-admission';
-import { holdsMatchImportVersions, webAuthorityAdmissionEnabled } from './web-authority-admission';
 
 const ENVELOPE_BYTES = '{"accounts":[]}'.length;
 const MIN_RETRY_MS = 30_000;
@@ -40,6 +38,10 @@ const PREPARED_MAX_AGE_MS = 5_000;
 const MAX_PERMIT_RTT_MS = 500;
 const MAX_PACING_WAIT_MS = 1_100;
 const workBudget: UtsImportSettlement = { status: 'pending', reason: 'work_budget', retryMs: 0 };
+const needsReconciliation: UtsImportSettlement = {
+  status: 'conflict',
+  reason: 'needs_reconciliation',
+};
 
 function backoff(claim: UtsBulkClaim): number {
   return MIN_RETRY_MS * 2 ** Math.min(claim.attempts - 1, 5);
@@ -149,7 +151,7 @@ export async function runUtsBulkImport(
       return false;
     }
     const decisions: UtsBulkSettlement[] = [];
-    let wire: {
+    const wire: {
       claim: UtsBulkClaim;
       encoded: string;
       bytes: number;
@@ -221,35 +223,6 @@ export async function runUtsBulkImport(
     }
 
     let continueWork = true;
-    // A fence miss is all-or-nothing for the permit. Find the exact accounts once, defer only
-    // them, and let their healthy siblings proceed; otherwise one ambiguous account strands the
-    // rest of its chunk on every tick.
-    if (webAuthorityAdmissionEnabled() && wire.some(item => item.fence)) {
-      const fences = wire
-        .map(item => item.fence)
-        .filter((fence): fence is ImportAuthorityFence => fence !== undefined);
-      if (!(await db.transaction(tx => holdsMatchImportVersions(tx, fences)))) {
-        const failing = new Set<string>();
-        await db.transaction(async tx => {
-          for (const item of wire) {
-            if (item.fence && !(await holdsMatchImportVersions(tx, [item.fence])))
-              failing.add(item.claim.subjectKey);
-          }
-        });
-        for (const item of wire) {
-          if (!failing.has(item.claim.subjectKey)) continue;
-          decisions.push({
-            claim: item.claim,
-            settlement: {
-              status: 'pending',
-              reason: 'authority_work_pending',
-              retryMs: backoff(item.claim),
-            },
-          });
-        }
-        wire = wire.filter(item => !failing.has(item.claim.subjectKey));
-      }
-    }
     let chunkLimit = ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS;
     for (let offset = 0; offset < wire.length;) {
       let end = offset;
@@ -267,17 +240,10 @@ export async function runUtsBulkImport(
       const admissions = chunk.flatMap(item => item.admission ?? []);
       const body = `{"accounts":[${chunk.map(item => item.encoded).join(',')}]}`;
       const delivery = await send(
-        { body, accounts, admissions },
-        async signal => {
-          const granted = await permit(owner, chunkClaims, versions, preparedAt, signal);
-          if (granted === 'fence') return 'fence';
-          return granted;
-        },
+        { body, accounts, admissions, preparedUntil: preparedAt + PREPARED_MAX_AGE_MS },
+        signal => permit(owner, chunkClaims, versions, preparedAt, signal),
         deadline,
-        async () =>
-          !deadline.aborted &&
-          performance.now() - preparedAt < PREPARED_MAX_AGE_MS &&
-          (await checkUtsBulkDispatch(owner, run, chunkClaims, versions))
+        () => recordUtsBulkDispatch(owner, run, chunkClaims, versions, admissions)
       );
       // A fence miss on a multi-account chunk retries it one account at a time, so only the
       // failing account defers. A single-account miss is handled below.
@@ -286,7 +252,10 @@ export async function runUtsBulkImport(
         continue;
       }
       offset = end;
-      if (delivery.kind !== 'not_started' && delivery.kind !== 'fenced') {
+      if (
+        delivery.kind === 'answered' ||
+        (delivery.kind === 'unavailable' && delivery.credentialStarted)
+      ) {
         counts.dispatch_request_count++;
         counts.dispatch_bytes += bytes;
       }
@@ -339,27 +308,15 @@ export async function runUtsBulkImport(
               break;
             case 'refused': {
               const { error } = answer;
-              settlement =
-                error === 'enrollment_not_admitted'
-                  ? admission && claim.attempts >= 3
-                    ? {
-                        status: 'conflict',
-                        reason: `needs_reconciliation:${admission.snapshotDigest}`,
-                      }
-                    : {
-                        status: 'pending',
-                        reason: 'authority_work_pending',
-                        retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
-                      }
-                  : error === 'stale'
-                    ? {
-                        status: 'pending',
-                        reason: error,
-                        retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
-                      }
-                    : error === 'deleted'
-                      ? { status: 'deleted', reason: error }
-                      : { status: 'conflict', reason: error };
+              if (error === 'stale' && admission) settlement = needsReconciliation;
+              else if (error === 'enrollment_not_admitted' || error === 'stale')
+                settlement = {
+                  status: 'pending',
+                  reason: error === 'stale' ? error : 'authority_work_pending',
+                  retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
+                };
+              else if (error === 'deleted') settlement = { status: 'deleted', reason: error };
+              else settlement = { status: 'conflict', reason: error };
               break;
             }
           }
@@ -377,22 +334,30 @@ export async function runUtsBulkImport(
         else if (senderFailed) counts.sender_failure_count++;
         if (invariant) counts.invariant_failure_count++;
         continueWork = false;
-        for (const claim of chunkClaims)
+        const ambiguous =
+          delivery.credentialStarted &&
+          (delivery.reason !== 'http_status' || (delivery.status ?? 0) >= 500);
+        for (const { claim, admission } of chunk)
           decisions.push({
             claim,
-            settlement: {
-              status: 'pending',
-              reason: throttled
-                ? 'throttled'
-                : invariant
-                  ? 'unexpected_reply'
-                  : 'sender_unavailable',
-              retryMs:
-                Math.max(
-                  invariant ? backoff(claim) : Math.min(backoff(claim), MAX_SENDER_BACKOFF_MS),
-                  delivery.retryAfterMs
-                ) + (invariant ? 0 : Math.floor(Math.random() * SENDER_JITTER_MS)),
-            },
+            settlement:
+              ambiguous && admission
+                ? needsReconciliation
+                : {
+                    status: 'pending',
+                    reason: throttled
+                      ? 'throttled'
+                      : invariant
+                        ? 'unexpected_reply'
+                        : 'sender_unavailable',
+                    retryMs:
+                      Math.max(
+                        invariant
+                          ? backoff(claim)
+                          : Math.min(backoff(claim), MAX_SENDER_BACKOFF_MS),
+                        delivery.retryAfterMs
+                      ) + (invariant ? 0 : Math.floor(Math.random() * SENDER_JITTER_MS)),
+                  },
           });
       } else {
         for (const claim of chunkClaims) decisions.push({ claim, settlement: workBudget });

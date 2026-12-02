@@ -4,8 +4,9 @@ import {
   ALLOWED_ADMIN_ADDRESS,
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
+import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { admin_action_audit_logs } from '@kilocode/db/schema';
+import { admin_action_audit_logs, uts_account_import_outbox as outbox } from '@kilocode/db/schema';
 import {
   setAdminAccessSinkForTest,
   type AdminAccessEvent,
@@ -22,7 +23,12 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceToken: jest.fn(async () => 'fixture-web'),
+}));
+
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-operator'),
   utsAccountOperator: {
     importAccount: jest.fn(async () => ({ outcome: 'imported' })),
     checkAccount: jest.fn(async () => ({ exists: true })),
@@ -131,5 +137,87 @@ it('enforces the pinned account, preserves the durable audit, and redacts both t
     setAdminAccessSinkForTest(null);
     setAdminActionSinkForTest(null);
     process.env = previous;
+  }
+});
+
+it('reconciles parked work only through an authenticated operator and reports committed outcomes', async () => {
+  const operator = await insertTestUser({ is_admin: true, is_super_admin: true });
+  const viewer = await insertTestUser({ is_admin: true });
+  const { id: userId } = await insertTestUser();
+  const receipt = {
+    subject: userId,
+    epoch: randomUUID(),
+    sourceVersion: 1_790_000_000_001,
+    snapshotDigest: 'a'.repeat(64),
+    applied: true,
+  };
+  const subject = eq(outbox.user_id, userId);
+  const parked = {
+    status: 'conflict' as const,
+    last_outcome: `dispatch:${receipt.epoch}:${receipt.sourceVersion}:${receipt.snapshotDigest}`,
+    available_at: new Date(0),
+  };
+  const fetch = jest.spyOn(globalThis, 'fetch');
+  try {
+    await db.insert(outbox).values({ ...parked, user_id: userId, subject_key: randomUUID() });
+    await withEnforcedAdminNetwork(async () => {
+      const opts = { headers: ALLOWED_ADMIN_ADDRESS };
+      const admin = await createSessionCallerForUser(viewer.id, opts);
+      const staff = await createSessionCallerForUser(operator.id, opts);
+      const reconcile = () => staff.admin.utsAccount.reconcileBulkImport({ userId });
+      await expect(admin.admin.utsAccount.reconcileBulkImport({ userId })).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      expect(fetch).not.toHaveBeenCalled();
+
+      fetch.mockResolvedValueOnce(Response.json({ error: 'not_found' }, { status: 404 }));
+      await expect(reconcile()).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+      for (const different of [
+        { epoch: randomUUID() },
+        { sourceVersion: receipt.sourceVersion + 1 },
+        { snapshotDigest: 'b'.repeat(64) },
+      ]) {
+        fetch.mockResolvedValueOnce(
+          Response.json({ kind: 'present', receipt: { ...receipt, ...different } })
+        );
+        await expect(reconcile()).resolves.toEqual({ outcome: 'mismatch' });
+      }
+      expect(await db.select().from(outbox).where(subject)).toMatchObject([parked]);
+
+      fetch.mockImplementationOnce(async () => {
+        await db
+          .update(outbox)
+          .set({ last_outcome: 'reconciled_retry', status: 'pending' })
+          .where(subject);
+        return Response.json({ kind: 'present', receipt });
+      });
+      await expect(reconcile()).resolves.toEqual({ outcome: 'changed' });
+      await expect(reconcile()).resolves.toEqual({ outcome: 'not_parked' });
+
+      await db.update(outbox).set(parked).where(subject);
+      fetch.mockResolvedValueOnce(Response.json({ kind: 'present', receipt }));
+      await expect(reconcile()).resolves.toEqual({ outcome: 'completed' });
+      expect(await db.select().from(outbox).where(subject)).toMatchObject([
+        { status: 'completed', last_outcome: 'reconciled', claim_id: null },
+      ]);
+
+      await db
+        .update(outbox)
+        .set({ ...parked, status: 'pending', claim_id: randomUUID(), signaled_during_claim: true })
+        .where(subject);
+      fetch.mockResolvedValueOnce(Response.json({ kind: 'absent' }));
+      await expect(reconcile()).resolves.toEqual({ outcome: 'requeued' });
+      expect(await db.select().from(outbox).where(subject)).toMatchObject([
+        {
+          status: 'pending',
+          last_outcome: 'reconciled_retry',
+          claim_id: null,
+          signaled_during_claim: false,
+        },
+      ]);
+    });
+  } finally {
+    fetch.mockRestore();
+    await db.delete(outbox).where(subject);
   }
 });

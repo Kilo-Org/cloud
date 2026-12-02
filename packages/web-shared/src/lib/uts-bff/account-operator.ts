@@ -1,12 +1,12 @@
 import 'server-only';
 import {
-  AuthorityImportReceiptSchema,
+  AuthorityImportReceiptAnswerSchema,
   createUtsAccountOperator,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_AUTHORITY_IMPORT_RECEIPT_PATH,
   UTS_ENDPOINTS,
   UTS_INTERNAL_AUDIENCE,
-  type AuthorityImportReceipt,
+  type AuthorityImportReceiptAnswer,
 } from '@kilocode/uts-contracts';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { createUtsBulkImportTransport } from './account-import-bulk-transport';
@@ -26,10 +26,7 @@ export const sendUtsBulkImport = createUtsBulkImportTransport({
   mint: request => stsServiceToken('production', request),
 });
 
-/** Read-only receipt read for operator reconciliation. Returns null when UTS has none. */
-export async function readUtsImportReceipt(
-  subject: string
-): Promise<AuthorityImportReceipt | null> {
+export async function readUtsImportReceipt(subject: string): Promise<AuthorityImportReceiptAnswer> {
   const token = await stsServiceToken('production', {
     audience: UTS_INTERNAL_AUDIENCE,
     scope: UTS_ACCOUNT_IMPORT_SCOPE,
@@ -44,13 +41,12 @@ export async function readUtsImportReceipt(
       signal: AbortSignal.timeout(8_000),
     }
   );
-  if (response.status === 404) {
-    await response.body?.cancel();
-    return null;
-  }
   if (response.status !== 200) {
     await response.body?.cancel();
     throw new Error('UTS import receipt unavailable');
   }
-  return AuthorityImportReceiptSchema.parse(await response.json());
+  const answer = AuthorityImportReceiptAnswerSchema.parse(await response.json());
+  if (answer.kind === 'present' && answer.receipt.subject !== subject)
+    throw new Error('UTS import receipt subject mismatch');
+  return answer;
 }

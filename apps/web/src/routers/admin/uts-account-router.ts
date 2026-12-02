@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { AuthorityEnrollmentSubjectSchema } from '@kilocode/uts-contracts';
 import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
 import { setAdminAuditTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
@@ -8,11 +9,12 @@ import {
   loadUtsAccountSnapshot,
 } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { utsAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
+import { reconcileUtsBulkImport } from '@kilocode/web-shared/lib/uts-bff/reconcile-import';
 
 const accountInput = z.strictObject({ userId: z.string().min(1).max(200) });
 
 // The base guard binds operation step-up to the requested account before this role check.
-const canaryProcedure = adminProcedure.use(async ({ ctx, next }) => {
+const accountOperatorProcedure = adminProcedure.use(async ({ ctx, next }) => {
   assertPrivilegedPermission('superadmin', ctx.user);
   return next();
 });
@@ -27,7 +29,7 @@ function requireCanary(userId: string): void {
 }
 
 export const adminUtsAccountRouter = createTRPCRouter({
-  importAccount: canaryProcedure
+  importAccount: accountOperatorProcedure
     .meta({ adminAudit: { kind: 'declarative', action: 'user.uts_account.import' } })
     .input(accountInput)
     .mutation(async ({ input }) => {
@@ -75,7 +77,7 @@ export const adminUtsAccountRouter = createTRPCRouter({
           });
       }
     }),
-  checkAccount: canaryProcedure
+  checkAccount: accountOperatorProcedure
     .meta({
       adminAudit: {
         kind: 'exempt',
@@ -91,6 +93,20 @@ export const adminUtsAccountRouter = createTRPCRouter({
         throw new TRPCError({
           code: 'SERVICE_UNAVAILABLE',
           message: 'UTS did not confirm account existence.',
+        });
+      }
+      return result;
+    }),
+  reconcileBulkImport: accountOperatorProcedure
+    .meta({ adminAudit: { kind: 'declarative', action: 'user.uts_account.reconcile_bulk_import' } })
+    .input(z.strictObject({ userId: AuthorityEnrollmentSubjectSchema }))
+    .mutation(async ({ input }) => {
+      setAdminAuditTarget({ type: 'user', id: input.userId });
+      const result = await reconcileUtsBulkImport(input.userId);
+      if (result.outcome === 'unavailable') {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'UTS receipt unavailable; the bulk import was not changed.',
         });
       }
       return result;

@@ -1467,6 +1467,7 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.users.addNote': 'kilo_user_id',
   'admin.users.deleteNote': 'note_id',
   'admin.utsAccount.importAccount': 'userId',
+  'admin.utsAccount.reconcileBulkImport': 'userId',
   'admin.internalBotUsers.create': 'organizationId',
   'admin.salesDemo.reset': 'organizationId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',

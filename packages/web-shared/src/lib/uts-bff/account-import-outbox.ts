@@ -1,6 +1,6 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, exists, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, not, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   uts_account_import_drain_state as drainState,
@@ -21,6 +21,17 @@ const leaseWindow = sql`interval '75 seconds'`;
 export const UTS_IMPORT_SPACING_MS = 100;
 
 const signals = sql`${refused} OR (${pending} AND ${outbox.claim_id} IS NOT NULL)`;
+
+// A dispatch reference lives only on the private outbox row; it is never an outcome label.
+export const hasUtsBulkDispatch = sql`COALESCE(${outbox.last_outcome} LIKE 'dispatch:%', false)`;
+
+export function encodeUtsBulkDispatch(ref: {
+  epoch: string;
+  sourceVersion: number;
+  snapshotDigest: string | null;
+}): string {
+  return `dispatch:${ref.epoch}:${ref.sourceVersion}:${ref.snapshotDigest}`;
+}
 
 /** An authenticated source signal. It never replaces or invalidates an active claim. */
 export async function enqueueUtsAccountImport(
@@ -174,6 +185,7 @@ export async function claimUtsImport(
           .where(
             and(
               pending,
+              not(hasUtsBulkDispatch),
               scopeFilter(scope),
               sql`${outbox.available_at} <= ${clock}`,
               exists(
@@ -203,7 +215,7 @@ type Status = typeof outbox.$inferSelect.status;
 type RemoteRefusal = Extract<AccountImportAnswer, { outcome: 'refused' }>['error'];
 export type UtsImportConflict =
   | Exclude<RemoteRefusal, 'stale' | 'deleted'>
-  | `needs_reconciliation:${string}`;
+  | 'needs_reconciliation';
 export type UtsImportSettlement =
   | { status: 'completed'; reason: 'imported' | 'already_imported'; sourceVersion?: number }
   | { status: 'deleted'; reason: 'deleted' | 'account_missing' | 'account_deleted' }

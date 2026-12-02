@@ -329,9 +329,9 @@ it('requires a scoped Web signature, current mailbox/heartbeat qualification and
   expect(await present([item])).toEqual([]);
 });
 
-it('serves an import receipt to the Web caller only', async () => {
-  const item = snapshot();
-  await admitted([item]);
+it('serves a full-width import receipt to Web and distinguishes a missing record from a disabled route', async () => {
+  const item = { ...snapshot(), source_version: 1_790_000_000_001 };
+  const [enrolled] = await admitted([item]);
   const body = JSON.stringify({ subject: item.app_user_id });
   const receiptDeps = {
     ...deps,
@@ -354,20 +354,31 @@ it('serves an import receipt to the Web caller only', async () => {
     )
   ).toMatchObject({
     status: 200,
-    body: { subject: item.app_user_id, applied: false },
+    body: {
+      kind: 'present',
+      receipt: {
+        subject: item.app_user_id,
+        epoch,
+        sourceVersion: item.source_version,
+        snapshotDigest: enrolled.enrollment.snapshotDigest,
+        applied: false,
+      },
+    },
   });
+  const missing = JSON.stringify({ subject: randomUUID() });
   expect(
-    (
-      await route(
-        await signedBody(
-          UTS_AUTHORITY_IMPORT_RECEIPT_PATH,
-          JSON.stringify({ subject: randomUUID() }),
-          UTS_ACCOUNT_IMPORT_SCOPE
-        ),
-        receiptDeps
-      )
-    ).status
-  ).toBe(404);
+    await route(
+      await signedBody(UTS_AUTHORITY_IMPORT_RECEIPT_PATH, missing, UTS_ACCOUNT_IMPORT_SCOPE),
+      receiptDeps
+    )
+  ).toMatchObject({ status: 200, body: { kind: 'absent' } });
+  expect(
+    await handleInternalRequest(
+      await signedBody(UTS_AUTHORITY_IMPORT_RECEIPT_PATH, missing, UTS_ACCOUNT_IMPORT_SCOPE),
+      UTS_AUTHORITY_IMPORT_RECEIPT_PATH,
+      deps
+    )
+  ).toBeNull();
 });
 
 it('refuses an unadmitted single import while Gate 3 is on', async () => {

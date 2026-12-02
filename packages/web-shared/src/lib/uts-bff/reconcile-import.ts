@@ -1,47 +1,48 @@
 import 'server-only';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { uts_account_import_outbox as outbox } from '@kilocode/db/schema';
-import type { AuthorityImportReceipt } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { readUtsImportReceipt } from './account-operator';
+import { encodeUtsBulkDispatch, hasUtsBulkDispatch } from './account-import-outbox';
 
-export type ReceiptDecision = 'completed' | 'retry' | 'mismatch';
+export async function reconcileUtsBulkImport(subject: string) {
+  // A crashed sender leaves the marker on a pending row. Wait out its claim window in either
+  // case so an in-flight credential POST has already used or expired its shorter reservation.
+  const parked = and(
+    eq(outbox.user_id, subject),
+    hasUtsBulkDispatch,
+    sql`${outbox.available_at} <= clock_timestamp()`
+  );
+  const [row] = await db
+    .select({ key: outbox.subject_key, record: outbox.last_outcome, attempts: outbox.attempts })
+    .from(outbox)
+    .where(parked);
+  if (!row?.record) return { outcome: 'not_parked' } as const;
 
-/**
- * Settle only from a receipt that proves this exact snapshot import committed. An absent
- * receipt is retry-eligible; a different digest is never accepted.
- */
-export function decideReceipt(
-  receipt: Pick<AuthorityImportReceipt, 'applied' | 'snapshotDigest'> | null,
-  expectedDigest: string
-): ReceiptDecision {
-  if (receipt === null || !receipt.applied) return 'retry';
-  return receipt.snapshotDigest === expectedDigest ? 'completed' : 'mismatch';
-}
+  const answer = await readUtsImportReceipt(subject).catch(() => null);
+  if (answer === null) return { outcome: 'unavailable' } as const;
+  const receipt = answer.kind === 'present' ? answer.receipt : null;
+  if (receipt?.applied && encodeUtsBulkDispatch(receipt) !== row.record) {
+    return { outcome: 'mismatch' } as const;
+  }
 
-/** Apply the decision to the parked row; a mismatch stays parked for an operator. */
-export async function settleReconciledImport(
-  subject: string,
-  expectedDigest: string,
-  receipt: AuthorityImportReceipt | null
-): Promise<ReceiptDecision> {
-  const decision = decideReceipt(receipt, expectedDigest);
-  if (decision === 'mismatch') return decision;
-  await db
+  const outcome = receipt?.applied ? 'completed' : 'requeued';
+  const { rowCount } = await db
     .update(outbox)
-    .set(
-      decision === 'completed'
-        ? { status: 'completed', last_outcome: 'reconciled' }
-        : {
-            status: 'pending',
-            available_at: sql`clock_timestamp()`,
-            last_outcome: 'reconciled_retry',
-          }
-    )
+    .set({
+      status: outcome === 'completed' ? 'completed' : 'pending',
+      last_outcome: outcome === 'completed' ? 'reconciled' : 'reconciled_retry',
+      available_at: sql`clock_timestamp()`,
+      claim_id: null,
+      signaled_during_claim: false,
+    })
     .where(
       and(
-        eq(outbox.user_id, subject),
-        inArray(outbox.last_outcome, [`needs_reconciliation:${expectedDigest}`])
+        parked,
+        eq(outbox.subject_key, row.key),
+        eq(outbox.last_outcome, row.record),
+        eq(outbox.attempts, row.attempts)
       )
     );
-  return decision;
+  return { outcome: rowCount === 1 ? outcome : ('changed' as const) };
 }

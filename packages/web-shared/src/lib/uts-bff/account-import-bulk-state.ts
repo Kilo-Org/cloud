@@ -1,6 +1,6 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, exists, gte, inArray, lt, sql } from 'drizzle-orm';
+import { and, eq, exists, gte, inArray, lt, not, sql } from 'drizzle-orm';
 import { ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS } from '@kilocode/uts-contracts';
 import {
   uts_account_import_bulk_activation as activation,
@@ -11,7 +11,13 @@ import {
 } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { UtsBulkImportRun } from './account-import-config';
-import { reconcileUtsImport, type UtsImportSettlement } from './account-import-outbox';
+import {
+  encodeUtsBulkDispatch,
+  hasUtsBulkDispatch,
+  reconcileUtsImport,
+  type UtsImportSettlement,
+} from './account-import-outbox';
+import type { UtsBulkAdmission } from './account-import-bulk-transport';
 import {
   holdsMatchImportVersions,
   type ImportAuthorityFence,
@@ -241,6 +247,7 @@ export async function claimUtsBulkAccounts(
       .where(
         and(
           pending,
+          not(hasUtsBulkDispatch),
           sql`${outbox.available_at} <= statement_timestamp()`,
           owner.lowerId === null ? undefined : gte(outbox.user_id, owner.lowerId),
           owner.upperId === null ? undefined : lt(outbox.user_id, owner.upperId)
@@ -324,6 +331,7 @@ export async function reserveUtsBulkDispatch(
         !(await holdsMatchImportVersions(tx, authorityVersions)))
     )
       return { kind: 'fence' };
+    if (!(await lockUtsBulkRun(tx, run))) return { kind: 'stopped' };
     const [ready] = await tx
       .select({
         wait: sql<number>`GREATEST(0, CEIL(EXTRACT(epoch FROM
@@ -340,20 +348,29 @@ export async function reserveUtsBulkDispatch(
         next_dispatch_at: sql`${clock} + (${claims.length}::float8 / ${run.rate}) * interval '1 second'`,
       })
       .where(eq(pacing.singleton, true));
-    if (!(await lockUtsBulkRun(tx, run))) return { kind: 'stopped' };
     return { kind: 'granted' };
   });
 }
 
-/** The same checks as a grant, without pacing or a dispatch charge. */
-export async function checkUtsBulkDispatch(
+/** Confirm the fences and save the exact snapshot before the credential POST. */
+export async function recordUtsBulkDispatch(
   owner: UtsBulkOwner,
   run: UtsBulkRunFence,
   claims: readonly UtsBulkClaim[],
-  authorityVersions: readonly (ImportAuthorityFence | undefined)[] | undefined
+  authorityVersions: readonly (ImportAuthorityFence | undefined)[],
+  admissions: readonly UtsBulkAdmission[]
 ): Promise<boolean> {
   return db.transaction(async tx => {
-    if (!(await lockUtsBulkOwner(tx, owner)) || !(await lockUtsBulkRun(tx, run))) return false;
+    if (!(await lockUtsBulkOwner(tx, owner))) return false;
+    if (
+      webAuthorityAdmissionEnabled() &&
+      (!authorityVersions.every(
+        (item, index): item is ImportAuthorityFence => item?.subject === claims[index].userId
+      ) ||
+        !(await holdsMatchImportVersions(tx, authorityVersions)))
+    )
+      return false;
+    if (!(await lockUtsBulkRun(tx, run))) return false;
     const expected = sql.join(
       claims.map(
         claim => sql`(
@@ -362,26 +379,28 @@ export async function checkUtsBulkDispatch(
       ),
       sql`, `
     );
-    const {
-      rows: [{ count }],
-    } = await tx.execute<{ count: number }>(sql`
-      SELECT count(*)::integer AS count
+    const { rows } = await tx.execute(sql`
+      SELECT q.subject_key
       FROM (VALUES ${expected}) AS expected(subject_key, user_id, claim_id, attempts)
       JOIN ${outbox} AS q USING (subject_key, user_id, claim_id, attempts)
       WHERE q.status = 'pending' AND q.available_at > ${clock}
         ${owner.lowerId === null ? sql.empty() : sql`AND q.user_id >= ${owner.lowerId}`}
         ${owner.upperId === null ? sql.empty() : sql`AND q.user_id < ${owner.upperId}`}
+      ORDER BY q.subject_key FOR NO KEY UPDATE OF q SKIP LOCKED
     `);
-    if (count !== claims.length) return false;
-    return (
-      !webAuthorityAdmissionEnabled() ||
-      (authorityVersions !== undefined &&
-        authorityVersions.length === claims.length &&
-        authorityVersions.every(
-          (item, index): item is ImportAuthorityFence => item?.subject === claims[index].userId
-        ) &&
-        (await holdsMatchImportVersions(tx, authorityVersions)))
-    );
+    if (rows.length !== claims.length) return false;
+    if (admissions.length > 0) {
+      const references = sql.join(
+        admissions.map(ref => sql`(${ref.subject}::text, ${encodeUtsBulkDispatch(ref)}::text)`),
+        sql`, `
+      );
+      await tx.execute(sql`
+        UPDATE ${outbox} AS q SET last_outcome = refs.dispatch
+        FROM (VALUES ${references}) AS refs(subject, dispatch)
+        WHERE q.user_id = refs.subject
+      `);
+    }
+    return true;
   });
 }
 
@@ -437,12 +456,13 @@ export async function settleUtsBulkAccounts(
       UPDATE ${outbox} AS q SET
         status = CASE WHEN changes.status = 'refused' AND q.signaled_during_claim THEN 'pending' ELSE changes.status END,
         user_id = CASE WHEN changes.status = 'deleted' THEN NULL ELSE q.user_id END,
-        available_at = ${clock} + changes.retry_ms * interval '1 millisecond',
+        available_at = CASE WHEN changes.reason = 'needs_reconciliation' THEN q.available_at
+          ELSE ${clock} + changes.retry_ms * interval '1 millisecond' END,
         claim_id = NULL,
         signaled_during_claim = false,
         attempts = CASE WHEN changes.status = 'refused' AND q.signaled_during_claim THEN 0 ELSE q.attempts END,
         enqueued_at = CASE WHEN changes.status = 'refused' AND q.signaled_during_claim THEN ${clock} ELSE q.enqueued_at END,
-        last_outcome = changes.reason
+        last_outcome = CASE WHEN changes.reason = 'needs_reconciliation' THEN q.last_outcome ELSE changes.reason END
       FROM (VALUES ${values}) AS changes(subject_key, user_id, claim_id, attempts, status, reason, retry_ms)
       WHERE q.subject_key = changes.subject_key AND q.user_id = changes.user_id
         AND q.claim_id = changes.claim_id AND q.attempts = changes.attempts

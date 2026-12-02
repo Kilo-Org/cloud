@@ -283,10 +283,12 @@ export type AdminAccessEventInput = AdminAccessEventEnvelope & {
 
 export type PrivilegedAccessEventInput = AdminAccessEventEnvelope & PrivilegedAccessArm;
 
-/** Canary telemetry carries no raw actor email or IP. */
+/** UTS account operation telemetry carries no raw actor email or IP. */
 export function redactUtsCanaryActor(trpcPath: string | null | undefined): boolean {
   return (
-    trpcPath === 'admin.utsAccount.importAccount' || trpcPath === 'admin.utsAccount.checkAccount'
+    trpcPath === 'admin.utsAccount.importAccount' ||
+    trpcPath === 'admin.utsAccount.checkAccount' ||
+    trpcPath === 'admin.utsAccount.reconcileBulkImport'
   );
 }
 

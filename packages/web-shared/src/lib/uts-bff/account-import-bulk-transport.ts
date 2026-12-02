@@ -20,6 +20,7 @@ export type UtsBulkDelivery =
   | { kind: 'answered'; answer: AccountImportBatchAnswer; retryAfterMs: number }
   | {
       kind: 'unavailable';
+      credentialStarted: boolean;
       reason:
         | 'mint_failed'
         | 'http_status'
@@ -43,6 +44,7 @@ export type UtsBulkSend = (
     body: string;
     accounts: ReadonlyArray<{ app_user_id: string }>;
     admissions?: readonly UtsBulkAdmission[];
+    preparedUntil: number;
   },
   beforeStart: (deadline: AbortSignal) => Promise<number | null | 'fence'>,
   deadline: AbortSignal,
@@ -99,7 +101,7 @@ export function createUtsBulkImportTransport({
 }): UtsBulkSend {
   const url = new URL(UTS_ACCOUNT_IMPORT_BATCH_PATH, issuer);
   const admissionUrl = new URL(UTS_AUTHORITY_IMPORT_ADMISSION_PATH, issuer);
-  return async ({ body, accounts, admissions }, beforeStart, budget, confirm) => {
+  return async ({ body, accounts, admissions, preparedUntil }, beforeStart, budget, confirm) => {
     if (
       accounts.length === 0 ||
       accounts.length > ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS ||
@@ -124,7 +126,13 @@ export function createUtsBulkImportTransport({
       if (result === null || mintDeadline.aborted) return { kind: 'not_started' };
       token = result;
     } catch {
-      return { kind: 'unavailable', reason: 'mint_failed', status: null, retryAfterMs: 0 };
+      return {
+        kind: 'unavailable',
+        credentialStarted: false,
+        reason: 'mint_failed',
+        status: null,
+        retryAfterMs: 0,
+      };
     } finally {
       mintDeadline.removeEventListener('abort', onAbort);
     }
@@ -152,7 +160,13 @@ export function createUtsBulkImportTransport({
         const delay = retryAfterMs(response.headers.get('Retry-After'));
         if (status !== 200) {
           void response.body?.cancel().catch(() => undefined);
-          return { kind: 'unavailable', reason: 'http_status', status, retryAfterMs: delay };
+          return {
+            kind: 'unavailable',
+            credentialStarted: false,
+            reason: 'http_status',
+            status,
+            retryAfterMs: delay,
+          };
         }
         const receipt = AuthorityImportAdmissionAnswerSchema.safeParse(
           await readReply(response)
@@ -169,7 +183,13 @@ export function createUtsBulkImportTransport({
             );
           })
         ) {
-          return { kind: 'unavailable', reason: 'invalid_receipt', status, retryAfterMs: delay };
+          return {
+            kind: 'unavailable',
+            credentialStarted: false,
+            reason: 'invalid_receipt',
+            status,
+            retryAfterMs: delay,
+          };
         }
       } catch (error) {
         const reason =
@@ -178,13 +198,20 @@ export function createUtsBulkImportTransport({
             : budget.aborted && signal.reason === budget.reason
               ? 'work_budget'
               : 'http_timeout';
-        return { kind: 'unavailable', reason, status: null, retryAfterMs: 0 };
+        return {
+          kind: 'unavailable',
+          credentialStarted: false,
+          reason,
+          status: null,
+          retryAfterMs: 0,
+        };
       }
     }
 
     // Gate exceptions deliberately propagate (they are database failures, not receiver errors).
     // A stop or ownership change can commit while the admission response is in flight. Recheck
     // everything that does not charge the pacing budget immediately before the credential POST.
+    if (budget.aborted || performance.now() >= preparedUntil) return { kind: 'not_started' };
     if (confirm && !(await confirm())) return { kind: 'fenced' };
     const request = {
       method: 'POST',
@@ -198,16 +225,29 @@ export function createUtsBulkImportTransport({
     let status: number | null = null;
     let delay = 0;
     try {
+      if (signal.aborted || performance.now() >= preparedUntil) return { kind: 'not_started' };
       const response = await fetchImpl(url, { ...request, signal });
       status = response.status;
       delay = retryAfterMs(response.headers.get('Retry-After'));
       if (status === 200) {
         const answer = validateAccountImportBatchAnswer(accounts, await readReply(response));
         if (answer !== undefined) return { kind: 'answered', answer, retryAfterMs: delay };
-        return { kind: 'unavailable', reason: 'invalid_receipt', status, retryAfterMs: delay };
+        return {
+          kind: 'unavailable',
+          credentialStarted: true,
+          reason: 'invalid_receipt',
+          status,
+          retryAfterMs: delay,
+        };
       }
       void response.body?.cancel().catch(() => undefined);
-      return { kind: 'unavailable', reason: 'http_status', status, retryAfterMs: delay };
+      return {
+        kind: 'unavailable',
+        credentialStarted: true,
+        reason: 'http_status',
+        status,
+        retryAfterMs: delay,
+      };
     } catch (error) {
       const reason =
         !signal.aborted || error !== signal.reason
@@ -215,7 +255,7 @@ export function createUtsBulkImportTransport({
           : budget.aborted && signal.reason === budget.reason
             ? 'work_budget'
             : 'http_timeout';
-      return { kind: 'unavailable', reason, status, retryAfterMs: delay };
+      return { kind: 'unavailable', credentialStarted: true, reason, status, retryAfterMs: delay };
     }
   };
 }

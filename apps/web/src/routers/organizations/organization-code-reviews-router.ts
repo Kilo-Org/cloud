@@ -719,15 +719,23 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           }
         }
 
+        const authorizesScope =
+          input.repositorySelectionMode !== undefined ||
+          input.selectedRepositoryIds !== undefined ||
+          input.manuallyAddedRepositories !== undefined;
         await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
-          workGrantConsent: reviewWorkGrantConsent(
-            ctx,
-            { type: 'org', id: input.organizationId },
-            platform
-          ),
+          workGrantConsent: authorizesScope
+            ? reviewWorkGrantConsent(
+                ctx,
+                { type: 'org', id: input.organizationId },
+                platform,
+                'scope'
+              )
+            : undefined,
+          preserveCodeReviewRepositorySelection: !authorizesScope,
           config: {
             review_style: input.reviewStyle,
             focus_areas: input.focusAreas,
@@ -756,6 +764,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
         let webhookSyncResult = null;
         if (
           platform === PLATFORM.GITLAB &&
+          authorizesScope &&
           input.autoConfigureWebhooks !== false &&
           repositorySelectionMode === 'selected'
         ) {
@@ -1075,15 +1084,23 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           );
         }
 
+        const authorizesScope =
+          patchesSelection ||
+          input.repositorySelectionMode !== undefined ||
+          input.manuallyAddedRepositories !== undefined;
         await upsertAgentConfig({
           organizationId: input.organizationId,
           agentType: 'code_review',
           platform,
-          workGrantConsent: reviewWorkGrantConsent(
-            ctx,
-            { type: 'org', id: input.organizationId },
-            platform
-          ),
+          workGrantConsent: authorizesScope
+            ? reviewWorkGrantConsent(
+                ctx,
+                { type: 'org', id: input.organizationId },
+                platform,
+                'scope'
+              )
+            : undefined,
+          preserveCodeReviewRepositorySelection: !authorizesScope,
           config: {
             review_style: merged.reviewStyle ?? 'balanced',
             focus_areas: merged.focusAreas ?? [],
@@ -1316,7 +1333,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             'code_review',
             platform,
             true,
-            reviewWorkGrantConsent(ctx, owner, platform)
+            reviewWorkGrantConsent(ctx, owner, platform, 'enable')
           );
           didChange = config.is_enabled !== true;
         } else if (platform === PLATFORM.BITBUCKET) {
@@ -1340,7 +1357,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             isEnabled: input.isEnabled,
             createdBy: ctx.user.id,
             workGrantConsent: input.isEnabled
-              ? reviewWorkGrantConsent(ctx, owner, platform)
+              ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
               : undefined,
           });
           // Re-toggling to the same value is a no-op and must not be audited.

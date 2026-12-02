@@ -1,4 +1,8 @@
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
 import {
   organizationWorkflowGitHubConnectionSql,
@@ -270,8 +274,11 @@ export async function getIntegrationForOrganization(
  * that is the organization's real installation, so a Security Agent operation
  * serves the same installation its entry gate reports.
  */
-export async function getPrimaryGitHubIntegrationForOrganization(organizationId: string) {
-  const [integration] = await db
+export async function getPrimaryGitHubIntegrationForOrganization(
+  organizationId: string,
+  connection: DrizzleConnection = db
+) {
+  const [integration] = await connection
     .select()
     .from(platform_integrations)
     .where(
@@ -1135,10 +1142,11 @@ export function personalGitHubIntegrationOrder() {
 export async function getIntegrationForOwner(
   owner: Owner,
   platform: string,
-  status?: IntegrationStatus
+  status?: IntegrationStatus,
+  connection: DrizzleConnection = db
 ) {
   if (owner.type === 'org' && platform === PLATFORM.GITHUB) {
-    return getPrimaryGitHubIntegrationForOrganization(owner.id);
+    return getPrimaryGitHubIntegrationForOrganization(owner.id, connection);
   }
   const ownershipCondition = ownerCondition(owner);
 
@@ -1149,7 +1157,7 @@ export async function getIntegrationForOwner(
     conditions.push(eq(platform_integrations.integration_status, status));
   }
 
-  const [integration] = await db
+  const [integration] = await connection
     .select()
     .from(platform_integrations)
     .where(and(...conditions))

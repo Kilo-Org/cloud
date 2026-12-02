@@ -2061,64 +2061,19 @@ async function pruneStaleReposFromConfig(
   );
   if (staleIds.size === 0) return;
 
-  const rows = await db
-    .select({
-      id: agent_configs.id,
-      config: agent_configs.config,
-      is_enabled: agent_configs.is_enabled,
-    })
-    .from(agent_configs)
-    .where(
-      and(
-        eq(agent_configs.agent_type, 'security_scan'),
-        eq(agent_configs.platform, 'github'),
-        ownerFilter(owner)
-      )
-    )
-    .limit(1);
-
-  if (rows.length === 0) return;
-
-  const parsed = securityAgentConfigSchema.partial().safeParse(rows[0].config);
-  if (!parsed.success) {
-    console.warn('Invalid security agent config, skipping prune', { error: parsed.error.message });
-    return;
-  }
-  const config = parsed.data;
-  if (
-    config.repository_selection_mode !== 'selected' ||
-    !config.selected_repository_ids ||
-    config.selected_repository_ids.length === 0
-  ) {
-    return;
-  }
-
-  const prunedIds = config.selected_repository_ids.filter(id => !staleIds.has(id));
-  if (prunedIds.length === config.selected_repository_ids.length) return;
-
-  const updatedConfig = { ...config, selected_repository_ids: prunedIds };
-  await db
-    .update(agent_configs)
-    .set({ config: updatedConfig, updated_at: sql`now()` })
-    .where(eq(agent_configs.id, rows[0].id));
-
-  console.warn(
-    `Pruned ${config.selected_repository_ids.length - prunedIds.length} stale repo(s) from config`
-  );
+  await pruneSelectedRepos(db, owner, id => !staleIds.has(id));
 }
 
-/** Remove selected_repository_ids that are no longer accessible via the GitHub installation.
- *  Unlike pruneStaleReposFromConfig (which prunes by repo name after sync), this handles
- *  repos that silently vanished from the installation and were never synced at all. */
-async function pruneMissingSelectedRepos(
+async function pruneSelectedRepos(
   db: WorkerDb,
   owner: SecurityReviewOwner,
-  accessibleRepoIds: Set<number>
+  keep: (id: number) => boolean
 ): Promise<void> {
   const rows = await db
     .select({
       id: agent_configs.id,
       config: agent_configs.config,
+      revision: agent_configs.config_revision,
     })
     .from(agent_configs)
     .where(
@@ -2144,17 +2099,21 @@ async function pruneMissingSelectedRepos(
     return;
   }
 
-  const prunedIds = config.selected_repository_ids.filter(id => accessibleRepoIds.has(id));
+  const prunedIds = config.selected_repository_ids.filter(keep);
   if (prunedIds.length === config.selected_repository_ids.length) return;
 
   const removedCount = config.selected_repository_ids.length - prunedIds.length;
-  const updatedConfig = { ...config, selected_repository_ids: prunedIds };
-  await db
+  const { rowCount } = await db
     .update(agent_configs)
-    .set({ config: updatedConfig, updated_at: sql`now()` })
-    .where(eq(agent_configs.id, rows[0].id));
-
-  console.warn(`Pruned ${removedCount} inaccessible repo ID(s) from config`);
+    .set({
+      config: sql`jsonb_set(${agent_configs.config}, '{selected_repository_ids}', ${JSON.stringify(prunedIds)}::jsonb)`,
+      config_revision: sql`${agent_configs.config_revision} + 1`,
+      updated_at: sql`now()`,
+    })
+    .where(
+      and(eq(agent_configs.id, rows[0].id), eq(agent_configs.config_revision, rows[0].revision))
+    );
+  if (rowCount) console.warn(`Pruned ${removedCount} inaccessible repo ID(s) from config`);
 }
 
 export function selectRepositoriesForSync(
@@ -2585,7 +2544,7 @@ export async function syncOwner(params: {
   if (config.missingSelectedRepoCount > 0) {
     try {
       const accessibleRepoIds = new Set(config.repoNameToId.values());
-      await pruneMissingSelectedRepos(database, owner, accessibleRepoIds);
+      await pruneSelectedRepos(database, owner, id => accessibleRepoIds.has(id));
     } catch (error) {
       console.error('Failed to prune missing selected repos from config', {
         error: error instanceof Error ? error.message : String(error),

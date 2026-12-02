@@ -286,7 +286,8 @@ function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
 
 export async function readBrowserAuthority(
   cookieHeader: string | null,
-  secure: boolean
+  secure: boolean,
+  connection: DrizzleConnection = db
 ): Promise<BrowserAuthorityRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
@@ -295,7 +296,7 @@ export async function readBrowserAuthority(
   if (bindings.size === 0) return { kind: credentials.size > 0 ? 'unavailable' : 'unbound' };
 
   try {
-    const authorities = await db
+    const authorities = await connection
       .select()
       .from(web_browser_authorities)
       .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]))

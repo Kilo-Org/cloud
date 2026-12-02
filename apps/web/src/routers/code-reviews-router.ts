@@ -364,12 +364,19 @@ export const personalReviewAgentRouter = createTRPCRouter({
           thinking_effort: override.thinkingEffort ?? null,
         }));
 
+        const authorizesScope =
+          input.repositorySelectionMode !== undefined ||
+          input.selectedRepositoryIds !== undefined ||
+          input.manuallyAddedRepositories !== undefined;
         // Save the agent config
         await upsertAgentConfigForOwner({
           owner,
           agentType: 'code_review',
           platform,
-          workGrantConsent: reviewWorkGrantConsent(ctx, owner, platform),
+          workGrantConsent: authorizesScope
+            ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
+            : undefined,
+          preserveCodeReviewRepositorySelection: !authorizesScope,
           config: {
             review_style: input.reviewStyle,
             focus_areas: input.focusAreas,
@@ -395,6 +402,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
         let webhookSyncResult = null;
         if (
           platform === PLATFORM.GITLAB &&
+          authorizesScope &&
           input.autoConfigureWebhooks !== false &&
           repositorySelectionMode === 'selected'
         ) {
@@ -600,11 +608,20 @@ export const personalReviewAgentRouter = createTRPCRouter({
           thinking_effort: override.thinkingEffort ?? null,
         }));
 
+        const authorizesScope =
+          input.repositorySelectionMode !== undefined ||
+          input.selectedRepositoryIds !== undefined ||
+          input.selectedRepositoryDelta !== undefined ||
+          input.manuallyAddedRepositories !== undefined;
+
         await upsertAgentConfigForOwner({
           owner,
           agentType: 'code_review',
           platform,
-          workGrantConsent: reviewWorkGrantConsent(ctx, owner, platform),
+          workGrantConsent: authorizesScope
+            ? reviewWorkGrantConsent(ctx, owner, platform, 'scope')
+            : undefined,
+          preserveCodeReviewRepositorySelection: !authorizesScope,
           config: {
             review_style: merged.reviewStyle ?? 'balanced',
             focus_areas: merged.focusAreas ?? [],
@@ -748,7 +765,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           isEnabled: input.isEnabled,
           createdBy: ctx.user.id,
           workGrantConsent: input.isEnabled
-            ? reviewWorkGrantConsent(ctx, owner, platform)
+            ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
             : undefined,
         });
         await clearCodeReviewActionRequiredState({ owner, platform });

@@ -5674,9 +5674,11 @@ export const work_grant_root_retirements = pgTable(
   {
     grant_id: uuid().primaryKey(),
     target: text().notNull(),
+    authorizer_id: text(),
+    due_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   },
-  table => [index('idx_work_grant_root_retirements_created').on(table.created_at, table.grant_id)]
+  table => [index('idx_work_grant_root_retirements_due').on(table.due_at, table.grant_id)]
 );
 
 // Per-organization dismissals of adoption recommendations. The recommendation

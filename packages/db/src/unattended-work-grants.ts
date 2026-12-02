@@ -6,13 +6,15 @@ import { agent_configs, work_grant_root_retirements } from './schema';
 export const workGrantRuntimeKeys = {
   active: 'uts_work_grants',
   integrations: 'uts_work_grant_integrations',
+  authorizers: 'uts_work_grant_authorizers',
   removed: 'uts_work_grant_removed_repository_ids',
 } as const;
 
-const { active, integrations, removed } = workGrantRuntimeKeys;
+const { active, integrations, removed, authorizers } = workGrantRuntimeKeys;
 export const workGrantRuntimeSchema = z.object({
   [active]: z.record(z.string(), z.uuid()).default({}),
   [integrations]: z.record(z.string(), z.uuid()).default({}),
+  [authorizers]: z.record(z.string(), z.string()).default({}),
   [removed]: z.record(z.string(), z.array(z.string())).default({}),
 });
 
@@ -23,8 +25,21 @@ type WorkGrantTransaction = Pick<
 
 export type WorkGrantRetirement = Pick<
   typeof work_grant_root_retirements.$inferInsert,
-  'grant_id' | 'target'
+  'grant_id' | 'target' | 'authorizer_id'
 >;
+
+export function retireWorkGrant(
+  state: z.output<typeof workGrantRuntimeSchema>,
+  target: string,
+  grantId: string
+): WorkGrantRetirement {
+  const authorizerId = state[authorizers][target];
+  delete state[active][target];
+  delete state[integrations][target];
+  delete state[removed][target];
+  delete state[authorizers][target];
+  return { grant_id: grantId, target, authorizer_id: authorizerId };
+}
 
 export async function insertWorkGrantRetirements(
   tx: Pick<WorkGrantTransaction, 'insert'>,
@@ -77,10 +92,7 @@ export async function fenceInstallationWorkGrants(
           ...new Set([...(state[removed][target] ?? []), ...removedRepositories]),
         ];
       } else {
-        retirements.push({ grant_id: grantId, target });
-        delete state[active][target];
-        delete state[integrations][target];
-        delete state[removed][target];
+        retirements.push(retireWorkGrant(state, target, grantId));
       }
     }
     await tx

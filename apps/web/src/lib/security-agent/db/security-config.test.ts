@@ -129,7 +129,7 @@ it('retires old authority before sending revoke, retries failure, and enrolls a 
     isEnabled: true,
     createdBy: user.id,
     expectedRevision: null,
-    workGrant: { enroll: async () => firstGrant, integration },
+    workGrant: { enroll: async () => ({ id: firstGrant, authorizer: user.id }), integration },
   });
   const row = await read();
   const target = `security-config:${row.id}`;
@@ -166,14 +166,16 @@ it('retires old authority before sending revoke, retries failure, and enrolls a 
     return new Response(null, { status: published ? 204 : 503 });
   });
   try {
-    await expect(setSecurityAgentEnabled(owner(), false)).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-    });
+    await expect(setSecurityAgentEnabled(owner(), false)).resolves.toBeUndefined();
     expect(await readEnabled()).toBe(false);
     expect(await retirementQuery).toEqual([
       expect.objectContaining({ grant_id: firstGrant, target }),
     ]);
     published = true;
+    await db
+      .update(work_grant_root_retirements)
+      .set({ due_at: sql`now()` })
+      .where(eq(work_grant_root_retirements.grant_id, firstGrant));
     await expect(drainPendingWorkGrantRevocations()).resolves.toEqual({
       pendingGrants: 1,
       failedGrants: 0,
@@ -194,7 +196,7 @@ it('retires old authority before sending revoke, retries failure, and enrolls a 
         integration,
         enroll: async id => {
           expect(id).toBe(target);
-          return secondGrant;
+          return { id: secondGrant, authorizer: user.id };
         },
       },
     });
@@ -202,8 +204,71 @@ it('retires old authority before sending revoke, retries failure, and enrolls a 
       previous_state: 'preserved',
       uts_work_grants: { [target]: secondGrant, [unrelated]: unrelatedGrant },
       uts_work_grant_integrations: { [target]: integrationId },
+      uts_work_grant_authorizers: { [target]: user.id },
       uts_work_grant_removed_repository_ids: {},
     });
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+it('does not recreate missing automatic analysis consent on a settings edit, but rotates a stale root on enable', async () => {
+  await insertStoredConfig({ isEnabled: true });
+  const config = eq(agent_configs.owned_by_user_id, user.id);
+  await db
+    .update(agent_configs)
+    .set({ config: { auto_analysis_enabled: true } })
+    .where(config);
+  const renewed = randomUUID();
+  const old = randomUUID();
+  const integrationId = randomUUID();
+  const read = () => db.query.agent_configs.findFirst({ where: config });
+  const auth = {
+    enroll: async () => ({ id: renewed, authorizer: user.id }),
+    integration: async () => integrationId,
+  };
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 404 }));
+  try {
+    await saveSecurityAgentConfigWithRevision({
+      owner: owner(),
+      createdBy: user.id,
+      expectedRevision: 1,
+      config: { sla_notifications_enabled: true },
+      workGrant: auth,
+    });
+    const row = await read();
+    expect(row?.config).toMatchObject({
+      sla_notifications_enabled: true,
+      auto_analysis_enabled: true,
+    });
+    expect(row?.runtime_state?.uts_work_grants).toBeUndefined();
+    const target = `security-config:${row?.id}`;
+    await db
+      .update(agent_configs)
+      .set({
+        runtime_state: {
+          uts_work_grants: { [target]: old },
+          uts_work_grant_integrations: { [target]: integrationId },
+        },
+      })
+      .where(config);
+
+    await saveSecurityAgentConfigWithRevision({
+      owner: owner(),
+      createdBy: user.id,
+      expectedRevision: 2,
+      isEnabled: true,
+      config: {},
+      workGrant: auth,
+    });
+    expect((await read())?.runtime_state?.uts_work_grants).toEqual({ [target]: renewed });
+    expect(
+      await db.query.work_grant_root_retirements.findFirst({
+        where: eq(work_grant_root_retirements.grant_id, old),
+      })
+    ).toMatchObject({ grant_id: old, target });
   } finally {
     fetch.mockRestore();
   }

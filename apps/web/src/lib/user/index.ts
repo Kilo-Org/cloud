@@ -25,6 +25,7 @@ import type { User } from '@kilocode/db/schema';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import {
   insertWorkGrantRetirements,
+  retireWorkGrant,
   workGrantRuntimeKeys,
   workGrantRuntimeSchema,
   type WorkGrantRetirement,
@@ -1833,18 +1834,43 @@ export async function anonymizeCloudUserData(
     .delete(coding_plan_availability_intents)
     .where(eq(coding_plan_availability_intents.user_id, userId));
   const ownedAgentConfigs = eq(agent_configs.owned_by_user_id, userId);
-  const rootGrantsKey = workGrantRuntimeKeys.active;
-  const ownedGrants = await tx
-    .select({ roots: sql`${agent_configs.runtime_state} -> ${rootGrantsKey}` })
+  const { active, authorizers } = workGrantRuntimeKeys;
+  const affected = await tx
+    .select({
+      id: agent_configs.id,
+      owner: agent_configs.owned_by_user_id,
+      state: agent_configs.runtime_state,
+    })
     .from(agent_configs)
-    .where(ownedAgentConfigs)
+    .where(
+      or(
+        ownedAgentConfigs,
+        sql`EXISTS (
+      SELECT FROM jsonb_each_text(${agent_configs.runtime_state} -> ${authorizers}) AS grant_owner(target, id)
+      WHERE grant_owner.id = ${userId}
+    )`
+      )
+    )
     .orderBy(agent_configs.id)
     .for('update');
   const retirements: WorkGrantRetirement[] = [];
-  for (const { roots } of ownedGrants) {
-    const active = workGrantRuntimeSchema.shape[rootGrantsKey].parse(roots ?? undefined);
-    for (const [target, grantId] of Object.entries(active)) {
-      retirements.push({ target, grant_id: grantId });
+  for (const row of affected) {
+    const state = workGrantRuntimeSchema.parse(row.state ?? {});
+    const owned = row.owner === userId;
+    const before = retirements.length;
+    for (const [target, grantId] of Object.entries(state[active])) {
+      if (owned || state[authorizers][target] === userId) {
+        const retirement = retireWorkGrant(state, target, grantId);
+        retirements.push({ ...retirement, authorizer_id: retirement.authorizer_id ?? userId });
+      }
+    }
+    if (!owned && before !== retirements.length) {
+      await tx
+        .update(agent_configs)
+        .set({
+          runtime_state: sql`${agent_configs.runtime_state} || ${JSON.stringify(state)}::jsonb`,
+        })
+        .where(eq(agent_configs.id, row.id));
     }
   }
   await insertWorkGrantRetirements(tx, retirements);

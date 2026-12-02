@@ -11,7 +11,7 @@ import {
   withPlatformRepositoryMode,
 } from '@/lib/code-reviews/core/repository-mode';
 import type { ReviewWorkGrantConsent } from '@/lib/code-reviews/work-grant-consent';
-import { reconcileWorkGrants, revokePendingWorkGrants } from './unattended-work-grants';
+import { publishWorkGrantRetirements, reconcileWorkGrants } from './unattended-work-grants';
 import type { WorkGrantRetirement } from '@kilocode/db/unattended-work-grants';
 
 export type AgentConfigOwner = { type: 'org'; id: string } | { type: 'user'; id: string };
@@ -66,6 +66,7 @@ export async function assertAgentConfigCanBeEnabled(input: {
 
 type AgentConfigUpsertOptions = {
   preserveCodeReviewFeatureSettings?: boolean;
+  preserveCodeReviewRepositorySelection?: boolean;
   workGrantConsent?: ReviewWorkGrantConsent;
 };
 
@@ -73,7 +74,10 @@ function configForAtomicUpdate(
   config: CodeReviewAgentConfig | Record<string, unknown>,
   options: AgentConfigUpsertOptions
 ) {
-  if (!options.preserveCodeReviewFeatureSettings) {
+  if (
+    !options.preserveCodeReviewFeatureSettings &&
+    !options.preserveCodeReviewRepositorySelection
+  ) {
     return config;
   }
 
@@ -82,9 +86,14 @@ function configForAtomicUpdate(
     throw new Error('Agent config must be JSON serializable');
   }
 
+  const replacement = options.preserveCodeReviewRepositorySelection
+    ? sql`coalesce(${agent_configs.config}, '{}'::jsonb) || (${serializedConfig}::jsonb -
+        ARRAY['repository_selection_mode', 'selected_repository_ids', 'manually_added_repositories'])`
+    : sql`${serializedConfig}::jsonb`;
+  if (!options.preserveCodeReviewFeatureSettings) return replacement;
   return sql<CodeReviewAgentConfig | Record<string, unknown>>`jsonb_set(
     jsonb_set(
-      ${serializedConfig}::jsonb,
+      ${replacement},
       '{review_memory_enabled}',
       CASE
         WHEN jsonb_typeof(${agent_configs.config}->'review_memory_enabled') = 'boolean'
@@ -196,7 +205,7 @@ async function completeReviewConfigWrite(
   if (!row || row.agent_type !== 'code_review') return [];
   if (apply) return apply(row, previous);
   return row.runtime_state?.uts_work_grants
-    ? reconcileWorkGrants(tx, row.id, 'review-installation:', null)
+    ? reconcileWorkGrants(tx, row.id, 'review-installation:', [])
     : [];
 }
 
@@ -277,9 +286,10 @@ export async function upsertAgentConfigForOwner(
         set: updateSet,
       })
       .returning();
+    if (row?.is_enabled && data.preserveCodeReviewRepositorySelection) return [];
     return completeReviewConfigWrite(tx, row, apply, previous);
   });
-  await revokePendingWorkGrants(retirements);
+  await publishWorkGrantRetirements(retirements);
 
   await ensureCodeReviewBotUser(data.owner, data.agentType);
 }
@@ -332,7 +342,7 @@ export async function createOrEnableAgentConfigForOwner(data: {
       .returning();
     return completeReviewConfigWrite(tx, row, apply);
   });
-  await revokePendingWorkGrants(retirements);
+  await publishWorkGrantRetirements(retirements);
 
   await ensureCodeReviewBotUser(data.owner, data.agentType);
 }
@@ -385,7 +395,7 @@ export async function setAgentEnabledForOwner(
       .returning();
     return completeReviewConfigWrite(tx, row, apply);
   });
-  await revokePendingWorkGrants(retirements);
+  await publishWorkGrantRetirements(retirements);
 }
 
 /**
@@ -422,7 +432,7 @@ export async function resetCodeReviewConfigForOwner(
   if (!updated) {
     return false;
   }
-  await revokePendingWorkGrants(updated);
+  await publishWorkGrantRetirements(updated);
 
   await ensureCodeReviewBotUser(owner, 'code_review');
 

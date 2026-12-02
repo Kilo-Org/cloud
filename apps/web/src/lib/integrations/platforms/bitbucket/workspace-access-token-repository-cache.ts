@@ -18,7 +18,11 @@ import {
 } from '@kilocode/db/unattended-work-grants';
 import { and, eq, exists, isNull } from 'drizzle-orm';
 import { z } from 'zod';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
 import { BitbucketWorkspaceAccessTokenMetadataSchema } from './metadata';
 import {
@@ -113,8 +117,8 @@ function canonicalizeUuid(value: string): string | null {
   return value.trim() === value && z.uuid().safeParse(canonical).success ? canonical : null;
 }
 
-async function loadIntegration(organizationId: string) {
-  const [row] = await db
+async function loadIntegration(organizationId: string, connection: DrizzleConnection) {
+  const [row] = await connection
     .select({
       integrationId: platform_integrations.id,
       integrationStatus: platform_integrations.integration_status,
@@ -262,8 +266,8 @@ function parseIntegration(row: LoadedIntegration) {
   };
 }
 
-async function loadParsedIntegration(organizationId: string) {
-  const row = await loadIntegration(organizationId);
+async function loadParsedIntegration(organizationId: string, connection: DrizzleConnection = db) {
+  const row = await loadIntegration(organizationId, connection);
   return row ? parseIntegration(row) : null;
 }
 
@@ -357,7 +361,10 @@ export async function readCachedBitbucketWorkspaceAccessTokenRepositories({
   return integration.cache ?? { status: 'temporarily_unavailable' };
 }
 
-export async function getBitbucketCodeReviewerReadiness(organizationId: string) {
+export async function getBitbucketCodeReviewerReadiness(
+  organizationId: string,
+  connection: DrizzleConnection = db
+) {
   const canonicalOrganizationId = canonicalizeUuid(organizationId);
   const repositoryCache = {
     status: 'uninitialized' as const,
@@ -375,7 +382,7 @@ export async function getBitbucketCodeReviewerReadiness(organizationId: string) 
     };
   }
 
-  const integration = await loadParsedIntegration(canonicalOrganizationId);
+  const integration = await loadParsedIntegration(canonicalOrganizationId, connection);
   if (!integration) {
     return {
       connected: false,

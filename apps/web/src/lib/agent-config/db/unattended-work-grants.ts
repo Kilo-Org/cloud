@@ -1,17 +1,23 @@
 import 'server-only';
 
+import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
   agent_configs,
   github_app_installations,
+  kilocode_users,
   platform_integrations,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
   work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import {
   insertWorkGrantRetirements,
+  retireWorkGrant,
   workGrantRuntimeKeys,
   workGrantRuntimeSchema,
   type WorkGrantRetirement,
 } from '@kilocode/db/unattended-work-grants';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import {
   UTS_WORK_GRANT_REVOKE_PATH,
   UTS_WORK_GRANT_REVOKE_SCOPE,
@@ -28,13 +34,13 @@ import {
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { TRPCError } from '@trpc/server';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, lte, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 
 const {
   active: activeKey,
   integrations: integrationsKey,
-  removed: removedKey,
+  authorizers: authorizersKey,
 } = workGrantRuntimeKeys;
 
 type Purpose = 'security-auto-analysis' | 'code-review';
@@ -50,7 +56,11 @@ const workScopes = {
 } satisfies Record<Purpose, WorkflowGrantRequest['scopes']>;
 
 type Target = z.infer<typeof WorkGrantRootRevokeSchema>['target'];
-export type EnrollWorkGrant = (target: Target) => Promise<string>;
+export type EnrollWorkGrant = (
+  target: Target,
+  tx: DrizzleTransaction
+) => Promise<{ id: string; authorizer: string }>;
+export type DesiredWorkGrant = { target: Target; integrationId: string; replace?: boolean };
 
 function unavailable() {
   return new TRPCError({
@@ -61,6 +71,18 @@ function unavailable() {
 
 function unauthorized() {
   return new TRPCError({ code: 'UNAUTHORIZED', message: 'Sign in again to authorize automation.' });
+}
+
+export async function lockWorkGrantAuthorizer(
+  tx: DrizzleTransaction,
+  userId: string
+): Promise<void> {
+  const [user] = await tx
+    .select({ blockedReason: kilocode_users.blocked_reason })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .for('share');
+  if (!user || isGoneOrDeletingBlockedReason(user.blockedReason)) throw unauthorized();
 }
 
 export function workGrantEnrollment(
@@ -74,13 +96,17 @@ export function workGrantEnrollment(
       : process.env.CODE_REVIEW_WORK_GRANT_ISSUER;
   if (selector !== 'uts') return undefined;
 
-  return async target => {
+  return async (target, tx) => {
     const cookie = ctx.headersList?.get('cookie');
     if (!cookie || ctx.interactiveUtsBrowser !== true || !ctx.webSessionPepper)
       throw unauthorized();
     const setup = browserSessionSetup(undefined, undefined, 'existing');
     if (!setup) throw unavailable();
-    const authority = await readBrowserAuthority(cookie, setup.appOrigin.startsWith('https://'));
+    const authority = await readBrowserAuthority(
+      cookie,
+      setup.appOrigin.startsWith('https://'),
+      tx
+    );
     if (authority.kind === 'unavailable') throw unavailable();
     if (
       authority.kind !== 'current' ||
@@ -98,7 +124,7 @@ export function workGrantEnrollment(
       ...(orgId === undefined ? {} : { org: orgId }),
       target,
     });
-    if (result.kind === 'ok') return result.value;
+    if (result.kind === 'ok') return { id: result.value, authorizer: ctx.user.id };
     if (result.kind === 'invalid_session') throw unauthorized();
     if (result.kind === 'failed' && result.httpStatus === 403) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Automation authorization was refused.' });
@@ -124,6 +150,11 @@ export async function lockWorkGrantIntegration(
         isNull(platform_integrations.suspended_at),
         isNull(platform_integrations.auth_invalid_at),
         isNull(platform_integrations.github_disconnected_at),
+        platform === 'github'
+          ? owner.type === 'org'
+            ? organizationWorkflowGitHubConnectionSql()
+            : eq(platform_integrations.github_connection_role, 'workflow')
+          : undefined,
         owner.type === 'org'
           ? eq(platform_integrations.owned_by_organization_id, owner.id)
           : eq(platform_integrations.owned_by_user_id, owner.id)
@@ -132,12 +163,7 @@ export async function lockWorkGrantIntegration(
     .for('update');
   if (!integration) return null;
   if (platform !== 'github') return integration;
-  if (
-    !integration.github_installation_id ||
-    !integration.platform_installation_id ||
-    integration.github_connection_role !== 'workflow'
-  )
-    return null;
+  if (!integration.github_installation_id || !integration.platform_installation_id) return null;
   const [canonical] = await tx
     .select()
     .from(github_app_installations)
@@ -146,6 +172,7 @@ export async function lockWorkGrantIntegration(
         eq(github_app_installations.id, integration.github_installation_id),
         eq(github_app_installations.installation_id, integration.platform_installation_id),
         eq(github_app_installations.lifecycle_state, 'active'),
+        isNull(github_app_installations.suspended_at),
         isNull(github_app_installations.auth_invalid_at),
         isNull(github_app_installations.deleted_at)
       )
@@ -159,9 +186,8 @@ export async function reconcileWorkGrants(
   tx: DrizzleTransaction,
   configId: string,
   family: 'security-config:' | 'review-installation:',
-  desired: { target: Target; integrationId?: string } | null,
-  enroll?: EnrollWorkGrant,
-  replace = false
+  desired: readonly DesiredWorkGrant[],
+  enroll?: EnrollWorkGrant
 ): Promise<WorkGrantRetirement[]> {
   const [row] = await tx
     .select({ state: agent_configs.runtime_state })
@@ -173,30 +199,24 @@ export async function reconcileWorkGrants(
   const active = state[activeKey];
   const retirements: WorkGrantRetirement[] = [];
   let changed = false;
-  for (const [target, uuid] of Object.entries(active)) {
+  const targets = new Map<string, DesiredWorkGrant>(desired.map(root => [root.target, root]));
+  for (const [target, grantId] of Object.entries(active)) {
     if (!target.startsWith(family)) continue;
-    if (
-      !replace &&
-      desired?.target === target &&
-      (desired.integrationId === undefined ||
-        state[integrationsKey][target] === desired.integrationId)
-    )
-      continue;
-    retirements.push({
-      grant_id: uuid,
-      target: WorkGrantRootRevokeSchema.shape.target.parse(target),
-    });
-    delete active[target];
-    delete state[integrationsKey][target];
-    delete state[removedKey][target];
+    const root = targets.get(target);
+    if (root && !root.replace && state[integrationsKey][target] === root.integrationId) continue;
+    const exactTarget = WorkGrantRootRevokeSchema.shape.target.parse(target);
+    retirements.push(retireWorkGrant(state, exactTarget, grantId));
     changed = true;
   }
-  if (enroll && desired && !Object.hasOwn(active, desired.target)) {
-    active[desired.target] = await enroll(desired.target);
-    if (desired.integrationId !== undefined) {
-      state[integrationsKey][desired.target] = desired.integrationId;
+  if (enroll) {
+    for (const root of desired) {
+      if (Object.hasOwn(active, root.target)) continue;
+      const opened = await enroll(root.target, tx);
+      active[root.target] = opened.id;
+      state[integrationsKey][root.target] = root.integrationId;
+      state[authorizersKey][root.target] = opened.authorizer;
+      changed = true;
     }
-    changed = true;
   }
   if (changed) {
     await tx
@@ -217,13 +237,33 @@ export async function drainPendingWorkGrantRevocations() {
       target: work_grant_root_retirements.target,
     })
     .from(work_grant_root_retirements)
-    .orderBy(work_grant_root_retirements.created_at, work_grant_root_retirements.grant_id)
+    .where(lte(work_grant_root_retirements.due_at, sql`now()`))
+    .orderBy(work_grant_root_retirements.due_at, work_grant_root_retirements.grant_id)
     .limit(12);
-  const settled = await Promise.allSettled(pending.map(grant => revokePendingWorkGrants([grant])));
   return {
     pendingGrants: pending.length,
-    failedGrants: settled.filter(result => result.status === 'rejected').length,
+    failedGrants: await publishWorkGrantRetirements(pending),
   };
+}
+
+export async function publishWorkGrantRetirements(
+  pending: readonly WorkGrantRetirement[]
+): Promise<number> {
+  const settled = await Promise.allSettled(pending.map(grant => revokePendingWorkGrants([grant])));
+  const failed = pending.filter((_, i) => settled[i].status === 'rejected');
+  if (failed.length) {
+    await db
+      .update(work_grant_root_retirements)
+      .set({ due_at: sql`now() + interval '1 hour'` })
+      .where(
+        inArray(
+          work_grant_root_retirements.grant_id,
+          failed.map(grant => grant.grant_id)
+        )
+      )
+      .catch(() => console.warn('Could not back off pending work-grant retirements'));
+  }
+  return failed.length;
 }
 
 export async function revokePendingWorkGrants(
@@ -243,25 +283,39 @@ export async function revokePendingWorkGrants(
     } else {
       token = await stsServiceToken(setup.environment, request);
     }
-    for (const grant of pending) {
+    for (const { grant_id, target } of pending) {
       const response = await fetch(`${setup.issuer}${UTS_WORK_GRANT_REVOKE_PATH}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(grant),
+        body: JSON.stringify({ grant_id, target }),
         redirect: 'error',
         cache: 'no-store',
         signal: AbortSignal.timeout(8000),
       });
       void response.body?.cancel().catch(() => undefined);
       const exactRetirement = and(
-        eq(work_grant_root_retirements.grant_id, grant.grant_id),
-        eq(work_grant_root_retirements.target, grant.target)
+        eq(work_grant_root_retirements.grant_id, grant_id),
+        eq(work_grant_root_retirements.target, target)
       );
       if (response.status === 204) {
         await db.delete(work_grant_root_retirements).where(exactRetirement);
         continue;
       }
       if (response.status === 404) {
+        // An acknowledged terminal authority version means the issuer already cascaded this author's grant.
+        await db.delete(work_grant_root_retirements).where(
+          and(
+            exactRetirement,
+            sql`EXISTS (
+          SELECT FROM ${uts_web_authority_versions} v
+          WHERE v.stream = 'user' AND v.subject = ${work_grant_root_retirements.authorizer_id}
+            AND v.deleted AND NOT EXISTS (
+              SELECT FROM ${uts_web_authority_outbox} q
+              WHERE q.stream = v.stream AND q.subject = v.subject AND q.source_version = v.source_version
+            )
+        )`
+          )
+        );
         const [stillPending] = await db
           .select({ id: work_grant_root_retirements.grant_id })
           .from(work_grant_root_retirements)

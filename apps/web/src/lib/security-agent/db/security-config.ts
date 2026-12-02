@@ -4,8 +4,9 @@ import {
   setAgentEnabledForOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import {
+  lockWorkGrantAuthorizer,
+  publishWorkGrantRetirements,
   reconcileWorkGrants,
-  revokePendingWorkGrants,
   type EnrollWorkGrant,
 } from '@/lib/agent-config/db/unattended-work-grants';
 import type { Owner } from '@/lib/code-reviews/core';
@@ -241,6 +242,14 @@ export async function saveSecurityAgentConfigWithRevision(params: {
 
   const wasAutoAnalysisEnabled = existingConfig?.config.auto_analysis_enabled ?? false;
   const isNowAutoAnalysisEnabled = fullConfig.auto_analysis_enabled;
+  const previous = existingConfig?.config;
+  const previousIds = new Set(previous?.selected_repository_ids);
+  const currentIds = new Set(fullConfig.selected_repository_ids);
+  const selectionChanged =
+    previous?.repository_selection_mode !== fullConfig.repository_selection_mode ||
+    (fullConfig.repository_selection_mode === 'selected' &&
+      (previousIds.size !== currentIds.size || [...previousIds].some(id => !currentIds.has(id))));
+  const authorizesWork = params.isEnabled === true || !wasAutoAnalysisEnabled || selectionChanged;
 
   const securityOwner =
     params.owner.type === 'org' ? { organizationId: params.owner.id } : { userId: params.owner.id };
@@ -250,9 +259,11 @@ export async function saveSecurityAgentConfigWithRevision(params: {
     const workGrant =
       platform === 'github' &&
       (params.isEnabled ?? existingConfig?.isEnabled) &&
-      isNowAutoAnalysisEnabled
+      isNowAutoAnalysisEnabled &&
+      authorizesWork
         ? params.workGrant
         : undefined;
+    if (workGrant) await lockWorkGrantAuthorizer(tx, params.createdBy);
     const integrationId = await workGrant?.integration(tx, fullConfig);
     const { row, revision: newRevision } = await writeSecurityAgentConfigWithRevision(tx, {
       owner: params.owner,
@@ -263,25 +274,18 @@ export async function saveSecurityAgentConfigWithRevision(params: {
       isEnabled: params.isEnabled,
     });
     const shouldAuthorize = row.enabled && isNowAutoAnalysisEnabled && platform === 'github';
-    let retirements: WorkGrantRetirement[] = [];
-    const enroll = shouldAuthorize ? workGrant?.enroll : undefined;
-    if (enroll || row.runtimeState?.uts_work_grants) {
-      const previous = existingConfig?.config;
-      const previousIds = previous?.selected_repository_ids ?? [];
-      const currentIds = fullConfig.selected_repository_ids ?? [];
-      const selectionChanged =
-        previous?.repository_selection_mode !== fullConfig.repository_selection_mode ||
-        previousIds.length !== currentIds.length ||
-        previousIds.some(id => !currentIds.includes(id));
-      retirements = await reconcileWorkGrants(
-        tx,
-        row.id,
-        'security-config:',
-        shouldAuthorize ? { target: `security-config:${row.id}`, integrationId } : null,
-        enroll,
-        selectionChanged
-      );
-    }
+    const retirements: WorkGrantRetirement[] =
+      shouldAuthorize && workGrant && integrationId
+        ? await reconcileWorkGrants(
+            tx,
+            row.id,
+            'security-config:',
+            [{ target: `security-config:${row.id}`, integrationId, replace: true }],
+            workGrant.enroll
+          )
+        : (!shouldAuthorize || selectionChanged) && row.runtimeState?.uts_work_grants
+          ? await reconcileWorkGrants(tx, row.id, 'security-config:', [])
+          : [];
 
     // Record the activation boundary in the same transaction as the enqueue
     // below: a worker that claims a queued row must never see a null boundary
@@ -326,7 +330,7 @@ export async function saveSecurityAgentConfigWithRevision(params: {
   });
 
   const { retirements, ...saved } = outcome;
-  await revokePendingWorkGrants(retirements);
+  await publishWorkGrantRetirements(retirements);
   return saved;
 }
 
@@ -354,10 +358,10 @@ export async function setSecurityAgentEnabled(
         )
         .returning(workGrantColumns);
       return row?.runtimeState?.uts_work_grants
-        ? reconcileWorkGrants(tx, row.id, 'security-config:', null)
+        ? reconcileWorkGrants(tx, row.id, 'security-config:', [])
         : [];
     });
-    await revokePendingWorkGrants(retirements);
+    await publishWorkGrantRetirements(retirements);
     return;
   }
   await setAgentEnabledForOwner(owner, AGENT_TYPE, platform, isEnabled);

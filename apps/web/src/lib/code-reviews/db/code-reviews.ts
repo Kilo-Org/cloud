@@ -16,8 +16,8 @@ import {
 } from '@kilocode/db/schema';
 import { admitOperation, type LedgerDatabase } from '@kilocode/db/operation-ledger';
 import {
+  publishWorkGrantRetirements,
   reconcileWorkGrants,
-  revokePendingWorkGrants,
 } from '@/lib/agent-config/db/unattended-work-grants';
 import {
   eq,
@@ -2436,7 +2436,7 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
         )
         .returning({ id: agent_configs.id, state: agent_configs.runtime_state });
       const retirements = config?.state?.uts_work_grants
-        ? await reconcileWorkGrants(tx, config.id, 'review-installation:', null)
+        ? await reconcileWorkGrants(tx, config.id, 'review-installation:', [])
         : [];
       const cancelled = await cancelActiveCodeReviewsForIntegrationWithDatabase(
         tx,
@@ -2452,7 +2452,7 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
     // Settle best-effort after commit: a settle failure must not roll back the
     // disable or the cancel.
     await settleCancelledReviews(cancelled, 'user_cancelled');
-    await revokePendingWorkGrants(retirements);
+    await publishWorkGrantRetirements(retirements);
     return cancelled;
   } catch (error) {
     captureException(error, {

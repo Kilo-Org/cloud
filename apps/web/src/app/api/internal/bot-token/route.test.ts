@@ -189,7 +189,6 @@ describe('POST /api/internal/bot-token', () => {
     beforeEach(() => {
       delete process.env.VERCEL_ENV;
       delete process.env.VERCEL_TARGET_ENV;
-      process.env.WATCH_BOT_MINT_RECEIVER_AUTH = 'sts';
     });
 
     it('returns the original one-hour CLI token for the Watch account without reading the mint key', async () => {
@@ -233,7 +232,7 @@ describe('POST /api/internal/bot-token', () => {
       }
     );
 
-    it('refuses wrong workload, wrong scope, wrong audience, a legacy key or a disabled receiver', async () => {
+    it('refuses wrong workload, wrong scope, wrong audience or a legacy key', async () => {
       const responses = await Promise.all([
         watchBearer(signingKey, 'auto-routing-benchmark'),
         watchBearer(signingKey, 'bouncer-watch', 'web:mcp-catalog-token.mint'),
@@ -241,9 +240,6 @@ describe('POST /api/internal/bot-token', () => {
         Promise.resolve({ ...WATCH_MARKER, ...AUTH }),
       ]).then(headers => Promise.all(headers.map(value => POST(createRequest(WATCH_BODY, value)))));
       expect(responses.map(response => response.status)).toEqual([403, 403, 403, 401]);
-      delete process.env.WATCH_BOT_MINT_RECEIVER_AUTH;
-      const off = await POST(createRequest(WATCH_BODY, await watchBearer(signingKey)));
-      expect(off.status).toBe(401);
       expect(mockSelectCallCount).toBe(0);
     });
   });

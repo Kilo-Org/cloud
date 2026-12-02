@@ -763,10 +763,13 @@ describe('security notifications bind each scope to its body', () => {
 describe('the /api/internal protected-resource metadata', () => {
   const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource/api/internal`;
 
-  it('is a 404 while every edge keeps its legacy check or its switch is unknown', async () => {
-    expect((await internalResourceMetadata()).status).toBe(404);
+  it('advertises the Watch mint scope even when no receiver switches are enabled', async () => {
     process.env.SCIM_SYNC_RECEIVER_AUTH = 'bogus';
-    expect((await internalResourceMetadata()).status).toBe(404);
+    const response = await internalResourceMetadata();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      scopes_supported: ['web:bot-token.watch.mint'],
+    });
   });
 
   it('describes the enabled edges with this deployment issuer only', async () => {
@@ -783,6 +786,7 @@ describe('the /api/internal protected-resource metadata', () => {
       resource: `${ORIGIN}/api/internal`,
       authorization_servers: [STS_ISSUERS.staging],
       scopes_supported: [
+        'web:bot-token.watch.mint',
         'web:scim.sync',
         'web:security-notifications.dispatch',
         'web:security-notifications.lifecycle',

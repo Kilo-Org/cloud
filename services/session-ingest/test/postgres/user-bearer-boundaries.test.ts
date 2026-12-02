@@ -369,9 +369,7 @@ describe('Session Ingest personal browser deletion', () => {
         .update(cli_sessions_v2)
         .set({ organization_id: orgId })
         .where(and(eq(cli_sessions_v2.session_id, root), eq(cli_sessions_v2.kilo_user_id, userId)));
-      const { rows } = await tx.execute<{ pid: number }>(
-        sql`select pg_backend_pid()::int as pid`
-      );
+      const { rows } = await tx.execute<{ pid: number }>(sql`select pg_backend_pid()::int as pid`);
       if (!rows[0]) throw new Error('Missing assignment backend PID');
       locked.resolve(rows[0].pid);
       await release.promise;

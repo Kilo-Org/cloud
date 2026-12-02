@@ -230,8 +230,7 @@ async function loadPersonalSessionTree(
     SELECT session_id, parent_session_id FROM tree ORDER BY depth DESC, session_id
   `);
   if (tree.rows.length === 0) return { kind: 'not_found' };
-  const rootParent =
-    tree.rows.find(row => row.session_id === sessionId)?.parent_session_id ?? null;
+  const rootParent = tree.rows.find(row => row.session_id === sessionId)?.parent_session_id ?? null;
   if (rootParent !== null && tree.rows.some(row => row.session_id === rootParent)) {
     return { kind: 'not_found' };
   }

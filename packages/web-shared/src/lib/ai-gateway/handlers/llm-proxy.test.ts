@@ -178,7 +178,6 @@ import {
   UTS_FEED_READ_SCOPE,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
 import { isGatewayAccountRateLimited } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import type * as GatewayAccountRateLimitModule from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';

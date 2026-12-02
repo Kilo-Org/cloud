@@ -2017,6 +2017,22 @@ describe('cli-sessions-v2-router', () => {
       }
     );
 
+    it('preserves committed ingest deletion with pending cleanup', async () => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ cloud_agent_session_id: null })
+        .where(eq(cli_sessions_v2.session_id, sessionId));
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+      );
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(caller.cliSessionsV2.delete({ session_id: sessionId })).resolves.toEqual({
+        success: true,
+        session_id: sessionId,
+        cleanup: 'pending',
+      });
+    });
+
     it('continues idempotent ownership cleanup after a typed runtime NOT_FOUND', async () => {
       const error = new TRPCClientError('Runtime session not found', {
         result: {

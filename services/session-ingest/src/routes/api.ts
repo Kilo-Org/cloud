@@ -243,6 +243,7 @@ async function loadPersonalSessionTree(
   }
   const ids = tree.rows.map(row => row.session_id);
   await lockSessionRetirement(tx, kiloUserId, ids);
+  if (!(await canCreateCliSessionForUser(tx, kiloUserId, 'share'))) return { kind: 'not_found' };
   const rows = await tx
     .select({
       session_id: cli_sessions_v2.session_id,
@@ -314,7 +315,7 @@ async function finishPersonalSessionErase(
   } catch (error) {
     console.error('Failed to drain session erase worklist', { kiloUserId, rootSessionId, error });
   }
-  return c.json({ success: false, error: SESSION_DELETE_RETRY }, 409);
+  return c.json({ success: true, cleanup: 'pending' }, 202);
 }
 
 async function deletePersonalSessionTree(
@@ -538,7 +539,7 @@ api.post('/session', zodJsonValidator(createSessionSchema), async c => {
       sessionId: body.sessionId,
     });
     if (retirement.kind === 'retired') return { status: 'session_retired' } as const;
-    if (await probeTombstone()) return { status: 'session_deleted' } as const;
+    if (await probeTombstone().catch(() => false)) return { status: 'session_deleted' } as const;
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
       return { status: 'not_admitted' } as const;
     }

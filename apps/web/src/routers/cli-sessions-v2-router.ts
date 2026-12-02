@@ -3082,7 +3082,7 @@ export const cliSessionsV2Router = createTRPCRouter({
           : await sessionIngestUserCredential(ctx, session?.organization_id ?? null, 'delete');
       // Only the owner-bound scoped receiver can resume a committed delete.
       if (!session && typeof credential === 'string') throw sessionNotFound();
-      await deleteSessionIngest(session_id, credential);
+      if ((await deleteSessionIngest(session_id, credential)) === 'pending') cleanup = 'pending';
     } catch (err) {
       // `deleteSession` raises its own `TRPCError` for the worker's workspace
       // conflicts (409). The client reads that code and message to cascade into

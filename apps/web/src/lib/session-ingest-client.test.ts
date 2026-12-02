@@ -231,7 +231,14 @@ describe('deleteSession', () => {
   it('resolves successfully on 200', async () => {
     mockFetch.mockResolvedValue({ ok: true, status: 200 });
 
-    await expect(deleteSession('ses_abc123', 'user_123')).resolves.toBeUndefined();
+    await expect(deleteSession('ses_abc123', 'user_123')).resolves.toBe('complete');
+  });
+
+  it('reports a committed delete awaiting physical cleanup as pending', async () => {
+    mockFetch.mockResolvedValue(
+      Response.json({ success: true, cleanup: 'pending' }, { status: 202 })
+    );
+    await expect(deleteSession('ses_abc123', { token: 'uts-token' })).resolves.toBe('pending');
   });
 
   it('calls DELETE on the correct URL', async () => {
@@ -296,7 +303,7 @@ describe('deleteSession', () => {
       text: () => Promise.resolve(''),
     });
 
-    await expect(deleteSession('ses_nonexistent', 'user_123')).resolves.toBeUndefined();
+    await expect(deleteSession('ses_nonexistent', 'user_123')).resolves.toBe('complete');
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 

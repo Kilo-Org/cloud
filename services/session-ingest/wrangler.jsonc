@@ -36,6 +36,9 @@
     "SECRETS_COMPARE_ENABLED": "false",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
     "WORKER_ENV": "production",
+    // Keep dual acceptance until organization, managed-session fallback, and
+    // non-interactive DELETE callers have a dedicated authorized path.
+    // The account-erasure credential is not that path.
     "USER_BEARER_ACCEPT": "legacy-and-uts",
     "SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",

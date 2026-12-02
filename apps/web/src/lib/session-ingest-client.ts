@@ -877,13 +877,12 @@ export async function invalidateOrganizationSessionAccess(
 /**
  * Delete a session via the session-ingest worker.
  *
- * The ingest worker owns all DB deletion (recursive child sessions) and
- * ingest DO / cache cleanup. Returns void on success.
+ * The ingest worker owns the subtree deletion and storage cleanup.
  */
 export async function deleteSession(
   sessionId: string,
   credential: SessionIngestUserCredential
-): Promise<void> {
+): Promise<'complete' | 'pending'> {
   if (!SESSION_INGEST_WORKER_URL) {
     throw new Error('SESSION_INGEST_WORKER_URL is not configured');
   }
@@ -898,7 +897,7 @@ export async function deleteSession(
   });
 
   if (response.status === 404) {
-    if (typeof credential === 'string') return; // Legacy idempotent delete.
+    if (typeof credential === 'string') return 'complete'; // Legacy idempotent delete.
     void response.body?.cancel().catch(() => undefined);
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
@@ -942,4 +941,6 @@ export async function deleteSession(
       typeof credential !== 'string'
     );
   }
+  void response.body?.cancel().catch(() => undefined);
+  return response.status === 202 ? 'pending' : 'complete';
 }

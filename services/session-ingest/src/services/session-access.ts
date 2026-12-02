@@ -5,6 +5,7 @@ import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-uti
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { withDORetry } from '@kilocode/worker-utils';
+import { readCommittedSessionRetirement } from './session-creation-fence';
 
 export type AccessibleKiloSession = {
   kiloSessionId: string;
@@ -50,25 +51,25 @@ export async function resolveAccessibleKiloSession(
     return row ?? null;
   }
 
-  try {
-    const cached = await withDORetry(
-      () => getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }),
-      sessionCache => sessionCache.getAccess(params.kiloSessionId),
-      'SessionAccessCacheDO.getAccess'
-    );
-    if (
-      cached &&
-      (params.expectedCloudAgentSessionScopeId === undefined ||
-        cached.cloudAgentSessionScopeId === params.expectedCloudAgentSessionScopeId)
-    ) {
-      return {
-        kiloSessionId: cached.sessionId,
-        organizationId: cached.organizationId,
-        cloudAgentSessionScopeId: cached.cloudAgentSessionScopeId,
-      };
+  const cached = await withDORetry(
+    () => getSessionAccessCacheDO(env, { kiloUserId: params.kiloUserId }),
+    sessionCache => sessionCache.getAccess(params.kiloSessionId),
+    'SessionAccessCacheDO.getAccess'
+  ).catch(() => null);
+  if (
+    cached &&
+    (params.expectedCloudAgentSessionScopeId === undefined ||
+      cached.cloudAgentSessionScopeId === params.expectedCloudAgentSessionScopeId)
+  ) {
+    // SQL commits retirement before cleanup reaches the access cache or transcript.
+    if (await readCommittedSessionRetirement(env, params.kiloUserId, params.kiloSessionId)) {
+      return null;
     }
-  } catch {
-    // Cache availability must not decide authorization.
+    return {
+      kiloSessionId: cached.sessionId,
+      organizationId: cached.organizationId,
+      cloudAgentSessionScopeId: cached.cloudAgentSessionScopeId,
+    };
   }
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);

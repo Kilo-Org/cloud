@@ -58,7 +58,9 @@ const {
       cache.set(entry.sessionId, entry);
     }),
     consumeTicket: vi.fn(),
-    remove: vi.fn(async () => undefined),
+    remove: vi.fn(async (id: string) => {
+      cache.delete(id);
+    }),
     clear: vi.fn(async (kiloUserId: string, sessionId: string) => {
       await ingestState.beforeErase.get(sessionId)?.();
       if (ingestState.failClearFor.delete(sessionId)) throw new Error('erase failed');
@@ -454,6 +456,64 @@ describe('Session Ingest personal browser deletion', () => {
     expect(await publicIdOf(child)).toBeNull();
   });
 
+  it('revokes a warm legacy export before the descendant enters the first erase batch', async () => {
+    const root = await seedSession();
+    const children = await Promise.all(
+      Array.from({ length: 9 }, () => seedSession(null, { parent_session_id: root }))
+    );
+    const lastChild = children.sort().at(-1);
+    if (!lastChild) throw new Error('Missing descendant');
+    const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
+    const exportPath = `/api/session/${lastChild}/export`;
+    expect((await request(exportPath, legacyBearer, {}, env)).status).toBe(200);
+    expect(cache.has(lastChild)).toBe(true);
+    await request(`/api/session/${root}`, deleteBearer, deletion, env);
+    expect(await publicIdOf(lastChild)).toBeUndefined();
+    expect(cache.has(lastChild)).toBe(true);
+    expect((await request(exportPath, legacyBearer, {}, env)).status).toBe(404);
+    await worker.scheduled({ scheduledTime: Date.now(), cron: '* * * * *', noRetry() {} }, env);
+  });
+
+  it('does not commit a scoped retirement after account erasure disables access', async () => {
+    const id = await seedSession();
+    const holderName = `account-erasure-${id}`;
+    const deleteName = `delete-${id}`;
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = client.db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('application_name', ${holderName}, true)`);
+      await lockSessionRetirement(tx, userId, [id]);
+      held.resolve();
+      await release.promise;
+    });
+    void holder.catch(held.reject);
+    await held.promise;
+    const pending = request(
+      `/api/session/${id}`,
+      deleteBearer,
+      deletion,
+      deletionEnvFor(deleteName)
+    );
+    try {
+      expect(await waitsForDelete(deleteName, holderName, pending)).toBe(true);
+      await client.db
+        .update(kilocode_users)
+        .set({ blocked_at: new Date().toISOString() })
+        .where(eq(kilocode_users.id, userId));
+      release.resolve();
+      expect((await pending).status).toBe(404);
+      expect(await publicIdOf(id)).toBeNull();
+    } finally {
+      release.resolve();
+      await holder;
+      await pending;
+      await client.db
+        .update(kilocode_users)
+        .set({ blocked_at: null })
+        .where(eq(kilocode_users.id, userId));
+    }
+  });
+
   it('commits the entire subtree, erases it in bounded batches and resumes without the root DO', async () => {
     const ids: string[] = [];
     let parent: string | undefined;
@@ -464,7 +524,9 @@ describe('Session Ingest personal browser deletion', () => {
     }
     const env = makeEnv({ SESSION_INGEST_UTS_DELETE: 'legacy-and-uts' });
     const path = `/api/session/${ids[0]}`;
-    expect((await request(path, deleteBearer, deletion, env)).status).toBe(409);
+    const committed = await request(path, deleteBearer, deletion, env);
+    expect(committed.status).toBe(202);
+    expect(await committed.json()).toEqual({ success: true, cleanup: 'pending' });
     for (const id of ids) expect(await publicIdOf(id)).toBeUndefined();
     expect(clear).toHaveBeenCalledTimes(8);
     await worker.scheduled({ scheduledTime: Date.now(), cron: '* * * * *', noRetry() {} }, env);
@@ -768,8 +830,8 @@ describe('Session Ingest personal browser deletion', () => {
     ingestState.failClearFor.add(root);
 
     const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
-    expect(first.status).toBe(409);
-    expect(await first.json()).toEqual({ success: false, error: 'session_delete_retry' });
+    expect(first.status).toBe(202);
+    expect(await first.json()).toEqual({ success: true, cleanup: 'pending' });
     expect(await publicIdOf(root)).toBeUndefined();
     expect(await publicIdOf(child)).toBeUndefined();
 
@@ -787,7 +849,7 @@ describe('Session Ingest personal browser deletion', () => {
     ingestState.failClearFor.add(child);
 
     const first = await request(`/api/session/${root}`, deleteBearer, deletion, env);
-    expect(first.status).toBe(409);
+    expect(first.status).toBe(202);
     expect(await publicIdOf(root)).toBeUndefined();
     expect(await publicIdOf(child)).toBeUndefined();
 

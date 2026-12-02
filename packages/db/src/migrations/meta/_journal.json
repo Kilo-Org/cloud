@@ -2843,6 +2843,13 @@
       "when": 1796163973995,
       "tag": "0405_uts_web_authority",
       "breakpoints": true
+    },
+    {
+      "idx": 406,
+      "version": "7",
+      "when": 1796214499195,
+      "tag": "0406_worktree_deletion_sole_root",
+      "breakpoints": true
     }
   ]
 }

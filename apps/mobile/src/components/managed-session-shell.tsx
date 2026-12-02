@@ -6,6 +6,7 @@ import { appScreenLayout } from '@/components/app-screen-layout';
 import { type ScreenLayoutProps } from '@/components/centered-state-surface';
 import { HostedFeatureUnavailable } from '@/components/hosted-feature-unavailable';
 import { useAuth } from '@/lib/auth/auth-context';
+import { GlanceablePublisherMount } from '@/lib/glanceable/mount';
 
 function managedScreenLayout(props: ScreenLayoutProps) {
   switch (props.route.name) {
@@ -34,9 +35,12 @@ export function MobileSessionShell({ children }: Readonly<{ children: ReactNode 
     return null;
   }
   return (
-    <Stack screenLayout={managedScreenLayout} screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="(tabs)" />
-      <Stack.Screen name="consent" options={{ presentation: 'modal', gestureEnabled: false }} />
-    </Stack>
+    <>
+      <GlanceablePublisherMount />
+      <Stack screenLayout={managedScreenLayout} screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="consent" options={{ presentation: 'modal', gestureEnabled: false }} />
+      </Stack>
+    </>
   );
 }

@@ -1,8 +1,10 @@
 import {
+  KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   type TokenResponse,
   UTS_AUTHORIZE_PATH,
   UTS_GRANT_TYPES,
+  type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { Platform } from 'react-native';
 
@@ -18,15 +20,36 @@ import {
   revokeMobileGrant,
   tokenSelection,
 } from './uts-protocol';
-import { refreshGrantSchema } from './uts-record-schema';
+import { nativeWidgetKeySchema, refreshGrantSchema } from './uts-record-schema';
 import { type MobileUtsSession } from './uts-session';
+import { createUtsWidgetKey, deleteUtsWidgetKey, widgetUtsSupported } from './uts-widget-key';
 
 function isSignInActive(signal: AbortSignal): boolean {
   return !signal.aborted;
 }
 
+async function createWidgetSigner(environment: UtsEnvironment) {
+  try {
+    if (await widgetUtsSupported(environment)) {
+      const signer = await createUtsWidgetKey(environment);
+      return signer;
+    }
+  } catch {
+    // A device without a platform-protected key can still sign into the app.
+  }
+  return null;
+}
+
+export async function discardMobileSession(session: MobileUtsSession): Promise<void> {
+  if (nativeWidgetKeySchema.safeParse(session.key).success) {
+    await deleteUtsWidgetKey(session.key)?.catch(() => undefined);
+  }
+  await revokeMobileGrant(session.refreshToken).catch(() => undefined);
+}
+
 export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSession | null> {
-  const { issuer, scopes, unattestedLoopback, localAndroidAttestation } = mobileUtsConfig();
+  const { environment, issuer, scopes, unattestedLoopback, localAndroidAttestation } =
+    mobileUtsConfig();
   if (
     !unattestedLoopback &&
     !(Platform.OS === 'android' && localAndroidAttestation) &&
@@ -34,16 +57,66 @@ export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSes
   ) {
     throw new MobileUtsError('attestation_unavailable');
   }
-  const [key, verifier, state] = await Promise.all([
-    createDpopKey(),
-    randomOAuthValue(),
-    randomOAuthValue(),
-  ]);
-  const [challenge, jkt] = await Promise.all([sha256Base64url(verifier), dpopThumbprint(key)]);
   if (!isSignInActive(signal)) {
     return null;
   }
-  const auth = tokenSelection(scopes);
+  const signer = await createWidgetSigner(environment);
+  let session: MobileUtsSession | null = null;
+  try {
+    const [key, verifier, state] = await Promise.all([
+      signer?.key ?? createDpopKey(),
+      randomOAuthValue(),
+      randomOAuthValue(),
+    ]);
+    const [challenge, jkt] = await Promise.all([
+      sha256Base64url(verifier),
+      signer?.thumbprint ?? dpopThumbprint(key),
+    ]);
+    session = await authorizeWithKey(signal, {
+      issuer,
+      scopes,
+      key,
+      jkt,
+      widget: signer !== null,
+      verifier,
+      state,
+      challenge,
+    });
+    return session;
+  } finally {
+    if (session === null && signer !== null) {
+      await deleteUtsWidgetKey(signer.key)?.catch(() => undefined);
+    }
+  }
+}
+
+async function authorizeWithKey(
+  signal: AbortSignal,
+  {
+    issuer,
+    scopes,
+    key,
+    jkt,
+    widget,
+    verifier,
+    state,
+    challenge,
+  }: {
+    issuer: string;
+    scopes: readonly string[];
+    key: string;
+    jkt: string;
+    widget: boolean;
+    verifier: string;
+    state: string;
+    challenge: string;
+  }
+): Promise<MobileUtsSession | null> {
+  if (!isSignInActive(signal)) {
+    return null;
+  }
+  // The app grant consents to exchange; redemption asks only for app access scopes.
+  const auth = tokenSelection(widget ? [...scopes, KILO_API_HOME_WIDGET_SCOPE] : scopes);
   auth.set('client_id', KILO_MOBILE_CLIENT_ID);
   auth.set('redirect_uri', MOBILE_UTS_REDIRECT);
   auth.set('response_type', 'code');

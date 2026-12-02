@@ -15,7 +15,6 @@ import { ActiveSessionsLiveSyncMount } from '@/lib/active-sessions-live-sync-mou
 import { StorePurchaseRecoveryMount } from '@/lib/iap/store-purchase-recovery-mount';
 import { ArtifactMirrorSyncMount } from '@/lib/artifacts/artifact-mirror-sync-mount';
 import { attemptLogoutReconciliation } from '@/lib/auth/logout-reconciliation';
-import { GlanceablePublisherMount } from '@/lib/glanceable/mount';
 import { useGlanceableOrgFence } from '@/lib/glanceable/org-fence';
 import {
   attemptPushRegistrationReconciliation,
@@ -164,7 +163,6 @@ export default function AppLayout() {
       <ActiveSessionsLiveSyncMount />
       <ArtifactMirrorSyncMount />
       <SystemSearchIndexMount />
-      <GlanceablePublisherMount />
       <LauncherSurfacesMount />
       <CachePersistenceMount />
       <LeaveSettleMount />

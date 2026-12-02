@@ -482,7 +482,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       }
       const epoch = currentAuthEpoch();
       // Only the native browser arm loads the Expo attestation and crypto modules.
-      const { authorizeMobile } = await import('@/lib/auth/uts-login');
+      const { authorizeMobile, discardMobileSession } = await import('@/lib/auth/uts-login');
       const session = await authorizeMobile(signal);
       if (!session) {
         return;
@@ -490,8 +490,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       try {
         await publishSignIn({ session, epoch, signal });
       } catch (error) {
-        const { revokeMobileGrant } = await import('@/lib/auth/uts-protocol');
-        await revokeMobileGrant(session.refreshToken).catch(() => undefined);
+        await discardMobileSession(session);
         if (!signal.aborted) {
           throw error;
         }
@@ -519,7 +518,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       throw new MobileUtsError('attestation_unavailable');
     }
     // Only the browser flow needs the native attestation and crypto modules.
-    const { authorizeMobile } = await import('@/lib/auth/uts-login');
+    const { authorizeMobile, discardMobileSession } = await import('@/lib/auth/uts-login');
     const candidate = await authorizeMobile(signal);
     if (!candidate) {
       return;
@@ -577,8 +576,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       });
     } finally {
       if (!transition.committed) {
-        const { revokeMobileGrant } = await import('@/lib/auth/uts-protocol');
-        await revokeMobileGrant(candidate.refreshToken).catch(() => undefined);
+        await discardMobileSession(candidate);
       }
     }
   }, []);

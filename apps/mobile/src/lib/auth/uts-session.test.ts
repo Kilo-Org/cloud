@@ -19,11 +19,13 @@ const deps = vi.hoisted(() => ({
   store: new Map<string, string>(),
   requestUtsTokens: vi.fn(),
   revokeMobileGrant: vi.fn(),
+  deleteWidgetSigner: vi.fn<(key: string) => Promise<void>>(),
 }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'http://localhost:3000' }));
 vi.mock('expo-secure-store', () => ({ WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'protected' }));
 vi.mock('expo/fetch', () => ({ fetch: vi.fn() }));
 vi.mock('expo-crypto', () => ({}));
+vi.mock('./uts-widget-key', () => ({ deleteUtsWidgetKey: deps.deleteWidgetSigner }));
 vi.mock('./secure-store-value', () => ({
   writeStoredValue: vi.fn(async (key: string, value: string) => {
     await Promise.resolve();
@@ -95,6 +97,7 @@ beforeEach(() => {
   deps.store.clear();
   deps.requestUtsTokens.mockReset();
   deps.revokeMobileGrant.mockReset().mockResolvedValue(undefined);
+  deps.deleteWidgetSigner.mockReset().mockResolvedValue(undefined);
 });
 
 describe('mobile UTS grant ownership', () => {
@@ -195,6 +198,24 @@ describe('mobile UTS grant ownership', () => {
     );
     expect(deps.revokeMobileGrant.mock.calls).toEqual([[refreshToken], [refreshToken]]);
     expect(deps.store.get(grantKey)).not.toContain(refreshToken);
+  });
+
+  it('clears the native widget signer after sign-out even if the first detach fails', async () => {
+    const epoch = currentAuthEpoch();
+    const nativeKey = 'native:development:00000000-0000-4000-8000-000000000000';
+    const session = { ...newSession(), key: nativeKey };
+    await persistMobileGrant(session, new AbortController().signal);
+    publishMobileGrant(session, epoch);
+    deps.deleteWidgetSigner.mockRejectedValueOnce(new Error('locked'));
+
+    await retireMobileGrant();
+    expect(deps.revokeMobileGrant).toHaveBeenCalledWith(session.refreshToken);
+    expect(deps.deleteWidgetSigner).toHaveBeenCalledExactlyOnceWith(nativeKey);
+
+    await expect(restoreMobileGrant(epoch, () => true)).resolves.toEqual({ kind: 'retired' });
+    expect(deps.deleteWidgetSigner).toHaveBeenCalledTimes(2);
+    expect(deps.deleteWidgetSigner).toHaveBeenLastCalledWith(nativeKey);
+    expect(deps.requestUtsTokens).not.toHaveBeenCalled();
   });
 
   it('surfaces a scope the grant never included as a new sign-in instead of pretending it can exchange', async () => {

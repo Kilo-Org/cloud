@@ -13,11 +13,15 @@ import { PROFILE_SCOPE } from './uts-config';
 import { type AuthSignOutCause } from './sign-out-telemetry';
 
 const uts = vi.hoisted(() => ({ authorize: vi.fn(), renew: vi.fn(), revoke: vi.fn() }));
-vi.mock('./uts-login', () => ({ authorizeMobile: uts.authorize }));
+vi.mock('./uts-login', async importOriginal => ({
+  ...(await importOriginal<typeof UtsLoginModule>()),
+  authorizeMobile: uts.authorize,
+}));
 vi.mock('./uts-protocol', async importOriginal => {
   const actual = await importOriginal<typeof UtsProtocolModule>();
   return { ...actual, requestUtsTokens: uts.renew, revokeMobileGrant: uts.revoke };
 });
+vi.mock('@/lib/glanceable/mount', () => ({ GlanceablePublisherMount: () => null }));
 
 const fixtureAttestation = vi.hoisted(() => vi.fn().mockResolvedValue('other'));
 vi.mock('./admission', () => ({ hasAttestationCapability: () => true }));

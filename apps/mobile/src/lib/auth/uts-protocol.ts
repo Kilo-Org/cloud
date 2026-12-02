@@ -1,11 +1,17 @@
 import {
   audienceOfScope,
+  FirstPartyRefreshTokenSchema,
+  HomeWidgetGrantResponseSchema,
+  KILO_API_AUDIENCE,
+  KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   OAuthErrorSchema,
   resourceOfAudience,
   type TokenResponse,
   TokenResponseSchema,
   UTS_GRANT_TYPES,
+  UTS_REFRESH_TOKEN_PREFIX,
+  UTS_REFRESH_TOKEN_TYPE_URN,
   UTS_REVOKE_PATH,
   UTS_TOKEN_PATH,
   UtsAccessTokenClaimsSchema,
@@ -14,14 +20,16 @@ import { fetch } from 'expo/fetch';
 
 import { mobileUtsConfig } from './uts-config';
 import { MobileUtsError } from './uts-error';
+import { nativeWidgetKeySchema } from './uts-record-schema';
 
 const endpointDeadlineMs = 15_000;
 
-export async function requestUtsTokens(
+async function requestUtsToken<T>(
   key: string,
-  params: URLSearchParams
-): Promise<TokenResponse> {
-  const { issuer } = mobileUtsConfig();
+  params: URLSearchParams,
+  parse: (body: unknown) => T
+): Promise<T> {
+  const { issuer, environment } = mobileUtsConfig();
   const url = issuer + UTS_TOKEN_PATH;
   params.set('client_id', KILO_MOBILE_CLIENT_ID);
   const controller = new AbortController();
@@ -29,11 +37,19 @@ export async function requestUtsTokens(
     controller.abort();
   }, endpointDeadlineMs);
   try {
-    // Only the native UTS transport loads the device crypto implementation.
-    const { dpopProof } = await import('./uts-dpop');
+    let proof: string;
+    if (nativeWidgetKeySchema.safeParse(key).success) {
+      // The widget signer exists only in native builds with the widget bindings.
+      const { appUtsTokenProof } = await import('./uts-widget-key');
+      proof = await appUtsTokenProof(key, environment);
+    } else {
+      // The software signer also depends on device crypto; load it only when issuing a proof.
+      const { dpopProof } = await import('./uts-dpop');
+      proof = dpopProof(key, url);
+    }
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', DPoP: dpopProof(key, url) },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', DPoP: proof },
       body: params.toString(),
       credentials: 'omit',
       redirect: 'error',
@@ -51,10 +67,84 @@ export async function requestUtsTokens(
       }
       throw new MobileUtsError(code);
     }
-    return TokenResponseSchema.parse(body);
+    return parse(body);
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function requestUtsTokens(key: string, params: URLSearchParams): Promise<TokenResponse> {
+  return requestUtsToken(key, params, body => TokenResponseSchema.parse(body));
+}
+
+export type MobileWidgetGrant = {
+  refreshToken: string;
+  token: string;
+  grantId: string;
+  userId: string;
+  accessExpiresAt: number;
+  refreshExpiresAt: number;
+  refreshLimited: boolean;
+};
+
+export async function exchangeHomeWidgetGrant(input: {
+  key: string;
+  parentRefresh: string;
+  parentGrantId: string;
+  userId: string;
+  organizationId: string | null;
+}): Promise<MobileWidgetGrant> {
+  const form = tokenSelection([KILO_API_HOME_WIDGET_SCOPE]);
+  form.set('grant_type', UTS_GRANT_TYPES.tokenExchange);
+  form.set('subject_token', input.parentRefresh);
+  form.set('subject_token_type', UTS_REFRESH_TOKEN_TYPE_URN);
+  if (input.organizationId !== null) {
+    form.set('org', input.organizationId);
+  }
+  const response = await requestUtsToken(input.key, form, body =>
+    HomeWidgetGrantResponseSchema.parse(body)
+  );
+  const refreshToken = FirstPartyRefreshTokenSchema.parse(response.refresh_token);
+  const claims = accessTokenClaims(response.access_token);
+  const id = refreshToken
+    .slice(UTS_REFRESH_TOKEN_PREFIX.length, UTS_REFRESH_TOKEN_PREFIX.length + 22)
+    .replaceAll('-', '+')
+    .replaceAll('_', '/');
+  const refreshId = Array.from(atob(`${id}==`), byte =>
+    byte.charCodeAt(0).toString(16).padStart(2, '0')
+  ).join('');
+  const { issuer, environment } = mobileUtsConfig();
+  const now = Date.now();
+  const accessExpiresAt = Math.min(claims.exp * 1000, now + response.expires_in * 1000);
+  if (
+    claims.iss !== issuer ||
+    claims.env !== environment ||
+    claims.client_id !== KILO_MOBILE_CLIENT_ID ||
+    claims.sub !== input.userId ||
+    !claims.sid ||
+    claims.sid === input.parentGrantId ||
+    refreshToken === input.parentRefresh ||
+    claims.sid.replaceAll('-', '') !== refreshId ||
+    (claims.org ?? null) !== input.organizationId ||
+    claims.aud !== KILO_API_AUDIENCE ||
+    response.issued_tokens[0].audience !== KILO_API_AUDIENCE ||
+    claims.scope !== KILO_API_HOME_WIDGET_SCOPE ||
+    claims.act !== undefined ||
+    claims.bot_user ||
+    claims.req !== undefined ||
+    accessExpiresAt <= now
+  ) {
+    throw new MobileUtsError('invalid_response');
+  }
+  return {
+    refreshToken,
+    token: response.access_token,
+    grantId: claims.sid,
+    userId: input.userId,
+    accessExpiresAt,
+    refreshExpiresAt: now + response.refresh_token_expires_in * 1000,
+    refreshLimited: response.refresh_token_expires_in < 7 * 86_400,
+  };
 }
 
 export async function revokeMobileGrant(refreshToken: string): Promise<void> {
@@ -93,22 +183,26 @@ export function tokenSelection(scopes: readonly string[]): URLSearchParams {
 }
 
 type Token = { value: string; expiresAt: number };
+
+function accessTokenClaims(token: string) {
+  // Resources verify the signature; here only check consistency of the issuer's TLS response.
+  const segments = token.split('.');
+  const middle = segments[1];
+  if (segments.length !== 3 || !middle) {
+    throw new MobileUtsError('invalid_response');
+  }
+  const base64 = middle.replaceAll('-', '+').replaceAll('_', '/');
+  const body: unknown = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
+  return UtsAccessTokenClaimsSchema.parse(body);
+}
+
 export function readScopedTokens(response: TokenResponse, expectedScopes: readonly string[]) {
   const { issuer, environment } = mobileUtsConfig();
   const received = new Map<string, Token>();
   const now = Date.now();
   let subject: { userId: string; grantId: string } | undefined = undefined;
   for (const token of response.issued_tokens) {
-    // This is a consistency check on the exact issuer's TLS response, not JWT verification.
-    // Every resource verifies the signature itself. The app never authorizes from these claims.
-    const segments = token.access_token.split('.');
-    const middle = segments[1];
-    if (segments.length !== 3 || !middle) {
-      throw new MobileUtsError('invalid_response');
-    }
-    const base64 = middle.replaceAll('-', '+').replaceAll('_', '/');
-    const body: unknown = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
-    const claims = UtsAccessTokenClaimsSchema.parse(body);
+    const claims = accessTokenClaims(token.access_token);
     const expiresAt = Math.min(claims.exp * 1000, now + token.expires_in * 1000);
     if (
       claims.iss !== issuer ||

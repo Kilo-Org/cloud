@@ -15,6 +15,7 @@ import { MOBILE_UTS_REDIRECT, mobileUtsConfig } from './uts-config';
 import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
 import {
+  nativeWidgetKeySchema,
   readScopedTokens,
   refreshGrantSchema,
   requestUtsTokens,
@@ -78,6 +79,17 @@ export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSes
       await deleteUtsWidgetKey(signer.key)?.catch(() => undefined);
     }
   }
+}
+
+/**
+ * Drops a session the caller never persisted: the grant is revoked and the
+ * widget signing key it owns is deleted, so an aborted sign-in leaves nothing.
+ */
+export async function discardMobileSession(session: MobileUtsSession): Promise<void> {
+  if (nativeWidgetKeySchema.safeParse(session.key).success) {
+    await deleteUtsWidgetKey(session.key)?.catch(() => undefined);
+  }
+  await revokeMobileGrant(session.refreshToken).catch(() => undefined);
 }
 
 async function authorizeWithKey(

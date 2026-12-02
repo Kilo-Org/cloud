@@ -25,6 +25,7 @@ internal object HomeWidgetStore {
   private const val REVOCATIONS = "kilo-home-widget-revocations"
   private const val DEFAULT_REFRESH_MS = 1_800_000L
   private const val MIN_REFRESH_DELAY_MS = 900_000L
+  private const val REPLACEMENT_TTL_MS = 5 * 60 * 1000L
   private fun prefs(context: Context) = context.getSharedPreferences("home-widget-refresh", Context.MODE_PRIVATE)
   /** The one cadence clamp: a refresh instant becomes a delay of at least the minimum. */
   private fun delayFrom(refreshAt: Long, now: Long): Long = (refreshAt - now).coerceAtLeast(MIN_REFRESH_DELAY_MS)
@@ -69,7 +70,7 @@ internal object HomeWidgetStore {
     if (!prefs(context).contains("protectedRevocations")) return
     val work = OneTimeWorkRequest.Builder(HomeWidgetRevocationWorker::class.java)
       .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-    WorkManager.getInstance(context).enqueueUniqueWork(REVOCATIONS, ExistingWorkPolicy.APPEND_OR_REPLACE, work)
+    WorkManager.getInstance(context).enqueueUniqueWork(REVOCATIONS, ExistingWorkPolicy.KEEP, work)
   }
 
   fun revokeRetired(context: Context): Boolean {
@@ -95,16 +96,29 @@ internal object HomeWidgetStore {
 
   @Synchronized fun prepareUtsGrant(context: Context, key: String, scope: String): String {
     check(HomeWidgetUts.hasKey(key))
-    val previous = readProtected(context, "protectedContext")
-    val grant = previous?.optJSONObject("uts")
+    var previous = readProtected(context, "protectedContext")
+    var grant = previous?.optJSONObject("uts")
+    if (previous != null && grant == null) {
+      // A stored legacy bearer is never sent again: detach it without unregistering.
+      clear(context, unregister = false)
+      previous = null
+      grant = null
+    }
     if (previous != null && (grant?.text("key") != key || previous.text("scopeKey") != scope)) clear(context)
     val refused = prefs(context).getString("refusedUts", null)?.let { JSONObject(it) }
     val stored =
       if (grant?.text("key") == key && previous?.text("scopeKey") == scope) HomeWidgetUts.grantState(grant) else null
     val storedGrantId = if (stored != null) grant?.text("grantId") else null
-    return HomeWidgetUtsPolicy.prepare(
+    val result = HomeWidgetUtsPolicy.prepare(
       refused?.text("key"), refused?.text("scopeKey"), refused?.text("grantId"), key, scope, storedGrantId, stored,
     )
+    if (result == "exchange") {
+      prefs(context).edit().putString(
+        "pendingReplacement",
+        JSONObject().put("key", key).put("scopeKey", scope).put("at", System.currentTimeMillis()).toString(),
+      ).commit()
+    }
+    return result
   }
 
   @Synchronized fun retireUtsKey(context: Context, key: String) {
@@ -115,6 +129,11 @@ internal object HomeWidgetStore {
     val previous = HomeWidgetStore.config(context)
     val oldGrant = previous?.optJSONObject("uts")
     val requestedGrant = config.optJSONObject("uts")
+    // The widget's only credential is a UTS child. A legacy bearer payload is
+    // rejected, never stored or sent.
+    if (HomeWidgetUtsPolicy.payloadKind(requestedGrant != null, config.has("token")) != "uts") {
+      throw HomeWidgetUts.Refused()
+    }
     if (requestedGrant != null) {
       val key = requestedGrant.getString("key")
       check(HomeWidgetUts.hasKey(key) && config.getString("endpoint") == HomeWidgetUts.target(key).web + "/api/mobile/widgets")
@@ -139,20 +158,39 @@ internal object HomeWidgetStore {
     if (oldGrant?.text("grantId") != config.optJSONObject("uts")?.text("grantId")) queueRevocation(context, edit, oldGrant)
     check(edit.putString("protectedContext", protect(config))
       .rotateGeneration().putString("data", config.getJSONObject("data").toString())
-      .remove("terminalFence").remove("refusedUts").putLong("refreshAt", refreshAt)
+      .remove("terminalFence").remove("refusedUts").remove("pendingReplacement").putLong("refreshAt", refreshAt)
       .putLong("refreshDelay", delayFrom(refreshAt, System.currentTimeMillis())).commit())
     scheduleRevocations(context)
     schedule(context, replace = true)
   }
-  @Synchronized fun clear(context: Context, cancel: Boolean = true, refused: JSONObject? = null) {
-    val edit = prefs(context).edit()
-    queueRevocation(context, edit, config(context)?.optJSONObject("uts"))
-    if (refused != null) edit.putString("refusedUts", refused.toString())
-    check(edit.remove("protectedContext").remove("data").remove("terminalFence")
-      .remove("refreshAt").remove("refreshDelay").rotateGeneration().commit())
-    scheduleRevocations(context)
+  @Synchronized fun clear(context: Context, cancel: Boolean = true, refused: JSONObject? = null, unregister: Boolean = true) {
+    val stored = config(context)?.optJSONObject("uts")
+    // Detach the credential and fence publication first: a failed revocation
+    // queue write must not leave the old generation eligible to fetch.
+    check(prefs(context).edit().remove("protectedContext").remove("data").remove("terminalFence")
+      .remove("refreshAt").remove("refreshDelay").remove("pendingReplacement").rotateGeneration().commit())
+    if (refused != null) check(prefs(context).edit().putString("refusedUts", refused.toString()).commit())
     if (cancel) WorkManager.getInstance(context).cancelUniqueWork(WORK)
+    if (!unregister) return
+    val edit = prefs(context).edit()
+    queueRevocation(context, edit, stored)
+    check(edit.commit())
+    scheduleRevocations(context)
   }
+  @Synchronized fun disableBackground(context: Context) {
+    // Drop the credential and fence publication, keeping the frame the app last wrote.
+    check(prefs(context).edit().remove("protectedContext").remove("refreshAt").remove("refreshDelay")
+      .remove("terminalFence").remove("pendingReplacement").rotateGeneration().commit())
+    WorkManager.getInstance(context).cancelUniqueWork(WORK)
+  }
+
+  @Synchronized fun clearUtsRefusal(context: Context, key: String, scope: String) {
+    val refused = prefs(context).getString("refusedUts", null)?.let { JSONObject(it) } ?: return
+    if (refused.text("key") == key && refused.text("scopeKey") == scope) {
+      prefs(context).edit().remove("refusedUts").commit()
+    }
+  }
+
   @Synchronized fun fixture(context: Context, enabled: Boolean) {
     prefs(context).edit().putBoolean("fixture", enabled).rotateGeneration().commit()
     if (enabled) WorkManager.getInstance(context).cancelUniqueWork(WORK) else schedule(context, replace = true)
@@ -197,6 +235,16 @@ internal object HomeWidgetStore {
   }
   @Synchronized private fun terminal(context: Context, config: JSONObject, scope: String, accountEpoch: Long, generation: String): JSONObject? {
     if (!current(context, scope, accountEpoch, generation)) return null
+    val key = config.optJSONObject("uts")?.text("key")
+    val pending = prefs(context).getString("pendingReplacement", null)?.let { JSONObject(it) }
+    if (key != null && HomeWidgetUtsPolicy.replacementPending(
+        pending?.text("key"), pending?.text("scopeKey"), key, scope, pending?.optLong("at", 0),
+        System.currentTimeMillis(), REPLACEMENT_TTL_MS,
+      )) {
+      // The app started an exchange whose response may still be lost: keep the
+      // snapshot and latch nothing, so the next sync can replace it.
+      return null
+    }
     val refused = config.optJSONObject("uts")?.let {
       JSONObject().put("key", it.getString("key")).put("scopeKey", scope).put("grantId", it.text("grantId"))
     }
@@ -208,7 +256,8 @@ internal object HomeWidgetStore {
   }
 
   private fun widgetToken(context: Context, config: JSONObject, scope: String, accountEpoch: Long, generation: String): String? {
-    val grant = config.optJSONObject("uts") ?: return config.text("token")
+    // No UTS child means no credential: a stored legacy bearer is never sent.
+    val grant = config.optJSONObject("uts") ?: return null
     if (config.getString("endpoint") != HomeWidgetUts.target(grant.getString("key")).web + "/api/mobile/widgets") return null
     if (grant.getLong("accessExpiresAt") > System.currentTimeMillis() + HomeWidgetUts.RENEWAL_MARGIN) return grant.getString("token")
     val renewed = HomeWidgetUts.renew(grant, config)

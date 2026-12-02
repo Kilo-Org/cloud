@@ -16,6 +16,15 @@ internal object HomeWidgetUtsPolicy {
     return if (refreshLimited || refreshExpiresAt - now > replacementMargin) "reuse" else "exchange"
   }
 
+  /** A stored widget payload is a UTS child, a legacy bearer, or neither. */
+  fun payloadKind(hasUts: Boolean, hasToken: Boolean): String =
+    if (hasUts) "uts" else if (hasToken) "legacy" else "invalid"
+
+  /** A replacement the app started but has not configured yet keeps its wake from latching a refusal. */
+  fun replacementPending(
+    pendingKey: String?, pendingScope: String?, key: String, scope: String, pendingAt: Long?, now: Long, ttl: Long,
+  ): Boolean = pendingKey == key && pendingScope == scope && pendingAt != null && now - pendingAt in 0..ttl
+
   /**
    * A refusal names the grant it retired. It wins over every state of that
    * grant, including a locally expired one the exchange was about to replace,

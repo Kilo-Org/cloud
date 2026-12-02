@@ -17,11 +17,35 @@ import { configuredPayload, CONTEXT, mocks } from './home-widget-refresh-test-he
 import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
 
 describe('syncHomeWidgetRefresh without a UTS session', () => {
-  it('clears the widget instead of minting the legacy credential', async () => {
+  it('disables background authentication without blanking the rendered frame', async () => {
     await syncHomeWidgetRefresh(CONTEXT);
     expect(mocks.configure).not.toHaveBeenCalled();
-    expect(mocks.clear).toHaveBeenCalledTimes(1);
+    expect(mocks.disableBackground).toHaveBeenCalledTimes(1);
+    expect(mocks.clear).not.toHaveBeenCalled();
     expect(mocks.issue).not.toHaveBeenCalled();
+  });
+
+  it('releases a native org-loss refusal after an authoritative reconfirmation', async () => {
+    mocks.uts = true;
+    mocks.utsSupported = true;
+    mocks.issue.mockResolvedValue({
+      token: 't',
+      refreshToken: 'r',
+      grantId: 'g',
+      userId: CONTEXT.userId,
+      accessExpiresAt: 1,
+      refreshExpiresAt: 2,
+      refreshLimited: false,
+    });
+    mocks.orgConfirmationEpoch = 3;
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.clearUtsRefusal).toHaveBeenCalledExactlyOnceWith(
+      'native:development:widget-reference',
+      expect.any(String)
+    );
+    mocks.orgConfirmationEpoch = 4;
+    await syncHomeWidgetRefresh(CONTEXT);
+    expect(mocks.clearUtsRefusal).toHaveBeenCalledTimes(2);
   });
 });
 

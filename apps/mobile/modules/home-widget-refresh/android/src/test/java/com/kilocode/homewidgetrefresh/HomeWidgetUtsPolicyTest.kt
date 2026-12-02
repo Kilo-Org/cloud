@@ -29,6 +29,23 @@ class HomeWidgetUtsPolicyTest {
   }
 
   @Test
+  fun `a payload is a UTS child or a legacy bearer`() {
+    // A stored payload is a UTS child, a legacy bearer, or neither: only the
+    // UTS child is a credential this client sends.
+    assertTrue(HomeWidgetUtsPolicy.payloadKind(true, false) == "uts")
+    assertTrue(HomeWidgetUtsPolicy.payloadKind(true, true) == "uts")
+    assertTrue(HomeWidgetUtsPolicy.payloadKind(false, true) == "legacy")
+    assertTrue(HomeWidgetUtsPolicy.payloadKind(false, false) == "invalid")
+
+    // A replacement in flight keeps a predecessor's refusal from latching,
+    // including when its response is lost before configure.
+    assertTrue(HomeWidgetUtsPolicy.replacementPending("k", "s", "k", "s", now - 1_000, now, 300_000))
+    assertFalse(HomeWidgetUtsPolicy.replacementPending("k", "s", "k", "s", now - 301_000, now, 300_000))
+    assertFalse(HomeWidgetUtsPolicy.replacementPending("k", "s", "k", "other", now, now, 300_000))
+    assertFalse(HomeWidgetUtsPolicy.replacementPending(null, null, "k", "s", null, now, 300_000))
+  }
+
+  @Test
   fun `a matching refusal wins over an expired grant of the same child`() {
     val key = "native:production:key"
     assertEquals(

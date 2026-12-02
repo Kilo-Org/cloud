@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => {
   const configure = vi.fn();
   const clear = vi.fn();
   const getOperationEpoch = vi.fn(() => 0);
+  const disableBackground = vi.fn();
+  const clearUtsRefusal = vi.fn();
   return {
     captureException: vi.fn(),
     addBreadcrumb: vi.fn(),
@@ -18,12 +20,16 @@ const mocks = vi.hoisted(() => {
     configure,
     clear,
     getOperationEpoch,
+    disableBackground,
+    clearUtsRefusal,
     data: null as HomeWidgetData | null,
     orgConfirmationEpoch: 0,
     native: {
       configure,
       clear,
       getOperationEpoch,
+      disableBackground,
+      clearUtsRefusal,
       prepareUtsWidgetGrant: vi.fn(),
       isCurrent: vi.fn().mockResolvedValue(true),
       getData: vi.fn(),
@@ -39,7 +45,6 @@ vi.mock('@sentry/react-native', () => ({
 }));
 
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => mocks.native }));
-
 vi.mock('@/lib/config', () => ({
   WEB_BASE_URL: 'http://localhost:3000',
 }));
@@ -117,6 +122,8 @@ beforeEach(() => {
   mocks.addBreadcrumb.mockReset();
   mocks.configure.mockReset().mockResolvedValue(undefined);
   mocks.clear.mockReset().mockResolvedValue(undefined);
+  mocks.disableBackground.mockReset().mockResolvedValue(undefined);
+  mocks.clearUtsRefusal.mockReset().mockResolvedValue(undefined);
   mocks.getOperationEpoch.mockReturnValue(0);
   mocks.orgConfirmationEpoch = 0;
   // A real snapshot for the signed-in scope: the module under test runs the

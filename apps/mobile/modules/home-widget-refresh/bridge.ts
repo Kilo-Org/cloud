@@ -20,6 +20,10 @@ export type HomeWidgetRefreshModule = {
   utsWidgetKeySupport?: (environment: string) => Promise<boolean>;
   appUtsTokenProof?: (key: string) => Promise<string>;
   deleteUtsWidgetKey?: (key: string) => Promise<void>;
+  /** Drops the credential and stops background refresh, keeping the rendered frame. */
+  disableBackground?: () => Promise<void>;
+  /** Releases the refusal recorded for this key and scope after an organization reconfirmation. */
+  clearUtsRefusal?: (key: string, scope: string) => Promise<void>;
   prepareUtsWidgetGrant?: (
     key: string,
     scopeKey: string,

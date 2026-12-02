@@ -43,6 +43,8 @@ class HomeWidgetRefreshModule : Module() {
     }
     AsyncFunction("clear") { epoch: Long -> withEpoch(epoch) { HomeWidgetStore.clear(context) } }
     AsyncFunction("setFixtureMode") { enabled: Boolean -> HomeWidgetStore.fixture(context, enabled) }
+    AsyncFunction("disableBackground") { HomeWidgetStore.disableBackground(context) }
+    AsyncFunction("clearUtsRefusal") { key: String, scope: String -> HomeWidgetStore.clearUtsRefusal(context, key, scope) }
     AsyncFunction("getData") { HomeWidgetStore.data(context)?.let { jsonMap(it) } }
     AsyncFunction("widgetsChanged") { HomeWidgetStore.schedule(context, replace = true) }
     AsyncFunction("isCurrent") { scope: String, epoch: Long, generation: String -> HomeWidgetStore.current(context, scope, epoch, generation) }

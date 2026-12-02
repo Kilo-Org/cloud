@@ -37,6 +37,7 @@ export const HomeWidgetRefresh =
 let configurationEpoch = 0;
 let clearPromise: Promise<void> | null = null;
 let pendingUtsSync: Promise<void> | null = null;
+let lastClearedOrgEpoch = 0;
 
 /**
  * A widget credential the issuer refuses stays refused for the rest of the
@@ -59,6 +60,7 @@ export function _resetHomeWidgetRefreshForTests(): void {
   configurationEpoch = 0;
   clearPromise = null;
   revokedCredential = null;
+  lastClearedOrgEpoch = 0;
 }
 
 async function clearNativeRefresh(): Promise<void> {
@@ -70,6 +72,20 @@ async function clearNativeRefresh(): Promise<void> {
     report(error, 'clear_native_refresh');
   } finally {
     clearPromise = null;
+  }
+}
+
+/** Drops the credential and stops wakes without blanking the rendered frame. */
+async function disableBackground(): Promise<void> {
+  configurationEpoch += 1;
+  if (!HomeWidgetRefresh?.disableBackground) {
+    await clearHomeWidgetRefresh();
+    return;
+  }
+  try {
+    await HomeWidgetRefresh.disableBackground();
+  } catch (error) {
+    report(error, 'disable_background');
   }
 }
 
@@ -103,15 +119,13 @@ export async function syncHomeWidgetRefresh(context: WidgetScope): Promise<void>
   }
   if (!MOBILE_USES_UTS) {
     // The widget credential is a UTS child grant. A legacy-auth build has no
-    // parent grant to exchange, and the client never mints or sends the legacy
-    // widget token.
-    await clearHomeWidgetRefresh();
+    // parent grant to exchange, so background authentication is disabled while
+    // the frame the sink already rendered stays on screen.
+    await disableBackground();
     return;
   }
   if (!(await widgetUtsSupported(mobileUtsConfig().environment))) {
-    if (HomeWidgetRefresh.prepareUtsWidgetGrant) {
-      await clearHomeWidgetRefresh();
-    }
+    await disableBackground();
     return;
   }
   const module = HomeWidgetRefresh;
@@ -182,6 +196,12 @@ async function configureHomeWidget(
     epoch = Math.max(epoch, module.getOperationEpoch() + 1);
     configurationEpoch = epoch;
     const key = widgetGrantOwner(context.userId, authEpoch);
+    // An authoritative organization reconfirmation releases the native refusal
+    // this scope's lost membership produced; unrelated refusals stay.
+    if (getGlanceableOrgConfirmationEpoch() !== lastClearedOrgEpoch) {
+      lastClearedOrgEpoch = getGlanceableOrgConfirmationEpoch();
+      await module.clearUtsRefusal?.(key, scopeKey);
+    }
     const state = await module.prepareUtsWidgetGrant?.(key, scopeKey, epoch);
     if (superseded() || state === 'superseded' || state === 'refused' || state === undefined) {
       return;

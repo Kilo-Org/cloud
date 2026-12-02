@@ -15,6 +15,28 @@ enum HomeWidgetUtsPolicy {
     return refreshLimited || expiry - now > replacementMargin ? "reuse" : "exchange"
   }
 
+  /// A stored widget payload is a UTS child, a legacy bearer, or neither.
+  static func payloadKind(hasUts: Bool, hasToken: Bool) -> String {
+    if hasUts { return "uts" }
+    return hasToken ? "legacy" : "invalid"
+  }
+
+  /// A replacement the app started but has not configured yet keeps its wake
+  /// from latching a refusal.
+  static func replacementPending(
+    pendingKey: String?,
+    pendingScope: String?,
+    key: String,
+    scope: String,
+    pendingAt: Double?,
+    now: Double,
+    ttl: Double
+  ) -> Bool {
+    guard pendingKey == key, pendingScope == scope, let pendingAt else { return false }
+    let age = now - pendingAt
+    return age >= 0 && age <= ttl
+  }
+
   /// A refusal names the grant it retired. It wins over every state of that
   /// grant, including a locally expired one the exchange was about to replace,
   /// but a stored grant with another id is the issuer's replacement for the

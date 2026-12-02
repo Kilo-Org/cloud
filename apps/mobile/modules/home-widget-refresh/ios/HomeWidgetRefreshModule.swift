@@ -108,6 +108,10 @@ public class HomeWidgetRefreshModule: Module {
       if captured.detached { await HomeWidgetRefreshStore.revokeRetired() }
     }
     AsyncFunction("setFixtureMode") { (enabled: Bool) in HomeWidgetRefreshStore.fixture(enabled) }
+    AsyncFunction("disableBackground") { HomeWidgetRefreshStore.disableBackground() }
+    AsyncFunction("clearUtsRefusal") { (id: String, scope: String) in
+      HomeWidgetRefreshStore.clearUtsRefusal(id, scope)
+    }
     AsyncFunction("setFixtureLocale") { (locale: String) in HomeWidgetRefreshStore.fixtureLocale(locale) }
     AsyncFunction("getData") { () -> [String: Any]? in
       HomeWidgetRefreshStore.locked { HomeWidgetRefreshStore.readJSON($0, "homeWidgetData") } ?? nil

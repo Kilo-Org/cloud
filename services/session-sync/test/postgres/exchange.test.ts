@@ -17,6 +17,7 @@ import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
 import { authorize, exchange, type AuthEnv } from '../../src/auth';
 import { exchangeResponseSchema } from '../../src/protocol';
+import { stsBinding } from '../sts-fixture';
 
 const NEXTAUTH_SECRET = 'exchange-postgres-nextauth-secret-0123456789';
 const GRANT_SECRET = 'exchange-postgres-grant-secret-0123456789abc';
@@ -36,8 +37,7 @@ beforeAll(() => {
   }
   client = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
   env = {
-    NEXTAUTH_SECRET,
-    SESSION_SYNC_SECRET: GRANT_SECRET,
+    STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: GRANT_SECRET }),
     HYPERDRIVE: { connectionString } as Hyperdrive,
     ENVIRONMENT: 'development',
   };

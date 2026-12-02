@@ -37,3 +37,4 @@ scopes:
   - security-auto-analysis:remediation.callback
   - uts:token-exchange
   - uts:delegation-renew
+  - uts:work-grant.runtime

@@ -128,6 +128,7 @@ CREATE FUNCTION uts.renew_runtime_delegation(
   p_environment text, p_actor text, p_id uuid, p_pepper_generation integer, p_pepper_tag bytea,
   p_issued_at timestamptz, p_max_lifetime_seconds integer
 ) RETURNS TABLE (
+  outcome text,
   token_id uuid, account_id text, client_id text, grant_id uuid, org_id uuid,
   lifetime_seconds integer
 )
@@ -135,17 +136,18 @@ LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
+  active_generation integer;
   delegation uts.runtime_delegations;
   issuance record;
 BEGIN
-  PERFORM 1 FROM uts.runtime_delegation_pepper_generations
-  WHERE environment = p_environment AND generation = p_pepper_generation FOR SHARE;
+  SELECT generation INTO active_generation FROM uts.runtime_delegation_pepper_generations
+  WHERE environment = p_environment FOR SHARE;
   IF NOT FOUND THEN
     RETURN;
   END IF;
   SELECT entry.* INTO delegation FROM uts.runtime_delegations AS entry
   WHERE entry.id = p_id AND entry.actor = p_actor AND entry.environment = p_environment
-    AND entry.pepper_generation = p_pepper_generation AND entry.pepper_tag = p_pepper_tag
+    AND entry.pepper_generation = active_generation
     AND entry.deadline > greatest(now(), p_issued_at)
   FOR UPDATE;
   IF NOT FOUND OR delegation.deadline <= clock_timestamp()
@@ -161,12 +163,39 @@ BEGIN
   IF lifetime_seconds < 1 THEN
     RETURN;
   END IF;
+  IF active_generation IS DISTINCT FROM p_pepper_generation THEN
+    -- Check the exchange's first-party grant eligibility without writing a mint audit event.
+    IF EXISTS (
+      SELECT 1
+      FROM uts.refresh_grants AS grant_row
+      JOIN uts.device_sessions AS session ON session.id = grant_row.device_session_id
+      JOIN uts.accounts AS account ON account.id = grant_row.account_id
+      WHERE grant_row.id = delegation.grant_id
+        AND grant_row.account_id = delegation.account_id
+        AND grant_row.client_id = delegation.client_id
+        AND grant_row.org_id IS NOT DISTINCT FROM delegation.org_id
+        AND grant_row.status = 'active' AND grant_row.expires_at > now()
+        AND grant_row.idle_expires_at > now() AND session.status = 'active'
+        AND account.status = 'active'
+        AND grant_row.allowed_scopes @> ARRAY[delegation.subject_scope]
+        AND delegation.scope = ANY (uts.delegated_scopes(delegation.subject_scope))
+    ) THEN
+      outcome := 'pepper_unavailable';
+      RETURN NEXT;
+    END IF;
+    RETURN;
+  END IF;
+  IF delegation.pepper_tag IS DISTINCT FROM p_pepper_tag THEN
+    RETURN;
+  END IF;
+
   SELECT * INTO STRICT issuance FROM uts.exchange_delegated_token(
     p_environment, 'first_party', delegation.account_id, delegation.client_id, delegation.grant_id,
     delegation.org_id, delegation.subject_scope, delegation.subject_issued_at,
     delegation.subject_token_id, delegation.subject_kid, delegation.scope, p_actor, lifetime_seconds
   );
   IF issuance.outcome = 'issued' THEN
+    outcome := 'issued';
     token_id := issuance.token_id;
     account_id := delegation.account_id;
     client_id := delegation.client_id;

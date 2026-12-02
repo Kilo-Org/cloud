@@ -79,7 +79,10 @@ import {
 import { consentStep, handleAppsPage } from '../third-party/consent';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { type SignerAccess, signerAccess } from '../token/mint';
-import { securityPrincipalResolver, workGrantLinkValidator } from '../workflow-grants/security-principal';
+import {
+  securityPrincipalResolver,
+  workGrantLinkValidator,
+} from '../workflow-grants/security-principal';
 import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';

@@ -640,10 +640,11 @@ To rotate, publish the next generation and a new high-entropy value together as
 `<next generation>:<pepper>`. As `uts_owner`, call
 `uts.advance_runtime_delegation_pepper(environment, current_generation)` to activate it. This
 only increments the current generation and returns the new generation, or null if the expected
-generation is no longer current. The database refuses the old generation as soon as this change
-commits, even if an isolate still considers its old bundle fresh. Isolates with a mismatched
-generation cannot create delegations until they read the active bundle. Never replace the pepper
-without incrementing its generation.
+generation is no longer current. The database refuses delegations from the old generation as soon
+as this change commits. If the delegation is still valid but the isolate has the wrong generation
+loaded, renewal returns `503` with `Retry-After`. Isolates with a mismatched generation cannot
+create delegations until they read the active bundle. Never replace the pepper without
+incrementing its generation.
 
 ## Work-source exchange
 
@@ -653,6 +654,15 @@ client assertion, the `purpose`, the requested `scope` values, the exact `target
 when the resource belongs to an organization. Save the returned grant ID on the authorized
 resource and revoke it when that authorization ends. A replacement or resumed resource gets a
 new grant ID.
+
+Unattended Security Analysis and Code Review enroll a root on configuration or installation
+enablement. Security targets are `security-config:<config UUID>` → `finding:<finding UUID>`.
+Review targets are `review-installation:<integration UUID>:<provider repository ID>` →
+`review-attempt:<attempt UUID>`. The enrolled root cannot mint. The exact workload sends
+`{grant_id,target,scope}` to `POST /internal/work-grants/derive` with `uts:work-grant.derive`;
+UTS checks the current Web job link and returns one revocable child ID for that job and scope.
+The child cannot derive another grant, and a receiver checks revocation of both its `sid` and
+`workflow_root`.
 
 The declared actor sends an STS bearer for audience `uts` and scope `uts:token-exchange` to
 `POST /token` with the RFC 8693 exchange grant type, the grant ID as `subject_token`,
@@ -668,6 +678,14 @@ A retry after a lost answer republishes the same grant revocation. A browser gra
 use the existing device-revoke route. Enrollment and mint are off until `UTS_WORK_SOURCES=on` in
 the deployed configuration; enable only after the migration, exact STS policies, and paired
 resource checks ship.
+
+Bot launch grants are ingress credentials, not runtime tokens. Once Cloud Agent has durably
+reserved the workspace, it can issue a lease through `POST /internal/work-grants/runtime` with
+`uts:work-grant.runtime` and `{launch_token,session_id,session_deadline}`. The response follows
+the runtime delegation exchange contract and includes `delegation_id`. The regular delegation
+renew/revoke routes apply. Renewal must still pass the current Web installation link, and the
+lease cannot change the workspace or outlive its original deadline. Enable separately through
+`UTS_BOT_RUNTIME_DELEGATIONS=on` only after the paired Web and Cloud Agent/Gateway paths ship.
 
 ## CI token exchange
 

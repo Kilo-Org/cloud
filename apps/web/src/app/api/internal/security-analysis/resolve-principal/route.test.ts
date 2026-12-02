@@ -112,7 +112,9 @@ beforeAll(async () => {
   await addUser(otherOrg, 'owner', '2018-01-01T00:00:00Z');
   await db.insert(agent_configs).values(
     orgIds.map(owned_by_organization_id => ({
-      ...(owned_by_organization_id === org ? { id: configId, runtime_state: { uts_work_grants: { [root]: rootGrantId } } } : {}),
+      ...(owned_by_organization_id === org
+        ? { id: configId, runtime_state: { uts_work_grants: { [root]: rootGrantId } } }
+        : {}),
       owned_by_organization_id,
       agent_type: 'security_scan',
       platform: 'github',
@@ -156,20 +158,30 @@ it('validates only the enrolled root on an active job under the actual owner', a
     scope: 'cloud-agent-next:security-analysis.control',
   };
   async function request(body: unknown, workload = 'uts', grantScope = UTS_WORK_GRANT_LINK_SCOPE) {
-    return validateLink(new Request(`http://localhost:3000${UTS_WORK_GRANT_LINK_PATH}`, {
-      method: 'POST',
-      headers: { authorization: await bearer(workload, grantScope), 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    }));
+    return validateLink(
+      new Request(`http://localhost:3000${UTS_WORK_GRANT_LINK_PATH}`, {
+        method: 'POST',
+        headers: {
+          authorization: await bearer(workload, grantScope),
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      })
+    );
   }
   expect((await request(requestBody)).status).toBe(204);
   expect((await request(requestBody, 'cloud-agent-next')).status).toBe(403);
   expect((await request(requestBody, 'uts', scope)).status).toBe(403);
   expect((await request({ ...requestBody, user_id: olderOwner })).status).toBe(400);
   expect((await request({ ...requestBody, grant_id: randomUUID() })).status).toBe(404);
-  expect((await request({ ...requestBody, root: `security-config:${randomUUID()}` })).status).toBe(404);
+  expect((await request({ ...requestBody, root: `security-config:${randomUUID()}` })).status).toBe(
+    404
+  );
   expect((await request({ ...requestBody, org: otherOrg })).status).toBe(404);
-  await db.update(security_analysis_queue).set({ queue_status: 'completed' }).where(eq(security_analysis_queue.finding_id, finding));
+  await db
+    .update(security_analysis_queue)
+    .set({ queue_status: 'completed' })
+    .where(eq(security_analysis_queue.finding_id, finding));
   expect((await request(requestBody)).status).toBe(404);
 });
 
@@ -213,7 +225,10 @@ describe('security analysis principal resolution', () => {
         .where(ownConfig);
       expect((await resolve(input, headers)).status).toBe(404);
     } finally {
-      await db.update(agent_configs).set({ is_enabled: true, config: enabledConfig }).where(ownConfig);
+      await db
+        .update(agent_configs)
+        .set({ is_enabled: true, config: enabledConfig })
+        .where(ownConfig);
     }
   });
 

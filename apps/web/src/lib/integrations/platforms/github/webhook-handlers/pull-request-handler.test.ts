@@ -780,7 +780,11 @@ describe('handlePullRequest', () => {
 
     expect(response.status).toBe(202);
     expect(mockCreateCodeReview).toHaveBeenCalledWith(
-      expect.objectContaining({ headSha: 'abc123', triggerSource: 'webhook' })
+      expect.objectContaining({
+        headSha: 'abc123',
+        providerRepositoryId: '123',
+        triggerSource: 'webhook',
+      })
     );
   });
 

@@ -1,5 +1,8 @@
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import {
+  BotRuntimeLinkResultSchema,
+  UTS_BOT_LINK_PATH,
+  UTS_BOT_LINK_SCOPE,
   SecurityPrincipalResponseSchema,
   UTS_SECURITY_PRINCIPAL_PATH,
   UTS_SECURITY_PRINCIPAL_SCOPE,
@@ -9,10 +12,10 @@ import {
 } from '@kilocode/uts-contracts';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { UtsConfig } from '../env';
+import type { ValidateBotRuntimeLink } from '../exchange/bot-runtime';
 import type { SecurityPrincipalResolver, WorkGrantLinkValidator } from './work-source';
 
 export type PrincipalMintBinding = { mintTokens(request: MintRequest): Promise<MintResult> };
-
 
 async function requestWorkGrantWeb(
   binding: Partial<PrincipalMintBinding> | undefined,
@@ -48,7 +51,12 @@ export function securityPrincipalResolver(
   return async input => {
     try {
       const response = await requestWorkGrantWeb(
-        binding, config, ctx, UTS_SECURITY_PRINCIPAL_PATH, UTS_SECURITY_PRINCIPAL_SCOPE, input
+        binding,
+        config,
+        ctx,
+        UTS_SECURITY_PRINCIPAL_PATH,
+        UTS_SECURITY_PRINCIPAL_SCOPE,
+        input
       );
       if (response === null) return { status: 'unavailable' };
       if (!response.ok) {
@@ -73,12 +81,46 @@ export function workGrantLinkValidator(
   return async input => {
     try {
       const response = await requestWorkGrantWeb(
-        binding, config, ctx, UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE, input
+        binding,
+        config,
+        ctx,
+        UTS_WORK_GRANT_LINK_PATH,
+        UTS_WORK_GRANT_LINK_SCOPE,
+        input
       );
       if (response === null) return 'unavailable';
       await response.body?.cancel();
       if (response.status === 204) return 'valid';
       return response.status === 404 ? 'not_found' : 'unavailable';
+    } catch {
+      return 'unavailable';
+    }
+  };
+}
+
+export function botRuntimeLinkValidator(
+  binding: Partial<PrincipalMintBinding> | undefined,
+  config: UtsConfig,
+  ctx: ExecutionContext
+): ValidateBotRuntimeLink {
+  return async input => {
+    try {
+      const response = await requestWorkGrantWeb(
+        binding,
+        config,
+        ctx,
+        UTS_BOT_LINK_PATH,
+        UTS_BOT_LINK_SCOPE,
+        input
+      );
+      if (response === null) return 'unavailable';
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        return 'unavailable';
+      }
+      const parsed = BotRuntimeLinkResultSchema.safeParse(await response.json());
+      if (!parsed.success) return 'unavailable';
+      return parsed.data.valid ? 'valid' : 'invalid';
     } catch {
       return 'unavailable';
     }

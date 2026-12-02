@@ -38,6 +38,7 @@ const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'runtime_delegation_pepper_generations.environment': 'development',
   'runtime_delegations.actor': 'cloud-agent-next',
   'runtime_delegations.scope': 'kilo-gateway:inference',
+  'bot_runtime_delegations.environment': 'development',
   'work_sources.environment': 'development',
   'work_sources.kind': 'run',
   'work_sources.principal': 'session',

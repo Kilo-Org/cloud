@@ -224,7 +224,8 @@ async function flushRevocations(
           }),
         });
         await response.body?.cancel();
-        if (response.status !== 204 && response.status !== 404) return false;
+        // A rollback can make the route itself return 404 without revoking the grant.
+        if (response.status !== 204) return false;
         await db
           .delete(platform_bot_grants)
           .where(

@@ -40,7 +40,9 @@ const config: UtsConfig = {
 };
 const waiters: Promise<unknown>[] = [];
 const context: ExecutionContext = {
-  waitUntil(promise) { waiters.push(promise); },
+  waitUntil(promise) {
+    waiters.push(promise);
+  },
   passThroughOnException() {},
   props: {},
 };
@@ -85,7 +87,10 @@ beforeAll(async () => {
     bulk,
     subjects: bulk.subjects,
     serviceTokens: deployedStsCallers(
-      config, context, () => async () => ({ body: { keys: [jwk] }, age: null, oldestAge: null }), true
+      config,
+      context,
+      () => async () => ({ body: { keys: [jwk] }, age: null, oldestAge: null }),
+      true
     ).serviceTokens,
     canary: { environment, appUserId: null },
   };
@@ -104,13 +109,15 @@ function snapshot(
   return {
     app_user_id: randomUUID(),
     primary_email: email,
-    verified_identities: [{
-      provider,
-      provider_subject: randomUUID(),
-      verified_email: email,
-      workos_connection_id: null,
-      linked_at: '2025-01-02T03:04:05Z',
-    }],
+    verified_identities: [
+      {
+        provider,
+        provider_subject: randomUUID(),
+        verified_email: email,
+        workos_connection_id: null,
+        linked_at: '2025-01-02T03:04:05Z',
+      },
+    ],
     status: 'active',
     source_version: 4,
     passkeys: [],
@@ -134,7 +141,10 @@ async function signedBody(
     .setIssuedAt()
     .setExpirationTime('5m')
     .sign(privateKey);
-  const headers = new Headers({ Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' });
+  const headers = new Headers({
+    Authorization: `Bearer ${jwt}`,
+    'Content-Type': 'application/json',
+  });
   if (options.length !== undefined) headers.set('Content-Length', String(options.length));
   const init = { method: 'POST', body, headers, signal: options.signal, duplex: 'half' };
   return new Request(`https://uts.fixture.invalid${target}`, init);
@@ -145,47 +155,74 @@ type Receipt = { status: number; retryAfter: string | null; body: unknown };
 async function route(request: Request, routeDeps = deps): Promise<Receipt> {
   const result = await handleInternalRequest(request, new URL(request.url).pathname, routeDeps);
   if (!result) throw new Error('expected an internal route response');
-  return { status: result.status, retryAfter: result.headers.get('Retry-After'), body: await result.json() };
+  return {
+    status: result.status,
+    retryAfter: result.headers.get('Retry-After'),
+    body: await result.json(),
+  };
 }
 
 async function pulse() {
-  expect(await route(await signedBody(BULK_HEARTBEAT_PATH, '{}', UTS_AUTHORITY_SCOPE)))
-    .toMatchObject({ status: 200, body: { outcome: 'ready' } });
+  expect(
+    await route(await signedBody(BULK_HEARTBEAT_PATH, '{}', UTS_AUTHORITY_SCOPE))
+  ).toMatchObject({ status: 200, body: { outcome: 'ready' } });
 }
 
 async function batch(accounts: AccountImportRequest[], signal?: AbortSignal) {
-  return route(await signedBody(path, JSON.stringify({ accounts }), UTS_ACCOUNT_IMPORT_SCOPE, { signal }));
+  return route(
+    await signedBody(path, JSON.stringify({ accounts }), UTS_ACCOUNT_IMPORT_SCOPE, { signal })
+  );
 }
 
 async function present(accounts: AccountImportRequest[]) {
-  const result = await observer.query<{ id: string }>('SELECT id FROM uts.accounts WHERE id = ANY($1)', [
-    accounts.map(account => account.app_user_id),
-  ]);
+  const result = await observer.query<{ id: string }>(
+    'SELECT id FROM uts.accounts WHERE id = ANY($1)',
+    [accounts.map(account => account.app_user_id)]
+  );
   return result.rows.map(row => row.id);
 }
 
 async function waitingForBatch(locker: pg.Client) {
-  const { rows: [{ pid }] } = await locker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-  await vi.waitFor(async () => {
-    const result = await observer.query<{ blocked: boolean }>(
-      `SELECT $1 = ANY(pg_blocking_pids(pid)) AS blocked FROM pg_stat_activity
+  const {
+    rows: [{ pid }],
+  } = await locker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  await vi.waitFor(
+    async () => {
+      const result = await observer.query<{ blocked: boolean }>(
+        `SELECT $1 = ANY(pg_blocking_pids(pid)) AS blocked FROM pg_stat_activity
        WHERE datname = current_database() AND application_name = 'd182-batch-fixture' AND state = 'active'`,
-      [pid]
-    );
-    expect(result.rows).toEqual([{ blocked: true }]);
-  }, { timeout: 2_500, interval: 10 });
+        [pid]
+      );
+      expect(result.rows).toEqual([{ blocked: true }]);
+    },
+    { timeout: 2_500, interval: 10 }
+  );
 }
 
 it('requires a scoped Web signature, current mailbox/heartbeat qualification and bounded input', async () => {
   const item = snapshot();
   const body = JSON.stringify({ accounts: [item] });
   expect((await route(await signedBody(path, body, UTS_AUTHORITY_SCOPE))).status).toBe(403);
-  expect((await route(await signedBody(path, body, UTS_ACCOUNT_IMPORT_SCOPE, { caller: 'o11y' }))).status).toBe(403);
-  expect(await route(await signedBody(path, body, UTS_ACCOUNT_IMPORT_SCOPE), { ...deps, batchRequested: false }))
-    .toEqual({ status: 503, retryAfter: '30', body: { error: 'bulk_import_not_ready' } });
-  expect(await route(await signedBody(path, body, UTS_ACCOUNT_IMPORT_SCOPE), { ...deps, credentialRemovalEnabled: false }))
-    .toMatchObject({ status: 503, retryAfter: '30' });
-  expect(await batch([item])).toEqual({ status: 503, retryAfter: '30', body: { error: 'bulk_import_not_ready' } });
+  expect(
+    (await route(await signedBody(path, body, UTS_ACCOUNT_IMPORT_SCOPE, { caller: 'o11y' }))).status
+  ).toBe(403);
+  expect(
+    await route(await signedBody(path, body, UTS_ACCOUNT_IMPORT_SCOPE), {
+      ...deps,
+      batchRequested: false,
+    })
+  ).toEqual({ status: 503, retryAfter: '30', body: { error: 'bulk_import_not_ready' } });
+  expect(
+    await route(await signedBody(path, body, UTS_ACCOUNT_IMPORT_SCOPE), {
+      ...deps,
+      credentialRemovalEnabled: false,
+    })
+  ).toMatchObject({ status: 503, retryAfter: '30' });
+  expect(await batch([item])).toEqual({
+    status: 503,
+    retryAfter: '30',
+    body: { error: 'bulk_import_not_ready' },
+  });
   await pulse();
   await owner.query('ALTER TABLE uts.pending_mailbox_moves RENAME TO pending_mailbox_fixture');
   try {
@@ -200,9 +237,23 @@ it('requires a scoped Web signature, current mailbox/heartbeat qualification and
   expect((await batch([])).status).toBe(400);
   expect((await batch([item, item])).status).toBe(400);
   expect((await batch(Array.from({ length: 51 }, () => snapshot()))).status).toBe(400);
-  expect((await route(await signedBody(path, body, UTS_ACCOUNT_IMPORT_SCOPE, { length: ACCOUNT_IMPORT_BATCH_MAX_BYTES + 1 }))).status).toBe(413);
+  expect(
+    (
+      await route(
+        await signedBody(path, body, UTS_ACCOUNT_IMPORT_SCOPE, {
+          length: ACCOUNT_IMPORT_BATCH_MAX_BYTES + 1,
+        })
+      )
+    ).status
+  ).toBe(413);
   const multibyte = 'é'.repeat(ACCOUNT_IMPORT_BATCH_MAX_BYTES / 2);
-  expect((await route(await signedBody(path, `${body}${multibyte}`, UTS_ACCOUNT_IMPORT_SCOPE, { length: 1 }))).status).toBe(413);
+  expect(
+    (
+      await route(
+        await signedBody(path, `${body}${multibyte}`, UTS_ACCOUNT_IMPORT_SCOPE, { length: 1 })
+      )
+    ).status
+  ).toBe(413);
   expect(await present([item])).toEqual([]);
   const exactly = body.padEnd(ACCOUNT_IMPORT_BATCH_MAX_BYTES);
   expect((await route(await signedBody(path, exactly, UTS_ACCOUNT_IMPORT_SCOPE))).status).toBe(200);
@@ -216,17 +267,46 @@ it('keeps deleted, stale, provider/SSO, and email conflicts per account, and ret
   const drift = snapshot(undefined, 'openai');
   const conflict = snapshot(fresh.primary_email);
   const subjects = identityStoreSubjects(new IdentityStore(owner));
-  expect(await subjects.applyOperation({ environment, workload, actor, subject: stale.app_user_id,
-    operation: 'end-browser-sessions', reason: 'staff_signout', sourceVersion: 5, operationId: randomUUID(),
-  })).toMatchObject({ outcome: 'no_subject' });
-  expect(await subjects.applyOperation({ environment, workload, actor, subject: deleted.app_user_id,
-    operation: 'revoke', reason: 'account_deleted', sourceVersion: 5, operationId: randomUUID(),
-  })).toMatchObject({ outcome: 'no_subject' });
+  expect(
+    await subjects.applyOperation({
+      environment,
+      workload,
+      actor,
+      subject: stale.app_user_id,
+      operation: 'end-browser-sessions',
+      reason: 'staff_signout',
+      sourceVersion: 5,
+      operationId: randomUUID(),
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
+  expect(
+    await subjects.applyOperation({
+      environment,
+      workload,
+      actor,
+      subject: deleted.app_user_id,
+      operation: 'revoke',
+      reason: 'account_deleted',
+      sourceVersion: 5,
+      operationId: randomUUID(),
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
   const org = randomUUID();
-  await owner.query("INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)", [org]);
-  await owner.query("INSERT INTO uts.sso_domains (org_id, domain, status, verified_at) VALUES ($1, 'company.batch.fixture.invalid', 'verified', now())", [org]);
-  const single = await route(await signedBody(UTS_ACCOUNT_IMPORT_PATH, JSON.stringify(drift), UTS_ACCOUNT_IMPORT_SCOPE));
-  expect(single).toMatchObject({ status: 409, body: { outcome: 'refused', error: 'provider_continuity_mismatch' } });
+  await owner.query(
+    "INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)",
+    [org]
+  );
+  await owner.query(
+    "INSERT INTO uts.sso_domains (org_id, domain, status, verified_at) VALUES ($1, 'company.batch.fixture.invalid', 'verified', now())",
+    [org]
+  );
+  const single = await route(
+    await signedBody(UTS_ACCOUNT_IMPORT_PATH, JSON.stringify(drift), UTS_ACCOUNT_IMPORT_SCOPE)
+  );
+  expect(single).toMatchObject({
+    status: 409,
+    body: { outcome: 'refused', error: 'provider_continuity_mismatch' },
+  });
   const last = snapshot();
   const accounts = [stale, fresh, conflict, deleted, sso, drift, last];
   const first = await batch(accounts);
@@ -244,7 +324,9 @@ it('keeps deleted, stale, provider/SSO, and email conflicts per account, and ret
   expect((await present(accounts)).sort()).toEqual([fresh.app_user_id, last.app_user_id].sort());
   const replay = await batch(accounts);
   expect(validateAccountImportBatchAnswer(accounts, replay.body)?.results).toEqual(
-    receipt?.results.map(result => result.outcome === 'imported' ? { ...result, outcome: 'already_imported' } : result)
+    receipt?.results.map(result =>
+      result.outcome === 'imported' ? { ...result, outcome: 'already_imported' } : result
+    )
   );
 });
 
@@ -254,29 +336,54 @@ it('preserves an unconfirmed mailbox reservation without importing an email-only
   const reserved = snapshot();
   const last = snapshot();
   const subjects = identityStoreSubjects(new IdentityStore(owner));
-  expect(await subjects.syncPrimaryEmail({
-    environment,
-    workload,
-    actor,
-    operationId: randomUUID(),
-    subject: original.app_user_id,
-    primaryEmail: reserved.primary_email,
-    sourceVersion: 5,
-    move: 'unconfirmed',
-    revokeEmailAccess: true,
-  })).toMatchObject({ outcome: 'no_subject' });
+  expect(
+    await subjects.syncPrimaryEmail({
+      environment,
+      workload,
+      actor,
+      operationId: randomUUID(),
+      subject: original.app_user_id,
+      primaryEmail: reserved.primary_email,
+      sourceVersion: 5,
+      move: 'unconfirmed',
+      revokeEmailAccess: true,
+    })
+  ).toMatchObject({ outcome: 'no_subject' });
   const first = await batch([original, reserved, last]);
-  expect(first).toMatchObject({ status: 200, body: { results: [
-    { app_user_id: original.app_user_id, outcome: 'refused', error: 'stale' },
-    { app_user_id: reserved.app_user_id, outcome: 'refused', error: 'email_taken' },
-    { app_user_id: last.app_user_id, outcome: 'imported', account_id: last.app_user_id },
-  ] } });
-  const attempted = { ...reserved, app_user_id: original.app_user_id, source_version: 5, verified_identities: [{
-    ...reserved.verified_identities[0], provider: 'email' as const, provider_subject: reserved.primary_email,
-  }] };
-  expect(await batch([attempted])).toMatchObject({ status: 200, body: { results: [
-    { app_user_id: original.app_user_id, outcome: 'refused', error: 'credential_recovery_required' },
-  ] } });
+  expect(first).toMatchObject({
+    status: 200,
+    body: {
+      results: [
+        { app_user_id: original.app_user_id, outcome: 'refused', error: 'stale' },
+        { app_user_id: reserved.app_user_id, outcome: 'refused', error: 'email_taken' },
+        { app_user_id: last.app_user_id, outcome: 'imported', account_id: last.app_user_id },
+      ],
+    },
+  });
+  const attempted = {
+    ...reserved,
+    app_user_id: original.app_user_id,
+    source_version: 5,
+    verified_identities: [
+      {
+        ...reserved.verified_identities[0],
+        provider: 'email' as const,
+        provider_subject: reserved.primary_email,
+      },
+    ],
+  };
+  expect(await batch([attempted])).toMatchObject({
+    status: 200,
+    body: {
+      results: [
+        {
+          app_user_id: original.app_user_id,
+          outcome: 'refused',
+          error: 'credential_recovery_required',
+        },
+      ],
+    },
+  });
   expect(await present([original, reserved, last])).toEqual([last.app_user_id]);
 });
 
@@ -287,8 +394,14 @@ it('serializes a contested address and still commits the next sibling on the sam
   await owner.query('BEGIN');
   let pending: Promise<Receipt> | undefined;
   try {
-    await owner.query("SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || $1, 0))", [conflict.primary_email]);
-    await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [winner, conflict.primary_email]);
+    await owner.query(
+      "SELECT pg_advisory_xact_lock(hashtextextended('uts.primary_email:' || $1, 0))",
+      [conflict.primary_email]
+    );
+    await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+      winner,
+      conflict.primary_email,
+    ]);
     pending = batch([first, conflict, last]);
     await waitingForBatch(owner);
     expect(await present([first, conflict, last])).toEqual([first.app_user_id]);
@@ -296,12 +409,19 @@ it('serializes a contested address and still commits the next sibling on the sam
   } finally {
     await owner.query('ROLLBACK');
   }
-  expect(await pending).toMatchObject({ status: 200, body: { results: [
-    { app_user_id: first.app_user_id, account_id: first.app_user_id, outcome: 'imported' },
-    { app_user_id: conflict.app_user_id, outcome: 'refused', error: 'email_taken' },
-    { app_user_id: last.app_user_id, account_id: last.app_user_id, outcome: 'imported' },
-  ] } });
-  expect((await present([first, conflict, last])).sort()).toEqual([first.app_user_id, last.app_user_id].sort());
+  expect(await pending).toMatchObject({
+    status: 200,
+    body: {
+      results: [
+        { app_user_id: first.app_user_id, account_id: first.app_user_id, outcome: 'imported' },
+        { app_user_id: conflict.app_user_id, outcome: 'refused', error: 'email_taken' },
+        { app_user_id: last.app_user_id, account_id: last.app_user_id, outcome: 'imported' },
+      ],
+    },
+  });
+  expect((await present([first, conflict, last])).sort()).toEqual(
+    [first.app_user_id, last.app_user_id].sort()
+  );
 });
 
 it('observes a hold prepared after the first commit, then refuses the retired proof on replay', async () => {
@@ -309,10 +429,14 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
   const [first, held, last] = [snapshot(), snapshot(), snapshot()];
   const accounts = [first, held, last];
   const removal: CredentialRemovalRequest = {
-    operation_id: randomUUID(), actor, subject: held.app_user_id, source_version: 5,
+    operation_id: randomUUID(),
+    actor,
+    subject: held.app_user_id,
+    source_version: 5,
     assurance: { kind: 'not_attested' },
     credential: {
-      kind: 'identity', provider: held.verified_identities[0].provider,
+      kind: 'identity',
+      provider: held.verified_identities[0].provider,
       provider_subject: held.verified_identities[0].provider_subject,
     },
   };
@@ -325,58 +449,99 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
     pending = batch(accounts);
     await waitingForBatch(owner);
     expect(await present(accounts)).toEqual([first.app_user_id]);
-    const prepared = await subjects.authorityHold({ environment, workload, action: 'prepare', request: {
-      intent_id: randomUUID(), subject: held.app_user_id, predecessor_version: 4,
-      mutation_digest: 'a'.repeat(64), effects: [{ kind: 'credential-removal', body: removal }],
-    } });
+    const prepared = await subjects.authorityHold({
+      environment,
+      workload,
+      action: 'prepare',
+      request: {
+        intent_id: randomUUID(),
+        subject: held.app_user_id,
+        predecessor_version: 4,
+        mutation_digest: 'a'.repeat(64),
+        effects: [{ kind: 'credential-removal', body: removal }],
+      },
+    });
     if (prepared.outcome !== 'prepared') throw new Error(`expected hold, got ${prepared.outcome}`);
-    reference = { subject: held.app_user_id, intent_id: prepared.intent_id, batch_digest: prepared.batch_digest };
+    reference = {
+      subject: held.app_user_id,
+      intent_id: prepared.intent_id,
+      batch_digest: prepared.batch_digest,
+    };
     await owner.query('COMMIT');
   } finally {
     await owner.query('ROLLBACK');
   }
-  expect(await pending).toEqual({ status: 503, retryAfter: '30', body: { error: 'temporarily_unavailable' } });
+  expect(await pending).toEqual({
+    status: 503,
+    retryAfter: '30',
+    body: { error: 'temporarily_unavailable' },
+  });
   expect(await present(accounts)).toEqual([first.app_user_id]);
   // The account was never imported, so the removal records a versioned tombstone instead.
-  expect(await subjects.syncCredentialRemoval({ environment, workload, request: removal }))
-    .toMatchObject({ outcome: 'no_subject' });
-  expect(await subjects.authorityHold({ environment, workload, action: 'commit', request: reference })).toMatchObject({ outcome: 'committed' });
+  expect(
+    await subjects.syncCredentialRemoval({ environment, workload, request: removal })
+  ).toMatchObject({ outcome: 'no_subject' });
+  expect(
+    await subjects.authorityHold({ environment, workload, action: 'commit', request: reference })
+  ).toMatchObject({ outcome: 'committed' });
   const replay = await batch([first, { ...held, source_version: 5 }, last]);
-  expect(replay).toMatchObject({ status: 200, body: { results: [
-    { app_user_id: first.app_user_id, account_id: first.app_user_id, outcome: 'already_imported' },
-    { app_user_id: held.app_user_id, outcome: 'refused', error: 'stale' },
-    { app_user_id: last.app_user_id, account_id: last.app_user_id, outcome: 'imported' },
-  ] } });
+  expect(replay).toMatchObject({
+    status: 200,
+    body: {
+      results: [
+        {
+          app_user_id: first.app_user_id,
+          account_id: first.app_user_id,
+          outcome: 'already_imported',
+        },
+        { app_user_id: held.app_user_id, outcome: 'refused', error: 'stale' },
+        { app_user_id: last.app_user_id, account_id: last.app_user_id, outcome: 'imported' },
+      ],
+    },
+  });
 });
 
-it.each(['heartbeat', 'abort'] as const)('does not start later siblings after a between-items %s', async kind => {
-  await pulse();
-  const [first, blocked, last] = [snapshot(), snapshot(), snapshot()];
-  const accounts = [first, blocked, last];
-  const controller = new AbortController();
-  await owner.query('BEGIN');
-  let pending: Promise<Receipt> | undefined;
-  try {
-    await owner.query('SELECT uts.lock_subject($1)', [blocked.app_user_id]);
-    pending = batch(accounts, controller.signal);
-    await waitingForBatch(owner);
-    expect(await present(accounts)).toEqual([first.app_user_id]);
-    if (kind === 'heartbeat') {
-      await owner.query("UPDATE uts.web_authority_readiness SET fresh_until = clock_timestamp() - interval '1 second' WHERE environment = 'production'");
-    } else {
-      controller.abort();
-      expect(await pending).toEqual({ status: 503, retryAfter: '30', body: { error: 'temporarily_unavailable' } });
+it.each(['heartbeat', 'abort'] as const)(
+  'does not start later siblings after a between-items %s',
+  async kind => {
+    await pulse();
+    const [first, blocked, last] = [snapshot(), snapshot(), snapshot()];
+    const accounts = [first, blocked, last];
+    const controller = new AbortController();
+    await owner.query('BEGIN');
+    let pending: Promise<Receipt> | undefined;
+    try {
+      await owner.query('SELECT uts.lock_subject($1)', [blocked.app_user_id]);
+      pending = batch(accounts, controller.signal);
+      await waitingForBatch(owner);
+      expect(await present(accounts)).toEqual([first.app_user_id]);
+      if (kind === 'heartbeat') {
+        await owner.query(
+          "UPDATE uts.web_authority_readiness SET fresh_until = clock_timestamp() - interval '1 second' WHERE environment = 'production'"
+        );
+      } else {
+        controller.abort();
+        expect(await pending).toEqual({
+          status: 503,
+          retryAfter: '30',
+          body: { error: 'temporarily_unavailable' },
+        });
+      }
+      await owner.query('COMMIT');
+    } finally {
+      await owner.query('ROLLBACK');
     }
-    await owner.query('COMMIT');
-  } finally {
-    await owner.query('ROLLBACK');
+    if (kind === 'heartbeat') {
+      expect(await pending).toEqual({
+        status: 503,
+        retryAfter: '30',
+        body: { error: 'bulk_import_not_ready' },
+      });
+      expect(await present(accounts)).toEqual([first.app_user_id]);
+    }
+    expect(await present([last])).toEqual([]);
   }
-  if (kind === 'heartbeat') {
-    expect(await pending).toEqual({ status: 503, retryAfter: '30', body: { error: 'bulk_import_not_ready' } });
-    expect(await present(accounts)).toEqual([first.app_user_id]);
-  }
-  expect(await present([last])).toEqual([]);
-});
+);
 
 it('commits four concurrent full batches with exact receipts and replays each only by its own ids', async () => {
   await pulse();
@@ -388,8 +553,9 @@ it('commits four concurrent full batches with exact receipts and replays each on
     expect(receipt?.results.map(row => row.outcome)).toEqual(accounts.map(() => 'imported'));
     const replay = await batch(accounts);
     expect(replay.status).toBe(200);
-    expect(validateAccountImportBatchAnswer(accounts, replay.body)?.results.map(row => row.outcome))
-      .toEqual(accounts.map(() => 'already_imported'));
+    expect(
+      validateAccountImportBatchAnswer(accounts, replay.body)?.results.map(row => row.outcome)
+    ).toEqual(accounts.map(() => 'already_imported'));
   }
   expect(await present(groups.flat())).toHaveLength(200);
 });

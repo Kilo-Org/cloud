@@ -464,7 +464,9 @@ async function readSnapshotUsers(
   }
   if (availableIds.length === 0) return results;
   const held = mode === 'bulk' && webAuthorityAdmissionEnabled();
-  const knownVersions = webAuthorityEnabled() ? await readWebAuthorityAdmission(tx, availableIds) : undefined;
+  const knownVersions = webAuthorityEnabled()
+    ? await readWebAuthorityAdmission(tx, availableIds)
+    : undefined;
   const fences = await readProofFences(tx, availableIds);
   for (const user of users) {
     if (results.has(user.id)) continue;
@@ -546,9 +548,11 @@ async function readSnapshotUsers(
         break;
       }
       if (
-        webAuthorityEnabled() && row.provider !== 'email' &&
+        webAuthorityEnabled() &&
+        row.provider !== 'email' &&
         identity.provider_subject !== row.provider_account_id
-      ) identity.legacy_provider_subject = row.provider_account_id;
+      )
+        identity.legacy_provider_subject = row.provider_account_id;
       if (row.latestReceiptAt !== null) {
         const proof = utsAuthMethodProofSchema.safeParse(row.uts_import_proof).data;
         if (

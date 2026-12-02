@@ -10,11 +10,16 @@ import {
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
-
-export function webAuthorityAdmissionEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
-  return env.UTS_WEB_AUTHORITY_SCRUB === 'on' && env.UTS_WEB_AUTHORITY_OUTBOX === 'on' &&
-    env.UTS_WEB_AUTHORITY_HOLD === 'on' && env.UTS_WEB_ORGANIZATION_AUTHORITY_HOLD === 'on' &&
-    env.UTS_WEB_AUTHORITY_HEARTBEAT === 'on';
+export function webAuthorityAdmissionEnabled(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  return (
+    env.UTS_WEB_AUTHORITY_SCRUB === 'on' &&
+    env.UTS_WEB_AUTHORITY_OUTBOX === 'on' &&
+    env.UTS_WEB_AUTHORITY_HOLD === 'on' &&
+    env.UTS_WEB_ORGANIZATION_AUTHORITY_HOLD === 'on' &&
+    env.UTS_WEB_AUTHORITY_HEARTBEAT === 'on'
+  );
 }
 export type AuthorityVersion = {
   version: number;
@@ -24,12 +29,13 @@ export type AuthorityVersion = {
 };
 
 export async function readWebAuthorityAdmission(tx: DrizzleTransaction, ids: readonly string[]) {
-  const rows = await tx.select({
-    subject: versions.subject,
-    version: versions.source_version,
-    deleted: versions.deleted,
-    enrolled: sql<boolean>`${versions.hold_required} AND ${versions.enrolled_epoch} IS NOT NULL`,
-    pending: sql<boolean>`
+  const rows = await tx
+    .select({
+      subject: versions.subject,
+      version: versions.source_version,
+      deleted: versions.deleted,
+      enrolled: sql<boolean>`${versions.hold_required} AND ${versions.enrolled_epoch} IS NOT NULL`,
+      pending: sql<boolean>`
       EXISTS (SELECT 1 FROM ${uts_web_authority_intents} i WHERE i.subject = ${versions.subject}) OR
       EXISTS (SELECT 1 FROM ${uts_web_authority_outbox} q WHERE q.stream = 'user' AND q.subject = ${versions.subject}) OR
       EXISTS (
@@ -44,7 +50,11 @@ export async function readWebAuthorityAdmission(tx: DrizzleTransaction, ids: rea
             WHERE q.stream = 'organization' AND q.subject IN (o.id::text, parent.id::text))
         )
       )`,
-  }).from(versions).where(and(eq(versions.stream, 'user'), sql`${versions.subject} = ANY(${sql.param(ids)}::text[])`));
+    })
+    .from(versions)
+    .where(
+      and(eq(versions.stream, 'user'), sql`${versions.subject} = ANY(${sql.param(ids)}::text[])`)
+    );
   return new Map<string, AuthorityVersion>(rows.map(row => [row.subject, row]));
 }
 
@@ -52,9 +62,17 @@ export async function holdsMatchImportVersions(
   tx: DrizzleTransaction,
   expected: readonly { subject: string; version: number }[]
 ): Promise<boolean> {
-  const current = await readWebAuthorityAdmission(tx, expected.map(row => row.subject));
+  const current = await readWebAuthorityAdmission(
+    tx,
+    expected.map(row => row.subject)
+  );
   return expected.every(row => {
     const source = current.get(row.subject);
-    return source?.enrolled === true && !source.deleted && !source.pending && source.version === row.version;
+    return (
+      source?.enrolled === true &&
+      !source.deleted &&
+      !source.pending &&
+      source.version === row.version
+    );
   });
 }

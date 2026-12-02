@@ -24,17 +24,20 @@ export async function handleAccountImportBatch(
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   const { promise: aborted, resolve } = Promise.withResolvers<Response>();
   const onAbort = () => {
-    console.info(JSON.stringify({
-      event: 'uts.accounts.import_batch_stopped',
-      reason: controller.signal.aborted ? 'deadline' : 'client_abort',
-    }));
+    console.info(
+      JSON.stringify({
+        event: 'uts.accounts.import_batch_stopped',
+        reason: controller.signal.aborted ? 'deadline' : 'client_abort',
+      })
+    );
     resolve(unavailable());
   };
   signal.addEventListener('abort', onAbort, { once: true });
   try {
     return await Promise.race([aborted, receive()]);
   } catch {
-    if (!signal.aborted) console.error(JSON.stringify({ event: 'uts.accounts.import_batch_failed' }));
+    if (!signal.aborted)
+      console.error(JSON.stringify({ event: 'uts.accounts.import_batch_failed' }));
     return unavailable();
   } finally {
     clearTimeout(timer);

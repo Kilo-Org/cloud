@@ -35,24 +35,35 @@ import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { webAuthorityHoldEnabled } from './web-authority-hold';
 
 export type EnrollmentKind = 'bootstrap' | 'checkpoint';
-type Evidence = Pick<AuthorityBootstrapRequest, 'sourceVersion' | 'mailboxDomain' | 'memberships' | 'policies'> & { email: string };
+type Evidence = Pick<
+  AuthorityBootstrapRequest,
+  'sourceVersion' | 'mailboxDomain' | 'memberships' | 'policies'
+> & { email: string };
 type EnrollOptions = {
   epoch: string;
   subject: string;
   kind: EnrollmentKind;
   signal: AbortSignal;
-  confirm: (request: AuthorityBootstrapRequest, kind: EnrollmentKind, signal: AbortSignal) => Promise<boolean>;
+  confirm: (
+    request: AuthorityBootstrapRequest,
+    kind: EnrollmentKind,
+    signal: AbortSignal
+  ) => Promise<boolean>;
 };
 
-const subjectVersion = (subject: string) => and(eq(versions.stream, 'user'), eq(versions.subject, subject));
+const subjectVersion = (subject: string) =>
+  and(eq(versions.stream, 'user'), eq(versions.subject, subject));
 
 async function readMailbox(tx: DrizzleTransaction, subject: string, lock: boolean) {
-  const query = tx.select({
-    email: kilocode_users.google_user_email,
-    blockedAt: kilocode_users.blocked_at,
-    blockedReason: kilocode_users.blocked_reason,
-    deletion: kilocode_users.account_deletion_requested_at,
-  }).from(kilocode_users).where(eq(kilocode_users.id, subject));
+  const query = tx
+    .select({
+      email: kilocode_users.google_user_email,
+      blockedAt: kilocode_users.blocked_at,
+      blockedReason: kilocode_users.blocked_reason,
+      deletion: kilocode_users.account_deletion_requested_at,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, subject));
   const [row] = await (lock ? query.for('update') : query);
   return row && !row.blockedAt && !row.blockedReason && !row.deletion ? row.email : null;
 }
@@ -61,50 +72,87 @@ async function captureAuthority(tx: DrizzleTransaction, subject: string): Promis
   const email = await readMailbox(tx, subject, false);
   const mailboxDomain = email ? getLowerDomainFromEmail(email) : null;
   if (!email || !mailboxDomain) return null;
-  const membershipQuery = tx.select({
-    organizationId: organization_memberships.organization_id,
-    role: organization_memberships.role,
-    parent: organizations.parent_organization_id,
-    deleted: organizations.deleted_at,
-  }).from(organization_memberships)
+  const membershipQuery = tx
+    .select({
+      organizationId: organization_memberships.organization_id,
+      role: organization_memberships.role,
+      parent: organizations.parent_organization_id,
+      deleted: organizations.deleted_at,
+    })
+    .from(organization_memberships)
     .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
     .where(eq(organization_memberships.kilo_user_id, subject))
-    .orderBy(organization_memberships.organization_id).limit(65);
+    .orderBy(organization_memberships.organization_id)
+    .limit(65);
   const candidates = await membershipQuery;
   if (candidates.length > 64 || candidates.some(row => row.deleted)) return null;
   const organizationIds = new Set(candidates.map(row => row.organizationId));
   for (const row of candidates) if (row.parent) organizationIds.add(row.parent);
   const domainOwner = await resolveSsoAuthorityForDomain(mailboxDomain, tx);
   if (domainOwner.status === 'misconfigured') return null;
-  if (domainOwner.status === 'required' && !organizationIds.has(domainOwner.sourceOrganizationId)) return null;
+  if (domainOwner.status === 'required' && !organizationIds.has(domainOwner.sourceOrganizationId))
+    return null;
   if (organizationIds.size > 64) return null;
 
   const ids = [...organizationIds].sort();
-  const lockedOrganizations = ids.length === 0 ? [] : await tx.select({
-    id: organizations.id,
-    domain: organizations.sso_domain,
-    parent: organizations.parent_organization_id,
-    deleted: organizations.deleted_at,
-  }).from(organizations).where(sql`${organizations.id} = ANY(${sql.param(ids)}::uuid[])`)
-    .orderBy(organizations.id).for('update');
-  if (lockedOrganizations.length !== ids.length || lockedOrganizations.some(row => row.deleted || (row.parent && !organizationIds.has(row.parent)))) return null;
-  await lockSsoDomainAuthorities(tx, [mailboxDomain, ...lockedOrganizations.map(row => row.domain)]);
+  const lockedOrganizations =
+    ids.length === 0
+      ? []
+      : await tx
+          .select({
+            id: organizations.id,
+            domain: organizations.sso_domain,
+            parent: organizations.parent_organization_id,
+            deleted: organizations.deleted_at,
+          })
+          .from(organizations)
+          .where(sql`${organizations.id} = ANY(${sql.param(ids)}::uuid[])`)
+          .orderBy(organizations.id)
+          .for('update');
+  if (
+    lockedOrganizations.length !== ids.length ||
+    lockedOrganizations.some(row => row.deleted || (row.parent && !organizationIds.has(row.parent)))
+  )
+    return null;
+  await lockSsoDomainAuthorities(tx, [
+    mailboxDomain,
+    ...lockedOrganizations.map(row => row.domain),
+  ]);
   const currentOwner = await resolveSsoAuthorityForDomain(mailboxDomain, tx);
   if (JSON.stringify(currentOwner) !== JSON.stringify(domainOwner)) return null;
-  if (await readMailbox(tx, subject, true) !== email) return null;
-  const [version] = await tx.select({ version: versions.source_version, deleted: versions.deleted })
-    .from(versions).where(subjectVersion(subject)).for('update');
+  if ((await readMailbox(tx, subject, true)) !== email) return null;
+  const [version] = await tx
+    .select({ version: versions.source_version, deleted: versions.deleted })
+    .from(versions)
+    .where(subjectVersion(subject))
+    .for('update');
   if (!version || version.deleted) return null;
-  const orgVersions = ids.length === 0 ? [] : await tx.select({
-    id: versions.subject,
-    version: versions.source_version,
-    policy: versions.settled_sso,
-    held: versions.hold_required,
-    provider: versions.workos_organization_id,
-  }).from(versions).where(and(eq(versions.stream, 'organization'), eq(versions.deleted, false),
-    sql`${versions.subject} = ANY(${sql.param(ids)}::text[])`
-  )).orderBy(versions.subject).for('update');
-  if (orgVersions.length !== ids.length || orgVersions.some(row => !row.held && row.provider !== null)) return null;
+  const orgVersions =
+    ids.length === 0
+      ? []
+      : await tx
+          .select({
+            id: versions.subject,
+            version: versions.source_version,
+            policy: versions.settled_sso,
+            held: versions.hold_required,
+            provider: versions.workos_organization_id,
+          })
+          .from(versions)
+          .where(
+            and(
+              eq(versions.stream, 'organization'),
+              eq(versions.deleted, false),
+              sql`${versions.subject} = ANY(${sql.param(ids)}::text[])`
+            )
+          )
+          .orderBy(versions.subject)
+          .for('update');
+  if (
+    orgVersions.length !== ids.length ||
+    orgVersions.some(row => !row.held && row.provider !== null)
+  )
+    return null;
   const currentMemberships = await membershipQuery;
   if (JSON.stringify(currentMemberships) !== JSON.stringify(candidates)) return null;
   const { rows } = await tx.execute<{ settled: boolean }>(sql`
@@ -116,15 +164,30 @@ async function captureAuthority(tx: DrizzleTransaction, subject: string): Promis
     ) AS settled
   `);
   if (rows[0]?.settled !== true) return null;
-  const memberships = AuthorityMembershipsSchema.safeParse(currentMemberships.map(row => [row.organizationId, row.role]));
+  const memberships = AuthorityMembershipsSchema.safeParse(
+    currentMemberships.map(row => [row.organizationId, row.role])
+  );
   const policies = AuthorityPoliciesSchema.safeParse(orgVersions.map(row => row.policy));
   if (!memberships.success || !policies.success) return null;
   for (const [index, [id, policyVersion, , enforcement, , domains]] of policies.data.entries()) {
     const organization = lockedOrganizations[index];
-    if (id !== orgVersions[index].id || policyVersion !== orgVersions[index].version || id !== organization.id ||
-      (organization.domain === null ? enforcement === 'required' : enforcement !== 'required' || !domains.includes(organization.domain))) return null;
+    if (
+      id !== orgVersions[index].id ||
+      policyVersion !== orgVersions[index].version ||
+      id !== organization.id ||
+      (organization.domain === null
+        ? enforcement === 'required'
+        : enforcement !== 'required' || !domains.includes(organization.domain))
+    )
+      return null;
   }
-  return { sourceVersion: version.version, mailboxDomain, memberships: memberships.data, policies: policies.data, email };
+  return {
+    sourceVersion: version.version,
+    mailboxDomain,
+    memberships: memberships.data,
+    policies: policies.data,
+    email,
+  };
 }
 
 export async function enrollWebAuthority({ epoch, subject, kind, signal, confirm }: EnrollOptions) {
@@ -141,24 +204,45 @@ export async function enrollWebAuthority({ epoch, subject, kind, signal, confirm
   if (remaining <= 0 || signal.aborted) return false;
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
   const request: AuthorityBootstrapRequest = {
-    sourceVersion: before.sourceVersion, mailboxDomain: before.mailboxDomain, memberships: before.memberships,
-    policies: before.policies, epoch, subject, membershipDigest, policyDigest, requestId: randomUUID(), issuedAt, environment: 'production',
+    sourceVersion: before.sourceVersion,
+    mailboxDomain: before.mailboxDomain,
+    memberships: before.memberships,
+    policies: before.policies,
+    epoch,
+    subject,
+    membershipDigest,
+    policyDigest,
+    requestId: randomUUID(),
+    issuedAt,
+    environment: 'production',
   };
   if (!(await confirm(request, kind, deadline))) return false;
   return db.transaction(async tx => {
     const current = await captureAuthority(tx, subject);
-    if (!current || JSON.stringify(current) !== JSON.stringify(before) || deadline.aborted) return false;
-    const result = await tx.update(versions).set({ hold_required: true, enrolled_epoch: epoch }).where(and(
-      subjectVersion(subject),
-      eq(versions.source_version, before.sourceVersion),
-      sql`clock_timestamp() < to_timestamp(${expiresAt}::numeric / 1000)`,
-    ));
+    if (!current || JSON.stringify(current) !== JSON.stringify(before) || deadline.aborted)
+      return false;
+    const result = await tx
+      .update(versions)
+      .set({ hold_required: true, enrolled_epoch: epoch })
+      .where(
+        and(
+          subjectVersion(subject),
+          eq(versions.source_version, before.sourceVersion),
+          sql`clock_timestamp() < to_timestamp(${expiresAt}::numeric / 1000)`
+        )
+      );
     if (result.rowCount !== 1) return false;
     if (current.policies.length > 0) {
-      await tx.update(versions).set({ hold_required: true }).where(and(
-        eq(versions.stream, 'organization'), eq(versions.hold_required, false),
-        sql`${versions.subject} = ANY(${sql.param(current.policies.map(policy => policy[0]))}::text[])`
-      ));
+      await tx
+        .update(versions)
+        .set({ hold_required: true })
+        .where(
+          and(
+            eq(versions.stream, 'organization'),
+            eq(versions.hold_required, false),
+            sql`${versions.subject} = ANY(${sql.param(current.policies.map(policy => policy[0]))}::text[])`
+          )
+        );
     }
     return true;
   });
@@ -166,11 +250,17 @@ export async function enrollWebAuthority({ epoch, subject, kind, signal, confirm
 
 export function webAuthorityEnrollmentCohort() {
   const raw = process.env.UTS_WEB_AUTHORITY_ENROLLMENT_COHORT;
-  if (!webAuthorityHoldEnabled() || process.env.UTS_WEB_ORGANIZATION_AUTHORITY_HOLD !== 'on' ||
+  if (
+    !webAuthorityHoldEnabled() ||
+    process.env.UTS_WEB_ORGANIZATION_AUTHORITY_HOLD !== 'on' ||
     process.env.UTS_WEB_AUTHORITY_HEARTBEAT !== 'on' ||
     process.env.UTS_WEB_AUTHORITY_ENROLLMENT !== 'on' ||
-    process.env.VERCEL_ENV !== 'production' || process.env.VERCEL_TARGET_ENV !== 'production' ||
-    !raw || raw.length > 20_000) return null;
+    process.env.VERCEL_ENV !== 'production' ||
+    process.env.VERCEL_TARGET_ENV !== 'production' ||
+    !raw ||
+    raw.length > 20_000
+  )
+    return null;
   try {
     return AuthorityEnrollmentCohortSchema.safeParse(JSON.parse(raw)).data ?? null;
   } catch {
@@ -178,7 +268,11 @@ export function webAuthorityEnrollmentCohort() {
   }
 }
 
-export async function confirmWebEnrollment(request: AuthorityBootstrapRequest, kind: EnrollmentKind, signal: AbortSignal) {
+export async function confirmWebEnrollment(
+  request: AuthorityBootstrapRequest,
+  kind: EnrollmentKind,
+  signal: AbortSignal
+) {
   const { epoch, subject, sourceVersion, membershipDigest, policyDigest } = request;
   const checkpoint = { epoch, subject, sourceVersion, membershipDigest, policyDigest };
   const bootstrap = kind === 'bootstrap';
@@ -187,13 +281,19 @@ export async function confirmWebEnrollment(request: AuthorityBootstrapRequest, k
       audience: UTS_INTERNAL_AUDIENCE,
       scope: bootstrap ? UTS_AUTHORITY_BOOTSTRAP_SCOPE : UTS_AUTHORITY_SCOPE,
     });
-    const response = await fetch(new URL(bootstrap ? UTS_AUTHORITY_BOOTSTRAP_PATH : UTS_AUTHORITY_ENROLLMENT_PATH, UTS_ENDPOINTS.production.issuer), {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(bootstrap ? request : checkpoint),
-      signal,
-      redirect: 'error',
-    });
+    const response = await fetch(
+      new URL(
+        bootstrap ? UTS_AUTHORITY_BOOTSTRAP_PATH : UTS_AUTHORITY_ENROLLMENT_PATH,
+        UTS_ENDPOINTS.production.issuer
+      ),
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(bootstrap ? request : checkpoint),
+        signal,
+        redirect: 'error',
+      }
+    );
     if (response.status !== 200) {
       await response.body?.cancel();
       return false;
@@ -205,13 +305,16 @@ export async function confirmWebEnrollment(request: AuthorityBootstrapRequest, k
     }
     const answer = AuthorityBootstrapReceiptSchema.safeParse(body).data;
     const expected = {
-      ...checkpoint, environment: request.environment, kind: 'web_authority_bootstrap_v1' as const,
-      requestId: request.requestId, issuedAt: request.issuedAt,
+      ...checkpoint,
+      environment: request.environment,
+      kind: 'web_authority_bootstrap_v1' as const,
+      requestId: request.requestId,
+      issuedAt: request.issuedAt,
       expiresAt: request.issuedAt + UTS_AUTHORITY_ENROLLMENT_MAX_AGE_MS,
     };
     if (!answer || Date.now() >= expected.expiresAt) return false;
     const digest = await bootstrapReceiptDigest(expected);
-    return answer.receiptDigest === digest && await bootstrapReceiptDigest(answer) === digest;
+    return answer.receiptDigest === digest && (await bootstrapReceiptDigest(answer)) === digest;
   } catch {
     return false;
   }

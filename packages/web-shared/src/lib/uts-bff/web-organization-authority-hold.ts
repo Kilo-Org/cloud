@@ -32,9 +32,7 @@ export type OrganizationAuthorityMutation<Result> = {
   organizationId: string;
   plan: (tx: DrizzleTransaction) => Promise<Plan | null>;
   beforeApply?: () => Promise<void>;
-  apply: (
-    tx: DrizzleTransaction
-  ) => Promise<{
+  apply: (tx: DrizzleTransaction) => Promise<{
     value: Result;
     effect: OrganizationAuthorityEffect;
     workosOrganizationId: string;
@@ -253,11 +251,17 @@ export async function runHeldWebOrganizationAuthorityMutation<Result>(
       .set({
         source_version: nextVersion,
         workos_organization_id: result.workosOrganizationId,
-        settled_sso: effect.kind === 'bootstrap'
-          ? [mutation.organizationId, nextVersion, null, 'optional', [], []]
-          : [mutation.organizationId, nextVersion,
-              effect.workos_connection_ids.length > 0 ? effect.workos_organization_id : null,
-              effect.enforcement, effect.workos_connection_ids.sort(), effect.verified_domains.sort()],
+        settled_sso:
+          effect.kind === 'bootstrap'
+            ? [mutation.organizationId, nextVersion, null, 'optional', [], []]
+            : [
+                mutation.organizationId,
+                nextVersion,
+                effect.workos_connection_ids.length > 0 ? effect.workos_organization_id : null,
+                effect.enforcement,
+                effect.workos_connection_ids.sort(),
+                effect.verified_domains.sort(),
+              ],
       })
       .where(orgVersion(mutation.organizationId));
     await tx.update(intents).set({ phase: 'committed', due_at: changed }).where(owned);

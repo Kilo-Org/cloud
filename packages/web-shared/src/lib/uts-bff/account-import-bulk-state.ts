@@ -317,10 +317,14 @@ export async function reserveUtsBulkDispatch(
       .for('update');
     if (!ready) return { kind: 'stopped' };
     if (ready.wait > 0) return { kind: 'wait', ms: ready.wait };
-    if (webAuthorityAdmissionEnabled() &&
-      (!authorityVersions || authorityVersions.length !== claims.length ||
-       !authorityVersions.every((item, index) => item.subject === claims[index].userId) ||
-       !(await holdsMatchImportVersions(tx, authorityVersions)))) return { kind: 'stopped' };
+    if (
+      webAuthorityAdmissionEnabled() &&
+      (!authorityVersions ||
+        authorityVersions.length !== claims.length ||
+        !authorityVersions.every((item, index) => item.subject === claims[index].userId) ||
+        !(await holdsMatchImportVersions(tx, authorityVersions)))
+    )
+      return { kind: 'stopped' };
     await tx
       .update(pacing)
       .set({

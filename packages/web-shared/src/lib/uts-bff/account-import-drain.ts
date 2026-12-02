@@ -139,8 +139,10 @@ export async function drainUtsAccounts(
                 };
         } else if (source.outcome !== 'snapshot') {
           decision =
-            source.reason === 'sso_policy_misconfigured' || source.reason === 'authority_not_enrolled' ||
-            source.reason === 'authority_work_pending' || isDeferredUtsImportSource(source.reason)
+            source.reason === 'sso_policy_misconfigured' ||
+            source.reason === 'authority_not_enrolled' ||
+            source.reason === 'authority_work_pending' ||
+            isDeferredUtsImportSource(source.reason)
               ? {
                   settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
                   refusal: source.reason,
@@ -151,10 +153,18 @@ export async function drainUtsAccounts(
                 };
         } else if (deadline.aborted) {
           decision = { settlement: { status: 'pending', reason: 'work_budget', retryMs: 0 } };
-        } else if (webAuthorityAdmissionEnabled() && !(await db.transaction(tx => holdsMatchImportVersions(tx, [
-          { subject: claim.userId, version: source.snapshot.source_version }
-        ])))) {
-          decision = { settlement: { status: 'pending', reason: 'authority_work_pending', retryMs: backoff }, refusal: 'authority_work_pending' };
+        } else if (
+          webAuthorityAdmissionEnabled() &&
+          !(await db.transaction(tx =>
+            holdsMatchImportVersions(tx, [
+              { subject: claim.userId, version: source.snapshot.source_version },
+            ])
+          ))
+        ) {
+          decision = {
+            settlement: { status: 'pending', reason: 'authority_work_pending', retryMs: backoff },
+            refusal: 'authority_work_pending',
+          };
         } else {
           decision = decideDelivery(await send(source.snapshot, deadline), backoff);
         }

@@ -167,7 +167,8 @@ export async function runUtsBulkImport(
             ? { status: 'deleted', reason }
             : reason === 'account_deletion_in_progress' ||
                 isDeferredUtsImportSource(reason) ||
-                reason === 'authority_not_enrolled' || reason === 'authority_work_pending' ||
+                reason === 'authority_not_enrolled' ||
+                reason === 'authority_work_pending' ||
                 reason === 'sso_policy_misconfigured'
               ? { status: 'pending', reason, retryMs: backoff(claim) }
               : { status: 'refused', reason };

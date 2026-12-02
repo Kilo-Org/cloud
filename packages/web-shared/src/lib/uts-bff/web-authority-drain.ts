@@ -245,17 +245,37 @@ async function materializeSso(
 
 async function settleSsoDelivered(row: ClaimedRow, leaseId: string, body: z.infer<typeof ssoBody>) {
   return db.transaction(async tx => {
-    const versionWhere = and(eq(uts_web_authority_versions.stream, 'organization'), eq(uts_web_authority_versions.subject, row.subject));
-    const [version] = await tx.select({ source: uts_web_authority_versions.source_version }).from(uts_web_authority_versions)
-      .where(versionWhere).for('update');
-    const settled = await tx.delete(uts_web_authority_outbox).where(and(
-      eq(uts_web_authority_outbox.operation_id, row.operation_id), eq(uts_web_authority_outbox.lease_id, leaseId)
-    ));
+    const versionWhere = and(
+      eq(uts_web_authority_versions.stream, 'organization'),
+      eq(uts_web_authority_versions.subject, row.subject)
+    );
+    const [version] = await tx
+      .select({ source: uts_web_authority_versions.source_version })
+      .from(uts_web_authority_versions)
+      .where(versionWhere)
+      .for('update');
+    const settled = await tx
+      .delete(uts_web_authority_outbox)
+      .where(
+        and(
+          eq(uts_web_authority_outbox.operation_id, row.operation_id),
+          eq(uts_web_authority_outbox.lease_id, leaseId)
+        )
+      );
     if (settled.rowCount === 1 && version?.source === row.source_version) {
-      await tx.update(uts_web_authority_versions).set({ settled_sso: [
-        row.subject, row.source_version, body.workos_connection_ids.length > 0 ? body.workos_organization_id : null,
-        body.enforcement, body.workos_connection_ids.sort(), body.verified_domains.sort(),
-      ] }).where(versionWhere);
+      await tx
+        .update(uts_web_authority_versions)
+        .set({
+          settled_sso: [
+            row.subject,
+            row.source_version,
+            body.workos_connection_ids.length > 0 ? body.workos_organization_id : null,
+            body.enforcement,
+            body.workos_connection_ids.sort(),
+            body.verified_domains.sort(),
+          ],
+        })
+        .where(versionWhere);
     }
     return settled.rowCount === 1 ? 'done' : 'expired';
   });

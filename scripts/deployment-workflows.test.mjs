@@ -4007,7 +4007,6 @@ const STS_ONLY_STEPS = new Set([
   'Get temporary R2 credentials',
   'Revoke the runtime token',
   'Inherit Secrets Store bindings',
-  'Require a successful Pages sync',
   'Revoke the deploy token',
 ]);
 const STORED_DEPLOY_SECRET = /secrets\.(CLOUDFLARE_API_TOKEN|CLOUD_AGENT_RUNTIME_R2_)/;
@@ -4070,21 +4069,10 @@ test('each STS twin is its deploy job plus only the token steps', () => {
     delete legacy.if;
     delete legacy.permissions;
     assert.deepEqual(asSecretJob(twin), legacy, `${id}-sts must stay in step with ${id}`);
-    // The same condition, with the switch flipped and the ordered predecessor's twin. The two
-    // Pages-capable twins also gate their Pages entry in a step; that step is STS-only in the
-    // comparison.
+    // The same condition, with the switch flipped and the ordered predecessor's twin.
     assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} condition: ${job.if}`);
-    let twinIf = twin.if;
-    if (id === 'deploy-manual' || id === 'deploy-changed') {
-      assert.match(twin.if, /^!cancelled\(\)/, `${id}-sts is not always()`);
-      assert.doesNotMatch(twin.if, /needs\.sync-pages-secrets/, `${id}-sts gates in a step`);
-      const gate = twin.steps.find(step => step.name === 'Require a successful Pages sync');
-      assert.ok(gate, `${id}-sts has the Pages sync gate`);
-      assert.match(gate.if, /== 'failure'/, `${id}-sts blocks only a failed sync`);
-      twinIf = twin.if.replace(/^!cancelled\(\) && /, '');
-    }
     assert.equal(
-      twinIf.replace(/ == 'sts'$/, " != 'sts'"),
+      twin.if.replace(/ == 'sts'$/, " != 'sts'"),
       job.if.replace(/(deploy-session-ingest|deploy-uts)\.result/, '$1-sts.result'),
       `${id}-sts condition`
     );
@@ -4387,7 +4375,10 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       const sts = twins.some(([twinFile, twinId]) => twinFile === file && twinId === id);
       const pinned = file === workers && id === 'deploy-pinned-version';
       const bundleReader =
-        (file === workers && (id === 'upload-cloud-agent-sentry' || id === 'sync-pages-secrets')) ||
+        (file === workers &&
+          (id === 'upload-cloud-agent-sentry' ||
+            id === 'sync-pages-secrets' ||
+            id === 'deploy-pages-sts')) ||
         (file === mcpCatalog && id === 'catalog-merge');
       assert.equal(
         job.permissions?.['id-token'],
@@ -4459,11 +4450,13 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
   }
 });
 
-test('only the opted-in Pages entry depends on the sync; legacy jobs do not', () => {
+test('the opt-in separates Pages into a gated job and leaves the matrix alone otherwise', () => {
   const sync = workers.jobs['sync-pages-secrets'];
-  assert.match(sync.if, /inputs\.worker == 'services\/pages'/);
   assert.match(sync.if, /PAGES_SECRETS_SOURCE/);
-  assert.match(sync.if, /DEPLOY_TOKEN_SOURCE_PRODUCTION/);
+  assert.match(
+    sync.if,
+    /\(vars\.DEPLOY_TOKEN_SOURCE_PRODUCTION \|\| vars\.DEPLOY_TOKEN_SOURCE\) == 'sts'/
+  );
   assert.match(sync.if, /^!cancelled\(\)/);
 
   // The exact source check is the first step, before any checkout or install.
@@ -4487,24 +4480,36 @@ test('only the opted-in Pages entry depends on the sync; legacy jobs do not', ()
     assert.equal(step.if, "steps.pages_source.outputs.enabled == 'true'", name);
   }
 
-  // The legacy-token jobs keep no dependency and no Pages condition.
-  for (const id of ['deploy-manual', 'deploy-changed']) {
+  // Detection removes Pages only with both exact selectors on; the helper test covers the rest.
+  const detect = workers.jobs['detect-changes'].steps.find(step => step.id === 'set-matrix');
+  assert.deepEqual(detect.env, {
+    PAGES_SECRETS_SOURCE: '${{ vars.PAGES_SECRETS_SOURCE }}',
+    DEPLOY_TOKEN_SOURCE: '${{ vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE }}',
+  });
+  assert.match(detect.run, /filter-pages-matrix\.mjs/);
+  assert.match(
+    detect.run,
+    /"\$TARGET_ENVIRONMENT" "\$\{PAGES_SECRETS_SOURCE-\}" "\$\{DEPLOY_TOKEN_SOURCE-\}"/
+  );
+
+  // No normal deploy job waits on the sync; the separate Pages upload does.
+  for (const id of ['deploy-manual', 'deploy-changed', 'deploy-manual-sts', 'deploy-changed-sts']) {
     assert.equal(workers.jobs[id].needs, undefined, id);
-    assert.doesNotMatch(workers.jobs[id].if, /sync-pages-secrets|needs\./, id);
+    assert.ok(
+      !workers.jobs[id].steps.some(step => step.name === 'Require a successful Pages sync'),
+      id
+    );
   }
-  // Only the STS twins wait on the sync; each gates just its own Pages entry in a step.
-  for (const id of ['deploy-manual-sts', 'deploy-changed-sts']) {
-    const job = workers.jobs[id];
-    assert.deepEqual([job.needs].flat(), ['sync-pages-secrets'], id);
-    assert.match(job.if, /^!cancelled\(\)/, id);
-    assert.doesNotMatch(job.if, /always\(/, id);
-    assert.doesNotMatch(job.if, /needs\.sync-pages-secrets/, id);
-    const gate = job.steps.find(step => step.name === 'Require a successful Pages sync');
-    assert.ok(gate, id);
-    assert.match(gate.if, /services\/pages/);
-    assert.match(gate.if, /needs\.sync-pages-secrets\.result == 'failure'/);
-    assert.match(gate.run, /exit 1/);
-  }
+  const pages = workers.jobs['deploy-pages-sts'];
+  assert.deepEqual([pages.needs].flat(), ['sync-pages-secrets']);
+  assert.match(pages.if, /^!cancelled\(\)/);
+  assert.match(pages.if, /needs\.sync-pages-secrets\.result == 'success'/);
+  assert.doesNotMatch(pages.if, /matrix\.worker|inputs\.worker/);
+  assert.equal(
+    pages.steps.find(step => step.name === 'Deploy to Cloudflare Workers').with.workingDirectory,
+    'services/pages'
+  );
+  assert.ok(pages.steps.some(step => step.name === 'Deploy to Cloudflare Workers (retry)'));
 
   const context = {
     github: { repository: 'Kilo-Org/cloud' },
@@ -4513,45 +4518,26 @@ test('only the opted-in Pages entry depends on the sync; legacy jobs do not', ()
       worker_matrix: '["services/pages","services/other-worker"]',
       target_environment: 'production',
     },
-    needs: { 'sync-pages-secrets': { result: 'failure' } },
+    needs: { 'sync-pages-secrets': { result: 'success' } },
     vars: { PAGES_SECRETS_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' },
-    matrix: { worker: 'services/pages' },
     cancelled: false,
   };
-  const changed = workers.jobs['deploy-changed-sts'];
-  const gate = changed.steps.find(step => step.name === 'Require a successful Pages sync').if;
-  const gateRuns = result =>
-    evaluateExpression(gate, {
-      ...context,
-      needs: { 'sync-pages-secrets': { result } },
-    });
-  assert.equal(gateRuns('failure'), true, 'a failed sync blocks the Pages entry');
-  assert.equal(gateRuns('skipped'), false, 'an unset opt-in leaves the Pages upload alone');
-  assert.equal(gateRuns('success'), false);
-  context.matrix.worker = 'services/other-worker';
-  assert.equal(gateRuns('failure'), false, 'a non-Pages entry is never blocked');
+  assert.equal(evaluateExpression(pages.if, context), true, 'a successful sync uploads Pages');
+  context.needs['sync-pages-secrets'].result = 'skipped';
+  assert.equal(evaluateExpression(pages.if, context), false, 'an unset opt-in keeps it in the matrix');
+  context.needs['sync-pages-secrets'].result = 'success';
+  context.cancelled = true;
+  assert.equal(evaluateExpression(pages.if, context), false, 'a cancelled sync uploads nothing');
+  context.cancelled = false;
 
-  // The job itself starts after a failed sync so non-Pages entries can run.
-  context.matrix.worker = 'services/pages';
-  assert.equal(evaluateExpression(changed.if, context), true, 'the matrix job starts');
-  const manualGate = workers.jobs['deploy-manual-sts'].steps.find(
-    step => step.name === 'Require a successful Pages sync'
-  ).if;
-  assert.equal(evaluateExpression(manualGate, context), true, 'the manual Pages entry is blocked');
-  context.inputs.worker = 'services/other-worker';
-  assert.equal(evaluateExpression(manualGate, context), false, 'another manual Worker is not');
-
-  context.vars.DEPLOY_TOKEN_SOURCE_PRODUCTION = 'secret';
-  assert.equal(
-    evaluateExpression(changed.if, context),
-    false,
-    'legacy mode never selects the STS twin'
-  );
-  assert.equal(
-    evaluateExpression(workers.jobs['deploy-changed'].if, context),
-    true,
-    'the legacy matrix runs without the sync'
-  );
+  context.vars = {
+    PAGES_SECRETS_SOURCE: 'sts',
+    DEPLOY_TOKEN_SOURCE_PRODUCTION: 'secret',
+    DEPLOY_TOKEN_SOURCE: 'sts',
+  };
+  assert.equal(evaluateExpression(sync.if, context), false, 'the production override wins');
+  context.vars = { PAGES_SECRETS_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE: 'sts' };
+  assert.equal(evaluateExpression(sync.if, context), true, 'the repo-wide value is the fallback');
 });
 
 test('cloud-agent-next mints its deploy token after the runtime handoff wait', () => {

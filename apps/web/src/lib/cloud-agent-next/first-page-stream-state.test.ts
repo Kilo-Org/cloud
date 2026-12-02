@@ -132,7 +132,20 @@ it('sends one scope mint and exactly two unbatched GETs without legacy or intern
 
 it.each([
   ['unset', undefined, null, ctx],
+  ['nonexact selector', 'UTS', null, ctx],
   ['organization', 'uts', 'synthetic-org', ctx],
+  [
+    'fixed UTS cookie',
+    'uts',
+    null,
+    {
+      user,
+      browserSessionFamily: 'uts',
+      webSessionId: sid,
+      webSessionPepper: null,
+      headersList: ctx.headersList,
+    },
+  ],
   ['legacy browser or bearer', 'uts', null, { user, headersList: new Headers() }],
 ] as const)('keeps the existing control mint for %s', async (_name, value, orgId, context) => {
   if (value === undefined) delete process.env[flag];

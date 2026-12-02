@@ -12,6 +12,7 @@ import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/up
 import { getGatewayUserFromAuth } from './gateway-bearer';
 import {
   countAndStoreFimUsage,
+  credentialUnreadableResponse,
   extractFimPromptInfo,
   extractHeaderAndLimitLength,
   invalidRequestResponse,
@@ -158,9 +159,12 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const userByok = organizationId
     ? await getBYOKforOrganization(readDb, organizationId, byokProviderKeys)
     : await getBYOKforUser(readDb, user.id, byokProviderKeys);
+  if (userByok.kind === 'unreadable') return credentialUnreadableResponse('byok');
   // Keys arrive in `BYOK_KEY_ORDER`, so the key the owner ranked first serves the model; its
   // provider also selects the upstream host.
-  const userByokEntry = userByok?.find(entry => byokProviderKeys.includes(entry.providerId));
+  const userByokEntry = userByok.credentials.find(entry =>
+    byokProviderKeys.includes(entry.providerId)
+  );
 
   const usageContext: MicrodollarUsageContext = {
     ...usageBase.context,

@@ -93,6 +93,7 @@ type ChatComposerInputRowProps = {
   inputRef: RefObject<TextInput | null>;
   isSending: boolean;
   isStreaming: boolean;
+  canRetryStop?: boolean;
   maxInputHeight: number;
   measureHeight: number;
   onAddAttachment: () => void;
@@ -147,6 +148,7 @@ export function ChatComposerInputRow({
   inputRef,
   isSending,
   isStreaming,
+  canRetryStop = false,
   maxInputHeight,
   measureHeight,
   onAddAttachment,
@@ -172,6 +174,7 @@ export function ChatComposerInputRow({
   const { t } = useTranslation();
   const { reducedMotion } = useMotionPolicy();
   const inputScrollable = shouldEnableComposerInputScroll(measureHeight, maxInputHeight);
+  const stopDisabled = disabled && !canRetryStop;
 
   // The overlay shares the input's text rect exactly — same font size, line
   // height and insets, and no Android font padding — so the first typed
@@ -191,6 +194,9 @@ export function ChatComposerInputRow({
   // voice/send gap and zeroes the slop on the side it faces the toggle on.
   const sendGapClass = COMPOSER_VOICE_SEND_GAP_CLASS;
   const sendHitSlop = composerFacingHitSlop(COMPOSER_CONTROL_HIT_SLOP_DP, 'start');
+  const showStop = canRetryStop || (isStreaming && !hasSendableContent && !isSending);
+  const showSend = !showStop || (canRetryStop && canSend);
+  const stopHitSlop = showSend ? { ...sendHitSlop, left: 0, right: 0 } : sendHitSlop;
 
   // The frame carries the row gap and the flex share itself, as the layout
   // contract places it: the swipe detector and the Android touch fallback
@@ -325,8 +331,8 @@ export function ChatComposerInputRow({
           />
         </View>
 
-        <View className={sendGapClass}>
-          {isStreaming && !hasSendableContent && !isSending ? (
+        {showStop && (
+          <View className={sendGapClass}>
             <Animated.View
               key="stop"
               entering={reducedMotion ? undefined : FadeIn.duration(150)}
@@ -334,21 +340,24 @@ export function ChatComposerInputRow({
             >
               <Pressable
                 onPress={onStop}
-                disabled={disabled}
-                hitSlop={sendHitSlop}
+                disabled={stopDisabled}
+                hitSlop={stopHitSlop}
                 accessibilityRole="button"
                 accessibilityLabel={t('agentChat.composer.stopGenerating')}
-                accessibilityState={{ disabled }}
+                accessibilityState={{ disabled: stopDisabled }}
                 style={{ height: CONTROL_HIT_TARGET, width: CONTROL_HIT_TARGET }}
                 className={cn(
                   'items-center justify-center rounded-full bg-neutral-400 active:opacity-70 dark:bg-neutral-500',
-                  disabled && 'opacity-50'
+                  stopDisabled && 'opacity-50'
                 )}
               >
                 <Square size={14} color="white" fill="white" />
               </Pressable>
             </Animated.View>
-          ) : (
+          </View>
+        )}
+        {showSend && (
+          <View className={sendGapClass}>
             <Animated.View
               key="send"
               entering={reducedMotion ? undefined : FadeIn.duration(150)}
@@ -378,8 +387,8 @@ export function ChatComposerInputRow({
                 )}
               </Pressable>
             </Animated.View>
-          )}
-        </View>
+          </View>
+        )}
       </View>
     </View>
   );

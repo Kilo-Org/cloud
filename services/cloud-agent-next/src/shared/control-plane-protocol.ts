@@ -958,6 +958,11 @@ export const controlPlaneRouteUpdateSchema = z.discriminatedUnion('state', [
   controlPlaneRouteLostSchema,
 ]);
 
+export const controlPlaneRouteNotificationSchema = z.union([
+  controlPlaneRouteUpdateSchema,
+  z.strictObject({ state: z.literal('workspace-preparation-settled') }),
+]);
+
 export const controlPlaneEventSchema = z
   .object({
     type: z.string().min(1).max(256),
@@ -1899,6 +1904,7 @@ export type ControlPlanePromptTurn = z.infer<typeof controlPlanePromptTurnSchema
 export type ControlPlanePromptPayload = z.infer<typeof controlPlanePromptPayloadSchema>;
 export type ControlPlaneRouteView = z.infer<typeof controlPlaneRouteViewSchema>;
 export type ControlPlaneRouteUpdate = z.infer<typeof controlPlaneRouteUpdateSchema>;
+export type ControlPlaneRouteNotification = z.infer<typeof controlPlaneRouteNotificationSchema>;
 export type ControlPlaneEvent = z.infer<typeof controlPlaneEventSchema>;
 export type ControlPlaneEventsNotification = z.infer<typeof controlPlaneEventsNotificationSchema>;
 export type ControlPlaneOutcome = z.infer<typeof controlPlaneOutcomeSchema>;

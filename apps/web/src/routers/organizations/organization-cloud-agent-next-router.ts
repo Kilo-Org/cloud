@@ -5,6 +5,7 @@ import {
   createCloudAgentNextClient,
   createCloudAgentNextClientForModel,
   rethrowCloudAgentError,
+  rethrowCloudAgentInterruptError,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { isPublicRepoUrlEnabled } from '@/lib/cloud-agent-next/public-repo-url';
@@ -1258,7 +1259,9 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       const workerOrganizationId =
         ctx.cloudAgentAuthority === undefined ? undefined : input.organizationId;
 
-      return await client.interruptSession(input.sessionId, workerOrganizationId);
+      return client
+        .interruptSession(input.sessionId, workerOrganizationId)
+        .catch(rethrowCloudAgentInterruptError);
     }),
 
   /**

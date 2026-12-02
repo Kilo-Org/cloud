@@ -152,9 +152,10 @@ export const KILO_MCP_CATALOG_CONSENT_TEXT =
 export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
 /**
  * Use the AI gateway as the token's subject: inference and the authenticated model catalog and
- * model validation reads. It adds no organization: the gateway checks the organization a request
- * names against the subject's membership itself, and no actor (`act`) or legacy org-model
- * expansion is carried.
+ * model validation reads. The browser extension runs Chat inference and reads the model catalog
+ * through the web app's `/api/gateway/*` rewrite. It adds no organization: the gateway checks the
+ * organization a request names against the subject's membership itself, and no actor (`act`) or
+ * legacy org-model expansion is carried.
  */
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
 
@@ -280,8 +281,28 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
-  'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE], {
+  'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, EXTENSION], {
     requiresSession: false,
+  }),
+  // The browser extension's model picker: the user's last-selected model and favorites.
+  'kilo-api:model-preferences.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
+    requiresSession: true,
+  }),
+  'kilo-api:model-preferences.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
+    requiresSession: true,
+  }),
+  // The extension's web-search tool, `POST /api/exa/search`.
+  'kilo-api:exa.search': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
+    requiresSession: true,
+  }),
+  // The extension's Cloud Agent reads: session lists, transcripts, worktree changes and the
+  // stream ticket. The mobile session-changes screen reads the same two worktree procedures.
+  'kilo-api:cloud-agent.sessions.read': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION, MOBILE], {
+    requiresSession: true,
+  }),
+  // The extension's Cloud Agent session actions: prepare, send, answer, interrupt, reject.
+  'kilo-api:cloud-agent.sessions.write': firstPartyScope(KILO_API_AUDIENCE, [EXTENSION], {
+    requiresSession: true,
   }),
   'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
@@ -338,6 +359,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     orgRoles: 'any',
   }),
+  'cloud-agent-next:worktrees.delete-sole-session': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
@@ -389,14 +413,15 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),
   // The AI gateway. The CLI (which the IDE extensions run) calls it for inference; the mobile app
-  // reads its model catalog with the user's bearer. The web app reaches the gateway only through
-  // its rewrites, where the gateway ignores the browser session, so `kilo-web` is not listed. A
-  // PAT and an org bot key may carry it: they replace the long-lived API key that the gateway's
-  // OpenAI-compatible API takes today (decision Q4).
+  // reads its model catalog with the user's bearer; the browser extension runs Chat inference and
+  // reads the model catalog through the web app's `/api/gateway/*` rewrite. The web app reaches
+  // the gateway only through its rewrites, where the gateway ignores the browser session, so
+  // `kilo-web` is not listed. A PAT and an org bot key may carry it: they replace the long-lived
+  // API key that the gateway's OpenAI-compatible API takes today (decision Q4).
   [KILO_GATEWAY_INFERENCE_SCOPE]: {
     audience: KILO_GATEWAY_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [CLI, MOBILE],
+    allowedClients: [CLI, MOBILE, EXTENSION],
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,

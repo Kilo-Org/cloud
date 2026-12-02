@@ -13,6 +13,7 @@ vi.mock('../../src/dos/UserConnectionDO', () => ({ getUserConnectionDO: vi.fn() 
 
 import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
 import {
+  WORKTREE_MEMBERSHIP_CHANGED,
   WORKTREE_UNREGISTERED_CHILD_SESSIONS,
   type CloudAgentWorktreeDeletionParams,
 } from '@kilocode/session-ingest-contracts';
@@ -20,7 +21,10 @@ import { getSessionIngestDO } from '../../src/dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from '../../src/dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../../src/dos/UserConnectionDO';
 import type { Env } from '../../src/env';
-import { beginWorktreeDeletion } from '../../src/services/worktree-deletion';
+import {
+  beginWorktreeDeletion,
+  completeWorktreeDeletion,
+} from '../../src/services/worktree-deletion';
 
 const userId = 'oauth/worktree-delete-owner';
 const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
@@ -59,6 +63,7 @@ beforeAll(async () => {
       deletion_completed_at timestamptz,
       runtime_locations jsonb NOT NULL DEFAULT '[]'::jsonb,
       deletion_manifest jsonb,
+      deletion_sole_root_session_id text,
       deleted_session_ids text[] NOT NULL DEFAULT '{}'
     );
     CREATE TEMP TABLE cli_sessions_v2 (
@@ -69,6 +74,9 @@ beforeAll(async () => {
       cloud_agent_session_id text,
       cloud_agent_session_scope_id text,
       cloud_agent_worktree_id text,
+      git_url text,
+      git_branch text,
+      created_on_platform text,
       PRIMARY KEY (session_id, kilo_user_id),
       CONSTRAINT cli_sessions_v2_parent_session_id_kilo_user_id_fk
         FOREIGN KEY (parent_session_id, kilo_user_id)
@@ -163,5 +171,70 @@ describe('worktree deletion PostgreSQL membership boundary', () => {
       },
       runtimeLocations: [],
     });
+  });
+
+  it('keeps the sole root on the completed tombstone and refuses a mismatched scoped replay', async () => {
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      clearForWorktree: vi.fn(async () => undefined),
+    } as never);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      deleteSession: vi.fn(async () => undefined),
+    } as never);
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+      notifySessionEvent: vi.fn(async () => undefined),
+    } as never);
+
+    const sole = { ...params, onlyIfSoleSessionId: rootSessionId };
+    const scoped = { ...sole, requireSoleRootProof: true };
+    await expect(beginWorktreeDeletion(env, sole)).resolves.toMatchObject({ completed: false });
+    await expect(completeWorktreeDeletion(env, params)).resolves.toEqual({
+      success: true,
+      deletedSessionIds: [rootSessionId, registeredChildId],
+    });
+
+    const completed = await client.db.execute(sql`
+      SELECT deletion_completed_at, deletion_manifest, deletion_sole_root_session_id
+      FROM pg_temp.cloud_agent_worktrees WHERE worktree_id = ${worktreeId}
+    `);
+    const [row] = completed.rows as {
+      deletion_completed_at: string | null;
+      deletion_manifest: unknown;
+      deletion_sole_root_session_id: string | null;
+    }[];
+    expect(row.deletion_completed_at).not.toBeNull();
+    expect(row.deletion_manifest).toBeNull();
+    expect(row.deletion_sole_root_session_id).toBe(rootSessionId);
+
+    await expect(beginWorktreeDeletion(env, scoped)).resolves.toMatchObject({
+      completed: true,
+      manifest: {
+        version: 1,
+        sessions: [
+          { sessionId: rootSessionId, cloudAgentSessionId: null },
+          { sessionId: registeredChildId, cloudAgentSessionId: null },
+        ],
+      },
+    });
+    await expect(
+      beginWorktreeDeletion(env, {
+        ...sole,
+        onlyIfSoleSessionId: registeredChildId,
+        requireSoleRootProof: true,
+      })
+    ).rejects.toThrow(WORKTREE_MEMBERSHIP_CHANGED);
+    await expect(beginWorktreeDeletion(env, sole)).resolves.toMatchObject({ completed: true });
+    await expect(beginWorktreeDeletion(env, params)).resolves.toMatchObject({ completed: true });
+
+    // A pre-migration tombstone stores no root: the legacy retry keeps its
+    // old replay, while the scoped replay refuses because it cannot prove the
+    // same sole root.
+    await client.db.execute(sql`
+      UPDATE pg_temp.cloud_agent_worktrees
+      SET deletion_sole_root_session_id = NULL
+      WHERE worktree_id = ${worktreeId}
+    `);
+    await expect(beginWorktreeDeletion(env, sole)).resolves.toMatchObject({ completed: true });
+    await expect(beginWorktreeDeletion(env, scoped)).rejects.toThrow(WORKTREE_MEMBERSHIP_CHANGED);
   });
 });

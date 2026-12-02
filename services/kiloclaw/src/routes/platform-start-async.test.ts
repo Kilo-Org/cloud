@@ -10,6 +10,7 @@ function makeEnv(overrides: Record<string, unknown> = {}) {
   const startAsync = vi.fn().mockResolvedValue(undefined);
   return {
     env: {
+      GATEWAY_TOKEN_SECRET: 'legacy-gateway-fixture',
       KILOCLAW_INSTANCE: {
         idFromName: (id: string) => id,
         get: () => ({ startAsync }),
@@ -61,6 +62,17 @@ describe('POST /start-async', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('refuses to queue a start when the selected signing key is unavailable', async () => {
+    const { env, startAsync } = makeEnv({ PROVIDER_SECRETS_SOURCE: 'sts' });
+    const { path, init } = postJson('/start-async', { userId: 'user-1' });
+    const response = await platform.request(path, init, env);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
+    expect(startAsync).not.toHaveBeenCalled();
   });
 
   it('returns 200 and calls the DO async start path', async () => {

@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../secrets';
+import { readGatewayTokenSecret, readProviderSecret } from '../secrets';
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { isValidImageTag } from '../lib/image-tag-validation';
@@ -105,6 +105,10 @@ adminApi.post('/machine/restart', c =>
       return c.json({ success: false, error: 'Invalid image tag format' }, 400);
     }
 
+    if (!(await readGatewayTokenSecret(c.env))) {
+      return c.json({ error: 'Configuration error' }, { status: 503, headers: { 'Retry-After': '5' } });
+    }
+
     const imageTag = rawTag;
     const result = await stub.restartMachine(imageTag ? { imageTag } : undefined);
 
@@ -139,6 +143,10 @@ adminApi.post('/gateway/restart', c =>
 
     if (rawTag && !isValidImageTag(rawTag)) {
       return c.json({ success: false, error: 'Invalid image tag format' }, 400);
+    }
+
+    if (!(await readGatewayTokenSecret(c.env))) {
+      return c.json({ error: 'Configuration error' }, { status: 503, headers: { 'Retry-After': '5' } });
     }
 
     const imageTag = rawTag;

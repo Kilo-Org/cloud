@@ -40,6 +40,8 @@ export async function readProviderSecret(
   }
 }
 
+export const GATEWAY_KEY_UNAVAILABLE = 'GATEWAY_TOKEN_SECRET is not configured';
+
 export async function readGatewayTokenSecret(env: ProviderSecretsEnv): Promise<string | undefined> {
   try {
     return await readProviderSecret(env, 'GATEWAY_TOKEN_SECRET');

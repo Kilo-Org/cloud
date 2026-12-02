@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';
 import { sql } from 'drizzle-orm';
+import { withTimeout } from '@kilocode/worker-utils';
 import {
   decryptWithSymmetricKey,
   encryptWithSymmetricKey,
@@ -43,6 +44,8 @@ const ProductTelemetrySchema = z.object({
 });
 
 const INSTANCE_READY_LOAD_THRESHOLD = 0.1;
+// Leave time for authentication and processing before the controller's 10-second deadline.
+const CHECKIN_GATEWAY_KEY_TIMEOUT_MS = 5_000;
 
 function isReadyCheckin(data: { loadAvg5m: number }, workerEnv: string | undefined): boolean {
   return workerEnv !== 'production' || data.loadAvg5m <= INSTANCE_READY_LOAD_THRESHOLD;
@@ -342,7 +345,13 @@ controller.post('/checkin', async (c: Context<AppEnv>) => {
 
   const data = parsed.data;
 
-  const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
+  const keyRead = readGatewayTokenSecret(c.env);
+  if (c.env.PROVIDER_SECRETS_SOURCE === 'sts') waitUntil(keyRead);
+  const gatewayTokenSecret = await withTimeout(
+    keyRead,
+    CHECKIN_GATEWAY_KEY_TIMEOUT_MS,
+    'Gateway signing key lookup timed out'
+  ).catch(() => undefined);
   if (!gatewayTokenSecret) {
     return c.json({ error: 'Configuration error' }, 503);
   }

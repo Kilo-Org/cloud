@@ -25,6 +25,7 @@ afterEach(() => {
 /** Minimal env whose DO stub rejects with the given error (simulates RPC boundary). */
 function envWithDOError(error: Error, writeDataPoint = vi.fn()) {
   return {
+    GATEWAY_TOKEN_SECRET: 'legacy-gateway-fixture',
     KILOCLAW_INSTANCE: {
       idFromName: (id: string) => id,
       get: () =>
@@ -103,6 +104,31 @@ function controllerEnv(): ControllerTestEnv {
     WORKER_ENV: 'development',
   };
 }
+
+describe('gateway signing key failure', () => {
+  it('keeps the retryable 503 when DO RPC transports only the error message', async () => {
+    const env = envWithDOError(
+      new Error('GatewayControllerError: GATEWAY_TOKEN_SECRET is not configured')
+    );
+    const response = await platform.request(
+      '/gateway/restart',
+      { method: 'POST', body: JSON.stringify({ userId: 'user-1' }) },
+      env
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
+  });
+
+  it('returns a retryable 503 without resolving an instance when the key is missing', async () => {
+    const response = await platform.request('/gateway-token?userId=user-1', {}, {});
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
+  });
+});
 
 describe('sanitizeError: Instance-not-* status correction', () => {
   it('returns 404 for "Instance not provisioned" with no .status (RPC boundary loss)', async () => {
@@ -738,6 +764,7 @@ describe('sanitizeError: explicit provider support errors', () => {
   it('returns 503 for unconfigured Northflank on provision instead of a generic 500', async () => {
     const provision = vi.fn();
     const env = {
+      GATEWAY_TOKEN_SECRET: 'legacy-gateway-fixture',
       KILOCLAW_INSTANCE: {
         idFromName: (id: string) => id,
         get: () => ({ provision }),
@@ -778,6 +805,7 @@ describe('sanitizeError: explicit provider support errors', () => {
   it('returns 400 for docker-local outside development', async () => {
     const provision = vi.fn();
     const env = {
+      GATEWAY_TOKEN_SECRET: 'legacy-gateway-fixture',
       WORKER_ENV: 'production',
       KILOCLAW_INSTANCE: {
         idFromName: (id: string) => id,

@@ -162,6 +162,21 @@ describe('POST /inbound-email', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('returns a retryable configuration error without forwarding when STS has no key', async () => {
+    const { env, getStatus } = makeEnv({ PROVIDER_SECRETS_SOURCE: 'sts' });
+    const response = await platform.request(
+      '/inbound-email',
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: deliveryBody() },
+      env
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
+    expect(getStatus).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('sanitizes subject punctuation in the readable session key', async () => {
     const { env } = makeEnv();
 

@@ -1,4 +1,4 @@
-import { readGatewayTokenSecret } from '../../secrets';
+import { GATEWAY_KEY_UNAVAILABLE, readGatewayTokenSecret } from '../../secrets';
 import { z, type ZodType } from 'zod';
 import type { KiloClawEnv } from '../../types';
 import { deriveGatewayToken } from '../../auth/gateway-token';
@@ -99,7 +99,7 @@ export async function callGatewayController<T>(
 
   const gatewayTokenSecret = await readGatewayTokenSecret(env);
   if (!gatewayTokenSecret) {
-    throw new GatewayControllerError(503, 'GATEWAY_TOKEN_SECRET is not configured');
+    throw new GatewayControllerError(503, GATEWAY_KEY_UNAVAILABLE);
   }
 
   const gatewayToken = await deriveGatewayToken(sandboxId, gatewayTokenSecret);
@@ -201,7 +201,7 @@ async function callGatewayControllerBinary(
 
   const gatewayTokenSecret = await readGatewayTokenSecret(env);
   if (!gatewayTokenSecret) {
-    throw new GatewayControllerError(503, 'GATEWAY_TOKEN_SECRET is not configured');
+    throw new GatewayControllerError(503, GATEWAY_KEY_UNAVAILABLE);
   }
 
   const gatewayToken = await deriveGatewayToken(sandboxId, gatewayTokenSecret);

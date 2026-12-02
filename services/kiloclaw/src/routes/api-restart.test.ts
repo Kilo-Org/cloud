@@ -8,7 +8,7 @@ type RestartFailure = {
   error: string;
 };
 
-function createRestartHarness(result: RestartFailure) {
+function createRestartHarness(result: RestartFailure, useSts = false) {
   const restartMachine = vi.fn().mockResolvedValue(result);
   const app = new Hono<AppEnv>();
   app.use('*', async (c, next) => {
@@ -20,6 +20,8 @@ function createRestartHarness(result: RestartFailure) {
   return {
     app,
     env: {
+      GATEWAY_TOKEN_SECRET: 'legacy-gateway-fixture',
+      ...(useSts ? { PROVIDER_SECRETS_SOURCE: 'sts' } : {}),
       KILOCLAW_INSTANCE: {
         idFromName: (id: string) => id,
         get: () => ({ restartMachine }),
@@ -29,8 +31,8 @@ function createRestartHarness(result: RestartFailure) {
   };
 }
 
-async function postRestart(path: string, result: RestartFailure) {
-  const { app, env, restartMachine } = createRestartHarness(result);
+async function postRestart(path: string, result: RestartFailure, useSts = false) {
+  const { app, env, restartMachine } = createRestartHarness(result, useSts);
   const response = await app.request(
     path,
     {
@@ -45,6 +47,22 @@ async function postRestart(path: string, result: RestartFailure) {
 }
 
 describe('admin machine restart route failures', () => {
+  it.each(['/api/admin/machine/restart', '/api/admin/gateway/restart'])(
+    'refuses %s before scheduling when the selected signing key is unavailable',
+    async path => {
+      const { response, restartMachine } = await postRestart(
+        path,
+        { success: false, error: 'Unexpected restart' },
+        true
+      );
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('5');
+      await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
+      expect(restartMachine).not.toHaveBeenCalled();
+    }
+  );
+
   it('returns 404 when no machine runtime exists', async () => {
     const { response, restartMachine } = await postRestart('/api/admin/machine/restart', {
       success: false,

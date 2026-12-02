@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import { controller } from './controller';
 import { deriveGatewayToken } from '../auth/gateway-token';
 import { encryptWithSymmetricKey } from '@kilocode/encryption';
+import type { BundleBinding } from '@kilocode/secrets-client';
+import { waitUntil } from 'cloudflare:workers';
 
 type AnalyticsEngineDataPoint = {
   blobs: string[];
@@ -10,7 +12,7 @@ type AnalyticsEngineDataPoint = {
 };
 
 vi.mock('cloudflare:workers', () => ({
-  waitUntil: (p: Promise<unknown>) => p,
+  waitUntil: vi.fn((p: Promise<unknown>) => p),
 }));
 
 const {
@@ -63,6 +65,7 @@ function makeEnv(options?: {
   googleWorkspaceOauthClientId?: string;
   googleWorkspaceOauthClientSecret?: string;
   googleWorkspaceRefreshTokenEncryptionKey?: string;
+  sts?: BundleBinding;
 }) {
   const getConfig = vi.fn().mockResolvedValue({
     kilocodeApiKey: options?.kilocodeApiKey ?? 'kilo-key-1',
@@ -84,6 +87,7 @@ function makeEnv(options?: {
 
   return {
     GATEWAY_TOKEN_SECRET: options?.gatewayTokenSecret ?? 'gateway-secret',
+    ...(options?.sts ? { PROVIDER_SECRETS_SOURCE: 'sts', STS: options.sts } : {}),
     WORKER_ENV: options?.workerEnv ?? 'production',
     INTERNAL_API_SECRET: options?.internalApiSecret,
     KILOCLAW_INSTANCE: {
@@ -231,6 +235,46 @@ describe('POST /checkin', () => {
     );
 
     expect(response.status).toBe(403);
+  });
+
+  it('returns 503 before the controller deadline and uses the late bundle for the next check-in', async () => {
+    const headers = await makeAuthHeaders();
+    const bundle = Promise.withResolvers<Awaited<ReturnType<BundleBinding['getBundle']>>>();
+    const writeDataPoint = vi.fn<(payload: AnalyticsEngineDataPoint) => void>();
+    const env = makeEnv({ sts: { getBundle: () => bundle.promise }, writeDataPoint });
+    const request = () =>
+      controller.request(
+        '/checkin',
+        { method: 'POST', headers, body: JSON.stringify(makeBody()) },
+        env
+      );
+    vi.mocked(waitUntil).mockClear();
+    vi.useFakeTimers();
+    try {
+      const pending = request();
+      await vi.advanceTimersByTimeAsync(6_000);
+      const response = await pending;
+      expect(response.status).toBe(503);
+      expect(writeDataPoint).not.toHaveBeenCalled();
+
+      const keepAlive = vi.mocked(waitUntil).mock.calls[0]?.[0];
+      expect(keepAlive).toBeInstanceOf(Promise);
+      bundle.resolve({
+        status: 'ok',
+        workload: 'kiloclaw',
+        environment: 'production',
+        etag: '"0123456789abcdef"',
+        stale: false,
+        fetchedAt: '2026-01-01T00:00:00.000Z',
+        secrets: { GATEWAY_TOKEN_SECRET: { value: 'gateway-secret', version: 1 } },
+        missing: [],
+      });
+      await keepAlive;
+      expect((await request()).status).toBe(204);
+      expect(writeDataPoint).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('returns 401 when authorization header is malformed', async () => {

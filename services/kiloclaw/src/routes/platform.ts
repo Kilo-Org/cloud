@@ -1,4 +1,4 @@
-import { readGatewayTokenSecret, readProviderSecret } from '../secrets';
+import { GATEWAY_KEY_UNAVAILABLE, readGatewayTokenSecret, readProviderSecret } from '../secrets';
 /**
  * Platform API routes -- backend-to-backend only (x-internal-api-key).
  *
@@ -849,6 +849,12 @@ function describeUnknownError(error: unknown): string | null {
 }
 
 function jsonError(message: string, status: number, code?: string): Response {
+  if (message === GATEWAY_KEY_UNAVAILABLE) {
+    return Response.json(
+      { error: 'Configuration error' },
+      { status: 503, headers: { 'Retry-After': '5' } }
+    );
+  }
   return new Response(JSON.stringify({ error: message, ...(code ? { code } : {}) }), {
     status,
     headers: { 'content-type': 'application/json' },
@@ -1085,6 +1091,8 @@ function sanitizeError(err: unknown, operation: string): { message: string; stat
   // Log the full error for Sentry/debugging — this never reaches the caller
   console.error(`[platform] ${operation} failed:`, err);
 
+  if (normalized === GATEWAY_KEY_UNAVAILABLE) return { message: normalized, status: 503 };
+
   // Allow known-safe messages through
   if (SAFE_ERROR_PREFIXES.some(prefix => normalized.startsWith(prefix))) {
     return {
@@ -1173,6 +1181,7 @@ function sanitizeOpenclawConfigError(
   const code = getErrorCode(err);
 
   console.error(`[platform] ${operation} failed:`, raw);
+  if (normalized === GATEWAY_KEY_UNAVAILABLE) return { message: normalized, status: 503 };
 
   if (operation === 'files/tree') {
     const fileTreeRpcLimitError = sanitizeFileTreeRpcLimitError(normalized);
@@ -1223,6 +1232,7 @@ function sanitizeAgentConfigError(
   const code = getErrorCode(err);
 
   console.error(`[platform] ${operation} failed:`, raw);
+  if (normalized === GATEWAY_KEY_UNAVAILABLE) return { message: normalized, status: 503 };
 
   if (code && AGENT_CONFIG_ERROR_CODES.has(code)) {
     return { message: normalized, status, code };
@@ -1242,6 +1252,7 @@ function reconstructAgentError(
   agentError: { status: number; code: string | null; message: string }
 ): { message: string; status: number; code?: string } {
   const { status, code, message } = agentError;
+  if (message === GATEWAY_KEY_UNAVAILABLE) return { message, status: 503 };
   if (code && AGENT_CONFIG_ERROR_CODES.has(code)) {
     return { message, status, code };
   }
@@ -1322,6 +1333,7 @@ platform.post('/provision', async c => {
   if (requestedInstanceType && !isOfferedTier(requestedInstanceType)) {
     return c.json({ error: 'instanceType must be an offered tier' }, 400);
   }
+  if (!(await readGatewayTokenSecret(c.env))) return jsonError(GATEWAY_KEY_UNAVAILABLE, 503);
   const provisionedInstanceId = instanceId ?? crypto.randomUUID();
   const shouldInsertInstanceRecord = !instanceId;
   const shouldBootstrapSubscription = !instanceId || bootstrapSubscription === true;
@@ -2592,7 +2604,7 @@ platform.get('/gateway/status', async c => {
   }
 });
 
-// Non-fatal polling endpoint — always returns 200 so the frontend poll
+// Non-fatal polling errors return 200, except missing gateway configuration, so the frontend poll
 // doesn't generate a wall of errors during startup. Polled aggressively
 // (every 5s on the user dashboard) so it shares the wake-bug exposure with
 // the other guarded routes; the guard below short-circuits it for the same
@@ -2624,6 +2636,7 @@ platform.get('/gateway/ready', async c => {
     return c.json(result ?? { ready: false, error: 'controller too old' }, 200);
   } catch (err) {
     const { message } = sanitizeError(err, 'gateway ready');
+    if (message === GATEWAY_KEY_UNAVAILABLE) return jsonError(message, 503);
     return c.json({ ready: false, error: message }, 200);
   }
 });
@@ -4004,6 +4017,8 @@ async function handleStartRequest(c: Context<AppEnv>, mode: 'sync' | 'async') {
   if ('error' in iidResult) return iidResult.error;
   const { instanceId } = iidResult;
 
+  if (!(await readGatewayTokenSecret(c.env))) return jsonError(GATEWAY_KEY_UNAVAILABLE, 503);
+
   try {
     const route = mode === 'async' ? '/api/platform/start-async' : '/api/platform/start';
     const startOptions =
@@ -4393,7 +4408,7 @@ platform.post('/inbound-email', async c => {
   const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
   if (!gatewayTokenSecret) {
     console.error('[platform] inbound email gateway token secret unavailable', logContext);
-    return jsonError('GATEWAY_TOKEN_SECRET is not configured', 503);
+    return jsonError(GATEWAY_KEY_UNAVAILABLE, 503);
   }
 
   try {
@@ -4670,7 +4685,7 @@ platform.get('/gateway-token', async c => {
 
   const gatewayTokenSecret = await readGatewayTokenSecret(c.env);
   if (!gatewayTokenSecret) {
-    return c.json({ error: 'GATEWAY_TOKEN_SECRET is not configured' }, 503);
+    return jsonError(GATEWAY_KEY_UNAVAILABLE, 503);
   }
 
   try {

@@ -15,6 +15,7 @@ function makeEnv(overrides: Record<string, unknown> = {}) {
   });
   return {
     env: {
+      GATEWAY_TOKEN_SECRET: 'legacy-gateway-fixture',
       KILOCLAW_INSTANCE: {
         idFromName: (id: string) => id,
         get: () => ({ start }),

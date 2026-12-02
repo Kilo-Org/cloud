@@ -241,7 +241,7 @@ function createWorkerDb(options?: {
   };
 }
 
-function makeEnv() {
+function makeEnv(overrides: Record<string, unknown> = {}) {
   const destroy = vi
     .fn<(options?: { reason?: string }) => Promise<{ finalized: boolean } | undefined>>()
     .mockResolvedValue(undefined);
@@ -286,6 +286,7 @@ function makeEnv() {
 
   return {
     env: {
+      GATEWAY_TOKEN_SECRET: 'legacy-gateway-fixture',
       HYPERDRIVE: { connectionString: 'postgresql://fake' },
       KILOCLAW_INSTANCE: {
         idFromName: vi.fn((id: string) => id),
@@ -303,6 +304,7 @@ function makeEnv() {
         list: vi.fn().mockResolvedValue({ keys: [], list_complete: true }),
         getWithMetadata: vi.fn().mockResolvedValue({ value: null, metadata: null }),
       },
+      ...overrides,
     } as never,
     destroy,
     allowProvisionReservationReleaseOnFinalize,
@@ -324,6 +326,21 @@ describe('platform provision bootstrap quarantine', () => {
       priceVersion: '2026-05-10',
       selfServiceInstanceType: 'perf-1-3',
     });
+  });
+
+  it('does not reserve or provision an instance when the selected key is unavailable', async () => {
+    const { env, beginFreshProvision, provision } = makeEnv({ PROVIDER_SECRETS_SOURCE: 'sts' });
+    const response = await platform.request(
+      '/provision',
+      { method: 'POST', body: JSON.stringify({ userId: 'user-1', provider: 'fly' }) },
+      env
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('5');
+    await expect(response.json()).resolves.toEqual({ error: 'Configuration error' });
+    expect(beginFreshProvision).not.toHaveBeenCalled();
+    expect(provision).not.toHaveBeenCalled();
   });
 
   it('rejects fresh personal provisioning when billing reports signup is unavailable', async () => {

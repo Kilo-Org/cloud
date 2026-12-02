@@ -5,6 +5,7 @@
 import { normalizeCliEvent, isChatEvent } from './normalizer';
 import {
   replaySnapshotPage,
+  replayStoredMessages,
   sessionSnapshotFailureMessage,
   snapshotPageFromSnapshot,
   type SessionSnapshotFailure,
@@ -21,6 +22,7 @@ import { parseExitSessionResponse } from './exit-session';
 import {
   cliConnectionDataSchema,
   heartbeatDataSchema,
+  kiloSessionIdSchema,
   remoteModelCatalogV1Schema,
   sessionsListDataSchema,
 } from './schemas';
@@ -784,7 +786,8 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         const previousOwnerConnectionId = ownerConnectionId;
         ownerConnectionId = null;
         resetOwnerState(previousOwnerConnectionId);
-        let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+        let resyncTimer: ReturnType<typeof setTimeout> | undefined;
+        const pendingRefreshes = new Map<KiloSessionId, number>();
 
         let bufferedCliEvents: UserWebCliEvent[] | null = [];
         let bufferedEventsFromSupersededSnapshot: UserWebCliEvent[] = [];
@@ -821,9 +824,14 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
           }
           sink.onReplayComplete?.();
+          schedulePendingRefresh();
         };
 
-        const replayCurrentSnapshot = (reportError: boolean): void => {
+        const replayCurrentSnapshot = (
+          reportError: boolean,
+          sessionId = config.kiloSessionId
+        ): void => {
+          const isRoot = sessionId === config.kiloSessionId;
           snapshotReplayGeneration += 1;
           const expectedSnapshotReplayGeneration = snapshotReplayGeneration;
           cancelSnapshotRead();
@@ -940,12 +948,15 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
               if (!settleAttempt()) return;
               if (!settleSnapshotRead(read)) return;
               if (!isCurrent()) return;
-              if (!initialPageRecorded) {
+              if (isRoot && !initialPageRecorded) {
                 initialPageRecorded = true;
                 config.onInitialPageLoaded?.(page);
               }
               bufferedEventsFromSupersededSnapshot = [];
-              replaySnapshotPage(sink, page);
+              if (isRoot) replaySnapshotPage(sink, page);
+              else if (page.info.id === sessionId) {
+                replayStoredMessages(page.messages, event => sink.onChatEvent(event));
+              }
               drainBufferedCliEvents();
             };
             const onRejection = (error: unknown): void => {
@@ -953,48 +964,70 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             };
 
             if (config.fetchSnapshotPage) {
-              void config
-                .fetchSnapshotPage(config.kiloSessionId, { signal: controller.signal })
-                .then(page => {
-                  if (page && page.kind === 'success') {
-                    onPage(page);
-                    return;
-                  }
-                  if (page === null) {
-                    settleFailure(new Error('Session not found'), undefined, false);
-                    return;
-                  }
-                  const failure = sessionSnapshotFailureMessage(page.kind);
-                  settleFailure(
-                    new Error(failure.message),
-                    failure,
-                    page.kind === 'retryable_failure'
-                  );
-                }, onRejection);
+              void config.fetchSnapshotPage(sessionId, { signal: controller.signal }).then(page => {
+                if (page && page.kind === 'success') {
+                  onPage(page);
+                  return;
+                }
+                if (page === null) {
+                  settleFailure(new Error('Session not found'), undefined, false);
+                  return;
+                }
+                const failure = sessionSnapshotFailureMessage(page.kind);
+                settleFailure(
+                  new Error(failure.message),
+                  failure,
+                  page.kind === 'retryable_failure'
+                );
+              }, onRejection);
               return;
             }
 
             if (config.fetchSnapshot) {
-              void config
-                .fetchSnapshot(config.kiloSessionId, { signal: controller.signal })
-                .then(snapshot => {
-                  onPage(snapshotPageFromSnapshot(snapshot));
-                }, onRejection);
+              void config.fetchSnapshot(sessionId, { signal: controller.signal }).then(snapshot => {
+                onPage(snapshotPageFromSnapshot(snapshot));
+              }, onRejection);
             }
           };
           attemptRead();
         };
 
+        function schedulePendingRefresh(): void {
+          clearTimeout(resyncTimer);
+          resyncTimer = undefined;
+          if (snapshotRead || expectedGeneration !== generation) return;
+          let nextSession: KiloSessionId | undefined;
+          let nextDue = Infinity;
+          for (const [sessionId, due] of pendingRefreshes) {
+            if (due < nextDue) {
+              nextSession = sessionId;
+              nextDue = due;
+            }
+          }
+          if (nextSession === undefined) return;
+          const sessionId = nextSession;
+          resyncTimer = setTimeout(
+            () => {
+              resyncTimer = undefined;
+              pendingRefreshes.delete(sessionId);
+              replayCurrentSnapshot(false, sessionId);
+            },
+            Math.max(0, nextDue - Date.now())
+          );
+        }
+
         replayCurrentSnapshot(true);
         const offCli = config.userWebConnection.onCliEvent(config.kiloSessionId, msg => {
           if (msg.event === 'session.transcript.invalidate') {
-            if (msg.sessionId === config.kiloSessionId && !resyncTimer) {
-              // Persistence can lag the live stream. Coalesce invalidations into
-              // a delayed replay without interrupting the current subscription.
-              resyncTimer = setTimeout(() => {
-                resyncTimer = null;
-                replayCurrentSnapshot(false);
-              }, RECONNECT_RESYNC_DELAY_MS);
+            const target =
+              msg.sessionId === config.kiloSessionId
+                ? config.kiloSessionId
+                : msg.parentSessionId === config.kiloSessionId
+                  ? kiloSessionIdSchema.safeParse(msg.sessionId).data
+                  : undefined;
+            if (target) {
+              pendingRefreshes.set(target, Date.now() + RECONNECT_RESYNC_DELAY_MS);
+              schedulePendingRefresh();
             }
             return;
           }
@@ -1030,11 +1063,8 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           // events "from now" after a resubscribe — parts finalized while the
           // socket was dead are in neither. One delayed re-sync picks them up
           // once persistence catches up.
-          if (resyncTimer) clearTimeout(resyncTimer);
-          resyncTimer = setTimeout(() => {
-            resyncTimer = null;
-            replayCurrentSnapshot(false);
-          }, RECONNECT_RESYNC_DELAY_MS);
+          pendingRefreshes.set(config.kiloSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
+          schedulePendingRefresh();
           if (ownerConnectionId) {
             discoverModels(ownerConnectionId);
             discoverCommands(ownerConnectionId);

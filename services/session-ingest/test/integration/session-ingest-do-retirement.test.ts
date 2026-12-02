@@ -220,6 +220,7 @@ async function withRelayFixture(
     web[0].addEventListener('message', event => {
       const payload = JSON.parse(String(event.data));
       if (payload.type !== 'event') return;
+      if (payload.event === 'session.transcript.invalidate') expect(payload.data).toBeNull();
       received.push(payload.data?.id ?? payload.event);
       if (payload.data?.id === 'done') done.resolve();
     });

@@ -27,7 +27,7 @@ import {
   SNAPSHOT_READ_BASE_DELAY_MS,
   SNAPSHOT_READ_MAX_RETRIES,
 } from './limits';
-import { kiloId, makeSnapshot, stubTextPart, stubUserMessage } from './test-helpers';
+import { deferred, kiloId, makeSnapshot, stubTextPart, stubUserMessage } from './test-helpers';
 import type { RemoteAttachmentPart } from './transport';
 
 const KILO_SESSION_ID = kiloId('kilo-ses-1');
@@ -4346,7 +4346,7 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     transport.destroy();
   });
 
-  it('recovers an omitted part from history without reconnecting or losing live events', async () => {
+  it('waits for the latest invalidation and never supersedes a slow snapshot refresh', async () => {
     jest.useFakeTimers();
     try {
       const initial = makeLivePage();
@@ -4365,21 +4365,37 @@ describe('CliLiveTransport page-seam + reconnect', () => {
           },
         ],
       };
+      const slowRead = deferred<SessionSnapshotPageOutcome>();
       const { transport, userWebConnection, chatEvents, fetchSnapshotPage } = createPageTransport({
         fetchSnapshotPage: jest
           .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
           .mockResolvedValueOnce(initial)
+          .mockReturnValueOnce(slowRead.promise)
           .mockResolvedValue(refreshed),
       });
       transport.connect();
       await Promise.resolve();
-      userWebConnection.emitCli({
-        sessionId: KILO_SESSION_ID,
-        event: 'session.transcript.invalidate',
-        data: undefined,
-      });
+      const invalidate = () =>
+        userWebConnection.emitCli({
+          sessionId: KILO_SESSION_ID,
+          event: 'session.transcript.invalidate',
+          data: null,
+        });
+      invalidate();
+      await jest.advanceTimersByTimeAsync(4000);
+      invalidate();
+      await jest.advanceTimersByTimeAsync(4999);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
+      const slowSignal = fetchSnapshotPage.mock.calls[1]?.[1].signal;
+      invalidate();
       await jest.advanceTimersByTimeAsync(5000);
       expect(fetchSnapshotPage).toHaveBeenCalledTimes(2);
+      expect(slowSignal?.aborted).toBe(false);
+      slowRead.resolve(initial);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(3);
       expect(chatEvents).toContainEqual(
         expect.objectContaining({
           type: 'message.part.updated',

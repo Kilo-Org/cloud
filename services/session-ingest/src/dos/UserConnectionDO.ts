@@ -1193,7 +1193,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         // Preserve the pending request without exposing incomplete choices or scope.
         frame = { ...frame, data: identity.data };
       } else if (frame.event === 'message.part.updated') {
-        frame = { ...frame, event: 'session.transcript.invalidate', data: undefined };
+        frame = { ...frame, event: 'session.transcript.invalidate', data: null };
       } else {
         return;
       }

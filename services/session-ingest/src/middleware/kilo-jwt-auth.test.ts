@@ -350,14 +350,14 @@ describe('kiloJwtAuthMiddleware', () => {
 
     // The relay socket admits the deployed CLI scope, and the local fixture scope beside it.
     const cliPath = '/api/user/cli';
-    const relay = await request(liveConnect, { env, path: cliPath }).response;
+    const relay = await request(liveConnect, { env, path: cliPath, websocket: true }).response;
     expect(relay.status).toBe(200);
     expect(await relay.json()).toEqual({ user_id: 'usr_123' });
     const fixtureConnection = await fixture.mint({
       ...claims,
       scope: 'session-ingest:dev-connections.manage',
     });
-    const connected = await request(fixtureConnection, { env, path: cliPath }).response;
+    const connected = await request(fixtureConnection, { env, path: cliPath, websocket: true }).response;
     expect(connected.status).toBe(200);
     expect(await connected.json()).toEqual({ user_id: 'usr_123' });
     expect(dbState.downstreamCalls).toBe(5);

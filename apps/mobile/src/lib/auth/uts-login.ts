@@ -26,8 +26,12 @@ function isSignInActive(signal: AbortSignal): boolean {
 }
 
 export async function authorizeMobile(signal: AbortSignal): Promise<MobileUtsSession | null> {
-  const { issuer, scopes, unattestedLoopback } = mobileUtsConfig();
-  if (!unattestedLoopback && !hasAttestationCapability()) {
+  const { issuer, scopes, unattestedLoopback, localAndroidAttestation } = mobileUtsConfig();
+  if (
+    !unattestedLoopback &&
+    !(Platform.OS === 'android' && localAndroidAttestation) &&
+    !hasAttestationCapability()
+  ) {
     throw new MobileUtsError('attestation_unavailable');
   }
   const [key, verifier, state] = await Promise.all([

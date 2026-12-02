@@ -85,5 +85,9 @@ export function mobileUtsConfig() {
       __DEV__ &&
       environment === 'development' &&
       process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_UNATTESTED === 'true',
+    localAndroidAttestation:
+      __DEV__ &&
+      environment === 'development' &&
+      process.env.EXPO_PUBLIC_MOBILE_UTS_LOCAL_ANDROID_ATTESTATION === 'true',
   };
 }

@@ -62,6 +62,7 @@ describe('download URL expiration', () => {
 
   it('uses five minutes when the export remains available longer', () => {
     expect(__test__.downloadExpiration('2026-08-09T04:00:00.000Z', now)).toEqual({
+      signedAt: now,
       expiresIn: 300,
       expiresAt: '2026-08-09T03:05:00.000Z',
     });
@@ -69,10 +70,28 @@ describe('download URL expiration', () => {
 
   it('does not outlive the export retention deadline', () => {
     expect(__test__.downloadExpiration('2026-08-09T03:01:00.000Z', now)).toEqual({
+      signedAt: now,
       expiresIn: 60,
       expiresAt: '2026-08-09T03:01:00.000Z',
     });
     expect(__test__.downloadExpiration('2026-08-09T02:59:59.000Z', now)).toBeNull();
+  });
+
+  it('checks the precise remainder and dates the signature from its second', () => {
+    const deadline = '2026-08-09T03:04:50.000Z';
+    expect(
+      __test__.downloadExpiration(deadline, Date.parse('2026-08-09T03:04:49.999Z'))
+    ).toBeNull();
+    expect(__test__.downloadExpiration(deadline, Date.parse('2026-08-09T03:04:49.000Z'))).toEqual({
+      signedAt: Date.parse('2026-08-09T03:04:49.000Z'),
+      expiresIn: 1,
+      expiresAt: deadline,
+    });
+    expect(__test__.downloadExpiration(deadline, Date.parse('2026-08-09T03:04:48.999Z'))).toEqual({
+      signedAt: Date.parse('2026-08-09T03:04:48.000Z'),
+      expiresIn: 2,
+      expiresAt: deadline,
+    });
   });
 });
 
@@ -516,6 +535,27 @@ describe('export download signing', () => {
       Date.parse(expiresAt)
     );
     expect(Date.parse(expiresAt)).toBeLessThanOrEqual(Date.parse(exportExpiresAt));
+  });
+
+  it('refuses when the key read leaves less than a second before the export deadline', async () => {
+    const start = Date.parse('2026-08-09T03:00:00.000Z');
+    const exportExpiresAt = new Date(start + 290_000).toISOString();
+    vi.useFakeTimers({ now: start });
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { request, env, exportId } = await pipelineDownload(exportExpiresAt, () => {
+      vi.setSystemTime(Date.parse('2026-08-09T03:04:49.999Z'));
+    });
+    try {
+      const response = await worker.fetch(request, env, invocationContext());
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Export not found' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"export_download_expired"')
+      );
+      expect(String(log.mock.calls[0]?.[0])).toContain(exportId);
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('refuses when the export expires while the signing key is read', async () => {

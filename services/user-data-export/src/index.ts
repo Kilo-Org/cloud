@@ -69,11 +69,17 @@ const serviceReceiver = createInternalServiceReceiver({
   authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 });
 
+/**
+ * A download link's TTL and deadline from one precise sample. At least one full second must
+ * remain before the export's retention deadline: the signature is dated to the second, so a
+ * shorter remainder would sign a link that expires before it can be used.
+ */
 function downloadExpiration(objectExpiresAt: string, now: number = Date.now()) {
-  const remainingSeconds = Math.floor((new Date(objectExpiresAt).getTime() - now) / 1000);
-  if (!Number.isFinite(remainingSeconds) || remainingSeconds <= 0) return null;
-  const expiresIn = Math.min(DOWNLOAD_EXPIRES_SECONDS, remainingSeconds);
-  return { expiresIn, expiresAt: new Date(now + expiresIn * 1000).toISOString() };
+  const deadline = new Date(objectExpiresAt).getTime();
+  if (!Number.isFinite(deadline) || deadline - now < 1000) return null;
+  const signedAt = Math.floor(now / 1000) * 1000;
+  const expiresIn = Math.min(DOWNLOAD_EXPIRES_SECONDS, Math.floor((deadline - signedAt) / 1000));
+  return { signedAt, expiresIn, expiresAt: new Date(signedAt + expiresIn * 1000).toISOString() };
 }
 
 /**
@@ -360,10 +366,11 @@ export default {
           );
         }
         const [accessKeyId, secretAccessKey] = keyPair;
-        // One timestamp drives the signature date, its expiry and the returned deadline, so the
+        // One precise sample decides whether the export still has a usable second; the date,
+        // TTL and returned deadline then come from the same second-rounded timestamp, so the
         // URL can never outlive `expiresAt` or the export's retention deadline.
-        const signedAt = Math.floor(Date.now() / 1000) * 1000;
-        const expiration = downloadExpiration(object.expires_at, signedAt);
+        const sampledAt = Date.now();
+        const expiration = downloadExpiration(object.expires_at, sampledAt);
         if (!expiration) {
           logExportEvent('warn', 'export_download_expired', { exportId: parsed.data.exportId });
           return Response.json({ error: 'Export not found' }, { status: 404 });
@@ -379,7 +386,7 @@ export default {
           expiration.expiresIn,
           {
             responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION,
-            signingTime: signedAt,
+            signingTime: expiration.signedAt,
           }
         );
         if (env.SECRETS_COMPARE_ENABLED === 'true') {

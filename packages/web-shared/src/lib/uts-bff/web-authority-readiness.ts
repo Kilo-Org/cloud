@@ -1,6 +1,5 @@
 import 'server-only';
 import { sql } from 'drizzle-orm';
-import { setTimeout as sleep } from 'node:timers/promises';
 import {
   uts_web_authority_intents,
   uts_web_authority_outbox,
@@ -67,7 +66,7 @@ export async function withWebAuthorityReadiness<T>(
   `);
   const acceptBy = Number(window[0]?.accept_by);
   if (!Number.isSafeInteger(acceptBy) || acceptBy <= 0) return;
-  await armWebAuthoritySenderFence(acceptBy + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS);
+  const renewalId = await armWebAuthoritySenderFence(acceptBy + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS);
   return db.transaction(async tx => {
     await lockWebAuthoritySenderFence(tx);
     const exclude = (
@@ -85,7 +84,7 @@ export async function withWebAuthorityReadiness<T>(
     `);
     const state = rows[0];
     if (!state?.settled || signal.aborted) {
-      await clearWebAuthoritySenderFence(tx);
+      await clearWebAuthoritySenderFence(tx, renewalId);
       return;
     }
     const result = await heartbeat(signal, {
@@ -93,19 +92,19 @@ export async function withWebAuthorityReadiness<T>(
       generation: Number(state.generation),
     });
     if (result === undefined) {
-      // A lost response cannot prove the receiver did not renew. Never release
-      // the writer fence while that in-flight renewal could still be fresh.
-      await sleep(Math.max(0, acceptBy + UTS_WEB_HEARTBEAT_CLOCK_SKEW_MS - Date.now()));
+      // A lost response cannot prove the receiver did not renew, so leave the
+      // window in place: it expires by the primary database clock.
+      return;
     }
     const { rows: timely } = await tx.execute<{ open: boolean }>(sql`
       SELECT clock_timestamp() < to_timestamp(${acceptBy} / 1000.0) AS open
     `);
     if (result !== 'accepted' || signal.aborted || timely[0]?.open !== true) {
-      await clearWebAuthoritySenderFence(tx);
+      await clearWebAuthoritySenderFence(tx, renewalId);
       return;
     }
     const value = await guarded();
-    await clearWebAuthoritySenderFence(tx);
+    await clearWebAuthoritySenderFence(tx, renewalId);
     return value;
   });
 }

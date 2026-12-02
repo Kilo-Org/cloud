@@ -71,6 +71,35 @@ function identityStore(connectionString: string): NonNullable<Env['IDENTITY_STOR
   };
 }
 
+it('refuses an expired heartbeat after the readiness reset instead of failing to read it', async () => {
+  const config: UtsConfig = {
+    environment: 'production',
+    endpoints: UTS_ENDPOINTS.production,
+    jurisdiction: 'eu',
+    relyingParty: { rpId: 'app.kilo.ai', origins: ['https://app.kilo.ai'] },
+    extensionReleaseClient: false,
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
+    guidedMigration: { webOrigin: 'https://app.kilo.ai' },
+  };
+  const bulk = bulkReadinessDeps(
+    testEnv({
+      IDENTITY_STORE: identityStore(database.url('uts_app_a')),
+      UTS_AUTHORITY_SYNC_MODE: 'on',
+      UTS_CREDENTIAL_REMOVAL_SYNC_MODE: 'on',
+      UTS_AUTHORITY_HOLD_MODE: 'on',
+      UTS_WEB_AUTHORITY_CALLERS: 'on',
+      UTS_ACCOUNT_IMPORT_BULK_RECEIVER: 'on',
+    }),
+    config,
+    { waitUntil() {}, passThroughOnException() {}, props: {} }
+  );
+  if (bulk === null) throw new Error('bulk receiver was not admitted');
+  // The migration leaves the stored cutoff at -infinity; an already expired
+  // heartbeat must be a definitive refusal, not an unreadable state.
+  expect(await bulk.renew({ accept_by: Date.now() - 1000, generation: 1 })).toBe('refused');
+});
+
 it('only admits bulk with live scoped authority and rejects unqualified snapshots before any write', async () => {
   const context: ExecutionContext = { waitUntil() {}, passThroughOnException() {}, props: {} };
   const owner = await database.connectAsOwner();
@@ -719,40 +748,64 @@ it('refuses an enrolled import without a live reservation before reading provide
   expect(await bulk.renew(heartbeat())).toBe('accepted');
   const id = randomUUID();
   const email = `enrolled-permit-${id}@example.test`;
-  const result = await bulk.subjects.subjects(store =>
-    store.importAccount({
-      environment: 'production',
-      workload: 'web',
-      rpId: config.relyingParty.rpId,
-      request: {
-        app_user_id: id,
-        primary_email: email,
-        status: 'active',
-        verified_identities: [
-          {
-            provider: 'openai',
-            provider_subject: `openai-${id}`,
-            verified_email: null,
-            workos_connection_id: null,
-            linked_at: '2025-03-04T05:06:07.000Z',
-            continuity: pair,
-          },
-          {
-            provider: 'email',
-            provider_subject: email,
-            verified_email: email,
-            workos_connection_id: null,
-            linked_at: '2025-03-04T05:06:07.000Z',
-          },
-        ],
-        sso_authority: null,
-        passkeys: [],
-        source_version: 1,
+  const request = {
+    app_user_id: id,
+    primary_email: email,
+    status: 'active' as const,
+    verified_identities: [
+      {
+        provider: 'openai',
+        provider_subject: `openai-${id}`,
+        verified_email: null,
+        workos_connection_id: null,
+        linked_at: '2025-03-04T05:06:07.000Z',
+        continuity: pair,
       },
-      enrollment: { epoch: randomUUID(), snapshotDigest: 'd'.repeat(64) },
-    })
-  );
-  expect(result).toEqual({ outcome: 'refused', error: 'enrollment_not_admitted' });
+      {
+        provider: 'email',
+        provider_subject: email,
+        verified_email: email,
+        workos_connection_id: null,
+        linked_at: '2025-03-04T05:06:07.000Z',
+      },
+    ],
+    sso_authority: null,
+    passkeys: [],
+    source_version: 1,
+  };
+  const attempt = (enrollment: { epoch: string; snapshotDigest: string }) =>
+    bulk.subjects.subjects(store =>
+      store.importAccount({
+        environment: 'production',
+        workload: 'web',
+        rpId: config.relyingParty.rpId,
+        request,
+        enrollment,
+      })
+    );
+  expect(await attempt({ epoch: randomUUID(), snapshotDigest: 'd'.repeat(64) })).toEqual({
+    outcome: 'refused',
+    error: 'enrollment_not_admitted',
+  });
   expect(secretReads).toBe(0);
+  const admittedEpoch = randomUUID();
+  await (
+    await database.connectAsOwner()
+  ).query(
+    `INSERT INTO uts.web_authority_import_admissions (environment, subject, epoch, source_version,
+      request_id, receipt_digest, snapshot_digest, expires_at)
+     VALUES ('production', $1, $2, 1, gen_random_uuid(), decode($3,'hex'), decode($4,'hex'),
+      clock_timestamp() + interval '15 seconds')`,
+    [id, admittedEpoch, 'e'.repeat(64), 'd'.repeat(64)]
+  );
+  // The item's snapshot differs from the one its reservation admitted: refuse
+  // it before provider continuity, and let the next item proceed.
+  expect(await attempt({ epoch: admittedEpoch, snapshotDigest: 'c'.repeat(64) })).toEqual({
+    outcome: 'refused',
+    error: 'enrollment_not_admitted',
+  });
+  expect(secretReads).toBe(0);
+  await attempt({ epoch: admittedEpoch, snapshotDigest: 'd'.repeat(64) });
+  expect(secretReads).toBe(1);
   await database.endConnections();
 });

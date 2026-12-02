@@ -353,8 +353,14 @@ export function identityStoreSubjects(
           additionalBulkProviders === undefined
             ? undefined
             : await one(
-                'SELECT uts.web_authority_import_permit($1, $2, $3, $4) AS admitted',
-                [environment, request.app_user_id, enrollment.epoch, request.source_version],
+                'SELECT uts.web_authority_import_permit($1, $2, $3, $4, $5) AS admitted',
+                [
+                  environment,
+                  request.app_user_id,
+                  enrollment.epoch,
+                  request.source_version,
+                  enrollment.snapshotDigest,
+                ],
                 PermitRowSchema
               );
         if (permit?.admitted !== true)

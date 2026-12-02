@@ -19,6 +19,7 @@ import {
 import {
   acquireWebAuthoritySenderFence,
   armWebAuthoritySenderFence,
+  clearWebAuthoritySenderFence,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { blockUser } from './block';
@@ -580,5 +581,20 @@ describe('durable Web authority hold', () => {
       FROM web_uts_authority.uts_web_authority_sender_fences
     `);
     expect(rows[0]?.open).toBe(false);
+  });
+
+  it('keeps a later renewal window when an earlier renewal clears its own', async () => {
+    const first = await armWebAuthoritySenderFence(Date.now() + 5000);
+    const second = await armWebAuthoritySenderFence(Date.now() + 5000);
+    const windowOpen = sql`
+      SELECT held_until > clock_timestamp() AS open
+      FROM web_uts_authority.uts_web_authority_sender_fences
+    `;
+    await db.transaction(tx => clearWebAuthoritySenderFence(tx, first));
+    const { rows: survived } = await db.execute<{ open: boolean }>(windowOpen);
+    expect(survived[0]?.open).toBe(true);
+    await db.transaction(tx => clearWebAuthoritySenderFence(tx, second));
+    const { rows: closed } = await db.execute<{ open: boolean }>(windowOpen);
+    expect(closed[0]?.open).toBe(false);
   });
 });

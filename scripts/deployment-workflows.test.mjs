@@ -4534,10 +4534,35 @@ function excludedWorkerDirs() {
   const excluded = [
     ...detect
       .slice(detect.indexOf('EXCLUDED=('), detect.indexOf(')\n', detect.indexOf('EXCLUDED=(')))
-      .matchAll(/^\s+(services\/[a-z0-9-]+)/gm),
+      .matchAll(/^\s+(services\/[a-z0-9-/]+)/gm),
   ].map(match => match[1]);
   assert.ok(excluded.includes('services/migration-proxy'), 'the exclusion list was read');
   return excluded;
+}
+
+/**
+ * Runs deploy-workers.yml's real EXCLUDED list and filter loop over a fixed Worker set, with a
+ * stand-in for the `find` that discovers wrangler.jsonc files. Returns the survivors.
+ */
+function filteredDeployableWorkers(workerDirs) {
+  const detect = workers.jobs['detect-changes'].steps.find(step => step.id === 'set-matrix').run;
+  const startMarker = '# Workers excluded from automatic deployment:';
+  const endMarker = '# A worker redeploys when its own files change';
+  const start = detect.indexOf(startMarker);
+  const end = detect.indexOf(endMarker, start);
+  assert.ok(start !== -1 && end > start, 'the exclusion filter was found');
+  const script = `find() {
+    while IFS= read -r dir; do printf '%s/wrangler.jsonc\\n' "$dir"; done <<< "$DEPLOYABLE_TEST_WORKERS"
+  }
+${detect.slice(start, end)}
+printf '%s\\n' "\${DEPLOYABLE[@]}"`;
+  const result = spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    encoding: 'utf8',
+    env: { ...process.env, DEPLOYABLE_TEST_WORKERS: workerDirs.join('\n') },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.split('\n').filter(Boolean);
 }
 
 /** The deployable Workers deploy-workers.yml discovers, with their production and staging names. */
@@ -4603,9 +4628,17 @@ test('the STS deploy policies intend exactly the Workers deploy-workers.yml can 
   }
 });
 
+test('the automatic deploy filter drops the manual-only Worker and keeps a control', () => {
+  assert.deepEqual(filteredDeployableWorkers(['services/user-data-export', 'services/sts']), [
+    'services/sts',
+  ]);
+});
+
 test('production manual-only Workers stay out of automatic and staging deployment', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
   const excluded = excludedWorkerDirs();
-  const automatic = deployableWorkers().map(worker => worker.production);
+  const deployable = deployableWorkers();
+  const automatic = deployable.map(worker => worker.production);
   const stagingPolicy = load(
     readFileSync(
       new URL('../services/sts/policy/ci-deploy-cloud-staging.yaml', import.meta.url),
@@ -4622,7 +4655,22 @@ test('production manual-only Workers stay out of automatic and staging deploymen
       jsoncToJson(readFileSync(new URL(`../${dir}/wrangler.jsonc`, import.meta.url), 'utf8'))
     );
     assert.equal(config.name, worker, `${dir} deploys the ${worker} production name`);
+    // deploy-workers.yml's manual staging preflight rejects a Worker without env.staging.
+    const preflight = spawnSync(
+      'node',
+      ['scripts/has-named-environment.mjs', `${dir}/wrangler.jsonc`, 'staging'],
+      { cwd: root, encoding: 'utf8' }
+    );
+    assert.notEqual(preflight.status, 0, `${worker} must have no staging environment to deploy`);
   }
+  const control = deployable.find(worker => worker.staging !== undefined);
+  assert.ok(control, 'a staging-configured Worker is available as a preflight control');
+  const accepted = spawnSync(
+    'node',
+    ['scripts/has-named-environment.mjs', `${control.dir}/wrangler.jsonc`, 'staging'],
+    { cwd: root, encoding: 'utf8' }
+  );
+  assert.equal(accepted.status, 0, `${control.dir} passes the staging preflight`);
 });
 
 test('pinned Worker dispatch uses the existing protected production STS job', () => {

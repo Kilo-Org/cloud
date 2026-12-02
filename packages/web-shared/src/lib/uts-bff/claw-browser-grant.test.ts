@@ -44,9 +44,9 @@ function signedGrant(overrides: Record<string, unknown> = {}) {
 
 describe('Claw browser grant admission', () => {
   test('admits the exact signed target and operation', async () => {
-    expect(await verifyClawBrowserGrant(await signedGrant(), () => publicKey, expected)).toBe(
-      'admitted'
-    );
+    expect(await verifyClawBrowserGrant(await signedGrant(), () => publicKey, expected)).toEqual({
+      expiresAt: expect.any(Number),
+    });
   });
 
   test.each([

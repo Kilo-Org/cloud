@@ -157,13 +157,18 @@ export class KiloClawInternalClient {
       url: this.baseUrl,
       runtime: process.env,
     });
-    return serviceSenderHeaders({
-      sender,
-      variable: KILOCLAW_READ_SENDER_AUTH,
-      label: 'KiloClaw read',
-      request,
-      legacyHeaders: async () => ({ 'x-internal-api-key': await this.apiSecret() }),
-    });
+    try {
+      return await serviceSenderHeaders({
+        sender,
+        variable: KILOCLAW_READ_SENDER_AUTH,
+        label: 'KiloClaw read',
+        request,
+        legacyHeaders: async () => ({ 'x-internal-api-key': await this.apiSecret() }),
+      });
+    } catch (error) {
+      if (sender.kind === 'legacy') throw error;
+      throw new KiloClawApiError(503);
+    }
   }
 
   private async request<T>(

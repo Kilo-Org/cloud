@@ -277,12 +277,14 @@ export async function handleBrowserSessionRequest(
       return oauthError('invalid_request', 400, 'session_handle is required once');
     }
     const handleHash = await sha256(handle.data);
-    const retryAfter = handleRetryAfter(
-      deps.windows,
-      Buffer.from(handleHash).toString('base64url'),
-      nowMs
-    );
-    if (retryAfter !== null) return slowDown(retryAfter);
+    if (pathname !== UTS_BROWSER_SESSION_END_PATH && pathname !== UTS_BROWSER_SESSION_END_ALL_PATH) {
+      const retryAfter = handleRetryAfter(
+        deps.windows,
+        Buffer.from(handleHash).toString('base64url'),
+        nowMs
+      );
+      if (retryAfter !== null) return slowDown(retryAfter);
+    }
     return await serve(pathname, form.params, deps, { handleHash, assertion: auth.assertion });
   } catch (error) {
     return failureResponse(error, 'browser_sessions');

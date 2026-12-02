@@ -17,7 +17,7 @@ export async function verifyClawBrowserGrant(
     actor: string;
     sessionId: string;
   }
-): Promise<'admitted' | 'denied' | 'unavailable'> {
+): Promise<{ expiresAt: number } | 'denied' | 'unavailable'> {
   let payload: unknown;
   try {
     ({ payload } = await jwtVerify(token, keys, {
@@ -41,6 +41,6 @@ export async function verifyClawBrowserGrant(
     claims.scope === expected.scope &&
     claims.claw_instance === expected.claw_instance &&
     claims.org === expected.org
-    ? 'admitted'
+    ? { expiresAt: claims.exp }
     : 'denied';
 }

@@ -434,7 +434,7 @@ export const organizationKiloclawRouter = createTRPCRouter({
     }
 
     await requireClawBrowserGrant(
-      ctx.user.id,
+      ctx,
       instance,
       input.organizationId,
       CLAW_STATUS_READ_SCOPE

@@ -44,12 +44,11 @@ function jsonError(message: string, status: number, code?: string): Response {
 export async function POST(request: NextRequest): Promise<Response> {
   await connection();
 
-  const { user, authFailedResponse } = await getUserFromAuth({
+  const auth = await getUserFromAuth({
     adminOnly: false,
   });
-  if (authFailedResponse) {
-    return authFailedResponse;
-  }
+  const { user, authFailedResponse } = auth;
+  if (authFailedResponse) return authFailedResponse;
 
   let rawBody: unknown;
   try {
@@ -88,7 +87,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     }
     if (instance)
       await requireClawBrowserGrant(
-        user.id,
+        { ...auth, headersList: request.headers },
         instance,
         organizationId ?? null,
         CLAW_WORKSPACE_EXPORT_SCOPE

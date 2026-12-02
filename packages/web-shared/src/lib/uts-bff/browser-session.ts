@@ -1,8 +1,6 @@
 import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
-  type ClawBrowserGrantTarget,
-  LEGACY_SESSION_AMR,
   KILO_WEB_CLIENT_ID,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
@@ -11,9 +9,7 @@ import {
   firstPartyClient,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { createRemoteJWKSet, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
-import { verifyClawBrowserGrant } from './claw-browser-grant';
 import type { User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
@@ -755,45 +751,6 @@ export async function readBoundBrowserSubject(
     return { status: 'ended', wellFormedHandle: true };
   }
   return { status: 'admitted', userId: admission.userId };
-}
-
-const clawGrantKeys = new Map<UtsEnvironment, JWTVerifyGetKey>();
-
-/** Keep the exact resource grant inside the BFF; never return it to the browser. */
-export async function admitClawBrowserGrant(
-  setup: BrowserSessionSetup,
-  cookieHeader: string | null,
-  userId: string,
-  target: ClawBrowserGrantTarget
-): Promise<'admitted' | 'denied' | 'unavailable'> {
-  const live = await readBrowserSession(setup, cookieHeader);
-  if (live.status === 'unavailable') return 'unavailable';
-  if (live.status !== 'active' || live.session.amr.includes(LEGACY_SESSION_AMR)) return 'denied';
-  const admission = await admitSubject(live.session);
-  if (
-    admission.decision !== 'admit' ||
-    admission.userId !== userId ||
-    !isBrowserSessionBindingCurrent(live.binding, admission.pepper)
-  ) {
-    return 'denied';
-  }
-
-  const minted = await setup.client.mintClawGrant(live.handle, target);
-  if (minted.kind === 'retryable') return 'unavailable';
-  if (minted.kind !== 'ok') return 'denied';
-
-  let keys = clawGrantKeys.get(setup.environment);
-  if (!keys) {
-    keys = createRemoteJWKSet(new URL(UTS_ENDPOINTS[setup.environment].jwksUri));
-    clawGrantKeys.set(setup.environment, keys);
-  }
-  return verifyClawBrowserGrant(minted.value.access_token, keys, {
-    ...target,
-    issuer: setup.issuer,
-    environment: setup.environment,
-    actor: userId,
-    sessionId: live.session.session_id,
-  });
 }
 
 /**

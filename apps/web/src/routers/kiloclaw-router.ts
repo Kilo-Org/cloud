@@ -98,7 +98,12 @@ import {
   workerInstanceId,
   type ActiveKiloClawInstance,
 } from '@/lib/kiloclaw/instance-registry';
-import { requireClawBrowserGrant } from '@/lib/kiloclaw/browser-grant';
+import {
+  MAX_CLAW_BROWSER_LIST_STATUS,
+  prepareClawBrowserGrant,
+  requireClawBrowserGrant,
+} from '@/lib/kiloclaw/browser-grant';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { CLAW_STATUS_READ_SCOPE } from '@kilocode/uts-contracts';
 import { encryptProvisionSecretsForWorker } from '@/lib/kiloclaw/provision-secrets';
 import { handleProvisionError } from '@/lib/kiloclaw/provision-error-handler';
@@ -3133,10 +3138,23 @@ export const kiloclawRouter = createTRPCRouter({
   listAllInstances: baseProcedure.query(async ({ ctx }) => {
     const instances = await listAllActiveInstances(ctx.user.id);
     if (instances.length === 0) return [];
+    const admit = await prepareClawBrowserGrant(ctx);
+    const eligible = admit
+      ? (await Promise.all(instances.map(async instance => {
+          if (instance.organizationId === null) return instance;
+          try {
+            await ensureMemberOrganizationAccess(ctx.user, instance.organizationId);
+            return instance;
+          } catch (error) {
+            if (error instanceof TRPCError && (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND')) return null;
+            throw error;
+          }
+        }))).filter(instance => instance !== null)
+      : instances;
 
     // Build org name map for instances that belong to organizations
     const orgIds = [
-      ...new Set(instances.map(i => i.organizationId).filter((id): id is string => id !== null)),
+      ...new Set(eligible.map(i => i.organizationId).filter((id): id is string => id !== null)),
     ];
     const orgNameMap = new Map<string, string>();
     if (orgIds.length > 0) {
@@ -3152,23 +3170,21 @@ export const kiloclawRouter = createTRPCRouter({
     // Fetch live status from each instance's worker in parallel
     const client = new KiloClawInternalClient();
     const results = await Promise.all(
-      instances.map(async instance => {
+      eligible.map(async (instance, index) => {
         let status: string | null = null;
         let botName: string | null = null;
         let botEmoji: string | null = null;
-        await requireClawBrowserGrant(
-          ctx.user.id,
-          instance,
-          instance.organizationId,
-          CLAW_STATUS_READ_SCOPE
-        );
         try {
-          const workerStatus = await client.getStatus(ctx.user.id, workerInstanceId(instance));
-          status = workerStatus.status;
-          botName = workerStatus.botName;
-          botEmoji = workerStatus.botEmoji;
-        } catch {
-          // Worker unreachable — show as null (unknown)
+          if (!admit || index < MAX_CLAW_BROWSER_LIST_STATUS) {
+            await admit?.(instance, instance.organizationId, CLAW_STATUS_READ_SCOPE);
+            const workerStatus = await client.getStatus(ctx.user.id, workerInstanceId(instance));
+            status = workerStatus.status;
+            botName = workerStatus.botName;
+            botEmoji = workerStatus.botEmoji;
+          }
+        } catch (error) {
+          if (admit && error instanceof TRPCError && (error.code === 'FORBIDDEN' || error.code === 'NOT_FOUND')) return null;
+          // Keep metadata for other authorized rows when status is unavailable.
         }
         return {
           id: instance.id,
@@ -3184,8 +3200,7 @@ export const kiloclawRouter = createTRPCRouter({
         };
       })
     );
-
-    return results;
+    return results.filter(row => row !== null);
   }),
 
   getStatus: baseProcedure.query(async ({ ctx }) => {
@@ -3200,7 +3215,7 @@ export const kiloclawRouter = createTRPCRouter({
       return createNoInstanceStatus(ctx.user.id, legacyWorkerUrl);
     }
 
-    await requireClawBrowserGrant(ctx.user.id, instance, null, CLAW_STATUS_READ_SCOPE);
+    await requireClawBrowserGrant(ctx, instance, null, CLAW_STATUS_READ_SCOPE);
     if (isFakeSeedInstance(instance)) {
       return createFakeSeedInstanceStatus(instance, legacyWorkerUrl);
     }

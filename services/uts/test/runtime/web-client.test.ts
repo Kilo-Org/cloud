@@ -999,6 +999,8 @@ describe('browser-session API', () => {
   it('answers 429 slow_down with Retry-After past 60 calls a minute for one handle', async () => {
     const sessions = fakeSessions({
       read: async () => ({ outcome: 'active', session: session() }),
+      end: async () => ({ outcome: 'ended', sessionId: SESSION_ID, feedEntries: [] }),
+      endAll: async () => ({ outcome: 'ended', ended: 1, feedEntries: [] }),
     });
     const handle = randomCredential();
     let tick = Date.now();
@@ -1012,6 +1014,9 @@ describe('browser-session API', () => {
     expect(limited.status).toBe(429);
     expect(await errorOf(limited)).toBe('slow_down');
     expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    for (const action of ['end', 'end-all']) {
+      expect((await call(formRequest(path(action), await fields(action, {}, handle)), web)).status).toBe(200);
+    }
     expect((await call(formRequest(path('read'), await fields('read')), web)).status).toBe(200);
     tick += 61_000;
     expect(

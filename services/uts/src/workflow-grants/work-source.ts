@@ -16,7 +16,7 @@ import {
   WorkGrantLinkSchema,
   WorkflowGrantResponseSchema,
   WorkGrantRevokeSchema,
-  WorkGrantRootRevokeSchema,
+  WebWorkGrantRevokeSchema,
   type WorkGrantExchangeRule,
   audienceOfScope,
 } from '@kilocode/uts-contracts';
@@ -257,8 +257,8 @@ export async function exchangeWorkSource(input: {
   }
 }
 
-export type WorkGrantRootRevokeValidator = (
-  input: z.infer<typeof WorkGrantRootRevokeSchema>
+export type WebWorkGrantRevokeValidator = (
+  input: z.infer<typeof WebWorkGrantRevokeSchema>
 ) => Promise<'valid' | 'not_found' | 'unavailable'>;
 
 export async function handleWorkSourceRevoke(
@@ -268,7 +268,7 @@ export async function handleWorkSourceRevoke(
     callers: ServiceTokenVerifier;
     store: WorkSources;
     publish: FeedPublish;
-    validateRootRevocation: WorkGrantRootRevokeValidator;
+    validateWebRevocation: WebWorkGrantRevokeValidator;
   }
 ): Promise<Response> {
   if (request.method !== 'POST') {
@@ -283,11 +283,11 @@ export async function handleWorkSourceRevoke(
   if (!body.success) return oauthError('invalid_request', 400, 'grant_id and target are required');
   try {
     if (caller.workload === 'web') {
-      const root = WorkGrantRootRevokeSchema.safeParse(body.data);
-      if (!root.success) return jsonResponse({ error: 'not_found' }, 404);
-      const verified = await deps.validateRootRevocation({
-        ...root.data,
-        grant_id: root.data.grant_id.toLowerCase(),
+      const revocation = WebWorkGrantRevokeSchema.safeParse(body.data);
+      if (!revocation.success) return jsonResponse({ error: 'not_found' }, 404);
+      const verified = await deps.validateWebRevocation({
+        ...revocation.data,
+        grant_id: revocation.data.grant_id.toLowerCase(),
       });
       if (verified === 'unavailable') return temporarilyUnavailable();
       if (verified !== 'valid') return jsonResponse({ error: 'not_found' }, 404);

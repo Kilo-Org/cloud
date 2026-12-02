@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from 'jose';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { getGitLabReviewProjectConfig } from '@/lib/agent-config/db/agent-configs';
 import { MergeRequestPayloadSchema } from '@/lib/integrations/platforms/gitlab/webhook-schemas';
 import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
@@ -644,6 +644,41 @@ it('verifies an exact root retirement after its integration is gone', async () =
     await db
       .delete(work_grant_root_retirements)
       .where(eq(work_grant_root_retirements.grant_id, revocation.grant_id));
+  }
+});
+
+it('refuses unlinked or active bot grants and admits only exact pending installation retirements', async () => {
+  const integrationId = randomUUID();
+  const grantId = randomUUID();
+  const retirement = { grant_id: grantId, target: `installation:${integrationId}` };
+  const { rows } = await db.execute<{ installed: boolean }>(
+    sql`SELECT to_regclass('public.platform_bot_grants') IS NOT NULL AS installed`
+  );
+  const installed = rows[0]?.installed === true;
+  await expectNotFound(retirement);
+  if (!installed) {
+    await db.execute(sql`CREATE TABLE public.platform_bot_grants (
+      grant_id uuid PRIMARY KEY, environment text NOT NULL, platform_integration_id uuid NOT NULL,
+      platform text NOT NULL, provider_installation_id text NOT NULL, revoked_at timestamptz
+    )`);
+  }
+  try {
+    await db.execute(sql`INSERT INTO public.platform_bot_grants
+      (grant_id, environment, platform_integration_id, platform, provider_installation_id)
+      VALUES (${grantId}, 'development', ${integrationId}, 'slack', 'fixture')`);
+    await expectNotFound(retirement);
+    await db.execute(sql`UPDATE public.platform_bot_grants SET revoked_at = now(), environment = 'staging'
+      WHERE grant_id = ${grantId}`);
+    await expectNotFound(retirement);
+    await db.execute(sql`UPDATE public.platform_bot_grants SET environment = 'development'
+      WHERE grant_id = ${grantId}`);
+    await expectNotFound({ ...retirement, target: `installation:${randomUUID()}` });
+    await expectNotFound({ ...retirement, grant_id: randomUUID() });
+    await expectValid(retirement);
+    await expectValid(retirement);
+  } finally {
+    if (installed) await db.execute(sql`DELETE FROM public.platform_bot_grants WHERE grant_id = ${grantId}`);
+    else await db.execute(sql`DROP TABLE public.platform_bot_grants`);
   }
 });
 

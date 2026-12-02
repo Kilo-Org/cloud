@@ -1,5 +1,6 @@
 import { gitLabReviewProjectSelected } from '@/lib/agent-config/db/agent-configs';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { verifyGitHubInstallationRepository } from '@/lib/integrations/platforms/github/adapter';
 import {
@@ -11,7 +12,7 @@ import {
   buildGitLabPlatformRepositoryId,
   GitLabInstanceUrlError,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
-import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
+import { verifyServiceToken, webStsDeployment, type WebStsDeployment } from '@/lib/internal-api-auth';
 import { parseSecurityAgentConfig } from '@/lib/security-agent/core/constants';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
@@ -24,12 +25,14 @@ import {
   security_findings as findings,
   work_grant_root_retirements as retirements,
 } from '@kilocode/db/schema';
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   UTS_WORK_GRANT_LINK_SCOPE,
   WorkGrantLinkSchema,
-  WorkGrantRootRevokeSchema,
+  WebWorkGrantRevokeSchema,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { TRPCError } from '@trpc/server';
 import { alias } from 'drizzle-orm/pg-core';
 import {
@@ -52,7 +55,7 @@ const laterAttempt = alias(attempts, 'later_attempt');
 const knownInstallation = alias(installations, 'known_installation');
 
 type WorkGrantLink = z.infer<typeof WorkGrantLinkSchema>;
-const LinkRequest = WorkGrantLinkSchema.or(WorkGrantRootRevokeSchema);
+const LinkRequest = WorkGrantLinkSchema.or(WebWorkGrantRevokeSchema);
 
 function reviewIntegrationId(root: string) {
   return root.slice('review-installation:'.length);
@@ -64,7 +67,34 @@ function repositoryNotExcluded(root: string, repositoryId: SQLWrapper) {
   ) ? (${repositoryId}), false)`;
 }
 
-async function pendingRootRevocation(input: z.infer<typeof WorkGrantRootRevokeSchema>) {
+async function pendingWebRevocation(
+  input: z.infer<typeof WebWorkGrantRevokeSchema>,
+  deployment: WebStsDeployment
+) {
+  if (input.target.startsWith('installation:')) {
+    const environment = utsBrowserSessionServingEnvironment();
+    if (
+      !environment ||
+      (environment === 'development'
+        ? deployment.issuer !== LOCAL_STS_ISSUER
+        : deployment.environment !== environment)
+    ) return false;
+
+    const integrationId = input.target.slice('installation:'.length);
+    try {
+      const result = await db.execute(sql`SELECT 1 FROM public.platform_bot_grants
+        WHERE grant_id = ${input.grant_id}::uuid
+          AND environment = ${environment}
+          AND platform_integration_id = ${integrationId}::uuid
+          AND revoked_at IS NOT NULL
+          AND platform IN ('slack', 'github', 'discord')`);
+      return result.rows.length > 0;
+    } catch (error) {
+      if (getPostgresErrorCode(error) === '42P01') return false;
+      throw error;
+    }
+  }
+
   const [match] = await db
     .select({ id: retirements.grant_id })
     .from(retirements)
@@ -374,7 +404,7 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
   }
   const valid = !('scope' in input.data)
-    ? await pendingRootRevocation(input.data)
+    ? await pendingWebRevocation(input.data, deployment)
     : input.data.root.startsWith('security-config:')
       ? await activeFinding(input.data)
       : await activeReview(input.data);

@@ -402,7 +402,6 @@ export function createRepositoryPreparation(
     });
     signal.throwIfAborted();
     if (isTimeoutTermination(result)) {
-      log('control-plane commit read failed reason=commit_read_timeout');
       throw new WrapperBootstrapError({
         code: 'WORKSPACE_SETUP_FAILED',
         subtype: 'workspace_setup_unknown',

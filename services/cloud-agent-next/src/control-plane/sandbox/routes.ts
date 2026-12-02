@@ -45,7 +45,6 @@ import {
 } from './organization-membership.js';
 import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
 import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
-import { logger } from '../../logger.js';
 
 export type RouteDatabase = ReturnType<typeof drizzle>;
 
@@ -668,7 +667,6 @@ export async function failExpiredRoutes(ctx: RouteContext): Promise<void> {
     const route = await readRoute(ctx.db, candidate.sessionId);
     if (route?.state !== 'preparing' || route.attemptDeadlineAt > now) continue;
     writeRoute(ctx.db, { ...route, state: 'failed', reason: 'preparation_timeout' });
-    logger.info(`route expired sessionId=${route.sessionId} reason=preparation_timeout`);
     ctx.releasePreparation(route.sessionId);
     logControlDiagnostic('route_failed', {
       sessionId: route.sessionId,

@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
-import { BotRuntimeClaimFields, isValidBotRuntimeBinding, UtsWorkGrantTargetSchema } from './work-grants';
+import {
+  BotRuntimeClaimFields,
+  isValidBotRuntimeBinding,
+  UtsWorkGrantTargetSchema,
+} from './work-grants';
 
 /** Design 5.3: a UTS access token lives 10 minutes. */
 export const UTS_ACCESS_TOKEN_LIFETIME_SECONDS = 600;

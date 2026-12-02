@@ -53,7 +53,11 @@ describe('SignableClaimsSchema', () => {
       workflow_root: '96e54677-4ce1-448f-9bdd-d6fed6443364',
       target: 'workspace_60223b50-29a9-491c-aa4e-22e9921874bf',
     });
-    for (const [bot_purpose, bot_provider] of [['slack-bot', 'slack'], ['github-bot', 'github'], ['discord-bot', 'discord']] as const) {
+    for (const [bot_purpose, bot_provider] of [
+      ['slack-bot', 'slack'],
+      ['github-bot', 'github'],
+      ['discord-bot', 'discord'],
+    ] as const) {
       expect(accepts({ ...bound, bot_purpose, bot_provider })).toBe(true);
       expect(accepts({ ...bound, bot_purpose })).toBe(false);
     }

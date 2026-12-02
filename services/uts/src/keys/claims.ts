@@ -1,4 +1,9 @@
-import { BotRuntimeClaimFields, isValidBotRuntimeBinding, UtsEnvironmentSchema, UtsWorkGrantTargetSchema } from '@kilocode/uts-contracts';
+import {
+  BotRuntimeClaimFields,
+  isValidBotRuntimeBinding,
+  UtsEnvironmentSchema,
+  UtsWorkGrantTargetSchema,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 /**

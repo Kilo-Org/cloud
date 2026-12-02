@@ -145,7 +145,8 @@ export async function handleWorkSourceDerive(
       rule.environments.includes(environment)
   );
   if (rule === undefined) return jsonResponse({ error: 'insufficient_scope' }, 403);
-  if (rule.purpose === 'security-auto-analysis' && !deps.securityEnabled) return jsonResponse({ error: 'not_found' }, 404);
+  if (rule.purpose === 'security-auto-analysis' && !deps.securityEnabled)
+    return jsonResponse({ error: 'not_found' }, 404);
   const lookup = { environment, actor: caller.workload, rule, grantId: grant_id };
   const invalid = () => oauthError('invalid_grant', 400, 'the root or job is invalid or revoked');
   try {

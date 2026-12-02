@@ -131,17 +131,34 @@ describe('request-driven revalidation', () => {
   it('preserves the signed bot purpose and provider for the inference receiver', async () => {
     const scope = 'kilo-gateway:inference';
     const sid = '60223b50-29a9-491c-aa4e-22e9921874bf';
-    const signed = await sign(h.uts, utsClaims({
-      aud: 'kilo-gateway', scope, sid, exp: nowSeconds() + 300,
-      workflow_grant: true, workflow_root: '96e54677-4ce1-448f-9bdd-d6fed6443364',
-      target: `workspace_${sid}`, bot_purpose: 'discord-bot', bot_provider: 'discord',
-    }));
+    const signed = await sign(
+      h.uts,
+      utsClaims({
+        aud: 'kilo-gateway',
+        scope,
+        sid,
+        exp: nowSeconds() + 300,
+        workflow_grant: true,
+        workflow_root: '96e54677-4ce1-448f-9bdd-d6fed6443364',
+        target: `workspace_${sid}`,
+        bot_purpose: 'discord-bot',
+        bot_provider: 'discord',
+      })
+    );
     const verifier = createVerifier({
-      audience: 'kilo-gateway', environment: 'production', resourceMetadataUrl: 'https://example.test/resource',
-      uts: { issuer: UTS_ISSUER, jwks: h.utsJwks.source, scopeRegistry: () => ({ requiresSession: true, patEligible: false }), revocation: h.feed.source },
+      audience: 'kilo-gateway',
+      environment: 'production',
+      resourceMetadataUrl: 'https://example.test/resource',
+      uts: {
+        issuer: UTS_ISSUER,
+        jwks: h.utsJwks.source,
+        scopeRegistry: () => ({ requiresSession: true, patEligible: false }),
+        revocation: h.feed.source,
+      },
     });
     expect(await verifier.verify(bearer(signed), { issuer: 'uts', scope }, h.ctx)).toMatchObject({
-      ok: true, claims: { bot_purpose: 'discord-bot', bot_provider: 'discord' },
+      ok: true,
+      claims: { bot_purpose: 'discord-bot', bot_provider: 'discord' },
     });
   });
 

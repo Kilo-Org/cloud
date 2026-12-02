@@ -195,7 +195,11 @@ describe('work source exchange', () => {
     });
   }
 
-  async function exchangeBound(subject: string, fields: Record<string, string> = {}, securityEnabled = true) {
+  async function exchangeBound(
+    subject: string,
+    fields: Record<string, string> = {},
+    securityEnabled = true
+  ) {
     return call(
       await exchangeRequest(subject, {
         resource: 'http://localhost:8794',

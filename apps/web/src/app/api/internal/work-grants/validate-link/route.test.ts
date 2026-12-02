@@ -599,15 +599,13 @@ it('verifies an exact root retirement after its integration is gone', async () =
   const revocation = { grant_id: randomUUID(), target: `review-installation:${removedId}` };
   try {
     await db.transaction(async tx => {
-      await tx
-        .insert(integrations)
-        .values({
-          id: removedId,
-          owned_by_user_id: userId,
-          platform: 'bitbucket',
-          integration_type: 'workspace_access_token',
-          integration_status: 'active',
-        });
+      await tx.insert(integrations).values({
+        id: removedId,
+        owned_by_user_id: userId,
+        platform: 'bitbucket',
+        integration_type: 'workspace_access_token',
+        integration_status: 'active',
+      });
       await tx.insert(work_grant_root_retirements).values(revocation);
       await tx.delete(integrations).where(eq(integrations.id, removedId));
     });

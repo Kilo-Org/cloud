@@ -56,9 +56,13 @@ export function isValidBotRuntimeBinding(claims: {
   target?: string | undefined;
 }) {
   if (claims.bot_purpose === undefined) return claims.bot_provider === undefined;
-  return claims.bot_provider === BOT_RUNTIME_PROVIDER_BY_PURPOSE[claims.bot_purpose] &&
-    claims.scope === 'kilo-gateway:inference' && claims.req === 'cloud-agent-next' &&
-    claims.workflow_root !== undefined && BotRuntimeSessionIdSchema.safeParse(claims.target).success;
+  return (
+    claims.bot_provider === BOT_RUNTIME_PROVIDER_BY_PURPOSE[claims.bot_purpose] &&
+    claims.scope === 'kilo-gateway:inference' &&
+    claims.req === 'cloud-agent-next' &&
+    claims.workflow_root !== undefined &&
+    BotRuntimeSessionIdSchema.safeParse(claims.target).success
+  );
 }
 export const BotRuntimeLinkSchema = z.strictObject({
   grantId: z.uuid(),

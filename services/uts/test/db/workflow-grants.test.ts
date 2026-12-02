@@ -239,7 +239,10 @@ describe('uts.mint_workflow_token', () => {
 
     const third = await member();
     const thirdGrant = await liveGrant(third, { orgId: ORG });
-    await owner.query("UPDATE uts.accounts SET status = 'blocked' WHERE id = $1", [third]);
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now(), updated_at = now() WHERE id = $1",
+      [third]
+    );
     expect((await mint(third, thirdGrant)).outcome).toBe('account_inactive');
   });
 

@@ -539,23 +539,34 @@ describe('Substack credential storage', () => {
     });
   });
 
-  it('clears a stored TOTP secret when a full replacement has a blank secret', async () => {
+  it('advances the save time and clears TOTP when replacing with a blank secret', async () => {
     const actor = await insertTestUser({ is_admin: true });
     await replaceSubstackCredential({
       material: 'connect.sid=abc',
       totpSecret: RFC_SECRET,
       actorKiloUserId: actor.id,
     });
+    const previousSavedAt = '2025-01-01T00:00:00.000Z';
+    await db
+      .update(user_deletion_provider_credentials)
+      .set({ saved_at: previousSavedAt, updated_at: previousSavedAt })
+      .where(
+        eq(user_deletion_provider_credentials.provider_scope, UserDeletionProviderScope.Substack)
+      );
+
     await replaceSubstackCredential({
       material: 'connect.sid=new',
       totpSecret: '',
       actorKiloUserId: actor.id,
     });
 
-    expect(await getSubstackCredentialMeta()).toMatchObject({
+    const meta = await getSubstackCredentialMeta();
+    expect(meta).toMatchObject({
       totpConfigured: false,
       configured: true,
     });
+    expect(Date.parse(meta.savedAt ?? '')).toBeGreaterThan(Date.parse(previousSavedAt));
+    expect(meta.savedAt).toBe(meta.updatedAt);
     expect(parseSubstackCredential(await storedMaterial())).toEqual({
       ok: true,
       credential: { cookie: 'connect.sid=new', totpSecret: null },

@@ -31,7 +31,7 @@ type LocalWorker = {
 
 export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   sts: { profile: 'local' },
-  uts: { caller: 'uts', vars: { UTS_DEV_REAL_STS: 'true' } },
+  uts: { caller: 'uts', vars: { UTS_DEV_REAL_STS: 'true', UTS_AUTHORITY_SYNC_MODE: 'on' } },
   'uts-feed': { profile: 'local' },
   'fake-llm': { feed: true, vars: { LOCAL_DEV_STS: 'true' } },
   'auto-routing': {

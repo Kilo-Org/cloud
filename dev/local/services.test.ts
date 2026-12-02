@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { authDir, stsOrigin } from './auth/paths';
 import {
   applyPortOffset,
   candidatePortOffsets,
@@ -210,11 +211,14 @@ test('runs the AI gateway app with the core services', () => {
     'env',
     `AI_GATEWAY_PORT=${3010 + portOffset}`,
     `AI_GATEWAY_WEB_PORT=${getService('nextjs').port}`,
+    `STS_URL=${stsOrigin}`,
+    `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
+    'STS_LOCAL_WORKLOAD=ai-gateway',
     'pnpm',
     'run',
     'dev',
   ]);
-  assert.deepEqual(service.dependsOn, ['postgres', 'redis', 'redis-http']);
+  assert.deepEqual(service.dependsOn, ['postgres', 'redis', 'redis-http', 'uts-feed']);
   assert.ok(resolveGroups(getAlwaysOnGroupIds()).includes('ai-gateway'));
 });
 
@@ -309,6 +313,19 @@ test('starts the AI gateway app before the web app that rewrites to it', () => {
   assert.deepEqual(web.command, [
     'env',
     `AI_GATEWAY_URL=http://localhost:${gateway.port}`,
+    `STS_URL=${stsOrigin}`,
+    `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
+    'SESSION_INGEST_READ_TOKEN_ISSUER=uts',
+    'SESSION_INGEST_SHARE_TOKEN_ISSUER=uts',
+    'KILO_CHAT_TOKEN_ISSUER=uts',
+    'USER_DATA_EXPORT_SENDER_AUTH=sts',
+    'USER_DATA_EXPORT_READY_RECEIVER_AUTH=sts',
+    'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
+    'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH=sts',
+    'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH=sts',
+    'USAGE_RECEIPTS_RECEIVER_AUTH=sts',
+    'STS_LOCAL_WORKLOAD=web',
+    'UTS_BROWSER_SESSIONS=on',
     'pnpm',
     'run',
     'dev',
@@ -350,15 +367,19 @@ test('registers user data export with worktree-aware ports and dependencies', ()
   // SCIM endpoints, so it declares `postgres` and `nextjs` and the topological
   // order places it accordingly.
   assert.deepEqual(resolveTargets(['data-export']), [
+    'local-secret-manager',
     'local-kms',
     'postgres',
     'redis',
     'stripe',
+    'sts',
     'byok-kms',
-    'cloudflare-git-token-service',
-    'cloudflare-session-ingest',
     'redis-http',
+    'uts',
+    'cloudflare-git-token-service',
+    'uts-feed',
     'ai-gateway',
+    'cloudflare-session-ingest',
     'nextjs',
     'user-data-export',
     'cloudflare-scim-sync',
@@ -390,9 +411,13 @@ test('registers native session sync as an optional local service with an isolate
   assert.equal(worker.type, 'worker');
   assert.equal(worker.dir, 'services/session-sync');
   assert.equal(worker.port, 8817 + portOffset);
-  assert.deepEqual(worker.dependsOn, ['postgres']);
+  assert.deepEqual(worker.dependsOn, ['postgres', 'uts-feed']);
   assert.deepEqual(resolveTargets(['cloudflare-session-sync']), [
+    'local-secret-manager',
     'postgres',
+    'sts',
+    'uts',
+    'uts-feed',
     'cloudflare-session-sync',
   ]);
   assert.ok(resolveTargets(['session-sync']).includes('cloudflare-session-sync'));
@@ -630,14 +655,25 @@ test('runs the HTTP e2e Worker from the rendered local config', () => {
   assert.match(packageJson.scripts?.dev ?? '', /--env dev/);
 });
 
-test('starts the fake LLM as a Worker with shell-referenced secrets', () => {
+test('starts the fake LLM Worker from its strict local profile', () => {
   const service = getService('fake-llm-worker');
-  const command = service.command.join(' ');
-  assert.match(command, /wrangler dev --config test\/e2e\/wrangler\.fake-llm\.jsonc/);
-  // The secret values are shell references, so they never enter the command
-  // string (which tmux mirrors into dev/logs).
-  assert.match(command, /--var NEXTAUTH_SECRET:\$NEXTAUTH_SECRET/);
-  assert.match(command, /--var FAKE_LLM_ADMIN_TOKEN:\$FAKE_LLM_ADMIN_TOKEN/);
+  const workerPort = resolveFakeLlmWorkerPort();
+  assert.deepEqual(service.command, [
+    'pnpm',
+    'exec',
+    'tsx',
+    '../../dev/local/auth/worker.ts',
+    '--fake-llm',
+    '--port',
+    String(workerPort),
+    '--inspector-port',
+    String(workerPort + 10000),
+  ]);
+  // The strict profile renders `test/e2e/wrangler.fake-llm.jsonc` and takes
+  // secrets from the local STS, so no secret value enters the shell command
+  // (which tmux mirrors into dev/logs).
+  assert.equal(service.command.includes('--var'), false);
+  assert.equal(service.command.some(part => part.includes('SECRET')), false);
 });
 
 test('publishes the fake-LLM tunnel only when the fake Worker is selected', () => {

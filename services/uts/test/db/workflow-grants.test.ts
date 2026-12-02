@@ -214,9 +214,9 @@ describe('uts.mint_workflow_token', () => {
     expect((await mint(accountId, grantId, { workload: 'security-auto-analysis' })).outcome).toBe(
       'wrong_workload'
     );
-    expect(
-      (await mint(accountId, grantId, { scope: 'kilo-gateway:inference' })).outcome
-    ).toBe('scope_not_granted');
+    expect((await mint(accountId, grantId, { scope: 'kilo-gateway:inference' })).outcome).toBe(
+      'scope_not_granted'
+    );
     expect((await mint(accountId, grantId, { purposes: ['git-forge'] })).outcome).toBe(
       'purpose_not_allowed'
     );
@@ -248,9 +248,10 @@ describe('uts.mint_workflow_token', () => {
   it('refuses a grant created before a subject-wide revocation', async () => {
     const accountId = await member();
     const grantId = await liveGrant(accountId);
-    await owner.query('UPDATE uts.accounts SET revoked_before = now(), updated_at = now() WHERE id = $1', [
-      accountId,
-    ]);
+    await owner.query(
+      'UPDATE uts.accounts SET revoked_before = now(), updated_at = now() WHERE id = $1',
+      [accountId]
+    );
     expect((await mint(accountId, grantId)).outcome).toBe('grant_inactive');
   });
 });
@@ -272,9 +273,10 @@ describe('POST /account/devices/revoke of a workflow grant', () => {
     expect(revoked.feedEntries).toEqual([
       expect.objectContaining({ kind: 'workflow_grant', id: result.grantId }),
     ]);
-    const row = await owner.query('SELECT status, revoked_at FROM uts.workflow_grants WHERE id = $1', [
-      result.grantId,
-    ]);
+    const row = await owner.query(
+      'SELECT status, revoked_at FROM uts.workflow_grants WHERE id = $1',
+      [result.grantId]
+    );
     expect(row.rows[0].status).toBe('revoked');
     expect(row.rows[0].revoked_at).not.toBeNull();
 

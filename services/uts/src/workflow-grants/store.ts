@@ -153,7 +153,5 @@ export function workflowGrantAccess(
   context: WaitUntil
 ): WorkflowGrantAccess {
   return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreWorkflowGrants(store))
-    );
+    withIdentityStore(connectionString, context, store => work(identityStoreWorkflowGrants(store)));
 }

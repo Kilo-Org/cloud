@@ -15,7 +15,10 @@ import { webClientKeys } from '../../src/bff/client-auth';
 import { handleRequest } from '../../src/http';
 import { deployedStsCallers, resetStsCallerVerifier } from '../../src/sts-callers';
 import { type SignerAccess, signerAccess } from '../../src/token/mint';
-import { type WorkflowTokenPolicies, workflowTokenPolicies } from '../../src/workflow-grants/policy';
+import {
+  type WorkflowTokenPolicies,
+  workflowTokenPolicies,
+} from '../../src/workflow-grants/policy';
 import {
   type WorkflowGrantDeps,
   type WorkflowTokenDeps,
@@ -293,11 +296,18 @@ describe('POST /internal/workflow-tokens', () => {
     const deps = tokenDeps({ sign: unexpectedSigner });
     expect((await handleWorkflowTokenRequest(mintRequest({}, null), deps)).status).toBe(401);
     expect(
-      (await handleWorkflowTokenRequest(mintRequest({}, await stsToken(WORKLOAD, 'uts:authority')), deps))
-        .status
+      (
+        await handleWorkflowTokenRequest(
+          mintRequest({}, await stsToken(WORKLOAD, 'uts:authority')),
+          deps
+        )
+      ).status
     ).toBe(403);
     const otherWorkload = await handleWorkflowTokenRequest(
-      mintRequest({ grant_id: crypto.randomUUID(), scope: SCOPE }, await stsToken('security-auto-analysis')),
+      mintRequest(
+        { grant_id: crypto.randomUUID(), scope: SCOPE },
+        await stsToken('security-auto-analysis')
+      ),
       deps
     );
     expect(otherWorkload.status).toBe(400);
@@ -306,14 +316,20 @@ describe('POST /internal/workflow-tokens', () => {
   it('refuses a bad body and a scope the caller policy does not grant', async () => {
     const token = await stsToken(WORKLOAD);
     expect(
-      (await handleWorkflowTokenRequest(mintRequest({ grant_id: 'not-a-uuid' }, token), tokenDeps()))
-        .status
+      (
+        await handleWorkflowTokenRequest(
+          mintRequest({ grant_id: 'not-a-uuid' }, token),
+          tokenDeps()
+        )
+      ).status
     ).toBe(400);
     expect(
-      (await handleWorkflowTokenRequest(
-        mintRequest({ grant_id: crypto.randomUUID(), scope: 'kilo-gateway:inference' }, token),
-        tokenDeps()
-      )).status
+      (
+        await handleWorkflowTokenRequest(
+          mintRequest({ grant_id: crypto.randomUUID(), scope: 'kilo-gateway:inference' }, token),
+          tokenDeps()
+        )
+      ).status
     ).toBe(400);
   });
 

@@ -58,10 +58,7 @@ function scopeHoldable(scope: string, scopes: ScopeRegistry): boolean {
 }
 
 /** The problems of a whole policy list, each as a message that names no value. */
-function policyProblems(
-  policies: readonly WorkflowTokenPolicy[],
-  scopes: ScopeRegistry
-): string[] {
+function policyProblems(policies: readonly WorkflowTokenPolicy[], scopes: ScopeRegistry): string[] {
   const problems: string[] = [];
   for (const policy of policies) {
     const at = `policy ${policy.workload} ${policy.purpose}`;

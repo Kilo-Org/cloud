@@ -3,7 +3,6 @@ import {
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
-  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
   UtsScopeSchema,
   UtsWorkflowPurposeSchema,
@@ -85,9 +84,10 @@ async function createGrant(
   assertion: { jkt: Uint8Array; jti: string; expiresAt: Date }
 ): Promise<Response> {
   const purposeParam = params.one('purpose');
-  const purpose = purposeParam.status === 'present'
-    ? UtsWorkflowPurposeSchema.safeParse(purposeParam.value)
-    : null;
+  const purpose =
+    purposeParam.status === 'present'
+      ? UtsWorkflowPurposeSchema.safeParse(purposeParam.value)
+      : null;
   const rawScopes = params.all('scope');
   const scopes = rawScopes.every(scope => UtsScopeSchema.safeParse(scope).success)
     ? rawScopes
@@ -135,11 +135,9 @@ async function createGrant(
   }
   switch (result.outcome) {
     case 'created':
-      return jsonResponse(
-        WorkflowGrantResponseSchema.parse({ grant_id: result.grantId }),
-        200,
-        { Pragma: 'no-cache' }
-      );
+      return jsonResponse(WorkflowGrantResponseSchema.parse({ grant_id: result.grantId }), 200, {
+        Pragma: 'no-cache',
+      });
     case 'invalid_session':
       return invalidSession();
     case 'org_denied':
@@ -202,7 +200,10 @@ export async function handleWorkflowTokenRequest(
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const check = await deps.callers(request.headers.get('Authorization'), UTS_WORKFLOW_TOKEN_MINT_SCOPE);
+  const check = await deps.callers(
+    request.headers.get('Authorization'),
+    UTS_WORKFLOW_TOKEN_MINT_SCOPE
+  );
   switch (check.status) {
     case 'missing':
     case 'invalid':
@@ -224,7 +225,11 @@ export async function handleWorkflowTokenRequest(
   const workload = check.workload;
   if (workload === null || deps.policies.status !== 'on') {
     console.warn(
-      JSON.stringify({ event: 'uts.internal.workload_refused', scope: UTS_WORKFLOW_TOKEN_MINT_SCOPE, workload })
+      JSON.stringify({
+        event: 'uts.internal.workload_refused',
+        scope: UTS_WORKFLOW_TOKEN_MINT_SCOPE,
+        workload,
+      })
     );
     return jsonResponse({ error: 'insufficient_scope' }, 403);
   }

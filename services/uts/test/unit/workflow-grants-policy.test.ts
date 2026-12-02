@@ -58,7 +58,9 @@ describe('workflow-token policies', () => {
   it('refuse a purpose assigned to another workload, a duplicate pair and a repeated scope', () => {
     expect(load([{ ...policy, workload: 'security-auto-analysis' }])).toEqual({
       status: 'misconfigured',
-      problems: ['policy security-auto-analysis code-review: the purpose belongs to another workload'],
+      problems: [
+        'policy security-auto-analysis code-review: the purpose belongs to another workload',
+      ],
     });
     expect(load([policy, policy])).toEqual({
       status: 'misconfigured',
@@ -87,7 +89,11 @@ describe('workflow-token policies', () => {
   it('names every policy purpose of a workload that holds a scope', () => {
     const policies = [
       policy,
-      { workload: 'web', purpose: 'git-forge', scopes: ['git-token-service:bitbucket.repositories.read'] },
+      {
+        workload: 'web',
+        purpose: 'git-forge',
+        scopes: ['git-token-service:bitbucket.repositories.read'],
+      },
       { workload: 'security-auto-analysis', purpose: 'security-auto-analysis', scopes: [SCOPE] },
     ] as const;
     const loaded = load(policies);
@@ -104,9 +110,9 @@ describe('workflow-token policies', () => {
   });
 
   it('caps every token at five minutes', () => {
-    expect(
-      workflowTokenLifetimeSeconds({ maxLifetimeSeconds: 600 })
-    ).toBe(UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS);
+    expect(workflowTokenLifetimeSeconds({ maxLifetimeSeconds: 600 })).toBe(
+      UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS
+    );
     expect(workflowTokenLifetimeSeconds({ maxLifetimeSeconds: 120 })).toBe(120);
   });
 
@@ -126,7 +132,7 @@ describe('workflow grant scopes', () => {
 
   it('allows a first-party scope the web BFF may hold', () => {
     expect(refusal([SCOPE])).toBeNull();
-    expect(refusal(['kilo-gateway:inference'])).toBeNull();
+    expect(refusal(['session-ingest:sessions.read'])).toBeNull();
   });
 
   it('allows a delegable scope the broker exchange mints', () => {
@@ -140,6 +146,7 @@ describe('workflow grant scopes', () => {
 
   it('refuses a scope no first-party web client may hold', () => {
     expect(refusal(['kilo-api:organizations.read'])).toBe('kilo-api:organizations.read');
+    expect(refusal(['kilo-gateway:inference'])).toBe('kilo-gateway:inference');
   });
 
   it('needs the organization a scope asks for', () => {

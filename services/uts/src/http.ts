@@ -349,10 +349,7 @@ export async function handleRequest(
     );
   }
   if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
-    return await handleWorkflowTokenRequest(
-      request,
-      workflowTokenDeps(env, ctx, config, mint)
-    );
+    return await handleWorkflowTokenRequest(request, workflowTokenDeps(env, ctx, config, mint));
   }
   if (account !== null) {
     const response = await handleAccountRequest(request, pathname, account);

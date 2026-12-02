@@ -169,8 +169,8 @@ BEGIN
     RAISE EXCEPTION 'the scope or workload is malformed' USING ERRCODE = '22023';
   END IF;
 
-  SELECT grant.* INTO grant_row FROM uts.workflow_grants AS grant
-  WHERE grant.id = p_grant_id;
+  SELECT workflow.* INTO grant_row FROM uts.workflow_grants AS workflow
+  WHERE workflow.id = p_grant_id;
   IF NOT FOUND THEN
     outcome := 'grant_inactive';
   ELSE
@@ -272,6 +272,8 @@ DECLARE
   revoked_ids uuid[] := '{}';
   grant_id uuid;
   workflow_ids uuid[];
+  named_workflow uuid[];
+  written jsonb;
 BEGIN
   PERFORM uts.require_inputs('uts.revoke_web_device',
     p_environment IS NOT NULL AND p_handle_hash IS NOT NULL AND p_assertion_jkt IS NOT NULL
@@ -322,6 +324,13 @@ BEGIN
       AND workflow.status = 'active'
     ORDER BY workflow.id
   );
+  -- The `sid`'s workflow grant whether this statement revoked it now or an earlier one did, so a
+  -- repeat returns the entry still in the feed.
+  named_workflow := ARRAY(
+    SELECT workflow.id FROM uts.workflow_grants AS workflow
+    WHERE workflow.account_id = caller.account_id AND workflow.id = p_sid
+    ORDER BY workflow.id
+  );
   IF cardinality(workflow_ids) > 0 THEN
     UPDATE uts.workflow_grants AS workflow
     SET status = 'revoked', revoked_at = now()
@@ -343,10 +352,11 @@ BEGIN
     );
   END IF;
   outcome := 'ended';
+  written := uts.feed_entries_of_statement();
   feed_entries := CASE
-    WHEN cardinality(revoked_ids) > 0 OR cardinality(workflow_ids) > 0
-      THEN uts.feed_entries_of_statement()
+    WHEN written <> '[]'::jsonb THEN written
     ELSE uts.live_feed_entries('grant', grant_ids::text[])
+      || uts.live_feed_entries('workflow_grant', named_workflow::text[])
   END;
   RETURN NEXT;
 END

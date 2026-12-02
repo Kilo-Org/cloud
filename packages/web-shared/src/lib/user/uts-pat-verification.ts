@@ -43,11 +43,17 @@ export function utsPatLookupPort(lookup: PatLookupBinding): PatConfig['lookup'] 
 }
 
 /**
- * The verifier's PAT config for one receiver, or `null` when this deployment holds no lookup.
- * Without a shared cache and its keys the port keeps the per-instance entry only (60 s positive,
- * 30 s negative, and the feed revokes a cached PAT on its next use).
+ * The verifier's PAT config for one receiver, or `null` when it holds no lookup or does not accept
+ * PATs. `accept` is the receiver's own admission (`utsPatAcceptEnabled`), read at its module scope;
+ * keeping it a parameter leaves this function pure. Without a shared cache and its keys the port
+ * keeps the per-instance entry only (60 s positive, 30 s negative, and the feed revokes a cached PAT
+ * on its next use).
  */
-export function utsPatConfig(lookup: PatLookupBinding | null, workload: string): PatConfig | null {
-  if (lookup === null) return null;
+export function utsPatConfig(
+  lookup: PatLookupBinding | null,
+  workload: string,
+  accept: boolean
+): PatConfig | null {
+  if (lookup === null || !accept) return null;
   return { workload, lookup: utsPatLookupPort(lookup) };
 }

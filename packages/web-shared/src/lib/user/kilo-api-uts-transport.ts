@@ -19,7 +19,11 @@ import {
   utsEnvironmentTransport,
   type UtsEnvironmentTransportConfig,
 } from '@kilocode/web-shared/lib/user/uts-environment-transport';
-import { WEB_PAT_WORKLOAD, utsPatConfig } from '@kilocode/web-shared/lib/user/uts-pat-verification';
+import {
+  WEB_PAT_WORKLOAD,
+  utsPatAcceptEnabled,
+  utsPatConfig,
+} from '@kilocode/web-shared/lib/user/uts-pat-verification';
 
 /**
  * The UTS side of the `kilo-api` bearer gate: the family check, the verifier and its transport.
@@ -84,7 +88,7 @@ export type KiloApiUserVerifier = Verifier<true>;
  * port and refuses every PAT with 401 `pat_not_accepted`.
  */
 export function createKiloApiUserVerifier(transport: KiloApiUtsTransport): KiloApiUserVerifier {
-  const pat = utsPatConfig(transport.patLookup, WEB_PAT_WORKLOAD);
+  const pat = utsPatConfig(transport.patLookup, WEB_PAT_WORKLOAD, utsPatAcceptEnabled());
   return createVerifier({
     audience: KILO_API_AUDIENCE,
     environment: transport.environment,

@@ -12,6 +12,7 @@ import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/k
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import {
   GATEWAY_PAT_WORKLOAD,
+  utsPatAcceptEnabled,
   utsPatConfig,
 } from '@kilocode/web-shared/lib/user/uts-pat-verification';
 
@@ -26,7 +27,7 @@ function configureVerifier(): Verifier<true> | null {
   if (!resource || !UTS_FEED_HTTPS_WORKLOADS[transport.environment].includes('ai-gateway')) {
     return null;
   }
-  const pat = utsPatConfig(transport.patLookup, GATEWAY_PAT_WORKLOAD);
+  const pat = utsPatConfig(transport.patLookup, GATEWAY_PAT_WORKLOAD, utsPatAcceptEnabled());
   return createVerifier({
     audience: KILO_GATEWAY_AUDIENCE,
     environment: transport.environment,

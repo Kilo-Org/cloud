@@ -218,17 +218,14 @@ describe('the PAT lookup client and the receiver admission', () => {
     expect(utsPatAcceptEnabled({})).toBe(false);
     expect(utsPatAcceptEnabled({ [UTS_PAT_ACCEPT_ENV]: 'off' })).toBe(false);
     expect(utsPatAcceptEnabled({ [UTS_PAT_ACCEPT_ENV]: 'on' })).toBe(true);
-    process.env[UTS_PAT_ACCEPT_ENV] = 'off';
-    expect(utsPatConfig(transport.patLookup, 'web')).toBeNull();
-    process.env[UTS_PAT_ACCEPT_ENV] = 'on';
-    expect(utsPatConfig(transport.patLookup, 'web')).toMatchObject({ workload: 'web' });
+    expect(utsPatConfig(transport.patLookup, 'web', false)).toBeNull();
+    expect(utsPatConfig(transport.patLookup, 'web', true)).toMatchObject({ workload: 'web' });
   });
 
   test('gives no receiver a PAT port when the deployment binds no lookup', () => {
-    process.env[UTS_PAT_ACCEPT_ENV] = 'on';
     const transport = utsEnvironmentTransportFor('development', STS_ISSUERS.staging, null);
     expect(transport.status).toBe('configured');
     if (transport.status !== 'configured') return;
-    expect(utsPatConfig(transport.transport.patLookup, 'web')).toBeNull();
+    expect(utsPatConfig(transport.transport.patLookup, 'web', true)).toBeNull();
   });
 });

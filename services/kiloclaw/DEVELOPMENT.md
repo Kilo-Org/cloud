@@ -290,7 +290,7 @@ Required for decrypting user-provided secrets (BYOK API keys, channel tokens).
 
 | Variable | Description | Source | Auto-managed |
 |---|---|---|---|
-| `AGENT_ENV_VARS_PRIVATE_KEY` | RSA private key (PEM). Get the **dev** version from 1Password (engineering vault). Quote the value in `.dev.vars`. The matching public key lives in the Next.js backend as `AGENT_ENV_VARS_PUBLIC_KEY`. | 1Password | No |
+| `AGENT_ENV_VARS_PRIVATE_KEY` | RSA private key (PEM). Set the private key your environment uses; quote the value in `.dev.vars`. The matching public key lives in the Next.js backend as `AGENT_ENV_VARS_PUBLIC_KEY`. | Local | No |
 
 The Next.js app encrypts user secrets with the public key before sending them to
 the worker. The worker decrypts them at container startup. Without this key,
@@ -336,8 +336,7 @@ through to the path-based flow.
 ### `.env.local` (Next.js, monorepo root)
 
 The Next.js app also needs these two variables to talk to the KiloClaw worker.
-Both are included in `vercel env pull` (run automatically by the dev-start
-script):
+Both are set in `apps/web/.env.local` by hand:
 
 | Variable | Description |
 |---|---|

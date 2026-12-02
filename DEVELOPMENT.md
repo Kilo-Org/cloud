@@ -127,28 +127,11 @@ git lfs pull
 
 ### 3. Set up environment variables
 
-#### a. Set up using Vercel
+Local secrets come from a future STS staging flow; until then, set the needed values in `.env.local` by hand.
 
-The project pulls environment variables from Vercel. Run these commands interactively (each will prompt for browser-based authentication):
+#### a. Set up manually
 
-```bash
-vercel login
-vercel link --project kilocode-app
-vercel env pull
-```
-
-This creates `.env.local` with all required environment variables.
-
-The KiloClaw pages (`/claw/*`) render the Pylon support chat widget, which requires two env vars to activate:
-
-- `NEXT_PUBLIC_PYLON_APP_ID` — the Pylon app ID from the Pylon dashboard
-- `PYLON_IDENTITY_SECRET` — the identity verification secret used to HMAC-sign user emails
-
-Both are already present in Vercel and pulled by `vercel env pull`. If either is missing the widget is silently skipped, so local dev continues to work without Pylon configured.
-
-#### b. Set up manually
-
-If you do not have Vercel access (typical for non-Kilo-employees), run the interactive setup CLI to bootstrap `.env.local`:
+Run the interactive setup CLI to bootstrap `.env.local`:
 
 ```bash
 pnpm dev:setup-env
@@ -168,7 +151,7 @@ It also provisions the credential-envelope keypairs that the code-review provide
 
 These changes will allow you to do local testing with a fake account.
 
-#### c. Add or rotate a production secret
+#### b. Add or rotate a production secret
 
 Secrets live in Infisical Cloud EU, project `kilo`. Add or rotate the value in
 `/workloads/<workload>` (for example `/workloads/web`), or in `/shared` when several workloads
@@ -677,7 +660,7 @@ With `auto`, the primary worktree gets offset 0 (default ports), and secondary w
 
 Infrastructure containers (`postgres` on 5432, `redis` on 6379, `redis-http` on 8079, `grafana` on 4000) follow the offset too, and a worktree with an offset runs them in its own Docker Compose project. It therefore has its own database, its own volume, and its own container lifecycle: `pnpm dev:stop` tears down only that worktree's containers, and no sibling worktree loses its connections. Run `pnpm drizzle migrate` and seed the data you need in each worktree — a new worktree starts with an empty database. Seeds that store a BYOK key or a Coding Plan inventory credential (`app:byok-e2e-fixture`, `coding-plans:available-credentials`, `coding-plans:demo-data`, `coding-plans:occupied-minimax-byok`) call the local `byok-kms` service, so run them while `pnpm dev:start` is running. In a worktree with a port offset, use `pnpm dev:start`: it starts `byok-kms` on the offset port the seeds call, while a bare `pnpm dev:byok-kms` (with `docker compose -f dev/docker-compose.yml up -d local-kms`) listens on the default port and only suits the primary checkout. When `.env.local` leaves the KMS variables blank, the seed uses this worktree's local service and dev token. The primary checkout keeps the default project and the default ports.
 
-`pnpm dev:infra-env` publishes the endpoints, and `pnpm dev:start`, `pnpm dev:env`, and `pnpm test:db` call it for you:
+`pnpm dev:infra-env` publishes the endpoints, and `pnpm dev:start` and `pnpm test:db` call it for you:
 
 - `dev/.env` carries `COMPOSE_PROJECT_NAME` and one `KILO_*_PORT` per container. Docker Compose reads that file by default, so a plain `docker compose -f dev/docker-compose.yml …` in a terminal uses the same project and ports.
 - `.env.local` gets this worktree's `POSTGRES_URL`, `REDIS_URL`, `UPSTASH_REDIS_REST_URL`, and `BYOK_KMS_SERVICE_URL` (plus the dev `BYOK_KMS_SERVICE_TOKEN` when it is empty), which is what Next.js, drizzle-kit, and `pnpm dev:seed` read. A value that names another host (a remote database, a tunnel) is left alone.
@@ -739,7 +722,7 @@ The connection string used by the app is `postgres://postgres:postgres@localhost
 
 ### Missing `.env.local`
 
-The dev server won't start without environment variables. Run `vercel env pull` to create `.env.local`. If you don't have Vercel access yet, ask a team member for help.
+The dev server won't start without environment variables. Local secrets come from a future STS staging flow; until then, set the needed values in `.env.local` by hand.
 
 ### `pnpm install` fails with engine mismatch
 

@@ -24,7 +24,7 @@ Edit → Build locally → Test locally → Push to Fly → Test end-to-end → 
 
 Follow the [Cloud README](../../README.md) "Getting Started" section to set up:
 
-- Vercel env pull (step 1)
+- Values in `.env.local` (step 1)
 - Postgres via Docker Compose (step 2)
 - Database migrations (step 3)
 - Dev server on localhost:3000 (step 4)

@@ -297,7 +297,7 @@ describe('unregistered paths', () => {
 describe('secrets comparison hook', () => {
   it('skips refused requests and /health, even with a valid shared secret there', async () => {
     const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
-    const { env } = makeEnv({ SECRETS_COMPARE_ENABLED: 'true' });
+    const { env } = makeEnv({ ...PRODUCTION, SECRETS_COMPARE_ENABLED: 'true' });
     const hono = testApp();
     const health = { method: 'GET', path: '/health' };
     expect((await call(hono, health, env)).status).toBe(401);

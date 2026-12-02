@@ -1,5 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  STS_AI_ATTRIBUTION_ADMIN_READ,
+  STS_AI_ATTRIBUTION_ADMIN_WRITE,
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_BUNDLE_HTTP_PATH,
@@ -913,6 +915,47 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
         })
       )
     );
+  });
+});
+
+describe('AI Attribution admin grants of the shipped web policy', () => {
+  const ADMIN_GRANTS = [STS_AI_ATTRIBUTION_ADMIN_READ, STS_AI_ATTRIBUTION_ADMIN_WRITE];
+  const web: MintCaller = {
+    channel: 'http',
+    workload: 'web',
+    identity: 'vercel',
+    attestationExp: null,
+    claims: { provider: 'vercel' },
+  };
+
+  async function mint(
+    environment: (typeof STS_ENVIRONMENTS)[number],
+    entry: { audience: string; scope: string }
+  ) {
+    return await serveMint(
+      env,
+      { ...config, environment },
+      { caller: web, request: { tokens: [entry] }, waitUntil, authority: defaultMintAuthority }
+    );
+  }
+
+  it.each(ADMIN_GRANTS)('lets web mint $scope in production', async entry => {
+    // The policy admits the token, so the mint reaches the token signer. The test Worker's signers
+    // belong to staging and refuse a production request, so the answer is `unavailable`, never
+    // a denial.
+    expect(await mint('production', entry)).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+    expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
+  });
+
+  it.each(ADMIN_GRANTS)('denies web $scope in staging', async entry => {
+    expect(await mint('staging', entry)).toEqual({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+    });
   });
 });
 

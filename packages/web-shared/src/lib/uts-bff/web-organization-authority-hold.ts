@@ -32,9 +32,7 @@ export type OrganizationAuthorityMutation<Result> = {
   organizationId: string;
   plan: (tx: DrizzleTransaction) => Promise<Plan | null>;
   beforeApply?: () => Promise<void>;
-  apply: (
-    tx: DrizzleTransaction
-  ) => Promise<{
+  apply: (tx: DrizzleTransaction) => Promise<{
     value: Result;
     effect: OrganizationAuthorityEffect;
     workosOrganizationId: string;

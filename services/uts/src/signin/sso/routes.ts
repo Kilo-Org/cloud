@@ -24,7 +24,7 @@ export async function beginStaffSsoRecovery(
   if (!company || sso.status === 'off') {
     return messagePage('Staff sign-in', 'Company SSO is not available.', 403, null);
   }
-  if (sso.status !== 'ready') return unavailablePage(sso.status === 'unavailable');
+  if (sso.status !== 'on') return unavailablePage(sso.status === 'unavailable');
   const redirectUri = `${methods.config.endpoints.issuer}${UTS_SSO_CALLBACK_PATH}`;
   return beginFlow(
     request,

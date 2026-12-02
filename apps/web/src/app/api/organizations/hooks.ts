@@ -837,17 +837,9 @@ export function useOrganizationDefaults(organizationId?: string) {
   });
 }
 
-export function useOrganizationBillingDetails(
-  organizationId: string,
-  options?: { enabled?: boolean }
-) {
+export function useOrganizationBillingDetails(organizationId: string) {
   const trpc = useTRPC();
-  return useQuery(
-    trpc.organizations.billingDetails.get.queryOptions(
-      { organizationId },
-      { enabled: options?.enabled }
-    )
-  );
+  return useQuery(trpc.organizations.billingDetails.get.queryOptions({ organizationId }));
 }
 
 const useInvalidateOrganizationBillingDetails = () => {

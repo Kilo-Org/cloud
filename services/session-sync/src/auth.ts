@@ -1,6 +1,7 @@
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { device_sessions, kilocode_users } from '@kilocode/db/schema';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { developmentScopeEntry } from '@kilocode/uts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
@@ -24,6 +25,7 @@ import {
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserGate,
+  type UtsUserGateConfig,
 } from '@kilocode/worker-uts-auth';
 
 import {
@@ -65,7 +67,7 @@ export type AuthEnv = CloudAgentUploadEnv &
  * not be bound to an organization. With one the token must be bound to exactly that organization
  * (design 5.8, Q17), and the membership check still runs as for a legacy credential.
  */
-export const sessionSyncUserGate = createUtsUserGate({
+const userGateConfig: UtsUserGateConfig<SessionSyncUserRoute> = {
   audience: 'session-sync',
   routes: {
     exchange: { scope: 'session-sync:grants.exchange', requiresSession: true, org: 'forbidden' },
@@ -75,6 +77,11 @@ export const sessionSyncUserGate = createUtsUserGate({
       org: 'required',
     },
   },
+};
+export const sessionSyncUserGate = createUtsUserGate(userGateConfig);
+const developmentUserGate = createUtsUserGate({
+  ...userGateConfig,
+  scopeRegistry: developmentScopeEntry,
 });
 export type SessionSyncUserRoute = 'exchange' | 'organizationExchange';
 
@@ -373,7 +380,8 @@ export async function exchange(
   request: Request,
   env: AuthEnv,
   ctx?: SecretsExecutionContext,
-  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
+  gate: UtsUserGate<SessionSyncUserRoute> =
+    env.ENVIRONMENT === 'development' ? developmentUserGate : sessionSyncUserGate
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return failure(405, 'method_not_allowed', 'Use POST for credential exchange');

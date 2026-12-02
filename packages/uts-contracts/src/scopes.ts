@@ -13,6 +13,7 @@ export const UTS_ACCOUNT_AUDIENCE = 'uts';
 
 /** The audience of the Kilo API, the web app's own routes. The STS service audience is `web`. */
 export const KILO_API_AUDIENCE = 'kilo-api';
+export const KILO_API_DEV_FIXTURES_WRITE_SCOPE = 'kilo-api:dev-fixtures.write';
 
 /** The marker in `allowedClients` for clients that register by a Client ID Metadata Document. */
 export const THIRD_PARTY_CLIENTS = 'third_party';
@@ -485,10 +486,14 @@ export const DEVELOPMENT_SCOPE_CLIENT_ADDITIONS: Readonly<Record<string, readonl
   // The seed's shared-transcript fixture mints the share capability as the CLI after the local
   // handoff signs in its synthetic account. Deployed sharing stays web-BFF-only.
   'session-ingest:sessions.share': ['kilo-cli'],
+  'session-sync:grants.exchange': [BFF],
 };
+
+const devFixturesScope = firstPartyScope(KILO_API_AUDIENCE, [BFF], { requiresSession: true });
 
 /** `utsScopeEntry` plus the development-only client additions; development entries only. */
 export function developmentScopeEntry(scope: string): UtsScopeEntry | null {
+  if (scope === KILO_API_DEV_FIXTURES_WRITE_SCOPE) return devFixturesScope;
   const entry = utsScopeEntry(scope);
   if (entry === null) return null;
   const additions = DEVELOPMENT_SCOPE_CLIENT_ADDITIONS[scope];

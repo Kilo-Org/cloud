@@ -13,6 +13,16 @@ describe('development scope overlay', () => {
     expect(utsScopeEntry('session-ingest:sessions.share')?.allowedClients).not.toContain('kilo-cli');
   });
 
+  it('admits the web preview only in the development Session Sync registry', () => {
+    const scope = 'session-sync:grants.exchange';
+    expect(developmentScopeEntry(scope)?.allowedClients).toEqual([
+      'kilo-cli',
+      'kilo-mobile',
+      'kilo-web',
+    ]);
+    expect(utsScopeEntry(scope)?.allowedClients).toEqual(['kilo-cli', 'kilo-mobile']);
+  });
+
   it('returns the deployed entry unchanged for every other scope', () => {
     const entry = utsScopeEntry('session-ingest:sessions.read');
     expect(developmentScopeEntry('session-ingest:sessions.read')).toBe(entry);

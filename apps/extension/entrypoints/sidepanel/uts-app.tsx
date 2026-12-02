@@ -67,23 +67,16 @@ const buttonClassName =
 const TRANSIENT_RECHECK_MS = 30_000;
 const ACCOUNT_STORES_LOCK = 'kilo-account-stores';
 
+/* Sign-out is not an `operate` step: it runs through the barrier, never this request path. */
 async function operate(
-  kind: Operation,
+  kind: 'authorizing' | 'checking',
   target: UtsTarget,
   signal: AbortSignal
 ): Promise<UtsSessionStatus> {
   try {
-    switch (kind) {
-      case 'checking': {
-        return await checkUtsSession(target, signal);
-      }
-      case 'authorizing': {
-        return await signInUts(target, browser.identity, signal);
-      }
-      case 'signingOut': {
-        return await signOutUts(target);
-      }
-    }
+    return kind === 'checking'
+      ? await checkUtsSession(target, signal)
+      : await signInUts(target, browser.identity, signal);
   } catch {
     return { canSignOut: false, kind: 'unavailable' };
   }

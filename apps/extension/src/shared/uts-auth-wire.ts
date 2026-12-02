@@ -7,20 +7,16 @@ import {
   OAuthErrorSchema,
   TokenResponseSchema,
   UTS_AUTHORIZE_PATH,
-  UTS_ENDPOINTS,
   UTS_REVOKE_PATH,
   UTS_TOKEN_PATH,
   UtsAccessTokenClaimsSchema,
   decodeBase64Url,
   encodeBase64Url,
-  isKiloExtensionRedirect,
-  resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import type { UtsTarget } from './uts-target';
+import { acceptsCallback } from './uts-target';
 
-const { issuer } = UTS_ENDPOINTS.development;
-const tokenUrl = `${issuer}${UTS_TOKEN_PATH}`;
-const resource = resourceOriginOf('development', KILO_API_AUDIENCE);
 const encoder = new TextEncoder();
 const nonce = () => encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 const digest = async (text: string) =>
@@ -78,7 +74,13 @@ async function publicJwk(keys: DeviceKeys) {
   return publicJwkSchema.parse(await crypto.subtle.exportKey('jwk', keys.publicKey));
 }
 
-export function authorizationCode(callback: string, redirect: string, state: string): string {
+// eslint-disable-next-line max-params -- the target, callback, redirect prefix and state are separate boundary inputs
+export function authorizationCode(
+  target: UtsTarget,
+  callback: string,
+  redirect: string,
+  state: string
+): string {
   const url = URL.parse(callback);
   // Compare the raw prefix as well as the parsed URL. Browsers normalize a path before exposing it.
   if (url === null || !callback.startsWith(`${redirect}?`) || callback.includes('#')) {
@@ -90,7 +92,7 @@ export function authorizationCode(callback: string, redirect: string, state: str
     new Set(entries.map(([key]) => key)).size !== entries.length ||
     !result.success ||
     result.data.state !== state ||
-    result.data.iss !== issuer
+    result.data.iss !== target.issuer
   ) {
     throw new UtsAuthError('callback');
   }
@@ -100,26 +102,29 @@ export function authorizationCode(callback: string, redirect: string, state: str
   return result.data.code;
 }
 
-export async function authorize(identity: IdentityApi, keys: DeviceKeys, signal: AbortSignal) {
-  if (resource === null) {
-    throw new UtsAuthError('issuer');
-  }
+// eslint-disable-next-line max-params -- the target, browser identity, device key and abort signal are separate boundary inputs
+export async function authorize(
+  target: UtsTarget,
+  identity: IdentityApi,
+  keys: DeviceKeys,
+  signal: AbortSignal
+) {
   const redirect = identity.getRedirectURL(KILO_EXTENSION_CALLBACK_PATH);
-  if (!isKiloExtensionRedirect(redirect)) {
+  if (!acceptsCallback(target, redirect)) {
     throw new UtsAuthError('callback');
   }
   const state = nonce();
   const verifier = nonce();
   // RFC 7638: the schema emits these public members in lexicographic order.
   const jwk = await publicJwk(keys);
-  const url = new URL(`${issuer}${UTS_AUTHORIZE_PATH}`);
+  const url = new URL(`${target.issuer}${UTS_AUTHORIZE_PATH}`);
   url.search = new URLSearchParams({
     client_id: KILO_EXTENSION_CLIENT_ID,
     code_challenge: await digest(verifier),
     code_challenge_method: 'S256',
     dpop_jkt: await digest(JSON.stringify(jwk)),
     redirect_uri: redirect,
-    resource,
+    resource: target.resource,
     response_type: 'code',
     scope: KILO_API_PROFILE_READ_SCOPE,
     state,
@@ -134,17 +139,17 @@ export async function authorize(identity: IdentityApi, keys: DeviceKeys, signal:
     throw new UtsAuthError('browser');
   }
   return {
-    code: authorizationCode(callback, redirect, state),
+    code: authorizationCode(target, callback, redirect, state),
     code_verifier: verifier,
     redirect_uri: redirect,
   };
 }
 
-async function tokenProof(keys: DeviceKeys): Promise<string> {
+async function tokenProof(target: UtsTarget, keys: DeviceKeys): Promise<string> {
   const header = encodeJson({ alg: 'ES256', jwk: await publicJwk(keys), typ: 'dpop+jwt' });
   const claims = encodeJson({
     htm: 'POST',
-    htu: tokenUrl,
+    htu: `${target.issuer}${UTS_TOKEN_PATH}`,
     iat: Math.floor(Date.now() / 1000),
     jti: nonce(),
   });
@@ -157,12 +162,14 @@ async function tokenProof(keys: DeviceKeys): Promise<string> {
   return `${payload}.${encodeBase64Url(new Uint8Array(signature))}`;
 }
 
+// eslint-disable-next-line max-params -- the target, path, form fields and optional proof header are separate boundary inputs
 function post(
+  target: UtsTarget,
   path: string,
   fields: Record<string, string>,
   headers?: HeadersInit
 ): Promise<Response> {
-  return fetch(`${issuer}${path}`, {
+  return fetch(`${target.issuer}${path}`, {
     body: new URLSearchParams({ ...fields, client_id: KILO_EXTENSION_CLIENT_ID }),
     cache: 'no-store',
     credentials: 'omit',
@@ -173,7 +180,10 @@ function post(
   });
 }
 
-function accountOf(accessToken: string): AccountIdentity & { expiresAt: number } {
+function accountOf(
+  target: UtsTarget,
+  accessToken: string
+): AccountIdentity & { expiresAt: number } {
   // The token comes directly from the pinned issuer. The API receiver checks its signature.
   const [, encoded] = accessToken.split('.');
   if (encoded === undefined) {
@@ -183,8 +193,8 @@ function accountOf(accessToken: string): AccountIdentity & { expiresAt: number }
   const claims = UtsAccessTokenClaimsSchema.safeParse(payload);
   if (
     !claims.success ||
-    claims.data.iss !== issuer ||
-    claims.data.env !== 'development' ||
+    claims.data.iss !== target.issuer ||
+    claims.data.env !== target.environment ||
     claims.data.client_id !== KILO_EXTENSION_CLIENT_ID ||
     claims.data.aud !== KILO_API_AUDIENCE ||
     claims.data.scope !== KILO_API_PROFILE_READ_SCOPE ||
@@ -200,14 +210,12 @@ function accountOf(accessToken: string): AccountIdentity & { expiresAt: number }
   return { expiresAt: claims.data.exp * 1000, grantId: claims.data.sid, subject: claims.data.sub };
 }
 
-export async function mintProfileToken(keys: DeviceKeys, fields: GrantRequest) {
-  if (resource === null) {
-    throw new UtsAuthError('issuer');
-  }
+export async function mintProfileToken(target: UtsTarget, keys: DeviceKeys, fields: GrantRequest) {
   const response = await post(
+    target,
     UTS_TOKEN_PATH,
-    { ...fields, resource, scope: KILO_API_PROFILE_READ_SCOPE },
-    { DPoP: await tokenProof(keys) }
+    { ...fields, resource: target.resource, scope: KILO_API_PROFILE_READ_SCOPE },
+    { DPoP: await tokenProof(target, keys) }
   );
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
@@ -241,11 +249,11 @@ export async function mintProfileToken(keys: DeviceKeys, fields: GrantRequest) {
     ) {
       throw new UtsAuthError('issuer');
     }
-    const { expiresAt, ...account } = accountOf(access_token);
+    const { expiresAt, ...account } = accountOf(target, access_token);
     return { accessToken: access_token, account, expiresAt, refreshToken };
   } catch (error) {
     if (fields.grant_type === 'authorization_code' && refreshToken !== undefined) {
-      await revokeGrant(refreshToken);
+      await revokeGrant(target, refreshToken);
     }
     throw error;
   }
@@ -253,11 +261,12 @@ export async function mintProfileToken(keys: DeviceKeys, fields: GrantRequest) {
 
 const profileSchema = z.object({ user: z.object({ email: z.email(), id: z.string() }) });
 
-export async function readProfile(token: string, account: AccountIdentity): Promise<string> {
-  if (resource === null) {
-    throw new UtsAuthError('profile');
-  }
-  const response = await fetch(`${resource}/api/profile`, {
+export async function readProfile(
+  target: UtsTarget,
+  token: string,
+  account: AccountIdentity
+): Promise<string> {
+  const response = await fetch(`${target.resource}/api/profile`, {
     cache: 'no-store',
     credentials: 'omit',
     headers: { Authorization: `Bearer ${token}` },
@@ -275,8 +284,8 @@ export async function readProfile(token: string, account: AccountIdentity): Prom
   return result.data.user.email;
 }
 
-export async function revokeGrant(refreshToken: string): Promise<void> {
-  const response = await post(UTS_REVOKE_PATH, {
+export async function revokeGrant(target: UtsTarget, refreshToken: string): Promise<void> {
+  const response = await post(target, UTS_REVOKE_PATH, {
     token: refreshToken,
     token_type_hint: 'refresh_token',
   });

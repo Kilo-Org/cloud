@@ -29,6 +29,7 @@ import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config'
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { readUserAuthorityVersion, webAuthorityEnabled } from './web-authority-outbox';
 import {
   isContinuityProvider,
   resolveContinuityIdentity,
@@ -283,6 +284,9 @@ function readSnapshot(
       ) {
         return { outcome: 'no_available_account', reason: 'account_deletion_requested' } as const;
       }
+      const authority = await readUserAuthorityVersion(tx, user.id);
+      if (authority?.deleted)
+        return { outcome: 'no_available_account', reason: 'account_deleted' } as const;
       // Receipt cleanup and disabling producers do not retire an accepted correction obligation.
       const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
         where: eq(uts_mailbox_proof_corrections.user_id, userId),
@@ -343,6 +347,7 @@ function readSnapshot(
       }
       const identities: ImportedIdentity[] = [];
       const checks = { needsRegistration: false, refreshesPrimary: false, primaryEmail };
+      const preserveLegacySubjects = webAuthorityEnabled();
       for (const row of methods) {
         const identity = identityFor(row, continuity, checks);
         if (typeof identity === 'string') {
@@ -354,6 +359,13 @@ function readSnapshot(
             } as const;
           }
           return { outcome: 'unsupported_snapshot', reason: identity } as const;
+        }
+        if (
+          preserveLegacySubjects &&
+          row.provider !== 'email' &&
+          identity.provider_subject !== row.provider_account_id
+        ) {
+          identity.legacy_provider_subject = row.provider_account_id;
         }
         const hold = holds.find(
           candidate =>
@@ -431,7 +443,7 @@ function readSnapshot(
         verified_identities: identities,
         sso_authority: null,
         passkeys,
-        source_version: Date.parse(user.updated_at),
+        source_version: authority?.version ?? Date.parse(user.updated_at),
       } satisfies AccountImportRequest;
       if (checks.needsRegistration) {
         return AccountImportRequestSchema.safeParse(snapshot).success

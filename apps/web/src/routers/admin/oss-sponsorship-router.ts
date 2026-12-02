@@ -2,6 +2,10 @@ import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  enqueueUserAuthorities,
+  membershipAuthorityEvent,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
   organizations,
   organization_invitations,
   organization_memberships,
@@ -175,6 +179,14 @@ async function processOssRow(
           role: 'owner',
           invited_by: adminUser.id,
         });
+        await enqueueUserAuthorities(tx, [
+          membershipAuthorityEvent(
+            existingUser.id,
+            organization.id,
+            'owner',
+            `admin:${adminUser.id}`
+          ),
+        ]);
 
         // Send welcome email (not an invite - they're already added)
         await sendOssInviteExistingUserEmail({

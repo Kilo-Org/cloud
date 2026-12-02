@@ -924,8 +924,13 @@ organization a request names against the subject itself.
   minutes for the export and disconnect scopes).
 - First-party clients are `UTS_FIRST_PARTY_CLIENTS` in `@kilocode/uts-contracts`: `kilo-cli` (public
   native, loopback `/callback`), `kilo-web`, the web BFF (confidential, `private_key_jwt`, redirect
-  URIs `<app origin>/api/auth/uts/callback` per environment), and `kilo-mobile` (public native,
-  private-use redirect, device attestation required). `kilo-web` authenticates with a private-key
+  URIs `<app origin>/api/auth/uts/callback` per environment), `kilo-mobile` (public native,
+  private-use redirect, device attestation required) and `kilo-extension` (public native whose
+  redirect is a browser-owned HTTPS URL). A development run admits only the exact callbacks the
+  installed opt-in extension reports, enrolled with `UTS_EXTENSION_REDIRECT_URIS`; staging registers
+  none. Production registers the released Chrome and Firefox callbacks pinned in
+  `KILO_EXTENSION_RELEASE_REDIRECT_URIS` only with `UTS_EXTENSION_RELEASE_CLIENT=on` (default off),
+  and a development run never admits them. `kilo-web` authenticates with a private-key
   JWT under one of the at most two Ed25519 keys of the var `KILO_WEB_CLIENT_JWKS` (`src/bff/`);
   while the var is unset or invalid, every `kilo-web` request answers 503 with `Retry-After: 60`.
   Its code names the browser session it was approved in and has no DPoP key; the code exchange

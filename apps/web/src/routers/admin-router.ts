@@ -7,6 +7,11 @@ import {
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { adminUtsAccountRouter } from './admin/uts-account-router';
 import {
+  enqueueUserAuthority,
+  primaryEmailAuthorityEvent,
+  webAuthorityEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
   userCanExportApiRequestLogs,
   userCanViewSessions,
   userIsSuperadmin,
@@ -740,14 +745,26 @@ export const adminRouter = createTRPCRouter({
       .mutation(async ({ input, ctx }) => {
         setAdminAuditTarget(userActionTarget(input.userId));
         const rotation = newPepperRotation();
-        const [target] = await db
-          .update(kilocode_users)
-          .set({ api_token_pepper: rotation.pepper })
-          .where(eq(kilocode_users.id, input.userId))
-          .returning({
-            id: kilocode_users.id,
-            google_user_email: kilocode_users.google_user_email,
-          });
+        const update = (executor: typeof db | DrizzleTransaction) =>
+          executor
+            .update(kilocode_users)
+            .set({ api_token_pepper: rotation.pepper })
+            .where(eq(kilocode_users.id, input.userId))
+            .returning({
+              id: kilocode_users.id,
+              google_user_email: kilocode_users.google_user_email,
+            });
+        const target = webAuthorityEnabled()
+          ? await db.transaction(async tx => {
+              const [updated] = await update(tx);
+              if (updated)
+                await enqueueUserAuthority(tx, input.userId, {
+                  kind: 'revoke-api-credentials',
+                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
+                });
+              return updated;
+            })
+          : (await update(db))[0];
 
         // The owner learns that support reset the token, never from where.
         if (target) {
@@ -774,7 +791,17 @@ export const adminRouter = createTRPCRouter({
         setAdminAuditTarget(userActionTarget(input.userId));
         // The recipient comes from the revoking update itself, so no read
         // after the rotation can fail the action or skip the audit write.
-        const revocation = await revokeWebSessions(input.userId);
+        const revocation = webAuthorityEnabled()
+          ? await db.transaction(async tx => {
+              const updated = await revokeWebSessions(input.userId, tx);
+              if (updated)
+                await enqueueUserAuthority(tx, input.userId, {
+                  kind: 'end-browser-sessions',
+                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
+                });
+              return updated;
+            })
+          : await revokeWebSessions(input.userId);
         if (revocation) {
           await scheduleSecurityNotice(
             revocation.user,
@@ -1050,7 +1077,7 @@ export const adminRouter = createTRPCRouter({
                 )`
               )
             )
-            .returning({ id: kilocode_users.id });
+            .returning({ id: kilocode_users.id, email: kilocode_users.google_user_email });
 
           if (!released) {
             throw new TRPCError({
@@ -1058,6 +1085,11 @@ export const adminRouter = createTRPCRouter({
               message: 'Account changed while releasing the email address. Reload and try again.',
             });
           }
+          await enqueueUserAuthority(
+            tx,
+            released.id,
+            primaryEmailAuthorityEvent(released.email, `admin:${ctx.user.id}`)
+          );
         });
 
         await recordAdminAction(ctx, {
@@ -1114,6 +1146,12 @@ export const adminRouter = createTRPCRouter({
                 blocked_by_kilo_user_id: null,
               })
               .where(eq(kilocode_users.id, input.userId));
+            if (current?.blocked_reason || current?.blocked_at) {
+              await enqueueUserAuthority(tx, input.userId, {
+                kind: 'unblock',
+                body: { actor: `admin:${ctx.user.id}`, reason: 'access_unblock' },
+              });
+            }
           }
 
           return current;
@@ -2262,6 +2300,18 @@ export const adminRouter = createTRPCRouter({
             // The session pepper and API pepper rotated above, so every step-up
             // proof bound to the old credentials is no longer usable.
             await revokeStepUpProofs(target.id, 'role_change', tx);
+            await enqueueUserAuthority(
+              tx,
+              target.id,
+              {
+                kind: 'end-browser-sessions',
+                body: { actor: `admin:${actor.id}`, reason: 'staff_signout' },
+              },
+              {
+                kind: 'revoke-api-credentials',
+                body: { actor: `admin:${actor.id}`, reason: 'staff_api_reset' },
+              }
+            );
 
             await tx.insert(user_admin_notes).values({
               kilo_user_id: target.id,
@@ -2399,6 +2449,18 @@ export const adminRouter = createTRPCRouter({
           }
 
           await revokeStepUpProofs(target.id, 'permission_change', tx);
+          await enqueueUserAuthority(
+            tx,
+            target.id,
+            {
+              kind: 'end-browser-sessions',
+              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
+            },
+            {
+              kind: 'revoke-api-credentials',
+              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
+            }
+          );
 
           const notes = [
             changes.is_super_admin !== undefined &&

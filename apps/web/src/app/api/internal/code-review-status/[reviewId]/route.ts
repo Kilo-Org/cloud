@@ -71,6 +71,7 @@ import {
 } from '@/lib/code-reviews/summary/publication-status';
 import { recordCodeReviewPublicationOutcome } from '@/lib/code-reviews/summary/record-publication-outcome';
 import {
+  ensureGitLabReviewInstance,
   getGitLabInstanceUrl,
   resolveGitLabAccessToken,
 } from '@/lib/code-reviews/platform/gitlab-access';
@@ -1878,14 +1879,20 @@ export async function POST(
     // Resolve GitLab token once, shared between gate check and reaction/footer logic
     const reviewPlatform = parseCodeReviewPlatform(review.platform);
     const isGitLab = reviewPlatform === PLATFORM.GITLAB;
-    const gitlabAccessToken =
-      integration && isGitLab
-        ? await resolveGitLabAccessToken(
-            integration,
-            review.platform_project_id,
-            review.gitlab_instance_url
-          ).catch(() => undefined)
-        : undefined;
+    let providerReview = review;
+    let gitlabAccessToken: string | undefined;
+    if (integration && isGitLab && shouldPublishToProvider) {
+      const instanceUrl = await ensureGitLabReviewInstance(integration, review).catch(() => null);
+      if (instanceUrl) {
+        if (!review.gitlab_instance_url)
+          providerReview = { ...review, gitlab_instance_url: instanceUrl };
+        gitlabAccessToken = await resolveGitLabAccessToken(
+          integration,
+          review.platform_project_id,
+          instanceUrl
+        ).catch(() => undefined);
+      }
+    }
 
     // Council decisions are code-owned (the LLM never reports a `gateResult`), so derive the gate
     // from the computed decision. `councilGates` is the SINGLE source of truth for whether this
@@ -1910,7 +1917,7 @@ export async function POST(
     if (integration) {
       try {
         await updatePRGateCheck(
-          review,
+          providerReview,
           integration,
           status,
           errorMessage,
@@ -1950,7 +1957,7 @@ export async function POST(
     if (integration && failureSummaryNotice) {
       try {
         await upsertFailureSummaryComment(
-          review,
+          providerReview,
           integration,
           failureSummaryNotice,
           gitlabAccessToken
@@ -2092,7 +2099,7 @@ export async function POST(
                 (await resolveGitLabAccessToken(
                   integration,
                   review.platform_project_id,
-                  review.gitlab_instance_url
+                  providerReview.gitlab_instance_url
                 ));
 
               // Reaction
@@ -2113,7 +2120,9 @@ export async function POST(
                 status === 'failed' &&
                 isBillingCodeReviewTerminalReason(terminalReason, errorMessage)
               ) {
-                await postCodeReviewBillingNotice(review, integration, { gitlabAccessToken });
+                await postCodeReviewBillingNotice(providerReview, integration, {
+                  gitlabAccessToken,
+                });
               }
 
               // Summary history and footer (completed only)

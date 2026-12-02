@@ -25,7 +25,11 @@ import {
   hasMRNoteWithMarker,
   setCommitStatus,
 } from '@/lib/integrations/platforms/gitlab/adapter';
-import { getGitLabInstanceUrl, resolveGitLabAccessToken } from './platform/gitlab-access';
+import {
+  ensureGitLabReviewInstance,
+  getGitLabInstanceUrl,
+  resolveGitLabAccessToken,
+} from './platform/gitlab-access';
 
 /** Identifies the billing notice comment Kilo posts on a pull request. */
 export const CODE_REVIEW_BILLING_NOTICE_MARKER = '<!-- kilo-billing-notice -->';
@@ -221,8 +225,15 @@ async function finalizeProviderFailure(
   }
   if (!integration) return;
 
+  let providerReview = review;
   try {
-    await closeProviderGate(review, integration, gate);
+    if (review.platform === PLATFORM.GITLAB) {
+      const instanceUrl = await ensureGitLabReviewInstance(integration, review);
+      if (!instanceUrl) return;
+      if (!review.gitlab_instance_url)
+        providerReview = { ...review, gitlab_instance_url: instanceUrl };
+    }
+    await closeProviderGate(providerReview, integration, gate);
   } catch (error) {
     errorExceptInTest(`[${tag}] Failed to close provider gate`, {
       reviewId: review.id,
@@ -237,7 +248,7 @@ async function finalizeProviderFailure(
   if (!notice) return;
 
   try {
-    await postCodeReviewBillingNotice(review, integration);
+    await postCodeReviewBillingNotice(providerReview, integration);
   } catch (error) {
     errorExceptInTest(`[${tag}] Failed to post billing notice`, {
       reviewId: review.id,

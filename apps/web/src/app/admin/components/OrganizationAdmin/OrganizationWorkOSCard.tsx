@@ -94,6 +94,7 @@ function SsoDomainsEditor({ organizationId, domains }: SsoDomainsEditorProps) {
 
   const addSsoDomain = useAddOrganizationSsoDomain();
   const removeSsoDomain = useRemoveOrganizationSsoDomain();
+  const confirm = useConfirm();
 
   const handleAdd = () => {
     if (!newDomain.trim()) {
@@ -116,7 +117,15 @@ function SsoDomainsEditor({ organizationId, domains }: SsoDomainsEditorProps) {
     );
   };
 
-  const handleRemove = (domain: string) => {
+  const handleRemove = async (domain: string) => {
+    const confirmed = await confirm({
+      title: 'Remove the SSO domain?',
+      description: `Users at ${domain} will no longer be required to authenticate through this organization's SSO. This action cannot be undone.`,
+      confirmLabel: 'Remove domain',
+      destructive: true,
+    });
+    if (!confirmed) return;
+
     removeSsoDomain.mutate(
       { organizationId, domain },
       {
@@ -145,7 +154,7 @@ function SsoDomainsEditor({ organizationId, domains }: SsoDomainsEditorProps) {
                 className="text-destructive hover:text-destructive h-6 w-6 p-0"
                 aria-label={`Remove SSO domain ${domain}`}
                 disabled={removeSsoDomain.isPending}
-                onClick={() => handleRemove(domain)}
+                onClick={() => void handleRemove(domain)}
               >
                 <X className="h-3 w-3" />
               </Button>

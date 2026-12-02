@@ -650,7 +650,7 @@ describe('organization SSO router', () => {
         {
           action: 'organization.sso.remove_domain',
           actor_id: admin.id,
-          message: 'Cleared SSO domain deleted-sso.test',
+          message: 'Removed SSO domain deleted-sso.test',
         },
       ]);
       await expect(readAdminActions(target.id)).resolves.toEqual([
@@ -812,7 +812,7 @@ describe('organization SSO router', () => {
         {
           action: 'organization.sso.remove_domain',
           actor_id: admin.id,
-          message: 'Cleared SSO domain leftover.test',
+          message: 'Removed SSO domain leftover.test',
         },
       ]);
       await expect(readAdminActions(target.id)).resolves.toEqual([
@@ -849,6 +849,45 @@ describe('organization SSO router', () => {
     });
   });
 
+  describe('addSsoDomain limits and ownership', () => {
+    test('refuses a domain whose only row belongs to a soft-deleted organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const domain = `retired-${crypto.randomUUID()}.example.com`;
+      const retired = await createSsoOrganization('Retired Domain Organization', domain);
+      // A row from the deploy window, before soft delete removed it.
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, retired.id));
+      const claimant = await createSsoOrganization('Retired Domain Claimant', null);
+
+      await expect(
+        caller.organizations.sso.addSsoDomain({ organizationId: claimant.id, domain })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+      await expect(readSsoDomains(claimant.id)).resolves.toEqual([]);
+    });
+
+    test('refuses a domain beyond the UTS cap of 100', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Capped Domain Organization', null);
+      const suffix = crypto.randomUUID();
+      await db.insert(organization_sso_domains).values(
+        Array.from({ length: 100 }, (_, index) => ({
+          organization_id: target.id,
+          domain: `domain-${index}-${suffix}.example.com`,
+        }))
+      );
+
+      await expect(
+        caller.organizations.sso.addSsoDomain({
+          organizationId: target.id,
+          domain: `domain-101-${suffix}.example.com`,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+  });
+
   describe('removeSsoDomain', () => {
     test('releases the recorded domain and lets another organization claim it', async () => {
       const caller = await createSessionCallerForUser(admin.id);
@@ -864,7 +903,7 @@ describe('organization SSO router', () => {
         {
           action: 'organization.sso.remove_domain',
           actor_id: admin.id,
-          message: 'Cleared SSO domain cleared.test',
+          message: 'Removed SSO domain cleared.test',
         },
       ]);
       await expect(resolveSsoAuthorityForDomain('cleared.test')).resolves.toEqual({
@@ -884,6 +923,29 @@ describe('organization SSO router', () => {
 
       await expect(readSsoDomains(target.id)).resolves.toEqual([]);
       await expect(readDomainAudits(target.id)).resolves.toEqual([]);
+    });
+
+    test('removes a backfilled value that fails domain validation', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Legacy Domain Organization', null);
+      await db.insert(organization_sso_domains).values({
+        organization_id: target.id,
+        domain: 'not a domain',
+      });
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: 'Not A Domain',
+      });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+      await expect(readDomainAudits(target.id)).resolves.toEqual([
+        {
+          action: 'organization.sso.remove_domain',
+          actor_id: admin.id,
+          message: 'Removed SSO domain not a domain',
+        },
+      ]);
     });
   });
 });

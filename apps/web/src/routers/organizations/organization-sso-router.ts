@@ -59,6 +59,16 @@ const DomainSchema = OrgIdSchema.extend({
   domain: OrganizationSSODomainSchema,
 });
 
+// Removal matches the stored value, which the table's CHECK only requires to
+// be lowercase, trimmed and non-empty. A backfilled legacy value that fails
+// domain validation must still be removable.
+const RemovableDomainSchema = OrgIdSchema.extend({
+  domain: z.string().trim().toLowerCase().min(1),
+});
+
+/** `SsoOrganizationSyncRequestSchema.verified_domains` caps the set at 100. */
+const MAX_SSO_DOMAINS_PER_ORGANIZATION = 100;
+
 async function getWorkOsOrganizationByExternalId(externalId: string) {
   const workos = await getWorkOsClient();
   try {
@@ -129,7 +139,7 @@ async function releaseSsoDomains(
       actor_id: actor.id,
       actor_name: actor.google_user_name,
       details: { id: 'sso.domainRemoved', domain },
-      message: `Cleared SSO domain ${domain}`,
+      message: `Removed SSO domain ${domain}`,
       organization_id: organizationId,
       tx,
     });

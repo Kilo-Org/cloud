@@ -24,6 +24,7 @@ import {
   enqueueSsoAuthority,
   enqueueUserAuthority,
   lockWebAuthoritySenderFence,
+  ssoAuthorityIntentSchema,
   UnfencedWebAuthorityWriterError,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -58,6 +59,27 @@ async function insertTestUser() {
   fixtureIds.push(user.id);
   return user;
 }
+
+describe('sso authority intent shape', () => {
+  const base = { actor, released: false };
+
+  it('normalizes the legacy single-domain intent', () => {
+    expect(ssoAuthorityIntentSchema.parse({ ...base, domain: 'legacy.example' })).toEqual({
+      ...base,
+      domains: ['legacy.example'],
+    });
+    expect(ssoAuthorityIntentSchema.parse({ ...base, domain: null })).toEqual({
+      ...base,
+      domains: [],
+    });
+  });
+
+  it('keeps the domain-set intent', () => {
+    expect(
+      ssoAuthorityIntentSchema.parse({ ...base, domains: ['a.example', 'b.example'] })
+    ).toEqual({ ...base, domains: ['a.example', 'b.example'] });
+  });
+});
 
 beforeEach(() => {
   process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';

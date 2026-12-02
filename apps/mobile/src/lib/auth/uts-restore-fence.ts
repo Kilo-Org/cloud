@@ -29,7 +29,8 @@ export function singleFlightGrantRestore<T>(
   return async (key: string, refreshToken: string): Promise<T> => {
     const held = pending.get(refreshToken);
     if (held !== undefined) {
-      return await held;
+      const result = await held;
+      return result;
     }
     const restoring = load(key, refreshToken);
     pending.set(refreshToken, restoring);

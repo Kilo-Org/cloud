@@ -38,11 +38,11 @@ async function retireExpo(
     }
     const snapshot =
       outcome.kind === 'none'
-        ? null
-        : (await client.lookupDeliveryRegistrations.query({ expoToken: outcome.token }, { signal }))
-            .expo;
-    await retirement.journal?.save({ expo: snapshot });
-    registration = snapshot;
+        ? { expo: null }
+        : await client.lookupDeliveryRegistrations.query({ expoToken: outcome.token }, { signal });
+    retirement.assertCurrent();
+    await retirement.journal?.save({ expo: snapshot.expo });
+    registration = snapshot.expo;
   }
   if (registration !== null) {
     retirement.assertCurrent();
@@ -84,13 +84,13 @@ async function retireActivities(
   for (let offset = 0; offset < rows.length; offset += BATCH_SIZE) {
     const batch = rows.slice(offset, offset + BATCH_SIZE);
     // eslint-disable-next-line no-await-in-loop -- retire bounded batches of the already persisted versions
-    const { success, pendingRegistrationIds } = await client.unregisterActivityToken.mutate(
+    const result = await client.unregisterActivityToken.mutate(
       { registrations: batch.map(({ id, updatedAt }) => ({ id, updatedAt })) },
       { signal }
     );
-    if (!success) {
+    if (!result.success) {
       const remaining =
-        pendingRegistrationIds === undefined ? undefined : new Set(pendingRegistrationIds);
+        'pendingRegistrationIds' in result ? new Set(result.pendingRegistrationIds) : undefined;
       for (const row of batch) {
         if (remaining === undefined || remaining.has(row.id)) {
           pending.push(row);

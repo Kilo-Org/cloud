@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- one harness holds the reconciliation single-flight, spacing, epoch, and switch-mid-attempt suites */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('expo-secure-store', () => ({ setItemAsync: vi.fn().mockResolvedValue(undefined) }));
 const logoutMock = vi.hoisted(() => ({
   attemptLogoutReconciliation: vi.fn(),
   awaitLogoutReconciliationSettled: vi.fn(),

@@ -321,6 +321,22 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
           if (result.kind === 'superseded') {
             return;
           }
+          if (result.kind === 'grant') {
+            const { session } = result;
+            restore.store.publishMobileGrant(session, restore.epoch);
+            await chainSave('auth-transition', async () => {
+              if (isRestoreCurrent()) {
+                await resumeDeliveryCleanup({
+                  epoch: restore.epoch,
+                  userId: session.subject.userId,
+                  getToken: () => restore.store.mobileDeliveryRetirementToken(restore.epoch),
+                });
+              }
+            });
+            if (!isRestoreCurrent()) {
+              return;
+            }
+          }
           if (result.kind !== 'absent') {
             clearActiveToken();
             setToken(undefined);
@@ -331,19 +347,6 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             if (result.kind === 'grant') {
               setOfflineUtsUserId(undefined);
               markRestoredAuthenticatedOwner();
-              restore.store.publishMobileGrant(result.session, restore.epoch);
-              await chainSave('auth-transition', async () => {
-                if (isRestoreCurrent()) {
-                  await resumeDeliveryCleanup({
-                    epoch: restore.epoch,
-                    userId: result.session.subject.userId,
-                    getToken: () => restore.store.mobileDeliveryRetirementToken(restore.epoch),
-                  });
-                }
-              });
-              if (!isRestoreCurrent()) {
-                return;
-              }
               setCurrentDeepLinkUserId(result.session.subject.userId);
               setManagedAuthOwner({
                 kind: 'account',

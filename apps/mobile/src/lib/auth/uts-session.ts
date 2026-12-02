@@ -112,7 +112,8 @@ export async function restoreMobileGrant(
         await clearRevokedRecord(retiring).catch(() => undefined);
         return true;
       });
-      if (refused !== true && (await readRecord())?.kind === 'grant') {
+      const current = refused !== true ? await readRecord() : null;
+      if (current?.kind === 'grant') {
         return { kind: 'superseded' };
       }
     }

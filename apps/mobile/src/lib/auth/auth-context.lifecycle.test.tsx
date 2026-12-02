@@ -4020,7 +4020,7 @@ function fixtureReconnect({
  * Answers the hosted profile read the reconnect verifier makes. The stored
  * legacy bearer must never appear on a request; a test that sees it fails.
  */
-function fixtureIdentity(assignedUser: string) {
+function fixtureIdentity(assignedUser: string, expoConflict = false) {
   retirement.discovery
     .mockReset()
     .mockResolvedValue({ kind: 'token', token: 'fixture-installation' });
@@ -4061,7 +4061,14 @@ function fixtureIdentity(assignedUser: string) {
       expect(init?.body).toBe(
         JSON.stringify({ registration: { id: 'fixture-expo-row', updatedAt: '1' } })
       );
-      return Response.json({ result: { data: { success: true } } });
+      return Response.json({
+        result: {
+          data: {
+            success: !expoConflict,
+            pendingRegistrationIds: expoConflict ? ['fixture-expo-row'] : [],
+          },
+        },
+      });
     }
     if (
       target.pathname === '/api/trpc/user.lookupDeliveryRegistrations' &&
@@ -4194,11 +4201,11 @@ describe('guided same-account reconnect', () => {
     const base = getGlanceableDelivery();
     setGlanceableDelivery({
       ...base,
-      async unregisterTokens(_lifetime, _activityToken, retirement) {
-        if (!retirement) {
+      async unregisterTokens(_lifetime, _activityToken, attempt) {
+        if (!attempt) {
           throw new Error('Reconnect did not authorize its activity retirement');
         }
-        await retirement.deleteTokens(['fixture-activity'], new Set());
+        await attempt.deleteTokens(['fixture-activity'], new Set());
         return { ok: true, tokens: [] };
       },
     });
@@ -4253,6 +4260,21 @@ describe('guided same-account reconnect', () => {
         ([input]) => new URL(input).pathname === '/api/trpc/user.unregisterPushToken'
       )
     ).toBe(true);
+  });
+
+  it('keeps the original Expo row version pending when a newer registration wins', async () => {
+    const storage = fixtureReconnect();
+    fixtureIdentity(incumbentUserId, true);
+    mockUtsAuthorization(incumbentUserId);
+    const mounted = await mountAndGetContext();
+    onTestFinished(mounted.unmount);
+    await act(async () => {
+      await mounted.ctx.reconnectWithUts(new AbortController().signal);
+    });
+    expect(mounted.getCtx().utsUserId).toBe(incumbentUserId);
+    expect(storage.records.get(utsStorageKey)).toContain(
+      '"expo":{"id":"fixture-expo-row","updatedAt":"1"}'
+    );
   });
 
   it('keeps native legacy detachment pending across a relaunch until the widget can clear it', async () => {

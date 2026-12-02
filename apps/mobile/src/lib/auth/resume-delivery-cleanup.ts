@@ -6,7 +6,7 @@ import { retireManagedDelivery } from './managed-delivery-retirement';
 import { MobileUtsError } from './uts-error';
 import { readRecord, writeRecord } from './uts-grant-store';
 
-type DeliveryRecovery = Parameters<ReconnectActivityRetirement['restoreUsing']>[0];
+type DeliveryRecovery = { restore?: Parameters<ReconnectActivityRetirement['restoreUsing']>[0] };
 
 export async function resumeDeliveryCleanup(owner: {
   epoch: number;
@@ -18,7 +18,7 @@ export async function resumeDeliveryCleanup(owner: {
       throw new MobileUtsError('superseded');
     }
   };
-  const recovery: { restore?: DeliveryRecovery } = {};
+  const recovery: DeliveryRecovery = {};
   let unpause: (() => void) | undefined = undefined;
   try {
     const record = await readRecord();

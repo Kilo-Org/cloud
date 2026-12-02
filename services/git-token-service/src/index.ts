@@ -24,9 +24,11 @@ import {
 } from '@kilocode/worker-utils';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
-import type {
-  GitHubBrokerRejectionProvenance,
-  GitHubRepositoryAuthorizationFailureReason,
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
+  type GitHubBrokerRejectionProvenance,
+  type GitHubRepositoryAuthorizationFailureReason,
+  type GitHubRepositoryAuthorizationResult,
 } from '@kilocode/worker-utils/github-authorization';
 import {
   BITBUCKET_CODE_REVIEW_PULL_REQUEST_AUDIENCE,
@@ -50,6 +52,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { DrizzleQueryError } from 'drizzle-orm';
 import {
+  GitHubInstallationLoginRepairIncompleteError,
   GitHubRepositoryPermissionsUnavailableError,
   GitHubTokenGenerationError,
   GitHubTokenService,
@@ -812,10 +815,11 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
 
   async authorizeCloudAgentGitHubRepo(
     params: GetCloudAgentAuthForRepoParams
-  ): Promise<{ success: true } | GetTokenForRepoFailure> {
+  ): Promise<GitHubRepositoryAuthorizationResult> {
     return guardRpc('authorizeCloudAgentGitHubRepo', async () => {
-      const installation = await this.findManagedInstallationWithLoginRepair(params);
-      if (!installation.success) {
+      try {
+        const installation = await this.findManagedInstallationWithLoginRepair(params);
+        if (installation.success) return { success: true };
         return {
           success: false,
           reason:
@@ -823,8 +827,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               ? 'no_installation_found'
               : installation.reason,
         };
+      } catch (error) {
+        if (!(error instanceof GitHubInstallationLoginRepairIncompleteError)) throw error;
+        return { success: false, reason: GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE };
       }
-      return { success: true };
     });
   }
 

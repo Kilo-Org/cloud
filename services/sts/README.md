@@ -382,6 +382,11 @@ rotating the canonical row changes the dependent bundles without editing the ref
 | `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |
 | `ai.kilo.sts.policy.changed` | `addedAliases` and `removedAliases` list approved names as `environment:workload:LOCAL->SHARED` (Vercel staging includes the deployment target before `LOCAL`). A retarget appears in both lists. `aliasesTruncated` flags audit size limits. If the old approvals are unavailable, `aliasBaselineUnknown` is true and the event lists the current approvals as additions without inferring removals. |
 
+`addedAudiences` and `addedScopes` compare stored policy snapshots, not the policies that can mint
+in the deployment's environment. A production-only workload's top-level grants can appear in a
+staging event even though staging still refuses that workload. Verify environment admission
+separately before treating an audit addition as usable access.
+
 Existing callers see the same secret data until a reference is written, except that literal `${`
 values are withheld. The resolver upgrade changes bundle ETags even if every value stays the same.
 Before downgrading to an STS version without reference support:
@@ -590,6 +595,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call` | | production only (`environmentGrants`) |
 | `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
 | `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
+| `web` | `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.cleanup`, `cloud-agent-next:balance.bypass`, `cloud-agent-next:code-review-billing.read`, `cloud-agent-next:container-billing.read`, `cloud-agent-next:byoc-enrollment.read`, `cloud-agent-next:byoc-runtime-identity.read`, `cloud-agent-next:byoc-snapshot-build.start`, `cloud-agent-next:byoc-snapshot-build.cleanup`, `cloud-agent-next:streams.close`, `cloud-agent-next:widget-approval-key.read` | | production only (`environmentGrants`) |
 | `web` | `uts`: `uts:accounts.import`, `uts:accounts.read` (D151) | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | custom staging, production |
@@ -604,10 +610,11 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `cloudflare-scim-sync` | `web`: `web:scim.sync` | in its file | production |
 | `user-data-export` | `web`: `web:user-data-exports.ready` | in its file | production |
 | `security-auto-analysis` | `web`: `web:security-notifications.lifecycle` | in its file | production |
+| `cloudflare-security-sync` | `web`: `web:security-notifications.dispatch` | in its file | production |
 | `auto-routing-benchmark` | `web`: `web:auto-routing.pool-pins.write`, `web:usage.receipts.read`, `web:auto-routing.production-profile.read`, `web:usage.benchmark-grader.record` | in its file | production |
 | `auto-routing` | `web`: `web:usage.classifier.record`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read` | in its file | production |
 | `cloud-agent-next` | `web`: `web:byoc-credentials.read`, `web:byoc-credentials.write`, `web:hosted-workspace-pull-requests.refresh`, `web:bot-session.callback`, `web:security-analysis.callback`, `web:code-review.agent-callback`; `webhook-agent-ingest`: `webhook-agent-ingest:execution.callback`; `security-auto-analysis`: `security-auto-analysis:analysis.callback`, `security-auto-analysis:remediation.callback` | in its file | production |
-| `kilo-code-review-worker` | `web`: `web:code-review.status-callback` | in its file | production |
+| `kilo-code-review-worker` | `web`: `web:code-review.status-callback`; `cloud-agent-next`: `cloud-agent-next:session.prepare`, `cloud-agent-next:session.update`, `cloud-agent-next:balance.bypass` | in its file | production |
 
 For the Web proof, staging grants `web` only the UTS feed read scope and the current client key.
 Production grants `web` the `uts` audience's two D151 account scopes (`uts:accounts.import` and
@@ -616,16 +623,14 @@ Production grants `web` the `uts` audience's two D151 account scopes (`uts:accou
 `bouncer:signup.history` is registered for the signup-history import job,
 and no policy grants it yet. The phase 2 C1 grants are production only except the two AI gateway
 scopes for the web app, which run in staging too. Each scope's docblock in
-`packages/sts-contracts/src/scopes.ts` names its senders, and the policy tests pin them. Every C1
-scope has exactly one sender except `auto-routing-benchmark:routing-tables.read`, which has
-three (`web`, `ai-gateway` and `auto-routing`): all three read the same read-only tables, and the
-token's subject names the caller. The policy tests also fail for a registered C1 scope that no
-policy grants, unless they list it as ungranted with a reason; today that is
-`web:security-notifications.dispatch`, whose sender `cloudflare-security-sync` stays a
-registration until its STS binding lands (#12999). The two region scopes go to `ai-gateway`
-alone: only the gateway runs in the US region (the web app runs in Frankfurt only), and STS
-refuses the `web` workload its own audience. `session-ingest:session-access.invalidate` is an STS
-scope; UTS's user scopes under the same audience are a separate registry.
+`packages/sts-contracts/src/scopes.ts` names its senders, and the policy tests pin them.
+Web and Code Review share the Cloud Agent Next session-prepare and balance-bypass scopes;
+only Code Review holds the session-update scope. Web, AI Gateway, and Auto Routing share the
+read-only Benchmark routing-table scope. The token's subject names the caller. The two region
+scopes go to `ai-gateway` alone: only the gateway runs in the US region (the web app runs in
+Frankfurt only), and STS refuses the `web` workload its own audience.
+`session-ingest:session-access.invalidate` is an STS scope; UTS's user scopes under the same
+audience are a separate registry.
 
 The AI gateway also calls the Notifications Worker's `/internal/*` routes, for organization
 low-balance pushes (`POST /internal/v1/dispatch` with kind `low_balance`: `dispatchLowBalancePush`,
@@ -729,9 +734,8 @@ deploy token; their bundles are `/ci/<workload>`:
 | `ci-kilocode-scan-notify` | `automation` | `security-findings-notify.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-community` | `automation` | `community-sweep.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-notify` | `automation` | `outdated-kilo-deps.yml`, `stale-alerts-report.yml`, `stale-bot-pr-notify.yml`, `v2-upstream-release-notify.yml` | `schedule`, `workflow_dispatch` |
-| `ci-kilocode-opencode-watch` | `automation` | `watch-opencode-releases.yml` | `schedule`, `workflow_dispatch` |
 
-`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its eight
+`Kilo-Org/kilocode` predates GitHub's immutable subjects and cannot opt in yet, so its seven
 policies set `legacySubject: true` (see "Legacy subject" below). Only `ci-kilocode-app-key-v2`
 admits the `v2` branch (manager ruling M76): it accepts `refs/heads/v2` alone, with
 `kilo-v2.yml@refs/heads/v2` as its one workflow file and `push` as its one event, and grants only

@@ -33,7 +33,6 @@ import {
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
-import { CONTROL_PLANE_PROCEDURE_BUDGET_MS } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { rootRouter } from '@/routers/root-router';
 import {
   getPrLinkVerificationKey,
@@ -162,6 +161,20 @@ jest.mock('@/lib/session-ingest-client', () => {
     ...actual,
     fetchSessionMessagesPage: jest.fn(),
     fetchSessionDiff: jest.fn(),
+  };
+});
+
+// Keeps the real credential helper by default, so every other suite still sees
+// the legacy user id; one deadline test drives a slow mint through the mock.
+jest.mock('@/lib/auth/interactive-session-ingest', () => {
+  const actual: Record<string, unknown> = jest.requireActual(
+    '@/lib/auth/interactive-session-ingest'
+  );
+  return {
+    ...actual,
+    sessionIngestUserCredential: jest.fn(
+      actual.sessionIngestUserCredential as (...args: unknown[]) => unknown
+    ),
   };
 });
 
@@ -884,10 +897,11 @@ describe('cli-sessions-v2-router', () => {
       });
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
+        budgetMs: expect.any(Number),
       });
     });
 
-    it('attributes a stalled history body to the existing outer deadline', async () => {
+    it('bounds a stalled history body by the upstream budget, before the outer deadline', async () => {
       const startedBodyRead = Promise.withResolvers<void>();
       const finishBody = Promise.withResolvers<void>();
       const body = new ReadableStream<Uint8Array>(
@@ -936,34 +950,110 @@ describe('cli-sessions-v2-router', () => {
         const earlyResponse = await Promise.race([startedBodyRead.promise, observed]);
         if (earlyResponse)
           throw new Error(`HTTP ${earlyResponse.status} before the history body read`);
+        // The body is bounded by the upstream budget, so the read settles here
+        // instead of waiting for the outer 10 s control-plane deadline.
         await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-        expect(settled).toBe(false);
-        await jest.advanceTimersByTimeAsync(
-          CONTROL_PLANE_PROCEDURE_BUDGET_MS - CONTROL_PLANE_UPSTREAM_BUDGET_MS
-        );
 
         const response = await pending;
-        expect(response.status).toBe(500);
+        expect(settled).toBe(true);
+        expect(response.status).toBe(503);
         expect(await response.json()).toMatchObject({
-          error: {
-            message: 'Control-plane request timed out',
-            data: { code: 'INTERNAL_SERVER_ERROR' },
-          },
-        });
-        const deadline = log.mock.calls.find(
-          ([line]) => typeof line === 'string' && line.includes('"budget":"mobile_control_plane"')
-        );
-        expect(JSON.parse(String(deadline?.[0] ?? 'null'))).toMatchObject({
-          path,
-          stage: 'procedure',
-          budget: 'mobile_control_plane',
-          pendingPhase: 'session_ingest_history_body',
+          error: { data: { code: 'SERVICE_UNAVAILABLE' } },
         });
       } finally {
         finishBody.resolve();
         jest.useRealTimers();
         upstream.mockRestore();
         log.mockRestore();
+      }
+    });
+
+    it('shares one upstream deadline between the credential mint and the page fetch', async () => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ cloud_agent_session_id: 'agent_session_deadline_fixture' })
+        .where(eq(cli_sessions_v2.session_id, sessionId));
+      const mintStarted = Promise.withResolvers<void>();
+      const credential = jest.requireMock('@/lib/auth/interactive-session-ingest') as {
+        sessionIngestUserCredential: jest.Mock;
+      };
+      credential.sessionIngestUserCredential.mockImplementationOnce(async () => {
+        mintStarted.resolve();
+        // Virtual time: the fake clock below owns this delay, so the suite
+        // never waits 5 s of wall time.
+        const slowMint = Promise.withResolvers<void>();
+        setTimeout(slowMint.resolve, 5_000);
+        await slowMint.promise;
+        return regularUser.id;
+      });
+      let streamStateStarted = false;
+      mockGetSession.mockImplementationOnce(async () => {
+        streamStateStarted = true;
+        return { latestEventId: null };
+      });
+
+      const { fetchSessionMessagesPage: readPage } = jest.requireActual<{
+        fetchSessionMessagesPage: typeof FetchSessionMessagesPageType;
+      }>('@/lib/session-ingest-client');
+      fetchSessionMessagesPage.mockImplementationOnce(readPage);
+      const fetchStarted = Promise.withResolvers<void>();
+      const neverAnswers = Promise.withResolvers<Response>();
+      const upstream = jest.spyOn(global, 'fetch').mockImplementation(() => {
+        fetchStarted.resolve();
+        return neverAnswers.promise;
+      });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const url = new URL('http://localhost/api/trpc/cliSessionsV2.getSessionMessagesPage');
+      url.searchParams.set('input', JSON.stringify({ session_id: sessionId }));
+      const headersList = new Headers();
+
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+      try {
+        const pending = fetchRequestHandler({
+          endpoint: '/api/trpc',
+          req: new Request(url, { headers: headersList }),
+          router: rootRouter,
+          createContext: () => ({ user: regularUser, headersList }),
+        });
+        let settled = false;
+        void pending.then(() => {
+          settled = true;
+        });
+
+        await mintStarted.promise;
+        // The independent stream-state read is already in flight while the
+        // mint is still pending instead of waiting behind it.
+        const flushed = Promise.withResolvers<void>();
+        setImmediate(flushed.resolve);
+        await flushed.promise;
+        expect(streamStateStarted).toBe(true);
+
+        // A 5 s mint leaves the fetch only the 3 s left of the shared budget,
+        // so the whole read settles at 8 s instead of 5 s + a fresh 8 s.
+        await jest.advanceTimersByTimeAsync(5_000);
+        await fetchStarted.promise;
+        expect(upstream).toHaveBeenCalledTimes(1);
+        await jest.advanceTimersByTimeAsync(2_999);
+        expect(settled).toBe(false);
+        await jest.advanceTimersByTimeAsync(1);
+
+        const response = await pending;
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({
+          error: { data: { code: 'SERVICE_UNAVAILABLE' } },
+        });
+      } finally {
+        jest.useRealTimers();
+        upstream.mockRestore();
+        log.mockRestore();
+        errorLog.mockRestore();
+        mockGetSession.mockReset();
+        mockGetSession.mockRejectedValue(new Error('not mocked'));
+        await db
+          .update(cli_sessions_v2)
+          .set({ cloud_agent_session_id: null })
+          .where(eq(cli_sessions_v2.session_id, sessionId));
       }
     });
 
@@ -1162,6 +1252,7 @@ describe('cli-sessions-v2-router', () => {
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 25,
         before: validCursor,
+        budgetMs: expect.any(Number),
       });
     });
 
@@ -1181,6 +1272,7 @@ describe('cli-sessions-v2-router', () => {
       // positive limit and never falls back to the legacy unbounded scan.
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
+        budgetMs: expect.any(Number),
       });
     });
 
@@ -1203,6 +1295,7 @@ describe('cli-sessions-v2-router', () => {
       expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, regularUser.id, {
         limit: 50,
         before: validCursor,
+        budgetMs: expect.any(Number),
       });
     });
 
@@ -1535,6 +1628,7 @@ describe('cli-sessions-v2-router', () => {
           });
           expect(fetchSessionMessagesPage).toHaveBeenCalledWith(stored_id, regularUser.id, {
             limit: 50,
+            budgetMs: expect.any(Number),
           });
         } finally {
           await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, stored_id));

@@ -29,10 +29,17 @@ export const UTS_BOT_TOKEN_MINT_SCOPE = 'uts:bot-token.mint';
 export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;
 
 /**
- * An internal bot account id as the web app makes it: `bot-internal-` and a slug of 1 to 41
- * lower-case letters, digits and hyphens that starts with a letter or digit.
+ * A bot account id, in either shape the product makes: an internal bot as the web app makes it,
+ * `bot-internal-` and a slug of 1 to 41 lower-case letters, digits and hyphens that starts with a
+ * letter or digit; or a per-organization product bot as the webhook ingest makes it,
+ * `bot-webhook-` and the organization's lower-case UUID. Both are exact: a policy names the one
+ * account string and the mint compares it exactly, so neither shape is a prefix match.
  */
-export const UtsBotAccountSchema = z.string().regex(/^bot-internal-[a-z0-9][a-z0-9-]{0,40}$/);
+export const UtsBotAccountSchema = z
+  .string()
+  .regex(
+    /^(?:bot-internal-[a-z0-9][a-z0-9-]{0,40}|bot-webhook-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+  );
 
 export const BotTokenRequestSchema = z.strictObject({
   account: UtsBotAccountSchema,

@@ -1174,7 +1174,7 @@ services/cloud-agent-next/wrapper/src/kilo-api.test.ts	18f478d40c210b2f53a0a4dff
 services/cloud-agent-next/wrapper/src/kilo-api.ts	b44bc976f6544812838a584a77262e37b4f3f33df411f3677372ef9467bef794	none
 services/cloud-agent-next/wrapper/src/redact-output.test.ts	9be52ac769395c456b75bd0b57174c53812178b3bdc69857cfd72534f11a0344	none
 services/cloud-agent-next/wrapper/src/redact-output.ts	df2185cd8200c3d21c8a984bb86f5ee39afef6d22173ef53d7da7b162cf27507	none
-services/cloud-agent-next/wrapper/src/sentry.test.ts	e8fc7ccff1807f834da31172a1e124c8aea12ebc36de4051df3f5197694318c2	none
+services/cloud-agent-next/wrapper/src/sentry.test.ts	d90b3849b19d1add60962402b08ae3a761920f73b96ba9b18a9661412cca4dfa	none
 services/code-review-infra/README.md	9cf77e97ac07717b4299adff56a0f9f57cd8e5c1ac69eb3a11e43524c387fe6f	none
 services/code-review-infra/src/backend-auth.ts	de172a771b2ff02e98de21e91a0bd89ac5dd20eb0af80d230ca0c905d7e6050b	none
 services/code-review-infra/src/secrets-compare.test.ts	25dc50586c12bde94221fd11afb780f546264ea0ba1f1cd6d5fb71c9fc3ab383	none

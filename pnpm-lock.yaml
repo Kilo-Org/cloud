@@ -223,7 +223,7 @@ patchedDependencies:
   '@expo/react-native-action-sheet@4.1.1': 6c5a51f63014cf72209ab55847db73304854dd6afe4d60241e0fc9d6853601db
   '@expo/router-server@58.0.22': c1be15e147a672b8b276b1e2f5d22c7a234bae8de20a18a1b437224ae9b6344b
   '@expo/ui@58.0.28': b35675a75ff6182ace064378cc454a3ffec42e92d2f3b85fae9ccfd59174967f
-  '@sentry/cloudflare@10.69.0': 8b0dd1b1c534b6ac3e13b1a85cbf1d5ab5b7ad5dda6c74a65d3b7b3f6a975802
+  '@sentry/cloudflare@10.69.0': 7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980
   '@shopify/flash-list@2.3.3': fb36de69e91c6d4bfd824a5f7f54281ed084da51f979169e3c8216a75260adf5
   expo-dev-launcher@58.0.20: 7ba3ff7110dbe4563648e254e484f69ad1e550adc93f6ac1436f5ebf222000ac
   expo-modules-autolinking@58.1.0: e71b820244f5318be036266aec0760ab6db134827f76458bb538833c7bfd1195
@@ -2797,7 +2797,7 @@ importers:
         version: link:../../packages/worker-uts-auth
       '@sentry/cloudflare':
         specifier: 10.69.0
-        version: 10.69.0(patch_hash=8b0dd1b1c534b6ac3e13b1a85cbf1d5ab5b7ad5dda6c74a65d3b7b3f6a975802)(@cloudflare/workers-types@4.20260605.1)(wrangler@4.158.0(@cloudflare/workers-types@4.20260605.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6))
+        version: 10.69.0(patch_hash=7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980)(@cloudflare/workers-types@4.20260605.1)(wrangler@4.158.0(@cloudflare/workers-types@4.20260605.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6))
       '@sentry/core':
         specifier: 10.69.0
         version: 10.69.0
@@ -30668,7 +30668,7 @@ snapshots:
       '@sentry/cli-win32-i686': 3.8.2
       '@sentry/cli-win32-x64': 3.8.2
 
-  '@sentry/cloudflare@10.69.0(patch_hash=8b0dd1b1c534b6ac3e13b1a85cbf1d5ab5b7ad5dda6c74a65d3b7b3f6a975802)(@cloudflare/workers-types@4.20260605.1)(wrangler@4.158.0(@cloudflare/workers-types@4.20260605.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6))':
+  '@sentry/cloudflare@10.69.0(patch_hash=7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980)(@cloudflare/workers-types@4.20260605.1)(wrangler@4.158.0(@cloudflare/workers-types@4.20260605.1)(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6))':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@sentry/core': 10.69.0

@@ -329,7 +329,7 @@ async function mintInstancesReadToken(ctx: {
     throw staleBrowserSession();
   }
 
-  const mint = await setup.client.mintAccountToken(credential.handle, {
+  const mint = await setup.client.mintAccountTokenWithDeadline(credential.handle, {
     scope: SESSION_INGEST_INSTANCES_READ_SCOPE,
   });
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
@@ -345,7 +345,7 @@ async function mintInstancesReadToken(ctx: {
     throw instancesReadUnavailable();
   }
 
-  const claims = accessTokenClaims(mint.value);
+  const claims = accessTokenClaims(mint.value.token);
   if (
     claims?.iss !== setup.issuer ||
     claims.env !== setup.environment ||
@@ -361,13 +361,15 @@ async function mintInstancesReadToken(ctx: {
   ) {
     throw invalidInstanceReadToken();
   }
-  // The token must not outlive the browser session that minted it. UTS caps `exp` at the
-  // session deadline; this local check refuses a mint from a UTS that does not yet.
-  const sessionDeadlineMs = Date.parse(authority.authority.expires_at);
-  if (!Number.isFinite(sessionDeadlineMs) || claims.exp * 1000 > sessionDeadlineMs) {
+  // The token must not outlive the browser session that minted it. The issuer reports that
+  // deadline with the mint; an issuer that does not send it yet falls back to the deadline the
+  // browser authority holds.
+  const sessionDeadlineSeconds =
+    mint.value.sessionDeadline ?? Math.floor(Date.parse(authority.authority.expires_at) / 1000);
+  if (!Number.isFinite(sessionDeadlineSeconds) || claims.exp > sessionDeadlineSeconds) {
     throw invalidInstanceReadToken();
   }
-  return mint.value;
+  return mint.value.token;
 }
 
 export const activeSessionsRouter = createTRPCRouter({

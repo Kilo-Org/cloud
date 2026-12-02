@@ -932,6 +932,10 @@ describe('active-sessions-router', () => {
       });
     }
 
+    function nowSeconds() {
+      return Math.floor(Date.now() / 1000);
+    }
+
     async function instancesToken(overrides: Record<string, unknown> = {}) {
       const now = Math.floor(Date.now() / 1000);
       return new SignJWT({
@@ -959,7 +963,10 @@ describe('active-sessions-router', () => {
       mockBrowserSessionSetup.mockReturnValue({
         environment: 'development',
         issuer: UTS_ISSUER,
-        client: { mintAccountToken: mockMintAccountToken },
+        client: {
+          mintAccountToken: mockMintAccountToken,
+          mintAccountTokenWithDeadline: mockMintAccountToken,
+        },
       });
       mockReadBrowserAuthority.mockResolvedValue({
         kind: 'current',
@@ -998,7 +1005,10 @@ describe('active-sessions-router', () => {
     it('mints one account-wide instances.read bearer and sends it to the worker', async () => {
       process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       const minted = await instancesToken();
-      mockMintAccountToken.mockResolvedValue({ kind: 'ok', value: minted });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+      });
       const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
         new Response(
           JSON.stringify({
@@ -1094,7 +1104,10 @@ describe('active-sessions-router', () => {
       process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       mockMintAccountToken.mockResolvedValue({
         kind: 'ok',
-        value: await instancesToken({ scope: 'session-ingest:live.connect' }),
+        value: {
+          token: await instancesToken({ scope: 'session-ingest:live.connect' }),
+          sessionDeadline: nowSeconds() + 600,
+        },
       });
       const fetchSpy = jest.spyOn(global, 'fetch');
 
@@ -1132,7 +1145,33 @@ describe('active-sessions-router', () => {
       });
       mockMintAccountToken.mockResolvedValue({
         kind: 'ok',
-        value: await instancesToken({ exp: now + 600 }),
+        value: { token: await instancesToken({ exp: now + 600 }), sessionDeadline: now + 60 },
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch');
+
+      const caller = await utsCaller();
+      await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
+        code: 'BAD_GATEWAY',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the browser authority deadline without a mint deadline', async () => {
+      process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
+      const now = nowSeconds();
+      mockReadBrowserAuthority.mockResolvedValue({
+        kind: 'current',
+        credential: `${HANDLE}.none`,
+        authority: {
+          user_id: regularUser.id,
+          family: 'uts',
+          generation: randomUUID(),
+          expires_at: new Date((now + 60) * 1000).toISOString(),
+        },
+      });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: await instancesToken({ exp: now + 600 }), sessionDeadline: null },
       });
       const fetchSpy = jest.spyOn(global, 'fetch');
 
@@ -1180,7 +1219,10 @@ describe('active-sessions-router', () => {
     it('does not retry with the legacy token when the worker refuses the UTS bearer', async () => {
       process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
       const minted = await instancesToken();
-      mockMintAccountToken.mockResolvedValue({ kind: 'ok', value: minted });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: minted, sessionDeadline: nowSeconds() + 600 },
+      });
       const fetchSpy = jest
         .spyOn(global, 'fetch')
         .mockResolvedValue(new Response('{"error":"invalid_token"}', { status: 401 }));
@@ -1221,7 +1263,10 @@ describe('active-sessions-router', () => {
       ).activeSessions.listInstances();
 
       process.env.LIVE_INSTANCES_READ_ISSUER = 'uts';
-      mockMintAccountToken.mockResolvedValue({ kind: 'ok', value: await instancesToken() });
+      mockMintAccountToken.mockResolvedValue({
+        kind: 'ok',
+        value: { token: await instancesToken(), sessionDeadline: nowSeconds() + 600 },
+      });
       const utsResult = await (await utsCaller()).activeSessions.listInstances();
 
       expect(JSON.stringify(utsResult)).toBe(JSON.stringify(legacyResult));

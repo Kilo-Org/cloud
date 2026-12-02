@@ -26,6 +26,26 @@ function failure(status: number, code: string, message: string): Response {
   );
 }
 
+function dependencyFailureReason(error: unknown): 'deadline' | 'runtime_abort' | 'other' {
+  if (!(error instanceof Error)) return 'other';
+  const { message } = error;
+  if (
+    message === 'Cloud Agent upload authorization timed out' ||
+    message === 'Native session ownership lookup timed out' ||
+    message === 'Durable Object retry deadline exceeded'
+  ) {
+    return 'deadline';
+  }
+  if (
+    /^(?:The )?Workers runtime canceled this request because it detected (?:the Worker code had hung\.?|that your Worker's code had hung and would never generate a response\.(?: Refer to: .*)?)$/.test(
+      message
+    )
+  ) {
+    return 'runtime_abort';
+  }
+  return 'other';
+}
+
 async function resolve(env: CloudAgentUploadEnv, handle: string, sessionID?: string) {
   if (!env.CLOUD_AGENT_SYNC_AUTH)
     return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
@@ -45,6 +65,7 @@ async function resolve(env: CloudAgentUploadEnv, handle: string, sessionID?: str
     console.error('Session sync auth dependency failure', {
       operation: 'cloud-agent-upload',
       errorClass: error instanceof Error ? error.name : typeof error,
+      reason: dependencyFailureReason(error),
     });
     return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
   }

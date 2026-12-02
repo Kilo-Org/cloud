@@ -47,7 +47,16 @@ export type UtsFixture = {
   foreignToken(claims?: Record<string, unknown>): Promise<string>;
 };
 
-export async function createUtsFixture(registeredScopes: readonly string[]): Promise<UtsFixture> {
+/** The registry answer for one scope; a test supplies the entry fields the verifier enforces. */
+export type UtsFixtureScopePolicy = (
+  audience: string,
+  scope: string
+) => { requiresSession: boolean; patEligible: boolean } | null;
+
+export async function createUtsFixture(
+  registeredScopes: readonly string[],
+  scopePolicy?: UtsFixtureScopePolicy
+): Promise<UtsFixture> {
   const tokenKey = await signingKey('uts-token-00-');
   const feedKey = await signingKey('uts-feed-0-');
   const foreignKey = await signingKey('uts-token-00-');
@@ -109,9 +118,11 @@ export async function createUtsFixture(registeredScopes: readonly string[]): Pro
           return { jwks: jwks(), head: await head(), list: listBytes(), keyAges };
         },
         scopeRegistry: (audience, scope) =>
-          audience === 'kilo-api' && registeredScopes.includes(scope)
-            ? { requiresSession: false, patEligible: true }
-            : null,
+          scopePolicy !== undefined
+            ? scopePolicy(audience, scope)
+            : audience === 'kilo-api' && registeredScopes.includes(scope)
+              ? { requiresSession: false, patEligible: true }
+              : null,
         // The fixture's feed needs no workload token.
         prewarmFeedToken: () => {},
       };

@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../secrets';
 /**
  * KiloClawApp Durable Object
  *
@@ -103,7 +104,7 @@ export class KiloClawApp extends DurableObject<KiloClawEnv> {
       throw new Error(`ownerKey mismatch: DO has ${this.userId}, caller passed ${ownerKey}`);
     }
 
-    const apiToken = this.env.FLY_API_TOKEN;
+    const apiToken = await readProviderSecret(this.env, 'FLY_API_TOKEN');
     if (!apiToken) throw new Error('FLY_API_TOKEN is not configured');
     const orgSlug = this.env.FLY_ORG_SLUG;
     if (!orgSlug) throw new Error('FLY_ORG_SLUG is not configured');
@@ -255,7 +256,7 @@ export class KiloClawApp extends DurableObject<KiloClawEnv> {
       return { key: this.envKey, secretsVersion: 0 };
     }
 
-    const apiToken = this.env.FLY_API_TOKEN;
+    const apiToken = await readProviderSecret(this.env, 'FLY_API_TOKEN');
     if (!apiToken) throw new Error('FLY_API_TOKEN is not configured');
 
     // Always re-set the Fly secret (idempotent) to self-heal if deleted externally.
@@ -306,7 +307,7 @@ export class KiloClawApp extends DurableObject<KiloClawEnv> {
 
     if (!this.flyAppName) return;
 
-    const apiToken = this.env.FLY_API_TOKEN;
+    const apiToken = await readProviderSecret(this.env, 'FLY_API_TOKEN');
     if (!apiToken) throw new Error('FLY_API_TOKEN is not configured');
 
     await apps.deleteApp({ apiToken }, this.flyAppName);

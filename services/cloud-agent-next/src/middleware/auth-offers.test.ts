@@ -146,7 +146,7 @@ describe('UTS allocation-offers admission', () => {
     expect(validateKiloToken).not.toHaveBeenCalled();
   });
 
-  it('keeps the legacy path when the opt-in is off or the request is not that exact GET', async () => {
+  it('refuses a UTS bearer on a path the gate does not admit, before the legacy verifier', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({
       success: true,
       userId: 'legacy',
@@ -159,18 +159,18 @@ describe('UTS allocation-offers admission', () => {
       { path: '/trpc/getSandboxSelectionOptions/' },
       { path: '/trpc/getSandboxSelectionOptions,getSession?batch=1' },
     ]) {
-      const { response } = await request(token, options);
-      expect(response.status, JSON.stringify(options)).toBe(200);
-      expect(await response.json()).toEqual({ userId: 'legacy' });
+      const { response, secret } = await request(token, options);
+      expect(response.status, JSON.stringify(options)).toBe(401);
+      expect(secret.get).not.toHaveBeenCalled();
     }
+    expect(validateKiloToken).not.toHaveBeenCalled();
     // A UTS bearer never downgrades on another reader's exact path.
     const elsewhere = await request(token, { path: '/trpc/getSession' });
     expect(elsewhere.response.status).toBe(403);
-    expect(validateKiloToken).toHaveBeenCalledTimes(4);
     expect(findKiloUserPepper).not.toHaveBeenCalled();
   });
 
-  it('flag-off sends both bearer families to the legacy verifier, which refuses a UTS bearer', async () => {
+  it('refuses a UTS bearer before the legacy verifier, which also refuses it', async () => {
     vi.mocked(validateKiloToken).mockResolvedValueOnce({
       success: true,
       userId: 'legacy',

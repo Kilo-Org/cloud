@@ -11,6 +11,10 @@ import {
 import { createMiddleware } from 'hono/factory';
 import type { Env } from './env';
 import { requestContext } from './request-context';
+import {
+  isActiveSessionsRead,
+  observeActiveSessionsAuthRefusal,
+} from './active-sessions-auth-observation';
 
 const routes = {
   active: {
@@ -63,14 +67,21 @@ export function requireWebRouteCredential(route: keyof typeof routes, method: 'G
     // Hono also dispatches HEAD to GET. The service scope is for the explicit method only.
     if (hasServiceBearer && c.req.raw.method !== method) return unsupportedServiceBearer();
     const ctx = requestContext(c);
+    const onRefusal = isActiveSessionsRead(c.req.method, c.req.path)
+      ? observeActiveSessionsAuthRefusal
+      : undefined;
     const refusal = await serviceReceiver.admit(
       c.req.raw,
       receiverEnv(c.env),
       routes[route],
       // Always keep the downstream user check. A switched sender must not silently succeed
       // with just its user assertion if the service receiver has not been switched yet.
-      async () => (hasServiceBearer ? unsupportedServiceBearer() : null),
-      { waitUntil: promise => ctx?.waitUntil(promise) }
+      async () => {
+        if (!hasServiceBearer) return null;
+        const response = unsupportedServiceBearer();
+        return onRefusal?.(response, 'service_credential_not_supported') ?? response;
+      },
+      { waitUntil: promise => ctx?.waitUntil(promise), onRefusal }
     );
     return refusal ?? (await next());
   });

@@ -26,16 +26,17 @@ export function enkryptCallMinute(at: number): number {
 }
 
 /**
- * Adds the calls to their minute buckets in one round trip and returns whether Redis confirmed
- * the write. An empty batch, a failed client read, or a failed write returns false. A timed-out
- * write may still have been applied if Redis already received it, so it is not retried.
+ * Adds the calls to their minute buckets in one round trip. Once Redis confirmed the write, returns
+ * each bucket's count after it, as the primary's `INCRBY` replied; a bucket whose reply is not a
+ * count is left out. An empty batch, a failed client read, or a failed write returns null. A
+ * timed-out write may still have been applied if Redis already received it, so it is not retried.
  * `store` defaults to the deferred Redis client.
  */
 export async function recordEnkryptCalls(
   callsByMinute: ReadonlyMap<number, number>,
   store?: EnkryptCallCountStore
-): Promise<boolean> {
-  if (callsByMinute.size === 0) return false;
+): Promise<Map<number, number> | null> {
+  if (callsByMinute.size === 0) return null;
   try {
     const target: EnkryptCallCountStore = store ?? (await getDeferredRedisClient());
     const pipeline = target.pipeline();
@@ -44,8 +45,13 @@ export async function recordEnkryptCalls(
       pipeline.incrby(key, calls);
       pipeline.expire(key, ENKRYPT_CALL_COUNT_TTL_SECONDS);
     }
-    await pipeline.exec();
-    return true;
+    const replies = await pipeline.exec();
+    const counts = new Map<number, number>();
+    [...callsByMinute.keys()].forEach((minute, index) => {
+      const count = Array.isArray(replies) ? replyCount(replies[2 * index]) : null;
+      if (count !== null) counts.set(minute, count);
+    });
+    return counts;
   } catch (error) {
     const timedOut =
       (error instanceof DOMException || error instanceof Error) && error.name === 'TimeoutError';
@@ -57,8 +63,16 @@ export async function recordEnkryptCalls(
         calls: [...callsByMinute.values()].reduce((sum, calls) => sum + calls, 0),
       }
     );
-    return false;
+    return null;
   }
+}
+
+function replyCount(reply: unknown): number | null {
+  const count =
+    typeof reply === 'number' || (typeof reply === 'string' && /^\d+$/.test(reply))
+      ? Number(reply)
+      : Number.NaN;
+  return Number.isSafeInteger(count) && count >= 0 ? count : null;
 }
 
 export type EnkryptCallRecorder = {
@@ -84,7 +98,8 @@ export function createEnkryptCallRecorder(
     const calls = pending;
     pending = new Map();
     next = null;
-    if (await recordEnkryptCalls(calls, store)) limiter.recorded(calls);
+    const counts = await recordEnkryptCalls(calls, store);
+    if (counts) limiter.recorded(calls, counts);
   };
 
   return {
@@ -139,23 +154,39 @@ export type EnkryptCallRateLimiter = {
    * Never waits for Redis.
    */
   tryAcquire(callsPerMinute: number): boolean;
-  /** Tells the limiter that calls of this instance were written to the shared counts. */
-  recorded(callsByMinute: ReadonlyMap<number, number>): void;
+  /**
+   * Tells the limiter that calls of this instance were written to the shared counts, and what the
+   * counts were right after the write.
+   */
+  recorded(
+    callsByMinute: ReadonlyMap<number, number>,
+    countsByMinute: ReadonlyMap<number, number>
+  ): void;
 };
 
 /**
  * A coarse limit on the Enkrypt calls of all gateway instances together, per minute bucket.
  *
- * The estimate of the current minute's calls is the shared count of that minute, which the call
- * recorder writes, plus the calls this instance admitted that the count does not include yet: those
- * whose counts were not known to be written when the read started. The shared count
- * is read from the closest Redis replica, in the background at most every
- * `ENKRYPT_CALL_RATE_REFRESH_MS`, so a decision never waits for Redis and never crosses the
- * Atlantic. The estimate trails: other instances' calls appear once their recorder wrote them,
- * usually within a write's round trip, and the next read picked that up. A new minute starts from
- * this instance's calls alone. A write of this instance that the replica does not show yet is missed until the next
- * read, and one in flight during the read may be counted twice. A failed read keeps the last
- * count, so a Redis outage never stops calls.
+ * The estimate of the current minute's calls is the calls other instances made in that minute, as
+ * far as known, plus the calls this instance admitted. Other instances' calls are the shared count
+ * of the minute, which the call recorders write, less this instance's calls it is known to
+ * include. Two sources give it, and the larger estimate wins, since counts only grow within a
+ * minute:
+ *
+ * - Each write of this instance returns the primary's count right after it, which includes all
+ *   writes so far and this instance's calls up to that write.
+ * - The count is read from the closest Redis replica, in the background at most every
+ *   `ENKRYPT_CALL_RATE_REFRESH_MS`, so an instance that makes few calls still learns of the others.
+ *   The calls of this instance whose counts were known to be written when the read returned are
+ *   taken out. A replica that trails the primary only gives a lower estimate, which is discarded.
+ *   A write of this instance still in flight that the read already shows is counted twice, a
+ *   conservative error of at most one batch that lasts until the calls of others exceed it.
+ *
+ * A decision never waits for Redis and never crosses the Atlantic. The estimate trails: other
+ * instances' calls appear once their recorder wrote them and this instance's next write or read
+ * returned. A new minute starts from this instance's calls alone. A failed read or write keeps the
+ * last estimate, so a Redis outage never stops calls. A timed-out write that Redis applied anyway
+ * is counted twice for the rest of the minute.
  */
 export function createEnkryptCallRateLimiter(
   store?: EnkryptCallRateStore,
@@ -166,31 +197,29 @@ export function createEnkryptCallRateLimiter(
   let admitted = 0;
   /** Calls of this instance in `minute` whose counts are known to be written to Redis. */
   let written = 0;
-  let shared: { minute: number; count: number; writtenAtRead: number } | null = null;
+  /** Calls of other instances in `minute`, as far as known. */
+  let others: { minute: number; calls: number } | null = null;
   let lastReadAt = Number.NEGATIVE_INFINITY;
   let reading = false;
   let warnedMinute: number | null = null;
+
+  const learn = (countMinute: number, count: number, ownCalls: number) => {
+    if (countMinute !== minute) return;
+    const calls = Math.max(0, count - ownCalls);
+    if (others?.minute !== minute || calls > others.calls) others = { minute, calls };
+  };
 
   const refresh = (at: number) => {
     if (reading || at - lastReadAt < ENKRYPT_CALL_RATE_REFRESH_MS) return;
     reading = true;
     lastReadAt = at;
     const readMinute = minute;
-    const writtenAtRead = written;
     void Promise.resolve()
       .then(() => {
         const key = enkryptCallsMinuteRedisKey(readMinute);
         return store ? store.get(key) : getRedisClient().then(client => client.get(key));
       })
-      .then(value => {
-        if (readMinute === minute) {
-          shared = {
-            minute: readMinute,
-            count: parseCount(value),
-            writtenAtRead,
-          };
-        }
-      })
+      .then(value => learn(readMinute, parseCount(value), written))
       .catch((error: unknown) => {
         const timedOut =
           (error instanceof DOMException || error instanceof Error) &&
@@ -217,8 +246,7 @@ export function createEnkryptCallRateLimiter(
         lastReadAt = Number.NEGATIVE_INFINITY;
       }
       refresh(at);
-      const counted =
-        shared?.minute === minute ? shared.count + admitted - shared.writtenAtRead : admitted;
+      const counted = admitted + (others?.minute === minute ? others.calls : 0);
       if (counted >= callsPerMinute) {
         if (warnedMinute !== minute) {
           warnedMinute = minute;
@@ -232,8 +260,10 @@ export function createEnkryptCallRateLimiter(
       admitted += 1;
       return true;
     },
-    recorded(callsByMinute) {
+    recorded(callsByMinute, countsByMinute) {
       written += callsByMinute.get(minute) ?? 0;
+      const count = countsByMinute.get(minute);
+      if (count !== undefined) learn(minute, count, written);
     },
   };
 }

@@ -54,15 +54,9 @@ import type * as UnavailableModelsModule from '@kilocode/web-shared/lib/ai-gatew
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getVercelOnlyCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models';
 import type * as CustomPricingConfigModule from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
-import {
-  getCustomPricingConfig,
-  resolveCustomPricingAliases,
-} from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import type * as PreferredProviderOrderConfigModule from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
-import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
-import type { CustomPricing } from '@kilocode/db/schema-types';
 import type * as LatestAliasTargetsModule from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 
@@ -82,7 +76,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   ...jest.requireActual<typeof CustomPricingConfigModule>(
     '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config'
   ),
-  getCustomPricingConfig: jest.fn(() => Promise.resolve({ models: [] })),
+  getCustomPricingConfig: jest.fn(() => Promise.resolve({ free_models: [] })),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config', () => ({
@@ -682,28 +676,6 @@ describe('alias pricing', () => {
   const firstRoutePricing = { prompt: '0.000002', completion: '0.000004' };
   const preferredRoutePricing = { prompt: '0.0000005', completion: '0.0000015' };
 
-  function customPricing(
-    model: string,
-    prompt_per_million: number,
-    overrides: Partial<CustomPricing> = {}
-  ): CustomPricing {
-    return {
-      model,
-      pricing: [
-        {
-          start_context_length: 0,
-          pricing: {
-            prompt_per_million,
-            completion_per_million: prompt_per_million * 2,
-            input_cache_read_per_million: null,
-            input_cache_write_per_million: null,
-          },
-        },
-      ],
-      ...overrides,
-    };
-  }
-
   async function getCatalog(catalog: OpenRouterCatalogModel[] = [alias, target]) {
     global.fetch = jest.fn(() =>
       Promise.resolve(createMockResponse({ jsonData: cataloguePayload(catalog) }))
@@ -729,13 +701,6 @@ describe('alias pricing', () => {
     },
   };
 
-  /** Serves the stored entries as getCustomPricingConfig does, with aliases resolved. */
-  function mockStoredCustomPricing(...models: CustomPricing[]) {
-    jest
-      .mocked(getCustomPricingConfig)
-      .mockResolvedValue(resolveCustomPricingAliases({ models }, aliasMetadata));
-  }
-
   beforeEach(() => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue(aliasMetadata);
     // The rule matches the target id but not the alias id.
@@ -750,7 +715,6 @@ describe('alias pricing', () => {
     jest
       .mocked(getPreferredProviderOrderConfig)
       .mockResolvedValue(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG);
-    jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG);
   });
 
   it("shows the target's preferred route price on the alias and keeps the alias identity", async () => {
@@ -789,40 +753,6 @@ describe('alias pricing', () => {
     expect(model(alias.id)?.description).toBe(
       `${alias.description}\n\nThis alias currently points to ${target.name} (\`${target.id}\`). It will switch to \`vendor/family-0202\` in approximately 3 hours.`
     );
-  });
-
-  it("shows the target's custom price on the alias without the target's discount label", async () => {
-    mockStoredCustomPricing(customPricing(target.id, 0.25, { discountPercentage: 50 }));
-
-    const model = await getCatalog();
-
-    expect(model(target.id)?.name).toBe(`${target.name} (50% off)`);
-    expect(model(alias.id)?.name).toBe(alias.name);
-    expect(model(alias.id)?.pricing).toEqual(model(target.id)?.pricing);
-    expect(model(alias.id)?.pricing).toMatchObject({
-      prompt: '0.000000250000',
-      completion: '0.000000500000',
-    });
-  });
-
-  it("applies the target's custom price to an alias whose target is not listed", async () => {
-    mockStoredCustomPricing(customPricing(target.id, 0.25, { discountPercentage: 50 }));
-
-    const model = await getCatalog([alias]);
-
-    expect(model(alias.id)?.name).toBe(alias.name);
-    expect(model(alias.id)?.pricing).toMatchObject({
-      prompt: '0.000000250000',
-      completion: '0.000000500000',
-    });
-  });
-
-  it("shows the target's route price when the target's custom price is fallback-only", async () => {
-    mockStoredCustomPricing(customPricing(target.id, 0.75, { fallbackOnly: true }));
-
-    const model = await getCatalog();
-
-    expect(model(alias.id)?.pricing).toEqual(preferredRoutePricing);
   });
 
   it('keeps the alias price when the target is not in the upstream catalog', async () => {

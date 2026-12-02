@@ -5,6 +5,7 @@ import {
   createCloudAgentNextClient,
   createCloudAgentNextClientForModel,
   rethrowCloudAgentError,
+  rethrowCloudAgentInterruptError,
   type GetSessionOutput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
@@ -902,7 +903,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
       const authToken = await createCloudAgentControlToken(ctx.user, ctx.headersList);
       const client = createCloudAgentNextClient(authToken);
 
-      return await client.interruptSession(input.sessionId);
+      return client.interruptSession(input.sessionId).catch(rethrowCloudAgentInterruptError);
     }),
 
   /**

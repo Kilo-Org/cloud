@@ -2,6 +2,7 @@ import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type * as SandboxPlacementModule from './sandbox-placement.js';
 import type * as SessionIdentityModule from './session-identity.js';
 import { TRPCError } from '@trpc/server';
+import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import {
   getSandboxAllocation,
   getSandboxAllocationRequest,
@@ -967,6 +968,46 @@ describe('prepareSession endpoint', () => {
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
     expect(doStub.admitSubmittedMessage).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['repository_not_installed', 400],
+    ['database_not_configured', 503],
+    ['rpc_error', 503],
+    ['installation_login_repair_incomplete', 503],
+  ] as const)(
+    'rejects unpinned webhook preparation on %s before registration',
+    async (reason, status) => {
+      const doStub = createMockDOStub();
+      const authorize = vi.fn();
+      if (reason === 'rpc_error') {
+        authorize.mockRejectedValue(new Error('authorizeCloudAgentGitHubRepo failed'));
+      } else {
+        authorize.mockResolvedValue({ success: false, reason });
+      }
+      const caller = appRouter.createCaller(
+        createInternalApiContext({ doStub, getTokenForRepo: authorize })
+      );
+
+      const result = await caller
+        .prepareSession({
+          prompt: 'Run the webhook task',
+          mode: 'code',
+          model: 'claude-3',
+          githubRepo: 'acme/repo',
+          autoInitiate: true,
+          createdOnPlatform: 'webhook',
+        })
+        .catch((error: unknown) => error);
+      if (!(result instanceof TRPCError)) throw new Error('Expected prepareSession to reject');
+      expect(getHTTPStatusCodeFromError(result)).toBe(status);
+      expect(result.message).toBe(`GitHub repository authorization failed (${reason})`);
+
+      expect(createCliSessionMock).not.toHaveBeenCalled();
+      expect(selectControlPlaneSandboxMock).not.toHaveBeenCalled();
+      expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+      expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+    }
+  );
 
   it('registers GitLab repository metadata without caller gitToken', async () => {
     const doStub = createMockDOStub();

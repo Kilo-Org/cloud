@@ -174,7 +174,10 @@ function setOrganizationMemberAuth(eligibleProviderRoutes: ReadonlySet<string>) 
 function storeKeys(...keys: Pick<ByokKeyState, 'providerId' | 'isEnabled'>[]) {
   mockedGetStoredByokKeys.mockResolvedValue({
     keys: keys.map(key => ({ ...key, serveCatalogModels: false })),
-    decrypt: async providerId => ({ providerId, decryptedAPIKey: `sk-${providerId}` }),
+    decrypt: async providerId => ({
+      kind: 'decrypted',
+      credential: { providerId, decryptedAPIKey: `sk-${providerId}` },
+    }),
   });
 }
 
@@ -537,6 +540,21 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     } finally {
       await deleteCustomLlmForTest('acme/transcribe-custom-model');
     }
+  });
+
+  it('fails with a retryable 503 instead of using Kilo’s account when the OpenRouter key cannot be decrypted', async () => {
+    setUserAuth();
+    mockedGetStoredByokKeys.mockResolvedValue({
+      keys: [{ providerId: 'openrouter', isEnabled: true, serveCatalogModels: false }],
+      decrypt: async () => ({ kind: 'unreadable' }),
+    });
+
+    const response = await transcribe();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('30');
+    expect(await response.json()).toMatchObject({ error_type: 'temporarily_unavailable' });
+    expect(mockedFetch).not.toHaveBeenCalled();
   });
 
   it('proxies transcription requests to OpenRouter', async () => {

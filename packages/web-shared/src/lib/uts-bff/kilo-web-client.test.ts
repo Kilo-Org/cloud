@@ -76,6 +76,36 @@ it('refuses the chat target where the environment table names no Kilo Chat origi
   expect(fetchImpl).not.toHaveBeenCalled();
 });
 
+describe.each(['session-ingest:sessions.read', 'session-ingest:sessions.share'] as const)(
+  'Session Ingest target %s',
+  scope => {
+    it.each([
+      ['production', 'https://ingest.kilosessions.ai'],
+      ['development', 'http://localhost:8821'],
+    ] as const)('mints only for the canonical %s resource', async (environment, origin) => {
+      const fetchImpl = jest.fn(async (_url: string, init: RequestInit) => {
+        const form = init.body;
+        if (!(form instanceof URLSearchParams)) throw new Error('Expected a form body');
+        expect(form.get('scope')).toBe(scope);
+        expect(form.get('resource')).toBe(origin);
+        expect(form.has('org')).toBe(false);
+        return answer(scope);
+      });
+      await expect(
+        clientWith(environment, fetchImpl).mintAccountToken(HANDLE, { scope })
+      ).resolves.toEqual({ kind: 'ok', value: 'minted-token' });
+    });
+
+    it('refuses before calling the issuer where no resource is registered', async () => {
+      const fetchImpl = jest.fn();
+      await expect(
+        clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
+      ).resolves.toMatchObject({ kind: 'failed', error: 'invalid_target' });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+  }
+);
+
 it.each([
   ['production', 'https://user-data-export.kilosessions.ai'],
   ['development', 'http://localhost:8818'],
@@ -105,12 +135,17 @@ it('refuses the export-download target where the origin is not registered', asyn
 });
 
 it.each([
-  ['production', 'https://cloud-agent-next.kilosessions.ai'],
-  ['development', 'http://localhost:8794'],
+  ['production', 'https://cloud-agent-next.kilosessions.ai', 'cloud-agent-next:sessions.read'],
+  ['development', 'http://localhost:8794', 'cloud-agent-next:sessions.read'],
+  [
+    'production',
+    'https://cloud-agent-next.kilosessions.ai',
+    'cloud-agent-next:worktrees.delete-sole-session',
+  ],
+  ['development', 'http://localhost:8794', 'cloud-agent-next:worktrees.delete-sole-session'],
 ] as const)(
-  'names only the personal Cloud Agent read scope and canonical %s resource',
-  async (environment, resource) => {
-    const scope = 'cloud-agent-next:sessions.read';
+  'mints against the canonical Cloud Agent %s resource %s for %s',
+  async (environment, resource, scope) => {
     const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
       expect(body).toBeInstanceOf(URLSearchParams);
       if (body instanceof URLSearchParams) {
@@ -129,12 +164,13 @@ it.each([
   }
 );
 
-it('does not mint a Cloud Agent read token without a canonical resource', async () => {
+it.each([
+  'cloud-agent-next:sessions.read',
+  'cloud-agent-next:worktrees.delete-sole-session',
+] as const)('does not mint %s without a canonical Cloud Agent resource', async scope => {
   const fetchImpl = jest.fn();
   await expect(
-    clientWith('staging', fetchImpl).mintAccountToken(HANDLE, {
-      scope: 'cloud-agent-next:sessions.read',
-    })
+    clientWith('staging', fetchImpl).mintAccountToken(HANDLE, { scope })
   ).resolves.toMatchObject({ kind: 'failed', reason: 'refused', error: 'invalid_target' });
   expect(fetchImpl).not.toHaveBeenCalled();
 });

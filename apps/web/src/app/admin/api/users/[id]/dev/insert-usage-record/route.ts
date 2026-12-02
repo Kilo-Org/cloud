@@ -1,3 +1,4 @@
+import { RoutingUsageMetadataSchema } from '@kilocode/usage-contracts';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
@@ -77,6 +78,7 @@ export const POST = auditedAdminRoute(
     };
 
     const metadataFields: UsageMetaData = {
+      ...RoutingUsageMetadataSchema.parse({}),
       id,
       message_id: id,
       created_at,

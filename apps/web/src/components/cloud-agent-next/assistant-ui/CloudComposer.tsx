@@ -89,6 +89,7 @@ type CloudComposerProps = {
   onNewChat?: () => boolean;
   onStop?: () => void;
   canInterrupt?: boolean;
+  canRetryStop?: boolean;
   disabled?: boolean;
   textareaDisabled?: boolean;
   toolbarDisabled?: boolean;
@@ -164,6 +165,7 @@ export function CloudComposer({
   onNewChat,
   onStop,
   canInterrupt = false,
+  canRetryStop = false,
   disabled = false,
   textareaDisabled = disabled,
   toolbarDisabled = disabled,
@@ -971,7 +973,7 @@ export function CloudComposer({
               <Paperclip className="h-4 w-4" />
             </UIButton>
           )}
-          {(isStreaming || isPreparing) && (
+          {(isStreaming || isPreparing || canRetryStop) && (
             <UIButton
               type="button"
               variant="destructive"

@@ -904,7 +904,7 @@ packages/web-shared/src/lib/user/server.kilo-api-bearer.test.ts	20fecce9255a0b5f
 packages/web-shared/src/lib/user/server.ts	def71a7021ecf4f2211c8aa69498638e903ddec01a75aa72bc07a4f12dbbf5f6	none
 packages/web-shared/src/lib/uts-bff/browser-session.test.ts	e1bb7dbbf21c517e404cb2030c3898e15362b3742639bedfb6ff0992b496cdd8	none
 packages/web-shared/src/lib/uts-bff/browser-session.ts	f400986a81067e92d7595df9ce94deb4d11801772669ebf3c69b3e1238d50962	none
-packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	3e5addbf097322b64531e3c864c53118b76fb2d5b65d5de42ba8c8a22432845b	none
+packages/web-shared/src/lib/uts-bff/kilo-web-client.ts	4dcadaed70f9dc98c876353a6ef31cba06f68dfaaddc6a30e130b433ddde4e56	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.test.ts	f6bb17ae75e9f2ac91a4a39998667106eb34d210d49dbd15a5964068e90550c2	none
 packages/web-shared/src/lib/uts-bff/kilo-web-key.ts	ab5b9fe8f82d8cfb57e1db34f3768e9e64d70ebaf944e74ed96e552059eeb46e	none
 packages/web-shared/src/routers/organizations/utils.test.ts	2785d575d421db24b8338e96f557cb8e6d1fb1b35b6dafc0990db302ea613d5b	none

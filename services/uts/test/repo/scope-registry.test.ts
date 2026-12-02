@@ -317,6 +317,13 @@ describe('the UTS scope registry', () => {
     ['cloud-agent-next:sessions.terminal', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.preview', ['kilo-web'], true, 600, false],
     ['cloud-agent-next:sessions.delete', ['kilo-web'], true, 600, false],
+    [
+      'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+      ['kilo-web'],
+      true,
+      600,
+      false,
+    ],
     ['cloud-agent-next:pending-interactions.read', ['kilo-web'], true, 600, false],
     ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile'], true, 600, false],
     ['kilo-api:cloud-agent.sessions.write', ['kilo-extension'], true, 600, false],
@@ -609,6 +616,7 @@ describe('Wave 1 resource and grant closure', () => {
   const workerGrantScopes = {
     'cloud-agent-next': [
       'cloud-agent-next:allocation-offers.read',
+      'cloud-agent-next:hosted-workspace-sessions.delete-personal',
       'cloud-agent-next:pending-interactions.read',
       'cloud-agent-next:sessions.delete',
       'cloud-agent-next:sessions.preview',

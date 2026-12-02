@@ -39,6 +39,11 @@ import {
   type CloudAgentSessionRunStatus,
 } from '@kilocode/db/schema';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
+import {
+  deleteScopedHostedWorkspaceSession,
+  deleteScopedSession,
+  hostedWorkspaceSessionDeleteOperationKey,
+} from '@/lib/cloud-agent-next/scoped-personal-delete';
 import { deleteScopedSoleWorktree } from '@/lib/cloud-agent-next/scoped-sole-worktree-delete';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { sessionIngestUserCredential } from '@/lib/auth/interactive-session-ingest';
@@ -2957,18 +2962,34 @@ export const cliSessionsV2Router = createTRPCRouter({
       session.parent_session_id === null
         ? session.cloud_agent_session_id
         : null;
-    if (hostedCloudSessionId !== null) {
-      const authToken = (
-        await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-          headers: ctx.headersList,
-          organizationId: session.organization_id ?? undefined,
-          tokenSource: 'cloud-agent',
-        })
-      ).token;
-      const client = createCloudAgentNextClient(authToken);
+    const worktreeId = session.cloud_agent_worktree_id;
+    if (hostedCloudSessionId !== null && worktreeId !== null) {
+      const scopedPersonalDelete =
+        process.env.CLOUD_AGENT_HOSTED_WORKSPACE_DELETE_TOKEN_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true &&
+        session.organization_id === null;
       try {
+        if (scopedPersonalDelete) {
+          // Exactly one personal hosted session: mint its own grant and never fall back to the
+          // legacy control token after this selection.
+          const result = await deleteScopedHostedWorkspaceSession(ctx, {
+            workspaceId: cloudAgentWorktreeIdSchema.parse(worktreeId),
+            sessionId: hostedCloudSessionId,
+            operationKey:
+              input.operationKey ?? hostedWorkspaceSessionDeleteOperationKey(session_id),
+          });
+          return { success: true, session_id, cleanup: result.cleanup };
+        }
+        const authToken = (
+          await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+            headers: ctx.headersList,
+            organizationId: session.organization_id ?? undefined,
+            tokenSource: 'cloud-agent',
+          })
+        ).token;
+        const client = createCloudAgentNextClient(authToken);
         const result = await client.deleteHostedWorkspaceSession({
-          workspaceId: cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id),
+          workspaceId: cloudAgentWorktreeIdSchema.parse(worktreeId),
           sessionId: hostedCloudSessionId,
           operationKey: input.operationKey ?? randomUUID(),
         });
@@ -3013,18 +3034,32 @@ export const cliSessionsV2Router = createTRPCRouter({
       session.cloud_agent_session_id &&
       SESSION_ID_RE.test(session.cloud_agent_session_id)
     ) {
-      const authToken = (
-        await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
-          headers: ctx.headersList,
-          organizationId: session.organization_id ?? undefined,
-          tokenSource: 'cloud-agent',
-        })
-      ).token;
-      const client = createCloudAgentNextClient(authToken);
+      const cloudAgentSessionId = session.cloud_agent_session_id;
+      const scopedPersonalDelete =
+        process.env.CLOUD_AGENT_SESSION_DELETE_TOKEN_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true &&
+        session.organization_id === null;
       try {
-        const result = await client.deleteSession(session.cloud_agent_session_id);
-        if (!result.success) {
-          throw new Error('Cloud-agent session deletion was not confirmed');
+        if (scopedPersonalDelete) {
+          // Exact owner, exact Cloud/Kilo identity: the Worker refuses organization lineage and
+          // fences the owned subtree before any runtime teardown. There is no legacy fallback.
+          const result = await deleteScopedSession(ctx, { sessionId: cloudAgentSessionId });
+          if (!result.success) {
+            throw new Error('Cloud-agent session deletion was not confirmed');
+          }
+        } else {
+          const authToken = (
+            await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+              headers: ctx.headersList,
+              organizationId: session.organization_id ?? undefined,
+              tokenSource: 'cloud-agent',
+            })
+          ).token;
+          const client = createCloudAgentNextClient(authToken);
+          const result = await client.deleteSession(cloudAgentSessionId);
+          if (!result.success) {
+            throw new Error('Cloud-agent session deletion was not confirmed');
+          }
         }
       } catch (err) {
         if (isSessionConflictError(err)) {

@@ -59,11 +59,13 @@ import {
   type RetireCloudAgentWorktreeIfSoleMemberParams,
   deleteSessionForCloudAgentSchema,
   deleteHostedWorkspaceSessionSchema,
+  deletePersonalSessionTreeForCloudAgentSchema,
   assertHostedWorkspaceSessionDeletableSchema,
   type AssertHostedWorkspaceSessionDeletableParams,
   type AssertHostedWorkspaceSessionDeletableResult,
   type DeleteHostedWorkspaceSessionParams,
   type DeleteHostedWorkspaceSessionResult,
+  type DeletePersonalSessionTreeForCloudAgentParams,
   decodeCloudAgentRootSessionsCursor,
   decodeCloudAgentWorkspacesCursor,
   encodeCloudAgentRootSessionsCursor,
@@ -135,7 +137,9 @@ import {
 import {
   assertHostedWorkspaceSessionDeletable as checkHostedWorkspaceSessionDeletable,
   deleteHostedWorkspaceSessionRows,
+  deletePersonalSessionTreeRows,
   HostedWorkspaceSessionDeleteError,
+  type PersonalSessionTreeDeleteResult,
 } from './services/hosted-workspace-session';
 import { clearSessionLocalState } from './services/session-local-state';
 import { setCloudAgentSessionVersion } from './services/cloud-agent-session-version';
@@ -1645,6 +1649,58 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
         errors: cacheErrors,
       });
     }
+  }
+
+  /**
+   * RPC method: delete one exact personal session and its owned subtree.
+   *
+   * This is the server-derived personal Cloud Agent delete. The row lock covers
+   * the whole tree, an organization row refuses unchanged, and a workspace
+   * root's final-root invariant is checked in the same transaction. Ingest
+   * storage and caches are cleared after the commit.
+   */
+  async deletePersonalSessionTreeForCloudAgent(
+    params: DeletePersonalSessionTreeForCloudAgentParams
+  ): Promise<{ deletedSessionIds: string[] }> {
+    this.#authorize();
+    const parsed = deletePersonalSessionTreeForCloudAgentSchema.parse(params);
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    let outcome: PersonalSessionTreeDeleteResult;
+    try {
+      outcome = await deletePersonalSessionTreeRows(db, parsed);
+    } catch (error) {
+      if (error instanceof HostedWorkspaceSessionDeleteError) throw new Error(error.code);
+      throw error;
+    }
+
+    if (outcome.rows.length > 0) {
+      const deletedAt = new Date().toISOString();
+      for (const row of outcome.rows) {
+        notifyUserSessionEvent(
+          this.env,
+          parsed.kiloUserId,
+          {
+            type: 'session.deleted',
+            data: {
+              source: 'v2',
+              sessionId: row.session_id,
+              parentSessionId: row.parent_session_id,
+              organizationId: row.organization_id,
+              gitUrl: row.git_url,
+              gitBranch: row.git_branch,
+              createdOnPlatform: row.created_on_platform,
+              deletedAt,
+            },
+          },
+          this.ctx
+        );
+      }
+    }
+
+    for (const sessionId of outcome.deletedSessionIds) {
+      await clearSessionLocalState(this.env, parsed.kiloUserId, sessionId);
+    }
+    return { deletedSessionIds: outcome.deletedSessionIds };
   }
 
   /**

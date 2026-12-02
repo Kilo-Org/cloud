@@ -239,6 +239,12 @@ describe('UTS session-reader admission', () => {
         scoped: c.get('utsSessionReaderUserId'),
         organization: c.get('utsSessionReaderOrganizationId'),
         worktreeDeleteUserId: c.get('utsSoleWorktreeDeleteUserId'),
+        ...(c.get('utsSessionDeleteUserId') === undefined
+          ? {}
+          : { sessionDeleteUserId: c.get('utsSessionDeleteUserId') }),
+        ...(c.get('utsHostedWorkspaceDeleteUserId') === undefined
+          ? {}
+          : { hostedWorkspaceDeleteUserId: c.get('utsHostedWorkspaceDeleteUserId') }),
         userId: c.get('userId'),
         hasToken: c.get('authToken') !== undefined,
       })

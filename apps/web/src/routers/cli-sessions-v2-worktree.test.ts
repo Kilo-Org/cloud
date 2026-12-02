@@ -49,6 +49,23 @@ const mockHostedRuntimeDelete = jest.fn<
   }>
 >();
 const mockWorktreeDelete = jest.fn<(input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>>();
+const mockDeleteScopedHostedWorkspaceSession = jest.fn<
+  (
+    ctx: TRPCContext,
+    input: { workspaceId: string; sessionId: string; operationKey: string }
+  ) => Promise<{
+    success: true;
+    workspaceId: string;
+    sessionId: string;
+    cleanup: 'complete' | 'pending';
+  }>
+>();
+const mockDeleteScopedSession = jest.fn<
+  (ctx: TRPCContext, input: { sessionId: string }) => Promise<{ success: boolean }>
+>();
+const mockHostedDeleteOperationKey = jest.fn<
+  (sessionId: string) => string
+>(() => '00000000-0000-4000-8000-000000000000');
 const mockDeleteScopedSoleWorktree =
   jest.fn<(ctx: TRPCContext, input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>>();
 const mockGetRuntimeSession = jest.fn<(sessionId: string) => Promise<Record<string, unknown>>>();
@@ -87,6 +104,11 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
 
 jest.mock('@/lib/cloud-agent-next/scoped-sole-worktree-delete', () => ({
   deleteScopedSoleWorktree: mockDeleteScopedSoleWorktree,
+}));
+jest.mock('@/lib/cloud-agent-next/scoped-personal-delete', () => ({
+  deleteScopedHostedWorkspaceSession: mockDeleteScopedHostedWorkspaceSession,
+  deleteScopedSession: mockDeleteScopedSession,
+  hostedWorkspaceSessionDeleteOperationKey: mockHostedDeleteOperationKey,
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
@@ -280,6 +302,8 @@ beforeEach(async () => {
     sessionId: WORKSPACE_ID,
     cleanup: 'complete',
   });
+  mockDeleteScopedHostedWorkspaceSession.mockReset();
+  mockDeleteScopedSession.mockReset();
   mockWorktreeDelete
     .mockReset()
     .mockResolvedValue({ success: true, deletedSessionIds: [SESSION_ID], cleanup: 'complete' });
@@ -545,6 +569,97 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
     expect(mockRuntimeDelete).not.toHaveBeenCalled();
   });
 
+  describe('guarded personal hosted workspace deletion', () => {
+    const flag = 'CLOUD_AGENT_HOSTED_WORKSPACE_DELETE_TOKEN_ISSUER';
+
+    afterEach(() => {
+      delete process.env[flag];
+    });
+
+    it('uses the scoped session only for a personal browser session and never falls back', async () => {
+      process.env[flag] = 'uts';
+      const scoped = { user, scopedUtsBrowserSession: true as const };
+      mockDeleteScopedHostedWorkspaceSession.mockResolvedValueOnce({
+        success: true,
+        workspaceId: WORKTREE_ID,
+        sessionId: WORKSPACE_ID,
+        cleanup: 'pending',
+      });
+
+      await expect(createCaller(scoped).delete({ session_id: SESSION_ID })).resolves.toEqual({
+        success: true,
+        session_id: SESSION_ID,
+        cleanup: 'pending',
+      });
+
+      expect(mockDeleteScopedHostedWorkspaceSession).toHaveBeenCalledWith(scoped, {
+        workspaceId: WORKTREE_ID,
+        sessionId: WORKSPACE_ID,
+        operationKey: '00000000-0000-4000-8000-000000000000',
+      });
+      expect(mockHostedDeleteOperationKey).toHaveBeenCalledWith(SESSION_ID);
+      expect(mockGenerateCloudAgentToken).not.toHaveBeenCalled();
+      expect(mockHostedRuntimeDelete).not.toHaveBeenCalled();
+      expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+    });
+
+    it('forwards a caller operation key unchanged', async () => {
+      process.env[flag] = 'uts';
+      const scoped = { user, scopedUtsBrowserSession: true as const };
+      mockDeleteScopedHostedWorkspaceSession.mockResolvedValueOnce({
+        success: true,
+        workspaceId: WORKTREE_ID,
+        sessionId: WORKSPACE_ID,
+        cleanup: 'complete',
+      });
+
+      await createCaller(scoped).delete({ session_id: SESSION_ID, operationKey: UUID });
+
+      expect(mockDeleteScopedHostedWorkspaceSession).toHaveBeenCalledWith(scoped, {
+        workspaceId: WORKTREE_ID,
+        sessionId: WORKSPACE_ID,
+        operationKey: UUID,
+      });
+      expect(mockHostedDeleteOperationKey).not.toHaveBeenCalled();
+    });
+
+    it('keeps the legacy control token when the flag is unset', async () => {
+      delete process.env[flag];
+      await createCaller({ user, scopedUtsBrowserSession: true as const }).delete({
+        session_id: SESSION_ID,
+      });
+
+      expect(mockDeleteScopedHostedWorkspaceSession).not.toHaveBeenCalled();
+      expect(mockHostedRuntimeDelete).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the legacy control token for a non-scoped browser context', async () => {
+      process.env[flag] = 'uts';
+      await createCaller({ user }).delete({ session_id: SESSION_ID });
+
+      expect(mockDeleteScopedHostedWorkspaceSession).not.toHaveBeenCalled();
+      expect(mockHostedRuntimeDelete).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps an organization session on the legacy control token', async () => {
+      process.env[flag] = 'uts';
+      await db
+        .update(cli_sessions_v2)
+        .set({ organization_id: ORGANIZATION_ID })
+        .where(eq(cli_sessions_v2.session_id, SESSION_ID));
+      const scoped = { user, scopedUtsBrowserSession: true as const };
+
+      await createCaller(scoped).delete({ session_id: SESSION_ID });
+
+      expect(mockDeleteScopedHostedWorkspaceSession).not.toHaveBeenCalled();
+      expect(mockHostedRuntimeDelete).toHaveBeenCalledWith({
+        workspaceId: WORKTREE_ID,
+        sessionId: WORKSPACE_ID,
+        operationKey: expect.any(String),
+      });
+    });
+  });
+
   describe('legacy runtime deletion', () => {
     async function readLegacySession() {
       const [session] = await db
@@ -601,6 +716,50 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
       expect(mockRuntimeDelete).toHaveBeenCalledWith(WORKSPACE_ID);
       expect(mockDeleteSessionIngest).toHaveBeenCalledWith(SESSION_ID, user.id);
       expect(mockCaptureException).not.toHaveBeenCalled();
+    });
+
+    it('uses the scoped personal session delete only for a personal browser session', async () => {
+      const flag = 'CLOUD_AGENT_SESSION_DELETE_TOKEN_ISSUER';
+      const previous = process.env[flag];
+      try {
+        await makeLegacySession();
+        process.env[flag] = 'uts';
+        const scoped = { user, scopedUtsBrowserSession: true as const };
+        mockDeleteScopedSession.mockResolvedValueOnce({ success: true });
+
+        await expect(createCaller(scoped).delete({ session_id: SESSION_ID })).resolves.toEqual({
+          success: true,
+          session_id: SESSION_ID,
+          cleanup: 'complete',
+        });
+
+        expect(mockDeleteScopedSession).toHaveBeenCalledWith(scoped, { sessionId: WORKSPACE_ID });
+        expect(mockGenerateCloudAgentToken).not.toHaveBeenCalled();
+        expect(mockRuntimeDelete).not.toHaveBeenCalled();
+        expect(mockDeleteSessionIngest).toHaveBeenCalledWith(SESSION_ID, user.id);
+
+        await db
+          .update(cli_sessions_v2)
+          .set({ organization_id: ORGANIZATION_ID })
+          .where(eq(cli_sessions_v2.session_id, SESSION_ID));
+        await createCaller(scoped).delete({ session_id: SESSION_ID });
+
+        expect(mockDeleteScopedSession).toHaveBeenCalledTimes(1);
+        expect(mockRuntimeDelete).toHaveBeenCalledWith(WORKSPACE_ID);
+      } finally {
+        if (previous === undefined) delete process.env[flag];
+        else process.env[flag] = previous;
+      }
+    });
+
+    it('keeps the legacy control token when the personal session-delete flag is unset', async () => {
+      await makeLegacySession();
+      await createCaller({ user, scopedUtsBrowserSession: true as const }).delete({
+        session_id: SESSION_ID,
+      });
+
+      expect(mockDeleteScopedSession).not.toHaveBeenCalled();
+      expect(mockRuntimeDelete).toHaveBeenCalledWith(WORKSPACE_ID);
     });
 
     it('reports complete cleanup after a typed runtime NOT_FOUND', async () => {

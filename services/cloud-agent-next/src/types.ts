@@ -513,6 +513,13 @@ export type Env = {
   /** Opts only GET /trpc/getSandboxSelectionOptions into the organization-scoped offers read. */
   UTS_ALLOCATION_OFFERS_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
+  /** Opts only POST /trpc/deleteSession into the personal-only Cloud Agent session delete. */
+  UTS_SESSION_DELETE_ACCEPT?: string;
+  /**
+   * Opts only POST /trpc/deleteHostedWorkspaceSession into the personal-only hosted workspace
+   * session delete. Each needs `USER_BEARER_ACCEPT=legacy-and-uts` and its Web mint selector.
+   */
+  UTS_HOSTED_WORKSPACE_DELETE_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /**
    * Where every runtime secret read goes outside production: `secrets-store` (the bindings below)
@@ -728,6 +735,8 @@ export type TRPCContext = {
   /** The organization that scope names; `null` never reaches this procedure. */
   utsAllocationOffersOrganizationId?: string;
   utsSoleWorktreeDeleteUserId?: string;
+  utsSessionDeleteUserId?: string;
+  utsHostedWorkspaceDeleteUserId?: string;
   env: Env;
   /**
    * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`

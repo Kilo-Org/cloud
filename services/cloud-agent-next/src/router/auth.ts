@@ -41,7 +41,12 @@ export const publicProcedure = t.procedure.use(opts => {
   return opts.next();
 });
 
-type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions' | 'deleteWorktree';
+type UtsCustomerPath =
+  | 'getPreparationAttempts'
+  | 'getSandboxSelectionOptions'
+  | 'deleteWorktree'
+  | 'deleteSession'
+  | 'deleteHostedWorkspaceSession';
 
 function utsIdentityFor(path: string, customerPath?: string): boolean {
   return customerPath === path || kiloApiWriteSessionKey(path) !== undefined;
@@ -55,16 +60,27 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
         message: 'Cloud Agent authority only permits preparation',
       });
     }
-    const scopedUserId =
-      path === utsPath
-        ? utsPath === 'deleteWorktree'
-          ? ctx.utsSoleWorktreeDeleteUserId
-          : utsPath === 'getSandboxSelectionOptions'
-            ? ctx.utsAllocationOffersUserId
-            : ctx.utsSessionReaderUserId
-        : utsIdentityFor(path, utsPath)
-          ? ctx.utsSessionReaderUserId
-          : undefined;
+    let scopedUserId: string | undefined;
+    if (path === utsPath) {
+      switch (utsPath) {
+        case 'deleteWorktree':
+          scopedUserId = ctx.utsSoleWorktreeDeleteUserId;
+          break;
+        case 'deleteSession':
+          scopedUserId = ctx.utsSessionDeleteUserId;
+          break;
+        case 'deleteHostedWorkspaceSession':
+          scopedUserId = ctx.utsHostedWorkspaceDeleteUserId;
+          break;
+        case 'getSandboxSelectionOptions':
+          scopedUserId = ctx.utsAllocationOffersUserId;
+          break;
+        default:
+          scopedUserId = ctx.utsSessionReaderUserId;
+      }
+    } else if (utsIdentityFor(path, utsPath)) {
+      scopedUserId = ctx.utsSessionReaderUserId;
+    }
     if (scopedUserId === undefined && (!ctx.userId || !ctx.authToken)) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
@@ -78,6 +94,10 @@ function customerProcedure(utsPath?: UtsCustomerPath) {
 export const protectedProcedure = customerProcedure();
 export const cloudAgentPreparationReadProcedure = customerProcedure('getPreparationAttempts');
 export const cloudAgentSoleWorktreeDeleteProcedure = customerProcedure('deleteWorktree');
+export const cloudAgentPersonalSessionDeleteProcedure = customerProcedure('deleteSession');
+export const cloudAgentHostedWorkspaceDeleteProcedure = customerProcedure(
+  'deleteHostedWorkspaceSession'
+);
 export const cloudAgentAllocationOffersReadProcedure = customerProcedure(
   'getSandboxSelectionOptions'
 );

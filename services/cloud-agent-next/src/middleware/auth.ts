@@ -116,6 +116,18 @@ const soleWorktreeDelete = {
   org: 'forbidden',
 } as const;
 
+const personalSessionDelete = {
+  scope: 'cloud-agent-next:sessions.delete',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
+const personalHostedWorkspaceDelete = {
+  scope: 'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
 /**
  * The read route a verified UTS identity may take today, and the organization the request names.
  * A named organization selects the organization-bound route, so the token's `org` must equal it.
@@ -155,9 +167,32 @@ const soleWorktreeDeleteReaderGate = createUtsUserGate({
   routes: { deleteWorktree: soleWorktreeDelete },
 });
 
+const personalSessionDeleteReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { deleteSession: personalSessionDelete },
+});
+
+const personalHostedWorkspaceDeleteReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { deleteHostedWorkspaceSession: personalHostedWorkspaceDelete },
+});
+
 function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
   return (
     env.UTS_SOLE_WORKTREE_DELETE_ACCEPT === 'true' && env.USER_BEARER_ACCEPT === 'legacy-and-uts'
+  );
+}
+
+function acceptsPersonalSessionDelete(env: HonoContext['Bindings']): boolean {
+  return (
+    env.UTS_SESSION_DELETE_ACCEPT === 'true' && env.USER_BEARER_ACCEPT === 'legacy-and-uts'
+  );
+}
+
+function acceptsPersonalHostedWorkspaceDelete(env: HonoContext['Bindings']): boolean {
+  return (
+    env.UTS_HOSTED_WORKSPACE_DELETE_ACCEPT === 'true' &&
+    env.USER_BEARER_ACCEPT === 'legacy-and-uts'
   );
 }
 
@@ -175,6 +210,12 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   }
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
+  }
+  if (acceptsPersonalSessionDelete(env)) {
+    routes.deleteSession = personalSessionDelete;
+  }
+  if (acceptsPersonalHostedWorkspaceDelete(env)) {
+    routes.deleteHostedWorkspaceSession = personalHostedWorkspaceDelete;
   }
   return createUtsUserGate({ audience: 'cloud-agent-next', routes });
 }
@@ -260,6 +301,16 @@ export const authMiddleware = createMiddleware<HonoContext>(
         pathname === '/trpc/deleteWorktree' &&
         url.search === '' &&
         acceptsSoleWorktreeDelete(c.env);
+      const scopedSessionDelete =
+        c.req.method === 'POST' &&
+        pathname === '/trpc/deleteSession' &&
+        url.search === '' &&
+        acceptsPersonalSessionDelete(c.env);
+      const scopedHostedWorkspaceDelete =
+        c.req.method === 'POST' &&
+        pathname === '/trpc/deleteHostedWorkspaceSession' &&
+        url.search === '' &&
+        acceptsPersonalHostedWorkspaceDelete(c.env);
       const claims =
         family === 'uts' && token !== null && (kiloApiWriteOperation || kiloApiReadOperation)
           ? readRoutingClaims(token)
@@ -294,6 +345,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
         (acceptance === null || acceptance.uts) &&
         (kiloApiRoute !== null ||
           scopedDelete ||
+          scopedSessionDelete ||
+          scopedHostedWorkspaceDelete ||
           (c.req.method === 'GET' &&
             (readRoute !== null || pendingInteractionsReadRoute || offersRead)))
       ) {
@@ -310,27 +363,41 @@ export const authMiddleware = createMiddleware<HonoContext>(
               )
             : scopedDelete
               ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
-              : offersRead
-                ? await allocationOffersReaderGate.decide(
+              : scopedSessionDelete
+                ? await personalSessionDeleteReaderGate.decide(
                     token,
                     env,
-                    'getSandboxSelectionOptions',
+                    'deleteSession',
                     waitUntil
                   )
-                : readRoute !== null
-                  ? await cloudAgentOperationGate.decide(
+                : scopedHostedWorkspaceDelete
+                  ? await personalHostedWorkspaceDeleteReaderGate.decide(
                       token,
                       env,
-                      readRoute.route,
-                      waitUntil,
-                      readRoute.requestOrg
-                    )
-                  : await pendingInteractionsReaderGate.decide(
-                      token,
-                      env,
-                      'getPendingInteractions',
+                      'deleteHostedWorkspaceSession',
                       waitUntil
-                    );
+                    )
+                  : offersRead
+                    ? await allocationOffersReaderGate.decide(
+                        token,
+                        env,
+                        'getSandboxSelectionOptions',
+                        waitUntil
+                      )
+                    : readRoute !== null
+                      ? await cloudAgentOperationGate.decide(
+                          token,
+                          env,
+                          readRoute.route,
+                          waitUntil,
+                          readRoute.requestOrg
+                        )
+                      : await pendingInteractionsReaderGate.decide(
+                          token,
+                          env,
+                          'getPendingInteractions',
+                          waitUntil
+                        );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })
@@ -360,6 +427,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
             c.set('utsAllocationOffersOrganizationId', org);
           } else if (scopedDelete) {
             c.set('utsSoleWorktreeDeleteUserId', userId);
+          } else if (scopedSessionDelete) {
+            c.set('utsSessionDeleteUserId', userId);
+          } else if (scopedHostedWorkspaceDelete) {
+            c.set('utsHostedWorkspaceDeleteUserId', userId);
           } else {
             // The handlers act for this user. The UTS token is never ctx.authToken: it is not a
             // Kilo credential, and code that verifies one must not receive it.

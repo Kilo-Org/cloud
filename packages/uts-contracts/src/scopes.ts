@@ -401,6 +401,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:worktrees.delete-sole-session': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  // Deletes one personal hosted workspace session and its owned descendants. The mint names no
+  // organization, and the Worker refuses an organization session before any teardown.
+  'cloud-agent-next:hosted-workspace-sessions.delete-personal': firstPartyScope(
+    'cloud-agent-next',
+    [BFF],
+    { requiresSession: true }
+  ),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,

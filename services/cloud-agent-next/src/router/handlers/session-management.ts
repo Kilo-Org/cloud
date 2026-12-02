@@ -16,6 +16,7 @@ import {
   cloudAgentManagedProcedure,
   cloudAgentSessionReadProcedure,
   cloudAgentPreparationReadProcedure,
+  cloudAgentPersonalSessionDeleteProcedure,
 } from '../auth.js';
 import {
   sessionIdSchema,
@@ -41,7 +42,9 @@ import { requireCurrentSessionAccess } from '../../session-access.js';
 import { getPgDb } from '../../db/pg.js';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import {
+  PERSONAL_SESSION_TENANT_CONFLICT,
   WORKSPACE_DELETING,
+  WORKSPACE_IDENTITY_CONFLICT,
   WORKSPACE_REQUIRES_ROOT_SESSION,
 } from '@kilocode/session-ingest-contracts';
 import { and, eq } from 'drizzle-orm';
@@ -190,11 +193,61 @@ async function assertHostedRootSessionDeletable(
   }
 }
 
+/**
+ * Atomically erases the exact personal subtree before the runtime teardown. The caller is the
+ * verified personal browser identity; the Worker refuses an organization session, a mismatched
+ * Cloud/Kilo identity, or a mixed-lineage subtree before any destructive step.
+ */
+async function deletePersonalSessionTree(
+  env: TRPCContext['env'],
+  userId: string,
+  sessionId: SessionId,
+  metadata: CloudAgentSessionState
+): Promise<void> {
+  if (
+    metadata.identity.sessionId !== sessionId ||
+    metadata.identity.userId !== userId ||
+    metadata.identity.orgId !== undefined
+  ) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
+  const kiloSessionId = metadata.auth.kiloSessionId;
+  if (!kiloSessionId) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'session_identity_unavailable' });
+  }
+  try {
+    await env.SESSION_INGEST.deletePersonalSessionTreeForCloudAgent({
+      kiloUserId: userId,
+      sessionId: kiloSessionId,
+      cloudAgentSessionId: sessionId,
+    });
+  } catch (error) {
+    const code = deletionErrorCode(error);
+    if (code.includes(PERSONAL_SESSION_TENANT_CONFLICT)) {
+      throw new TRPCError({ code: 'CONFLICT', message: PERSONAL_SESSION_TENANT_CONFLICT });
+    }
+    if (code.includes(WORKSPACE_IDENTITY_CONFLICT)) {
+      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+    }
+    if (code.includes(WORKSPACE_REQUIRES_ROOT_SESSION)) {
+      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_REQUIRES_ROOT_SESSION });
+    }
+    if (code.includes(WORKSPACE_DELETING)) {
+      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_DELETING });
+    }
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'session_deletion_unavailable',
+    });
+  }
+}
+
 async function deleteSessionResources(
   sessionId: SessionId,
   userId: string,
   env: TRPCContext['env'],
-  authorizeExistingSession?: () => Promise<void>
+  authorizeExistingSession?: () => Promise<void>,
+  options: { personalOnly?: boolean } = {}
 ): Promise<{ success: true; message?: string }> {
   logger.setTags({ userId, sessionId });
   logger.info('Starting session deletion');
@@ -210,7 +263,11 @@ async function deleteSessionResources(
 
     await authorizeExistingSession?.();
 
-    if (authorizeExistingSession && metadata.workspace?.worktreeId) {
+    if (options.personalOnly === true) {
+      // The personal arm erases the owned subtree atomically before any runtime teardown; a
+      // mixed lineage or final workspace root refuses here with no destructive effect.
+      await deletePersonalSessionTree(env, userId, sessionId, metadata);
+    } else if (authorizeExistingSession && metadata.workspace?.worktreeId) {
       await assertHostedRootSessionDeletable(env, userId, sessionId, metadata.auth.kiloSessionId);
     }
 
@@ -255,7 +312,7 @@ export function createSessionManagementHandlers() {
      * - Returns success if session doesn't exist (already deleted or never created)
      * - Safe to call multiple times for the same session
      */
-    deleteSession: protectedProcedure
+    deleteSession: cloudAgentPersonalSessionDeleteProcedure
       .input(
         z.object({
           sessionId: sessionIdSchema.describe('Session ID to delete'),
@@ -263,14 +320,22 @@ export function createSessionManagementHandlers() {
       )
       .mutation(async ({ input, ctx }) => {
         const sessionId = input.sessionId as SessionId;
+        const scopedUserId = ctx.utsSessionDeleteUserId;
+        const userId = scopedUserId ?? ctx.userId;
         return withLogTags({ source: 'deleteSession' }, () =>
-          deleteSessionResources(sessionId, ctx.userId, ctx.env, async () => {
-            await requireCurrentSessionAccess({
-              env: ctx.env,
-              kiloUserId: ctx.userId,
-              cloudAgentSessionId: sessionId,
-            });
-          })
+          deleteSessionResources(
+            sessionId,
+            userId,
+            ctx.env,
+            async () => {
+              await requireCurrentSessionAccess({
+                env: ctx.env,
+                kiloUserId: userId,
+                cloudAgentSessionId: sessionId,
+              });
+            },
+            scopedUserId === undefined ? {} : { personalOnly: true }
+          )
         );
       }),
 

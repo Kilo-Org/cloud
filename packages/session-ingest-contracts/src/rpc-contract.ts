@@ -386,6 +386,22 @@ export const deleteSessionForCloudAgentSchema = z.object({
 export type DeleteSessionForCloudAgentParams = z.input<typeof deleteSessionForCloudAgentSchema>;
 
 /**
+ * Deletes one owned personal session and its whole owned subtree for the server-derived personal
+ * Cloud Agent delete. Every erased row must be personal; the whole subtree is locked before any
+ * row is deleted, and an organization row or a workspace deletion in progress refuses unchanged.
+ */
+export const deletePersonalSessionTreeForCloudAgentSchema = z
+  .object({
+    kiloUserId: z.string().min(1),
+    sessionId: sessionIdSchema,
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
+  })
+  .strict();
+export type DeletePersonalSessionTreeForCloudAgentParams = z.input<
+  typeof deletePersonalSessionTreeForCloudAgentSchema
+>;
+
+/**
  * Stable conflict returned when a destructive session delete would remove the
  * last hosted root session of an active workspace. Removing the final root is
  * only allowed through the separate whole-workspace deletion operation.
@@ -393,6 +409,8 @@ export type DeleteSessionForCloudAgentParams = z.input<typeof deleteSessionForCl
 export const WORKSPACE_REQUIRES_ROOT_SESSION = 'workspace_requires_root_session';
 /** Stable conflict returned while a workspace is being destructively deleted. */
 export const WORKSPACE_DELETING = 'workspace_deleting';
+/** Stable conflict returned when a personal delete would erase an organization session. */
+export const PERSONAL_SESSION_TENANT_CONFLICT = 'personal_session_tenant_conflict';
 /** Stable conflict returned when a workspace cannot serve another root session. */
 export const WORKSPACE_UNAVAILABLE = 'workspace_unavailable';
 /** Stable conflict returned when a workspace's derived identity is inconsistent. */
@@ -404,6 +422,9 @@ export const deleteHostedWorkspaceSessionSchema = z
     workspaceId: cloudAgentWorktreeIdSchema,
     sessionId: sessionIdSchema,
     cloudAgentSessionId: cloudAgentSessionIdSchema,
+    // Set only by the server-derived personal delete. The erased subtree must be entirely
+    // personal (no organization row), and the whole subtree is locked before any row is deleted.
+    requirePersonalSubtree: z.boolean().optional(),
   })
   .strict();
 export type DeleteHostedWorkspaceSessionParams = z.input<typeof deleteHostedWorkspaceSessionSchema>;
@@ -1603,6 +1624,9 @@ export type SessionIngestRpcMethods = {
   ) => Promise<{ applied: boolean }>;
   canGenerateTitleForCloudAgent: (params: CanGenerateTitleForCloudAgentParams) => Promise<boolean>;
   deleteSessionForCloudAgent: (params: DeleteSessionForCloudAgentParams) => Promise<void>;
+  deletePersonalSessionTreeForCloudAgent: (
+    params: DeletePersonalSessionTreeForCloudAgentParams
+  ) => Promise<{ deletedSessionIds: string[] }>;
   deleteHostedWorkspaceSession: (
     params: DeleteHostedWorkspaceSessionParams
   ) => Promise<DeleteHostedWorkspaceSessionResult>;

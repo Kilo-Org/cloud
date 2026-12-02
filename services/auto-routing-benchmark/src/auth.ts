@@ -441,17 +441,20 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
       // A failing read keeps the failure for a legacy-shaped bearer; a compact JWS bearer is
       // verified by STS instead of failing before its own check.
       if (attempt.outcome === 'unavailable' && !stsShaped) throw attempt.error;
-      // Both credentials travel in `Authorization`, so a request carries two only as a repeated or
-      // comma-joined header. Answer neither, so no request is decided by the weaker one.
-      if (authorization?.includes(',')) {
-        refusedLog(routeFamily(method, path), 400, 'mixed_credentials');
-        return Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
-      }
-      // A legacy-shaped request keeps the legacy check's own refusal body, without a second read.
-      if (!stsShaped) {
+      // A legacy-shaped request with one credential keeps the legacy check's own refusal body,
+      // without a second read.
+      if (!stsShaped && !authorization?.includes(',')) {
         const refusal = attempt.outcome === 'refused' ? attempt.refusal : undefined;
         return refusal ?? unauthorized(c);
       }
+    }
+    // Both credentials travel in `Authorization`, so a request carries two only as a repeated or
+    // comma-joined header. Answer neither, so no request is decided by the weaker one. The check
+    // is common to both STS modes; in dual mode it runs after the exact legacy comparison had its
+    // chance.
+    if (authorization?.includes(',')) {
+      refusedLog(routeFamily(method, path), 400, 'mixed_credentials');
+      return Response.json({ error: 'invalid_request' }, { status: 400, headers: NO_STORE });
     }
     // Under `legacy-and-sts`, a bearer that is not a compact JWS was answered above.
 

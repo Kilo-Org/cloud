@@ -618,6 +618,19 @@ describe('sts-only', () => {
     expect(response.status).toBe(200);
   });
 
+  it('refuses a repeated Authorization header as two credentials', async () => {
+    const { env, secretReads } = makeEnv(STS_ONLY);
+    const headers = new Headers();
+    for (let index = 0; index < 2; index += 1) {
+      headers.append('authorization', `Bearer ${await token('adminWrite')}`);
+    }
+    const response = await call(testApp(), 'adminWrite', env, headers);
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'invalid_request' });
+    expect(secretReads()).toBe(0);
+    expect(fetches).toEqual([]);
+  });
+
   it('refuses an STS token on an /admin path outside the table', async () => {
     const { env } = makeEnv(STS_ONLY);
     const response = await call(

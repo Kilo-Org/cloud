@@ -477,7 +477,7 @@ describe('requireStaffAuthority', () => {
     const ctx = {
       user: admin,
       credential: 'session' as const,
-      trpcPath: 'organizations.sso.updateSsoDomain',
+      trpcPath: 'organizations.sso.addSsoDomain',
       trpcType: 'mutation',
       adminAdmission: upstream,
     };

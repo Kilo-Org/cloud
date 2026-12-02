@@ -314,6 +314,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
             ) {
               throw error;
             }
+            await chainSave('auth-transition', async () => {
+              if (isRestoreCurrent()) {
+                await restore.store.retireMobileGrant();
+              }
+            });
             ended = true;
           }
           if (!isRestoreCurrent()) {

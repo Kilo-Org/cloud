@@ -20,7 +20,7 @@ export function stsBinding(
         status: 'ok',
         workload,
         environment: 'production',
-        etag: '"test-bundle"',
+        etag: '"test-bundle-fixture"',
         stale: false,
         fetchedAt: '2026-12-02T00:00:00.000Z',
         secrets: Object.fromEntries(

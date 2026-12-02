@@ -60,7 +60,7 @@ function makeEnv(vars: Record<string, string> = {}) {
           status: 'ok',
           workload: 'kilo-chat',
           environment: 'production',
-          etag: '"test-bundle"',
+          etag: '"test-bundle-fixture"',
           stale: false,
           fetchedAt: '2026-12-02T00:00:00.000Z',
           secrets: { INTERNAL_API_SECRET: { value: SECRET, version: 1 } },

@@ -367,14 +367,18 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
     expect(fetches).toEqual([]);
   });
 
-  it('names the local origin and issuer when the deployment names the local STS', async () => {
+  it.each([
+    [undefined, 'http://localhost:8829'],
+    ['http://localhost:13029', 'http://localhost:13029'],
+  ])('publishes the local STS issuer and loopback origin (%j)', async (configured, resource) => {
     const { response } = await get(METADATA_URL, {
       STS_ENVIRONMENT: 'staging',
       STS_ISSUER: 'http://localhost:8825',
+      STS_RESOURCE_ORIGIN: configured,
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
-      resource: 'http://localhost:8801',
+      resource,
       authorization_servers: ['http://localhost:8825'],
     });
   });

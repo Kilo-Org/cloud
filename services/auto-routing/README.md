@@ -45,9 +45,9 @@ Each route takes one scope, and the route also checks the token's workload:
 Every admission writes the `kilo_internal_auth` line with `auth` `sts` and the verified workload
 as `caller`.
 
-Operator steps against these routes need an STS sender: the web admin clients and routing-mode
-API, the gateway's decide calls, and `scripts/decide-replay.ts`, which sends the shared secret
-only to `/health`-style paths now.
+For `pnpm --filter auto-routing replay`, provide `AUTO_ROUTING_DECIDE_STS_TOKEN`: an STS service
+token issued to the `ai-gateway` workload for `auto-routing:decide`. Replay accepts HTTPS targets
+and loopback HTTP. A 401 or 403 stops the run and no report is written.
 
 The decision ID HMAC (`AUTO_ROUTING_DECISION_SECRET`) is separate and unchanged.
 

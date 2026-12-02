@@ -55,8 +55,7 @@ const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://o11y.kiloapps.io',
 };
 
-/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
-const LOCAL_ORIGIN = 'http://localhost:8801';
+const LOCAL_ORIGIN = 'http://localhost:8829';
 
 /** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
@@ -69,6 +68,8 @@ export type AdminCredentialEnv = {
   STS_ENVIRONMENT?: string;
   /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
   STS_ISSUER?: string;
+  /** The loopback origin set by the launcher for offset worktrees. */
+  STS_RESOURCE_ORIGIN?: string;
 };
 
 type StsRouteConfig = { environment: StsEnvironment; issuer: string; origin: string };
@@ -83,9 +84,26 @@ function stsRouteConfig(env: Env & AdminCredentialEnv): StsRouteConfig | { error
   if (!environment.success) return { error: 'sts_environment' };
   const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
   if (issuer === null) return { error: 'sts_issuer' };
-  const origin = issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
+  const origin =
+    issuer === LOCAL_STS_ISSUER
+      ? localResourceOrigin(env.STS_RESOURCE_ORIGIN ?? LOCAL_ORIGIN)
+      : RESOURCE_ORIGINS[environment.data];
   if (origin === undefined) return { error: 'resource_origin' };
   return { environment: environment.data, issuer, origin };
+}
+
+function localResourceOrigin(origin: string): string | undefined {
+  try {
+    const url = new URL(origin);
+    return url.protocol === 'http:' &&
+      url.hostname === 'localhost' &&
+      url.port &&
+      url.origin === origin
+      ? origin
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

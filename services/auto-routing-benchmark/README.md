@@ -140,18 +140,11 @@ invariant 7), the PUT also accepts and ignores the retired `providerConcurrency`
 `GET /admin/scheduler-config` returns each limit's `effective` value, its `source`
 (`admin`, `env`, or `default`), the `override`, and the `fallback` used without one.
 
-```sh
-curl -s -X PUT "$WORKER_URL/admin/scheduler-config" \
-  -H "Authorization: Bearer $INTERNAL_API_SECRET_PROD" -H 'content-type: application/json' \
-  -H 'x-updated-by: you@kilocode.ai' -d '{"modelConcurrency":12}'
-```
-
-A workload with an STS sender sends its service token in the same header instead of the secret;
-`/admin` no longer accepts the secret, so use the scoped token, here of scope
-`auto-routing-benchmark:admin.write`.
+Supply a service token issued to the `web` workload for `auto-routing-benchmark:admin.write`
+as `STS_SERVICE_TOKEN`.
 
 ```sh
-curl -s -X PUT "$WORKER_URL/admin/scheduler-config" \
+curl -fsS -X PUT "$WORKER_URL/admin/scheduler-config" \
   -H "Authorization: Bearer $STS_SERVICE_TOKEN" -H 'content-type: application/json' \
   -H 'x-updated-by: you@kilocode.ai' -d '{"modelConcurrency":12}'
 ```
@@ -1096,12 +1089,13 @@ Reports from the earlier sequential runner remain readable.
 Persisted in-flight reservations become conservative `unsettledCostUsd` charges
 on resume because their actual spend may be unknown; they are not discarded.
 A report with indeterminate grader spend cannot resume safely.
+
 ## Admin endpoints
 
-All under `/admin`, plus the client eval routes (`/v1/eval/*`) and `POST /internal/case-admit`,
-are gated by an STS service token in `Authorization: Bearer` (`src/auth.ts`); the gateway's admin
-panel proxies these with its own STS sender. The shared `INTERNAL_API_SECRET_PROD` no longer
-admits them; routes outside that set (`/health`, the paid benchmark routes) keep it.
+All `/admin` routes (including paid benchmark requests under `/admin/custom-router-benchmark`),
+the client eval routes (`/v1/eval/*`), and `POST /internal/case-admit` use scoped STS bearer
+tokens (`src/auth.ts`). The admin panel sends its own scoped tokens. The shared secret no longer
+admits these routes; `/health` retains its existing shared-secret behavior.
 
 `STS_ENVIRONMENT` (`production` in the production deployment) selects the issuer; unset or
 invalid, an STS token answers 500. `GET /.well-known/oauth-protected-resource` serves the RFC 9728
@@ -1117,13 +1111,13 @@ table, table version and epoch: `web`, `ai-gateway`, `auto-routing`),
 `auto-routing-benchmark:client-eval.execute` (`auto-routing`). `GOVERNED_ROUTES` in `src/auth.ts`
 maps each route; a new governed route needs its entry there.
 
-Operator steps in this README (`scripts/legacy-cancel.mjs` and the curl examples) need an STS
-sender now: send the scoped service token in `Authorization`.
+Use the route's scoped service token for the HTTP examples. `scripts/legacy-cancel.mjs` operates
+on D1 directly; it does not call these HTTP routes.
 
 GET endpoints accept `?router=efficient|frontier`; mutations accept `router` in their body
 or query. Omission selects efficient. Registry, custom router and paid-request endpoints accept
 both routers. The classifier-winner endpoint returns the shared winner.
-The client eval routes (`/v1/eval/*`, below) take the same STS service token.
+The client eval routes (`/v1/eval/*`, below) require their own `auto-routing-benchmark:client-eval.execute` scope.
 
 
 | Endpoint | Purpose |
@@ -1883,20 +1877,23 @@ the local database before `wrangler dev` starts, so a fresh stack has every tabl
 
 ### Hitting it locally
 
+Supply a service token from the local STS issuer, issued to `web` for
+`auto-routing-benchmark:admin.read`, as `STS_SERVICE_TOKEN`.
+
 ```bash
-SECRET=$(grep '^INTERNAL_API_SECRET=' ../../.env.local | cut -d= -f2- | tr -d '"')
-curl -s http://localhost:8814/admin/config -H "Authorization: Bearer $SECRET"
+curl -fsS http://localhost:8814/admin/config -H "Authorization: Bearer $STS_SERVICE_TOKEN"
 ```
 
 A fresh local database has no benchmark configuration, and none is fabricated
 (ADR 0002): profile admission, custom routers, and client evals
 answer 400 `benchmark config not set` until one is saved. Save one per base router
 you use, with models from your local catalog, through the admin panel's Benchmarks
-tab or this call (repeat with `?router=frontier` for frontier):
+tab or this call (repeat with `?router=frontier` for frontier). For the `PUT`, use a token scoped
+to `auto-routing-benchmark:admin.write` instead:
 
 ```bash
-curl -s -X PUT 'http://localhost:8814/admin/config?router=efficient' \
-  -H "Authorization: Bearer $SECRET" -H 'content-type: application/json' \
+curl -fsS -X PUT 'http://localhost:8814/admin/config?router=efficient' \
+  -H "Authorization: Bearer $STS_SERVICE_TOKEN" -H 'content-type: application/json' \
   -H 'x-updated-by: you@kilocode.ai' \
   -d '{"classifierModels":["<system-one-model>"],"deciderModels":[{"id":"<catalog-model>"}],
        "minAccuracy":0.7,"benchmarkUserId":null,

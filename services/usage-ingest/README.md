@@ -1050,15 +1050,17 @@ writer's admission and route provenance stay the same.
 
 1. Verify the production broker serves the existing publish and record grants. Take a 15-minute
    baseline and pin the current serving versions and legacy settings before each change.
-2. Deploy the Worker with `USAGE_INGEST_PUBLISH_AUTH=dual` and its writer still on `legacy`.
-   Separately deploy the Web app with `USAGE_RECORD_AUTH=dual`. Verify each receiver is dual on
-   all serving production versions before changing any sender. Both expose their protected-resource
-   metadata in dual mode; the setting readback distinguishes dual from STS-only.
+2. The receiver-only state is a prerequisite already serving in production: the Worker runs
+   `USAGE_INGEST_PUBLISH_AUTH=dual` and the Web app runs `USAGE_RECORD_AUTH=dual`. To replay that
+   receiver-only deploy from this revision, override `USAGE_WRITER_AUTH=legacy`; the checked-in
+   value selects `sts`. Verify each receiver is dual on all serving production versions before
+   changing any sender. Both expose their protected-resource metadata in dual mode; the setting
+   readback distinguishes dual from STS-only.
 3. Set `USAGE_PUBLISHER_AUTH=sts` separately on the Gateway for LLM and Enkrypt and on Web for Exa.
-   The destination must match the production Usage Ingest endpoint exactly. Set
-   `USAGE_WRITER_AUTH=sts` separately on the Worker after the Web receiver is dual. Verify the
-   serving version and compare 15 minutes of publish and record failures and STS refusals against
-   the baseline after each sender change. Use organic traffic; do not send test usage to production.
+   The destination must match the production Usage Ingest endpoint exactly. This revision's deploy
+   selects `USAGE_WRITER_AUTH=sts` after the Web receiver is dual. Verify the serving version and
+   compare 15 minutes of publish and record failures and STS refusals against the baseline after
+   each sender change. Use organic traffic; do not send test usage to production.
 4. Keep both receivers dual and retain the legacy credentials. To roll back a sender, restore
    that sender's legacy setting or known-good version while its receiver remains dual. Do not
    roll a receiver back to legacy until all of its senders are back on compatible versions.

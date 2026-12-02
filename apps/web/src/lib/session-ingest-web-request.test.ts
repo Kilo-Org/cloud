@@ -199,7 +199,9 @@ it('does not dispatch when the credential answers with no read budget left', asy
   }
   expect(mockGetToken).toHaveBeenCalledTimes(1);
   expect(fetchMock).not.toHaveBeenCalled();
-  expect(mockSignUser).not.toHaveBeenCalled();
+  // The user assertion is prepared together with the service credential, so
+  // only the dispatch itself can be absent here.
+  expect(mockSignUser).toHaveBeenCalledTimes(1);
 });
 
 it('gives up the credential wait when the caller aborts, leaving the mint in flight', async () => {

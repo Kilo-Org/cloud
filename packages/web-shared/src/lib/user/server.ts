@@ -1186,7 +1186,7 @@ export async function getBrowserSignInOrRedirect(
       : { user, authProvider: 'workos', ssoSourceOrganizationId };
   }
   // A bare NextAuth cookie is the retired browser credential: offer Reconnect, never read it.
-  return userOrRedirect(authError(401, 'Unauthorized', '?'), loggedOutRedirectUrl);
+  return { user: await userOrRedirect(authError(401, 'Unauthorized', '?'), loggedOutRedirectUrl) };
 }
 
 async function verifyKiloApiBearer(requestHeaders: Headers) {

@@ -166,6 +166,12 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   if (scoped && action === 'signout') {
     return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
   }
+  if (request.method === 'GET') {
+    // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
+    if (action === 'callback' && (provider === 'email' || provider === 'passkey')) {
+      return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
+    }
+  }
   // Browser sign-in is UTS. A request with no app-started flow is sent there instead of minting
   // a NextAuth session; a stale NextAuth callback cannot complete one.
   if (!scoped) {
@@ -185,13 +191,6 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
         status: 400,
         text: 'The sign-in moved. Start the sign-in again.',
       });
-    }
-  }
-
-  if (request.method === 'GET') {
-    // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
-    if (action === 'callback' && (provider === 'email' || provider === 'passkey')) {
-      return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
     }
   }
 

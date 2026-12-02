@@ -42,7 +42,7 @@ const router = t.router({
 const SESSION_ID = 'workspace_12345678-1234-1234-1234-123456789abc';
 const LEGACY_SESSION_ID = 'agent_12345678-1234-1234-1234-123456789abc';
 
-function setup() {
+function setup(scoped = false) {
   const stub = {
     getPendingInteractions: vi.fn().mockResolvedValue({ questions: [], permissions: [] }),
     answer: vi.fn().mockResolvedValue('sent'),
@@ -53,8 +53,9 @@ function setup() {
     get: vi.fn(() => stub),
   };
   const context = {
-    userId: 'user_owner',
-    authToken: 'test-auth-token',
+    ...(scoped
+      ? { utsSessionReaderUserId: 'user_owner' }
+      : { userId: 'user_owner', authToken: 'test-auth-token' }),
     request: new Request('https://worker.test/trpc'),
     env: {
       HYPERDRIVE: { connectionString: 'postgresql://handler-test' },
@@ -93,6 +94,34 @@ describe('getPendingInteractions', () => {
     });
     expect(harness.sandboxSessions.idFromName).toHaveBeenCalledWith(`user_owner:${SESSION_ID}`);
     expect(harness.stub.getPendingInteractions).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the same pending interactions for an owned personal session under either auth arm', async () => {
+    const body = { questions: [{ id: 'q_1' }], permissions: [{ id: 'perm_1' }] };
+    for (const scoped of [false, true]) {
+      const harness = setup(scoped);
+      harness.stub.getPendingInteractions.mockResolvedValueOnce(body);
+      await expect(
+        harness.caller.getPendingInteractions({ cloudAgentSessionId: SESSION_ID })
+      ).resolves.toEqual(body);
+      expect(harness.sandboxSessions.idFromName).toHaveBeenCalledWith(`user_owner:${SESSION_ID}`);
+    }
+    expect(requireCurrentSessionAccessMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kiloUserId: 'user_owner',
+        cloudAgentSessionId: SESSION_ID,
+        expectedOrganizationId: null,
+      })
+    );
+  });
+
+  it('does not resolve the target DO if the scoped owner check refuses access', async () => {
+    requireCurrentSessionAccessMock.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+    const harness = setup(true);
+    await expect(
+      harness.caller.getPendingInteractions({ cloudAgentSessionId: SESSION_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(harness.sandboxSessions.get).not.toHaveBeenCalled();
   });
 
   it('returns the empty set for an owned session with nothing pending', async () => {

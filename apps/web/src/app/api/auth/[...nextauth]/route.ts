@@ -154,8 +154,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   const scoped =
     hasScopedBrowserAuthority(cookie) ||
     (binding &&
-      (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !==
-        'initial');
+      (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !== 'initial');
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
   const scopedOpenAi = provider === 'openai';

@@ -1876,9 +1876,7 @@ async function userOrRedirect(auth: GetAuthResponse, loggedOutRedirectUrl: strin
       utsBrowserSessionEnvironment() !== null &&
       hasNextAuthSessionCookie(headersList.get('cookie'))
     ) {
-      const callbackPath = new URL(signInUrl, 'http://localhost').searchParams.get(
-        'callbackPath'
-      );
+      const callbackPath = new URL(signInUrl, 'http://localhost').searchParams.get('callbackPath');
       redirect(
         callbackPath === null
           ? '/users/reconnect'

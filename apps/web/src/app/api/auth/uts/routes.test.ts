@@ -22,7 +22,6 @@ import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret'
 import {
   createBrowserBinding,
   readBrowserAuthority,
-  readBrowserContinuation,
   reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';

@@ -206,11 +206,7 @@ describe('UtsSessionProvider revalidation', () => {
     });
     client = queryClient;
     root = createRoot(dom.container);
-    const child = createElement(
-      UtsSessionProvider,
-      { served: true },
-      createElement(SessionProbe)
-    );
+    const child = createElement(UtsSessionProvider, { served: true }, createElement(SessionProbe));
     await act(async () => {
       root?.render(createElement(QueryClientProvider, { client: queryClient }, child));
     });

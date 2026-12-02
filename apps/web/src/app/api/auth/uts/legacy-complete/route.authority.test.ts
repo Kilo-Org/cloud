@@ -231,9 +231,12 @@ test.each([true, false])(
   'ChatGPT proof offers BYOK for a matching current UTS account only: %s',
   async matches => {
     jest.mocked(readBrowserContinuation).mockResolvedValue(chatGptProof);
-    jest
-      .mocked(getBrowserSessionState)
-      .mockResolvedValue({ status: 'signed_in', family: 'uts', expires: '2099-01-01T00:00:00Z', isNewUser: false });
+    jest.mocked(getBrowserSessionState).mockResolvedValue({
+      status: 'signed_in',
+      family: 'uts',
+      expires: '2099-01-01T00:00:00Z',
+      isNewUser: false,
+    });
     jest.mocked(getUserFromAuth).mockResolvedValue({
       user: matches ? account : { ...account, id: 'different-fixture' },
       browserSessionFamily: 'uts',

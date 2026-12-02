@@ -53,9 +53,7 @@ describe('SignInPage', () => {
 
   it('disables sign-in on a preview deployment and links to the canonical app', async () => {
     previewDeployment();
-    const html = renderToStaticMarkup(
-      await SignInPage({ searchParams: Promise.resolve({}) })
-    );
+    const html = renderToStaticMarkup(await SignInPage({ searchParams: Promise.resolve({}) }));
     expect(html).toContain('Sign-in is unavailable here.');
     expect(html).toContain('https://app.kilo.ai');
     expect(mockRedirect).not.toHaveBeenCalled();

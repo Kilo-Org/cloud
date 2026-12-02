@@ -38,7 +38,6 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { admitStaff } from '@kilocode/web-shared/lib/admin/admin-guard';
 import {

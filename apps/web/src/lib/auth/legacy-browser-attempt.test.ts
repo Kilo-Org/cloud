@@ -570,4 +570,3 @@ test.each([true, false])(
     expect(recoverBrowserAuthority).toHaveBeenCalledTimes(1);
   }
 );
-

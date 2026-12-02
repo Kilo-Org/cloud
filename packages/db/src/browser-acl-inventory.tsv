@@ -610,8 +610,8 @@ apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	85c511d302473d311ebee60fd993a9fda6a6c7f6fb055ce5f3fad47dd0ad5504	none
 apps/web/src/lib/user/index.test.ts	ea83eb4f7ac45d476eacfbbd409d40577ed3f8f3aa7d3c59c85124045bcc0ac4	none
 apps/web/src/lib/user/index.ts	20f96973e13f867ff66461fbae5358c477cecef2730a5bcc7038d4c4165f0710	none
-apps/web/src/lib/user/web-authority-hold-http.test.ts	b6a4d21540ab28aa859f8cf9578436b2cfd3cd76785e56ea06f1ff88784b49dc	none
-apps/web/src/lib/user/web-authority-hold.test.ts	8988f40c07399c7b2144f4b6fd4b3338af0c6bcd3c4691331cafd6f6629128e3	none
+apps/web/src/lib/user/web-authority-hold-http.test.ts	b59cfb23663b807a1a020a308f3645d493c6b94851acbd174a77eca58990ce27	none
+apps/web/src/lib/user/web-authority-hold.test.ts	16425d2c2df06d61dc80a1db98a72b8fdcdbfef1bd8440282a5a978554c61da7	none
 apps/web/src/lib/user/next-auth-options.test.ts	3a96b2767f628c9b5cd267147bc91b6fac1f492f2f0dd292f1d0e8d287aaf04f	none
 apps/web/src/lib/user/next-auth-options.ts	51678049493b1218b8e3f8e4ad51a38c58eafa17ee06eac914e47dbf2c71a5cc	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none

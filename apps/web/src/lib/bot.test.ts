@@ -148,7 +148,7 @@ jest.mock('@/lib/bot/run', () => ({
 }));
 
 jest.mock('@/lib/bot/state', () => ({
-  createChatState: jest.fn(() => getMockState()),
+  getBotState: jest.fn(() => getMockState()),
 }));
 
 jest.mock('@/lib/bot/helpers', () => ({
@@ -169,7 +169,7 @@ import { createGitHubAdapter } from '@chat-adapter/github';
 import { createLinearAdapter } from '@chat-adapter/linear';
 import { createSlackAdapter } from '@chat-adapter/slack';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
-import { createChatState } from '@/lib/bot/state';
+import { getBotState } from '@/lib/bot/state';
 import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
@@ -347,7 +347,7 @@ describe('bot credential rotation', () => {
       await expect(getBot('slack')).resolves.toBe(selectedBot);
       expect(createSlackAdapter).toHaveBeenCalledTimes(1);
       expect(createSlackAdapter).toHaveBeenCalledWith(expect.objectContaining({ signingSecret }));
-      expect(createChatState).not.toHaveBeenCalled();
+      expect(getBotState).not.toHaveBeenCalled();
     } finally {
       globalThis.__kilocodeServerSecretRead = originalReader;
     }

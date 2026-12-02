@@ -65,8 +65,8 @@ export async function botInferenceAuthorization(input: {
   }
   const environment = utsDeploymentEnvironment();
   if (environment === null || environment === 'staging') throw unavailable();
-  const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
-  if (resource === null) throw unavailable();
+  const resource = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE) ?? '';
+  if (!resource) throw unavailable();
   const { issuer } = UTS_ENDPOINTS[environment];
   const localSts = environment === 'development' ? getEnvVariable('STS_URL') : undefined;
   if (
@@ -76,7 +76,7 @@ export async function botInferenceAuthorization(input: {
     throw unavailable();
   }
   if (!providerAccountId) throw new BotInferenceReconnectRequired();
-  const binding = { platform, integrationId, providerAccountId, subject, organizationId };
+  const binding = { platform, integrationId, providerAccountId, subject, organizationId } as const;
   const target = `installation:${integrationId}`;
   const baseURL = `${resource}${gatewayPath}`;
 

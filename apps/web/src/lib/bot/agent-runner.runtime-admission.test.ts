@@ -27,6 +27,10 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
   prepareCloudAgentWorkflowUser: jest.fn(),
 }));
+jest.mock('./inference-authorization', () => ({
+  botInferenceAuthorization: jest.fn(async () => null),
+}));
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn() }));
 jest.mock('@ai-sdk/openai-compatible', () => ({ createOpenAICompatible: jest.fn() }));
 jest.mock(
   'chat',

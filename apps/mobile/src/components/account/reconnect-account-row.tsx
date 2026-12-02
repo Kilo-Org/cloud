@@ -30,9 +30,11 @@ export function ReconnectAccountRow() {
     } catch (error) {
       if (!attempt.signal.aborted) {
         announcingToast.error(
-          t(error instanceof MobileUtsError && error.code === 'account_mismatch'
-            ? 'login.reconnectWrongAccount'
-            : 'login.couldNotCompleteSignIn')
+          t(
+            error instanceof MobileUtsError && error.code === 'account_mismatch'
+              ? 'login.reconnectWrongAccount'
+              : 'login.couldNotCompleteSignIn'
+          )
         );
       }
     } finally {
@@ -51,7 +53,9 @@ export function ReconnectAccountRow() {
       subtitleNumberOfLines={2}
       disabled={busy}
       variant="action"
-      onPress={reconnect}
+      onPress={() => {
+        void reconnect();
+      }}
     />
   );
 }

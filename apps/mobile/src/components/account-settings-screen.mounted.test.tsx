@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the reconnect entry shares the mounted account settings fixtures */
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,12 +12,22 @@ const push = vi.hoisted(() => vi.fn());
 const setLanguagePickerBridge = vi.hoisted(() => vi.fn());
 const confirm = vi.hoisted(() => vi.fn());
 const signOutWeb = vi.hoisted(() => vi.fn());
-const connection = vi.hoisted(() => ({ enabled: false, token: undefined as string | undefined, reconnect: vi.fn() }));
+const connection = vi.hoisted(() => ({
+  enabled: false,
+  token: undefined as string | undefined,
+  reconnect: vi.fn(),
+}));
 vi.mock('@/lib/auth/token-issuer', () => ({
-  get MOBILE_GUIDED_RECONNECT() { return connection.enabled; },
+  get MOBILE_GUIDED_RECONNECT() {
+    return connection.enabled;
+  },
 }));
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ token: connection.token, isSigningOut: false, reconnectWithUts: connection.reconnect }),
+  useAuth: () => ({
+    token: connection.token,
+    isSigningOut: false,
+    reconnectWithUts: connection.reconnect,
+  }),
 }));
 // The signed-in account read: a test flips one field to reach the state it
 // exercises, and the default is the resolved account every other case sees.
@@ -161,7 +172,8 @@ describe('AccountSettingsScreen', () => {
     connection.reconnect.mockResolvedValue(undefined);
     const incumbent = await mountAccount();
     await act(async () => {
-      await (findConfigureRow(incumbent, title).props.onPress as () => Promise<void>)();
+      (findConfigureRow(incumbent, title).props.onPress as () => void)();
+      await Promise.resolve();
     });
     expect(connection.reconnect).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
   });

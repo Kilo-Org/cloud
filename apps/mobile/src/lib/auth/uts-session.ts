@@ -89,11 +89,9 @@ async function writeRecord(record: StoredRecord): Promise<void> {
 
 async function clearRevokedRecord(record: StoredGrant): Promise<void> {
   await revokeMobileGrant(record.refreshToken);
-  if (retainLegacyRetirement(record)) {
-    await writeRecord({ kind: 'retired' });
-  } else {
-    await deleteStoredValue(storeKey(), storageOptions);
-  }
+  await (retainLegacyRetirement(record)
+    ? writeRecord({ kind: 'retired' })
+    : deleteStoredValue(storeKey(), storageOptions));
 }
 
 async function refresh(key: string, refreshToken: string, scope: string) {
@@ -212,18 +210,16 @@ export function publishMobileGrant(session: MobileUtsSession, epoch: number): vo
 }
 
 export async function retireMobileGrant(): Promise<void> {
-  let record: StoredRecord | null;
+  let record: StoredRecord | null = null;
   try {
     record = await readRecord();
   } catch (error) {
     if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
       throw error;
     }
-    if (MOBILE_GUIDED_RECONNECT) {
-      await writeRecord({ kind: 'retired' });
-    } else {
-      await deleteStoredValue(storeKey(), storageOptions);
-    }
+    await (MOBILE_GUIDED_RECONNECT
+      ? writeRecord({ kind: 'retired' })
+      : deleteStoredValue(storeKey(), storageOptions));
     active = undefined;
     return;
   }

@@ -184,7 +184,9 @@ describe('mobile UTS grant ownership', () => {
     publishMobileGrant(session, currentAuthEpoch());
     deps.revokeMobileGrant.mockRejectedValueOnce(new Error('offline'));
     await retireMobileGrant();
-    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toEqual({ kind: 'retired' });
+    await expect(restoreMobileGrant(currentAuthEpoch(), () => true)).resolves.toEqual({
+      kind: 'retired',
+    });
     expect(deps.requestUtsTokens).not.toHaveBeenCalled();
     expect(deps.store.get(grantKey)).not.toContain(key);
     await persistMobileGrant(
@@ -238,7 +240,9 @@ describe('mobile UTS grant ownership', () => {
       const fresh = await import('./uts-session');
       const restored = await fresh.restoreMobileGrant(0, () => true);
       expect(restored).toMatchObject({ kind: 'grant', session: { subject } });
-      expect(restored.kind === 'grant' && restored.session.tokens.get(PROFILE_SCOPE)?.value).toBe('scoped-token');
+      expect(restored.kind === 'grant' && restored.session.tokens.get(PROFILE_SCOPE)?.value).toBe(
+        'scoped-token'
+      );
       expect(deps.requestUtsTokens).toHaveBeenCalledExactlyOnceWith(
         key,
         new URLSearchParams({

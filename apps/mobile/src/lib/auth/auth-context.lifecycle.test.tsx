@@ -27,7 +27,7 @@ vi.mock('./uts-protocol', async importOriginal => {
   return { ...actual, requestUtsTokens: uts.renew, revokeMobileGrant: uts.revoke };
 });
 
-const identityWire = vi.hoisted(() => vi.fn<typeof fetch>());
+const identityWire = vi.hoisted(() => vi.fn<(url: string, init?: RequestInit) => Promise<Response>>());
 vi.mock('expo/fetch', () => ({ fetch: identityWire }));
 
 // The mobile-app gate runs `vitest related` over ~170 files concurrently with
@@ -3738,7 +3738,9 @@ function mockUtsAuthorization(userId: string, marker = 'A') {
     key: 'a'.repeat(64),
     refreshToken,
     subject,
-    tokens: new Map([[PROFILE_SCOPE, { value: `fixture-profile-${marker}`, expiresAt: Date.now() + 60_000 }]]),
+    tokens: new Map([
+      [PROFILE_SCOPE, { value: `fixture-profile-${marker}`, expiresAt: Date.now() + 60_000 }],
+    ]),
   });
   return { refreshToken, subject };
 }
@@ -3929,7 +3931,10 @@ it('ends the restored session when its grant cannot mint the scope the restore a
 const incumbentToken = makeToken({ kiloUserId: 'unverified-local-hint' });
 const incumbentUserId = 'verified-fixture';
 
-function fixtureReconnect({ enabled = true, beforeWrite }: {
+function fixtureReconnect({
+  enabled = true,
+  beforeWrite,
+}: {
   enabled?: boolean;
   beforeWrite?: (write: number) => Promise<void>;
 } = {}) {
@@ -3946,7 +3951,7 @@ function fixtureIdentity(assignedUser: string) {
     await Promise.resolve();
     expect(init?.credentials).toBe('omit');
     expect(init?.redirect).toBe('error');
-    const target = new URL(String(input));
+    const target = new URL(input);
     const token = new Headers(init?.headers).get('authorization');
     if (target.pathname === '/api/trpc/user.getMe') {
       if (target.origin === 'https://api.example.com' && token === `Bearer ${incumbentToken}`) {
@@ -3956,7 +3961,10 @@ function fixtureIdentity(assignedUser: string) {
         return Response.json({ result: { data: { id: assignedUser } } });
       }
     }
-    if (target.href === 'https://api.example.com/api/trpc/user.revokeCurrentDeviceSession' && token === `Bearer ${incumbentToken}`) {
+    if (
+      target.href === 'https://api.example.com/api/trpc/user.revokeCurrentDeviceSession' &&
+      token === `Bearer ${incumbentToken}`
+    ) {
       return Response.json({ result: { data: {} } });
     }
     throw new Error('Unexpected reconnect request');
@@ -3967,9 +3975,15 @@ describe('guided same-account reconnect', () => {
   it('does not restore or offer an incumbent in hosted mode without the separate opt-in', async () => {
     const storage = fixtureReconnect({ enabled: false });
     const mounted = await mountAndGetContext();
-    onTestFinished(() => mounted.unmount());
-    expect(mounted.getCtx()).toMatchObject({ token: undefined, utsUserId: undefined, restoreFailed: false });
-    await expect(mounted.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({ code: 'superseded' });
+    onTestFinished(mounted.unmount);
+    expect(mounted.getCtx()).toMatchObject({
+      token: undefined,
+      utsUserId: undefined,
+      restoreFailed: false,
+    });
+    await expect(mounted.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({
+      code: 'superseded',
+    });
     expect(uts.authorize).not.toHaveBeenCalled();
     expect(storage.records.get(AUTH_TOKEN_KEY)).toBe(incumbentToken);
   });
@@ -3982,8 +3996,12 @@ describe('guided same-account reconnect', () => {
     expect(first.getCtx().token).toBe(incumbentToken);
     const owner = await import('./token-owner');
     await expect(owner.getAuthTokenForRequest()).resolves.toBe(incumbentToken);
-    await expect(first.ctx.signIn('fixture-new-legacy')).rejects.toMatchObject({ code: 'legacy_disabled' });
-    await expect(first.ctx.signInWithUts(new AbortController().signal)).rejects.toMatchObject({ code: 'superseded' });
+    await expect(first.ctx.signIn('fixture-new-legacy')).rejects.toMatchObject({
+      code: 'legacy_disabled',
+    });
+    await expect(first.ctx.signInWithUts(new AbortController().signal)).rejects.toMatchObject({
+      code: 'superseded',
+    });
     await act(async () => {
       await first.ctx.reconnectWithUts(new AbortController().signal);
     });
@@ -3991,8 +4009,10 @@ describe('guided same-account reconnect', () => {
     await expect(owner.getAuthTokenForRequest()).resolves.toBeNull();
     expect(storage.records.get(utsStorageKey)).toContain(incumbentUserId);
     expect(storage.records.has(AUTH_TOKEN_KEY)).toBe(false);
-    expect(identityWire.mock.calls.map(([input]) => new URL(String(input)).pathname)).toEqual([
-      '/api/trpc/user.getMe', '/api/trpc/user.getMe', '/api/trpc/user.revokeCurrentDeviceSession',
+    expect(identityWire.mock.calls.map(([input]) => new URL(input).pathname)).toEqual([
+      '/api/trpc/user.getMe',
+      '/api/trpc/user.getMe',
+      '/api/trpc/user.revokeCurrentDeviceSession',
     ]);
     expect(uts.revoke).not.toHaveBeenCalled();
     first.unmount();
@@ -4002,14 +4022,25 @@ describe('guided same-account reconnect', () => {
     storage.records.set(AUTH_TOKEN_KEY, incumbentToken);
     const now = Math.floor(Date.now() / 1000);
     const restoreResponse = (userId: string) => ({
-      issued_tokens: [{
-        audience: 'kilo-api', scope: PROFILE_SCOPE, expires_in: 600,
-        access_token: makeToken({
-          iss: 'http://localhost:8800', sub: userId, sid: subject.grantId,
-          aud: 'kilo-api', scope: PROFILE_SCOPE, env: 'development', client_id: 'kilo-mobile',
-          jti: '00000000-0000-4000-8000-000000000002', iat: now, exp: now + 600,
-        }),
-      }],
+      issued_tokens: [
+        {
+          audience: 'kilo-api',
+          scope: PROFILE_SCOPE,
+          expires_in: 600,
+          access_token: makeToken({
+            iss: 'http://localhost:8800',
+            sub: userId,
+            sid: subject.grantId,
+            aud: 'kilo-api',
+            scope: PROFILE_SCOPE,
+            env: 'development',
+            client_id: 'kilo-mobile',
+            jti: '00000000-0000-4000-8000-000000000002',
+            iat: now,
+            exp: now + 600,
+          }),
+        },
+      ],
     });
     uts.renew.mockResolvedValueOnce(restoreResponse(subject.userId));
     const restored = await mountAndGetContext();
@@ -4018,7 +4049,11 @@ describe('guided same-account reconnect', () => {
 
     uts.renew.mockResolvedValueOnce(restoreResponse('unexpected-fixture-account'));
     const refused = await mountAndGetContext();
-    expect(refused.getCtx()).toMatchObject({ token: undefined, utsUserId: undefined, sessionEnded: true });
+    expect(refused.getCtx()).toMatchObject({
+      token: undefined,
+      utsUserId: undefined,
+      sessionEnded: true,
+    });
     await act(async () => {
       await refused.ctx.signOut();
     });
@@ -4026,97 +4061,117 @@ describe('guided same-account reconnect', () => {
     refused.unmount();
 
     const retired = await mountAndGetContext();
-    onTestFinished(() => retired.unmount());
-    expect(retired.getCtx()).toMatchObject({ token: undefined, utsUserId: undefined, restoreFailed: false });
+    onTestFinished(retired.unmount);
+    expect(retired.getCtx()).toMatchObject({
+      token: undefined,
+      utsUserId: undefined,
+      restoreFailed: false,
+    });
   });
 
   it.each([
-    ['another verified account', 'other-fixture', 'other-fixture', 'account_mismatch'],
-    ['a profile inconsistent with the grant subject', incumbentUserId, 'other-fixture', 'invalid_response'],
-  ])('preserves the incumbent and revokes only the candidate for %s', async (_case, subject, verified, code) => {
-    const storage = fixtureReconnect();
-    fixtureIdentity(verified);
-    const { refreshToken } = mockUtsAuthorization(subject);
-    const first = await mountAndGetContext();
-    onTestFinished(() => first.unmount());
-    await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({ code });
-    expect(first.getCtx()).toMatchObject({ token: incumbentToken, utsUserId: undefined });
-    expect(storage.records.has(utsStorageKey)).toBe(false);
-    expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
-    expect(identityWire).toHaveBeenCalledTimes(2);
+    { subject: 'other-fixture', verified: 'other-fixture', code: 'account_mismatch' },
+    { subject: incumbentUserId, verified: 'other-fixture', code: 'invalid_response' },
+  ])('preserves the incumbent and revokes only the candidate on $code', async ({ subject, verified, code }) => {
+      const storage = fixtureReconnect();
+      fixtureIdentity(verified);
+      const { refreshToken } = mockUtsAuthorization(subject);
+      const first = await mountAndGetContext();
+      onTestFinished(first.unmount);
+      await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({ code });
+      expect(first.getCtx()).toMatchObject({ token: incumbentToken, utsUserId: undefined });
+      expect(storage.records.has(utsStorageKey)).toBe(false);
+      expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
+      expect(identityWire).toHaveBeenCalledTimes(2);
   });
 
   it('leaves the incumbent intact when the browser cancels or the issuer rejects attestation', async () => {
     const storage = fixtureReconnect();
     const mounted = await mountAndGetContext();
-    onTestFinished(() => mounted.unmount());
+    onTestFinished(mounted.unmount);
     const { MobileUtsError } = await import('./uts-error');
-    uts.authorize.mockResolvedValueOnce(null).mockRejectedValueOnce(new MobileUtsError('attestation_required'));
+    uts.authorize
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new MobileUtsError('attestation_required'));
     await mounted.ctx.reconnectWithUts(new AbortController().signal);
-    await expect(mounted.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({ code: 'attestation_required' });
+    await expect(mounted.ctx.reconnectWithUts(new AbortController().signal)).rejects.toMatchObject({
+      code: 'attestation_required',
+    });
     expect(mounted.getCtx()).toMatchObject({ token: incumbentToken, utsUserId: undefined });
     expect(storage.writes()).toBe(0);
     expect(uts.revoke).not.toHaveBeenCalled();
   });
 
-  it.each(['identity check', 'credential write'])('leaves the incumbent restorable after a failed %s', async stage => {
-    const storage = fixtureReconnect({
-      beforeWrite: async () => {
-        await Promise.resolve();
-        throw new Error('Fixture storage failure');
-      },
-    });
-    if (stage === 'identity check') {
-      identityWire.mockReset().mockRejectedValue(new TypeError('Fixture network failure'));
-    } else {
-      fixtureIdentity(incumbentUserId);
-    }
-    const { refreshToken } = mockUtsAuthorization(incumbentUserId);
-    const first = await mountAndGetContext();
-    await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toThrow();
-    expect(first.getCtx()).toMatchObject({ token: incumbentToken, utsUserId: undefined });
-    expect(storage.records.has(utsStorageKey)).toBe(false);
-    expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
-    first.unmount();
-    const restarted = await mountAndGetContext();
-    onTestFinished(() => restarted.unmount());
-    expect(restarted.getCtx()).toMatchObject({ token: incumbentToken, utsUserId: undefined });
-  });
-
-  it.each(['abort', 'sign-out'])('revokes a late candidate after %s without touching a newer owner', async action => {
-    const storage = fixtureReconnect();
-    const { refreshToken } = mockUtsAuthorization(incumbentUserId);
-    const response = Promise.withResolvers<unknown>();
-    const started = Promise.withResolvers<undefined>();
-    uts.authorize.mockImplementationOnce(async () => {
-      started.resolve(undefined);
-      return response.promise;
-    });
-    const first = await mountAndGetContext();
-    onTestFinished(() => first.unmount());
-    const controller = new AbortController();
-    const result = expect(first.ctx.reconnectWithUts(controller.signal)).rejects.toMatchObject({ code: 'superseded' });
-    await started.promise;
-    if (action === 'abort') {
-      controller.abort();
-    } else {
-      await act(async () => {
-        await first.ctx.signOut();
+  it.each(['identity check', 'credential write'])(
+    'leaves the incumbent restorable after a failed %s',
+    async stage => {
+      const storage = fixtureReconnect({
+        beforeWrite: async () => {
+          await Promise.resolve();
+          throw new Error('Fixture storage failure');
+        },
       });
-      mockUtsAuthorization('new-fixture-account', 'B');
-      await act(async () => {
-        await first.getCtx().signInWithUts(new AbortController().signal);
-      });
-    }
-    response.resolve({ refreshToken });
-    await result;
-    expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
-    if (action === 'abort') {
-      expect(first.getCtx().token).toBe(incumbentToken);
+      if (stage === 'identity check') {
+        identityWire.mockReset().mockRejectedValue(new TypeError('Fixture network failure'));
+      } else {
+        fixtureIdentity(incumbentUserId);
+      }
+      const { refreshToken } = mockUtsAuthorization(incumbentUserId);
+      const first = await mountAndGetContext();
+      await expect(first.ctx.reconnectWithUts(new AbortController().signal)).rejects.toThrow();
+      expect(first.getCtx()).toMatchObject({ token: incumbentToken, utsUserId: undefined });
       expect(storage.records.has(utsStorageKey)).toBe(false);
-    } else {
-      expect(first.getCtx()).toMatchObject({ token: undefined, utsUserId: 'new-fixture-account' });
-      expect(storage.records.get(utsStorageKey)).not.toContain(refreshToken);
+      expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
+      first.unmount();
+      const restarted = await mountAndGetContext();
+      onTestFinished(restarted.unmount);
+      expect(restarted.getCtx()).toMatchObject({ token: incumbentToken, utsUserId: undefined });
     }
-  });
+  );
+
+  it.each(['abort', 'sign-out'])(
+    'revokes a late candidate after %s without touching a newer owner',
+    async action => {
+      const storage = fixtureReconnect();
+      const { refreshToken } = mockUtsAuthorization(incumbentUserId);
+      const response = Promise.withResolvers<unknown>();
+      const started = Promise.withResolvers<undefined>();
+      uts.authorize.mockImplementationOnce(async () => {
+        started.resolve(undefined);
+        const candidate = await response.promise;
+        return candidate;
+      });
+      const first = await mountAndGetContext();
+      onTestFinished(first.unmount);
+      const controller = new AbortController();
+      const result = expect(first.ctx.reconnectWithUts(controller.signal)).rejects.toMatchObject({
+        code: 'superseded',
+      });
+      await Promise.race([started.promise, result]);
+      if (action === 'abort') {
+        controller.abort();
+      } else {
+        await act(async () => {
+          await first.ctx.signOut();
+        });
+        mockUtsAuthorization('new-fixture-account', 'B');
+        await act(async () => {
+          await first.getCtx().signInWithUts(new AbortController().signal);
+        });
+      }
+      response.resolve({ refreshToken });
+      await result;
+      expect(uts.revoke).toHaveBeenCalledExactlyOnceWith(refreshToken);
+      if (action === 'abort') {
+        expect(first.getCtx().token).toBe(incumbentToken);
+        expect(storage.records.has(utsStorageKey)).toBe(false);
+      } else {
+        expect(first.getCtx()).toMatchObject({
+          token: undefined,
+          utsUserId: 'new-fixture-account',
+        });
+        expect(storage.records.get(utsStorageKey)).not.toContain(refreshToken);
+      }
+    }
+  );
 });

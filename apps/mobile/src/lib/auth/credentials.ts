@@ -13,7 +13,11 @@ import {
   readStoredValueWithRetry,
 } from '@/lib/auth/secure-store-read';
 import { deleteStoredValue, writeStoredValue } from '@/lib/auth/secure-store-value';
-import { hasReconnectLegacyOwner, isSignOutTeardownActive, setActiveToken } from '@/lib/auth/token-owner';
+import {
+  hasReconnectLegacyOwner,
+  isSignOutTeardownActive,
+  setActiveToken,
+} from '@/lib/auth/token-owner';
 import { sendRefreshRequest } from '@/lib/auth/refresh-request';
 import { MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { chainSave } from '@/lib/hooks/save-chain';

@@ -23,11 +23,11 @@ import { postLatencyBatch } from '@/lib/telemetry/latency-ingest';
 import { createLatencyBuffer, createLatencyFetch } from '@/lib/telemetry/request-latency';
 import { requestUrlString } from '@/lib/telemetry/request-target';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
-import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { tagDispatchSessionAt } from '@/lib/auth/dispatch-epoch';
 import { MOBILE_GUIDED_RECONNECT, MOBILE_USES_UTS } from '@/lib/auth/token-issuer';
 import { createMobileUtsTrpcLink } from '@/lib/auth/uts-trpc';
-import { MobileUtsError } from '@/lib/auth/uts-error';
+import { reconnectLegacyHeaders } from '@/lib/auth/reconnect-legacy-trpc';
 import { isForcedProcedure, withForceState } from '@/lib/force-state-fixture';
 import {
   type ActiveTokenSnapshot,
@@ -406,17 +406,6 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   );
 }
 
-async function fencedLegacyHeaders(epoch: unknown): Promise<Record<string, string>> {
-  if (typeof epoch !== 'number' || !isCurrentAuthEpoch(epoch)) {
-    throw new MobileUtsError('superseded');
-  }
-  const headers = await getAuthHeaders();
-  if (!isCurrentAuthEpoch(epoch) || !hasReconnectLegacyOwner()) {
-    throw new MobileUtsError('superseded');
-  }
-  return headers;
-}
-
 // Both links share one latency-measured fetch. In a dev build it also answers
 // a dev-only forced data state (`force-state-fixture.ts`); the split below
 // sends every forced procedure to the single link, and a batched call passes.
@@ -472,26 +461,18 @@ export function createDispatchSessionLink(): TRPCLink<MobileRouter> {
     };
 }
 
+const reconnectHeaders = MOBILE_GUIDED_RECONNECT ? reconnectLegacyHeaders(getAuthHeaders) : null;
+
 const singleLink = httpLink({
   url: trpcUrl,
-  headers: MOBILE_GUIDED_RECONNECT
-    ? ({ op }) => fencedLegacyHeaders(op.context.mobileAuthEpoch)
-    : getAuthHeaders,
+  headers: reconnectHeaders?.single ?? getAuthHeaders,
   fetch: linkFetch,
   methodOverride: 'POST',
 });
 
 const batchLink = httpBatchLink({
   url: trpcUrl,
-  headers: MOBILE_GUIDED_RECONNECT
-    ? ({ opList }) => {
-        const epoch = opList[0].context.mobileAuthEpoch;
-        if (opList.some(op => op.context.mobileAuthEpoch !== epoch)) {
-          throw new MobileUtsError('superseded');
-        }
-        return fencedLegacyHeaders(epoch);
-      }
-    : getAuthHeaders,
+  headers: reconnectHeaders?.batch ?? getAuthHeaders,
   fetch: linkFetch,
   methodOverride: 'POST',
 });
@@ -505,19 +486,17 @@ const legacyLink = splitLink({
   false: batchLink,
 });
 
-const trpcLinks = [
-  createDispatchSessionLink(),
-  MOBILE_GUIDED_RECONNECT
-    ? splitLink({
-        condition: hasReconnectLegacyOwner,
-        true: legacyLink,
-        false: createMobileUtsTrpcLink(),
-      })
-    : MOBILE_USES_UTS
-      ? createMobileUtsTrpcLink()
-      : legacyLink,
-];
+let transport = legacyLink;
+if (MOBILE_GUIDED_RECONNECT) {
+  transport = splitLink({
+    condition: hasReconnectLegacyOwner,
+    true: legacyLink,
+    false: createMobileUtsTrpcLink(),
+  });
+} else if (MOBILE_USES_UTS) {
+  transport = createMobileUtsTrpcLink();
+}
 
 export const trpcClient = createTRPCClient<MobileRouter>({
-  links: trpcLinks,
+  links: [createDispatchSessionLink(), transport],
 });

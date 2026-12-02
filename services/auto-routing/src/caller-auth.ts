@@ -32,6 +32,12 @@ import { findEffectiveOrganizationMemberRole } from '@kilocode/worker-utils/orga
 import * as z from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { readAutoRoutingSecret } from './secrets';
+import {
+  autoRoutingUserGate,
+  userBearerEnv,
+  type AutoRoutingUtsEnv,
+  type UserRoute,
+} from './uts-route';
 
 export class CustomRouterError extends Error {
   readonly code: CustomRouterErrorCode;
@@ -73,7 +79,7 @@ export type Caller = {
   db: WorkerDb;
 };
 
-type CallerEnv = Pick<Env, 'HYPERDRIVE' | 'NEXTAUTH_SECRET'>;
+type CallerEnv = Pick<Env, 'HYPERDRIVE' | 'NEXTAUTH_SECRET'> & AutoRoutingUtsEnv;
 
 const OrganizationIdSchema = z.uuid();
 
@@ -111,17 +117,28 @@ async function verifyCallerToken(
   return payload;
 }
 
-// Mirrors the gateway's user authentication: token, current pepper, an account outside the
-// blocked email domains and not blocked, and effective organization membership for the
-// organization context.
+// Both credentials still need a live account, an allowed email domain and effective membership
+// in the request's organization. Only the legacy credential carries a pepper to compare.
 export async function authenticateCaller(
   env: CallerEnv,
   headers: Headers,
+  route: UserRoute,
   ctx?: SecretsExecutionContext
-): Promise<Caller> {
+): Promise<Caller | Response> {
   const token = extractBearerToken(headers.get('authorization'));
-  if (!token) throw new CustomRouterError('unauthorized', 'Authentication required');
-  const payload = await verifyCallerToken(env, token, ctx);
+  const credential = await autoRoutingUserGate.decide(token, userBearerEnv(env), route, promise =>
+    ctx?.waitUntil(promise)
+  );
+  if (credential.kind === 'refused') return credential.response;
+  let legacyPayload: KiloTokenPayload | undefined;
+  let userId: string;
+  if (credential.kind === 'legacy') {
+    if (!token) throw new CustomRouterError('unauthorized', 'Authentication required');
+    legacyPayload = await verifyCallerToken(env, token, ctx);
+    userId = legacyPayload.kiloUserId;
+  } else {
+    userId = credential.caller.userId;
+  }
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 });
   const [user] = await db
@@ -134,9 +151,12 @@ export async function authenticateCaller(
       microdollars_used: kilocode_users.microdollars_used,
     })
     .from(kilocode_users)
-    .where(eq(kilocode_users.id, payload.kiloUserId))
+    .where(eq(kilocode_users.id, userId))
     .limit(1);
-  if (!user || !isKiloUserCredentialPepperCurrent(payload, user.api_token_pepper)) {
+  if (
+    !user ||
+    (legacyPayload && !isKiloUserCredentialPepperCurrent(legacyPayload, user.api_token_pepper))
+  ) {
     throw new CustomRouterError('unauthorized', 'Invalid token');
   }
   // This Worker does not depend on @kilocode/web-shared, so the account availability rule is
@@ -163,8 +183,10 @@ export async function authenticateCaller(
   if (blacklisted) throw new CustomRouterError('forbidden', 'Access denied');
 
   const organizationId =
-    requestOrganizationId(payload.organizationId, headers.get(AUTO_ROUTING_ORGANIZATION_HEADER)) ??
-    null;
+    requestOrganizationId(
+      legacyPayload?.organizationId,
+      headers.get(AUTO_ROUTING_ORGANIZATION_HEADER)
+    ) ?? null;
   let organizationRole: OrganizationRole | null = null;
   if (organizationId !== null) {
     if (!OrganizationIdSchema.safeParse(organizationId).success) {
@@ -173,7 +195,7 @@ export async function authenticateCaller(
     // The organization context resolves through the effective-membership rule: a direct
     // membership, or a permitted parent-organization role on a live parent.
     organizationRole = await findEffectiveOrganizationMemberRole(db, {
-      kiloUserId: payload.kiloUserId,
+      kiloUserId: userId,
       organizationId,
     });
     if (organizationRole === null) {
@@ -182,7 +204,7 @@ export async function authenticateCaller(
   }
 
   return {
-    userId: payload.kiloUserId,
+    userId,
     organizationId,
     organizationRole,
     userBalanceMicrodollars: accountBalanceMicrodollars(user),

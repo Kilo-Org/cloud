@@ -158,6 +158,15 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
  */
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
 
+/** User operations on the auto-routing Worker, separate from its STS and Web API scopes. */
+export const AUTO_ROUTING_UTS_AUDIENCE = 'auto-routing';
+export const AUTO_ROUTING_UTS_SCOPES = {
+  decide: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.decide`,
+  evalPlan: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.eval-plan`,
+  evalCase: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.eval-case`,
+  evalResult: `${AUTO_ROUTING_UTS_AUDIENCE}:custom-router.eval-result`,
+} as const;
+
 /** Scopes that change credentials. No PAT or bot key may carry one, so a PAT never makes a PAT. */
 export const UTS_CREDENTIAL_SCOPES: readonly string[] = [
   UTS_PATS_MANAGE_SCOPE,
@@ -278,6 +287,19 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   }),
   'kilo-api:feedback.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
   'kilo-api:credits.redeem': firstPartyScope(KILO_API_AUDIENCE, [CLI], { requiresSession: true }),
+  // Only the CLI calls the Worker directly; Web CRUD and internal routing have separate paths.
+  [AUTO_ROUTING_UTS_SCOPES.decide]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
+  [AUTO_ROUTING_UTS_SCOPES.evalPlan]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
+  [AUTO_ROUTING_UTS_SCOPES.evalCase]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
+  [AUTO_ROUTING_UTS_SCOPES.evalResult]: firstPartyScope(AUTO_ROUTING_UTS_AUDIENCE, [CLI], {
+    requiresSession: true,
+  }),
   // Phase 4 Batch B (2026-11-26): the caller's own sessions in session ingest. Each token comes
   // from a CLI or web grant, so it names its session in `sid`.
   'session-ingest:sessions.read': firstPartyScope('session-ingest', [CLI, BFF], {

@@ -240,6 +240,10 @@ describe('the UTS scope registry', () => {
   it('names the browser-session bootstrap scope exactly', () => {
     expect(UTS_BROWSER_SESSION_READ_SCOPE).toBe('uts:browser-session.read');
   });
+    ['auto-routing:custom-router.decide', ['kilo-cli'], true, 600, false],
+    ['auto-routing:custom-router.eval-plan', ['kilo-cli'], true, 600, false],
+    ['auto-routing:custom-router.eval-case', ['kilo-cli'], true, 600, false],
+    ['auto-routing:custom-router.eval-result', ['kilo-cli'], true, 600, false],
 
   it.each([
     ['session-ingest:sessions.read', ['kilo-cli', 'kilo-web'], true, 600, false],

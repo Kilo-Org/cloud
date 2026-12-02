@@ -20,10 +20,13 @@ import {
 import { getOrganizationMembers } from '@kilocode/web-shared/lib/organizations/organizations';
 import { TRPCError } from '@trpc/server';
 import {
-  getAgentInteractionsPerDay,
   getCloudAgentSessionsPerDay,
   getCodeReviewsPerDay,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import {
+  AdoptionInteractionsUnavailableError,
+  getAgentInteractionsPerDay,
+} from '@/lib/organizations/ai-adoption-interactions';
 import {
   isBoundedReadError,
   withBoundedReplicaRead,
@@ -138,7 +141,7 @@ const AIAdoptionTimeseriesOutputSchema = z.object({
     })
   ),
   isNewOrganization: z.boolean(), // True if first activity was < 3 days ago
-  // True when a replica read was cancelled by its time bounds; the series above are empty.
+  // True when a source could not be read completely; the series above are empty.
   unavailable: z.boolean(),
 });
 
@@ -182,7 +185,7 @@ async function computeAIAdoptionTimeseries(
 
   // Extend start date by 14 days for 7-day lookback window + week-over-week comparison
   const extendedStartDate = new Date(startDate);
-  extendedStartDate.setDate(extendedStartDate.getDate() - 14);
+  extendedStartDate.setUTCDate(extendedStartDate.getUTCDate() - 14);
   const extendedStartDateStr = extendedStartDate.toISOString();
 
   // Fetch all component data in parallel
@@ -325,10 +328,17 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
 
       try {
         const result = await computeAIAdoptionTimeseries(organizationId, startDate, endDate);
-        // The degraded result is never cached, so the next request retries the replica.
+        // The degraded result is never cached, so the next request retries the sources.
         if (result.members > 0) await writeCachedAIAdoption(cacheKey, result.response);
         return result.response;
       } catch (error) {
+        if (error instanceof AdoptionInteractionsUnavailableError) {
+          console.warn('AI adoption interactions unavailable', {
+            organizationId,
+            missingHour: error.missingHour,
+          });
+          return UNAVAILABLE_AI_ADOPTION;
+        }
         if (!isBoundedReadError(error)) throw error;
         console.warn('AI adoption reads exceeded the replica bounds', {
           organizationId,

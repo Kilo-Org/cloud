@@ -235,9 +235,9 @@ describe('the caller check', () => {
     expect(reads.calls).toEqual([]);
   });
 
-  it('admits only ai-gateway in production, and web and ai-gateway elsewhere', () => {
+  it('admits only web and ai-gateway in each environment', () => {
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
-      production: ['ai-gateway'],
+      production: ['web', 'ai-gateway'],
       staging: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
     });
@@ -253,7 +253,11 @@ describe('the caller check', () => {
           feedReads().binding
         )
       ).https
-    ).toEqual({ status: 'on', stsIssuer: STS_ISSUERS.production, workloads: ['ai-gateway'] });
+    ).toEqual({
+      status: 'on',
+      stsIssuer: STS_ISSUERS.production,
+      workloads: ['web', 'ai-gateway'],
+    });
   });
 
   it('accepts the STS issuer of its own STS environment, and a loopback stand-in outside production', () => {
@@ -374,7 +378,7 @@ describe('the staging feed as deployed', () => {
 });
 
 describe('the production feed as deployed', () => {
-  it('serves the signed bootstrap to the gateway, and refuses web before reading the feed', async () => {
+  it('serves the signed bootstrap to web and the gateway, and refuses other workloads before reading the feed', async () => {
     const issuer = STS_ISSUERS.production;
     const { fetched } = await serveStsKeySet({ issuer });
     const reads = feedReads();
@@ -389,13 +393,15 @@ describe('the production feed as deployed', () => {
     const headersFor = (workload: string) =>
       bearer({ workload, issuer, environment: 'production' });
 
-    const denied = await get('/revocation/bootstrap', env, await headersFor('web'));
+    const denied = await get('/revocation/bootstrap', env, await headersFor('o11y'));
     expect(denied.status).toBe(403);
     expect(reads.calls).toEqual([]);
 
-    const admitted = await get('/revocation/bootstrap', env, await headersFor('ai-gateway'));
-    expect(admitted.status).toBe(200);
-    expect(await admitted.json()).toMatchObject({ head, jwks: { keys: KEYS } });
+    for (const workload of ['web', 'ai-gateway']) {
+      const admitted = await get('/revocation/bootstrap', env, await headersFor(workload));
+      expect(admitted.status).toBe(200);
+      expect(await admitted.json()).toMatchObject({ head, jwks: { keys: KEYS } });
+    }
     expect(fetched).toEqual([`${issuer}/.well-known/jwks.json`]);
   });
 
@@ -517,7 +523,7 @@ describe('the production feed as deployed', () => {
     const denied = await get(
       '/revocation/head',
       env,
-      await bearer({ ...options, workload: 'web' })
+      await bearer({ ...options, workload: 'o11y' })
     );
     expect(denied.status).toBe(403);
     expect(limit).not.toHaveBeenCalled();

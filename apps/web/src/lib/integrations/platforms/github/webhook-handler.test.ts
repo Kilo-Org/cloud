@@ -34,7 +34,7 @@ const mockReleaseSharedGitHubInstallationDelivery = jest.fn();
 const mockMaterializeGitHubInstallationIdentity = jest.fn();
 const mockObserveWatchPrWebhook = jest.fn();
 const mockObservePrWebhook = jest.fn();
-const mockFindGitHubReviewRepositoryAssignment = jest.fn();
+const mockResolveReviewRoutingIntegration = jest.fn();
 const mockGetHealthyOrganizationIntegrationForInstallation = jest.fn();
 
 jest.mock('@/lib/cloud-agent/watch-pr-webhook', () => ({
@@ -69,8 +69,8 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
 }));
 
 jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
-  findGitHubReviewRepositoryAssignment: (githubInstallationId: string, repositoryId: number) =>
-    mockFindGitHubReviewRepositoryAssignment(githubInstallationId, repositoryId),
+  resolveReviewRoutingIntegration: (integration: unknown, repositoryId: number) =>
+    mockResolveReviewRoutingIntegration(integration, repositoryId),
 }));
 
 jest.mock('@/lib/integrations/db/webhook-events', () => ({
@@ -94,13 +94,15 @@ jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
     installationId: string,
     appType: string,
     expectedIntegrationId?: string,
-    purpose?: string
+    purpose?: string,
+    repositoryId?: number
   ) =>
     mockAssertGitHubInstallationRuntimeAuthorized(
       installationId,
       appType,
       expectedIntegrationId,
-      purpose
+      purpose,
+      repositoryId
     ),
 }));
 
@@ -311,8 +313,7 @@ describe('handleGitHubWebhook', () => {
     mockHandleInstallationRepositories.mockResolvedValue(
       Response.json({ message: 'Repositories updated' })
     );
-    mockFindGitHubReviewRepositoryAssignment.mockResolvedValue(null);
-    mockGetHealthyOrganizationIntegrationForInstallation.mockResolvedValue(null);
+    mockResolveReviewRoutingIntegration.mockResolvedValue({ status: 'workflow' });
   });
 
   it('awaits watch projection before secondary installation suppression and legacy deduplication', async () => {
@@ -536,7 +537,8 @@ describe('handleGitHubWebhook', () => {
       '98765',
       'standard',
       'pi_github',
-      'workflow'
+      'workflow',
+      undefined
     );
   });
 
@@ -674,8 +676,10 @@ describe('handleGitHubWebhook', () => {
     };
     mockFindIntegrationByInstallationId.mockResolvedValue(workflow);
     mockGetIntegrationForOrganization.mockResolvedValue(workflow);
-    mockFindGitHubReviewRepositoryAssignment.mockResolvedValue({ organization_id: 'org_child' });
-    mockGetHealthyOrganizationIntegrationForInstallation.mockResolvedValue(child);
+    mockResolveReviewRoutingIntegration.mockResolvedValue({
+      status: 'assigned',
+      integration: child,
+    });
     mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
 
     const response = await handleGitHubWebhook(
@@ -684,15 +688,13 @@ describe('handleGitHubWebhook', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(mockFindGitHubReviewRepositoryAssignment).toHaveBeenCalledWith(
-      'canonical-installation',
-      123
-    );
+    expect(mockResolveReviewRoutingIntegration).toHaveBeenCalledWith(workflow, 123);
     expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
       '98765',
       'standard',
       'pi_child',
-      'code_review'
+      'code_review',
+      123
     );
     expect(mockHandlePullRequest).toHaveBeenCalledTimes(1);
     expect(mockHandlePullRequest).toHaveBeenCalledWith(
@@ -705,8 +707,7 @@ describe('handleGitHubWebhook', () => {
     const workflow = { ...integration, github_installation_id: 'canonical-installation' };
     mockFindIntegrationByInstallationId.mockResolvedValue(workflow);
     mockGetIntegrationForOrganization.mockResolvedValue(workflow);
-    mockFindGitHubReviewRepositoryAssignment.mockResolvedValue({ organization_id: 'org_child' });
-    mockGetHealthyOrganizationIntegrationForInstallation.mockResolvedValue(null);
+    mockResolveReviewRoutingIntegration.mockResolvedValue({ status: 'unavailable' });
 
     const response = await handleGitHubWebhook(
       signedGitHubRequest('pull_request', pullRequestPayload()),

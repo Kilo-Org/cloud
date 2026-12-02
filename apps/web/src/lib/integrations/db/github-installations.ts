@@ -37,10 +37,16 @@ import {
 } from '@/lib/code-reviews/db/code-reviews';
 import { assertGitHubInstallationDeletable } from '@/lib/integrations/platforms/github/protected-installation';
 import {
+<<<<<<< HEAD
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
 } from '@kilocode/db/unattended-work-grants';
 import { isOrganizationInGitHubReviewFamily } from '@/lib/integrations/github/review-repository-assignments';
+=======
+  deleteGitHubReviewRepositoryAssignmentsForInstallation,
+  isOrganizationInGitHubReviewFamily,
+} from '@/lib/integrations/github/review-repository-assignments';
+>>>>>>> 2d56936cad (fix(github): scope delegated code reviews per repository and family)
 
 export type DbTransaction = DrizzleTransaction;
 
@@ -493,6 +499,11 @@ export async function connectVerifiedGitHubInstallation(
           reason: rejection === 'integration_status' ? 'inactive_status' : rejection,
           successorOwner: `${owner.type}:${owner.id}`,
         });
+      }
+      if (roleTransfers.length > 0) {
+        // The reviews delegated inside the old holder's family belong to that
+        // family, not to the organization that just took the workflow role.
+        await deleteGitHubReviewRepositoryAssignmentsForInstallation(canonical.id, tx);
       }
     }
 

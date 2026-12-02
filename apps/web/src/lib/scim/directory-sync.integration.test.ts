@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import {
+  github_app_installations,
+  github_review_repository_assignments,
   kilocode_users,
   organization_audit_logs,
   organization_membership_removals,
@@ -623,6 +625,39 @@ describe('upsertDirectorySubOrganization', () => {
         .delete(uts_web_authority_versions)
         .where(eq(uts_web_authority_versions.subject, rootId));
     }
+  });
+
+  test('keeps assignments when a group update leaves the parent unchanged', async () => {
+    await seedOrganization();
+    const childId = await seedSubOrganization();
+    const [installation] = await db
+      .insert(github_app_installations)
+      .values({
+        github_app_type: 'standard',
+        installation_id: `9${Date.now()}`,
+        lifecycle_state: 'active',
+      })
+      .returning({ id: github_app_installations.id });
+    if (!installation) throw new Error('Expected an installation');
+    await db.insert(github_review_repository_assignments).values({
+      github_installation_id: installation.id,
+      repository_id: 501,
+      organization_id: childId,
+      created_by: 'test-user',
+    });
+
+    await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name: `renamed-${suffix}`,
+    });
+
+    await expect(
+      db
+        .select({ id: github_review_repository_assignments.id })
+        .from(github_review_repository_assignments)
+        .where(eq(github_review_repository_assignments.organization_id, childId))
+    ).resolves.toHaveLength(1);
   });
 
   test('rejects a group whose directory has no organization', async () => {

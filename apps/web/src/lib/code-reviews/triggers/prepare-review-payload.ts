@@ -55,6 +55,7 @@ import type {
   GitLabDiffContext,
 } from '../prompts/generate-prompt';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
+import { findGitHubRepositoryIdForReview } from '@/lib/integrations/github/review-repository-assignments';
 import { resolveReviewProviderIntegration } from '../provider-integration';
 import {
   getCodeReviewById,
@@ -435,12 +436,18 @@ export async function prepareReviewPayload(
         // blocking, suspended/uninstalled app) are hard failures: without a token
         // we cannot clone private repos or post review comments. Let the error
         // propagate so the user sees a meaningful failure on the review.
-        const tokenData = await generateGitHubInstallationToken(
-          installationId,
-          appType,
-          integration.id,
-          ...(integration.github_connection_role === 'agent_only' ? (['code_review'] as const) : [])
-        );
+        const tokenData =
+          integration.github_connection_role === 'agent_only'
+            ? await generateGitHubInstallationToken(
+                installationId,
+                appType,
+                integration.id,
+                'code_review',
+                undefined,
+                (await findGitHubRepositoryIdForReview(integration, review.repo_full_name)) ??
+                  undefined
+              )
+            : await generateGitHubInstallationToken(installationId, appType, integration.id);
         const installationToken = tokenData.token;
         githubToken = installationToken;
         const [repoOwner, repoName] = review.repo_full_name.split('/');

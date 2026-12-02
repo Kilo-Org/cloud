@@ -15,8 +15,14 @@ const mockHasGitHubReviewRepositoryAssignmentForOrganization = jest.fn();
 jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
   hasGitHubReviewRepositoryAssignmentForOrganization: (
     githubInstallationId: string,
-    organizationId: string
-  ) => mockHasGitHubReviewRepositoryAssignmentForOrganization(githubInstallationId, organizationId),
+    organizationId: string,
+    repositoryId?: number
+  ) =>
+    mockHasGitHubReviewRepositoryAssignmentForOrganization(
+      githubInstallationId,
+      organizationId,
+      repositoryId
+    ),
 }));
 
 const association = {
@@ -601,7 +607,8 @@ describe('runtime rejection diagnostics', () => {
     ).resolves.toBeUndefined();
     expect(mockHasGitHubReviewRepositoryAssignmentForOrganization).toHaveBeenCalledWith(
       association.integration.github_installation_id,
-      'organization-1'
+      'organization-1',
+      undefined
     );
   });
 

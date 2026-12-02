@@ -804,33 +804,6 @@ export async function getIntegrationsByOrganization(
 }
 
 /**
- * The organization's healthy association of one canonical GitHub installation.
- * A delegated Code Review association is `agent_only`, so both connection
- * roles are read; the caller has already authorized the organization's use of
- * the association.
- */
-export async function getHealthyOrganizationIntegrationForInstallation(
-  organizationId: string,
-  githubInstallationId: string
-) {
-  const [integration] = await db
-    .select()
-    .from(platform_integrations)
-    .where(
-      and(
-        eq(platform_integrations.owned_by_organization_id, organizationId),
-        eq(platform_integrations.platform, PLATFORM.GITHUB),
-        eq(platform_integrations.github_installation_id, githubInstallationId),
-        inArray(platform_integrations.github_connection_role, ['workflow', 'agent_only']),
-        platformIntegrationHealthSql()
-      )
-    )
-    .orderBy(desc(platformIntegrationHealthSql()))
-    .limit(1);
-  return integration ?? null;
-}
-
-/**
  * Create a pending GitHub installation (awaiting admin approval)
  * Stores requester info for webhook matching
  * Supports both user and organization ownership

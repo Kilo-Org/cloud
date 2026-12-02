@@ -38,7 +38,9 @@ jest.mock('@/lib/account-linking-session', () => ({
 // Stand in for browser admission; each fixture sign-in gets a fresh session id.
 let mockCredentialSession: { user: User; claims: Partial<JWT> } | null = null;
 jest.mock('@kilocode/web-shared/lib/user/server', () => {
-  const actual = jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/server');
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/server'
+  );
   return {
     ...actual,
     getUserFromSessionForCredentialIssuance: jest.fn(async () =>

@@ -22,7 +22,9 @@ jest.mock('next/headers', () => ({
 // Stand in for browser admission while the callbacks exercise link ownership and policy.
 let mockCredentialSession: { id: string; claims: Partial<JWT> } | null = null;
 jest.mock('@kilocode/web-shared/lib/user/server', () => {
-  const actual = jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/server');
+  const actual = jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/user/server'
+  );
   return {
     ...actual,
     getUserFromSessionForCredentialIssuance: jest.fn(async () => {

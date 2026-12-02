@@ -92,11 +92,31 @@ describe('GET /api/auth/[...nextauth]', () => {
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 
-  test('an unguarded provider-list read still goes to NextAuth', async () => {
-    const request = new NextRequest('https://app.kilo.ai/api/auth/providers');
-    const signInContext = context(['providers']);
-    await GET(request, signInContext);
-    expect(mockNextAuthHttpHandler).toHaveBeenCalledWith(request, signInContext);
+  test.each(['google', 'email'])(
+    'an unbound %s POST cannot start a legacy sign-in',
+    async provider => {
+      const response = await POST(
+        new NextRequest(`https://app.kilo.ai/api/auth/signin/${provider}`, {
+          method: 'POST',
+          headers: { origin: 'https://app.kilo.ai' },
+          body: new URLSearchParams({ callbackUrl: '/profile' }),
+        }),
+        context(['signin', provider])
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(['providers', 'csrf'])('a scoped browser can read %s before linking', async action => {
+    mockNextAuthHttpHandler.mockResolvedValueOnce(Response.json({ [action]: 'fixture' }));
+    const request = new NextRequest(`https://app.kilo.ai/api/auth/${action}`, {
+      headers: { cookie: 'kilo-web-authority-fixture=value' },
+    });
+    const response = await GET(request, context([action]));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ [action]: 'fixture' });
   });
 
   test('a scoped sign-out is refused; UTS owns the sign-out', async () => {

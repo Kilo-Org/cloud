@@ -87,7 +87,10 @@ const oauthStartSchema = z.strictObject({
   openAiLink: openAiLinkSchema.optional(),
 });
 type OAuthStart = z.infer<typeof oauthStartSchema>;
-type OAuthAttempt = Pick<OAuthStart, 'id' | 'provider' | 'openAiLink' | 'returnPath' | 'linkFingerprint'>;
+type OAuthAttempt = Pick<
+  OAuthStart,
+  'id' | 'provider' | 'openAiLink' | 'returnPath' | 'linkFingerprint'
+>;
 
 const providerSchema = z.union([oauthProviders, credentialProviders]);
 export const legacyBrowserFactsSchema = z.strictObject({

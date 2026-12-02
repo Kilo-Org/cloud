@@ -49,18 +49,14 @@ const allocationOffersReaderGate = createUtsUserGate({
 });
 
 function readerMetadataGate(env: HonoContext['Bindings']) {
-  return createUtsUserGate({
-    audience: 'cloud-agent-next',
-    routes: {
-      ...sessionReaderRoutes,
-      ...(env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
-        ? { getPendingInteractions: pendingInteractionsRead }
-        : {}),
-      ...(env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true'
-        ? { getSandboxSelectionOptions: allocationOffersRead }
-        : {}),
-    },
-  });
+  const routes: Record<string, UtsUserRoute> = { ...sessionReaderRoutes };
+  if (env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true') {
+    routes.getPendingInteractions = pendingInteractionsRead;
+  }
+  if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
+    routes.getSandboxSelectionOptions = allocationOffersRead;
+  }
+  return createUtsUserGate({ audience: 'cloud-agent-next', routes });
 }
 
 function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {

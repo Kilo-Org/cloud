@@ -179,10 +179,7 @@ export async function POST(request: NextRequest) {
                   )
                 )
               ),
-              and(
-                ne(user_activity_tokens.grant_id, grantId),
-                newerGrant
-              )
+              and(ne(user_activity_tokens.grant_id, grantId), newerGrant)
             );
       const registered = await db.transaction(async tx => {
         const claimed = await tx

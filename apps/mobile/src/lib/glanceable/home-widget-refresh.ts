@@ -98,7 +98,6 @@ async function disableBackground(): Promise<void> {
   }
 }
 
-
 /**
  * The legacy credential provision path, kept for builds that still use legacy auth. It asks the
  * Web app for the widget's own read credential and configures the native refresh with it.
@@ -244,13 +243,13 @@ export async function syncHomeWidgetRefresh(context: WidgetScope): Promise<void>
     await disableBackground();
     return;
   }
-  const module = HomeWidgetRefresh;
+  const native = HomeWidgetRefresh;
   const authEpoch = currentAuthEpoch();
   const previous = pendingUtsSync;
   const sync = (async () => {
     await previous;
     if (authEpoch === currentAuthEpoch()) {
-      await configureHomeWidget(module, context);
+      await configureHomeWidget(native, context);
     }
   })();
   pendingUtsSync = sync;

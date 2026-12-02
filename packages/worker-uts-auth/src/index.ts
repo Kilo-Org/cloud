@@ -428,11 +428,11 @@ export async function readWidgetGrantRevocations(
   sids: readonly string[]
 ): Promise<WidgetGrantRevocations> {
   if (feed?.widgetRevocations === undefined || sids.length === 0) {
-    return { status: 'unavailable' };
+    return { status: 'unavailable', retryAfterSeconds: 5 };
   }
   try {
     return WidgetGrantRevocationsSchema.parse(await feed.widgetRevocations(sids));
   } catch {
-    return { status: 'unavailable' };
+    return { status: 'unavailable', retryAfterSeconds: 5 };
   }
 }

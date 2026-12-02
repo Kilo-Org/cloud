@@ -218,6 +218,8 @@ export const RefreshGrantRowSchema = z.strictObject({
   parent_grant_id: uuid.nullable(),
   /** The environment a widget grant's audit rows name (migration 0024); null for any other grant. */
   audit_environment: z.enum(['development', 'staging', 'production']).nullable(),
+  /** The widget grant's issuer revision, allocated at insert (migration 0041). */
+  widget_revision: z.bigint().nullable(),
 });
 
 export const ThirdPartyClientRowSchema = z.strictObject({

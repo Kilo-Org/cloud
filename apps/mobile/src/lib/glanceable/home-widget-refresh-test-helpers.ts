@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => {
     uts: false,
     utsSupported: false,
     issue: vi.fn(),
+    legacyCredential: vi.fn(),
     owner: vi.fn(),
     revoke: vi.fn(),
     configure,
@@ -44,8 +45,12 @@ vi.mock('@sentry/react-native', () => ({
   addBreadcrumb: mocks.addBreadcrumb,
 }));
 
-vi.mock('expo', () => ({ requireOptionalNativeModule: () => mocks.native }));
+vi.mock('expo', () => ({
+  requireOptionalNativeModule: () => mocks.native,
+  requireNativeModule: () => mocks.native,
+}));
 vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'http://localhost:3000',
   WEB_BASE_URL: 'http://localhost:3000',
 }));
 vi.mock('@/lib/auth/token-issuer', () => ({
@@ -69,6 +74,14 @@ vi.mock('@/glanceable-android/live-update', () => ({
 }));
 
 vi.mock('@/lib/auth/token-owner', () => ({ isSignOutTeardownActive: () => false }));
+vi.mock('@/lib/auth/trpc-unauthorized', () => ({ isExpectedAuthFailure: () => false }));
+vi.mock('@/lib/trpc', () => ({
+  trpcClient: { activeSessions: { widgetCredential: { query: mocks.legacyCredential } } },
+}));
+vi.mock('@/lib/trpc-error', () => ({
+  isTrpcClientError: () => false,
+  readTrpcErrorField: () => undefined,
+}));
 
 vi.mock('./cleanup', () => ({
   getTerminalBlankEpoch: () => 0,
@@ -115,6 +128,10 @@ beforeEach(() => {
   mocks.uts = false;
   mocks.utsSupported = false;
   mocks.issue.mockReset();
+  mocks.legacyCredential.mockReset().mockResolvedValue({
+    token: 'synthetic-legacy-widget',
+    expiresAt: Date.now() + 30 * 86_400_000,
+  });
   mocks.revoke.mockReset().mockResolvedValue(undefined);
   mocks.owner.mockReset().mockReturnValue('native:development:widget-reference');
   mocks.native.prepareUtsWidgetGrant.mockReset().mockResolvedValue('exchange');

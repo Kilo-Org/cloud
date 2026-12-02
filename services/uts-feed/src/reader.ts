@@ -93,10 +93,10 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     if (!this.#admitted('widgetRevocations')) return { status: 'refused' };
     const parsed = z.array(z.uuid()).min(1).max(200).safeParse(sids);
     if (!parsed.success) return { status: 'refused' };
+    const binding = this.env.UTS_WIDGET_GRANTS;
+    if (binding === undefined) return UNAVAILABLE;
     try {
-      return WidgetGrantRevocationsSchema.parse(
-        await this.env.UTS_WIDGET_GRANTS.status(parsed.data)
-      );
+      return WidgetGrantRevocationsSchema.parse(await binding.status(parsed.data));
     } catch {
       return UNAVAILABLE;
     }

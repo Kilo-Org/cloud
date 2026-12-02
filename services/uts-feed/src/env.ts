@@ -25,7 +25,7 @@ export type Env = {
    */
   UTS_FEED_READS: FeedReadsBinding;
   /** The mint Worker's widget-grant status entrypoint, for long-lived widget registrations. */
-  UTS_WIDGET_GRANTS: WidgetGrantReadsBinding;
+  UTS_WIDGET_GRANTS?: WidgetGrantReadsBinding;
   /** This deployment's version; its id keeps the feed's cache entries private (src/revocation.ts). */
   CF_VERSION_METADATA: WorkerVersionMetadata;
   /**

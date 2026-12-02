@@ -371,7 +371,10 @@ describe('glanceableDeliveryDeps widget targets', () => {
         updated_at: '2026-11-28T00:00:00.000Z',
       }),
     ];
-    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({ status: 'unavailable' });
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
+      status: 'unavailable',
+      retryAfterSeconds: 5,
+    });
     const { env } = fakeEnv({ WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' });
     const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
 

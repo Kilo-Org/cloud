@@ -17,12 +17,13 @@ import { configuredPayload, CONTEXT, mocks } from './home-widget-refresh-test-he
 import { clearHomeWidgetRefresh, syncHomeWidgetRefresh } from './home-widget-refresh';
 
 describe('syncHomeWidgetRefresh without a UTS session', () => {
-  it('disables background authentication without blanking the rendered frame', async () => {
+  it('provisions the legacy widget credential', async () => {
     await syncHomeWidgetRefresh(CONTEXT);
-    expect(mocks.configure).not.toHaveBeenCalled();
-    expect(mocks.disableBackground).toHaveBeenCalledTimes(1);
-    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.disableBackground).not.toHaveBeenCalled();
     expect(mocks.issue).not.toHaveBeenCalled();
+    expect(JSON.parse(String(mocks.configure.mock.calls[0]?.[0]))).toMatchObject({
+      token: 'synthetic-legacy-widget',
+    });
   });
 
   it('releases a native org-loss refusal after an authoritative reconfirmation', async () => {

@@ -7,6 +7,7 @@ const mockSsoDecision = jest.fn();
 const mockSetTag = jest.fn();
 /** Account ids whose read runs a real query that fails in the database. */
 const mockFailingAccountReads = new Set<string>();
+let mockReplicaSelect: typeof db.select | undefined;
 
 // The direct route calls below, and the UTS browser-session cookie read, use `headers()`; tRPC and
 // the REST wrapper otherwise pass their request.
@@ -44,6 +45,21 @@ jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
   setTag: (...args: unknown[]) => mockSetTag(...args),
 }));
+
+jest.mock('@kilocode/web-shared/lib/drizzle', () => {
+  const actual = jest.requireActual<typeof import('@kilocode/web-shared/lib/drizzle')>(
+    '@kilocode/web-shared/lib/drizzle'
+  );
+  return {
+    ...actual,
+    readDb: new Proxy(actual.readDb, {
+      get(target, property) {
+        if (property === 'select' && mockReplicaSelect !== undefined) return mockReplicaSelect;
+        return Reflect.get(target, property, target);
+      },
+    }),
+  };
+});
 
 // The account read is real. For a listed id it adds a condition the database rejects, so the
 // failure is Drizzle's own query error, carrying the SQL and its parameters (the account id).
@@ -93,9 +109,14 @@ import {
   browserSessionCookieNames,
   browserSessionPepperBinding,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import type { User } from '@kilocode/db/schema';
+import { organization_memberships, type User } from '@kilocode/db/schema';
 import type * as DbSchema from '@kilocode/db/schema';
 import type * as DrizzleOrm from 'drizzle-orm';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  directOrganizationMembershipCondition,
+  hasEffectiveOrganizationAccess,
+} from '@kilocode/worker-utils/organization-membership';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
@@ -375,6 +396,35 @@ describe('/api/trpc with an MCP exchange token', () => {
       org.id
     );
     expect(denied.status).toBe(403);
+  });
+
+  test('a committed membership removal refuses the next request despite replica lag', async () => {
+    const user = await insertTestUser();
+    const org = await createTestOrganization(`mcp-${crypto.randomUUID()}`, user.id, 0);
+    const token = await mcpToken(user, { org: org.id });
+    const membership = { organizationId: org.id, kiloUserId: user.id };
+
+    expect((await query('models.preferred', token, org.id)).status).toBe(200);
+    await db.transaction(
+      async replica => {
+        expect(await hasEffectiveOrganizationAccess(replica, membership)).toBe(true);
+        await db
+          .delete(organization_memberships)
+          .where(directOrganizationMembershipCondition(membership));
+        expect(await hasEffectiveOrganizationAccess(replica, membership)).toBe(true);
+        mockReplicaSelect = replica.select.bind(replica);
+        try {
+          const response = await query('models.preferred', token, org.id);
+          expect(response.status).toBe(403);
+          await expect(response.json()).resolves.toMatchObject({
+            error: { data: { bearerRefusal: { error: 'access_denied' } } },
+          });
+        } finally {
+          mockReplicaSelect = undefined;
+        }
+      },
+      { isolationLevel: 'repeatable read', accessMode: 'read only' }
+    );
   });
 
   test('default mode refuses the exchange token and preserves legacy response bytes in additive mode', async () => {

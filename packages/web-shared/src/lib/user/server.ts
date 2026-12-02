@@ -1478,11 +1478,8 @@ async function resolveKiloApiBearer(
     return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
   }
 
-  // The token's own membership check: before any route code runs, its signed organization must
-  // still be one the subject belongs to, read from the replica like the rest of this path. Routes
-  // that need a role read their own primary rows afterwards (`getAuthorizedOrgContext`,
-  // `ensureOrganizationAccess`). Those rows differ in source, projection and role filter, so they
-  // are not shared with this check; a successful org-scoped UTS request pays one replica statement.
+  // The global MCP resolvers do not recheck organization access. Read their membership from
+  // the primary so a committed removal takes effect on the next request.
   let result: GetAuthResponse;
   try {
     const user = await findUserById(subject, readDb);
@@ -1492,7 +1489,7 @@ async function resolveKiloApiBearer(
       opts: KILO_API_UTS_ACCOUNT_PERMISSIONS,
       isNewUser: false,
       organizationId: organizationId ?? undefined,
-      fromDb: readDb,
+      fromDb: mcpDelegation && organizationId !== null ? db : readDb,
       anonymousTelemetry: true,
     });
   } catch (error) {

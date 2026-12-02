@@ -96,7 +96,11 @@ import {
   readBrowserAuthority,
   type BrowserAuthorityFamily,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MCP_READ_SCOPE,
+  UTS_TOKEN_EXCHANGE_ACTOR,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -1370,10 +1374,8 @@ type LegacyBearerPath = 'legacy-only' | 'legacy-and-uts';
  * bearer. It runs only for a request that carries an `Authorization` header. A bearer of a family
  * the mode refuses gets 401 on every opted-in request, so a request needing more than one scope
  * cannot pass a legacy bearer under `uts-only` or `disabled`. A UTS bearer reaches only the UTS
- * verifier, loaded on first use; no route accepts a delegated token, so any actor is refused. A
- * UTS request's only organization is the one the route names: a personal route refuses a token
- * bound to an organization and any organization header. A database failure while the account is
- * read is a retryable 503 that carries no part of the failure.
+ * verifier, loaded on first use. Only the exchange-only MCP scope admits a delegated actor.
+ * A database failure while the account is read is a retryable 503 that carries no part of the failure.
  */
 async function resolveKiloApiBearer(
   opts: RequiredPermissions,
@@ -1443,8 +1445,7 @@ async function resolveKiloApiBearer(
       verified.headers
     );
   }
-  // The verifier has no STS issuer and no PAT port, so a success is a UTS user token.
-  if (verified.caller.kind !== 'user') {
+  if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') {
     return bearerGateRefusal(
       401,
       'caller_kind',
@@ -1453,17 +1454,26 @@ async function resolveKiloApiBearer(
     );
   }
   const { subject, org, actor } = verified.caller;
-  if (actor !== null) {
+  const mcpDelegation = uts.scope === KILO_API_MCP_READ_SCOPE;
+  const actorAllowed = mcpDelegation
+    ? actor?.sub === UTS_TOKEN_EXCHANGE_ACTOR &&
+      actor.client_id === undefined &&
+      actor.act === undefined &&
+      verified.claims.req === UTS_TOKEN_EXCHANGE_ACTOR
+    : actor === null;
+  if (!actorAllowed) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }
-  // A signed `org` must equal the route's organization, so an org-bound token never reaches a
-  // personal route, and an organization header may only repeat it, so a header never upgrades a
-  // personal route. Refused before any database read.
+  // The MCP reads are global. Recheck membership for a bound token even though the resolver
+  // has no org input. For every other scope only the route selects an org. In either case the
+  // header can repeat the checked org but cannot substitute or add one.
+  const signedOrganizationId = org === null ? null : canonicalOrganizationId(org);
+  const organizationId = mcpDelegation ? signedOrganizationId : routeOrganizationId;
   const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
   if (
-    (org === null ? null : canonicalOrganizationId(org)) !== routeOrganizationId ||
+    signedOrganizationId !== organizationId ||
     (headerOrganizationId !== null &&
-      canonicalOrganizationId(headerOrganizationId) !== routeOrganizationId)
+      canonicalOrganizationId(headerOrganizationId) !== organizationId)
   ) {
     return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
   }
@@ -1481,7 +1491,7 @@ async function resolveKiloApiBearer(
       user,
       opts: KILO_API_UTS_ACCOUNT_PERMISSIONS,
       isNewUser: false,
-      organizationId: routeOrganizationId ?? undefined,
+      organizationId: organizationId ?? undefined,
       fromDb: readDb,
       anonymousTelemetry: true,
     });

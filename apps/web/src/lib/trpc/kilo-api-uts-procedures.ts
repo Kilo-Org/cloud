@@ -1,4 +1,5 @@
 import type { TRPCError } from '@trpc/server';
+import { KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import {
   AuthContextError,
@@ -13,16 +14,16 @@ import {
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
 /**
- * The `/api/trpc` procedures that accept a first-party UTS token, each with the one scope it
- * needs. Only ordinary self-scoped procedures whose scope is already registered belong here: never
- * an admin, step-up, test, debug, Cloud Agent, KiloClaw, credential, session, cross-resource or
- * cost-incurring procedure. Every other procedure takes the legacy bearer only.
+ * The exact `/api/trpc` procedures that take UTS tokens. First-party scopes are for ordinary
+ * self-scoped procedures. The exchange-only MCP scope is for global model reads only.
  */
 export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsScope>> = {
   'user.getMe': KILO_API_UTS_SCOPES.profileRead,
   'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
   'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
   'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
+  'models.preferred': KILO_API_MCP_READ_SCOPE,
+  'models.providerNames': KILO_API_MCP_READ_SCOPE,
 };
 
 /**
@@ -30,7 +31,7 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
  * listed procedure is not opted in and keeps the legacy bearer only, whatever the mode. A request
  * whose procedures all share one scope accepts a token for that scope. Any other request needs
  * more than one scope: a UTS token gets 403, and a legacy bearer follows the mode as on every
- * opted-in request (`KILO_API_UTS_MIXED_SCOPES`). No procedure accepts a delegated token.
+ * opted-in request (`KILO_API_UTS_MIXED_SCOPES`). Only queries take the MCP scope.
  */
 export function kiloApiUtsProcedurePolicy(
   info: ControlPlaneRequestInfo | undefined
@@ -38,15 +39,18 @@ export function kiloApiUtsProcedurePolicy(
   let scope: KiloApiUtsScope | undefined;
   let unlisted = false;
   for (const { path } of info?.calls ?? []) {
-    if (!Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)) {
+    const next = Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)
+      ? KILO_API_UTS_PROCEDURE_SCOPES[path]
+      : undefined;
+    if (next === undefined || (next === KILO_API_MCP_READ_SCOPE && info?.type !== 'query')) {
       if (scope !== undefined) return KILO_API_UTS_MIXED_SCOPES;
       unlisted = true;
       continue;
     }
-    const next = KILO_API_UTS_PROCEDURE_SCOPES[path];
     if (unlisted || (scope !== undefined && scope !== next)) return KILO_API_UTS_MIXED_SCOPES;
     scope = next;
   }
+  if (scope === KILO_API_MCP_READ_SCOPE) return { scope, requiresSession: true };
   return scope === undefined ? undefined : { scope };
 }
 

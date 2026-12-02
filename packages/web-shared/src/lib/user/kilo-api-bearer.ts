@@ -1,4 +1,5 @@
 import 'server-only';
+import type { KILO_API_MCP_READ_SCOPE } from '@kilocode/uts-contracts';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
@@ -80,7 +81,9 @@ export const KILO_API_UTS_SCOPES = {
   /** `POST /api/profile/redeem-promocode`; the route also requires a UTS session, so no PAT. */
   creditsRedeem: `${KILO_API_AUDIENCE}:credits.redeem`,
 } as const;
-export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
+export type KiloApiUtsScope =
+  | (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES]
+  | typeof KILO_API_MCP_READ_SCOPE;
 
 /**
  * The environment transport plus this app's RFC 9728 resource: the exact origin UTS maps to
@@ -98,6 +101,7 @@ export type KiloApiUtsRoute = {
    * The organization the route acts in, read by route code from its own path or query. It is the
    * only organization context of a UTS request: without it the route is personal, and neither a
    * signed `org` claim nor the organization header selects one.
+   * The two global MCP reads are the exception: their signed org is used only to recheck access.
    */
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */

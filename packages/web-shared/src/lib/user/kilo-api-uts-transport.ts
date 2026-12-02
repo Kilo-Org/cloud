@@ -71,8 +71,8 @@ export function kiloApiBearerFamily(token: string): 'legacy' | 'uts' {
 /**
  * Whether verifying `token` warrants reading the feed token early: a compact UTS JWS within the
  * verifier's length bound whose unverified payload names no actor. A PAT, which this verifier
- * refuses, and a delegated token, which every route refuses, never start a read. This answer only
- * schedules work: verification ignores it and checks every claim itself.
+ * refuses, and a delegated token do not prewarm. This only schedules work: the verifier reads
+ * the feed as needed and checks every claim itself.
  */
 export function prewarmsFeedToken(token: string): boolean {
   if (token.length > MAX_AUTHORIZATION_LENGTH || token.startsWith(PAT_PREFIX)) return false;

@@ -73,6 +73,8 @@ import { GET as trpcGet } from './route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
+import { KILO_API_MCP_READ_SCOPE, UTS_TOKEN_EXCHANGE_ACTOR } from '@kilocode/uts-contracts';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import {
   KILO_API_BEARER_ACCEPT_ENV,
   KILO_API_UTS_SCOPES,
@@ -106,7 +108,7 @@ let feed: UtsFixtureFeed;
 const originalMode = process.env[KILO_API_BEARER_ACCEPT_ENV];
 
 beforeAll(async () => {
-  fixture = await createUtsFixture(Object.values(KILO_API_UTS_SCOPES));
+  fixture = await createUtsFixture([...Object.values(KILO_API_UTS_SCOPES), KILO_API_MCP_READ_SCOPE]);
 });
 
 beforeEach(() => {
@@ -263,6 +265,117 @@ describe('/api/trpc with a UTS token', () => {
     // A refusal never becomes an AuthContextError, so no client signs out on it. The body's
     // concrete serialization belongs to the adapter, not to this route's metadata.
     expect(await response.text()).not.toContain('"authRequired":true');
+  });
+});
+
+describe('/api/trpc with an MCP exchange token', () => {
+  const paths = ['models.preferred', 'models.providerNames'];
+
+  function mcpToken(user: User, claims: Record<string, unknown> = {}) {
+    const iat = Math.floor(Date.now() / 1000);
+    return fixture.token({
+      sub: user.id,
+      client_id: 'https://mcp-client.example.com/client.json',
+      scope: KILO_API_MCP_READ_SCOPE,
+      act: { sub: UTS_TOKEN_EXCHANGE_ACTOR },
+      req: UTS_TOKEN_EXCHANGE_ACTOR,
+      sid: crypto.randomUUID(),
+      iat,
+      exp: iat + 300,
+      ...claims,
+    });
+  }
+
+  function query(path: string, token: string, organizationId?: string) {
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+    if (organizationId !== undefined) headers.set(ORGANIZATION_ID_HEADER, organizationId);
+    return trpcGet(new Request(`http://localhost:3000/api/trpc/${path}`, { headers }));
+  }
+
+  test.each(paths)('%s answers the MCP actor on a no-input GET', async path => {
+    const response = await query(path, await mcpToken(await insertTestUser()));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ result: { data: expect.any(Array) } });
+  });
+
+  test.each([
+    ['models.list', 401],
+    ['user.getMe', 403],
+  ])('%s refuses the MCP token', async (path, status) => {
+    const response = await query(path, await mcpToken(await insertTestUser()));
+
+    expect(response.status).toBe(status);
+    await expect(response.json()).resolves.toHaveProperty('error');
+  });
+
+  test('batching alongside an allowed read does not grant another procedure access', async () => {
+    const response = await trpcBatch(
+      ['models.preferred', 'models.list'],
+      await mcpToken(await insertTestUser())
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  test.each([
+    ['another actor', { act: { sub: 'another-workload' } }],
+    ['a nested actor', { act: { sub: UTS_TOKEN_EXCHANGE_ACTOR, act: { sub: 'another-workload' } } }],
+    ['an unregistered actor client', { act: { sub: UTS_TOKEN_EXCHANGE_ACTOR, client_id: 'other' } }],
+    ['no actor', { act: undefined }],
+    ['another requester', { req: 'another-workload' }],
+    ['another audience', { aud: 'kilo-mcp' }],
+  ])('refuses %s', async (_label, claims) => {
+    const response = await query('models.preferred', await mcpToken(await insertTestUser(), claims));
+
+    expect(response.status).toBe(403);
+  });
+
+  test('refuses a missing or revoked session and a subject revoked by the feed cutoff', async () => {
+    const user = await insertTestUser();
+    const sid = crypto.randomUUID();
+    feed.list.revoked_sids.push(sid);
+    const cutoffSubject = await insertTestUser();
+    const cutoff = Math.floor(Date.now() / 1000);
+    feed.list.revoked_before[cutoffSubject.id] = cutoff;
+
+    for (const token of await Promise.all([
+      mcpToken(user, { sid: undefined }),
+      mcpToken(user, { sid }),
+      mcpToken(cutoffSubject, { iat: cutoff }),
+    ])) {
+      expect((await query('models.preferred', token)).status).toBe(401);
+    }
+  });
+
+  test('uses only the signed org and still requires membership', async () => {
+    const user = await insertTestUser();
+    const outsider = await insertTestUser();
+    const org = await createTestOrganization(`mcp-${crypto.randomUUID()}`, user.id, 0);
+    const bound = await mcpToken(user, { org: org.id });
+
+    expect((await query('models.preferred', bound, org.id)).status).toBe(200);
+    expect((await query('models.preferred', bound, crypto.randomUUID())).status).toBe(403);
+    expect((await query('models.preferred', await mcpToken(user), org.id)).status).toBe(403);
+    const denied = await query('models.preferred', await mcpToken(outsider, { org: org.id }), org.id);
+    expect(denied.status).toBe(403);
+  });
+
+  test('default mode refuses the exchange token and preserves legacy response bytes in additive mode', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const legacy = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+    delete process.env[KILO_API_BEARER_ACCEPT_ENV];
+    expect((await query('models.preferred', await mcpToken(user))).status).toBe(401);
+    const before = await Promise.all(paths.map(path => query(path, legacy)));
+    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts-additive';
+    const after = await Promise.all(paths.map(path => query(path, legacy)));
+
+    expect(before.map(response => response.status)).toEqual([200, 200]);
+    expect(after.map(response => response.status)).toEqual([200, 200]);
+    expect(await Promise.all(after.map(response => response.text()))).toEqual(
+      await Promise.all(before.map(response => response.text()))
+    );
+    expect(mockVerifierState).not.toHaveBeenCalled();
   });
 });
 

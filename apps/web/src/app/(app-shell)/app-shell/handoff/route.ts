@@ -1,6 +1,6 @@
 import type { NextRequest, NextResponse } from 'next/server';
 import { readScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
-import { consumeAppShellHandoff } from '@/lib/app-shell/handoff-token';
+import { consumeAppShellHandoff, findAppShellHandoff } from '@/lib/app-shell/handoff-token';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
 import {
   APP_SHELL_ACCOUNT_UNAVAILABLE_PATH,
@@ -26,7 +26,12 @@ import {
 export async function GET(request: NextRequest) {
   const token = request.nextUrl.searchParams.get('token');
   if (!token) return noStore(appShellRedirect(APP_SHELL_EXPIRED_PATH));
-  const browser = await readScopedUtsBrowserSession(request.headers.get('cookie'));
+  const pending = await findAppShellHandoff(token);
+  if (!pending) return noStore(appShellRedirect(APP_SHELL_EXPIRED_PATH));
+  const browser =
+    pending.utsSessionId === null
+      ? null
+      : await readScopedUtsBrowserSession(request.headers.get('cookie'));
   const handoff = await consumeAppShellHandoff(token, browser);
 
   if (!handoff) {

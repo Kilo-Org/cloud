@@ -70,6 +70,7 @@ describe('GET /app-shell/github-app/start', () => {
       {
         organizationId: ORGANIZATION_ID,
         returnTo: `/app-shell/github-app?organizationId=${ORGANIZATION_ID}`,
+        flow: 'shell',
       }
     );
     expect(response.headers.get('location')).toContain('github.com/apps');

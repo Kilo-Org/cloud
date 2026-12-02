@@ -58,7 +58,10 @@ export async function GET(request: NextRequest) {
   let token: string;
   let appType: GitHubAppType;
   try {
-    ({ token, appType } = await beginGitHubAppInstall({ user }, { organizationId, returnTo }));
+    ({ token, appType } = await beginGitHubAppInstall(
+      { user },
+      { organizationId, returnTo, flow: 'shell' }
+    ));
   } catch (error) {
     if (
       error instanceof TRPCError &&

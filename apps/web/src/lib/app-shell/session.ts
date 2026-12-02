@@ -158,8 +158,13 @@ export async function loadAppShellUser(
         : await readScopedUtsBrowserSession(
             source ? source.cookieHeader : (await headers()).get('cookie')
           );
-    if (carried?.sessionId !== session.utsSessionId || carried.user.id !== session.userId) {
+    if (carried?.sessionId !== session.utsSessionId || carried.userId !== session.userId) {
       return { status: 'revoked' };
+    }
+    if (carried.status === 'restricted') {
+      return session.webSessionBinding === webSessionBinding(carried.webSessionPepper)
+        ? { status: 'restricted' }
+        : { status: 'revoked' };
     }
     user = carried.user;
   }

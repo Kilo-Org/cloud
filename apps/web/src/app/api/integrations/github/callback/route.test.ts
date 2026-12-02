@@ -2123,6 +2123,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       ownerId: userId,
       githubAppType: 'standard',
       returnTo: '/app-shell/github-app',
+      flow: 'shell',
     });
     try {
       const { GET } = await import('./route');
@@ -2147,6 +2148,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       ownerId: userId,
       githubAppType: 'standard',
       returnTo: '/app-shell/github-app',
+      flow: 'shell',
     });
     try {
       const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
@@ -2172,6 +2174,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       ownerId: userId,
       githubAppType: 'standard',
       returnTo: '/app-shell/github-app',
+      flow: 'shell',
     });
     const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
       session: bindAppShellSession(userId, null),
@@ -2196,6 +2199,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       ownerId: userId,
       githubAppType: 'standard',
       returnTo: '/app-shell/github-app',
+      flow: 'shell',
     });
     await db
       .update(kilocode_users)
@@ -2224,6 +2228,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       ownerId: userId,
       githubAppType: 'standard',
       returnTo: '/app-shell/github-app',
+      flow: 'shell',
     });
     try {
       const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
@@ -2253,6 +2258,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       ownerId: user.id,
       githubAppType: 'standard',
       returnTo: '/app-shell/github-app',
+      flow: 'shell',
     });
     const originalSession = 'original-browser-session';
     const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
@@ -2272,7 +2278,12 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
           status: 'valid',
         });
       }
-      mockScoped.mockResolvedValue({ user, sessionId: originalSession });
+      mockScoped.mockResolvedValue({
+        status: 'active',
+        user,
+        userId: user.id,
+        sessionId: originalSession,
+      });
       const accepted = await GET(shellRequest(path, cookie));
       expectRedirectLocation(accepted, '/app-shell/github-app?github_action=delete');
     } finally {
@@ -2289,6 +2300,7 @@ describe('GET /api/integrations/github/callback app shell flow', () => {
       ownerId: userId,
       githubAppType: 'standard',
       returnTo: '/app-shell/github-app',
+      flow: 'shell',
     });
     const cookie = `kilo_app_shell_flow=${await createAppShellFlowToken({
       session: bindAppShellSession(userId, null),

@@ -293,7 +293,12 @@ describe('UTS-bound shell sessions', () => {
     mockHeaders.mockResolvedValue(
       new Headers({ cookie: 'kilo-web-authority-generation=credential' })
     );
-    jest.mocked(readScopedUtsBrowserSession).mockResolvedValue({ sessionId, user });
+    jest.mocked(readScopedUtsBrowserSession).mockResolvedValue({
+      status: 'active',
+      sessionId,
+      userId: user.id,
+      user,
+    });
   }
 
   test('accepts a shell session while the request carries the same live UTS session', async () => {
@@ -344,7 +349,12 @@ describe('UTS-bound shell sessions', () => {
   test('refuses when the request resolved to a different current UTS session', async () => {
     await expect(
       loadAppShellUser(bindAppShellSession('user-1', null, UTS_SESSION_ID), {
-        browser: { sessionId: 'different-session', user: shellUser('user-1') },
+        browser: {
+          status: 'active',
+          sessionId: 'different-session',
+          userId: 'user-1',
+          user: shellUser('user-1'),
+        },
       })
     ).resolves.toEqual({ status: 'revoked' });
   });

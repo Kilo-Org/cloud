@@ -88,6 +88,21 @@ describe('install-state', () => {
         returnTo: null,
       });
     });
+
+    test.each(['/app-shell#install', '/elsewhere/../app-shell/github-app?next=1'])(
+      'refuses a web install with a shell return path: %s',
+      async returnTo => {
+        await expect(
+          createInstallState({
+            kiloUserId: testUserId,
+            ownerType: 'user',
+            ownerId: testUserId,
+            githubAppType: 'standard',
+            returnTo,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+    );
   });
 
   describe('checkInstallState', () => {

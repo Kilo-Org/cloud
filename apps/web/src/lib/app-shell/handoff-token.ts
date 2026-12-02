@@ -75,6 +75,25 @@ export async function cleanupExpiredAppShellHandoffTokens(): Promise<number> {
   return result.rowCount ?? 0;
 }
 
+function availableHandoff(token: string) {
+  return and(
+    eq(
+      app_shell_handoff_tokens.token_hash,
+      crypto.createHash('sha256').update(token).digest('hex')
+    ),
+    isNull(app_shell_handoff_tokens.consumed_at),
+    sql`${app_shell_handoff_tokens.expires_at} > NOW()`
+  );
+}
+
+export async function findAppShellHandoff(token: string) {
+  const [row] = await db
+    .select({ utsSessionId: app_shell_handoff_tokens.uts_session_id })
+    .from(app_shell_handoff_tokens)
+    .where(availableHandoff(token));
+  return row;
+}
+
 /**
  * Consumes the token in one conditional update, so a replay — including two
  * requests racing on the same token — gets a result exactly once.
@@ -87,7 +106,7 @@ export async function cleanupExpiredAppShellHandoffTokens(): Promise<number> {
  */
 export async function consumeAppShellHandoff(
   token: string,
-  browser?: ScopedUtsBrowserSession | null
+  browser?: Pick<ScopedUtsBrowserSession, 'userId' | 'sessionId'> | null
 ): Promise<ConsumedAppShellHandoff | null> {
   if (!token) return null;
 
@@ -101,18 +120,13 @@ export async function consumeAppShellHandoff(
     .set({ consumed_at: sql`NOW()` })
     .where(
       and(
-        eq(
-          app_shell_handoff_tokens.token_hash,
-          crypto.createHash('sha256').update(token).digest('hex')
-        ),
-        isNull(app_shell_handoff_tokens.consumed_at),
-        sql`${app_shell_handoff_tokens.expires_at} > NOW()`,
+        availableHandoff(token),
         or(
           isNull(app_shell_handoff_tokens.uts_session_id),
           browser
             ? and(
                 eq(app_shell_handoff_tokens.uts_session_id, browser.sessionId),
-                eq(app_shell_handoff_tokens.kilo_user_id, browser.user.id)
+                eq(app_shell_handoff_tokens.kilo_user_id, browser.userId)
               )
             : undefined
         ),

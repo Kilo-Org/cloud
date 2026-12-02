@@ -2,9 +2,10 @@ import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { RequestCookiesAdapter } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { eq } from 'drizzle-orm';
-import { kilocode_users } from '@kilocode/db/schema';
+import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -203,6 +204,63 @@ describe('app-shell hand-off with scoped sign-in', () => {
     expect(account.pepper).toBe('original-pepper');
     await expect(readShell(original, shellCookie)).resolves.toBeNull();
     expect(location(await redeem(browserRequest(pending, original)))).toBe(EXPIRED_PATH);
+  });
+
+  test('keeps legacy redemption independent of UTS and validates bound tokens after rollback', async () => {
+    const uts = await installIssuer();
+    const user = await insertTestUser();
+    const browser = await signIn(uts, user.id);
+    const boundPath = location(await mint(browserRequest(START_PATH, browser)));
+    const legacyToken = await createAppShellHandoff({
+      userId: user.id,
+      targetPath: '/app-shell/connected-accounts',
+    });
+    const legacyPath = `/app-shell/handoff?${new URLSearchParams({ token: legacyToken })}`;
+    delete process.env.APP_SHELL_HANDOFF_ISSUER;
+    delete process.env.UTS_BROWSER_SESSIONS;
+
+    uts.failNext('/account/browser-sessions/read', 503, { error: 'temporarily_unavailable' });
+    const unknown = await redeem(browserRequest('/app-shell/handoff?token=unknown', browser));
+    expect(location(unknown)).toBe(EXPIRED_PATH);
+    const legacy = await redeem(browserRequest(legacyPath, browser));
+    expect(location(legacy)).toBe('/app-shell/connected-accounts');
+    const unavailable = await redeem(browserRequest(boundPath, browser));
+    expect(location(unavailable)).toBe(EXPIRED_PATH);
+    const recovered = await redeem(browserRequest(boundPath, browser));
+    expect(location(recovered)).toBe('/app-shell/connected-accounts');
+  });
+
+  test('returns a terminal shell page for an organization deleted after sign-in', async () => {
+    const uts = await installIssuer();
+    const user = await insertTestUser();
+    const organization = await createTestOrganization('Deleted shell organization', user.id, 0);
+    const browser = await signIn(uts, user.id);
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, organization.id));
+    const target = `/app-shell/handoff/start?page=organization-sso&organizationId=${organization.id}`;
+    const response = await mint(browserRequest(target, browser));
+    expect(location(response)).toBe(EXPIRED_PATH);
+  });
+
+  test('only the matching browser sees the restricted-account outcome', async () => {
+    const uts = await installIssuer();
+    const user = await insertTestUser();
+    const browser = await signIn(uts, user.id);
+    const other = await signIn(uts, user.id);
+    const handoff = location(await mint(browserRequest(START_PATH, browser)));
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString(), blocked_reason: 'abuse' })
+      .where(eq(kilocode_users.id, user.id));
+
+    const wrongBrowser = await redeem(browserRequest(handoff, other));
+    expect(location(wrongBrowser)).toBe(EXPIRED_PATH);
+    const restricted = await redeem(browserRequest(handoff, browser));
+    expect(location(restricted)).toBe('/app-shell/account-unavailable');
+    expect(restricted.cookies.get(APP_SHELL_SESSION_COOKIE)).toBeUndefined();
+    expect(location(await redeem(browserRequest(handoff, browser)))).toBe(EXPIRED_PATH);
   });
 
   test('a live issuer session whose web pepper rotated cannot mint or redeem', async () => {

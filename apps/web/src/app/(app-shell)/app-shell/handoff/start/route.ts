@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
     const target = appShellTargetSchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
     if (target.success) {
       const browser = await readScopedUtsBrowserSession(request.headers.get('cookie'));
-      if (browser) {
+      if (browser?.status === 'active') {
         try {
           const organizationId = organizationIdOfTarget(target.data);
           if (organizationId) await ensureMemberOrganizationAccess(browser.user, organizationId);
@@ -34,7 +34,8 @@ export async function GET(request: NextRequest) {
           });
           destination = `${APP_SHELL_HANDOFF_PATH}?${new URLSearchParams({ token })}`;
         } catch (error) {
-          if (!(error instanceof TRPCError && error.code === 'UNAUTHORIZED')) throw error;
+          const code = error instanceof TRPCError ? error.code : null;
+          if (code !== 'UNAUTHORIZED' && code !== 'NOT_FOUND') throw error;
         }
       }
     }

@@ -105,9 +105,19 @@ describe('resolveOAuthCallbackActor', () => {
       verified: VERIFIED,
     };
     const mockScoped = jest.mocked(readScopedUtsBrowserSession);
-    mockScoped.mockResolvedValue({ sessionId: 'other-session', user });
+    mockScoped.mockResolvedValue({
+      status: 'active',
+      sessionId: 'other-session',
+      userId: USER_ID,
+      user,
+    });
     await expect(resolveOAuthCallbackActor(input)).resolves.toEqual({ status: 'unauthenticated' });
-    mockScoped.mockResolvedValue({ sessionId: 'original-session', user });
+    mockScoped.mockResolvedValue({
+      status: 'active',
+      sessionId: 'original-session',
+      userId: USER_ID,
+      user,
+    });
     await expect(resolveOAuthCallbackActor(input)).resolves.toMatchObject({
       status: 'app_shell',
       user: { id: USER_ID },

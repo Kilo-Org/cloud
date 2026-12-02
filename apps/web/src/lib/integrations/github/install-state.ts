@@ -1,5 +1,6 @@
 import 'server-only';
 import crypto from 'node:crypto';
+import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sql, eq, and, isNull } from 'drizzle-orm';
 import { github_install_states, type GitHubInstallState } from '@kilocode/db/schema';
@@ -14,6 +15,7 @@ export type CreateInstallStateParams = {
   ownerId: string;
   githubAppType: string;
   returnTo?: string | null;
+  flow?: 'shell';
 };
 
 /**
@@ -22,10 +24,15 @@ export type CreateInstallStateParams = {
  * The row expires after 10 minutes.
  */
 export async function createInstallState(params: CreateInstallStateParams): Promise<string> {
+  const validatedReturnTo = params.returnTo ? validateReturnPath(params.returnTo) : null;
+  const pathname = validatedReturnTo?.split(/[?#]/, 1)[0];
+  const shellPath = pathname === APP_SHELL_PREFIX || pathname?.startsWith(`${APP_SHELL_PREFIX}/`);
+  if (Boolean(shellPath) !== (params.flow === 'shell')) {
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid install return path' });
+  }
+
   const token = crypto.randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + STATE_TTL_MINUTES * 60 * 1000).toISOString();
-
-  const validatedReturnTo = params.returnTo ? validateReturnPath(params.returnTo) : null;
 
   await db.insert(github_install_states).values({
     token,
@@ -102,8 +109,8 @@ export async function consumeInstallState(
   userId: string,
   mode: 'web' | 'shell' = 'web'
 ): Promise<ConsumeInstallStateResult> {
-  const returnTo = github_install_states.return_to;
-  const shellPath = sql<boolean>`COALESCE(${returnTo} = ${APP_SHELL_PREFIX} OR ${returnTo} LIKE ${`${APP_SHELL_PREFIX}/%`} OR ${returnTo} LIKE ${`${APP_SHELL_PREFIX}?%`}, false)`;
+  const pathname = sql`split_part(split_part(${github_install_states.return_to}, '?', 1), '#', 1)`;
+  const shellPath = sql<boolean>`COALESCE(${pathname} = ${APP_SHELL_PREFIX} OR ${pathname} LIKE ${`${APP_SHELL_PREFIX}/%`}, false)`;
   const result = await db
     .update(github_install_states)
     .set({ consumed_at: sql`NOW()` })

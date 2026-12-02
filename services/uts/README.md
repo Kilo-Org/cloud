@@ -676,8 +676,9 @@ an eligible work source.
 
 `POST /internal/work-grants/revoke` accepts `{grant_id,target}` from the same actor with STS
 `uts:work-grant.revoke`. A matching revoke returns `204` after publication to the revocation feed.
-Web can also revoke a Security Analysis or Code Review root when the consent setter has persisted
-that exact grant and target for retirement. Web cannot revoke a child on this route.
+Web can also revoke a Security Analysis or Code Review root or a bot installation grant when Web
+has durably marked that exact grant and target for retirement. Web cannot revoke a job child on
+this route.
 A retry after a lost answer republishes the same grant revocation. A browser grant owner can also
 use the existing device-revoke route. Enrollment and mint are off until `UTS_WORK_SOURCES=on` in
 the deployed configuration; enable only after the migration, exact STS policies, and paired

@@ -19,7 +19,7 @@ import type { BotRuntime, ValidateBotRuntimeLink } from '../exchange/bot-runtime
 import type {
   SecurityPrincipalResolver,
   WorkGrantLinkValidator,
-  WorkGrantRootRevokeValidator,
+  WebWorkGrantRevokeValidator,
 } from './work-source';
 
 export type PrincipalMintBinding = { mintTokens(request: MintRequest): Promise<MintResult> };
@@ -84,8 +84,8 @@ export function workGrantLinkValidator(
   binding: Partial<PrincipalMintBinding> | undefined,
   config: UtsConfig,
   ctx: ExecutionContext
-): WorkGrantLinkValidator & WorkGrantRootRevokeValidator {
-  return async (input: Parameters<WorkGrantLinkValidator | WorkGrantRootRevokeValidator>[0]) => {
+): WorkGrantLinkValidator & WebWorkGrantRevokeValidator {
+  return async (input: Parameters<WorkGrantLinkValidator | WebWorkGrantRevokeValidator>[0]) => {
     try {
       const response = await requestWorkGrantWeb(
         binding,

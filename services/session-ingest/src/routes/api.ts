@@ -591,9 +591,11 @@ api.post('/session/:sessionId/ingest', async c => {
   const ingestedAt = Date.now();
   const ingestRequestId = crypto.randomUUID();
   const kiloUserId = c.get('user_id');
+  const expectedOrganizationId = c.get('utsUploadOrganizationId');
   const accessibleSession = await resolveAccessibleKiloSession(c.env, {
     kiloUserId,
     kiloSessionId: sessionId,
+    ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
   });
 
   if (!accessibleSession) {
@@ -611,6 +613,7 @@ api.post('/session/:sessionId/ingest', async c => {
     ingestVersion,
     ingestedAt,
     ingestRequestId,
+    ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
     executionContext: getOptionalExecutionContext(c),
   });
 

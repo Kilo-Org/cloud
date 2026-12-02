@@ -7451,6 +7451,25 @@ export const cli_sessions_v2 = pgTable(
 export type CliSessionV2 = typeof cli_sessions_v2.$inferSelect;
 export type NewCliSessionV2 = typeof cli_sessions_v2.$inferInsert;
 
+export const cli_session_ingest_publications = pgTable(
+  'cli_session_ingest_publications',
+  {
+    session_id: text().notNull(),
+    kilo_user_id: text().notNull(),
+    publication_id: uuid().notNull(),
+    organization_id: uuid(),
+    manifest_sha256: text().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.session_id, table.kilo_user_id] }),
+    foreignKey({
+      columns: [table.session_id, table.kilo_user_id],
+      foreignColumns: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+      name: 'cli_session_ingest_publications_session_fk',
+    }).onDelete('cascade'),
+  ]
+);
+
 export const cloud_agent_pr_watches = pgTable(
   'cloud_agent_pr_watches',
   {
@@ -8169,6 +8188,13 @@ export const app_shell_handoff_tokens = pgTable(
       .references(() => kilocode_users.id, { onDelete: 'cascade' }),
     /** The allow-listed shell path this token opens, including its query. */
     target_path: text().notNull(),
+    /**
+     * The UTS browser session the hand-off was minted from, when the mint
+     * required one (`APP_SHELL_HANDOFF_ISSUER=uts`). Null for a hand-off
+     * minted before that, or by a legacy web session. The consume refuses
+     * unless the request still carries this live session for the same account.
+     */
+    uts_session_id: text(),
     // The account's web-session pepper when the token was minted. Any rotation
     // (sign-out of browser sessions, an admin sign-out, account recovery)
     // leaves an unconsumed token unusable. See `revokeWebSessions`.

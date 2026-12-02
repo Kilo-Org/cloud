@@ -3,19 +3,38 @@ import { expect, it, vi } from 'vitest';
 import type { Env } from '../../src/env';
 import { handleDirectIngestRequest } from '../../src/ingest/direct-ingest';
 import { queue } from '../../src/queue-consumer';
+import { encodeIngestQueueMessage } from '../../src/ingest/queue-message';
 import { INGEST_CHUNK_MAX_ITEMS, MAX_INGEST_ITEM_BYTES } from '../../src/util/ingest-limits';
 
 const sessionId = (variant: string) => `ses_${variant.padEnd(26, '0')}`;
 const kiloUserId = 'fixture-personal-diff-owner';
 
-vi.mock('@kilocode/db/client', () => ({
-  getWorkerDb: () => ({
-    select: () => ({
-      from: () => ({ where: () => ({ limit: async () => [{ sessionId: sessionId('fixture') }] }) }),
-    }),
+const policy = vi.hoisted(() => ({ hosted: false }));
+vi.mock('@kilocode/db/client', () => {
+  const select = () => {
+    const chain = {
+      from: () => chain,
+      leftJoin: () => chain,
+      where: () => chain,
+      limit: async () => [{ sessionId: sessionId('fixture') }],
+      for: async () => [{
+        cloudAgentSessionId: policy.hosted ? 'hosted' : null,
+        cloudAgentSessionScopeId: null,
+        cloudAgentWorktreeId: null,
+      }],
+    };
+    return chain;
+  };
+  const tx = {
+    select,
+    insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+  };
+  return { getWorkerDb: () => ({
+    select,
     update: () => ({ set: () => ({ where: async () => {} }) }),
-  }),
-}));
+    transaction: (run: (db: typeof tx) => Promise<unknown>) => run(tx),
+  }) };
+});
 
 const bindings: Env = {
   ...env,
@@ -59,7 +78,7 @@ it.each([null, undefined])(
   }
 );
 
-async function deliverQueued(id: string, upload?: string, ingestedAt = Date.now(), processed = true) {
+async function deliverQueued(id: string, upload?: string, ingestedAt = Date.now(), processed = true, scoped = false) {
   const r2Key = `ingest/${kiloUserId}/${id}/fixture`;
   if (upload !== undefined) await env.SESSION_INGEST_R2.put(r2Key, upload);
   const ack = vi.fn();
@@ -68,7 +87,7 @@ async function deliverQueued(id: string, upload?: string, ingestedAt = Date.now(
     {
       messages: [
         {
-          body: { r2Key, kiloUserId, sessionId: id, ingestVersion: 1, ingestedAt },
+          body: encodeIngestQueueMessage({ r2Key, kiloUserId, sessionId: id, ingestVersion: 1, ingestedAt, ...(scoped && { expectedOrganizationId: null }) }),
           attempts: 1,
           ack,
           retry,
@@ -84,6 +103,38 @@ async function deliverQueued(id: string, upload?: string, ingestedAt = Date.now(
 
 it('retries an upload whose source disappeared without terminal processing', async () => {
   await deliverQueued(sessionId('unprocessed-missing'), undefined, Date.now(), false);
+});
+
+it.each(['direct', 'queued'] as const)('binds %s scoped diff to the personal session without a client claim', async (route) => {
+  const id = sessionId(`scoped-${route}`);
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  const wire = JSON.stringify({ data: [{ type: 'session_diff', data: [file] }] });
+  if (route === 'queued') {
+    await deliverQueued(id, wire, Date.now(), true, true);
+  } else {
+    const body = new Response(wire).body;
+    if (!body) throw new Error('missing fixture body');
+    const received = await handleDirectIngestRequest({
+      env: bindings, body, contentLength: String(new TextEncoder().encode(wire).byteLength),
+      kiloUserId, sessionId: id, ingestVersion: 1, ingestedAt: Date.now(),
+      ingestRequestId: crypto.randomUUID(), expectedOrganizationId: null,
+    });
+    expect(received.status).toBe(200);
+  }
+  expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
+});
+
+it('does not certify a hosted diff even when the scoped upload is personal', async () => {
+  const id = sessionId('scoped-hosted');
+  const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
+  policy.hosted = true;
+  try {
+    const received = await stub.ingestScoped([{ type: 'session_diff', data: [file] }], kiloUserId, id, 1, Date.now(), null, undefined, true);
+    expect(received.accepted).toBe(true);
+    expect(await stub.readPersonalSessionDiff()).toBeNull();
+  } finally {
+    policy.hosted = false;
+  }
 });
 
 it.each(['direct', 'queue'] as const)(

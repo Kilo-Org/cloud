@@ -7,8 +7,8 @@ declare global {
   interface Env {
     STS?: Service & BundleBinding;
     /**
-     * The credentials `POST /api/callbacks/execution` accepts (src/util/callback-sts.ts). No config
-     * sets it, so it is `legacy-only`.
+     * The credentials `POST /api/callbacks/execution` accepts (src/util/callback-sts.ts). The
+     * production config sets `legacy-and-sts`; unset is `legacy-only`.
      */
     EXECUTION_CALLBACK_CREDENTIAL_ACCEPT?: string;
   }

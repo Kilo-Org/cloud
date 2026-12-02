@@ -1,4 +1,4 @@
-import { eq, and } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 
@@ -25,14 +25,9 @@ import {
   dispatchRemoteSessionAttentionSignal,
   isEligibleForRemoteSessionAttention,
 } from './remote-session-notifications';
-
-export interface IngestQueueMessage {
-  r2Key: string;
-  kiloUserId: string;
-  sessionId: string;
-  ingestVersion: number;
-  ingestedAt: number;
-}
+import { resolveAccessibleKiloSession } from './services/session-access';
+import { decodeIngestQueueMessage, type IngestQueueMessage } from './ingest/queue-message';
+import { stripScopedUploadMutations } from './ingest/scoped-upload';
 
 export const QUEUE_RETRY_DELAY_SECONDS = 5 * 60;
 
@@ -86,7 +81,15 @@ async function processMessage(
     );
     replayableDiffs = hasReplayableDiffs;
     if (accepted) {
-      await applyMetadataChanges(env, msg.kiloUserId, msg.sessionId, mergedChanges, ctx);
+      const args = [env, msg.kiloUserId, msg.sessionId, mergedChanges, ctx] as const;
+      if (msg.expectedOrganizationId === undefined) {
+        await applyMetadataChanges(...args);
+      } else {
+        await applyMetadataChanges(...args, undefined, undefined, msg.expectedOrganizationId);
+      }
+    } else if (msg.expectedOrganizationId !== undefined) {
+      await deleteStagedObject(env, msg, true);
+      return;
     }
   } catch (err) {
     // An earlier chunk may have committed to the DO before a later chunk (or the
@@ -122,7 +125,15 @@ type IngestSessionRow = {
  * The parent column feeds the attention-push eligibility check later in processing.
  */
 async function loadSession(env: Env, msg: IngestQueueMessage): Promise<IngestSessionRow | null> {
-  const { kiloUserId, sessionId } = msg;
+  const { kiloUserId, sessionId, expectedOrganizationId } = msg;
+  if (
+    expectedOrganizationId !== undefined &&
+    !(await resolveAccessibleKiloSession(env, {
+      kiloUserId,
+      kiloSessionId: sessionId,
+      expectedOrganizationId,
+    }))
+  ) return null;
 
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   const sessionRows = await db
@@ -133,7 +144,15 @@ async function loadSession(env: Env, msg: IngestQueueMessage): Promise<IngestSes
     })
     .from(cli_sessions_v2)
     .where(
-      and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, kiloUserId))
+      and(
+        eq(cli_sessions_v2.session_id, sessionId),
+        eq(cli_sessions_v2.kilo_user_id, kiloUserId),
+        expectedOrganizationId === null
+          ? isNull(cli_sessions_v2.organization_id)
+          : expectedOrganizationId !== undefined
+            ? eq(cli_sessions_v2.organization_id, expectedOrganizationId)
+            : undefined
+      )
     )
     .limit(1);
 
@@ -341,16 +360,19 @@ function createIngestChunker(
     const ingestResult = await withDORetry<ReturnType<typeof getSessionIngestDO>, IngestResult>(
       () => getSessionIngestDO(env, { kiloUserId, sessionId }),
       async stub =>
-        stub.ingest(
-          items,
-          kiloUserId,
-          sessionId,
-          ingestVersion,
-          ingestedAt,
-          r2References,
-          diff?.orgId === null ? { uploadKey: r2Key } : undefined
-        ),
-      'SessionIngestDO.ingest'
+        msg.expectedOrganizationId === undefined
+          ? stub.ingest(
+              items, kiloUserId, sessionId, ingestVersion, ingestedAt, r2References,
+              diff?.orgId === null ? { uploadKey: r2Key } : undefined
+            )
+          : stub.ingestScoped(
+              items, kiloUserId, sessionId, ingestVersion, ingestedAt, msg.expectedOrganizationId, r2References,
+              diff && msg.expectedOrganizationId === null ? { uploadKey: r2Key } : undefined
+            ),
+      'SessionIngestDO.ingest',
+      msg.expectedOrganizationId === undefined
+        ? undefined
+        : { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
     );
     if (ingestResult.accepted === false) {
       accepted = false;
@@ -378,7 +400,11 @@ function createIngestChunker(
     }
 
     const item = parsed.data;
-    if (eligible && hasDiffOrganizationHint(item)) eligible = false;
+    if (msg.expectedOrganizationId === undefined) {
+      if (eligible && hasDiffOrganizationHint(item)) eligible = false;
+    } else {
+      stripScopedUploadMutations(item);
+    }
     const { item_id } = getItemIdentity(item);
 
     const itemDataJson = JSON.stringify(item.data);
@@ -437,9 +463,10 @@ function createIngestChunker(
     if (offloadToR2) {
       const digest =
         item.type === 'session_diff' ? await crypto.subtle.digest('SHA-256', itemBytes) : undefined;
+      const retrySuffix = msg.expectedOrganizationId === undefined ? '' : `/${crypto.randomUUID()}`;
       const version = digest
         ? `${ingestedAt}-${r2Key.slice(r2Key.lastIndexOf('/') + 1)}-${index}-${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`
-        : ingestedAt;
+        : `${ingestedAt}${retrySuffix}`;
       const itemR2Key = `items/${kiloUserId}/${sessionId}/${item_id}/${digest ? 'replayable/' : ''}${version}`;
       if (digest) replayableDiffs = true;
       const staged = await withDORetry(
@@ -449,7 +476,10 @@ function createIngestChunker(
             { kiloUserId, sessionId, key: itemR2Key, ...(digest && { replayableFrom: r2Key }) },
             await toRpcBody(itemBytes, itemBytes.byteLength)
           ),
-        'SessionIngestDO.stageR2Object'
+        'SessionIngestDO.stageR2Object',
+        msg.expectedOrganizationId === undefined
+          ? undefined
+          : { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
       );
       if (!staged) {
         accepted = false;
@@ -678,27 +708,33 @@ async function dispatchRemoteSessionAttentionSignals(
 }
 
 export async function queue(
-  batch: MessageBatch<IngestQueueMessage>,
+  batch: MessageBatch<unknown>,
   env: Env,
   ctx: ExecutionContext
 ): Promise<void> {
   for (const msg of batch.messages) {
+    const message = decodeIngestQueueMessage(msg.body);
+    if (message === null) {
+      console.error('Invalid session ingest queue message');
+      msg.ack();
+      continue;
+    }
     try {
-      await processMessage(env, msg.body, ctx);
+      await processMessage(env, message, ctx);
       msg.ack();
     } catch (err) {
       if (err instanceof MalformedIngestPayloadError) {
         console.error('Staged ingest object is not parseable JSON', {
-          r2Key: msg.body.r2Key,
-          sessionId: msg.body.sessionId,
+          r2Key: message.r2Key,
+          sessionId: message.sessionId,
           error: err.message,
         });
         try {
-          await deleteStagedObject(env, msg.body, err.replayableDiffs);
+          await deleteStagedObject(env, message, err.replayableDiffs);
           msg.ack();
         } catch (error) {
           console.error('Failed to clean up malformed staged ingest object, will retry', {
-            r2Key: msg.body.r2Key,
+            r2Key: message.r2Key,
             error: error instanceof Error ? error.message : String(error),
           });
           msg.retry({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
@@ -712,12 +748,12 @@ export async function queue(
       // The staging bucket's lifecycle policy bounds how long an abandoned
       // object stays.
       console.error('Queue message processing failed, will retry', {
-        r2Key: msg.body.r2Key,
-        sessionId: msg.body.sessionId,
+        r2Key: message.r2Key,
+        sessionId: message.sessionId,
         attempts: msg.attempts,
         error: err instanceof Error ? err.message : String(err),
       });
-      if (msg.attempts >= QUEUE_DELIVERY_ATTEMPTS) await abandonPendingDiffProof(env, msg.body);
+      if (msg.attempts >= QUEUE_DELIVERY_ATTEMPTS) await abandonPendingDiffProof(env, message);
       msg.retry({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
     }
   }

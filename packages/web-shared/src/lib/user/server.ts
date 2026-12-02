@@ -263,8 +263,16 @@ async function readSessionWithVerifiedExpiry(cookieHeader: string | null): Promi
   return { session, expires: new Date(verifiedExp * 1000).toISOString() };
 }
 
+type RestrictedUtsBrowserSession = {
+  status: 'restricted';
+  userId: string;
+  sessionId: string;
+  webSessionPepper: string | null;
+};
+
 type UtsBrowserSessionResolution = {
   auth: GetAuthResponse;
+  restrictedSession?: RestrictedUtsBrowserSession;
   /** Set only for an authorized session. */
   expires: string | null;
   /**
@@ -368,7 +376,18 @@ async function resolveUtsBrowserSession(
         ssoSourceOrganizationId: sso.ssoSourceOrganizationId,
       },
     });
-    if (!auth.user) return refused(auth);
+    if (!auth.user) {
+      const result = refused(auth);
+      if (scopedCredential !== undefined && auth.refusalReason) {
+        result.restrictedSession = {
+          status: 'restricted',
+          userId: user.id,
+          sessionId: session.session_id,
+          webSessionPepper: pepper,
+        };
+      }
+      return result;
+    }
     if (
       !isBlockedAccount(auth.user) &&
       !opts.allowRefusedAccountSelfCleanup &&
@@ -456,6 +475,7 @@ function reportAccountCheckFailure(path: 'bearer' | 'browser_session', failure: 
 
 type ScopedBrowserSession = {
   auth: GetAuthResponse;
+  restrictedSession?: RestrictedUtsBrowserSession;
   family: BrowserAuthorityFamily | null;
   expires: string | null;
   ended?: 'none' | 'pending' | null;
@@ -478,7 +498,8 @@ const ScopedLegacyClaims = z.strictObject({
 async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
-  cookieHeader: string | null
+  cookieHeader: string | null,
+  utsOnly = false
 ): Promise<ScopedBrowserSession | null> {
   if (!acceptsBrowserSessions()) return null;
   const secure = NEXTAUTH_URL.startsWith('https://');
@@ -510,16 +531,18 @@ async function resolveScopedBrowserSession(
   const { credential, authority: current } = authority;
   if (current.family === 'uts') {
     const result = await resolveUtsBrowserSession(opts, fromDb, null, credential);
-    if (result === null || (result.auth.user && result.auth.user.id !== current.user_id))
-      return ended();
+    const userId = result?.auth.user?.id ?? result?.restrictedSession?.userId;
+    if (result === null || (userId !== undefined && userId !== current.user_id)) return ended();
     return {
       auth: result.auth.user ? { ...result.auth, scopedUtsBrowserSession: true } : result.auth,
+      restrictedSession: result.restrictedSession,
       family: 'uts',
       expires: result.expires,
       ended: result.ended,
       authProvider: result.auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
     };
   }
+  if (utsOnly) return null;
   if (current.family !== 'nextauth' || current.user_id === null) return ended();
   const secret = await readBrowserSessionSigner();
   const token = ScopedLegacyClaims.safeParse(
@@ -555,6 +578,23 @@ async function resolveScopedBrowserSession(
     expires: new Date(current.expires_at).toISOString(),
     authProvider: token.data.authProvider,
   };
+}
+
+export type ScopedUtsBrowserSession =
+  | { status: 'active'; user: User; userId: string; sessionId: string }
+  | RestrictedUtsBrowserSession;
+
+/** Resolves only the current scoped UTS authority, never a bearer or a fallback cookie. */
+export async function readScopedUtsBrowserSession(
+  cookieHeader: string | null
+): Promise<ScopedUtsBrowserSession | null> {
+  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader, true);
+  if (resolved?.family !== 'uts') return null;
+  if (resolved.restrictedSession) return resolved.restrictedSession;
+  const { user, webSessionId } = resolved.auth;
+  return user && webSessionId
+    ? { status: 'active', user, userId: user.id, sessionId: webSessionId }
+    : null;
 }
 
 /**

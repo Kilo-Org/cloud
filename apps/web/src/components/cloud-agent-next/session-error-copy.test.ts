@@ -3,6 +3,8 @@ import { readableSessionError } from './session-error-copy';
 describe('readableSessionError', () => {
   it.each([
     ['workspace_setup_failed', 'Workspace setup failed'],
+    ['workspace_setup_unknown', 'Workspace setup failed'],
+    ['commit_read_timeout', 'Reading the repository commit timed out'],
     ['workspace_snapshot_start_failed', 'Workspace snapshot could not be restored'],
     ['environment_snapshot_required', 'Sandbox could not start from the environment snapshot'],
     [' git_authentication_failed ', 'Repository authentication failed'],

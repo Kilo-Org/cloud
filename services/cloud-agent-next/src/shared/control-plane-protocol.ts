@@ -271,6 +271,7 @@ export type ControlPlaneProviderOwnership =
 export const CONTROL_PLANE_WORKSPACE_FAILURE_SUBTYPES = [
   'git_clone_timeout',
   'git_checkout_timeout',
+  'commit_read_timeout',
   'git_authentication_failed',
   'git_rate_limited',
   'git_network_failed',

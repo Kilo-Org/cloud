@@ -899,6 +899,9 @@ keep environment snapshots and existing history/worktree recovery.
   provider restore adds `spec.workspaceSnapshot: { workspaceId, directory, sourceAllocationId }` to
   authorized route frames. Every later sibling receives the same provenance. Registration rejects
   supplied provenance. A wrapper without the `workspaceSnapshots` capability fails the restore.
+  One failure keeps its own cause: a wrapper HEAD-read timeout inside the restore step reports
+  `commit_read_timeout` (when the launch opted in) instead of `workspace_snapshot_start_failed`.
+  The recovery record, the "Start fresh" offer and the no-relaunch behavior are unchanged.
 - **Start fresh.** `getWorkspaceSnapshotRecovery` returns the descriptor's capture time only when
   the session's route failed a tail start on the current allocation. `removeWorkspaceSnapshot`
   deletes the caller's own workspace descriptor only while that recovery state exists, fences

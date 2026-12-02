@@ -41,6 +41,10 @@ import type {
   ControlPlaneScmForwardAdmission,
   ControlPlaneScmForwardAdmissionResult,
 } from '../../shared/control-plane-protocol.js';
+import {
+  CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
+  commitReadTimeoutSubtypeEnabled,
+} from '../../shared/runtime-environment.js';
 import { z } from 'zod';
 import {
   readWorkspaceSnapshot,
@@ -7704,11 +7708,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 }`,
               });
             }
+            // The wrapper's HEAD read can time out inside the restore step. Keep
+            // its specific cause through this handler; the recovery record and
+            // the "Start fresh" behavior stay unchanged.
             await onRouteFailed(
               ctx,
               frame.sessionId,
               'workspace_setup_failed',
-              'workspace_snapshot_start_failed',
+              frame.subtype === 'commit_read_timeout'
+                ? 'commit_read_timeout'
+                : 'workspace_snapshot_start_failed',
               current
             );
             return;
@@ -7893,6 +7902,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ...(typeof workloadCgroup === 'string' ? { workloadCgroup } : {}),
       }),
       [CONTROL_PLANE_ALLOCATION_ID_ENV]: allocationId,
+      // Opt-in launch gate: only an opted-in launch gives its wrapper the new
+      // subtype, so the fleet can deploy compatible readers first. Worker env
+      // bindings are strings; the shared predicate owns the exact `1` check.
+      ...(commitReadTimeoutSubtypeEnabled(
+        this.env as { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE?: string }
+      )
+        ? { [CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV]: '1' }
+        : {}),
     };
   }
 

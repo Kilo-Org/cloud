@@ -22,7 +22,6 @@ export function GET(request: Request) {
 }
 
 async function executeScheduledJob() {
-
   try {
     const totals = await sendCodingPlanInventorySlackSummary();
     console.info('[cron/coding-plans-inventory-summary] sent', totals);

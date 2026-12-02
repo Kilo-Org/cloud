@@ -18,17 +18,21 @@ export const maxDuration = 300;
  * the next hourly run.
  */
 export function GET(request: Request) {
-  return runWebCron(request, 'prune-sign-in-contexts', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'prune-sign-in-contexts',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.prune_sign_in_contexts',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

@@ -42,18 +42,22 @@ function countMetadata(counts: EnkryptSyncCounts | undefined) {
 }
 
 export function GET(request: NextRequest) {
-  return runWebCron(request, 'sync-enkrypt', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    const authHeader = request.headers.get('authorization');
-    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'sync-enkrypt',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      const authHeader = request.headers.get('authorization');
+      if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.sync_enkrypt',
     environment: process.env.VERCEL_TARGET_ENV ?? process.env.VERCEL_ENV ?? process.env.NODE_ENV,

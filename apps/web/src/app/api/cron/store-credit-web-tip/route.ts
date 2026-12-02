@@ -9,25 +9,29 @@ import { dispatchStoreCreditWebTipEmails } from '@/lib/credits/store-credit-emai
 export const maxDuration = 300;
 
 export function GET(request: Request) {
-  return runWebCron(request, 'store-credit-web-tip', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    const authHeader = request.headers.get('authorization');
-    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-      sentryLogger(
-        'cron',
-        'warning'
-      )(
-        'SECURITY: Invalid CRON job authorization attempt: ' +
-          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-      );
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'store-credit-web-tip',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      const authHeader = request.headers.get('authorization');
+      if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+        sentryLogger(
+          'cron',
+          'warning'
+        )(
+          'SECURITY: Invalid CRON job authorization attempt: ' +
+            (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+        );
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const summary = await dispatchStoreCreditWebTipEmails();
   return NextResponse.json({ success: true, summary, timestamp: new Date().toISOString() });
 }

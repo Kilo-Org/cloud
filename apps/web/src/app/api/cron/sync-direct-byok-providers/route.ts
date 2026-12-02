@@ -15,18 +15,22 @@ import { syncAndStoreDirectByokProviders } from '@/lib/providers/direct-byok/syn
 export const maxDuration = 120;
 
 export function GET(request: NextRequest) {
-  return runWebCron(request, 'sync-direct-byok-providers', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    const authHeader = request.headers.get('authorization');
-    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'sync-direct-byok-providers',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      const authHeader = request.headers.get('authorization');
+      if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.sync_direct_byok_providers',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

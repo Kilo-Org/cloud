@@ -26,7 +26,6 @@ export function GET(request: Request) {
 }
 
 async function executeScheduledJob() {
-
   const outcomeStatus = await collectCodeReviewOutcome();
   const openStockStatus = await collectCodeReviewOpenStock();
 

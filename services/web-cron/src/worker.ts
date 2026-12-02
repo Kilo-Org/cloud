@@ -84,7 +84,13 @@ async function deliver(message: Message<unknown>, env: Env, ctx: ExecutionContex
   }
 
   const execution = response.headers.get(WEB_CRON_EXECUTION_HEADER);
-  const fields = { event: 'web_cron_delivery', job, scheduledAt, status: response.status, execution };
+  const fields = {
+    event: 'web_cron_delivery',
+    job,
+    scheduledAt,
+    status: response.status,
+    execution,
+  };
   if (response.ok && execution === 'completed') console.log(JSON.stringify(fields));
   else if (execution === 'running') console.warn(JSON.stringify(fields));
   else console.error(JSON.stringify(fields));

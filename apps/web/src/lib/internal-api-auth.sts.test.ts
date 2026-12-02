@@ -89,9 +89,10 @@ jest.mock('next/server', () => ({
   after: (fn: () => unknown) => void fn(),
 }));
 
-const mockWriteCronSlot = jest.fn<
-  (key: string, value: string, opts: { nx?: boolean; xx?: boolean }) => Promise<'OK' | null>
->();
+const mockWriteCronSlot =
+  jest.fn<
+    (key: string, value: string, opts: { nx?: boolean; xx?: boolean }) => Promise<'OK' | null>
+  >();
 const mockReadCronSlot = jest.fn<(key: string) => Promise<string | null>>();
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/redis'),
@@ -965,7 +966,10 @@ describe('the scheduled Web receiver', () => {
   it('does not claim a slot on scope, workload, or off-calendar mismatch', async () => {
     const slot = scheduledMinute();
     for (const [request, status] of [
-      [await workerInvocation(slot, { workload: 'web-cron', scope: 'web:cron.agent-briefing' }), 403],
+      [
+        await workerInvocation(slot, { workload: 'web-cron', scope: 'web:cron.agent-briefing' }),
+        403,
+      ],
       [await workerInvocation(slot, { workload: 'web', scope: `web:cron.${job}` }), 403],
       [await workerInvocation(slot - WEB_CRON_MINUTE_MS), 400],
     ] as const) {

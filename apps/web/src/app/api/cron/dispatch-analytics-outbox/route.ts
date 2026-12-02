@@ -7,25 +7,29 @@ import { runWebCron } from '@/lib/web-cron-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 export function GET(request: Request) {
-  return runWebCron(request, 'dispatch-analytics-outbox', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    const authHeader = request.headers.get('authorization');
-    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-      sentryLogger(
-        'cron',
-        'warning'
-      )(
-        'SECURITY: Invalid CRON job authorization attempt: ' +
-          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-      );
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'dispatch-analytics-outbox',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      const authHeader = request.headers.get('authorization');
+      if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+        sentryLogger(
+          'cron',
+          'warning'
+        )(
+          'SECURITY: Invalid CRON job authorization attempt: ' +
+            (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+        );
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const summary = await dispatchQueuedAnalyticsEvents();
 
   return NextResponse.json(

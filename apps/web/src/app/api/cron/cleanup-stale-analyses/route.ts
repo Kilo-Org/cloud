@@ -34,25 +34,29 @@ const STALE_ANOMALY_THRESHOLD = 10;
  * Recommended schedule: Every 15 minutes
  */
 export function GET(request: Request) {
-  return runWebCron(request, 'cleanup-stale-analyses', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    // Verify authorization
-    const authHeader = request.headers.get('authorization');
+  return runWebCron(
+    request,
+    'cleanup-stale-analyses',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      // Verify authorization
+      const authHeader = request.headers.get('authorization');
 
-    // Check if authorization header matches the secret
-    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-      cronWarn(
-        'SECURITY: Invalid CRON job authorization attempt: ' +
-          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-      );
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+      // Check if authorization header matches the secret
+      if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+        cronWarn(
+          'SECURITY: Invalid CRON job authorization attempt: ' +
+            (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+        );
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.cleanup_stale_analyses',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

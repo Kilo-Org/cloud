@@ -18,25 +18,29 @@ export const maxDuration = 300;
  * lock on `spend_alert_hourly`.
  */
 export function GET(request: Request) {
-  return runWebCron(request, 'prune-spend-alert-hourly', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    const authHeader = request.headers.get('authorization');
-    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-      sentryLogger(
-        'cron',
-        'warning'
-      )(
-        'SECURITY: Invalid prune-spend-alert-hourly CRON authorization attempt: ' +
-          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-      );
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'prune-spend-alert-hourly',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      const authHeader = request.headers.get('authorization');
+      if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+        sentryLogger(
+          'cron',
+          'warning'
+        )(
+          'SECURITY: Invalid prune-spend-alert-hourly CRON authorization attempt: ' +
+            (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+        );
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const { deleted } = await pruneSpendAlertHourly(db, { now: new Date() });
 
   const summary = {

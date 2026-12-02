@@ -10,18 +10,22 @@ import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { restoreSalesDemoOrganization } from '@/lib/organizations/sales-demo';
 
 export function GET(request: Request) {
-  return runWebCron(request, 'sales-demo-reset', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    const authHeader = request.headers.get('authorization');
-    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'sales-demo-reset',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      const authHeader = request.headers.get('authorization');
+      if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const demoOrgs = await db
     .select({
       id: organizations.id,

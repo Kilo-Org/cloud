@@ -29,7 +29,6 @@ export function GET(request: NextRequest) {
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.refresh_ai_gateway_metadata_cache',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

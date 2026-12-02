@@ -53,24 +53,28 @@ const FORWARD_TIMEOUT_MS = 10_000;
  * - Forwarding has a fixed in-flight limit and a per-request deadline
  */
 export function GET(request: NextRequest) {
-  return runWebCron(request, 'discord-gateway', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    // Verify cron secret to prevent unauthorized invocations
-    const authHeader = request.headers.get('authorization');
+  return runWebCron(
+    request,
+    'discord-gateway',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      // Verify cron secret to prevent unauthorized invocations
+      const authHeader = request.headers.get('authorization');
 
-    if (!cronSecret) {
-      return new NextResponse('CRON_SECRET not configured', { status: 500 });
-    }
+      if (!cronSecret) {
+        return new NextResponse('CRON_SECRET not configured', { status: 500 });
+      }
 
-    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-      return new NextResponse('Unauthorized', { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+      if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+        return new NextResponse('Unauthorized', { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const botToken = await readDiscordBotToken()
     .then(token => providerApiKeyHeaderValue(token, 'raw'))
     .catch(() => null);

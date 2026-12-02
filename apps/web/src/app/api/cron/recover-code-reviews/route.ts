@@ -20,25 +20,29 @@ import {
 export const maxDuration = 300;
 
 export function GET(request: Request) {
-  return runWebCron(request, 'recover-code-reviews', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    const authHeader = request.headers.get('authorization');
-    if (!cronSecret || !isCronAuthorizationValid(authHeader, cronSecret)) {
-      sentryLogger(
-        'cron',
-        'warning'
-      )(
-        'Refused recover-code-reviews cron request: ' +
-          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-      );
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'recover-code-reviews',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      const authHeader = request.headers.get('authorization');
+      if (!cronSecret || !isCronAuthorizationValid(authHeader, cronSecret)) {
+        sentryLogger(
+          'cron',
+          'warning'
+        )(
+          'Refused recover-code-reviews cron request: ' +
+            (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+        );
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.recover_missed_reviews',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

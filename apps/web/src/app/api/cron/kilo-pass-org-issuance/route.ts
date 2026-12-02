@@ -8,14 +8,22 @@ import { runOrganizationPassIssuanceCron } from '@/lib/kilo-pass-org/service';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 export function GET(request: Request) {
-  return runWebCron(request, 'kilo-pass-org-issuance', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-      sentryLogger('cron', 'warning')('SECURITY: Invalid organization Pass issuance authorization');
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'kilo-pass-org-issuance',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
+        sentryLogger(
+          'cron',
+          'warning'
+        )('SECURITY: Invalid organization Pass issuance authorization');
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {

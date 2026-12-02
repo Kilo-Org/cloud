@@ -17,13 +17,18 @@ export const maxDuration = 300;
 const WORK_BUDGET_MS = 180_000;
 
 export function GET(request: Request) {
-  return runWebCron(request, 'backfill-users', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'backfill-users',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {

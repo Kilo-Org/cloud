@@ -102,17 +102,21 @@ async function maintainPartitions() {
 }
 
 export function GET(request: Request) {
-  return runWebCron(request, 'cleanup-webhook-events', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'cleanup-webhook-events',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.cleanup_webhook_events',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

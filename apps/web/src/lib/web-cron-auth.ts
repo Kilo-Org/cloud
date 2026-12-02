@@ -51,7 +51,8 @@ function scheduledSlot(request: Request, job: WebCronJob, native: boolean): numb
     (request.headers.get('ce-type') !== 'com.vercel.schedule.v1beta' ||
       request.headers.get('ce-vssnamespace') !== 'default' ||
       request.headers.get('ce-vssschedulename') !== job)
-  ) return null;
+  )
+    return null;
   const slot = native ? Date.parse(raw) : Number(raw);
   const age = Date.now() - slot;
   return (!native && raw !== String(slot)) ||
@@ -93,7 +94,10 @@ export async function runWebCron<R extends Request>(
 
   const slot = scheduledSlot(request, job, native);
   if (slot === null) {
-    return Response.json({ error: 'Invalid schedule timestamp' }, { status: 400, headers: NO_STORE });
+    return Response.json(
+      { error: 'Invalid schedule timestamp' },
+      { status: 400, headers: NO_STORE }
+    );
   }
   if (!native) observeInternalAuth('web', `cron.${job}`, 'sts', WEB_CRON_WORKLOAD);
 

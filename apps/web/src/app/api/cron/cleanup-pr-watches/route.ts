@@ -13,17 +13,21 @@ import { cleanupWatchPrData, watchPrRetentionDays } from '@/lib/cloud-agent/watc
 export const maxDuration = 300;
 
 export function GET(request: Request) {
-  return runWebCron(request, 'cleanup-pr-watches', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'cleanup-pr-watches',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.cleanup_pr_watches',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

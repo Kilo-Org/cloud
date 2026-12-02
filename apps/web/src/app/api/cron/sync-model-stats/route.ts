@@ -36,18 +36,22 @@ import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferre
  * Note: Models are never automatically deactivated - only users can deactivate models.
  */
 export function GET(request: NextRequest) {
-  return runWebCron(request, 'sync-model-stats', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    const authHeader = request.headers.get('authorization');
-    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'sync-model-stats',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      const authHeader = request.headers.get('authorization');
+      if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.sync_model_stats',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

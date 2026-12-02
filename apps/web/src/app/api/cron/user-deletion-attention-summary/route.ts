@@ -22,7 +22,6 @@ export function GET(request: Request) {
 }
 
 async function executeScheduledJob() {
-
   try {
     const counts = await sendUserDeletionAttentionSlackSummary();
     console.info('[cron/user-deletion-attention-summary] completed', counts);

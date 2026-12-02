@@ -30,7 +30,6 @@ export function GET(request: Request) {
 }
 
 async function executeScheduledJob() {
-
   const summary = await expirePendingKiloPassReferralRewards();
 
   return NextResponse.json(

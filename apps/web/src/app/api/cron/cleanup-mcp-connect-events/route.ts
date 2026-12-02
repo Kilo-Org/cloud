@@ -43,17 +43,21 @@ async function deleteExpiredBatch(cutoffDate: string): Promise<BatchResult> {
 }
 
 export function GET(request: Request) {
-  return runWebCron(request, 'cleanup-mcp-connect-events', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'cleanup-mcp-connect-events',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.cleanup_mcp_connect_events',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

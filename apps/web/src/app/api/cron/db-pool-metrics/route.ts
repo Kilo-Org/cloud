@@ -66,18 +66,22 @@ async function scrapeDatabase(
 }
 
 export function GET(request: Request) {
-  return runWebCron(request, 'db-pool-metrics', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    const authHeader = request.headers.get('authorization');
-    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+  return runWebCron(
+    request,
+    'db-pool-metrics',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      const authHeader = request.headers.get('authorization');
+      if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const serviceRoleKey = await readServerSecret('SUPABASE_SERVICE_ROLE_KEY').catch(() => '');
   if (!serviceRoleKey) {
     return NextResponse.json(

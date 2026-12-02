@@ -33,7 +33,6 @@ export function GET(request: Request) {
 }
 
 async function executeScheduledJob() {
-
   const summary = await dispatchQueuedBouncerCreditEvents();
 
   return NextResponse.json(

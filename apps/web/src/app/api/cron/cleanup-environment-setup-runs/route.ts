@@ -28,7 +28,6 @@ export function GET(request: Request) {
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.cleanup_environment_setup_runs',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

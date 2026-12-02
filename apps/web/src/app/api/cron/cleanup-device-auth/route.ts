@@ -28,25 +28,29 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
  * Cron job endpoint to cleanup expired device authorization requests
  */
 export function GET(request: Request) {
-  return runWebCron(request, 'cleanup-device-auth', async () => {
-    const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    // Verify authorization
-    const authHeader = request.headers.get('authorization');
+  return runWebCron(
+    request,
+    'cleanup-device-auth',
+    async () => {
+      const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+      // Verify authorization
+      const authHeader = request.headers.get('authorization');
 
-    // Check if authorization header matches the secret
-    if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-      sentryLogger(
-        'cron',
-        'warning'
-      )(`SECURITY: ${authHeader ? 'Invalid' : 'Missing'} CRON job authorization`);
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-    return null;
-  }, executeScheduledJob);
+      // Check if authorization header matches the secret
+      if (!isCronAuthorizationValid(authHeader, cronSecret)) {
+        sentryLogger(
+          'cron',
+          'warning'
+        )(`SECURITY: ${authHeader ? 'Invalid' : 'Missing'} CRON job authorization`);
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      return null;
+    },
+    executeScheduledJob
+  );
 }
 
 async function executeScheduledJob() {
-
   const run = createScheduledJobRun({
     jobName: 'web.cleanup_device_auth',
     environment: process.env.VERCEL_ENV ?? process.env.NODE_ENV,

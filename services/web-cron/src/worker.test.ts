@@ -39,7 +39,11 @@ describe('the Web cron calendar', () => {
 describe('Web cron delivery', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  const context = { waitUntil() {} } as ExecutionContext;
+  const context: ExecutionContext = {
+    waitUntil: vi.fn(),
+    passThroughOnException: vi.fn(),
+    props: {},
+  };
   const env = {
     WEB_CRON_ENABLED: 'true',
     WEB_APP_ORIGIN: 'http://127.0.0.1:9',
@@ -93,7 +97,13 @@ describe('Web cron delivery', () => {
       retry: vi.fn(),
     };
     await worker.queue(
-      { queue: 'fixture', messages: [message], ackAll: vi.fn(), retryAll: vi.fn() },
+      {
+        queue: 'fixture',
+        messages: [message],
+        metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } },
+        ackAll: vi.fn(),
+        retryAll: vi.fn(),
+      },
       env,
       context
     );

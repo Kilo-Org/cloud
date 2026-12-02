@@ -24,7 +24,6 @@ export function GET(request: Request) {
 }
 
 async function executeScheduledJob() {
-
   try {
     const counts = await runAnthropicUserProfileCleanup();
     console.info('[cron/anthropic-user-profile-cleanup] completed', counts);

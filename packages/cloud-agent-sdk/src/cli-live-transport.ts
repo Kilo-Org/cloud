@@ -790,6 +790,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         const pendingRefreshes = new Map<KiloSessionId, number>();
 
         let bufferedCliEvents: UserWebCliEvent[] | null = [];
+        let bufferedSessionId = config.kiloSessionId;
         let bufferedEventsFromSupersededSnapshot: UserWebCliEvent[] = [];
         let snapshotReplayGeneration = 0;
         // The read that currently gates live delivery, if any.
@@ -836,9 +837,19 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           const expectedSnapshotReplayGeneration = snapshotReplayGeneration;
           cancelSnapshotRead();
           if (bufferedCliEvents !== null) {
-            bufferedEventsFromSupersededSnapshot.push(...bufferedCliEvents);
+            if (bufferedSessionId === sessionId) {
+              bufferedEventsFromSupersededSnapshot.push(...bufferedCliEvents);
+            } else {
+              for (const events of [bufferedEventsFromSupersededSnapshot, bufferedCliEvents]) {
+                for (const msg of events) {
+                  handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
+                }
+              }
+              bufferedEventsFromSupersededSnapshot = [];
+            }
           }
           bufferedCliEvents = [];
+          bufferedSessionId = sessionId;
 
           if (!config.fetchSnapshot && !config.fetchSnapshotPage) {
             bufferedCliEvents = [...bufferedEventsFromSupersededSnapshot];
@@ -1031,21 +1042,21 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             }
             return;
           }
-          const normalized = normalizeCliEvent(msg.event, msg.data);
-          const shouldBufferForSnapshot =
-            normalized &&
-            (isChatEvent(normalized) ||
-              normalized.type === 'session.created' ||
-              normalized.type === 'session.updated');
-          if (shouldBufferForSnapshot && bufferedCliEvents !== null) {
-            if (bufferedCliEvents.length < CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 1) {
-              bufferedCliEvents.push(msg);
-              return;
+          if (bufferedCliEvents !== null && msg.sessionId === bufferedSessionId) {
+            const normalized = normalizeCliEvent(msg.event, msg.data);
+            const shouldBuffer =
+              normalized &&
+              (isChatEvent(normalized) ||
+                normalized.type === 'session.created' ||
+                normalized.type === 'session.updated');
+            if (shouldBuffer) {
+              if (bufferedCliEvents.length < CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 1) {
+                bufferedCliEvents.push(msg);
+                return;
+              }
+              // A full buffer ends the read so the live stream can continue.
+              snapshotRead?.fail();
             }
-            // Pushing would reach the cap, so the read is stalled: release the
-            // buffer through the read's failure path and deliver this event
-            // live, after it.
-            snapshotRead?.fail();
           }
           handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
         });
@@ -1058,6 +1069,13 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           // heartbeat / sessions.list either re-advertises the capability or
           // explicitly denies it.
           publishCapabilities(undefined);
+          if (
+            snapshotRead &&
+            bufferedSessionId !== config.kiloSessionId &&
+            !pendingRefreshes.has(bufferedSessionId)
+          ) {
+            pendingRefreshes.set(bufferedSessionId, Date.now());
+          }
           replayCurrentSnapshot(false);
           // The snapshot store lags the live stream, and the CLI only forwards
           // events "from now" after a resubscribe — parts finalized while the
@@ -1078,7 +1096,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           if (released) return;
           released = true;
           cancelSnapshotRead();
-          if (resyncTimer) clearTimeout(resyncTimer);
+          clearTimeout(resyncTimer);
           offCli();
           offSystem();
           offReconnect();

@@ -4346,6 +4346,72 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     transport.destroy();
   });
 
+  it('keeps root deltas live during a child refresh and requeues the child on reconnect', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = kiloId(`ses_${'2'.repeat(26)}`);
+      const part = stubTextPart({ id: 'part-omitted', sessionID: child, messageID: 'msg-child' });
+      const childPage = {
+        ...makeLivePage({ id: child }),
+        messages: [
+          { info: stubUserMessage({ id: part.messageID, sessionID: child }), parts: [part] },
+        ],
+      };
+      const held = deferred<SessionSnapshotPageOutcome>();
+      const { transport, userWebConnection, chatEvents, fetchSnapshotPage } = createPageTransport({
+        fetchSnapshotPage: jest
+          .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+          .mockResolvedValueOnce(makeLivePage())
+          .mockReturnValueOnce(held.promise)
+          .mockResolvedValueOnce(makeLivePage())
+          .mockResolvedValueOnce(childPage),
+      });
+      transport.connect();
+      await Promise.resolve();
+      userWebConnection.emitCli({
+        sessionId: child,
+        parentSessionId: KILO_SESSION_ID,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([KILO_SESSION_ID, child]);
+      userWebConnection.emitCli({
+        sessionId: KILO_SESSION_ID,
+        event: 'message.part.delta',
+        data: {
+          sessionID: KILO_SESSION_ID,
+          messageID: 'msg-root',
+          partID: 'part-root',
+          field: 'text',
+          delta: 'still live',
+        },
+      });
+      expect(chatEvents).toEqual([
+        expect.objectContaining({ type: 'message.part.delta', delta: 'still live' }),
+      ]);
+
+      userWebConnection.emitReconnect();
+      await jest.advanceTimersByTimeAsync(1);
+      expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([
+        KILO_SESSION_ID,
+        child,
+        KILO_SESSION_ID,
+        child,
+      ]);
+      expect(chatEvents).toContainEqual(
+        expect.objectContaining({
+          type: 'message.part.updated',
+          part: expect.objectContaining({ id: part.id }),
+        })
+      );
+      held.resolve(makeLivePage({ id: child }));
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('waits for the latest invalidation and never supersedes a slow snapshot refresh', async () => {
     jest.useFakeTimers();
     try {

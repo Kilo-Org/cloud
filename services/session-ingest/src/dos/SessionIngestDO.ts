@@ -1,4 +1,3 @@
-import { Buffer } from 'node:buffer';
 import { DurableObject } from 'cloudflare:workers';
 import {
   getSessionShareExpiresAt,
@@ -8,6 +7,7 @@ import {
   type SessionShareDuration,
   type SessionLiveSummary,
 } from '@kilocode/session-ingest-contracts';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import {
   desc,
   eq,
@@ -687,17 +687,10 @@ export class SessionIngestDO extends DurableObject<Env> {
     expectedOrganizationId: string | null,
     r2References?: Record<string, string>
   ): Promise<IngestResult> {
-    const publicationId = crypto.randomUUID();
-    const stageKey = `ingest/${kiloUserId}/${sessionId}/publication/${publicationId}`;
-    const bytes = new TextEncoder().encode(
+    if (this.isDeleted()) return { accepted: false, reason: 'deleted', changes: [] };
+    const manifestSha256 = await sha256Hex(
       JSON.stringify({ payload, ingestVersion, ingestedAt, r2References })
     );
-    const manifestSha256 = Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString(
-      'hex'
-    );
-    if (!(await this.stageR2Object({ kiloUserId, sessionId, key: stageKey }, bytes))) {
-      return { accepted: false, reason: 'deleted', changes: [] };
-    }
 
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     const published = await db.transaction(async tx => {
@@ -705,7 +698,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         return false;
       }
       const manifest = {
-        publication_id: publicationId,
+        publication_id: crypto.randomUUID(),
         organization_id: expectedOrganizationId,
         manifest_sha256: manifestSha256,
       };
@@ -721,7 +714,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         });
       return true;
     });
-    // An acknowledged writer commit authorizes these exact prepared bytes. A failed or
+    // An acknowledged writer commit authorizes this exact in-memory batch. A failed or
     // ambiguous commit cannot fall through to the live transcript.
     const result: IngestResult = published
       ? await this.ingestBatch(
@@ -735,7 +728,6 @@ export class SessionIngestDO extends DurableObject<Env> {
         )
       : { accepted: false, reason: 'scope_changed', changes: [] };
 
-    const cleanupKeys = [stageKey];
     if (!result.accepted && r2References) {
       const keys = Object.values(r2References);
       const referenced = this.db
@@ -744,15 +736,17 @@ export class SessionIngestDO extends DurableObject<Env> {
         .where(inArray(ingestItems.item_data_r2_key, keys))
         .all();
       const live = new Set(referenced.map(row => row.key));
-      for (const key of keys) if (!live.has(key)) cleanupKeys.push(key);
+      const orphaned = keys.filter(key => !live.has(key));
+      if (orphaned.length > 0) {
+        this.ctx.waitUntil(
+          this.env.SESSION_INGEST_R2.delete(orphaned).catch(error => {
+            console.error('Failed to clean up refused scoped ingest items', {
+              errorClass: errorClass(error),
+            });
+          })
+        );
+      }
     }
-    this.ctx.waitUntil(
-      this.env.SESSION_INGEST_R2.delete(cleanupKeys).catch(error => {
-        console.error('Failed to clean up a scoped ingest stage', {
-          errorClass: errorClass(error),
-        });
-      })
-    );
     return result;
   }
 
@@ -1105,7 +1099,7 @@ export class SessionIngestDO extends DurableObject<Env> {
             .delete(ingestMeta)
             .where(inArray(ingestMeta.key, ['metricsEmitted', 'closeReason']))
             .run();
-          await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS, expectedOrganizationId);
+          await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS, expectedOrganizationId, true);
         } else {
           writeIngestMetaIfChanged(this.db, {
             key: 'closeReason',
@@ -2136,18 +2130,23 @@ export class SessionIngestDO extends DurableObject<Env> {
 
   private async scheduleAlarm(
     metricsAlarmAt?: number,
-    expectedOrganizationId?: string | null
+    expectedOrganizationId?: string | null,
+    startsTurn = false
   ): Promise<void> {
     if (metricsAlarmAt !== undefined) {
-      writeIngestMetaNumber(this.db, 'metricsAlarmAt', metricsAlarmAt);
-      if (expectedOrganizationId === undefined) {
+      // Explicit opens start a turn; close-only and v0 batches start one only if none is pending.
+      if (startsTurn && expectedOrganizationId === undefined) {
         this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'metricsOrganizationId')).run();
-      } else {
+      } else if (
+        expectedOrganizationId !== undefined &&
+        (startsTurn || !hasIngestMeta(this.db, 'metricsAlarmAt'))
+      ) {
         writeIngestMetaIfChanged(this.db, {
           key: 'metricsOrganizationId',
           incomingValue: expectedOrganizationId ?? '',
         });
       }
+      writeIngestMetaNumber(this.db, 'metricsAlarmAt', metricsAlarmAt);
     }
     const dueAt = metricsAlarmAt ?? readIngestMetaNumber(this.db, 'metricsAlarmAt');
     if (dueAt === null) await this.ctx.storage.deleteAlarm();

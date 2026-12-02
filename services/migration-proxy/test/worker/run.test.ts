@@ -1,4 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import type { MintBinding } from '@kilocode/service-token-client';
+import {
+  MIGRATION_PROXY_GITHUB_MINT,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
+} from '@kilocode/sts-contracts';
+import { describe, expect, it, vi } from 'vitest';
+import { expectedRun } from '../../src/config';
 import { INACTIVITY_TIMEOUT_MS } from '../../src/dos/MigrationRunDO';
 import { attested, withProxy, type Proxy } from './harness';
 import { MIGRATIONS, doneStatus, post, readyRun, repoFiles } from './scenario';
@@ -21,6 +28,85 @@ const failureOf = (proxy: Proxy) =>
   JSON.parse(run(proxy)?.failure ?? 'null') as Record<string, unknown> | null;
 
 describe('a run', () => {
+  it('uses separate staging STS authorizations to mint and read via the relay', async () => {
+    const { appId, installationId, path } = MIGRATION_PROXY_GITHUB_MINT;
+    const relay = 'http://127.0.0.1:8780';
+    await withProxy(
+      {
+        vars: {
+          MIGRATION_PROXY_ENVIRONMENT: 'staging',
+          MIGRATION_PROXY_LOCAL: '1',
+          MIGRATION_PROXY_GITHUB_APP_ID: appId,
+          MIGRATION_PROXY_GITHUB_INSTALLATION_ID: installationId,
+          MIGRATION_PROXY_GITHUB_API_URL: 'http://127.0.0.1:1',
+          MIGRATION_PROXY_GITHUB_RELAY_URL: `${relay}/migration-proxy`,
+          MIGRATION_PROXY_GITHUB_RELAY_MINT: 'staging',
+        },
+      },
+      async proxy => {
+        const { head } = await readyRun(proxy);
+        const { jobWorkflowRef, workload } = expectedRun('staging');
+        proxy.sts.allow(
+          'tok',
+          attested({ sha: head, environment: 'staging', jobWorkflowRef }, workload)
+        );
+        proxy.container.status = runId => doneStatus(runId);
+        const mintTokens = vi.fn<MintBinding['mintTokens']>(async ({ tokens }) => ({
+          status: 'ok',
+          tokens: tokens.map(target => ({
+            ...target,
+            status: 'issued',
+            token: `fixture:${target.scope}`,
+            jti: crypto.randomUUID(),
+            expiresAt: Math.floor(Date.now() / 1000) + 600,
+          })),
+        }));
+        Object.assign(proxy.sts, { mintTokens });
+        const relayCalls: string[] = [];
+        vi.stubGlobal('fetch', async (input: string, init: RequestInit) => {
+          const url = new URL(input);
+          if (url.origin !== relay) return new Response(null, { status: 503 });
+          const headers = new Headers(init.headers);
+          const mint = init.method === 'POST' && url.pathname === path;
+          const scope = mint
+            ? STS_GITHUB_RELAY_MIGRATION_PROXY_MINT
+            : STS_GITHUB_RELAY_MIGRATION_PROXY_READ;
+          if (headers.get('Kilo-Relay-Authorization') !== `Bearer fixture:${scope.scope}`) {
+            return new Response(null, { status: 403 });
+          }
+          if (mint) {
+            relayCalls.push('mint');
+            return Response.json(
+              {
+                token: 'fixture-installation',
+                expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+              },
+              { status: 201, headers: { 'cache-control': 'no-store' } }
+            );
+          }
+          if (headers.get('authorization') !== 'token fixture-installation') {
+            return new Response(null, { status: 401 });
+          }
+          relayCalls.push('read');
+          return await proxy.github.fetch(
+            `http://127.0.0.1${url.pathname.slice('/migration-proxy'.length)}${url.search}`,
+            init
+          );
+        });
+        const created = await post(proxy, head);
+        await proxy.drive();
+        expect(created.status).toBe(202);
+        expect(run(proxy)).toMatchObject({ state: 'succeeded', phase: 'done' });
+        expect(relayCalls[0]).toBe('mint');
+        expect(relayCalls.filter(call => call === 'mint')).toHaveLength(1);
+        expect(mintTokens.mock.calls.map(([request]) => request.tokens)).toEqual([
+          [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT],
+          [STS_GITHUB_RELAY_MIGRATION_PROXY_READ],
+        ]);
+      }
+    );
+  });
+
   it('fetches, reviews, starts the container with the password in /apply only, and succeeds', async () => {
     await withProxy({}, async proxy => {
       const { head } = await readyRun(proxy);

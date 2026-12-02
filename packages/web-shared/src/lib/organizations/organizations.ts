@@ -44,6 +44,7 @@ import {
 } from '@kilocode/web-shared/lib/email-address';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { resolveEffectiveOrganizationSsoPolicy } from './organization-sso-policy';
+import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
 import {
   classifyOrganizationEntitlement,
   getOrganizationTrialEndDate,
@@ -1349,6 +1350,12 @@ export async function markOrganizationAsDeleted(
       .where(eq(organizations.id, organizationId))
       .for('update');
     if (!organization) return [];
+
+    // The soft delete removes the organization's own claim, if it records one,
+    // from the live authority set. A child's liveness is already serialized by
+    // this row lock, so a child with no domain needs no parent domain key: the
+    // delete moves no authority, only that child's own policy row.
+    await lockSsoDomainAuthorities(tx, [organization.domain]);
 
     const members = await tx
       .select({ id: organization_memberships.kilo_user_id })

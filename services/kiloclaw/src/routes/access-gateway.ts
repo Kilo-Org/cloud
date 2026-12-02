@@ -544,7 +544,9 @@ accessGatewayRoutes.post('/kilo-access-gateway', async c => {
     if (url.search || Object.keys(body).length !== 2 || !('instanceId' in body)) {
       return c.text('Invalid gateway request', 400, { 'Cache-Control': 'no-store' });
     }
-    return redeemTicket(c, body.ticket, body.instanceId);
+    const response = await redeemTicket(c, body.ticket, body.instanceId);
+    console.log('[GATEWAY_TICKET] redeem', response.status);
+    return response;
   }
   if (readGatewaySessionCookie(c.req.raw.headers) !== undefined) {
     return c.text('Access denied', 401, { 'Cache-Control': 'no-store' });

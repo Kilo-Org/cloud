@@ -13,6 +13,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
 
 // -- Mock cloudflare:workers --
 // Must be before the DO import so vitest hoists it.
@@ -192,11 +193,16 @@ function expectStructuredWarn(spy: Mock, messageSubstring: string) {
   return parsed;
 }
 
-function createFakeStorage() {
+function createFakeStorage(database?: DatabaseSync) {
   const store = new Map<string, unknown>();
   let alarmTime: number | null = null;
 
   return {
+    sql: database && {
+      exec: (query: string, ...bindings: (string | number)[]) => ({
+        toArray: database.prepare(query).all(...bindings),
+      }),
+    },
     get(keys: string | string[]): unknown {
       if (typeof keys === 'string') {
         return store.get(keys);
@@ -7406,6 +7412,43 @@ describe('provision: auto-start after fresh provision', () => {
         'fly-force-instance-id': 'machine-legacy',
       },
     });
+  });
+
+  it('routes a persisted gateway session only before expiry and for the original instance scope', async () => {
+    const database = new DatabaseSync(':memory:');
+    try {
+      const storage = createFakeStorage(database);
+      const provisionedAt = 1;
+      await seedRunning(storage, {
+        provisionedAt,
+        controllerCapabilitiesVersion: WORKER_CONTROLLER_CAPABILITIES_VERSION,
+        flyAppName: 'synthetic-gateway',
+      });
+      const { instance } = createInstance(storage);
+      const host = 'gateway.claw.test:8443';
+      const id = '11111111-1111-4111-8111-111111111111';
+      const scope = JSON.stringify([host, id, 'user-1', null, 'sandbox-1', provisionedAt]);
+      const expiresAt = Date.now() + 60_000;
+      expect(await instance.getGatewaySessionRoutingTarget('digest', host, id, scope)).toBeNull();
+      expect(await instance.storeGatewaySession('digest', host, id, scope, expiresAt)).toBe(true);
+      const { instance: restartedInstance } = createInstance(storage);
+      expect(await restartedInstance.getGatewaySessionRoutingTarget('digest', host, id, scope)).toEqual({
+        origin: 'https://synthetic-gateway.fly.dev',
+        headers: { 'fly-force-instance-id': 'machine-1' },
+      });
+      expect(await restartedInstance.getGatewaySessionRoutingTarget('digest', 'other.claw.test', id, scope)).toBeNull();
+      expect(await restartedInstance.getGatewaySessionRoutingTarget('another-digest', host, id, scope)).toBeNull();
+      database.prepare('UPDATE gateway_sessions SET expires_at = ?').run(Date.now() - 1);
+      expect(await restartedInstance.getGatewaySessionRoutingTarget('digest', host, id, scope)).toBeNull();
+      expect(await restartedInstance.storeGatewaySession('new-digest', host, id, scope, expiresAt)).toBe(true);
+      expect(database.prepare('SELECT digest FROM gateway_sessions').all()).toEqual([{ digest: 'new-digest' }]);
+      storage._store.set('userId', 'new-assignee');
+      const { instance: reassignedInstance } = createInstance(storage);
+      expect(await reassignedInstance.getGatewaySessionRoutingTarget('new-digest', host, id, scope)).toBeNull();
+      expect(await reassignedInstance.storeGatewaySession('stale-digest', host, id, scope, expiresAt)).toBe(false);
+    } finally {
+      database.close();
+    }
   });
 
   it('reports provider in debug state for legacy fly-only persisted state', async () => {

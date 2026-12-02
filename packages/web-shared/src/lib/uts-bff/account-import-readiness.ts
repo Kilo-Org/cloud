@@ -3,7 +3,7 @@ import { UTS_AUTHORITY_SCOPE, UTS_INTERNAL_AUDIENCE } from '@kilocode/uts-contra
 import { z } from 'zod';
 
 const ready = z.strictObject({ outcome: z.literal('ready') });
-const READINESS_PATH = '/internal/authority/readiness/check';
+const READINESS_PATH = '/internal/authority/readiness/';
 
 type Mint = (request: {
   audience: typeof UTS_INTERNAL_AUDIENCE;
@@ -11,7 +11,20 @@ type Mint = (request: {
 }) => Promise<string>;
 
 export function createUtsImportReadiness(issuer: string, mint: Mint, fetchImpl = fetch) {
-  const url = new URL(READINESS_PATH, issuer);
+  return readinessRequest('check', issuer, mint, fetchImpl);
+}
+
+export function createUtsAuthorityHeartbeat(issuer: string, mint: Mint, fetchImpl = fetch) {
+  return readinessRequest('heartbeat', issuer, mint, fetchImpl);
+}
+
+function readinessRequest(
+  action: 'check' | 'heartbeat',
+  issuer: string,
+  mint: Mint,
+  fetchImpl: typeof fetch
+) {
+  const url = new URL(READINESS_PATH + action, issuer);
   return async (budget: AbortSignal): Promise<boolean> => {
     const deadline = AbortSignal.any([budget, AbortSignal.timeout(8_000)]);
     if (deadline.aborted) return false;
@@ -29,7 +42,11 @@ export function createUtsImportReadiness(issuer: string, mint: Mint, fetchImpl =
           redirect: 'error',
           signal: deadline,
         });
-        return response.status === 200 && ready.safeParse(await response.json()).success;
+        if (response.status !== 200) {
+          await response.body?.cancel();
+          return false;
+        }
+        return ready.safeParse(await response.json()).success;
       })();
       return await Promise.race([timedOut.promise, check]);
     } catch {

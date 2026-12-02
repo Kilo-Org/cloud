@@ -11,6 +11,10 @@ import {
   webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
+  requiresWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import {
   type OrganizationRole,
   type UserOrganizationWithSeats,
   type OrganizationMember,
@@ -321,7 +325,7 @@ export async function createOrganization(
   company_domain?: string,
   plan?: 'teams' | 'enterprise'
 ): Promise<Organization> {
-  const organization = await db.transaction(async tx => {
+  const create = async (tx: DrizzleTransaction, reservedId?: string) => {
     if (userId) {
       await enforceOrganizationCreationLimit(tx, userId);
     }
@@ -331,6 +335,7 @@ export async function createOrganization(
     const [org] = await tx
       .insert(organizations)
       .values({
+        ...(reservedId ? { id: reservedId } : {}),
         name,
         require_seats: true,
         created_by_kilo_user_id: userId,
@@ -353,12 +358,33 @@ export async function createOrganization(
       kilo_user_id: userId,
       role: 'owner',
     });
-    await enqueueUserAuthorities(tx, [
-      membershipAuthorityEvent(userId, org.id, 'owner', `user:${userId}`),
-    ]);
+    if (!reservedId) {
+      await enqueueUserAuthorities(tx, [
+        membershipAuthorityEvent(userId, org.id, 'owner', `user:${userId}`),
+      ]);
+    }
     return org;
-  });
+  };
 
+  if (!userId || !addUserAsOwner || !(await requiresWebAuthorityHold(userId))) {
+    return db.transaction(create);
+  }
+  const id = randomUUID();
+  const effect = membershipAuthorityEvent(userId, id, 'owner', `user:${userId}`);
+  const organization = await runHeldWebAuthorityMutation({
+    subject: userId,
+    async plan() {
+      return {
+        mutation: ['organization-owner', id, name, company_domain ?? null, plan ?? null],
+        effects: [effect],
+      };
+    },
+    async apply(tx) {
+      const value = await create(tx, id);
+      return { value, effects: value.id === id ? [effect] : [] };
+    },
+  });
+  if (!organization) throw new Error('Could not confirm the organization owner change');
   return organization;
 }
 
@@ -393,7 +419,8 @@ async function insertOrganizationMembership(
     userId: User['id'];
     role: OrganizationRole;
     invitedBy?: string | null;
-  }
+  },
+  capture = true
 ): Promise<boolean> {
   const result = await tx
     .insert(organization_memberships)
@@ -410,8 +437,9 @@ async function insertOrganizationMembership(
   // revision (and taking the org-wide policy advisory lock) on a no-op insert
   // would serialize every SSO re-login on one row. Skip both when nothing was
   // inserted.
-  if (added) {
+  if (added)
     await bumpOrganizationGroupPolicyRevision(tx, membership.organizationId, membership.userId);
+  if (added && capture) {
     await enqueueUserAuthorities(tx, [
       membershipAuthorityEvent(
         membership.userId,
@@ -430,16 +458,39 @@ export async function addUserToOrganization(
   role: OrganizationRole,
   txn?: DrizzleTransaction
 ): Promise<boolean> {
-  if (!txn) {
-    return await db.transaction(async tx =>
-      addUserToOrganization(organizationId, userId, role, tx)
-    );
+  if (txn) return insertOrganizationMembership(txn, { organizationId, userId, role });
+  if (!(await requiresWebAuthorityHold(userId))) {
+    return db.transaction(tx => insertOrganizationMembership(tx, { organizationId, userId, role }));
   }
-  return await insertOrganizationMembership(txn, {
-    organizationId,
-    userId,
-    role,
-  });
+  const effect = membershipAuthorityEvent(userId, organizationId, role, 'system:membership-added');
+  return (
+    (await runHeldWebAuthorityMutation({
+      subject: userId,
+      async plan(tx) {
+        await lockOrganizationMembershipMutation(tx, organizationId, userId);
+        const [existing] = await tx
+          .select({ role: organization_memberships.role })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, organizationId),
+              eq(organization_memberships.kilo_user_id, userId)
+            )
+          );
+        return existing
+          ? null
+          : { mutation: ['membership-add', organizationId, role], effects: [effect] };
+      },
+      async apply(tx) {
+        const value = await insertOrganizationMembership(
+          tx,
+          { organizationId, userId, role },
+          false
+        );
+        return { value, effects: value ? [effect] : [] };
+      },
+    })) ?? false
+  );
 }
 
 export async function lockOrganizationMembershipMutation(
@@ -538,13 +589,19 @@ export async function updateUserRoleInOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
   role: OrganizationRole,
-  txn?: DrizzleTransaction
+  options?: { tx?: DrizzleTransaction; afterUpdate?: (tx: DrizzleTransaction) => Promise<void> }
 ): Promise<{
   success: boolean;
   updated: 'membership' | 'invitation' | 'none';
 }> {
+  const effect = membershipAuthorityEvent(userId, organizationId, role, 'system:membership-role');
+  const memberWhere = and(
+    eq(organization_memberships.organization_id, organizationId),
+    eq(organization_memberships.kilo_user_id, userId)
+  );
   const run = async (
-    tx: DrizzleTransaction
+    tx: DrizzleTransaction,
+    capture = true
   ): Promise<{
     success: boolean;
     updated: 'membership' | 'invitation' | 'none';
@@ -552,17 +609,11 @@ export async function updateUserRoleInOrganization(
     const membershipUpdateResult = await tx
       .update(organization_memberships)
       .set({ role })
-      .where(
-        and(
-          eq(organization_memberships.organization_id, organizationId),
-          eq(organization_memberships.kilo_user_id, userId)
-        )
-      );
+      .where(memberWhere);
 
     if (membershipUpdateResult.rowCount && membershipUpdateResult.rowCount > 0) {
-      await enqueueUserAuthorities(tx, [
-        membershipAuthorityEvent(userId, organizationId, role, 'system:membership-role'),
-      ]);
+      if (capture) await enqueueUserAuthorities(tx, [effect]);
+      await options?.afterUpdate?.(tx);
       return successResult({ updated: 'membership' as const });
     }
 
@@ -605,13 +656,34 @@ export async function updateUserRoleInOrganization(
       );
 
     if (invitationUpdateResult.rowCount && invitationUpdateResult.rowCount > 0) {
+      await options?.afterUpdate?.(tx);
       return successResult({ updated: 'invitation' as const });
     }
 
     return { success: false, updated: 'none' };
   };
 
-  return txn ? run(txn) : db.transaction(run);
+  if (options?.tx) return run(options.tx);
+  if (!(await requiresWebAuthorityHold(userId))) return db.transaction(run);
+  const result = await runHeldWebAuthorityMutation({
+    subject: userId,
+    async plan(tx) {
+      await lockOrganizationMembershipMutation(tx, organizationId, userId);
+      const [member] = await tx
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(memberWhere)
+        .for('update');
+      return member
+        ? { mutation: ['membership-role', organizationId, member.role, role], effects: [effect] }
+        : null;
+    },
+    async apply(tx) {
+      const value = await run(tx, false);
+      return { value, effects: value.updated === 'membership' ? [effect] : [] };
+    },
+  });
+  return result ?? db.transaction(run);
 }
 
 /**

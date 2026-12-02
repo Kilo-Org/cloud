@@ -8,6 +8,7 @@ jest.mock('@workos-inc/node', () => {
     sso: {
       listConnections: jest.fn(),
     },
+    adminPortal: { generateLink: jest.fn() },
   };
 
   return {
@@ -28,6 +29,7 @@ import {
   organization_memberships,
   organizations,
   support_access_grants,
+  uts_web_authority_versions,
   type Organization,
   type User,
 } from '@kilocode/db/schema';
@@ -47,6 +49,7 @@ const { mockWorkOSInstance } = jest.requireMock('@workos-inc/node') as {
     sso: {
       listConnections: jest.Mock;
     };
+    adminPortal: { generateLink: jest.Mock };
   };
 };
 
@@ -121,6 +124,57 @@ describe('organization SSO router', () => {
       await db.delete(organizations).where(eq(organizations.id, organizationId));
     }
   });
+
+  test.each(['sso', 'domain-verification'] as const)(
+    'refuses new %s portal links while enrolled; off still uses the legacy provider',
+    async linkType => {
+      const enrolled = await createSsoOrganization('Held SSO Portal', null);
+      const caller = await createSessionCallerForUser(admin.id);
+      const previous = process.env;
+      try {
+        process.env = {
+          ...previous,
+          UTS_WEB_AUTHORITY_SCRUB: 'on',
+          UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        };
+        await db.insert(uts_web_authority_versions).values({
+          stream: 'organization',
+          subject: enrolled.id,
+          source_version: 100,
+          hold_required: true,
+        });
+        getOrganizationByExternalId.mockReset().mockResolvedValue({ id: 'org_portal_fixture' });
+        mockWorkOSInstance.adminPortal.generateLink
+          .mockReset()
+          .mockResolvedValue({ link: 'https://portal.example.test/' });
+        await expect(
+          caller.organizations.sso.generateAdminPortalLink({
+            organizationId: enrolled.id,
+            linkType,
+          })
+        ).rejects.toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: expect.stringContaining('SSO changes are paused'),
+        });
+        expect(getOrganizationByExternalId).not.toHaveBeenCalled();
+        expect(mockWorkOSInstance.adminPortal.generateLink).not.toHaveBeenCalled();
+        delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+        await expect(
+          caller.organizations.sso.generateAdminPortalLink({
+            organizationId: enrolled.id,
+            linkType,
+          })
+        ).resolves.toEqual({ link: 'https://portal.example.test/' });
+        expect(mockWorkOSInstance.adminPortal.generateLink).toHaveBeenCalledTimes(1);
+      } finally {
+        process.env = previous;
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, enrolled.id));
+        getOrganizationByExternalId.mockReset();
+      }
+    }
+  );
 
   test('does not eagerly rotate same-domain credentials when SSO is enabled', async () => {
     const caller = await createSessionCallerForUser(admin.id);

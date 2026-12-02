@@ -44,9 +44,18 @@ import {
 import {
   deletePasskey as deleteOwnedPasskey,
   listPasskeysForUser,
+  removeHeldPasskey,
   renamePasskey as renameOwnedPasskey,
 } from '@/lib/auth/passkey';
-import { consumePasskeyManagementAuthorization } from '@/lib/auth/passkey-management';
+import {
+  consumePasskeyManagementAuthorization,
+  validatePasskeyManagementAuthorization,
+} from '@/lib/auth/passkey-management';
+import {
+  requiresWebAuthorityHold,
+  WebAuthorityHoldUnavailable,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { performGdprRemoval } from '@/lib/user/gdpr-removal';
 import { createAccountLinkingSession } from '@/lib/account-linking-session';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
@@ -1066,16 +1075,86 @@ export const userRouter = createTRPCRouter({
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
           }
 
-          await runWithPasskeyManagement(
-            ctx,
-            { operation: 'remove', authorization: input.managementAuthorization },
-            async fromDb => {
-              removed.passkey = await deleteOwnedPasskey(ctx.user.id, credentialId, fromDb);
-              if (!removed.passkey) {
-                throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
+          try {
+            if (await requiresWebAuthorityHold(ctx.user.id)) {
+              if (ctx.credential === 'session') {
+                const session = await getUserFromSessionForCredentialIssuance();
+                if (
+                  !session.user ||
+                  session.user.id !== ctx.user.id ||
+                  !session.webSessionId ||
+                  session.browserSessionFamily === 'uts'
+                ) {
+                  throw signInMethodChangeRefused('browserSessionRequired');
+                }
+                removed.passkey = await removeHeldPasskey({
+                  userId: ctx.user.id,
+                  credentialId,
+                  async authorize(tx) {
+                    const [user] = await tx
+                      .select()
+                      .from(kilocode_users)
+                      .where(eq(kilocode_users.id, ctx.user.id))
+                      .for('update');
+                    return (
+                      !!user &&
+                      !isBlockedAccount(user) &&
+                      !user.account_deletion_requested_at &&
+                      user.web_session_pepper === (session.webSessionPepper ?? null)
+                    );
+                  },
+                });
+              } else {
+                if (
+                  ctx.credential !== 'human_bearer' ||
+                  !ctx.deviceSessionId ||
+                  !input.managementAuthorization
+                ) {
+                  throw new TRPCError({
+                    code: 'FORBIDDEN',
+                    message: 'PASSKEY_MANAGEMENT_REQUIRED',
+                  });
+                }
+                const grant = {
+                  token: input.managementAuthorization,
+                  userId: ctx.user.id,
+                  deviceSessionId: ctx.deviceSessionId,
+                  operation: 'remove',
+                } as const;
+                removed.passkey = await removeHeldPasskey({
+                  userId: ctx.user.id,
+                  credentialId,
+                  async authorize(tx, consume) {
+                    const [user] = await tx
+                      .select()
+                      .from(kilocode_users)
+                      .where(eq(kilocode_users.id, ctx.user.id))
+                      .for('update');
+                    if (!user || isBlockedAccount(user) || user.account_deletion_requested_at)
+                      return false;
+                    return consume
+                      ? consumePasskeyManagementAuthorization({ ...grant, fromDb: tx })
+                      : validatePasskeyManagementAuthorization(grant, tx);
+                  },
+                });
               }
+              if (!removed.passkey)
+                throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
+            } else {
+              await runWithPasskeyManagement(
+                ctx,
+                { operation: 'remove', authorization: input.managementAuthorization },
+                async fromDb => {
+                  removed.passkey = await deleteOwnedPasskey(ctx.user.id, credentialId, fromDb);
+                  if (!removed.passkey)
+                    throw new TRPCError({ code: 'NOT_FOUND', message: 'Passkey not found' });
+                }
+              );
             }
-          );
+          } catch (error) {
+            if (!(error instanceof WebAuthorityHoldUnavailable)) throw error;
+            throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: error.message });
+          }
         }
       );
       // Scheduled after the audited attempt, so the notice and the audit row

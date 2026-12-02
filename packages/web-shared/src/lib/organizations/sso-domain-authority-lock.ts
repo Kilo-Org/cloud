@@ -64,3 +64,18 @@ export async function lockSsoDomainAuthorities(
     );
   }
 }
+
+// Hierarchy writers take these keys before billing agreements, organization rows or domain keys.
+export async function lockOrganizationHierarchyMutations(
+  tx: DrizzleTransaction,
+  organizationIds: readonly (string | null | undefined)[]
+) {
+  const ordered = [
+    ...new Set(organizationIds.filter(id => id != null).map(id => id.toLowerCase())),
+  ].sort();
+  for (const id of ordered) {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended('org-hierarchy:' || ${id}, 0))`
+    );
+  }
+}

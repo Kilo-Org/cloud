@@ -489,9 +489,10 @@ export type PasskeyManagementAuthorizationCheck = {
  * retried after a cancelled ceremony; it consumes nothing.
  */
 export async function validatePasskeyManagementAuthorization(
-  params: PasskeyManagementAuthorizationCheck
+  params: PasskeyManagementAuthorizationCheck,
+  fromDb: DrizzleConnection = db
 ): Promise<boolean> {
-  const [row] = await db
+  const [row] = await fromDb
     .select({ id: passkey_management_authorizations.id })
     .from(passkey_management_authorizations)
     .where(authorizationMatches(authorizationMatchParams(params)))

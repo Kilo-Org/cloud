@@ -1,12 +1,24 @@
+jest.mock('@/lib/organizations/organization-billing', () => ({
+  ...jest.requireActual('@/lib/organizations/organization-billing'),
+  getOrCreateStripeCustomerIdForOrganization: jest.fn(async () => 'cus_hierarchy_fixture'),
+}));
+
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
 import { eq, inArray, sql } from 'drizzle-orm';
+import { createPendingAgreement } from '@/lib/kilo-pass-org/service';
+import { createChildOrganization } from '@/lib/organizations/organization-hierarchy';
 import { Client } from 'pg';
 
 import { computeDatabaseUrl } from '@kilocode/db';
 import {
   admin_action_audit_logs,
+  kilo_pass_org_agreements,
+  kilocode_users,
+  organization_memberships,
+  uts_web_authority_outbox,
   organization_audit_logs,
   organizations,
+  type Organization,
   type User,
 } from '@kilocode/db/schema';
 import type { DirectorySyncUpsertResult } from '@kilocode/scim-contracts';
@@ -20,11 +32,13 @@ import {
   resolveSsoAuthorityForDomain,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
+  lockOrganizationHierarchyMutations,
   lockSsoDomainAuthorities,
   ssoDomainAuthorityDomains,
 } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import {
   deleteDirectoryOrganization,
+  deleteDirectorySubOrganization,
   upsertDirectoryOrganization,
   upsertDirectorySubOrganization,
 } from '@/lib/scim/directory-sync';
@@ -77,15 +91,15 @@ async function waitForSsoDomainLockWaiter(): Promise<void> {
   }
 }
 
-async function waitForOrganizationLockWaiter(holderPid: number): Promise<void> {
+async function waitForOrganizationLockWaiter(holderPid: number): Promise<number> {
   for (let attempt = 0; attempt < 2000; attempt++) {
-    const waiting = await db.execute(sql`
-      SELECT 1 FROM pg_stat_activity
+    const waiting = await db.execute<{ pid: number }>(sql`
+      SELECT pid FROM pg_stat_activity
       WHERE datname = current_database()
         AND wait_event_type = 'Lock'
         AND ${holderPid} = ANY(pg_blocking_pids(pid))
     `);
-    if (waiting.rows.length > 0) return;
+    if (waiting.rows[0]) return waiting.rows[0].pid;
   }
   throw new Error('No writer queued behind the organization lock holder');
 }
@@ -124,6 +138,10 @@ describe('SSO domain authority writer contract', () => {
 
   afterAll(async () => {
     if (!admin) return;
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: null })
+      .where(inArray(organizations.id, createdOrganizationIds));
     for (const organizationId of [...createdOrganizationIds].toReversed()) {
       await db
         .delete(organization_audit_logs)
@@ -257,6 +275,194 @@ describe('SSO domain authority writer contract', () => {
       status: 'required',
       domain: parentDomain,
       sourceOrganizationId: parent.id,
+    });
+  });
+
+  test('setParent waits for billing before holding hierarchy rows', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const root = await seedOrganization('Billing root', null);
+    const child = await seedOrganization('Billing child', null);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id })
+      .where(eq(organizations.id, child.id));
+    const agreement = await createPendingAgreement({
+      parentOrganizationId: root.id,
+      actorUserId: admin.id,
+      tier: 'tier_19',
+      cadence: 'monthly',
+      paidSeatCount: 1,
+      issuanceAnchorAt: new Date(),
+      providerSubscriptionId: `billing-race-${suffix}`,
+      providerSeatAddOnItemId: `billing-item-${suffix}`,
+      initialAllocations: [{ organizationId: child.id, passCapacity: 1 }],
+    });
+    let move: Promise<unknown> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await tx
+          .select({ id: kilo_pass_org_agreements.id })
+          .from(kilo_pass_org_agreements)
+          .where(eq(kilo_pass_org_agreements.id, agreement.agreementId))
+          .for('update');
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        move = caller.organizations.admin.setParent({
+          organizationId: child.id,
+          parentOrganizationId: null,
+        });
+        void move.catch(() => undefined);
+        await waitForOrganizationLockWaiter(rows[0].pid);
+        await tx
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(inArray(organizations.id, [child.id, root.id]))
+          .orderBy(organizations.id)
+          .for('update', { noWait: true });
+      });
+      await expect(move).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      const [unchanged] = await db
+        .select({ parent: organizations.parent_organization_id })
+        .from(organizations)
+        .where(eq(organizations.id, child.id));
+      expect(unchanged.parent).toBe(root.id);
+    } finally {
+      await move?.catch(() => undefined);
+      await db
+        .delete(kilo_pass_org_agreements)
+        .where(eq(kilo_pass_org_agreements.id, agreement.agreementId));
+    }
+  });
+
+  test('child creation waits behind checkout without blocking its user foreign key', async () => {
+    const root = await seedOrganization('Checkout root', null);
+    const actor = await insertTestUser();
+    let agreement: Promise<{ agreementId: string; created: boolean }> | undefined;
+    let child: Promise<Organization> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await tx
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.id, root.id))
+          .for('update');
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        agreement = createPendingAgreement({
+          parentOrganizationId: root.id,
+          actorUserId: actor.id,
+          tier: 'tier_19',
+          cadence: 'monthly',
+          paidSeatCount: 1,
+          issuanceAnchorAt: new Date(),
+          providerSubscriptionId: `checkout-${suffix}`,
+          providerSeatAddOnItemId: `checkout-item-${suffix}`,
+          initialAllocations: [],
+        });
+        void agreement.catch(() => undefined);
+        const billingPid = await waitForOrganizationLockWaiter(rows[0].pid);
+        child = createChildOrganization('Checkout race child', root.id, actor.id);
+        void child.catch(() => undefined);
+        await waitForOrganizationLockWaiter(billingPid);
+        await tx
+          .select({ id: kilocode_users.id })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, actor.id))
+          .for('key share', { noWait: true });
+      });
+      await expect(agreement).resolves.toMatchObject({ created: true });
+      await expect(child).resolves.toMatchObject({ parent_organization_id: root.id });
+    } finally {
+      const billing = await agreement?.catch(() => null);
+      if (billing)
+        await db
+          .delete(kilo_pass_org_agreements)
+          .where(eq(kilo_pass_org_agreements.id, billing.agreementId));
+      const created = await child?.catch(() => null);
+      if (created) createdOrganizationIds.push(created.id);
+    }
+  });
+
+  test('setParent refuses a group that disappears while waiting on billing', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const root = await seedOrganization('Race agreement root', null);
+    const child = await seedOrganization('Race directory child', null);
+    const group = `deleted-race-${suffix}`;
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id, directory_group_id: group })
+      .where(eq(organizations.id, child.id));
+    const agreement = await createPendingAgreement({
+      parentOrganizationId: root.id,
+      actorUserId: admin.id,
+      tier: 'tier_19',
+      cadence: 'monthly',
+      paidSeatCount: 1,
+      issuanceAnchorAt: new Date(),
+      providerSubscriptionId: `gone-${suffix}`,
+      providerSeatAddOnItemId: `gone-item-${suffix}`,
+      initialAllocations: [],
+    });
+    let moving: Promise<unknown> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await tx
+          .select({ id: kilo_pass_org_agreements.id })
+          .from(kilo_pass_org_agreements)
+          .where(eq(kilo_pass_org_agreements.id, agreement.agreementId))
+          .for('update');
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        moving = caller.organizations.admin.setParent({
+          organizationId: child.id,
+          parentOrganizationId: null,
+        });
+        void moving.catch(() => undefined);
+        await waitForOrganizationLockWaiter(rows[0].pid);
+        await expect(deleteDirectorySubOrganization(group)).resolves.toEqual({
+          id: child.id,
+          deleted: true,
+        });
+      });
+      await expect(moving).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      const [retired] = await db
+        .select({
+          parent: organizations.parent_organization_id,
+          deletedAt: organizations.deleted_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, child.id));
+      expect(retired.parent).toBe(root.id);
+      expect(retired.deletedAt).not.toBeNull();
+    } finally {
+      await moving?.catch(() => undefined);
+      await db
+        .delete(kilo_pass_org_agreements)
+        .where(eq(kilo_pass_org_agreements.id, agreement.agreementId));
+    }
+  });
+
+  test('setParent fences a destination named by uppercase UUID', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+    const domain = `uppercase-${suffix}.test`;
+    const root = await seedOrganization('Uppercase root', domain);
+    const child = await seedOrganization('Uppercase child', null);
+    const blocker = await holdSsoDomainLocks([domain]);
+    let moving: Promise<unknown> | undefined;
+    try {
+      moving = caller.organizations.admin.setParent({
+        organizationId: child.id.toUpperCase(),
+        parentOrganizationId: root.id.toUpperCase(),
+      });
+      void moving.catch(() => undefined);
+      await waitForSsoDomainLockWaiter();
+      await releaseLocks(blocker);
+      await moving;
+    } finally {
+      await releaseLocks(blocker);
+      await moving?.catch(() => undefined);
+    }
+    await expect(resolveEffectiveOrganizationSsoPolicy(child.id)).resolves.toMatchObject({
+      status: 'required',
+      sourceOrganizationId: root.id,
+      domain,
     });
   });
 
@@ -412,7 +618,7 @@ describe('SSO domain authority writer contract', () => {
       try {
         await db.transaction(async tx => {
           if (lock === 'hierarchy') {
-            await tx.execute(sql`SELECT pg_advisory_xact_lock(20260624, 1)`);
+            await lockOrganizationHierarchyMutations(tx, [root.id, child.id]);
           }
           const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
           await markOrganizationAsDeleted(child.id, tx);
@@ -487,6 +693,122 @@ describe('SSO domain authority writer contract', () => {
     }
   );
 
+  test('disconnect does not retire a group already moved by a legacy writer', async () => {
+    const root = await seedOrganization('Retiring root', null);
+    const group = await seedOrganization('Moving group', null);
+    const destination = await seedOrganization('Retained root', null);
+    const directory = `moved-directory-${suffix}`;
+    await db
+      .update(organizations)
+      .set({ directory_id: directory })
+      .where(eq(organizations.id, root.id));
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id, directory_group_id: `moved-${suffix}` })
+      .where(eq(organizations.id, group.id));
+    let disconnect: Promise<unknown> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(20260624, 1)`);
+        await tx
+          .update(organizations)
+          .set({ parent_organization_id: destination.id })
+          .where(eq(organizations.id, group.id));
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        disconnect = deleteDirectoryOrganization(directory);
+        void disconnect.catch(() => undefined);
+        await waitForOrganizationLockWaiter(rows[0].pid);
+      });
+      await expect(disconnect).resolves.toEqual({ id: root.id, deleted: true });
+      const [moved] = await db
+        .select({
+          parent: organizations.parent_organization_id,
+          deletedAt: organizations.deleted_at,
+        })
+        .from(organizations)
+        .where(eq(organizations.id, group.id));
+      expect(moved).toEqual({ parent: destination.id, deletedAt: null });
+    } finally {
+      await disconnect?.catch(() => undefined);
+    }
+  });
+
+  test('a blocked disconnect leaves another directory free to retire its groups exactly once', async () => {
+    const blocked = await seedOrganization('Blocked directory', null);
+    const member = await insertTestUser();
+    const [root, groupA, groupB] = (
+      await Promise.all([
+        seedOrganization('Independent A', null),
+        seedOrganization('Independent B', null),
+        seedOrganization('Independent C', null),
+      ])
+    ).sort((a, b) => a.id.localeCompare(b.id));
+    const groups = [groupA.id, groupB.id];
+    const blockedDirectory = `blocked-${suffix}`;
+    const directory = `independent-${suffix}`;
+    await db
+      .update(organizations)
+      .set({ directory_id: blockedDirectory })
+      .where(eq(organizations.id, blocked.id));
+    await db
+      .update(organizations)
+      .set({ directory_id: directory })
+      .where(eq(organizations.id, root.id));
+    for (const id of groups) {
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: root.id, directory_id: directory, directory_group_id: id })
+        .where(eq(organizations.id, id));
+    }
+    await db.insert(organization_memberships).values(
+      groups.map(organization_id => ({
+        organization_id,
+        kilo_user_id: member.id,
+        role: 'member' as const,
+      }))
+    );
+    const { promise: held, resolve: signalHeld } = Promise.withResolvers<number>();
+    const { promise: release, resolve: releaseHeld } = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await lockOrganizationHierarchyMutations(tx, [blocked.id]);
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      signalHeld(rows[0].pid);
+      await release;
+    });
+    const previous = [process.env.UTS_WEB_AUTHORITY_OUTBOX, process.env.UTS_WEB_AUTHORITY_SCRUB];
+    let first: Promise<unknown> | undefined;
+    let second: Promise<unknown> | undefined;
+    try {
+      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+      process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+      const pid = await held;
+      first = deleteDirectoryOrganization(blockedDirectory);
+      void first.catch(() => undefined);
+      await waitForOrganizationLockWaiter(pid);
+      let finished = false;
+      second = deleteDirectoryOrganization(directory).finally(() => {
+        finished = true;
+      });
+      void second.catch(() => undefined);
+      for (let attempt = 0; attempt < 2000 && !finished; attempt++) await db.execute(sql`SELECT 1`);
+      expect(finished).toBe(true);
+      await expect(second).resolves.toEqual({ id: root.id, deleted: true });
+      const effects = await db
+        .select({ body: uts_web_authority_outbox.body })
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, member.id));
+      expect(effects.map(({ body }) => body.app_organization_id).sort()).toEqual(groups.sort());
+    } finally {
+      releaseHeld();
+      await Promise.allSettled([holder, first, second]);
+      const [outbox, scrub] = previous;
+      if (outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+      else process.env.UTS_WEB_AUTHORITY_OUTBOX = outbox;
+      if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+      else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
+    }
+  });
+
   test('normalizes, de-duplicates and sorts the fenced domain keys', () => {
     expect(
       ssoDomainAuthorityDomains([
@@ -501,32 +823,23 @@ describe('SSO domain authority writer contract', () => {
     ).toEqual(['a.example', 'b.example']);
   });
 
-  test('overlapping acquisitions in opposite input order do not deadlock', async () => {
+  test('takes the smaller overlapping domain key before waiting for the larger key', async () => {
     const first = `order-a-${suffix}.test`;
     const second = `order-b-${suffix}.test`;
-
-    const acquired = Promise.withResolvers<void>();
-    const releaseFirst = Promise.withResolvers<void>();
-
-    const firstHold = db.transaction(async tx => {
-      await tx.execute(sql`SET LOCAL lock_timeout = '3000ms'`);
-      await lockSsoDomainAuthorities(tx, [second, first]);
-      acquired.resolve();
-      await releaseFirst.promise;
-    });
-    await acquired.promise;
-
-    const secondHold = db.transaction(async tx => {
-      await tx.execute(sql`SET LOCAL lock_timeout = '3000ms'`);
-      await lockSsoDomainAuthorities(tx, [first, second]);
-    });
-
-    // The second transaction is queued on the first key; with input-order
-    // acquisition the two would hold one key each and deadlock here.
-    await waitForSsoDomainLockWaiter();
-    releaseFirst.resolve();
-
-    await expect(Promise.all([firstHold, secondHold])).resolves.toEqual([undefined, undefined]);
+    const blocker = await holdSsoDomainLocks([second]);
+    let pending: Promise<unknown> | undefined;
+    try {
+      pending = db.transaction(tx => lockSsoDomainAuthorities(tx, [second, first]));
+      void pending.catch(() => undefined);
+      await waitForSsoDomainLockWaiter();
+      const { rows } = await db.execute<{ free: boolean }>(sql`
+        SELECT pg_try_advisory_xact_lock(hashtextextended('sso-domain:' || ${first}, 0)) AS free
+      `);
+      expect(rows[0]?.free).toBe(false);
+    } finally {
+      await releaseLocks(blocker);
+      await pending;
+    }
   });
 
   test('a refused reassignment leaves the released domain and audit trail unchanged', async () => {

@@ -192,6 +192,10 @@ import {
   emptyRevocationList,
   type UtsFixture,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
+import { FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
+import { validateGatewayBotLink } from './gateway-bot-link';
+
+jest.mock('./gateway-bot-link', () => ({ validateGatewayBotLink: jest.fn() }));
 
 jest.mock('next/server', () => {
   return {
@@ -768,6 +772,7 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
     const model = 'test/free-model:free';
     const feedAccess = { audience: UTS_FEED_AUDIENCE, scope: UTS_FEED_READ_SCOPE };
     const target = { aud: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
+    const revokedGrantId = randomUUID();
     const issuedAt = Math.floor(Date.now() / 1000) * 1000;
     const renewAt = issuedAt + SERVICE_TOKEN_LIFETIME_SECONDS * SERVICE_TOKEN_RENEW_FRACTION * 1000;
     const feedReads: Promise<string>[] = [];
@@ -818,7 +823,10 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       await readFeedToken();
       expect(mint).toHaveBeenCalledTimes(1);
       jest.setSystemTime(renewAt - 1);
-      const transport = fixture.transport({ available: true, list: emptyRevocationList() });
+      const transport = fixture.transport({
+        available: true,
+        list: { ...emptyRevocationList(), revoked_sids: [revokedGrantId] },
+      });
       jest.mocked(utsEnvironmentTransport).mockReturnValue({
         status: 'configured',
         transport: {
@@ -1050,6 +1058,79 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
           is_free: true,
         });
       });
+    });
+
+    test.each([
+      ['slack-bot', 'kilo-gateway:slack.inference', false],
+      ['github-bot', 'kilo-gateway:github-bot.inference', true],
+    ] as const)('bills a live %s grant only to its signed payer', async (purpose, scope, orgOwned) => {
+      const organizationId = orgOwned ? randomUUID() : null;
+      const installation = `installation:${randomUUID()}`;
+      const grantId = randomUUID();
+      const live = jest.mocked(validateGatewayBotLink);
+      live.mockClear();
+      let active = true;
+      live.mockImplementation(async link => active && link.purpose === purpose &&
+        link.subject === user.id && link.organizationId === organizationId &&
+        link.target === installation && link.grantId === grantId);
+      const claims = {
+        ...target,
+        sub: user.id,
+        scope,
+        client_id: 'kilo-web',
+        req: 'web',
+        act: { sub: 'web' },
+        workflow_grant: true,
+        target: installation,
+        sid: grantId,
+        ...(organizationId === null ? {} : { org: organizationId }),
+      };
+      const infer = async (
+        override: Record<string, unknown> = {},
+        payer = organizationId,
+        feature = 'bot',
+        path = '/chat/completions',
+        sign = fixture.token
+      ) => handleLlmProxyRequest(makeRequest(makeBody(), {
+        authorization: `Bearer ${await sign({ ...claims, ...override })}`,
+        [FEATURE_HEADER]: feature,
+        ...(payer === null ? {} : { 'x-kilocode-organizationid': payer }),
+      }, path));
+
+      await runWithDualMode(async () => {
+        expect((await infer()).status).toBe(403);
+        expect(live).not.toHaveBeenCalled();
+      }, { KILO_GATEWAY_BOT_INFERENCE: 'false' });
+
+      await runWithDualMode(async () => {
+        mockedGetProvider.mockResolvedValue(
+          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+        );
+        expect((await infer({}, randomUUID())).status).toBe(403);
+        expect((await infer({}, organizationId, 'bot', '/messages')).status).toBe(403);
+        expect((await infer({}, organizationId, 'vscode')).status).toBe(403);
+        expect((await infer({ act: { sub: 'cloud-agent-next' } })).status).toBe(403);
+        expect((await infer({ act: { sub: 'web', act: { sub: 'web' } } })).status).toBe(403);
+        expect((await infer({ scope: 'kilo-gateway:inference' })).status).toBe(403);
+        expect((await infer({ sid: revokedGrantId })).status).toBe(401);
+        expect((await infer({}, organizationId, 'bot', '/chat/completions', fixture.foreignToken)).status).toBe(401);
+        expect(live).not.toHaveBeenCalled();
+        expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
+        expect((await infer({ sid: randomUUID() })).status).toBe(403);
+        expect((await infer({ sub: 'different-linked-account' })).status).toBe(403);
+        expect(mockedGetProvider).not.toHaveBeenCalled();
+        expect((await infer()).status).toBe(200);
+        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+          kiloUserId: user.id,
+          organizationId: organizationId ?? undefined,
+          is_free: false,
+        });
+        active = false;
+        expect((await infer()).status).toBe(403);
+        live.mockResolvedValue(null);
+        expect((await infer()).status).toBe(503);
+        expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+      }, { KILO_GATEWAY_BOT_INFERENCE: 'true' });
     });
 
     it('bills a signed CI grant to its configured organization and refuses any other', async () => {

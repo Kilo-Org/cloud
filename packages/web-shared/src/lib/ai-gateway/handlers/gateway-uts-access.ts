@@ -1,8 +1,9 @@
-import type { Verifier, VerifyContext } from '@kilocode/verify';
+import { inspectBearerScope, type Verifier, type VerifyContext } from '@kilocode/verify';
 import {
   GATEWAY_CI_INFERENCE,
   isGatewayCiClientId,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_WEB_CLIENT_ID,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -10,6 +11,10 @@ import { z } from 'zod';
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 const scopeEntry = utsScopeEntry(SCOPE);
 const GATEWAY_INFERENCE_ACTORS: readonly string[] = ['cloud-agent-next'];
+const SLACK_SCOPE = 'kilo-gateway:slack.inference';
+const GITHUB_SCOPE = 'kilo-gateway:github-bot.inference';
+const BOT_ROUTE = { actorWorkloads: ['web'] } as const;
+const installationTarget = z.templateLiteral(['installation:', z.uuid()]);
 const ciPayer = z
   .strictObject({
     organizationId: z.uuid(),
@@ -38,13 +43,13 @@ function canonicalUuid(value: string): string | null {
   return parsed.success ? parsed.data.toLowerCase() : null;
 }
 
-function insufficientScope(reason: string) {
+function insufficientScope(reason: string, scope: string = SCOPE) {
   return {
     kind: 'refused',
     status: 403,
     error: 'insufficient_scope',
     reason,
-    scope: SCOPE,
+    scope,
   } as const;
 }
 
@@ -52,9 +57,17 @@ export async function verifyGatewayUtsAccess(
   authorization: string,
   verifier: Verifier<false>,
   context: VerifyContext<false>,
-  ci?: { payer: string | undefined; requestedOrganizationId: string | null }
+  ci?: { payer: string | undefined; requestedOrganizationId: string | null; allowBot?: boolean }
 ) {
-  const result = await verifier.verify(authorization, { issuer: 'uts', scope: SCOPE }, context);
+  const inspection = ci?.allowBot ? inspectBearerScope(authorization) : null;
+  const hint = inspection?.scopeHint;
+  const scope = hint === SLACK_SCOPE || hint === GITHUB_SCOPE ? hint : SCOPE;
+  const result = await verifier.verify(
+    authorization,
+    { issuer: 'uts', scope },
+    context,
+    inspection ?? undefined
+  );
   if (!result.ok) {
     return {
       kind: 'refused',
@@ -70,6 +83,42 @@ export async function verifyGatewayUtsAccess(
   }
   const { actor, clientId, org, subject } = result.caller;
   const { claims } = result;
+  if (scope !== SCOPE) {
+    const target = installationTarget.safeParse(claims.target);
+    if (
+      !ci ||
+      clientId !== KILO_WEB_CLIENT_ID ||
+      !actor ||
+      !BOT_ROUTE.actorWorkloads.some(workload => workload === actor.sub) ||
+      actor.act !== undefined ||
+      claims.req !== actor.sub ||
+      claims.workflow_grant !== true ||
+      claims.workflow_root !== undefined ||
+      claims.sandbox_grant !== undefined ||
+      !claims.sid ||
+      !target.success
+    ) {
+      return insufficientScope('bot_grant_shape', scope);
+    }
+    const entry = utsScopeEntry(scope);
+    if (!entry || claims.exp - claims.iat > entry.maxLifetimeSeconds) {
+      return insufficientScope('lifetime', scope);
+    }
+    if (claims.exp * 1000 <= Date.now()) {
+      return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'expired' } as const;
+    }
+    if (ci.requestedOrganizationId?.toLowerCase() !== (org ?? undefined)) {
+      return { kind: 'refused', status: 403, error: 'org_mismatch', reason: 'bot_payer' } as const;
+    }
+    return {
+      kind: 'uts-bot',
+      subject,
+      organizationId: org,
+      target: target.data,
+      grantId: claims.sid,
+      purpose: scope === SLACK_SCOPE ? 'slack-bot' : 'github-bot',
+    } as const;
+  }
   if (
     (actor !== null && !GATEWAY_INFERENCE_ACTORS.includes(actor.sub)) ||
     claims.req !== undefined ||

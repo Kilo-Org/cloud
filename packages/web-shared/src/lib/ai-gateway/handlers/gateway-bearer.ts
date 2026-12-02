@@ -16,6 +16,7 @@ import {
   type KiloApiBearerAcceptance,
 } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { validateGatewayBotLink, type GatewayBotLink } from './gateway-bot-link';
 
 const LEGACY_AUTH = { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE };
 
@@ -31,6 +32,7 @@ export type GatewayBearer =
   | { kind: 'legacy-in-dual' }
   | { kind: 'uts'; subject: string; boundOrganizationId?: string }
   | { kind: 'uts-ci'; subject: string; organizationId: string }
+  | ({ kind: 'uts-bot' } & GatewayBotLink)
   | { kind: 'refused'; auth: RefusedAuth };
 
 const LEGACY = { kind: 'legacy' } as const;
@@ -80,7 +82,7 @@ function invalidToken(reason: string): GatewayBearer {
 /** The signature/feed decision is request-scoped and can also key the inference account cap. */
 export function resolveGatewayBearer(
   headers: Headers,
-  route?: 'ci-chat'
+  route?: 'ci-chat' | 'bot-chat'
 ): GatewayBearer | Promise<GatewayBearer> {
   const acceptance = kiloApiBearerAcceptance(process.env.KILO_GATEWAY_BEARER_ACCEPT ?? '');
   if (acceptance?.legacy && !acceptance.uts) return LEGACY;
@@ -104,9 +106,10 @@ export function resolveGatewayBearer(
     authorization,
     token,
     acceptance,
-    route === 'ci-chat'
-      ? { requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER) }
-      : undefined
+    route && {
+      requestedOrganizationId: headers.get(ORGANIZATION_ID_HEADER),
+      allowBot: route === 'bot-chat' && process.env.KILO_GATEWAY_BOT_INFERENCE === 'true',
+    }
   );
 }
 
@@ -114,7 +117,7 @@ async function resolveDualBearer(
   authorization: string,
   token: string,
   acceptance: KiloApiBearerAcceptance,
-  ci?: { requestedOrganizationId: string | null }
+  chat?: { requestedOrganizationId: string | null; allowBot: boolean }
 ): Promise<GatewayBearer> {
   // Keep the verifier and STS/feed transport unloaded until an enabled route has a bearer.
   const { kiloApiBearerFamily } =
@@ -134,7 +137,7 @@ async function resolveDualBearer(
     return LEGACY_IN_DUAL;
   }
   const { verifyGatewayUtsBearer } = await import('./gateway-uts-verifier');
-  const result = await verifyGatewayUtsBearer(authorization, ci);
+  const result = await verifyGatewayUtsBearer(authorization, chat);
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 
@@ -197,6 +200,19 @@ async function authorizePresentedBearer(
 ) {
   if (bearer.kind === 'refused') return bearer.auth;
   if (bearer.kind === 'uts-ci') return getGatewayUtsAccount(bearer.subject, bearer.organizationId);
+  if (bearer.kind === 'uts-bot') {
+    const live = await validateGatewayBotLink(bearer);
+    if (live === null) {
+      return refuse({
+        status: 503,
+        error: 'temporarily_unavailable',
+        reason: 'bot_link_unavailable',
+        retryAfter: '60',
+      });
+    }
+    if (!live) return refuse({ status: 403, error: 'access_denied', reason: 'bot_link_inactive' });
+    return getGatewayUtsAccount(bearer.subject, bearer.organizationId ?? undefined);
+  }
   if (bearer.kind === 'uts') {
     const requested = headers.get(ORGANIZATION_ID_HEADER) ?? undefined;
     const bound = bearer.boundOrganizationId?.toLowerCase();

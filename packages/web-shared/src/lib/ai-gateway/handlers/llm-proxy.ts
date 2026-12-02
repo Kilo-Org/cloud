@@ -164,11 +164,12 @@ export async function handleLlmProxyRequest(
   // A benchmark case request is authenticated by its signed assignment and is bounded by the
   // Worker's per-case concurrency, so it is not subject to the per-account inference cap: its
   // bearer is not a user token and an IP-keyed allowance would count every case as one account.
+  const chatRoute = request.headers.get(FEATURE_HEADER) === 'bot' ? 'bot-chat' : 'ci-chat';
   const gatewayBearer = benchmark
     ? undefined
     : await resolveGatewayBearer(
         request.headers,
-        path === '/chat/completions' && request.method === 'POST' ? 'ci-chat' : undefined
+        path === '/chat/completions' && request.method === 'POST' ? chatRoute : undefined
       );
   if (!benchmark) {
     // Cap the account before this function starts any database work. Every WAF

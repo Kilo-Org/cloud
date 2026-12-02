@@ -184,10 +184,11 @@ describe('UTS issuer', () => {
     ['an empty body', '{}'],
     ['the retired resource name', '{"resource":"gateway"}'],
     ['a repeated scope field', '{"scope":"kilo-gateway:inference","resource":"gateway"}'],
-  ])('refuses %s as scope_required without minting', async (_label, body) => {
+  ])('refuses %s as scope_required before authenticating', async (_label, body) => {
     const response = await post(body);
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'scope_required', scopes: ORG_RESOURCE_SCOPES });
+    expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
     expect(mintBrowserResourceToken).not.toHaveBeenCalled();
     expect(createDelegatedResourceToken).not.toHaveBeenCalled();
     expect(generateOrganizationApiToken).not.toHaveBeenCalled();
@@ -200,6 +201,7 @@ describe('UTS issuer', () => {
       error: 'unsupported_scope',
       scopes: ORG_RESOURCE_SCOPES,
     });
+    expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
     expect(mintBrowserResourceToken).not.toHaveBeenCalled();
   });
 

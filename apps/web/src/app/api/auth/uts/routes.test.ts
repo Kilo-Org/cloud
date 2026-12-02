@@ -871,7 +871,11 @@ describe('organization resource mint with inherited membership', () => {
       kilo_user_id: user.id,
       role: 'owner',
     });
-    const post = (authorization?: string, childId = child.id) => {
+    const post = (
+      authorization?: string,
+      childId = child.id,
+      body: BodyInit = JSON.stringify({ scope })
+    ) => {
       const headers = new Headers({ origin: APP, cookie });
       if (authorization !== undefined) headers.set('authorization', authorization);
       mockHeaders.mockResolvedValue(headers);
@@ -879,7 +883,8 @@ describe('organization resource mint with inherited membership', () => {
         new NextRequest(`${APP}/api/organizations/${childId}/user-tokens`, {
           method: 'POST',
           headers,
-          body: JSON.stringify({ scope }),
+          body,
+          duplex: 'half',
         }),
         { params: Promise.resolve({ id: childId }) }
       );
@@ -948,6 +953,39 @@ describe('organization resource mint with inherited membership', () => {
     expect(await denied.json()).not.toHaveProperty('token');
     expect(mintCalls()).toHaveLength(1);
     expect(await audit()).toHaveLength(1);
+  });
+
+  test('refuses when parent membership is removed before the request body completes', async () => {
+    const { parent, post, enableMint, mintCalls, audit } = await fixture();
+    const reading = Promise.withResolvers<void>();
+    const complete = Promise.withResolvers<void>();
+    const body = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          reading.resolve();
+          await complete.promise;
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ scope })));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    enableMint();
+    const pending = post(undefined, undefined, body);
+    try {
+      await reading.promise;
+      await db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, parent.id));
+    } finally {
+      complete.resolve();
+    }
+
+    const denied = await pending;
+    expect(denied.status).toBe(404);
+    expect(await denied.json()).not.toHaveProperty('token');
+    expect(mintCalls()).toEqual([]);
+    expect(await audit()).toEqual([]);
   });
 
   test.each([false, true])(

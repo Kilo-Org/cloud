@@ -31,46 +31,27 @@ function isSameOriginRequest(request: NextRequest): boolean {
 }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  const organizationId = (await params).id;
-  const utsIssuer = process.env.ORG_RESOURCE_TOKEN_ISSUER === 'uts';
-
-  // The switched arm is browser-session only: a cross-origin or bearer request is refused
-  // before authentication or body parsing.
-  if (utsIssuer) {
+  if (process.env.ORG_RESOURCE_TOKEN_ISSUER === 'uts') {
     if (!isSameOriginRequest(request)) return refusal('invalid_origin', 403);
     if (request.headers.has('authorization')) return refusal('bearer_not_supported', 403);
+    return issueUtsOrganizationResourceToken(request, (await params).id);
   }
+
+  const organizationId = (await params).id;
 
   // Issuing a credential is never a platform-admin or support operation: the
   // token carries the caller's own organization role, so only real (direct or
   // inherited) membership may issue one. Any member role is sufficient here.
   const result = await getAuthorizedOrgContext(organizationId, undefined, {
     requestMethod: request.method,
-    ...(utsIssuer ? { requestHeaders: request.headers, includeMembershipSso: true } : {}),
     membershipOnly: true,
   });
 
-  if (!result.success) {
-    if (utsIssuer && result.browserSessionSsoRequired === true) return refusal('sso_required', 403);
-    // A UTS session that Web auth already rejects is a re-authentication signal, not a generic 401.
-    if (utsIssuer && result.nextResponse.status === 401) {
-      return refusal('uts_session_stale', 401);
-    }
-    return utsIssuer ? withResourceTokenRetryAfter(result.nextResponse) : result.nextResponse;
-  }
+  if (!result.success) return result.nextResponse;
 
   const { user, organization } = result.data;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    body = undefined;
-  }
-
-  // `ORG_RESOURCE_TOKEN_ISSUER=uts` selects the exact-scope mint (G4-07a) and closes the unscoped
-  // legacy organization mint (G4-07c); every other value keeps the legacy arms byte-identical.
-  if (utsIssuer) return issueUtsOrganizationResourceToken(request, body, result.data);
+  const body: unknown = await request.json().catch(() => undefined);
 
   const resource =
     body && typeof body === 'object' ? (body as { resource?: unknown }).resource : undefined;
@@ -152,16 +133,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   });
 }
 
-/**
- * The switched arm: one exact organization scope per call, from the live browser session. An
- * unscoped request (no `scope`, or the retired `resource` body) is refused with the list, so an
- * old client fails loudly instead of receiving a broad credential.
- */
-async function issueUtsOrganizationResourceToken(
-  request: NextRequest,
-  body: unknown,
-  context: NonNullable<Awaited<ReturnType<typeof getAuthorizedOrgContext>>['data']>
-) {
+async function issueUtsOrganizationResourceToken(request: NextRequest, organizationId: string) {
+  const body: unknown = await request.json().catch(() => undefined);
   const parsed = UtsOrgResourceTokenBodySchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
@@ -176,6 +149,20 @@ async function issueUtsOrganizationResourceToken(
       { status: 400 }
     );
   }
+
+  const result = await getAuthorizedOrgContext(organizationId, undefined, {
+    requestMethod: request.method,
+    requestHeaders: request.headers,
+    membershipOnly: true,
+    includeMembershipSso: true,
+  });
+  if (!result.success) {
+    if (result.browserSessionSsoRequired === true) return refusal('sso_required', 403);
+    if (result.nextResponse.status === 401) return refusal('uts_session_stale', 401);
+    return withResourceTokenRetryAfter(result.nextResponse);
+  }
+
+  const context = result.data;
   const { user, organization, webSessionId, membershipSso } = context;
   const role = user.role;
   const inherited = context.membershipSource === 'inherited';

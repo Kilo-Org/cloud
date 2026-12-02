@@ -3,10 +3,10 @@
 A small Node service on one VM with a fixed public address. It forwards a short list of read-only
 GitHub REST calls for Cloudflare Workers whose own egress the Kilo-Org IP allow list refuses.
 
-The migration proxy (`services/migration-proxy`) is its only caller. The normal migration flow still
-mints its installation token directly at `api.github.com`; its repository reads go through the relay
-when `MIGRATION_PROXY_GITHUB_RELAY_URL` is set. The separate contents-only mint proof below is off by
-default and is not part of the normal migration flow.
+The migration proxy (`services/migration-proxy`) is the only caller. Repository reads use the
+relay when `MIGRATION_PROXY_GITHUB_RELAY_URL` is set. Staging can also opt in to installation
+minting through the relay; by default the proxy mints directly at GitHub. The contents-only
+proof is separate from both paths.
 
 ## Data routes
 
@@ -55,6 +55,23 @@ Only `authorization`, `accept` and `x-github-api-version` reach GitHub, with the
 `Location` and never followed. The migration proxy also never follows redirects on relayed reads:
 it treats a 3xx response as unavailable. Only relayed reads honor `Retry-After` on a 503.
 
+## Optional staging installation mint
+
+`POST /migration-proxy/mint` accepts no query or body. With the route off it returns the same
+403 as an unlisted path. With it on, the caller must present a staging STS service token for
+workload `migration-proxy`, audience `github-relay` and scope `github-relay:migration-proxy.mint`,
+plus an App assertion for the pinned staging App in `Authorization`. The relay sends one request
+to the pinned installation, with `contents:read` and `pull_requests:read` for the migration
+repository alone. It cannot mint for a different installation or accept a permission override.
+It returns only the installation token and GitHub's one-hour expiry, with `Cache-Control: no-store`.
+There is no redirect, direct fallback or credential logging. The read and proof scopes do not
+authorize this route.
+
+The route and the proxy opt-in are unset by default. After a separately approved rollout, set
+`RELAY_MIGRATION_PROXY_MINT=staging` on the relay and `MIGRATION_PROXY_GITHUB_RELAY_MINT=staging`
+on the staging proxy. Roll back the CI gate to its direct database path before disabling the
+mint route or removing the proxy opt-in. The GitHub organization allow list does not change.
+
 ## Optional staging mint proof
 
 `POST https://github-relay.kiloapps.io/migration-proxy/mint-proof` is a separate control route. The
@@ -101,13 +118,14 @@ sudo journalctl -u github-relay --since -1h
 
 ## Configuration
 
-Non-secret environment variables (the proof flag is not set by `deploy/github-relay.service`):
+Non-secret environment variables (neither mint flag is set by `deploy/github-relay.service`):
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `RELAY_STS_ENVIRONMENTS` | `staging,production` | STS environments whose tokens it accepts (the unit sets `staging`) |
 | `RELAY_PUBLIC_URL` | `https://github-relay.kiloapps.io` | Its public origin, for the 401 challenge |
 | `RELAY_PORT` | `8080` | The loopback port Caddy proxies to |
+| `RELAY_MIGRATION_PROXY_MINT` | unset (off) | Only `staging` enables the normal route, and only with a staging STS verifier. |
 | `RELAY_MIGRATION_PROXY_MINT_PROOF` | unset (off) | Only the exact value `staging` opts in, and only when a staging STS verifier is configured. Requires a separately approved proof and STS grant. |
 
 ## Checks

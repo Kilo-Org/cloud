@@ -183,6 +183,21 @@ describe('the real wrangler.jsonc', () => {
     expect(local.ok && local.config.github.relayUrl).toBe('http://127.0.0.1:8790/migration-proxy');
   });
 
+  it('opts in to relayed minting for the pinned staging installation only', () => {
+    const flag = { MIGRATION_PROXY_GITHUB_RELAY_MINT: 'staging' };
+    const off = readConfig(stagingVars());
+    const on = readConfig({ ...stagingVars(), ...flag });
+    expect(off.ok && off.config.github.relayMint).toBe(false);
+    expect(on.ok && on.config.github.relayMint).toBe(true);
+    expect(readConfig({ ...topLevelVars(), ...SET_BY_E, ...flag }).ok).toBe(false);
+    expect(
+      readConfig({ ...stagingVars(), ...flag, MIGRATION_PROXY_GITHUB_INSTALLATION_ID: '2' }).ok
+    ).toBe(false);
+    expect(
+      readConfig({ ...stagingVars(), ...flag, MIGRATION_PROXY_GITHUB_RELAY_URL: '' }).ok
+    ).toBe(false);
+  });
+
   it('refuses port 6543 and a target without a port', () => {
     for (const target of [
       'db.abcdefghijklmnopqrst.supabase.co:6543/postgres',

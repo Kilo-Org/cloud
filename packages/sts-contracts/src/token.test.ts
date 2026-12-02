@@ -30,6 +30,7 @@ import {
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT,
   STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
   STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
@@ -283,7 +284,11 @@ describe('STS scope registry', () => {
         scopes: ['security-sync:manual-sync.enqueue', 'security-sync:dismiss-finding.enqueue'],
       },
       'github-relay': {
-        scopes: ['github-relay:migration-proxy.read', 'github-relay:migration-proxy.mint-proof'],
+        scopes: [
+          'github-relay:migration-proxy.read',
+          'github-relay:migration-proxy.mint',
+          'github-relay:migration-proxy.mint-proof',
+        ],
       },
       bouncer: {
         scopes: [
@@ -412,6 +417,7 @@ describe('STS scope registry', () => {
     ['security-sync:dismiss-finding.enqueue', 'security-sync', STS_SECURITY_SYNC_DISMISS_FINDING],
     ['web:security-notifications.dispatch', 'web', STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH],
     ['github-relay:migration-proxy.read', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_READ],
+    ['github-relay:migration-proxy.mint', 'github-relay', STS_GITHUB_RELAY_MIGRATION_PROXY_MINT],
     [
       'github-relay:migration-proxy.mint-proof',
       'github-relay',

@@ -117,7 +117,10 @@ test('runBulk requires every key and the summary count, even on exit 0', () => {
     [0, '✨ 4 secrets successfully created\n'],
     [0, 'Finished processing secrets file:\nNo secrets were created or deleted\n'],
     [0, receipt(SECRET_NAMES.slice(1))],
-    [0, receipt().replace('✨ 4 secrets successfully created', '✨ 3 secrets successfully created')],
+    [
+      0,
+      receipt().replace('✨ 4 secrets successfully created', '✨ 3 secrets successfully created'),
+    ],
     [1, receipt()],
   ]) {
     assert.throws(

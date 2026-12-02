@@ -4439,8 +4439,7 @@ test('an opted-in Pages upload waits for a successful sync without blocking othe
   assert.ok(check, 'the sync has the case-sensitive source gate');
   assert.deepEqual(check.env, {
     PAGES_SECRETS_SOURCE: '${{ vars.PAGES_SECRETS_SOURCE }}',
-    DEPLOY_TOKEN_SOURCE:
-      '${{ vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE }}',
+    DEPLOY_TOKEN_SOURCE: '${{ vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE }}',
   });
   assert.match(check.run, /\$\{PAGES_SECRETS_SOURCE-\}" != sts/);
   assert.match(check.run, /\$\{DEPLOY_TOKEN_SOURCE-\}" != sts/);
@@ -4449,12 +4448,7 @@ test('an opted-in Pages upload waits for a successful sync without blocking othe
   assert.equal(mint.if, "steps.pages_source.outputs.enabled == 'true'");
   assert.equal(write.if, "steps.pages_source.outputs.enabled == 'true'");
 
-  for (const id of [
-    'deploy-manual',
-    'deploy-changed',
-    'deploy-manual-sts',
-    'deploy-changed-sts',
-  ]) {
+  for (const id of ['deploy-manual', 'deploy-changed', 'deploy-manual-sts', 'deploy-changed-sts']) {
     const job = workers.jobs[id];
     assert.deepEqual([job.needs].flat(), ['sync-pages-secrets'], id);
     assert.match(job.if, /^always\(\)/, id);

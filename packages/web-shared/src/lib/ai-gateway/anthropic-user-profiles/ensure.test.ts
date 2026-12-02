@@ -11,6 +11,7 @@ import { eq, inArray, sql } from 'drizzle-orm';
 import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { lockOrganizationHierarchyMutations } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createAnthropicUserProfile } from './api';
 import { ensureAnthropicUserProfile } from './ensure';
@@ -178,6 +179,66 @@ describe('ensureAnthropicUserProfile', () => {
     expect(await organizationProfile(sibling.id)).toBe(profile);
   });
 
+  it('publishes the profile for an uppercase root id to its canonical hierarchy', async () => {
+    const root = await createOrganization(`Root ${randomUUID()}`);
+    const child = await createOrganization(`Child ${randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id })
+      .where(eq(organizations.id, child.id));
+    const profile = await ensureAnthropicUserProfile({
+      kind: 'organization',
+      organizationId: root.id.toUpperCase(),
+      rootOrganizationId: root.id,
+    });
+    expect(profile).toMatch(/^uprof_/);
+    expect(await organizationProfile(root.id)).toBe(profile);
+    expect(await organizationProfile(child.id)).toBe(profile);
+  });
+
+  it('binds one parameter for the organization rows while publishing a wide hierarchy', async () => {
+    const root = await createOrganization(`Wide root ${randomUUID()}`);
+    const children = 64;
+    await db.execute(sql`
+      INSERT INTO ${organizations} (name, parent_organization_id)
+      SELECT 'Synthetic child', ${root.id}::uuid FROM generate_series(1, ${children}::int)
+    `);
+    let publication: Promise<string | null> | undefined;
+    try {
+      await db.transaction(async tx => {
+        await tx
+          .select({ id: organizations.id })
+          .from(organizations)
+          .where(eq(organizations.id, root.id))
+          .for('update');
+        const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+        publication = ensureAnthropicUserProfile({
+          kind: 'organization',
+          organizationId: root.id,
+          rootOrganizationId: root.id,
+        });
+        void publication.catch(() => undefined);
+        const pid = await blockedBackend(rows[0].pid);
+        const { rows: active } = await tx.execute<{ binds: number }>(sql`
+          SELECT regexp_count(query, '\\$[0-9]+')::int AS binds FROM pg_stat_activity WHERE pid = ${pid}
+        `);
+        expect(active[0]?.binds).toBe(1);
+      });
+      const profile = await publication;
+      expect(profile).toMatch(/^uprof_/);
+      const { rows } = await db.execute<{ published: number }>(sql`
+        SELECT count(*)::int AS published FROM ${organizations}
+        WHERE ${organizations.parent_organization_id} = ${root.id}
+          AND ${organizations.anthropic_user_profile_id} = ${profile}
+      `);
+      expect(rows[0]?.published).toBe(children);
+    } finally {
+      await publication?.catch(() => undefined);
+      await db.delete(organizations).where(eq(organizations.parent_organization_id, root.id));
+      await db.delete(organizations).where(eq(organizations.id, root.id));
+    }
+  });
+
   it('creates nothing for a deleted organization', async () => {
     const organization = await createOrganization(`Gone ${randomUUID()}`);
     await db
@@ -317,7 +378,7 @@ describe('ensureAnthropicUserProfile', () => {
       // The same critical section `setParent` runs: the hierarchy advisory
       // lock, the parent under a share lock, then the child's new profile.
       reparent = db.transaction(async tx => {
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(20260624, 1)`);
+        await lockOrganizationHierarchyMutations(tx, [root.id, child.id]);
         const [parent] = await tx
           .select({ profileId: organizations.anthropic_user_profile_id })
           .from(organizations)

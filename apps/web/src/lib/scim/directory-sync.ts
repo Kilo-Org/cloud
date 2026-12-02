@@ -26,7 +26,10 @@ import { lookupSso } from '@/lib/organizations/workos-authority';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { randomUUID } from 'node:crypto';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
-import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import {
+  lockOrganizationHierarchyMutations,
+  lockSsoDomainAuthorities,
+} from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import {
   resolveEffectiveOrganizationSsoPolicy,
   resolveSsoAuthorityForDomain,
@@ -131,15 +134,13 @@ function directoryNotFound(directoryId: string): DirectorySyncConflictError {
  */
 async function resolveDirectoryOwner(
   dbOrTx: DrizzleConnection,
-  directoryId: string,
-  lock?: 'share'
+  directoryId: string
 ): Promise<{ id: string }> {
-  const query = dbOrTx
+  const [owner] = await dbOrTx
     .select({ id: organizations.id })
     .from(organizations)
     .where(directoryOwner(directoryId))
     .limit(1);
-  const [owner] = await (lock ? query.for(lock) : query);
   if (owner) return owner;
 
   // The hierarchy is one level deep, so a group cannot nest under a group.
@@ -273,6 +274,7 @@ async function captureDirectoryDomain(
   const organizationId = expected.id;
   const bindDirectoryId = expected.directoryId !== directoryId ? directoryId : null;
   const select = async (tx: DrizzleTransaction): Promise<DirectoryAuthorityChoice | null> => {
+    await lockOrganizationHierarchyMutations(tx, [expected.id]);
     const [organization] = await tx
       .select({
         ...directoryBindingColumns,
@@ -434,10 +436,6 @@ export async function upsertDirectorySubOrganization(
     // after those waits, and only then fences the sorted own/old-root/new-root
     // domains before writing.
     const updated = await db.transaction(async tx => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(20260624, 1)`);
-
-      // The hierarchy lock is held, so no hierarchy writer can change the
-      // child's parent between this seed read and the ordered lock below.
       const [before] = await tx
         .select({
           parent_organization_id: organizations.parent_organization_id,
@@ -455,6 +453,7 @@ export async function upsertDirectorySubOrganization(
           )
         ),
       ].sort();
+      await lockOrganizationHierarchyMutations(tx, candidateOrganizationIds);
 
       const lockedRows = await tx
         .select({
@@ -477,6 +476,9 @@ export async function upsertDirectorySubOrganization(
       const directoryRoot = await resolveDirectoryOwner(tx, input.directoryId);
       const newParent = lockedById.get(directoryRoot.id);
       if (!newParent || newParent.deleted_at) {
+        throw directoryNotFound(input.directoryId);
+      }
+      if (child.parent_organization_id !== before.parent_organization_id) {
         throw directoryNotFound(input.directoryId);
       }
       const oldParent = child.parent_organization_id
@@ -517,7 +519,7 @@ export async function upsertDirectorySubOrganization(
   // insert means the row is either absent or fully bound, so a retry either
   // finds it above or creates it cleanly.
   const child = await createChildOrganization(input.name, {
-    resolveParentId: async tx => (await resolveDirectoryOwner(tx, input.directoryId, 'share')).id,
+    resolveParentId: async tx => (await resolveDirectoryOwner(tx, input.directoryId)).id,
     directoryBinding: {
       directory_id: input.directoryId,
       directory_group_id: directoryGroupId,
@@ -1404,8 +1406,6 @@ export async function deleteDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult> {
   return db.transaction(async tx => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(20260624, 1)`);
-
     const ownerRows = await tx
       .select({ id: organizations.id })
       .from(organizations)
@@ -1417,6 +1417,7 @@ export async function deleteDirectoryOrganization(
     if (!owner) {
       return { id: '', deleted: false };
     }
+    await lockOrganizationHierarchyMutations(tx, [owner.id]);
 
     const children = await tx
       .select({
@@ -1439,7 +1440,12 @@ export async function deleteDirectoryOrganization(
         domain: organizations.sso_domain,
       })
       .from(organizations)
-      .where(and(inArray(organizations.id, [owner.id, ...groupIds]), liveOrganization))
+      .where(
+        and(
+          sql`${organizations.id} = ANY(${sql.param([owner.id, ...groupIds])}::uuid[])`,
+          liveOrganization
+        )
+      )
       .orderBy(organizations.id)
       .for('update');
     const root = retiring.find(organization => organization.id === owner.id);
@@ -1452,8 +1458,9 @@ export async function deleteDirectoryOrganization(
       retiring.map(organization => organization.domain)
     );
     for (const organization of retiring) {
-      await markOrganizationAsDeleted(organization.id, tx);
+      if (organization.id !== root.id) await markOrganizationAsDeleted(organization.id, tx);
     }
+    await markOrganizationAsDeleted(root.id, tx);
 
     if (stranded.length > 0) {
       // Left live on purpose, and invisible otherwise.

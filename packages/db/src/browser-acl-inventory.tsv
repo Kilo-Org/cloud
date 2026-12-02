@@ -589,7 +589,7 @@ apps/web/src/lib/recomputeOrganizationBalances.test.ts	baa5efd85ee6839c9094e3209
 apps/web/src/lib/recomputeOrganizationBalances.ts	f7afd43a9796938c0ccf56572bb11f977e77723dfbf81d33d96cbbd5981fa05c	none
 apps/web/src/lib/referral.ts	edffa64f1830f3f1486733b40f0707c8c436ca6517618804dfb0f41aaac91988	none
 apps/web/src/lib/referrals.test.ts	415c9d74aa5f6699a61197e9c542f5ae34d70b4dcd7e97375fd129b673faa1f8	none
-apps/web/src/lib/scim/directory-sync.ts	8fbafbe563de126b65ff222722da4c5c354532c838a523269a7edcc793e1e0b2	none
+apps/web/src/lib/scim/directory-sync.ts	3e89695b78d64671428320f0ff4ce122daedcd0eb66c5c48a1c31c6c9ed91056	none
 apps/web/src/lib/security-agent/db/security-audit-report.test.ts	2e000137edd6b6c81680e874f62b318af81ea0e67876522c984cc3a840a6797b	none
 apps/web/src/lib/security-agent/router/audit-report-staff-guard.test.ts	29a53a5b538a176289ced22d0e0f14f1662f4abe42c89ec6cac8ba20d540fc49	none
 apps/web/src/lib/security-agent/router/shared-handlers.ts	a3a3fc56f30b4fed383d17bd72aa74c459e8838f6cc672c83721252b20c470e8	none
@@ -663,7 +663,7 @@ apps/web/src/routers/kiloclaw-router.test.ts	09c70b806579bbcf5c688f00a721c1446a7
 apps/web/src/routers/kiloclaw-router.ts	0b6d427a4dfe8d65f85e9321e38c1237445513a40f05c48434546d510699401f	none
 apps/web/src/routers/kiloclaw-start-kilo-cli-run.test.ts	24e5108eeab62ceacfd73a5ab4fe827ac274a0bdaf3697c86806f76022fe67b9	none
 apps/web/src/routers/organizations/organization-admin-router.test.ts	d13f492dbbe8cd0d09e36ccd2bd211420a8026d762c0a5ed1d937c6239190d34	none
-apps/web/src/routers/organizations/organization-admin-router.ts	97574a4d7741517f1c38ee296540a20651ee2e4ccc85a4c8a94aa4e8bdf35570	none
+apps/web/src/routers/organizations/organization-admin-router.ts	2d73b37acfdd787aa2290f39f958ca672eaa341e93d6746abbec60df46f278a7	none
 apps/web/src/routers/organizations/organization-audit-log-router.test.ts	7c5e033b7a3a1ab74e4d884b8bb771cf0501ecdc982a204c2b8f02b4bbecf61d	none
 apps/web/src/routers/organizations/organization-cloud-agent-next-router.test.ts	558bb724d44d39fd493a09b28c9c022fb58e5bb31b7961dbd2e4a9c34c289e9a	none
 apps/web/src/routers/organizations/organization-code-reviews-gitlab-rotate.test.ts	c75be38b066331f0f8fb0bf676461f018fc416503942a95519297391876817ed	none
@@ -675,7 +675,7 @@ apps/web/src/routers/organizations/organization-members-router.test.ts	c1ee4515b
 apps/web/src/routers/organizations/organization-members-router.ts	d46055035c483b89358c54b044dcda685e04dac7d31ab32cb8fb3992d795649e	none
 apps/web/src/routers/organizations/organization-settings-router.test.ts	abbc1000dcbaca2ac6b229a46294d72a46dcd638eb0f23728931c7182ba95838	none
 apps/web/src/routers/organizations/organization-settings-router.ts	ee4e923154addadbe307f255352cf1f9fbd94c692c7f683cb0d5d9a1d0ccc448	none
-apps/web/src/routers/organizations/organization-sso-domain-writer.test.ts	210415457a3c1d65dde90fbc7f90b5a100ffe40227bc3800f1cfecd5f38be65e	none
+apps/web/src/routers/organizations/organization-sso-domain-writer.test.ts	1a4e66277aa31d83d55143c6d96d4688f0856fc3ffd1b32b158163ec7e4c8fad	none
 apps/web/src/routers/organizations/organization-sso-router.test.ts	7ebbeaf8f29b3c65f34c24dcfbe8cc5ce0b1a4711d3dd1d6c419ee54b9567af5	none
 apps/web/src/routers/organizations/organization-sso-router.ts	451a455d58f629bd9b18a2587de17bdecfaf5357237fc3f97f734da6afb283c7	none
 apps/web/src/routers/organizations/organization-sub-organizations-router.test.ts	95f51bb2e05bd8a6d606b525d3b46584d418ffcddc57ecdcbb5720099bc85fd7	none

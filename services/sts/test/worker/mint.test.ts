@@ -926,6 +926,15 @@ secrets: []
 audiences: [uts]
 scopes: ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint']
 `;
+  const OTHER_POLICY = `
+workload: web
+environments: [staging]
+identity:
+  kind: worker-binding
+secrets: []
+audiences: [uts]
+scopes: ['uts:accounts.read']
+`;
   /**
    * The real policy loader and checked scope registry, with a test policy. No shipped policy
    * grants either scope, so a deployed mint refuses them until a grant is added.
@@ -933,7 +942,7 @@ scopes: ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint']
   const authority: MintAuthority = {
     scopes: STS_SCOPE_REGISTRY,
     policies: loadPolicies(
-      { 'cloud-agent-next.yaml': SANDBOX_POLICY },
+      { 'cloud-agent-next.yaml': SANDBOX_POLICY, 'web.yaml': OTHER_POLICY },
       { scopeRegistry: STS_SCOPE_REGISTRY }
     ),
   };

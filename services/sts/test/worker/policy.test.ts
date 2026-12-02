@@ -1589,6 +1589,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:accounts.guided.start': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.claim': 'UTS guided reconnect; grant requires rollout approval',
     'uts:accounts.guided.resume': 'UTS guided reconnect; grant requires rollout approval',
+    'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
+    'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',
@@ -1629,9 +1631,6 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'cloud-agent-next:widget-approval-key.read': CLOUD_AGENT_NEXT_UNGRANTED,
     'session-ingest:active-sessions.read': 'receiver contract only; the Web grant is separate',
     'session-ingest:session-rename.notify': 'receiver contract only; the Web grant is separate',
-    'uts:sandbox-grant.issue':
-      'registered for the sandbox contract; grant is a separate activation',
-    'uts:sandbox-token.mint': 'registered for the sandbox contract; grant is a separate activation',
   };
 
   it('classifies every registered scope as a C1 grant, intentionally ungranted, or not C1', () => {
@@ -1778,9 +1777,11 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
   it.each(STS_ENVIRONMENTS)('registers but does not grant sandbox authority in %s', environment => {
     const sandbox = ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'];
     expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(sandbox));
-    expect(policyIndex.forEnvironment(environment).filter(policy =>
-      policy.scopes.some(scope => sandbox.includes(scope))
-    )).toEqual([]);
+    expect(
+      policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.some(scope => sandbox.includes(scope)))
+    ).toEqual([]);
   });
 
   it('keeps preview and the custom staging environment on staging, which grants neither', () => {

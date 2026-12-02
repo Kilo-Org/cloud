@@ -312,9 +312,13 @@ describe('the sandbox grant routes', () => {
     const canonical = 'a198a3f2-0000-7000-8000-000000000001';
     const { value, claims } = deps({
       mint: {
-        outcome: 'issued', grantId: canonical,
+        outcome: 'issued',
+        grantId: canonical,
         tokenId: '0198a3f2-0000-7000-8000-000000000003',
-        accountId: ACCOUNT, orgId: ORG, issuedAt: NOW - 17, expiresAt: NOW + 93,
+        accountId: ACCOUNT,
+        orgId: ORG,
+        issuedAt: NOW - 17,
+        expiresAt: NOW + 93,
       },
     });
     const response = await handleSandboxRequest(
@@ -327,21 +331,47 @@ describe('the sandbox grant routes', () => {
     );
     expect(response?.status).toBe(200);
     expect(claims[0]).toMatchObject({
-      iat: NOW - 17, exp: NOW + 93, org: ORG, sid: canonical, sandbox_grant: true,
+      iat: NOW - 17,
+      exp: NOW + 93,
+      org: ORG,
+      sid: canonical,
+      sandbox_grant: true,
     });
   });
 
   it('retries publishing the bound launch revocation without accepting the mint scope', async () => {
-    const entries = [{ kind: 'sandbox_grant', id: GRANT, revokedAt: NOW, expiresAt: NOW + 600, revokedBefore: null }] as const;
-    const publish = vi.fn<FeedPublish>().mockResolvedValueOnce('unpublished').mockResolvedValueOnce('published');
-    const { value } = deps({ publish, end: async input => input.allocationId === 'alloc-1' ? [...entries] : null });
-    const send = (scope: string, allocation_id = 'alloc-1') => handleSandboxRequest(
-      request(UTS_SANDBOX_GRANT_PATH, {
-        method: 'DELETE',
-        body: JSON.stringify({ grant_id: GRANT, session_id: 'sess-1', authorization_id: 'auth-1', allocation_id }),
-        headers: { Authorization: `Bearer cloud-agent-next ${scope}` },
-      }), UTS_SANDBOX_GRANT_PATH, { status: 'on', deps: value }
-    );
+    const entries = [
+      {
+        kind: 'sandbox_grant',
+        id: GRANT,
+        revokedAt: NOW,
+        expiresAt: NOW + 600,
+        revokedBefore: null,
+      },
+    ] as const;
+    const publish = vi
+      .fn<FeedPublish>()
+      .mockResolvedValueOnce('unpublished')
+      .mockResolvedValueOnce('published');
+    const { value } = deps({
+      publish,
+      end: async input => (input.allocationId === 'alloc-1' ? [...entries] : null),
+    });
+    const send = (scope: string, allocation_id = 'alloc-1') =>
+      handleSandboxRequest(
+        request(UTS_SANDBOX_GRANT_PATH, {
+          method: 'DELETE',
+          body: JSON.stringify({
+            grant_id: GRANT,
+            session_id: 'sess-1',
+            authorization_id: 'auth-1',
+            allocation_id,
+          }),
+          headers: { Authorization: `Bearer cloud-agent-next ${scope}` },
+        }),
+        UTS_SANDBOX_GRANT_PATH,
+        { status: 'on', deps: value }
+      );
     expect((await send(UTS_SANDBOX_TOKEN_MINT_SCOPE))?.status).toBe(403);
     expect((await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE, 'wrong'))?.status).toBe(403);
     expect((await send(UTS_SANDBOX_GRANT_ISSUE_SCOPE))?.status).toBe(503);

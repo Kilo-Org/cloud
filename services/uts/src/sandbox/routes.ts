@@ -194,13 +194,15 @@ async function answerEnd(request: Request, deps: SandboxRouteDeps): Promise<Resp
   const { grant_id, session_id, authorization_id, allocation_id } = body.data;
   let entries;
   try {
-    entries = await deps.grants(grants => grants.end({
-      environment: deps.config.environment,
-      grantId: grant_id,
-      sessionId: session_id,
-      authorizationId: authorization_id,
-      allocationId: allocation_id,
-    }));
+    entries = await deps.grants(grants =>
+      grants.end({
+        environment: deps.config.environment,
+        grantId: grant_id,
+        sessionId: session_id,
+        authorizationId: authorization_id,
+        allocationId: allocation_id,
+      })
+    );
   } catch (error) {
     return failureResponse(error, 'sandbox_grant');
   }

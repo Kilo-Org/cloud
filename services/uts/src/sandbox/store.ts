@@ -29,7 +29,15 @@ export type SandboxTokenResult =
       issuedAt: number;
       expiresAt: number;
     }
-  | { outcome: 'unknown_grant' | 'grant_ended' | 'scope_not_granted' | 'account_inactive' | 'membership_denied' | 'reset_pending' };
+  | {
+      outcome:
+        | 'unknown_grant'
+        | 'grant_ended'
+        | 'scope_not_granted'
+        | 'account_inactive'
+        | 'membership_denied'
+        | 'reset_pending';
+    };
 
 type SandboxEndInput = Pick<SandboxGrantInput, 'sessionId' | 'authorizationId' | 'allocationId'> & {
   environment: string;
@@ -66,7 +74,14 @@ const TokenRowSchema = z.discriminatedUnion('outcome', [
     expires_at: z.number().int().positive(),
   }),
   z.object({
-    outcome: z.enum(['unknown_grant', 'grant_ended', 'scope_not_granted', 'account_inactive', 'membership_denied', 'reset_pending']),
+    outcome: z.enum([
+      'unknown_grant',
+      'grant_ended',
+      'scope_not_granted',
+      'account_inactive',
+      'membership_denied',
+      'reset_pending',
+    ]),
     token_id: z.null(),
     account_id: z.null(),
     org_id: z.null(),
@@ -124,7 +139,13 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
       const row = await store.maybeOne(
         {
           text: 'SELECT uts.end_sandbox_grant($1, $2, $3, $4, $5) AS entries',
-          values: [input.environment, input.grantId, input.sessionId, input.authorizationId, input.allocationId],
+          values: [
+            input.environment,
+            input.grantId,
+            input.sessionId,
+            input.authorizationId,
+            input.allocationId,
+          ],
         },
         z.object({ entries: StatementFeedEntriesSchema.nullable() })
       );

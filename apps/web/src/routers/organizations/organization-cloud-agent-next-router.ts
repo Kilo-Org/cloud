@@ -1341,12 +1341,16 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      return await client.answerQuestion({
-        sessionId: input.sessionId,
-        questionId: input.questionId,
-        answers: input.answers,
-        organizationId: ctx.cloudAgentAuthority ? input.organizationId : undefined,
-      });
+      try {
+        return await client.answerQuestion({
+          sessionId: input.sessionId,
+          questionId: input.questionId,
+          answers: input.answers,
+          organizationId: ctx.cloudAgentAuthority ? input.organizationId : undefined,
+        });
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   rejectQuestion: organizationMemberMutationProcedure
@@ -1364,11 +1368,15 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      return await client.rejectQuestion({
-        sessionId: input.sessionId,
-        questionId: input.questionId,
-        organizationId: ctx.cloudAgentAuthority ? input.organizationId : undefined,
-      });
+      try {
+        return await client.rejectQuestion({
+          sessionId: input.sessionId,
+          questionId: input.questionId,
+          organizationId: ctx.cloudAgentAuthority ? input.organizationId : undefined,
+        });
+      } catch (error) {
+        rethrowCloudAgentError(error);
+      }
     }),
 
   answerPermission: organizationMemberMutationProcedure
@@ -1614,9 +1622,17 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           message: 'Session not found or access denied',
         });
       }
-      return await createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList, input.organizationId)
-      ).getSandboxStatus(input.cloudAgentSessionId);
+      const authToken = await createCloudAgentControlToken(
+        ctx.user,
+        ctx.headersList,
+        input.organizationId
+      );
+      const client = createCloudAgentNextClient(authToken);
+      return await withControlPlaneReadBudget({
+        clock: ctx,
+        message: 'Sandbox status is temporarily unavailable. Try again.',
+        read: () => client.getSandboxStatus(input.cloudAgentSessionId),
+      });
     }),
 
   checkEligibility: organizationMemberProcedure

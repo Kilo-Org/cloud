@@ -2,6 +2,11 @@ import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
+import {
+  enqueueUserAuthorities,
+  userAuthorityActor,
+  webAuthorityEnabled,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
 export const unblockedUserCondition = sql`${isNull(kilocode_users.blocked_at)} AND ${isNull(kilocode_users.blocked_reason)}`;
@@ -68,6 +73,17 @@ export async function blockUsers(params: {
         stepUp: 'blocked',
         deviceSession: 'user_blocked',
       });
+      if (webAuthorityEnabled()) {
+        const actor = userAuthorityActor(params.blockedByKiloUserId, 'access-block');
+        await enqueueUserAuthorities(
+          tx,
+          blockedIds.map(subject => ({
+            kind: 'revoke',
+            subject,
+            body: { actor, reason: 'access_block' },
+          }))
+        );
+      }
     }
     return blockedIds;
   }

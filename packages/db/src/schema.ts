@@ -12,6 +12,7 @@ export {
 } from './environment-setup-run-data';
 import {
   pgTable,
+  pgSchema,
   pgView,
   pgSequence,
   bigint,
@@ -649,6 +650,46 @@ export const kilocode_users = pgTable(
 );
 
 export type User = typeof kilocode_users.$inferSelect;
+
+export const web_uts_authority_schema = pgSchema('web_uts_authority');
+
+export const uts_web_authority_versions = web_uts_authority_schema.table(
+  'uts_web_authority_versions',
+  {
+    stream: text().notNull(),
+    subject: text().notNull(),
+    source_version: bigint({ mode: 'number' }).notNull(),
+    workos_organization_id: text(),
+    deleted: boolean().notNull().default(false),
+  },
+  table => [primaryKey({ columns: [table.stream, table.subject] })]
+);
+
+export const uts_web_authority_outbox = web_uts_authority_schema.table(
+  'uts_web_authority_outbox',
+  {
+    operation_id: uuid().primaryKey(),
+    stream: text().notNull(),
+    subject: text().notNull(),
+    source_version: bigint({ mode: 'number' }).notNull(),
+    kind: text().notNull(),
+    body: jsonb().$type<Record<string, unknown>>().notNull(),
+    attempts: integer().notNull().default(0),
+    due_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+    lease_id: uuid(),
+    dead_reason: text(),
+  },
+  table => [
+    unique('uts_web_authority_outbox_stream_version').on(
+      table.stream,
+      table.subject,
+      table.source_version
+    ),
+    index('uts_web_authority_outbox_due_idx')
+      .on(table.due_at, table.operation_id)
+      .where(sql`${table.dead_reason} IS NULL`),
+  ]
+);
 
 /**
  * Durable control-plane state for an asynchronous user data export. Export
@@ -2717,7 +2758,7 @@ export const pending_auth_links = pgTable(
     avatar_url: text().notNull(),
     display_name: text(),
     hosted_domain: text(),
-    uts_import_proof: jsonb(),
+    uts_import_handoff_id: uuid(),
     email_code_allowed: boolean().notNull(),
     email_code_send_count: integer().default(0).notNull(),
     email_code_challenge_id: uuid(),
@@ -2928,48 +2969,6 @@ export const microdollar_usage_daily_repairs = pgTable(
 
 export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs.$inferSelect;
 
-// Global per-hour usage rollup behind the public leaderboard routes, with no
-// user or organization dimension. Each UTC hour is built whole from recent
-// usage by the `leaderboard-usage-hourly-rollup` cron. Leaderboard filters are
-// applied when reading, so the stored dimensions stay unfiltered.
-export const leaderboard_usage_hourly = pgTable(
-  'leaderboard_usage_hourly',
-  {
-    id: uuid()
-      .notNull()
-      .default(sql`pg_catalog.gen_random_uuid()`)
-      .primaryKey(),
-    hour_start: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-    provider: text(),
-    requested_model: text(),
-    model: text(),
-    inference_provider: text(),
-    mode: text(),
-    // Usage without a metadata row, or with a NULL flag, counts as not BYOK.
-    is_user_byok: boolean().notNull(),
-    input_tokens: bigint({ mode: 'number' }).notNull(),
-    output_tokens: bigint({ mode: 'number' }).notNull(),
-    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
-    cost_microdollars: bigint({ mode: 'number' }).notNull(),
-    request_count: bigint({ mode: 'number' }).notNull(),
-    error_count: bigint({ mode: 'number' }).notNull(),
-  },
-  // No unique index over the dimensions: they are unbounded text, and one value
-  // too wide for a B-tree entry would fail the hour's write and drop its day.
-  // The rollup merges each hour in memory and replaces it under a lock instead.
-  table => [index('IDX_leaderboard_usage_hourly_hour_start').on(table.hour_start)]
-);
-
-export type LeaderboardUsageHourly = typeof leaderboard_usage_hourly.$inferSelect;
-
-// One row per UTC hour built into `leaderboard_usage_hourly`, including hours
-// with no usage, so readers can tell a complete day from a partly built one.
-export const leaderboard_usage_hours = pgTable('leaderboard_usage_hours', {
-  hour_start: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
-  rows: integer().notNull(),
-  built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
-});
-
 // One row per UTC hour of `microdollar_usage` joined with its metadata, grouped by user,
 // organization and the dimensions below. Replaces Snowflake MICRODOLLAR_USAGE_HOURLY. A busy
 // hour holds roughly 80k rows, about 40-45M rows a month.
@@ -2982,7 +2981,7 @@ export const leaderboard_usage_hours = pgTable('leaderboard_usage_hours', {
 // inserted row of a table that is rebuilt hourly, and the lookup rows are never deleted.
 //
 // No primary key or unique index over the dimensions. The rollup replaces each hour (delete, then
-// insert) under an advisory lock instead, as `leaderboard_usage_hourly` does.
+// insert) under an advisory lock instead.
 export const usage_hourly = pgTable(
   'usage_hourly',
   {
@@ -3662,6 +3661,10 @@ export const organizations = pgTable(
       sql`${table.parent_organization_id} IS NULL OR ${table.parent_organization_id} <> ${table.id}`
     ),
     index('IDX_organizations_sso_domain').on(table.sso_domain),
+    index('IDX_organizations_live_normalized_sso_domain')
+      .on(sql`lower(${table.sso_domain})`)
+      .where(sql`${table.deleted_at} IS NULL AND ${table.sso_domain} IS NOT NULL`)
+      .concurrently(),
     index('IDX_organizations_parent_organization_id').on(table.parent_organization_id),
     index('IDX_organizations_next_credit_expiration_at')
       .on(table.next_credit_expiration_at)
@@ -8026,6 +8029,17 @@ export const device_auth_requests = pgTable(
 );
 
 export type DeviceAuthRequest = typeof device_auth_requests.$inferSelect;
+
+export const web_desktop_auth_schema = pgSchema('web_desktop_auth');
+
+export const desktop_poll_token_provenance = web_desktop_auth_schema.table(
+  'desktop_poll_token_provenance',
+  {
+    credential_hash: text().primaryKey(),
+    expires_at: timestamp({ withTimezone: true, mode: 'date' }).notNull(),
+  },
+  table => [index('IDX_desktop_poll_token_provenance_expires_at').on(table.expires_at)]
+);
 
 export const device_sessions = pgTable(
   'device_sessions',
@@ -13507,11 +13521,14 @@ export const support_access_grant_events = pgTable(
 export type SupportAccessGrantEvent = typeof support_access_grant_events.$inferSelect;
 export type NewSupportAccessGrantEvent = typeof support_access_grant_events.$inferInsert;
 
-// The ID is the idempotency/tombstone key, not a foreign key: it must survive source deletion.
-export const uts_account_import_outbox = pgTable(
+// Replica lease setup grants access only to public relations; import work is primary-only.
+export const web_uts_import_schema = pgSchema('web_uts_import');
+
+export const uts_account_import_outbox = web_uts_import_schema.table(
   'uts_account_import_outbox',
   {
-    user_id: text().primaryKey(),
+    subject_key: text().primaryKey(),
+    user_id: text().unique(),
     status: text({ enum: ['pending', 'completed', 'deleted', 'refused', 'conflict'] })
       .notNull()
       .default('pending'),
@@ -13528,12 +13545,16 @@ export const uts_account_import_outbox = pgTable(
       sql`${table.status} IN ('pending', 'completed', 'deleted', 'refused', 'conflict')`
     ),
     check(
+      'uts_import_outbox_deleted_id_check',
+      sql`(${table.status} = 'deleted') = (${table.user_id} IS NULL)`
+    ),
+    check(
       'uts_import_outbox_claim_check',
       sql`(${table.status} = 'pending' OR ${table.claim_id} IS NULL)
           AND (NOT ${table.signaled_during_claim} OR ${table.claim_id} IS NOT NULL)`
     ),
     index('uts_import_outbox_due_idx')
-      .on(table.available_at, table.user_id)
+      .on(table.available_at, table.subject_key)
       .where(sql`${table.status} = 'pending'`),
     index('uts_import_outbox_oldest_idx')
       .on(table.enqueued_at)
@@ -13541,12 +13562,12 @@ export const uts_account_import_outbox = pgTable(
   ]
 );
 
-export const uts_account_import_checkpoint = pgTable(
+export const uts_account_import_checkpoint = web_uts_import_schema.table(
   'uts_account_import_checkpoint',
   {
     mode: text({ enum: ['dry-run', 'canary', 'all'] }).notNull(),
     scan: text().notNull(),
-    cursor: text(),
+    cursor: integer(),
     finished: boolean().notNull().default(false),
     candidate_count: bigint({ mode: 'number' }).notNull().default(0),
     eligible_count: bigint({ mode: 'number' }).notNull().default(0),
@@ -13559,7 +13580,7 @@ export const uts_account_import_checkpoint = pgTable(
   ]
 );
 
-export const uts_account_import_drain_state = pgTable(
+export const uts_account_import_drain_state = web_uts_import_schema.table(
   'uts_account_import_drain_state',
   {
     singleton: boolean().primaryKey().default(true),
@@ -13568,6 +13589,66 @@ export const uts_account_import_drain_state = pgTable(
     next_dispatch_at: timestamp({ withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
   table => [check('uts_import_drain_state_singleton_check', sql`${table.singleton}`)]
+);
+
+export const uts_auth_import_receipt_seq = web_uts_import_schema.sequence(
+  'uts_auth_import_receipt_seq'
+);
+
+export const uts_auth_import_handoffs = web_uts_import_schema.table(
+  'uts_auth_import_handoffs',
+  {
+    id: uuid().primaryKey(),
+    user_id: text(),
+    observation: jsonb(),
+    settlement: jsonb(),
+    settlement_attempted_at: timestamp({ withTimezone: true, mode: 'string' }),
+    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    cancelled: boolean().notNull().default(false),
+    receipt_provider: text().$type<AuthProviderId>(),
+    receipt_method: text(),
+    receipt_at: timestamp({ withTimezone: true, mode: 'string' }),
+    receipt_order: text(),
+    hold_until: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    index('IDX_uts_auth_import_handoffs_expiry').on(table.expires_at),
+    index('IDX_uts_auth_import_handoffs_settlement_sweep')
+      .on(sql`coalesce(${table.settlement_attempted_at}, ${table.expires_at})`, table.id)
+      .where(sql`${table.settlement} IS NOT NULL`),
+    index('IDX_uts_auth_import_handoffs_user').on(table.user_id),
+    index('IDX_uts_auth_import_handoffs_method').on(
+      table.receipt_provider,
+      table.receipt_method,
+      table.receipt_at
+    ),
+    foreignKey({
+      name: 'FK_uts_auth_import_handoffs_method',
+      columns: [table.receipt_provider, table.receipt_method],
+      foreignColumns: [user_auth_provider.provider, user_auth_provider.provider_account_id],
+    }).onDelete('cascade'),
+  ]
+);
+
+export const uts_mailbox_proof_corrections = web_uts_import_schema.table(
+  'uts_mailbox_proof_corrections',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    user_id: text().notNull(),
+    provider: text().notNull().$type<AuthProviderId>(),
+    provider_account_id: text().notNull(),
+    expected_verified_email: text().notNull(),
+    observed_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    index('IDX_uts_mailbox_proof_corrections_user').on(table.user_id),
+    index('IDX_uts_mailbox_proof_corrections_method').on(table.provider, table.provider_account_id),
+    foreignKey({
+      name: 'FK_uts_mailbox_proof_corrections_method',
+      columns: [table.provider, table.provider_account_id],
+      foreignColumns: [user_auth_provider.provider, user_auth_provider.provider_account_id],
+    }).onDelete('cascade'),
+  ]
 );
 
 export const uts_guided_subject_reservations = pgTable(

@@ -32,6 +32,11 @@ export type ModelRestrictions = {
   requireModelInCurrentSnapshot: boolean;
   providerAllowList?: string[];
   modelDenyList: string[];
+  /**
+   * Normalized model ids the restrictions admit (`getEnforcedModelAllowList`). When set, it alone
+   * decides which models model policy admits, and `modelDenyList` is not consulted.
+   */
+  modelAllowList?: ReadonlySet<string>;
   /** Without a grantee no custom LLM is exempt from these restrictions. */
   customLlmGrantee?: CustomLlmGrantee;
 };
@@ -144,19 +149,44 @@ export function createAllowPredicateFromProviderAllowList(
   requireModelInCurrentSnapshot = false,
   customLlmGrantee?: CustomLlmGrantee
 ): ProviderAwareAllowPredicate {
-  const modelDenySet = new Set(modelDenyList?.map(normalizeModelId));
-  const providerAllowSet = providerAllowList
-    ? new Set(normalizeInferenceProviderIds(providerAllowList))
+  return createAllowPredicateFromRestrictions(
+    {
+      requireModelInCurrentSnapshot,
+      providerAllowList,
+      modelDenyList: modelDenyList ?? [],
+      customLlmGrantee,
+    },
+    providerLookup
+  );
+}
+
+export function createAllowPredicateFromRestrictions(
+  restrictions: ModelRestrictions,
+  providerLookup: ProviderLookup = getProviderSlugsForModel
+): ProviderAwareAllowPredicate {
+  const { requireModelInCurrentSnapshot, modelAllowList, customLlmGrantee } = restrictions;
+  const modelDenySet = new Set(restrictions.modelDenyList.map(normalizeModelId));
+  const providerAllowSet = restrictions.providerAllowList
+    ? new Set(normalizeInferenceProviderIds(restrictions.providerAllowList))
     : undefined;
   return async (modelId: string): Promise<boolean> => {
     const normalizedModelId = normalizeModelId(modelId);
-    if (!requireModelInCurrentSnapshot && !providerAllowSet && modelDenySet.size === 0) return true;
+    if (
+      !requireModelInCurrentSnapshot &&
+      !providerAllowSet &&
+      modelDenySet.size === 0 &&
+      !modelAllowList
+    ) {
+      return true;
+    }
     if (await isModelRestrictionExempt(modelId, customLlmGrantee)) return true;
-    if (modelDenySet.has(normalizedModelId)) {
+    if (
+      modelAllowList ? !modelAllowList.has(normalizedModelId) : modelDenySet.has(normalizedModelId)
+    ) {
       return false;
     }
-    // Providers resolve only after the exemption and the deny list decide, so
-    // neither pays for a lookup. The organization-ceiling branch of
+    // Providers resolve only after the exemption and the model lists decide, so
+    // none of them pays for a lookup. The organization-ceiling branch of
     // `getEffectiveModelDecision` performs the same lookup (pinned providers
     // first, then the snapshot) and calls the same rule, so both engines resolve
     // providers here rather than one eagerly and one lazily.
@@ -170,17 +200,4 @@ export function createAllowPredicateFromProviderAllowList(
     // definition. The shared route rule therefore compares exact strings.
     return getEligibleProviderRoutes(providerSlugs, providerAllowSet).size > 0;
   };
-}
-
-export function createAllowPredicateFromRestrictions(
-  restrictions: ModelRestrictions,
-  providerLookup: ProviderLookup = getProviderSlugsForModel
-): ProviderAwareAllowPredicate {
-  return createAllowPredicateFromProviderAllowList(
-    restrictions.modelDenyList,
-    restrictions.providerAllowList,
-    providerLookup,
-    restrictions.requireModelInCurrentSnapshot,
-    restrictions.customLlmGrantee
-  );
 }

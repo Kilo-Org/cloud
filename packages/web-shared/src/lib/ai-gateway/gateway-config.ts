@@ -59,10 +59,10 @@ const storedOrganizationIds = z.array(z.string().transform(id => id.toLowerCase(
 /**
  * Per-feature lists of the organizations a feature is enabled for, stored under
  * `organization_features` in the gateway configuration. A feature missing from
- * a saved configuration is enabled for no organization.
+ * a saved configuration is enabled for no organization, and a removed feature a
+ * saved configuration still lists, such as `experimental_byok`, is stripped.
  */
 export const OrganizationFeaturesSchema = z.object({
-  experimental_byok: storedOrganizationIds,
   byok_private_providers: storedOrganizationIds,
   enkrypt_output_guardrail: storedOrganizationIds,
   gateway_settings: storedOrganizationIds,
@@ -75,10 +75,6 @@ export type OrganizationFeature = keyof OrganizationFeatures;
 export const ORGANIZATION_FEATURES = OrganizationFeaturesSchema.keyof().options;
 
 export const ORGANIZATION_FEATURE_DESCRIPTIONS = {
-  experimental_byok: {
-    label: 'Direct Amazon Bedrock and Google Vertex AI BYOK',
-    description: 'Lets the organization add direct Amazon Bedrock and Google Vertex AI keys.',
-  },
   byok_private_providers: {
     label: 'BYOK private providers',
     description:
@@ -128,7 +124,6 @@ const organizationIdsInput = organizationIdsListInput(ORGANIZATION_FEATURE_ORGAN
 
 /** Schema for the admin organization-features mutation input. */
 export const OrganizationFeaturesInputSchema = z.object({
-  experimental_byok: organizationIdsInput,
   byok_private_providers: organizationIdsInput,
   enkrypt_output_guardrail: organizationIdsInput,
   gateway_settings: organizationIdsInput,

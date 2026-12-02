@@ -20,8 +20,8 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(production.workers_dev).toBe(false);
     expect(production.preview_urls).toBe(false);
     expect(['sts', 'secrets-store']).toContain(production.vars?.SECRETS_SOURCE);
-    // The comparator keeps reading the legacy binding the rollback would restore.
-    expect(production.vars?.SECRETS_COMPARE_ENABLED).toBe('true');
+    // Retaining the bindings does not make production read them in the background.
+    expect(production.vars?.SECRETS_COMPARE_ENABLED).toBe('false');
     expect(production.routes).toEqual([
       { pattern: PRODUCTION_HOST, zone_name: 'kilosessions.ai', custom_domain: true },
     ]);

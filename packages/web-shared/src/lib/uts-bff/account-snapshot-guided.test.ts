@@ -1,15 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_memberships,
   organizations,
   user_auth_provider,
+  uts_mailbox_proof_corrections,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  insertTestUser,
+  insertTestUserAndGoogleAuth,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { loadGuidedUtsAccountSnapshot, loadUtsAccountSnapshot } from './account-snapshot';
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
+import { advanceUserAuthorityVersion } from './web-authority-outbox';
 
 it('refuses another Web account’s matching Claude subject but not a different registration’s subject', async () => {
   const moving = await insertTestUser({ google_user_email: 'moving-claude@example.test' });
@@ -56,6 +62,49 @@ it('refuses another Web account’s matching Claude subject but not a different 
       await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
       await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
     }
+  }
+});
+
+it('uses the canonical authority version and refuses an outstanding mailbox correction', async () => {
+  const user = await insertTestUserAndGoogleAuth({
+    google_user_email: `${randomUUID()}@gmail.com`,
+  });
+  const correction = randomUUID();
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    UTS_WEB_AUTHORITY_OUTBOX: 'on',
+    UTS_WEB_AUTHORITY_SCRUB: 'on',
+  });
+  try {
+    const before = await loadGuidedUtsAccountSnapshot(user.id, { replacements: [] });
+    await db.transaction(tx => advanceUserAuthorityVersion(tx, user.id));
+    const after = await loadGuidedUtsAccountSnapshot(user.id, { replacements: [] });
+    if (before.outcome !== 'snapshot' || after.outcome !== 'snapshot')
+      throw new Error('Missing the eligible guided snapshot');
+    expect(after.snapshot.source_version).toBeGreaterThan(before.snapshot.source_version);
+    expect(after.current.fingerprint).not.toBe(before.current.fingerprint);
+    await db.insert(uts_mailbox_proof_corrections).values({
+      id: correction,
+      user_id: user.id,
+      provider: 'google',
+      provider_account_id: `google-${user.id}`,
+      expected_verified_email: user.google_user_email,
+      observed_at: sql`now()`,
+    });
+    await expect(loadGuidedUtsAccountSnapshot(user.id, { replacements: [] })).resolves.toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'mailbox_proof_correction_pending',
+    });
+  } finally {
+    jest.restoreAllMocks();
+    await db
+      .delete(uts_mailbox_proof_corrections)
+      .where(eq(uts_mailbox_proof_corrections.id, correction));
+    await db
+      .delete(uts_web_authority_versions)
+      .where(eq(uts_web_authority_versions.subject, user.id));
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
   }
 });
 

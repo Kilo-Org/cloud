@@ -5,6 +5,7 @@ const production = {
   VERCEL: '1',
   VERCEL_ENV: 'production',
   VERCEL_TARGET_ENV: 'production',
+  UTS_ACCOUNT_IMPORT_SCRUB: 'on',
 };
 const off = { scan: null, drain: null };
 
@@ -58,5 +59,19 @@ it('keeps dry-run send-free and never widens a canary with an all sender', () =>
   expect(utsAccountImportConfig({ ...env, UTS_ACCOUNT_IMPORT_DRAIN: 'canary' })).toEqual({
     scan: null,
     drain: { mode: 'canary', userId: 'fixture' },
+  });
+});
+
+it('requires active deletion scrubbing for live scan or dispatch but not dry-run', () => {
+  const env = {
+    ...production,
+    UTS_ACCOUNT_IMPORT_SCRUB: undefined,
+    UTS_ACCOUNT_IMPORT_DRAIN: 'all',
+  };
+  expect(utsAccountImportConfig({ ...env, UTS_ACCOUNT_IMPORT_BACKFILL: 'all' })).toEqual(off);
+  expect(utsAccountImportConfig(env)).toEqual(off);
+  expect(utsAccountImportConfig({ ...env, UTS_ACCOUNT_IMPORT_BACKFILL: 'dry-run' })).toEqual({
+    scan: { mode: 'dry-run', scan: 'initial' },
+    drain: null,
   });
 });

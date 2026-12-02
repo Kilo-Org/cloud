@@ -2,10 +2,15 @@
 
 import { useState } from 'react';
 import type { ByokPrivateModel } from '@kilocode/db/schema-types';
+import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import { addToImportSelection } from '@/lib/byok/private-provider-form';
+import {
+  PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
+  addToImportSelection,
+  countNewModels,
+} from '@/lib/byok/private-provider-form';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 
 function matchesSearch(model: ByokPrivateModel, search: string) {
@@ -20,6 +25,7 @@ function matchesSearch(model: ByokPrivateModel, search: string) {
 function describeOverrides(model: ByokPrivateModel): string | null {
   const parts = [
     model.base_url,
+    model.request_format && PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS[model.request_format],
     model.api_kinds?.map(kind => API_KIND_LABELS[kind]).join(', '),
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(' · ') : null;
@@ -27,7 +33,7 @@ function describeOverrides(model: ByokPrivateModel): string | null {
 
 /**
  * A searchable list of models to pick from, selected by upstream id, with a limit on how many can
- * be picked. Models whose upstream id is already listed are shown as added.
+ * be picked. Models whose upstream id is already listed update that model and take no slot.
  */
 export function ByokPrivateProviderModelSelection({
   models,
@@ -38,9 +44,9 @@ export function ByokPrivateProviderModelSelection({
   listClassName,
 }: {
   models: ByokPrivateModel[];
-  /** Upstream ids the private provider already has; they cannot be added twice. */
+  /** Upstream ids the private provider already has; selecting one updates that model. */
   listedInternalIds: ReadonlySet<string>;
-  /** How many more models the private provider can take. */
+  /** How many more new models the private provider can take. */
   capacity: number;
   selected: ReadonlySet<string>;
   onSelectedChange: (selected: ReadonlySet<string>) => void;
@@ -49,14 +55,17 @@ export function ByokPrivateProviderModelSelection({
   const [search, setSearch] = useState('');
 
   const visible = models.filter(model => matchesSearch(model, search));
-  const selectable = visible.filter(model => !listedInternalIds.has(model.internal_id));
+  const selectable = visible;
   const selectedVisible = selectable.filter(model => selected.has(model.internal_id)).length;
   const allVisibleSelected = selectable.length > 0 && selectedVisible === selectable.length;
-  const atCapacity = selected.size >= capacity;
+  const atCapacity = countNewModels(selected, listedInternalIds) >= capacity;
+  const canSelectMore = selectable.some(
+    model => listedInternalIds.has(model.internal_id) || !atCapacity
+  );
 
   const toggle = (internalId: string, checked: boolean) => {
     if (checked) {
-      onSelectedChange(addToImportSelection(selected, [internalId], capacity));
+      onSelectedChange(addToImportSelection(selected, [internalId], capacity, listedInternalIds));
       return;
     }
     const next = new Set(selected);
@@ -70,7 +79,8 @@ export function ByokPrivateProviderModelSelection({
         addToImportSelection(
           selected,
           selectable.map(model => model.internal_id),
-          capacity
+          capacity,
+          listedInternalIds
         )
       );
       return;
@@ -94,7 +104,7 @@ export function ByokPrivateProviderModelSelection({
           <Checkbox
             checked={allVisibleSelected ? true : selectedVisible > 0 ? 'indeterminate' : false}
             onCheckedChange={checked => toggleAllVisible(checked === true)}
-            disabled={selectable.length === 0 || (atCapacity && selectedVisible === 0)}
+            disabled={selectable.length === 0 || (selectedVisible === 0 && !canSelectMore)}
           />
           Select all{search.trim() ? ' matching' : ''}
         </label>
@@ -110,8 +120,8 @@ export function ByokPrivateProviderModelSelection({
               <li key={model.internal_id} className="border-b last:border-0">
                 <label className="flex items-center gap-3 py-2 text-sm">
                   <Checkbox
-                    checked={listed || selected.has(model.internal_id)}
-                    disabled={listed || (atCapacity && !selected.has(model.internal_id))}
+                    checked={selected.has(model.internal_id)}
+                    disabled={!listed && atCapacity && !selected.has(model.internal_id)}
                     onCheckedChange={checked => toggle(model.internal_id, checked)}
                   />
                   <span className="min-w-0 flex-1">
@@ -127,8 +137,9 @@ export function ByokPrivateProviderModelSelection({
                       </span>
                     ) : null}
                   </span>
+                  {listed ? <Badge variant="secondary">Update</Badge> : null}
                   <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-                    {listed ? 'Added' : `${model.context_length.toLocaleString()} tokens`}
+                    {model.context_length.toLocaleString()} tokens
                   </span>
                 </label>
               </li>

@@ -7,6 +7,12 @@ import {
   SESSION_RESUME_ANCHOR_PARAM,
 } from '@kilocode/app-shared/universal-links';
 
+import { isProtectedDataAvailable } from '@/lib/protected-data';
+import {
+  isKeychainInteractionRefused,
+  reportSecureStoreFailure,
+} from '@/lib/telemetry/secure-store-events';
+
 import { isRemovedMobileDeepLink } from './deep-link-policy';
 import { parsePendingDeepLinkRecord, type PendingDeepLinkRecord } from './deep-link-record';
 import { currentRouteHref } from './current-route-href';
@@ -495,9 +501,16 @@ export async function restorePersistedPendingDeepLink(): Promise<void> {
 }
 
 async function readPersistedPendingDeepLink(): Promise<string | null> {
+  if (!isProtectedDataAvailable()) {
+    return null;
+  }
   try {
     return await getSecureStore().getItemAsync(PENDING_DEEP_LINK_KEY);
   } catch (error) {
+    if (isKeychainInteractionRefused(error)) {
+      reportSecureStoreFailure('read', error);
+      return null;
+    }
     Sentry.captureException(error, {
       tags: { 'error.subsystem': 'deep_link', 'error.operation': 'read_pending_link' },
     });

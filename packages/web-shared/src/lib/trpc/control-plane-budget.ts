@@ -55,12 +55,17 @@ export type ControlPlaneRequestInfo = {
 
 export type ControlPlaneBudgetSurface = 'procedure' | 'context';
 
+export type ControlPlaneProgress = {
+  pendingPhase: 'session_ingest_history_headers' | 'session_ingest_history_body' | undefined;
+};
+
 export type ControlPlaneBudgetOptions<TResult> = {
   /** tRPC procedure path, logged on expiry. Never carries a query string. */
   path: string;
   type: ProcedureType;
   headersList?: AppHeaderList | null;
   next: () => Promise<TResult>;
+  progress?: ControlPlaneProgress;
   /**
    * `performance.now()` when this request's budget started. Context creation
    * stamps it; the procedure middleware passes it through so both surfaces
@@ -127,6 +132,7 @@ export async function withControlPlaneBudget<TResult>({
   type,
   headersList,
   next,
+  progress,
   startedAt,
   surface = 'procedure',
 }: ControlPlaneBudgetOptions<TResult>): Promise<TResult> {
@@ -147,6 +153,8 @@ export async function withControlPlaneBudget<TResult>({
     logControlPlaneBudgetExceeded({
       path,
       procedureType: type,
+      stage: surface,
+      pendingPhase: progress?.pendingPhase,
       headersList,
       durationMs: performance.now() - clockStart,
     });
@@ -187,18 +195,22 @@ export async function withControlPlaneBudget<TResult>({
 function logControlPlaneBudgetExceeded({
   path,
   procedureType,
+  stage,
+  pendingPhase,
   headersList,
   durationMs,
 }: {
   path: string;
   procedureType: ProcedureType;
+  stage: ControlPlaneBudgetSurface;
+  pendingPhase: ControlPlaneProgress['pendingPhase'];
   headersList?: AppHeaderList | null;
   durationMs: number;
 }): void {
   try {
     console.log(
-      JSON.stringify(
-        buildTimingLine({
+      JSON.stringify({
+        ...buildTimingLine({
           surface: 'trpc',
           path,
           procedureType,
@@ -206,8 +218,11 @@ function logControlPlaneBudgetExceeded({
           ok: false,
           userId: null,
           dimensions: readClientDimensions(headersList),
-        })
-      )
+        }),
+        stage,
+        budget: 'mobile_control_plane',
+        pendingPhase,
+      })
     );
   } catch {
     // Logging must never throw into the request path.

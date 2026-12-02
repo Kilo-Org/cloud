@@ -459,9 +459,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ចូលជាមួយ ChatGPT)",
         "xiaomi": "Xiaomi (គិតប្រាក់តាមការប្រើប្រាស់)",
-        "zai": "Z.ai (គិតប្រាក់តាមការប្រើប្រាស់)",
-        "bedrockByok": "Amazon Bedrock (ដោយផ្ទាល់)",
-        "vertexByok": "Google Vertex AI (ដោយផ្ទាល់)"
+        "zai": "Z.ai (គិតប្រាក់តាមការប្រើប្រាស់)"
       },
       "modelMappings": "ការផ្គូផ្គងម៉ូដែល",
       "modelMappingsDescription": "បញ្ជូនម៉ូដែល gateway ទៅកាន់ deployment name ផ្ទាល់ខ្លួន។",
@@ -4898,9 +4896,9 @@
     "topModels": "ម៉ូដែលកំពូល",
     "topFeatures": "មុខងារកំពូល",
     "emptyTitle": "គ្មានការប្រើប្រាស់ក្នុងរយៈពេលនេះទេ",
-    "unavailableTitle": "ការប្រើប្រាស់មិនអាចប្រើបានទេ",
-    "unavailableDescription": "ការប្រើប្រាស់មិនទាន់ត្រូវបានរៀបចំសម្រាប់ Workspace នេះទេ។ សូមទាក់ទងផ្នែកជំនួយ ប្រសិនបើអ្នករំពឹងថានឹងឃើញការប្រើប្រាស់នៅទីនេះ។",
     "orgSelfNotice": "អ្នកកំពុងមើលការប្រើប្រាស់ផ្ទាល់ខ្លួនរបស់អ្នកក្នុងស្ថាប័ននេះ។",
+    "historyPartialNotice": "ការប្រើប្រាស់មុន {{date}} មិនទាន់អាចប្រើបានទេ ដូច្នេះចំនួនសរុបទាំងនេះអាចមិនពេញលេញ។",
+    "historyNotBuiltNotice": "ប្រវត្តិការប្រើប្រាស់មិនទាន់អាចប្រើបានទេ។",
     "viewDetails": "មើលព័ត៌មានលម្អិតនៃការប្រើប្រាស់",
     "orgSelfEntryTitle": "ការប្រើប្រាស់របស់អ្នក"
   },

@@ -1,12 +1,21 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
+import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import {
+  enqueueUserAuthority,
+  primaryEmailAuthorityEvent,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   payment_methods,
   kilocode_users,
+  uts_account_import_outbox,
+  uts_auth_import_handoffs,
   user_affiliate_attributions,
   user_affiliate_events,
   user_auth_provider,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
   uts_guided_subject_reservations,
   credit_transactions,
   kilo_pass_store_events,
@@ -2807,6 +2816,44 @@ describe('User', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
 
+    it('replaces queued authority PII with a terminal deletion event', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_AUTHORITY_SCRUB: 'on',
+        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+      });
+      const user = await insertTestUser();
+      try {
+        await db.transaction(tx =>
+          enqueueUserAuthority(
+            tx,
+            user.id,
+            primaryEmailAuthorityEvent(user.google_user_email, `user:${user.id}`)
+          )
+        );
+        delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        const events = await db
+          .select()
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        expect(events).toEqual([
+          expect.objectContaining({
+            kind: 'revoke',
+            body: { actor: 'system:account-deletion', reason: 'account_deleted' },
+          }),
+        ]);
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
     it('waits for an in-flight GitHub identity writer before it locks the user', async () => {
       const user = await insertTestUser();
       let release: () => void = () => {};
@@ -5113,24 +5160,31 @@ describe('User', () => {
       expect(await db.select().from(deleted_user_email_tombstones)).toEqual([tombstone]);
     });
 
-    it('deletes auth providers and their import proof', async () => {
+    it('deletes auth providers and their stored and staged import proof', async () => {
       const user = await insertTestUser();
+      const proof = {
+        provider: 'google',
+        providerAccountId: `google-${user.id}`,
+        subject: `google-${user.id}`,
+        issuer: 'https://accounts.google.com',
+        clientId: 'local-google-registration',
+        verifiedEmail: user.google_user_email,
+        googleHostedDomain: null,
+        observedAt: new Date().toISOString(),
+      };
       await db.insert(user_auth_provider).values({
         kilo_user_id: user.id,
         provider: 'google',
         provider_account_id: `google-${user.id}`,
         email: user.google_user_email,
         avatar_url: user.google_user_image_url,
-        uts_import_proof: {
-          provider: 'google',
-          providerAccountId: `google-${user.id}`,
-          subject: `google-${user.id}`,
-          issuer: 'https://accounts.google.com',
-          clientId: 'local-google-registration',
-          verifiedEmail: user.google_user_email,
-          googleHostedDomain: null,
-          observedAt: new Date().toISOString(),
-        },
+        uts_import_proof: proof,
+      });
+      await db.insert(uts_auth_import_handoffs).values({
+        id: randomUUID(),
+        user_id: user.id,
+        observation: proof,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
       });
 
       await softDeleteUser(user.id);
@@ -5140,6 +5194,11 @@ describe('User', () => {
         .from(user_auth_provider)
         .where(eq(user_auth_provider.kilo_user_id, user.id));
       expect(providers).toHaveLength(0);
+      expect(
+        await db.query.uts_auth_import_handoffs.findFirst({
+          where: eq(uts_auth_import_handoffs.user_id, user.id),
+        })
+      ).toBeUndefined();
     });
 
     it('should delete passkey credentials, passkey challenges and sign-in tickets for the user', async () => {
@@ -5774,6 +5833,148 @@ describe('User', () => {
         .from(bouncer_usage_event_outbox)
         .where(eq(bouncer_usage_event_outbox.user_id, user2.id));
       expect(remainingForOtherUser).toHaveLength(1);
+    });
+
+    describe('UTS import erasure', () => {
+      const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+
+      beforeEach(() => {
+        process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
+      });
+      afterEach(() => {
+        if (originalScrub === undefined) delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+        else process.env.UTS_ACCOUNT_IMPORT_SCRUB = originalScrub;
+      });
+
+      it('does not read the import relation when scrubbing is unset', async () => {
+        delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+        const neverEnabled = await insertTestUser();
+        const optedIn = await insertTestUser();
+        await db.execute(
+          sql`ALTER TABLE ${uts_account_import_outbox} RENAME COLUMN user_id TO disabled_lookup_fixture`
+        );
+        try {
+          await softDeleteUser(neverEnabled.id);
+          const [deleted] = await db
+            .select()
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, neverEnabled.id));
+          expect(deleted.google_user_name).toBe('Deleted User');
+          process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
+          await expect(softDeleteUser(optedIn.id)).rejects.toThrow(
+            'UTS account import cleanup failed'
+          );
+        } finally {
+          await db.execute(
+            sql`ALTER TABLE ${uts_account_import_outbox} RENAME COLUMN disabled_lookup_fixture TO user_id`
+          );
+        }
+      });
+
+      it('scrubs the raw UTS import ID without reopening the deletion fence', async () => {
+        const user = await insertTestUser({ id: `oauth/deletion-fixture-${randomUUID()}` });
+        await enqueueUtsAccountImport(user.id);
+        const [queued] = await db
+          .select()
+          .from(uts_account_import_outbox)
+          .where(eq(uts_account_import_outbox.user_id, user.id));
+        if (!queued) throw new Error('Missing import fixture');
+        const sameFence = eq(uts_account_import_outbox.subject_key, queued.subject_key);
+        try {
+          await softDeleteUser(user.id);
+          await enqueueUtsAccountImport(user.id);
+          const [deleted] = await db.select().from(uts_account_import_outbox).where(sameFence);
+          expect(deleted).toMatchObject({
+            subject_key: queued.subject_key,
+            user_id: null,
+            status: 'deleted',
+            claim_id: null,
+          });
+          expect(
+            await db
+              .select()
+              .from(uts_account_import_outbox)
+              .where(eq(uts_account_import_outbox.user_id, user.id))
+          ).toHaveLength(0);
+        } finally {
+          await db.delete(uts_account_import_outbox).where(sameFence);
+        }
+      });
+
+      it('completes deletion when the optional UTS import relation does not exist', async () => {
+        const user = await insertTestUser();
+        await db.execute(
+          sql`ALTER TABLE ${uts_account_import_outbox} RENAME TO uts_import_outbox_fixture`
+        );
+        const report = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          await softDeleteUser(user.id);
+          const [deleted] = await db
+            .select()
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, user.id));
+          expect(deleted.google_user_name).toBe('Deleted User');
+          expect(report).not.toHaveBeenCalled();
+        } finally {
+          report.mockRestore();
+          await db.execute(
+            sql`ALTER TABLE web_uts_import.uts_import_outbox_fixture RENAME TO uts_account_import_outbox`
+          );
+        }
+      });
+
+      it('skips absent rows and rolls back deletion when an existing row cannot be erased', async () => {
+        const unqueued = await insertTestUser();
+        const queued = await insertTestUser();
+        await enqueueUtsAccountImport(queued.id);
+        await db.execute(sql`
+        CREATE FUNCTION web_uts_import.reject_scrub_fixture() RETURNS trigger LANGUAGE plpgsql AS
+        $$ BEGIN RAISE EXCEPTION 'fixture dependency is missing' USING ERRCODE = '42P01'; END $$;
+        CREATE TRIGGER reject_scrub_fixture BEFORE UPDATE ON ${uts_account_import_outbox}
+        FOR EACH STATEMENT EXECUTE FUNCTION web_uts_import.reject_scrub_fixture();
+      `);
+        try {
+          await softDeleteUser(unqueued.id);
+          await expect(softDeleteUser(queued.id)).rejects.toThrow(
+            'UTS account import cleanup failed'
+          );
+          const [unchanged] = await db
+            .select()
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, queued.id));
+          expect(unchanged).toMatchObject({
+            google_user_email: queued.google_user_email,
+            blocked_reason: queued.blocked_reason,
+          });
+          expect(
+            await db
+              .select({ status: uts_account_import_outbox.status })
+              .from(uts_account_import_outbox)
+              .where(eq(uts_account_import_outbox.user_id, queued.id))
+          ).toEqual([{ status: 'pending' }]);
+        } finally {
+          await db.execute(
+            sql`DROP TRIGGER reject_scrub_fixture ON ${uts_account_import_outbox}; DROP FUNCTION web_uts_import.reject_scrub_fixture()`
+          );
+        }
+        const [pending] = await db
+          .select({ key: uts_account_import_outbox.subject_key })
+          .from(uts_account_import_outbox)
+          .where(eq(uts_account_import_outbox.user_id, queued.id));
+        if (!pending) throw new Error('Missing rollback fixture');
+        await softDeleteUser(queued.id);
+        const fence = eq(uts_account_import_outbox.subject_key, pending.key);
+        expect(
+          await db
+            .select({
+              status: uts_account_import_outbox.status,
+              userId: uts_account_import_outbox.user_id,
+            })
+            .from(uts_account_import_outbox)
+            .where(fence)
+        ).toEqual([{ status: 'deleted', userId: null }]);
+        await db.delete(uts_account_import_outbox).where(fence);
+      });
     });
 
     it('should anonymize organization audit logs', async () => {

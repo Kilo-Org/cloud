@@ -460,9 +460,7 @@
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Logga in med ChatGPT)",
         "xiaomi": "Xiaomi (betala per användning)",
-        "zai": "Z.ai (betala per användning)",
-        "bedrockByok": "Amazon Bedrock (direkt)",
-        "vertexByok": "Google Vertex AI (direkt)"
+        "zai": "Z.ai (betala per användning)"
       },
       "modelMappings": "Modellmappningar",
       "modelMappingsDescription": "Dirigera en gatewaymodell till ett anpassat distributionsnamn.",
@@ -4985,9 +4983,9 @@
     "topModels": "Mest använda modeller",
     "topFeatures": "Mest använda funktioner",
     "emptyTitle": "Ingen användning under perioden",
-    "unavailableTitle": "Användning är inte tillgänglig",
-    "unavailableDescription": "Användning är inte konfigurerad för den här arbetsytan. Kontakta supporten om du förväntar dig att se användning här.",
     "orgSelfNotice": "Du ser din egen användning i den här organisationen.",
+    "historyPartialNotice": "Användning före {{date}} är inte tillgänglig ännu, så de här summorna kan vara ofullständiga.",
+    "historyNotBuiltNotice": "Användningshistoriken är inte tillgänglig ännu.",
     "viewDetails": "Visa användningsdetaljer",
     "orgSelfEntryTitle": "Din användning"
   },

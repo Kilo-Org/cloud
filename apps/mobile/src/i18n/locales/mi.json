@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Takiuru mā ChatGPT)",
         "xiaomi": "Xiaomi (utu mō te whakamahinga)",
-        "zai": "Z.ai (utu mō te whakamahinga)",
-        "bedrockByok": "Amazon Bedrock (tōtika)",
-        "vertexByok": "Google Vertex AI (tōtika)"
+        "zai": "Z.ai (utu mō te whakamahinga)"
       },
       "modelMappings": "Ngā hononga tauira",
       "modelMappingsDescription": "Tukuna tētahi tauira gateway ki tētahi ingoa horahora ritenga.",
@@ -4985,9 +4983,9 @@
     "topModels": "Ngā tauira matua",
     "topFeatures": "Ngā āhuatanga matua",
     "emptyTitle": "Kāore he whakamahinga i tēnei wā",
-    "unavailableTitle": "Kāore te whakamahinga i te wātea",
-    "unavailableDescription": "Kāore anō te whakamahinga kia whakaritea mō tēnei wāhi mahi. Whakapā atu ki te tautoko mēnā e tūmanako ana koe ki te kite i te whakamahinga i konei.",
     "orgSelfNotice": "Ko tāu ake whakamahinga i tēnei whakahaere e kitea ana e koe.",
+    "historyPartialNotice": "Kāore anō kia watea te whakamahinga i mua i te {{date}}, nō reira kei te kore pea e tino oti ēnei tapeke.",
+    "historyNotBuiltNotice": "Kāore anō kia watea te hītori whakamahinga.",
     "viewDetails": "Tirohia ngā taipitopito whakamahinga",
     "orgSelfEntryTitle": "Tāu whakamahinga"
   },

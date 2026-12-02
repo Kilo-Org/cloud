@@ -291,6 +291,11 @@ describe('listActiveSessions budgets', () => {
 
       await jest.advanceTimersByTimeAsync(1);
       await assertion;
+      expect(warn).toHaveBeenCalledWith({
+        event: 'active_sessions_list_timeout',
+        stage: 'response_body',
+        budget: 'session_ingest_active_sessions_read',
+      });
     } finally {
       warn.mockRestore();
       jest.useRealTimers();

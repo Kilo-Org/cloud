@@ -13,7 +13,10 @@ import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { loadPolicies } from '../../src/policy/load';
 import { policyFor, policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder, vercelStsEnvironments } from '../../src/policy/schema';
-import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
+import {
+  WEB_CUSTOM_STAGING_SECRET_NAMES,
+  WEB_PRODUCTION_SECRET_NAMES,
+} from '../../../../apps/web/src/production-secret-names';
 
 const REGISTRY = {
   gateway: { scopes: ['gateway:models.read', 'gateway:usage.write'] },
@@ -60,7 +63,13 @@ const DATABASE_URL_SECRETS = [
 
 /** Secrets shared by the web and ai-gateway policies in staging and production. */
 const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
-const WEB_STAGING_SECRETS = [...APP_SECRETS, 'UTS_KILO_WEB_CLIENT_KEY'];
+const WEB_CUSTOM_STAGING_SECRETS = [
+  ...APP_SECRETS,
+  'UTS_KILO_WEB_CLIENT_KEY',
+  ...WEB_CUSTOM_STAGING_SECRET_NAMES,
+];
+/** Staging STS serves the union of its Vercel targets; only the custom target grants the cohort key. */
+const WEB_STAGING_SECRETS = WEB_CUSTOM_STAGING_SECRETS;
 const WEB_PRODUCTION_SECRETS = [
   ...APP_SECRETS,
   'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
@@ -148,9 +157,10 @@ const WEB_PRODUCTION_SECRETS = [
   'UPSTASH_REDIS_REST_TOKEN',
   'USER_DELETION_AUDIT_HMAC_KEY',
   'USER_DELETION_ENCRYPTION_KEY',
+  'UTS_BROWSER_COHORT_KEY',
+  'UTS_KILO_WEB_CLIENT_KEY',
   'WEB_GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
   'WEB_GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
-  'WEB_SNOWFLAKE_PRIVATE_KEY_PEM',
   'WORKOS_API_KEY',
 ];
 
@@ -160,6 +170,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'o11y',
   'bouncer',
   'code-review',
+  'user-data-export',
   'session-ingest',
   'security-sync',
   'security-auto-analysis',
@@ -181,6 +192,8 @@ const WEB_PRODUCTION_SCOPES = [
   'code-review:review.status-read',
   'code-review:review.cancel',
   'code-review:review.retry-fresh',
+  'user-data-export:internal.dispatch',
+  'user-data-export:internal.download',
   'session-ingest:session-access.invalidate',
   'security-sync:manual-sync.enqueue',
   'security-sync:dismiss-finding.enqueue',
@@ -1426,6 +1439,31 @@ describe('dual-accept grants of the shipped policies', () => {
       WEB_PRODUCTION_SECRET_NAMES.toSorted()
     );
   });
+
+  it('grants the cohort key in production and only the staging custom target', () => {
+    expect(policyFor('production', 'web')?.secrets).toContain('UTS_BROWSER_COHORT_KEY');
+    expect(policyFor('production', 'web')?.secrets).toContain('UTS_KILO_WEB_CLIENT_KEY');
+    expect(
+      policyIndex.get('staging', 'web', 'custom:env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b')?.secrets
+    ).toEqual(WEB_CUSTOM_STAGING_SECRETS);
+    // The staging policy is its targets' union; the preview target grants nothing.
+    expect(policyFor('staging', 'web')?.secrets).toEqual(WEB_STAGING_SECRETS);
+    expect(policyIndex.get('staging', 'web', 'preview')).toBeNull();
+  });
+
+  it.each(
+    STS_ENVIRONMENTS.flatMap(environment =>
+      (['UTS_BROWSER_COHORT_KEY', 'UTS_KILO_WEB_CLIENT_KEY'] as const).map(
+        key => [key, environment] as const
+      )
+    )
+  )('grants %s to Web alone in %s', (key, environment) => {
+    const holders = policyIndex
+      .forEnvironment(environment)
+      .filter(policy => policy.secrets.includes(key))
+      .map(policy => policy.workload);
+    expect(holders).toEqual(['web']);
+  });
 });
 
 describe('database URL grants of the shipped policies (decision D67)', () => {
@@ -1480,6 +1518,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'code-review:review.status-read': ['web'],
     'code-review:review.cancel': ['web'],
     'code-review:review.retry-fresh': ['web'],
+    'user-data-export:internal.dispatch': ['web'],
+    'user-data-export:internal.download': ['web'],
     'session-ingest:session-access.invalidate': ['web'],
     'security-sync:manual-sync.enqueue': ['web'],
     'security-sync:dismiss-finding.enqueue': ['web'],
@@ -1497,6 +1537,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:admin.write': ['web'],
     'auto-routing-benchmark:routing-tables.read': ['ai-gateway', 'auto-routing', 'web'],
     'auto-routing-benchmark:case-inference': ['ai-gateway'],
+    'web:bot-token.watch.mint': ['bouncer-watch'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
   const ACTIVATED = [
@@ -1639,11 +1680,11 @@ describe('phase 2 C1 grants of the shipped policies', () => {
 });
 
 describe('Bouncer Watch credentials', () => {
-  it('grants only the Watch Worker its production bot mint scope and replica URL, with no lease', () => {
-    const mintScope = 'uts:bot-token.mint';
+  it('grants only the Watch Worker its production bot mint scopes and replica URL, with no lease', () => {
+    const mintScopes = ['uts:bot-token.mint', 'web:bot-token.watch.mint'];
     expect(policyFor('production', 'bouncer-watch')).toMatchObject({
-      audiences: ['uts'],
-      scopes: [mintScope],
+      audiences: ['uts', 'web'],
+      scopes: mintScopes,
       identity: { kind: 'worker-binding' },
       secrets: [
         'BOUNCER_WATCH_AXIOM_QUERY_TOKEN',
@@ -1656,11 +1697,13 @@ describe('Bouncer Watch credentials', () => {
     });
     expect(policyFor('staging', 'bouncer-watch')).toBeNull();
     for (const environment of STS_ENVIRONMENTS) {
-      const holders = policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes(mintScope))
-        .map(policy => policy.workload);
-      expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+      for (const scope of mintScopes) {
+        const holders = policyIndex
+          .forEnvironment(environment)
+          .filter(policy => policy.scopes.includes(scope))
+          .map(policy => policy.workload);
+        expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
+      }
     }
   });
 });

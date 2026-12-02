@@ -12,10 +12,11 @@ import {
   type UtsImportConflict,
   type UtsImportSettlement,
 } from './account-import-outbox';
+import { createUtsImportContinuityReader } from './account-import-provider-registration';
 import type { SourceRefusal } from './account-import-source';
 import { loadUtsAccountSnapshot } from './account-snapshot';
 
-const MAX_BATCH = 100;
+const MAX_BATCH = 300;
 const MIN_RETRY_MS = 30_000;
 
 type Refusal = SourceRefusal | UtsImportConflict | 'deleted';
@@ -96,6 +97,7 @@ export async function drainUtsAccounts(
   send: SendUtsImport,
   deadline: AbortSignal
 ) {
+  const readContinuity = createUtsImportContinuityReader(deadline);
   const counts = {
     claimed_count: 0,
     completed_count: 0,
@@ -115,16 +117,29 @@ export async function drainUtsAccounts(
         if (claim === null) break;
         counts.claimed_count++;
         const backoff = MIN_RETRY_MS * 2 ** Math.min(claim.attempts - 1, 5);
-        const source = await loadUtsAccountSnapshot(claim.userId);
+        const source = await loadUtsAccountSnapshot(claim.userId, 'bulk', readContinuity);
         let decision: Decision;
-        if (source.outcome === 'no_available_account') {
+        if (source.outcome === 'temporarily_unavailable') {
+          const retryMs = Math.max(backoff, source.retryAfterMs);
           decision = {
-            settlement: { status: 'deleted', reason: source.reason },
+            settlement: { status: 'pending', reason: source.reason, retryMs },
             refusal: source.reason,
+            senderFailure: true,
+            pauseMs: retryMs,
           };
+        } else if (source.outcome === 'no_available_account') {
+          decision =
+            source.reason === 'account_missing' || source.reason === 'account_deleted'
+              ? { settlement: { status: 'deleted', reason: source.reason }, refusal: source.reason }
+              : {
+                  settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
+                  refusal: source.reason,
+                };
         } else if (source.outcome !== 'snapshot') {
           decision =
-            source.reason === 'sso_policy_misconfigured'
+            source.reason === 'sso_policy_misconfigured' ||
+            source.reason === 'mailbox_proof_pending' ||
+            source.reason === 'mailbox_proof_correction_pending'
               ? {
                   settlement: { status: 'pending', reason: source.reason, retryMs: backoff },
                   refusal: source.reason,

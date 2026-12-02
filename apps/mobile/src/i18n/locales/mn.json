@@ -460,9 +460,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT-ээр нэвтрэх)",
         "xiaomi": "Xiaomi (ашигласны дагуу төлөх)",
-        "zai": "Z.ai (ашигласны дагуу төлөх)",
-        "bedrockByok": "Amazon Bedrock (шууд)",
-        "vertexByok": "Google Vertex AI (шууд)"
+        "zai": "Z.ai (ашигласны дагуу төлөх)"
       },
       "modelMappings": "Загварын харгалзуулалт",
       "modelMappingsDescription": "Gateway загварыг өөрийн deployment нэр рүү илгээх.",
@@ -4985,9 +4983,9 @@
     "topModels": "Их ашигласан загварууд",
     "topFeatures": "Их ашигласан боломжууд",
     "emptyTitle": "Энэ хугацаанд ашиглалт байхгүй",
-    "unavailableTitle": "Ашиглалт боломжгүй",
-    "unavailableDescription": "Энэ ажлын талбарт ашиглалт тохируулагдаагүй байна. Хэрэв энд ашиглалт харагдах ёстой гэж үзвэл тусламжийн багтай холбогдоно уу.",
     "orgSelfNotice": "Та энэ байгууллага дахь өөрийн ашиглалтыг харж байна.",
+    "historyPartialNotice": "{{date}}-ны өмнөх ашиглалт хараахан боломжгүй байгаа тул эдгээр нийт дүн бүрэн бус байж болзошгүй.",
+    "historyNotBuiltNotice": "Ашиглалтын түүх хараахан боломжгүй байна.",
     "viewDetails": "Ашиглалтын дэлгэрэнгүйг харах",
     "orgSelfEntryTitle": "Таны ашиглалт"
   },

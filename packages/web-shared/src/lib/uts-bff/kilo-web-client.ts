@@ -386,6 +386,7 @@ export function createKiloWebClient(config: {
           break;
         case 'session-ingest:sessions.read':
         case 'session-ingest:sessions.share':
+        case SESSION_INGEST_LIVE_CONNECT_SCOPE:
           resource = resourceOriginOf(config.environment, SESSION_INGEST_AUDIENCE);
           break;
         case USER_DATA_EXPORT_DOWNLOAD_SCOPE:

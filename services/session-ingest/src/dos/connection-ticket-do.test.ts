@@ -87,6 +87,13 @@ describe('ConnectionTicketDO', () => {
     await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1', tenant: 'account' });
   });
 
+  it('honors an unexpired account ticket minted before the tenant marker was stored', async () => {
+    const { instance, store } = makeDO();
+    store.set('ticket', { userId: 'usr_1', expiresAt: Date.now() + 60_000, secret: SECRET });
+
+    await expect(instance.consume(SECRET)).resolves.toEqual({ userId: 'usr_1', tenant: 'account' });
+  });
+
   it('rejects a replay of an already-consumed ticket', async () => {
     const { instance } = makeDO();
     await instance.mint({

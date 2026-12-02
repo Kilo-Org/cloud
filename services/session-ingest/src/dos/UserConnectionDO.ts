@@ -3025,6 +3025,7 @@ export class UserConnectionDO extends DurableObject<Env> {
     attachment: WSAttachment & { role: 'web' }
   ): Promise<'ok' | 'revoked' | 'unavailable'> {
     if (!attachment.grant) return 'ok';
+    if (attachment.grant.expiresAt <= Math.floor(Date.now() / 1000)) return 'revoked';
     const result = await checkUtsSession(
       this.env,
       {

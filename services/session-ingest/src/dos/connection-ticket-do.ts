@@ -18,7 +18,7 @@ const ticketSessionSchema = z.object({
 const ticketStateSchema = z.object({
   // The account this ticket relays for. The relay is account-wide by contract, so the tenant is
   // explicit and never inferred from a heartbeat.
-  tenant: z.literal('account'),
+  tenant: z.literal('account').default('account'),
   userId: z.string().min(1),
   expiresAt: z.number().int(),
   secret: z.string().min(1),

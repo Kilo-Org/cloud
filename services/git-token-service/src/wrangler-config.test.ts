@@ -19,9 +19,9 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(production.targetEnvironment).toBeUndefined();
     expect(production.workers_dev).toBe(false);
     expect(production.preview_urls).toBe(false);
-    expect(['sts', 'secrets-store']).toContain(production.vars?.SECRETS_SOURCE);
-    // Retaining the bindings does not make production read them in the background.
-    expect(production.vars?.SECRETS_COMPARE_ENABLED).toBe('false');
+    expect(production.vars?.SECRETS_SOURCE).toBeUndefined();
+    expect(production.vars?.GIT_TOKEN_DEV_SECRET_BINDINGS).toBeUndefined();
+    expect(production.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();
     expect(production.routes).toEqual([
       { pattern: PRODUCTION_HOST, zone_name: 'kilosessions.ai', custom_domain: true },
     ]);
@@ -46,8 +46,8 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(dev.hyperdrive).toEqual([
       { binding: 'HYPERDRIVE', id: 'local-only', localConnectionString: LOCAL_DATABASE },
     ]);
-    // `vars` are not inherited, so dev never selects the production STS source or comparator.
     expect(dev.vars?.SECRETS_SOURCE).toBeUndefined();
+    expect(dev.vars?.GIT_TOKEN_DEV_SECRET_BINDINGS).toBe('true');
     expect(dev.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();
 
     const rendered = JSON.stringify(dev);

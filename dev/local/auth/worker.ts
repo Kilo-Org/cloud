@@ -61,7 +61,11 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     vars: { BACKEND_CREDENTIAL_ACCEPT: 'sts-only' },
   },
   'event-service': { feed: true },
-  'git-token-service': { caller: 'git-token-service-dev', profile: 'dev' },
+  'git-token-service': {
+    caller: 'git-token-service-dev',
+    profile: 'dev',
+    vars: { GIT_TOKEN_DEV_SECRET_BINDINGS: 'false' },
+  },
   'kilo-chat': {
     caller: 'kilo-chat-local',
     profile: 'local',

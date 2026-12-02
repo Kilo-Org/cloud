@@ -168,7 +168,8 @@ describe('the secrets copier table for batch D', () => {
         'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
         'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY',
       ],
-      read: readGitTokenServiceSecret,
+      read: (env, name) =>
+        readGitTokenServiceSecret({ ...env, GIT_TOKEN_DEV_SECRET_BINDINGS: 'true' }, name),
       // A key id names a credential, it is not one; services/sts/policy/git-token-service.yaml
       // lists it with the other public identifiers that stay on `env`.
       identifierStoreBindings: ['BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID'],

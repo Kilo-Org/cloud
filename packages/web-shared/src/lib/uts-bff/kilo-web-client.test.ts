@@ -1,6 +1,14 @@
 import { KILO_CHAT_USE_SCOPE, UTS_PATS_MANAGE_SCOPE } from '@kilocode/uts-contracts';
 import { createKiloWebClient, USER_DATA_EXPORT_DOWNLOAD_SCOPE } from './kilo-web-client';
 
+const mockSignClientAssertion = jest.fn<(...args: unknown[]) => Promise<string>>(
+  async () => 'test-assertion'
+);
+jest.mock('./kilo-web-key', () => ({
+  ...jest.requireActual<Record<string, unknown>>('./kilo-web-key'),
+  signClientAssertion: (...args: unknown[]) => mockSignClientAssertion(...args),
+}));
+
 const HANDLE = 'A'.repeat(43);
 const PRODUCTION_ISSUER = 'https://uts.kiloapps.io';
 
@@ -70,6 +78,24 @@ it('rejects a pre-aborted caller signal before key work', async () => {
     HANDLE,
     { scope: KILO_CHAT_USE_SCOPE },
     AbortSignal.abort()
+  );
+  expect(outcome).toEqual({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it('stops a stalled signing step at the caller deadline without sending a request', async () => {
+  const controller = new AbortController();
+  const fetchImpl = jest.fn();
+  mockSignClientAssertion.mockImplementationOnce(async () => {
+    controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    return 'stalled-assertion';
+  });
+
+  const outcome = await clientWith('production', fetchImpl).mintAccountTokenWithDeadline(
+    HANDLE,
+    { scope: KILO_CHAT_USE_SCOPE },
+    controller.signal
   );
   expect(outcome).toEqual({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
   expect(fetchImpl).not.toHaveBeenCalled();

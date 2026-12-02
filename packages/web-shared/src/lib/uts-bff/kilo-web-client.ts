@@ -241,97 +241,112 @@ export function createKiloWebClient(config: {
     const timeout = AbortSignal.timeout(CALL_BUDGET_MS);
     const signal = outerSignal === undefined ? timeout : AbortSignal.any([timeout, outerSignal]);
     if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
-    const key = await readSigningKey(signal);
-    if (key.kind !== 'ok') return key;
-    const url = `${config.issuer}${path}`;
-    let assertion: string;
-    try {
-      assertion = await signClientAssertion(key.value, url, recovery);
-    } catch {
-      return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
-    }
 
-    let response: Response;
-    let text: string;
-    try {
-      response = await fetchImpl(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Accept: 'application/json',
-        },
-        body: new URLSearchParams({
-          ...fields,
-          client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
-          client_assertion: assertion,
-        }),
-        redirect: 'manual',
-        cache: 'no-store',
-        signal,
-      });
-      if (response.status >= 300 && response.status < 400) {
-        void response.body?.cancel().catch(() => undefined);
-        return { kind: 'failed', reason: 'redirect', error: null, httpStatus: response.status };
+    const mint = async (): Promise<KiloWebOutcome<T>> => {
+      const key = await readSigningKey(signal);
+      if (key.kind !== 'ok') return key;
+      const url = `${config.issuer}${path}`;
+      let assertion: string;
+      try {
+        assertion = await signClientAssertion(key.value, url, recovery);
+      } catch {
+        return { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null };
       }
-      if (response.status === 429 || response.status === 503) {
-        void response.body?.cancel().catch(() => undefined);
-        const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
+
+      let response: Response;
+      let text: string;
+      try {
+        signal.throwIfAborted();
+        response = await fetchImpl(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: new URLSearchParams({
+            ...fields,
+            client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+            client_assertion: assertion,
+          }),
+          redirect: 'manual',
+          cache: 'no-store',
+          signal,
+        });
+        if (response.status >= 300 && response.status < 400) {
+          void response.body?.cancel().catch(() => undefined);
+          return { kind: 'failed', reason: 'redirect', error: null, httpStatus: response.status };
+        }
+        if (response.status === 429 || response.status === 503) {
+          void response.body?.cancel().catch(() => undefined);
+          const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
+          return {
+            kind: 'retryable',
+            reason: response.status === 429 ? 'rate_limited' : 'unavailable',
+            retryAfterSeconds: SECONDS_PATTERN.test(retryAfter) ? Number(retryAfter) : null,
+          };
+        }
+        if (response.status >= 500) {
+          void response.body?.cancel().catch(() => undefined);
+          return {
+            kind: 'failed',
+            reason: 'upstream_error',
+            error: null,
+            httpStatus: response.status,
+          };
+        }
+        const body = await readBounded(response, MAX_RESPONSE_BYTES);
+        if (body === null) {
+          return {
+            kind: 'failed',
+            reason: 'malformed_response',
+            error: null,
+            httpStatus: response.status,
+          };
+        }
+        text = body;
+      } catch (error) {
         return {
           kind: 'retryable',
-          reason: response.status === 429 ? 'rate_limited' : 'unavailable',
-          retryAfterSeconds: SECONDS_PATTERN.test(retryAfter) ? Number(retryAfter) : null,
+          reason:
+            error instanceof DOMException && error.name === 'TimeoutError' ? 'timeout' : 'network',
+          retryAfterSeconds: null,
         };
       }
-      if (response.status >= 500) {
-        void response.body?.cancel().catch(() => undefined);
-        return {
-          kind: 'failed',
-          reason: 'upstream_error',
-          error: null,
-          httpStatus: response.status,
-        };
-      }
-      const body = await readBounded(response, MAX_RESPONSE_BYTES);
-      if (body === null) {
-        return {
-          kind: 'failed',
-          reason: 'malformed_response',
-          error: null,
-          httpStatus: response.status,
-        };
-      }
-      text = body;
-    } catch (error) {
-      return {
-        kind: 'retryable',
-        reason:
-          error instanceof DOMException && error.name === 'TimeoutError' ? 'timeout' : 'network',
-        retryAfterSeconds: null,
-      };
-    }
 
-    let json: unknown;
+      let json: unknown;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = undefined;
+      }
+      const contentType = (response.headers.get('Content-Type') ?? '').split(';')[0].trim();
+      if (response.status !== 200) {
+        const error = OAuthErrorBodySchema.safeParse(json).data?.error ?? null;
+        if (error === 'invalid_session') return { kind: 'invalid_session' };
+        return { kind: 'failed', reason: 'refused', error, httpStatus: response.status };
+      }
+      // RFC 6749 section 5.1 and the contract: every answer is JSON and `no-store`.
+      const noStore = (response.headers.get('Cache-Control') ?? '')
+        .toLowerCase()
+        .split(',')
+        .some(directive => directive.trim() === 'no-store');
+      const parsed = schema.safeParse(json);
+      if (contentType.toLowerCase() !== 'application/json' || !noStore || !parsed.success) {
+        return { kind: 'failed', reason: 'malformed_response', error: null, httpStatus: 200 };
+      }
+      return { kind: 'ok', value: parsed.data };
+    };
+
+    // One budget covers the whole mint: a stalled key read or signing step cannot outlive it.
+    const expired = Promise.withResolvers<KiloWebOutcome<T>>();
+    const onAbort = () =>
+      expired.resolve({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
+    signal.addEventListener('abort', onAbort, { once: true });
     try {
-      json = JSON.parse(text);
-    } catch {
-      json = undefined;
+      return await Promise.race([mint(), expired.promise]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
     }
-    const contentType = (response.headers.get('Content-Type') ?? '').split(';')[0].trim();
-    if (response.status !== 200) {
-      const error = OAuthErrorBodySchema.safeParse(json).data?.error ?? null;
-      if (error === 'invalid_session') return { kind: 'invalid_session' };
-      return { kind: 'failed', reason: 'refused', error, httpStatus: response.status };
-    }
-    // RFC 6749 section 5.1 and the contract: every answer is JSON and `no-store`.
-    const noStore = (response.headers.get('Cache-Control') ?? '')
-      .toLowerCase()
-      .split(',')
-      .some(directive => directive.trim() === 'no-store');
-    const parsed = schema.safeParse(json);
-    if (contentType.toLowerCase() !== 'application/json' || !noStore || !parsed.success) {
-      return { kind: 'failed', reason: 'malformed_response', error: null, httpStatus: 200 };
-    }
-    return { kind: 'ok', value: parsed.data };
   }
 
   const malformed = <T>(): KiloWebOutcome<T> => ({

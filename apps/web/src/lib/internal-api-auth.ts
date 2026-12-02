@@ -4,6 +4,7 @@ import { waitUntil } from '@vercel/functions';
 import {
   STS_WEB_BENCHMARK_BOT_TOKEN_MINT,
   STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  STS_WEB_MODELS_HEALTH_READ,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_WATCH_BOT_TOKEN_MINT,
   type StsEnvironment,
@@ -405,6 +406,18 @@ const RECEIVER_EDGES = {
         scope: WEB_USER_DATA_EXPORTS_READY,
         workload: 'user-data-export',
         caller: 'user-data-export',
+      },
+    ],
+  },
+  models_health: {
+    switch: 'MODELS_HEALTH_RECEIVER_AUTH',
+    legacyHeaders: ['authorization'],
+    bearerSecret: true,
+    grants: [
+      {
+        scope: STS_WEB_MODELS_HEALTH_READ.scope,
+        workload: 'models-health-check',
+        caller: 'models-health-check',
       },
     ],
   },

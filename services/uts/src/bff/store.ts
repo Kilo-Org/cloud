@@ -25,7 +25,8 @@ export type WebSession = {
   expiresAt: Date;
 };
 
-type SessionTokens = Minted & { session: WebSession };
+type TimedMint = Minted & { mintTime: Date };
+type SessionTokens = TimedMint & { session: WebSession };
 
 export type WebCodeInput = {
   environment: UtsEnvironment;
@@ -58,7 +59,7 @@ export type ReadResult =
 export type MintInput = HandleInput & { scope: string; stepUp: boolean; orgId: string | null };
 /** `org_denied`: the subject cannot act in the named organization for this scope (design 5.8). */
 export type MintResult =
-  | ({ outcome: 'issued'; sessionId: string } & Minted)
+  | ({ outcome: 'issued'; sessionId: string; sessionDeadline: Date } & TimedMint)
   | { outcome: 'invalid_session' | 'org_denied' | 'step_up_required' | 'assertion_replay' };
 
 /** A revoking call's outcome and the feed entries to publish (also on a repeat). */
@@ -125,6 +126,7 @@ const SessionColumns = {
 const TokenColumns = {
   token_ids: z.array(z.uuid()).min(1),
   token_scopes: z.array(z.string()).min(1),
+  mint_time: z.date(),
 };
 
 function sessionOf(row: z.output<z.ZodObject<typeof SessionColumns>>): WebSession {
@@ -167,6 +169,7 @@ const MintRowSchema = z.discriminatedUnion('outcome', [
     outcome: z.literal('issued'),
     subject_id: z.string().min(1).max(255),
     web_session_id: z.uuid(),
+    session_deadline: z.date(),
     signed_in_at: z.date(),
     sign_in_methods: z.array(z.string()).min(1),
     ...TokenColumns,
@@ -209,7 +212,7 @@ const BridgeRowSchema = z.discriminatedUnion('outcome', [
 function sessionMinted(
   session: WebSession,
   row: z.output<z.ZodObject<typeof TokenColumns>>
-): Minted {
+): TimedMint {
   return {
     subjectId: session.subject,
     orgId: null,
@@ -218,6 +221,7 @@ function sessionMinted(
     amr: session.amr,
     tokenIds: row.token_ids,
     scopes: row.token_scopes,
+    mintTime: row.mint_time,
   };
 }
 
@@ -257,8 +261,8 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
       ];
       const row = await one(
         input.recovery === undefined
-          ? 'SELECT * FROM uts.exchange_web_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)'
-          : 'SELECT * FROM uts.exchange_web_recovery_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
+          ? 'SELECT *, now() AS mint_time FROM uts.exchange_web_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)'
+          : 'SELECT *, now() AS mint_time FROM uts.exchange_web_recovery_code($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
         input.recovery === undefined
           ? values
           : [...values, input.recovery.subject, input.recovery.freshAfter],
@@ -288,7 +292,7 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
 
     async mint(input) {
       const row = await one(
-        'SELECT * FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, $7, $8)',
+        'SELECT *, now() AS mint_time FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, $7, $8)',
         [...handleValues(input), input.scope, input.stepUp, input.orgId],
         MintRowSchema
       );
@@ -296,6 +300,8 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
       return {
         outcome: 'issued',
         sessionId: row.web_session_id,
+        sessionDeadline: row.session_deadline,
+        mintTime: row.mint_time,
         subjectId: row.subject_id,
         orgId: row.bound_org_id,
         orgRole: row.org_role,
@@ -345,7 +351,7 @@ export function identityStoreWebSessions(store: IdentityStore): WebSessionStore 
 
     async bridge(input) {
       const row = await one(
-        'SELECT * FROM uts.bridge_legacy_session($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
+        'SELECT *, now() AS mint_time FROM uts.bridge_legacy_session($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)',
         [
           input.environment,
           input.accountId,

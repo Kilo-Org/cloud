@@ -50,6 +50,10 @@
     "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://hooks.kilosessions.ai",
+    // `POST /api/callbacks/execution` also admits an STS service token
+    // (`webhook-agent-ingest:execution.callback`) beside the legacy request-bound callback token
+    // (src/util/callback-sts.ts). Unset it to return that route to legacy-only (rollback).
+    "EXECUTION_CALLBACK_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
     "WEBHOOK_AGENT_URL": "https://hooks.kilosessions.ai",
     "KILOCLAW_API_URL": "https://claw.kilosessions.ai",

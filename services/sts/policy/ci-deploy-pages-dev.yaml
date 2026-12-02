@@ -1,0 +1,11 @@
+# Registration only: the standalone Pages secret sync workflow (sync-pages-secrets.yml). There is
+# no environment, identity or grant yet. The exact grant — the deploy-pages-dev GitHub environment,
+# the four names and a Cloudflare deploy token — is in the pull request body and must land
+# separately.
+#
+# The sync job needs a dedicated API token scoped to the existing Pages Worker, stored only
+# in the CI workload's secret folder. Until its grant and the protected GitHub environment
+# exist, a dispatch either skips the sync job or fails before any secret is written.
+workload: ci-deploy-pages-dev
+registered: true
+secrets: []

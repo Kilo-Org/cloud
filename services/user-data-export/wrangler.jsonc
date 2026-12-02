@@ -53,9 +53,13 @@
     // When using the legacy source, compare each admitted export read against the STS bundle
     // once per isolate and secret. Only `true` enables comparison; it never changes the response.
     "SECRETS_COMPARE_ENABLED": "true",
-    // Inbound dispatch/download use the shared key while INTERNAL_CREDENTIAL_ACCEPT is unset.
-    // Set legacy-and-sts with STS_ENVIRONMENT and STS_RESOURCE_ORIGIN before switching Web.
-    // Authorization always carries the independent export owner assertion.
+    // Inbound dispatch/download accept the shared key or an STS service token
+    // (`user-data-export:internal.dispatch` and `.download`). `Authorization` always carries the
+    // independent export owner assertion. Unset the three values to return to the shared key
+    // (rollback).
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://user-data-export.kilosessions.ai",
     // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the `/api/internal/user-data-exports/ready`
     // callback sends `INTERNAL_API_SECRET` as `x-internal-api-key`. `"sts"` sends a
     // `web:user-data-exports.ready` STS service token over the `STS` binding instead; set it only

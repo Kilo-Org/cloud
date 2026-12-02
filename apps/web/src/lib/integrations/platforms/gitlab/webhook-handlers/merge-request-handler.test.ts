@@ -21,7 +21,7 @@ jest.mock('@/lib/bot-users/bot-user-service', () => ({
 }));
 
 jest.mock('@/lib/agent-config/db/agent-configs', () => ({
-  getAgentConfigForOwner: (...args: unknown[]) => mockGetAgentConfigForOwner(...args),
+  getGitLabReviewProjectConfig: (...args: unknown[]) => mockGetAgentConfigForOwner(...args),
 }));
 
 jest.mock('@/lib/code-reviews/db/code-reviews', () => ({
@@ -204,10 +204,7 @@ describe('project-bound GitLab webhook reviews', () => {
   const binding = { projectId: 123, integration, instanceUrl, claimDelivery };
 
   beforeEach(() => {
-    mockGetAgentConfigForOwner.mockResolvedValue({
-      is_enabled: true,
-      config: { selected_repository_ids: [123] },
-    });
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
   });
 
   it('records the canonical repository identity and fork checkout for a verified request', async () => {
@@ -292,13 +289,7 @@ describe('shouldSkipUpdateForMergeCommit', () => {
 describe('handleMergeRequestCodeReview', () => {
   it('cancels superseded DB rows, interrupts queued/running only, and creates the new review', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
-    mockGetAgentConfigForOwner.mockResolvedValue({
-      is_enabled: true,
-      config: {
-        repository_selection_mode: 'selected',
-        selected_repository_ids: [123],
-      },
-    });
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
     mockCancelSupersededReviewsForPR.mockResolvedValue([
       {
         id: 'pending-review',
@@ -407,13 +398,7 @@ describe('handleMergeRequestCodeReview', () => {
 
   it('skips supersession cancel on merge-commit update events', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
-    mockGetAgentConfigForOwner.mockResolvedValue({
-      is_enabled: true,
-      config: {
-        repository_selection_mode: 'selected',
-        selected_repository_ids: [123],
-      },
-    });
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
     mockFindActiveReviewsForPR.mockResolvedValue(['review-1']);
     mockIsMergeCommit.mockResolvedValue(true);
 
@@ -430,13 +415,7 @@ describe('handleMergeRequestCodeReview', () => {
 
   it('migrates one active review before cancelling duplicate reviews for the merge commit', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
-    mockGetAgentConfigForOwner.mockResolvedValue({
-      is_enabled: true,
-      config: {
-        repository_selection_mode: 'selected',
-        selected_repository_ids: [123],
-      },
-    });
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
     mockFindActiveReviewsForPR.mockResolvedValue(['review-1', 'review-2']);
     mockCancelActiveCodeReviewsById.mockResolvedValue([
       {
@@ -498,13 +477,7 @@ describe('handleMergeRequestCodeReview', () => {
 
   it('does not cancel duplicate merge-continuation reviews when survivor migration fails', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
-    mockGetAgentConfigForOwner.mockResolvedValue({
-      is_enabled: true,
-      config: {
-        repository_selection_mode: 'selected',
-        selected_repository_ids: [123],
-      },
-    });
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
     mockFindActiveReviewsForPR.mockResolvedValue(['review-1', 'review-2']);
     mockUpdateReviewHeadShaAndCheckRun.mockRejectedValue(new Error('unique conflict'));
     mockIsMergeCommit.mockResolvedValue(true);
@@ -523,15 +496,9 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockCreateCodeReview).not.toHaveBeenCalled();
   });
 
-  it('does not review a project outside the selection when the stored config says "all"', async () => {
+  it('does not supersede or create reviews when the project is no longer selected', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
-    mockGetAgentConfigForOwner.mockResolvedValue({
-      is_enabled: true,
-      config: {
-        repository_selection_mode: 'all',
-        selected_repository_ids: [],
-      },
-    });
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: false });
 
     const response = await handleMergeRequestCodeReview(
       mergeRequestPayload(),
@@ -541,73 +508,5 @@ describe('handleMergeRequestCodeReview', () => {
     expect(response.status).toBe(200);
     expect(mockCreateCodeReview).not.toHaveBeenCalled();
     expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
-  });
-
-  it('does not review a project outside the selection when the stored mode is missing', async () => {
-    mockGetBotUserId.mockResolvedValue('bot-user-1');
-    mockGetAgentConfigForOwner.mockResolvedValue({
-      is_enabled: true,
-      config: {},
-    });
-
-    const response = await handleMergeRequestCodeReview(
-      mergeRequestPayload(),
-      platformIntegration()
-    );
-
-    expect(response.status).toBe(200);
-    expect(mockCreateCodeReview).not.toHaveBeenCalled();
-    expect(mockCancelSupersededReviewsForPR).not.toHaveBeenCalled();
-  });
-
-  it('reviews a manually added project when the stored config says "all"', async () => {
-    mockGetBotUserId.mockResolvedValue('bot-user-1');
-    mockGetAgentConfigForOwner.mockResolvedValue({
-      is_enabled: true,
-      config: {
-        repository_selection_mode: 'all',
-        selected_repository_ids: [],
-        manually_added_repositories: [
-          { id: 123, name: 'widgets', full_name: 'acme/widgets', private: false },
-        ],
-      },
-    });
-
-    const response = await handleMergeRequestCodeReview(
-      mergeRequestPayload(),
-      platformIntegration()
-    );
-
-    expect(response.status).toBe(202);
-    expect(mockCreateCodeReview).toHaveBeenCalledWith(
-      expect.objectContaining({
-        repoFullName: 'acme/widgets',
-        platformProjectId: 123,
-      })
-    );
-  });
-
-  it('reviews a project in the selection when the stored config says "all"', async () => {
-    mockGetBotUserId.mockResolvedValue('bot-user-1');
-    mockGetAgentConfigForOwner.mockResolvedValue({
-      is_enabled: true,
-      config: {
-        repository_selection_mode: 'all',
-        selected_repository_ids: [123],
-      },
-    });
-
-    const response = await handleMergeRequestCodeReview(
-      mergeRequestPayload(),
-      platformIntegration()
-    );
-
-    expect(response.status).toBe(202);
-    expect(mockCreateCodeReview).toHaveBeenCalledWith(
-      expect.objectContaining({
-        repoFullName: 'acme/widgets',
-        platformProjectId: 123,
-      })
-    );
   });
 });

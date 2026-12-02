@@ -1,3 +1,4 @@
+import { gitLabReviewProjectSelected } from '@/lib/agent-config/db/agent-configs';
 import {
   buildGitLabPlatformRepositoryId,
   GitLabInstanceUrlError,
@@ -16,17 +17,12 @@ import {
 import { UTS_WORK_GRANT_LINK_SCOPE, WorkGrantLinkSchema } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { alias } from 'drizzle-orm/pg-core';
-import { and, eq, gt, inArray, isNotNull, isNull, ne, notExists, or, sql } from 'drizzle-orm';
-import { z } from 'zod';
+import { and, eq, gt, inArray, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
+import type { z } from 'zod';
 
 const GRANTS = [{ scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' }];
 const NO_STORE = { 'Cache-Control': 'no-store' };
 const laterAttempt = alias(attempts, 'later_attempt');
-const selectionSchema = z.object({
-  repository_selection_mode: z.enum(['all', 'selected']).optional(),
-  selected_repository_ids: z.array(z.union([z.number(), z.string()])).optional(),
-});
-const gitLabMetadataSchema = z.object({ gitlab_instance_url: z.string().optional() });
 
 type WorkGrantLink = z.infer<typeof WorkGrantLinkSchema>;
 
@@ -66,20 +62,67 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
   return config !== undefined && parseSecurityAgentConfig(config.config).auto_analysis_enabled;
 }
 
+function repositoryAccess(repositoryId: string) {
+  if (repositoryId.startsWith('https://')) {
+    const projectId = Number(repositoryId.slice(repositoryId.lastIndexOf('/') + 1));
+    if (!Number.isSafeInteger(projectId)) return null;
+    return {
+      projectId,
+      predicate: and(
+        eq(integrations.platform, 'gitlab'),
+        sql`${reviews.platform_project_id} = ${projectId}::numeric`,
+        gitLabReviewProjectSelected(projectId),
+        sql`(${integrations.metadata} -> 'gitlab_instance_url' IS NULL
+          OR jsonb_typeof(${integrations.metadata} -> 'gitlab_instance_url') = 'string')`
+      ),
+    };
+  }
+
+  const mode = sql`${agent_configs.config} ->> 'repository_selection_mode'`;
+  const selectedIds = sql`${agent_configs.config} -> 'selected_repository_ids'`;
+  const id = sql`${repositoryId}::text`;
+  const isGitHubId = /^[1-9][0-9]*$/.test(repositoryId);
+  if (isGitHubId) {
+    const numericId = sql`${repositoryId}::numeric`;
+    return {
+      projectId: null,
+      predicate: and(
+        eq(integrations.platform, 'github'),
+        isNull(integrations.github_disconnected_at),
+        eq(installations.installation_id, integrations.platform_installation_id),
+        eq(installations.lifecycle_state, 'active'),
+        isNull(installations.auth_invalid_at),
+        isNull(installations.deleted_at),
+        sql`(${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${numericId}))
+          OR ${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${id})))`,
+        sql`(${mode} IS NULL OR ${mode} = 'all' OR (${mode} = 'selected' AND (
+          ${selectedIds} @> jsonb_build_array(${numericId}) OR ${selectedIds} @> jsonb_build_array(${id})
+        )))`
+      ),
+    };
+  }
+
+  return {
+    projectId: null,
+    predicate: and(
+      eq(integrations.platform, 'bitbucket'),
+      sql`${integrations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${id}))`,
+      sql`${mode} = 'selected' AND ${selectedIds} @> jsonb_build_array(${id})`
+    ),
+  };
+}
+
 async function activeReview(input: WorkGrantLink): Promise<boolean> {
   const offset = 'review-installation:'.length;
   const separator = input.root.indexOf(':', offset);
   const integrationId = input.root.slice(offset, separator);
   const repositoryId = input.root.slice(separator + 1);
-  if (!integrationId || !repositoryId) return false;
+  const access = repositoryAccess(repositoryId);
+  if (!access) return false;
   const attemptId = input.target.slice('review-attempt:'.length);
   const [match] = await db
     .select({
-      platform: integrations.platform,
-      metadata: integrations.metadata,
-      integrationRepositories: integrations.repositories,
-      githubRepositories: installations.repositories,
-      config: agent_configs.config,
+      gitLabInstance: sql<string | null>`${integrations.metadata} ->> 'gitlab_instance_url'`,
     })
     .from(attempts)
     .innerJoin(reviews, eq(reviews.id, attempts.code_review_id))
@@ -112,16 +155,7 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
         eq(integrations.id, integrationId),
         eq(integrations.integration_status, 'active'),
         isNull(integrations.auth_invalid_at),
-        or(
-          ne(integrations.platform, 'github'),
-          and(
-            isNull(integrations.github_disconnected_at),
-            eq(installations.installation_id, integrations.platform_installation_id),
-            eq(installations.lifecycle_state, 'active'),
-            isNull(installations.auth_invalid_at),
-            isNull(installations.deleted_at)
-          )
-        ),
+        access.predicate,
         eq(agent_configs.agent_type, 'code_review'),
         eq(agent_configs.is_enabled, true),
         sql`${agent_configs.runtime_state} -> 'uts_work_grants' ->> ${input.root} = ${input.grant_id}`,
@@ -155,35 +189,16 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
     )
     .limit(1);
   if (!match) return false;
-  const selection = selectionSchema.safeParse(match.config);
-  if (!selection.success) return false;
-  const repositories =
-    match.platform === 'github' ? match.githubRepositories : match.integrationRepositories;
-  let localRepositoryId = repositoryId;
-  if (match.platform === 'gitlab') {
-    const metadata = gitLabMetadataSchema.safeParse(match.metadata ?? {});
-    const projectId = Number(repositoryId.slice(repositoryId.lastIndexOf('/') + 1));
-    if (!metadata.success || !Number.isSafeInteger(projectId) || projectId <= 0) return false;
-    try {
-      if (
-        buildGitLabPlatformRepositoryId({
-          instanceUrl: metadata.data.gitlab_instance_url,
-          projectId,
-        }) !== repositoryId
-      ) {
-        return false;
-      }
-    } catch (error) {
-      if (error instanceof GitLabInstanceUrlError) return false;
-      throw error;
-    }
-    localRepositoryId = String(projectId);
+  if (access.projectId === null) return true;
+  try {
+    return buildGitLabPlatformRepositoryId({
+      instanceUrl: match.gitLabInstance ?? undefined,
+      projectId: access.projectId,
+    }) === repositoryId;
+  } catch (error) {
+    if (error instanceof GitLabInstanceUrlError) return false;
+    throw error;
   }
-  if (!repositories?.some(repository => String(repository.id) === localRepositoryId)) return false;
-  const selected = selection.data.repository_selection_mode === 'selected';
-  return selected
-    ? selection.data.selected_repository_ids?.some(id => String(id) === localRepositoryId) === true
-    : match.platform !== 'bitbucket';
 }
 
 export async function POST(request: Request): Promise<Response> {

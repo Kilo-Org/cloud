@@ -39,6 +39,7 @@ const SAMPLE_OVERRIDES: Record<string, unknown> = {
   'runtime_delegations.actor': 'cloud-agent-next',
   'runtime_delegations.scope': 'kilo-gateway:inference',
   'bot_runtime_delegations.environment': 'development',
+  'bot_runtime_stops.environment': 'development',
   'work_sources.environment': 'development',
   'work_sources.kind': 'run',
   'work_sources.principal': 'session',

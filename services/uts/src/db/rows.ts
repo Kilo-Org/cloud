@@ -744,6 +744,11 @@ export const IDENTITY_STORE_TABLES = {
     pepper_tag: sha256,
     revoked_at: timestamp.nullable(),
   }),
+  bot_runtime_stops: z.strictObject({
+    environment: z.enum(['production', 'development']),
+    id: uuid,
+    expires_at: timestamp,
+  }),
   runtime_delegations: z.strictObject({
     id: uuid,
     actor: z.literal('cloud-agent-next'),

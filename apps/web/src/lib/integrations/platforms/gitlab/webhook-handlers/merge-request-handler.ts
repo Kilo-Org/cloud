@@ -14,11 +14,10 @@ import {
   type ReviewScope,
 } from '@/lib/code-reviews/db/code-reviews';
 import { tryDispatchPendingReviews } from '@/lib/code-reviews/dispatch/dispatch-pending-reviews';
-import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
+import { getGitLabReviewProjectConfig } from '@/lib/agent-config/db/agent-configs';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { Owner } from '@/lib/code-reviews/core';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
-import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import {
   addReactionToMR,
   fetchGitLabMergeRequest,
@@ -168,7 +167,7 @@ export async function handleMergeRequestCodeReview(
       ...(owner.type === 'org' ? { organizationId: owner.id } : {}),
     };
 
-    const agentConfig = await getAgentConfigForOwner(owner, 'code_review', PLATFORM.GITLAB);
+    const agentConfig = await getGitLabReviewProjectConfig(owner, project.id);
 
     if (!agentConfig || !agentConfig.is_enabled) {
       logExceptInTest(
@@ -184,21 +183,7 @@ export async function handleMergeRequestCodeReview(
       `Code review agent enabled for ${owner.type} ${owner.id}, processing ${project.path_with_namespace}!${mr.iid}`
     );
 
-    const config = agentConfig.config as CodeReviewAgentConfig;
-    // GitLab code review has no 'all' repository mode, so the allowlist applies to
-    // every delivery: a project is reviewed only when it is selected or was added
-    // manually. A legacy row stored with 'all' therefore reviews nothing until it
-    // selects repositories, which is what the config reads report.
-    const selectedRepositoryIds = Array.isArray(config?.selected_repository_ids)
-      ? config.selected_repository_ids
-      : [];
-    const isInSelectedList = selectedRepositoryIds.includes(project.id);
-    const isInManuallyAddedList = Array.isArray(config?.manually_added_repositories)
-      ? config.manually_added_repositories.some(repo => repo.id === project.id)
-      : false;
-    const isRepositoryAllowed = isInSelectedList || isInManuallyAddedList;
-
-    if (!isRepositoryAllowed) {
+    if (!agentConfig.projectSelected) {
       logExceptInTest(
         `Project ${project.path_with_namespace} (ID: ${project.id}) not in allowed list for ${owner.type} ${owner.id}`
       );

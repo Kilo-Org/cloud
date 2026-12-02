@@ -181,6 +181,27 @@ export async function getAgentConfigForOwner(
   return config || null;
 }
 
+export function gitLabReviewProjectSelected(projectId: number) {
+  return sql<boolean>`COALESCE(
+    (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::numeric)
+    OR (${agent_configs.config} -> 'manually_added_repositories') @>
+      jsonb_build_array(jsonb_build_object('id', ${projectId}::numeric)),
+    false
+  )`;
+}
+
+export async function getGitLabReviewProjectConfig(owner: AgentConfigOwner, projectId: number) {
+  const [config] = await db
+    .select({
+      is_enabled: agent_configs.is_enabled,
+      projectSelected: gitLabReviewProjectSelected(projectId),
+    })
+    .from(agent_configs)
+    .where(and(...agentConfigOwnerConditions(owner, 'code_review', 'gitlab')))
+    .limit(1);
+  return config ?? null;
+}
+
 /**
  * Creates or updates agent configuration for an owner (organization or personal user)
  * Supports both organization and personal user ownership

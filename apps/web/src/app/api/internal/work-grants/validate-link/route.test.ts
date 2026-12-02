@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from 'jose';
 import { eq } from 'drizzle-orm';
+import { getGitLabReviewProjectConfig } from '@/lib/agent-config/db/agent-configs';
+import { createCodeReview } from '@/lib/code-reviews/db/code-reviews';
+import { buildGitLabPlatformRepositoryId } from '@/lib/integrations/platforms/gitlab/instance-url';
 import {
   agent_configs,
   cloud_agent_code_review_attempts as attempts,
@@ -31,10 +34,10 @@ const RESUME = 'cloud-agent-next:review-session.resume';
 const installationId = '4242424242';
 const gitlabProject = 987654321;
 const gitlabInstance = 'https://gitlab.example.test/company';
-const gitlabRepositoryId = `${gitlabInstance}/-/projects/${gitlabProject}`;
+const gitlabRepositoryId = buildGitLabPlatformRepositoryId({ instanceUrl: gitlabInstance, projectId: gitlabProject });
 const githubRepositoryId = '555000111';
 const orgProject = 24681012;
-const orgRepositoryId = `https://gitlab.com/-/projects/${orgProject}`;
+const orgRepositoryId = buildGitLabPlatformRepositoryId({ projectId: orgProject });
 const repository = (id: number) => ({
   id,
   name: 'review-repository',
@@ -59,7 +62,7 @@ const orgGrant = randomUUID();
 const gitlabConfigId = randomUUID();
 const githubConfigId = randomUUID();
 const orgConfigId = randomUUID();
-const gitlabReviewId = randomUUID();
+let gitlabReviewId: string;
 const githubReviewId = randomUUID();
 const nullReviewId = randomUUID();
 const terminalReviewId = randomUUID();
@@ -218,6 +221,7 @@ beforeAll(async () => {
       platform: 'gitlab',
       is_enabled: true,
       created_by: userId,
+      config: { selected_repository_ids: [gitlabProject] },
       runtime_state: {
         uts_work_grants: { [gitlabRoot]: gitlabGrant, [nullRoot]: gitlabGrant },
       },
@@ -238,6 +242,7 @@ beforeAll(async () => {
       platform: 'gitlab',
       is_enabled: true,
       created_by: userId,
+      config: { selected_repository_ids: [orgProject] },
       runtime_state: { uts_work_grants: { [orgRoot]: orgGrant } },
     },
   ]);
@@ -279,35 +284,55 @@ beforeAll(async () => {
     },
   ]);
   await db.insert(reviews).values([
-    reviewRow(gitlabReviewId, 'gitlab', gitlabIntegrationId, gitlabRepositoryId, {
-      status: 'queued',
-      dispatch_reservation_id: 'fixture-reservation',
-    }),
     reviewRow(githubReviewId, 'github', githubIntegrationId, githubRepositoryId, {
       status: 'running',
       session_id: 'agent_fixture',
       cli_session_id: 'ses_fixture',
     }),
     reviewRow(nullReviewId, 'gitlab', gitlabIntegrationId, null, {
+      platform_project_id: gitlabProject,
       status: 'queued',
       dispatch_reservation_id: 'fixture-reservation',
       repo_full_name: nullRepositoryId,
     }),
     reviewRow(terminalReviewId, 'gitlab', gitlabIntegrationId, gitlabRepositoryId, {
+      platform_project_id: gitlabProject,
       status: 'queued',
       dispatch_reservation_id: 'fixture-reservation',
     }),
     reviewRow(supersededReviewId, 'gitlab', gitlabIntegrationId, gitlabRepositoryId, {
+      platform_project_id: gitlabProject,
       status: 'queued',
       dispatch_reservation_id: 'fixture-reservation',
     }),
     reviewRow(orgReviewId, 'gitlab', orgIntegrationId, orgRepositoryId, {
+      platform_project_id: orgProject,
       owned_by_user_id: null,
       owned_by_organization_id: orgId,
       status: 'queued',
       dispatch_reservation_id: 'fixture-reservation',
     }),
   ]);
+  gitlabReviewId = await createCodeReview({
+    owner: { type: 'user', id: userId, userId },
+    platformIntegrationId: gitlabIntegrationId,
+    platform: 'gitlab',
+    platformProjectId: gitlabProject,
+    providerRepositoryId: gitlabRepositoryId,
+    triggerSource: 'webhook',
+    repoFullName: 'fixture/review-repository',
+    prNumber: 4100,
+    prUrl: 'https://gitlab.example.test/company/fixture/review-repository/-/merge_requests/4100',
+    prTitle: 'Fixture review',
+    prAuthor: 'fixture',
+    baseRef: 'main',
+    headRef: 'feature/fixture',
+    headSha: 'fixture-sha-gitlab-ingress',
+  });
+  await db
+    .update(reviews)
+    .set({ status: 'queued', dispatch_reservation_id: 'fixture-reservation' })
+    .where(eq(reviews.id, gitlabReviewId));
   await db.insert(attempts).values([
     attemptRow(gitlabAttemptId, gitlabReviewId, 1),
     attemptRow(githubAttemptId, githubReviewId, 1, {
@@ -349,6 +374,36 @@ it('admits only the work grant link workload with its link scope', async () => {
 it('validates a reserved queued attempt for a user and for an organization', async () => {
   await expectValid(gitlabQueued);
   await expectValid(orgQueued);
+});
+
+it('shares the GitLab webhook project allowlist regardless of stored mode', async () => {
+  const config = eq(agent_configs.id, gitlabConfigId);
+  const integration = eq(integrations.id, gitlabIntegrationId);
+  const owner = { type: 'user' as const, id: userId };
+  try {
+    for (const configValue of [{}, { repository_selection_mode: 'all', selected_repository_ids: [] }]) {
+      await db.update(agent_configs).set({ config: configValue }).where(config);
+      expect(await getGitLabReviewProjectConfig(owner, gitlabProject)).toMatchObject({ projectSelected: false });
+      await expectNotFound(gitlabQueued);
+    }
+    await db.update(integrations).set({ repositories: [] }).where(integration);
+    await db.update(agent_configs).set({ config: { repository_selection_mode: 'all', manually_added_repositories: [repository(gitlabProject)] } }).where(config);
+    expect(await getGitLabReviewProjectConfig(owner, gitlabProject)).toMatchObject({ projectSelected: true });
+    await expectValid(gitlabQueued);
+  } finally {
+    await db.update(agent_configs).set({ config: { selected_repository_ids: [gitlabProject] } }).where(config);
+    await db.update(integrations).set({ repositories: [repository(gitlabProject)] }).where(integration);
+  }
+});
+
+it('does not infer canonical GitLab authority from a legacy decimal repository ID', async () => {
+  const review = eq(reviews.id, gitlabReviewId);
+  try {
+    await db.update(reviews).set({ provider_repository_id: String(gitlabProject) }).where(review);
+    await expectNotFound(gitlabQueued);
+  } finally {
+    await db.update(reviews).set({ provider_repository_id: gitlabRepositoryId }).where(review);
+  }
 });
 
 it('validates a running resume session on the canonical GitHub installation', async () => {

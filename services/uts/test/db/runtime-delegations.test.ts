@@ -248,20 +248,24 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
   const botDeadline = now + runtimeAuthorizationMaximumLifetimeMs('cloud-agent-next') / 1000;
   const publish = vi.fn(async () => 'published' as const);
   let current = true;
-  const botRuntime: BotRuntime = {
-    config,
-    sign,
-    publish,
-    store: botRuntimeDelegations(db.url('uts_app_a'), context),
-    validateLink: async link =>
-      current &&
+  let linkUnavailable = false;
+  const validateLink = vi.fn<BotRuntime['validateLink']>(async link => {
+    if (linkUnavailable) return 'unavailable';
+    return current &&
       link.grantId === grant &&
       link.subject === account &&
       link.purpose === 'slack-bot' &&
       link.target === target &&
       link.organizationId === null
-        ? 'valid'
-        : 'invalid',
+      ? 'valid'
+      : 'invalid';
+  });
+  const botRuntime: BotRuntime = {
+    config,
+    sign,
+    publish,
+    store: botRuntimeDelegations(db.url('uts_app_a'), context),
+    validateLink,
   };
   async function register({
     scope = launchScope,
@@ -350,19 +354,42 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     (await act(id, { operation: 'revoke', botRuntime, botRenewalEnabled: false })).status
   ).toBe(204);
   expect(publish).toHaveBeenCalledWith([expect.objectContaining({ kind: 'workflow_grant', id })]);
+  const initialFeedBatch = publish.mock.calls[0];
+  publish.mockClear();
+  expect((await act(id, { operation: 'revoke', botRuntime })).status).toBe(204);
+  expect(publish.mock.calls).toEqual([initialFeedBatch]);
   await invalidGrant(await act(id, { botRuntime }));
   await invalidGrant(await register());
 
   const stoppedId = randomUUID();
+  publish.mockClear();
+  const ordinary = await issue();
+  expect((await act(ordinary.id, { operation: 'revoke', botRuntime })).status).toBe(204);
+  expect((await act(grant, { operation: 'revoke', botRuntime })).status).toBe(204);
+  const otherEnvId = randomUUID();
+  expect(await botRuntime.store.revoke({ environment: 'production', id: otherEnvId })).toEqual({ entries: [] });
+  expect((await register({ jti: otherEnvId, sessionId: `workspace_${otherEnvId}` })).status).toBe(200);
   expect((await act(stoppedId, { operation: 'revoke', botRuntime })).status).toBe(204);
+  await invalidGrant(await act(ordinary.id, { botRuntime }));
+  expect(publish).not.toHaveBeenCalled();
+  expect((await owner.query(
+    `SELECT subject_id FROM uts.revocations WHERE kind = 'workflow_grant' AND subject_id = ANY($1::text[])`,
+    [[ordinary.id, grant, stoppedId, otherEnvId]]
+  )).rows).toEqual([]);
   await invalidGrant(await register({ jti: stoppedId, sessionId: `workspace_${stoppedId}` }));
+  await owner.query('UPDATE uts.bot_runtime_stops SET expires_at = now() WHERE id = $1', [stoppedId]);
+  expect((await app.query('SELECT * FROM uts.maintain_bot_runtime_delegations()')).rows).toContainEqual({ kind: 'bot_runtime_stops', deleted: 1 });
 
   const oldId = randomUUID();
   expect((await register({ jti: oldId, sessionId: `workspace_${oldId}` })).status).toBe(200);
   try {
     await owner.query('SELECT uts.advance_runtime_delegation_pepper($1, 1)', [environment]);
+    validateLink.mockClear();
+    linkUnavailable = true;
     await invalidGrant(await act(oldId, { botRuntime, bundle: cachedBundle }));
     await invalidGrant(await act(oldId, { botRuntime, bundle: rotatedBundle }));
+    expect(validateLink).not.toHaveBeenCalled();
+    linkUnavailable = false;
     const newId = randomUUID();
     expect(
       (await register({ jti: newId, sessionId: `workspace_${newId}`, bundle: rotatedBundle }))

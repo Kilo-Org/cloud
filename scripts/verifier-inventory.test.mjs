@@ -446,17 +446,6 @@ const EXCEPTIONS = {
     signals: { 'helper-call': 1, 'helper-import': 1, primitive: 1, 'verify-library': 1 },
     pins: ['BACKEND_AUTH_TOKEN', 'audience: CODE_REVIEW_STS_AUDIENCE,'],
   },
-  'services/code-review-infra/src/secrets-compare.ts': {
-    reason:
-      'Code Review: post-admission parity diagnostic comparing the legacy and STS copies of INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and BACKEND_AUTH_TOKEN, not a request credential check',
-    signals: { primitive: 1 },
-    pins: [
-      'const COMPARED_NAMES = [',
-      'readSecretsStoreSecret(env, name)',
-      'readBundleSecret(binding, name)',
-      "timingSafeEqual(stored, bundled) ? 'match' : 'mismatch'",
-    ],
-  },
   'services/gmail-push/src/auth/oidc.ts': {
     reason: 'Third party (section 9.6): Google OIDC push token',
     signals: { primitive: 1, 'auth-library-import': 1 },

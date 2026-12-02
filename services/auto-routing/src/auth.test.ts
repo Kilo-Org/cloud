@@ -224,6 +224,20 @@ describe('the internal routes', () => {
 });
 
 describe('STS token checks', () => {
+  it('limits preview to the gateway decide credential', async () => {
+    const { env, secretReads } = makeEnv(PRODUCTION);
+    const hono = testApp();
+    const preview = { method: 'POST', path: '/preview' };
+
+    expect((await call(hono, preview, env, bearer(await token('decide')))).status).toBe(200);
+    expect((await call(hono, preview, env, bearer(await token('adminRead')))).status).toBe(403);
+    expect((await call(hono, preview, env, bearer(await token('decide', {}, 'web')))).status).toBe(
+      403
+    );
+    expect((await call(hono, preview, env, bearer(LEGACY_SECRET))).status).toBe(401);
+    expect(secretReads()).toBe(0);
+  });
+
   const now = Math.floor(Date.now() / 1000);
   const cases: [string, () => Promise<string>, number][] = [
     ['a wrong audience', () => token('decide', { aud: 'o11y' }), 403],
@@ -273,12 +287,16 @@ describe('unregistered paths', () => {
 });
 
 describe('route table', () => {
-  it('names every registered /admin and /decide route of the worker, and nothing else', () => {
+  it('names every registered /admin, /decide and /preview route, and nothing else', () => {
     // Hono lists one entry per handler, so a route with a validator appears twice.
     const registered = [
       ...new Set(
         workerApp.routes
-          .filter(r => r.method !== 'ALL' && (r.path.startsWith('/admin/') || r.path === '/decide'))
+          .filter(
+            r =>
+              r.method !== 'ALL' &&
+              (r.path.startsWith('/admin/') || r.path === '/decide' || r.path === '/preview')
+          )
           .map(r => `${r.method} ${r.path}`)
       ),
     ].sort();

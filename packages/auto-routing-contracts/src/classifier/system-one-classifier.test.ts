@@ -48,6 +48,22 @@ afterEach(() => {
 });
 
 describe('classifyWithSystemOne', () => {
+  it('sends the preview data-collection policy to System One', async () => {
+    const fetchMock = mockFetch(
+      Response.json({
+        answers: answers({ 'implementation/feature_development': 1 }),
+        usage: { cost: 0.000265 },
+      })
+    );
+
+    await classifyWithSystemOne(client, input, 'typesafe/jev-1.13', { data_collection: 'deny' });
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(OPENROUTER_SYSTEM_ONE_URL);
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    expect(body?.provider).toEqual({ data_collection: 'deny' });
+  });
+
   it('sends the classifier questions to OpenRouter System One and decodes the answers', async () => {
     const fetchMock = mockFetch(
       Response.json({
@@ -82,7 +98,9 @@ describe('classifyWithSystemOne', () => {
       Authorization: 'Bearer sk-or-test',
       'X-Title': 'Kilo Code',
     });
-    expect(typeof init.body === 'string' ? JSON.parse(init.body) : null).toEqual(
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    expect(body).not.toHaveProperty('provider');
+    expect(body).toEqual(
       JSON.parse(JSON.stringify(buildClassifierRequest(input, 'typesafe/jev-1.13')))
     );
   });

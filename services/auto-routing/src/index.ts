@@ -11,7 +11,7 @@ import { RESOURCE_METADATA_PATH, authMiddleware, protectedResourceMetadata } fro
 import { classifierAnalyticsHandler } from './admin-classifier-analytics';
 import { getClassifierModelHandler, putClassifierModelHandler } from './admin-classifier-model';
 import { getRoutingModeHandler, putRoutingModeHandler } from './admin-routing-mode';
-import { decideHandler } from './decide';
+import { decideHandler, draftPreviewHandler } from './decide';
 import type { HonoEnv } from './hono-env';
 import {
   evalCaseHandler,
@@ -59,6 +59,7 @@ app.put('/admin/routing-mode', putRoutingModeHandler);
 app.get('/admin/classifier-analytics', classifierAnalyticsHandler);
 
 app.post('/decide', decideHandler);
+app.post('/preview', draftPreviewHandler);
 
 app.post(CUSTOM_ROUTER_DECIDE_PATH, publicDecideHandler);
 app.post(CUSTOM_ROUTER_EVAL_PLAN_PATH, evalPlanHandler);

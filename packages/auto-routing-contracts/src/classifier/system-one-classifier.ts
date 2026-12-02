@@ -178,11 +178,18 @@ export function buildClassifierState(input: NormalizedClassifierInput) {
   };
 }
 
-export function buildClassifierRequest(input: NormalizedClassifierInput, classifierModel: string) {
+type ClassifierProvider = { data_collection: 'allow' | 'deny' };
+
+export function buildClassifierRequest(
+  input: NormalizedClassifierInput,
+  classifierModel: string,
+  provider?: ClassifierProvider
+) {
   return {
     model: classifierModel,
     state: buildClassifierState(input),
     questions: CLASSIFIER_QUESTIONS,
+    ...(provider && { provider }),
   };
 }
 
@@ -327,11 +334,12 @@ export async function requestSystemOne(
 export async function classifyWithSystemOne(
   client: SystemOneClient,
   input: NormalizedClassifierInput,
-  classifierModel: string
+  classifierModel: string,
+  provider?: ClassifierProvider
 ): Promise<ClassifierRunResult> {
   const response = await requestSystemOne(
     client,
-    buildClassifierRequest(input, classifierModel),
+    buildClassifierRequest(input, classifierModel, provider),
     classifierModel
   );
 

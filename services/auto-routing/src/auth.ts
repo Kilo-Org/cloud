@@ -61,6 +61,7 @@ export const GOVERNED_ROUTES: readonly { method: string; path: string; family: R
   { method: 'PUT', path: '/admin/routing-mode', family: 'adminWrite' },
   { method: 'GET', path: '/admin/classifier-analytics', family: 'adminRead' },
   { method: 'POST', path: '/decide', family: 'decide' },
+  { method: 'POST', path: '/preview', family: 'decide' },
 ];
 
 /** The family of a request, or null; HEAD reaches the GET handler. */
@@ -212,8 +213,14 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
   }
 
   return async (c, next) => {
-    // Paths outside the switch (`/health`) keep the shared secret.
-    if (!c.req.path.startsWith('/admin/') && c.req.path !== '/decide') return legacy(c, next);
+    // Paths outside the STS guard (`/health`) keep the shared secret.
+    if (
+      !c.req.path.startsWith('/admin/') &&
+      c.req.path !== '/decide' &&
+      c.req.path !== '/preview'
+    ) {
+      return legacy(c, next);
+    }
     const family = routeFamily(c.req.method, c.req.path);
     if (family === null) {
       refusedLog(null, 401, 'no_route_scope');

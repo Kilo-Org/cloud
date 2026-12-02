@@ -825,9 +825,13 @@ describe('user exports router guards and serialization', () => {
     expect(mockWorkerDownload).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['user', 'organization'] as const)(
-    'only hands browser authority to the Worker for a %s export after the emailed code',
-    async subject => {
+  it.each([
+    ['user', true],
+    ['user', false],
+    ['organization', true],
+  ] as const)(
+    'selects browser authority for a %s export with scoped session=%s only after the emailed code',
+    async (subject, scoped) => {
       const exportId =
         subject === 'user'
           ? await insertReadyExport(owner.id)
@@ -838,6 +842,7 @@ describe('user exports router guards and serialization', () => {
       const { challengeId, code } = await requestCode(owner.id, exportId);
       const session = {
         browserSessionFamily: 'uts' as const,
+        ...(scoped ? { scopedUtsBrowserSession: true as const } : {}),
         webSessionId: crypto.randomUUID(),
         headersList: new Headers({ cookie: 'fixture=browser' }),
         webSessionPepper: null,
@@ -849,7 +854,7 @@ describe('user exports router guards and serialization', () => {
       expect(mockWorkerDownload).toHaveBeenCalledWith({
         exportId,
         kiloUserId: owner.id,
-        ...(subject === 'user' ? { browserSession: expect.objectContaining(session) } : {}),
+        ...(subject === 'user' && scoped ? { browserSession: expect.objectContaining(session) } : {}),
       });
     }
   );

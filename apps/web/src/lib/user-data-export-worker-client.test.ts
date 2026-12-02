@@ -169,7 +169,7 @@ describe('personal export download from a UTS browser session', () => {
     exportId,
     kiloUserId: userId,
     browserSession: {
-      browserSessionFamily: 'uts' as const,
+      scopedUtsBrowserSession: true as const,
       headersList: new Headers({ cookie: 'fixture=browser' }),
       webSessionId: sid,
       webSessionPepper: 'fixture-browser-binding',

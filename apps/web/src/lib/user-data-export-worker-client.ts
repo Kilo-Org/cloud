@@ -51,7 +51,7 @@ type DownloadWorkerResponse =
 
 type ExportBrowserSession = Pick<
   TRPCContext,
-  'headersList' | 'browserSessionFamily' | 'webSessionId' | 'webSessionPepper'
+  'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
 >;
 
 const DownloadResponseSchema = z.object({
@@ -77,7 +77,7 @@ async function mintBrowserDownloadAssertion(
   session: ExportBrowserSession
 ): Promise<string | null> {
   if (
-    session.browserSessionFamily !== 'uts' ||
+    session.scopedUtsBrowserSession !== true ||
     session.webSessionId === undefined ||
     session.webSessionPepper === undefined ||
     !session.headersList ||
@@ -175,7 +175,7 @@ async function postExportWorker(
   const useUts =
     path === '/internal/exports/download' &&
     process.env.USER_DATA_EXPORT_DOWNLOAD_TOKEN_ISSUER === 'uts' &&
-    browserSession?.browserSessionFamily === 'uts';
+    browserSession?.scopedUtsBrowserSession === true;
   const userAssertion = useUts
     ? await mintBrowserDownloadAssertion(url, kiloUserId, browserSession).catch(() => null)
     : await generateBoundedInternalServiceToken(kiloUserId, {

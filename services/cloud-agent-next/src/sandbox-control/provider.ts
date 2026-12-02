@@ -258,11 +258,6 @@ export type ProviderAdapter = {
       image: NativeRuntimeImage
     ): Promise<{ currentBaseImage: string } | { reason: 'image_mismatch' }>;
     capture?(ref: string, request: WorkspaceSnapshotCaptureRequest): Promise<SnapshotCaptureResult>;
-    stoppedCapture?: {
-      start(ref: string, captureId: string): Promise<'accepted' | 'uncertain' | 'unavailable'>;
-      poll(captureId: string): Promise<SnapshotCaptureResult>;
-      discard(captureId: string): Promise<'done' | 'pending'>;
-    };
   };
   /**
    * Replace the live sandbox's contained-credential network policy with one

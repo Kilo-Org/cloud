@@ -86,7 +86,6 @@ import {
   discardedWorkspaceDisk,
   type WorkspaceSnapshotSelectionReason,
 } from './workspace-snapshot.js';
-import { stoppedWorkspaceSnapshots } from './stopped-workspace-snapshot.js';
 import { commandFailureNote, promptWithCommandFailureNote } from './command-failure-note.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import {
@@ -1066,7 +1065,6 @@ type RouteRenewal =
 export class SandboxControlV2 extends DurableObject<Env> {
   readonly sandboxId: string;
   private readonly db: ReturnType<typeof drizzle>;
-  private readonly stoppedSnapshots: ReturnType<typeof stoppedWorkspaceSnapshots>;
   private readonly initialized: Promise<void>;
   private readonly workspaceArtifacts: WorkspaceArtifactIndex;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
@@ -1178,7 +1176,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     super(ctx, env);
     this.sandboxId = ctx.id.name ?? ctx.id.toString();
     this.db = drizzle(ctx.storage, { logger: false });
-    this.stoppedSnapshots = stoppedWorkspaceSnapshots(this.db, ctx.storage);
     this.workspaceArtifacts = createWorkspaceArtifactIndex({
       db: this.db,
       storage: ctx.storage,
@@ -1558,32 +1555,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   }
 
-  private async prepareStoppedSnapshot(state: AllocationState): Promise<void> {
-    const provider = this.provider.workspaceSnapshots;
-    if (!provider?.stoppedCapture || !state.providerRef || this.pendingControlRequests.size !== 0)
-      return;
-    const disk = readWorkspaceSnapshotAllocation(this.db);
-    if (
-      !disk ||
-      disk.allocationId !== state.allocationId ||
-      disk.idleConnectionId !== state.connectionId
-    )
-      return;
-    const routes = liveWorkspaceRoutes(await listRoutes(this.db));
-    if (
-      !routes.length ||
-      !routes.every(route => route.state === 'ready' && this.workspaceSnapshotRouteEligible(route))
-    )
-      return;
-    this.stoppedSnapshots.prepare({
-      owner: disk.owner,
-      allocationId: disk.allocationId,
-      runtimeIdentity: disk.runtimeIdentity,
-      ref: state.providerRef,
-      provider: provider.provider,
-    });
-  }
-
   private workspaceCaptureCapable(socket: WebSocket): boolean {
     return this.readAttachment(socket)?.workspaceSnapshots === true;
   }
@@ -1849,7 +1820,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (recovery?.owner.workspaceId !== owner.workspaceId || recovery.recovery === undefined)
         return { success: true };
       deleteWorkspaceSnapshot(this.db, owner.workspaceId, 'user_removed', parsed.sessionId);
-      this.stoppedSnapshots.remove(owner.workspaceId);
       // The explicit action is also the recovery acknowledgement: a later start
       // must not keep offering "Start fresh" for the discarded snapshot.
       this.fenceWorkspaceSnapshot('user_removed', parsed.sessionId);
@@ -2004,7 +1974,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const routes = await listRoutes(this.db);
       if (deleteWorkspaceSnapshot(this.db, parsed.worktreeId, 'workspace_deleted'))
         this.broadcastStatusSnapshots(await this.readAllocation());
-      this.stoppedSnapshots.remove(parsed.worktreeId);
       deleteNetworkSecretSnapshot(this.db, parsed.worktreeId);
       this.fenceWorkspaceSnapshot('workspace_deleted');
       const target = worktreeOwnedRoutes(routes, parsed);
@@ -3464,21 +3433,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
           .finally(() => this.enqueue(async () => this.armAlarm(await this.readAllocation())))
       );
     }
-    if (this.provider.workspaceSnapshots?.stoppedCapture) {
-      this.ctx.waitUntil(
-        this.stoppedSnapshots
-          .reconcile(this.provider.workspaceSnapshots, async () =>
-            this.broadcastStatusSnapshots(await this.readAllocation())
-          )
-          .catch(error =>
-            logControlDiagnostic('workspace_snapshot_capture_failed', {
-              sandboxId: this.sandboxId,
-              error: error instanceof Error ? error.name : 'unknown',
-            })
-          )
-          .finally(() => this.enqueue(async () => this.armAlarm(await this.readAllocation())))
-      );
-    }
   }
 
   private async initializeStorage(): Promise<void> {
@@ -3771,15 +3725,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       await this.writeProviderPin(pin);
       this.providerPin = pin;
       this.provider = this.createProviderAdapter(pin);
-    }
-    if (
-      (event.type === 'tick' ||
-        (event.type === 'stop-requested' && event.trigger === 'idle-heartbeat')) &&
-      previous.kind === 'connected' &&
-      state.kind === 'stopping' &&
-      stopReason === 'sandbox_stopped'
-    ) {
-      await this.prepareStoppedSnapshot(previous);
     }
     await this.writeAllocation(state, previous);
     if (
@@ -6508,10 +6453,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         const launchEnv = await this.wrapperLaunchEnv(credential, allocationId, pin.provider);
         if (pin.billing) await assertContainerAccountAvailable(this.env, pin.billing);
         const retainedWorkspace = this.provider.retainedWorkspace;
-        if (
-          retainedWorkspace &&
-          (this.retainedWorkspaceDeletion() || this.stoppedSnapshots.awaitingCaptureStart())
-        ) {
+        if (retainedWorkspace && this.retainedWorkspaceDeletion()) {
           throw new ProviderCreationError('stopping');
         }
         if (
@@ -7958,13 +7900,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.sandboxTimers().providerStopAttemptMs,
         'Sandbox stop timed out'
       );
-      confirmed =
-        result === 'terminal' &&
-        (await withTimeout(
-          this.stoppedSnapshots.start(this.provider.workspaceSnapshots, state.providerRef),
-          this.sandboxTimers().providerStopAttemptMs,
-          'Workspace snapshot request timed out'
-        ));
+      confirmed = result === 'terminal';
     } catch {
       confirmed = false;
     }
@@ -9216,7 +9152,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       readyRetryAt,
       retryAt,
       snapshotAt,
-      this.stoppedSnapshots.nextAlarmAt(),
       this.retainedWorkspaceDeletion()?.retryAt ?? null,
       this.earliestHelloDeadlineAt(),
       this.earliestPendingWorkspaceStopAt(),

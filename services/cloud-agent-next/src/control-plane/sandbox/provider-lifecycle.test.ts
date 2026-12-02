@@ -17,7 +17,6 @@ function admission(validate: () => Promise<void>, deadlineAt: number): ProviderH
         source: { userId: 'user-1', credentialId: crypto.randomUUID() },
         sandboxId: 'sbx-test',
         storage: { get: async () => undefined, put: async () => {}, delete: async () => {} },
-        captures: { get: async () => undefined, update: async () => {}, delete: async () => {} },
       }),
       validateWrapperAdmission: validate,
     },

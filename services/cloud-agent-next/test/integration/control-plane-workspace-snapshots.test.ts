@@ -28,7 +28,6 @@ import type {
   WorkspaceSnapshotCaptureRequest,
 } from '../../src/sandbox-control/snapshots.js';
 import {
-  deleteWorkspaceSnapshot,
   readWorkspaceSnapshot,
   readWorkspaceSnapshotRaw,
   readWorkspaceSnapshotAllocation,
@@ -36,7 +35,6 @@ import {
   WORKSPACE_SNAPSHOT_IDLE_MS,
   selectWorkspaceSnapshot,
 } from '../../src/control-plane/sandbox/workspace-snapshot.js';
-import { stoppedWorkspaceSnapshots } from '../../src/control-plane/sandbox/stopped-workspace-snapshot.js';
 import {
   createFakeCredentialBroker,
   FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
@@ -617,68 +615,6 @@ describe('idle workspace disk checkpoint', () => {
     expect(test.launchOptions[2]?.snapshot).toBeUndefined();
     expect((await disk())?.restore).toBeUndefined();
     test.wrappers.forEach(current => current.close());
-  });
-
-  it('reuses a stopped capture ID after an uncertain request and discards it if deletion wins', async () => {
-    const test = await setup();
-    const wrapper = await test.checkpoint();
-    const previous = await test.snapshot();
-    const allocation = await test.sandbox.getAllocationState();
-    if (!previous || !allocation.allocationId || !allocation.providerRef)
-      throw new Error('Missing workspace checkpoint or allocation');
-    const { allocationId, providerRef } = allocation;
-    await runInDurableObject(test.sandbox, async (instance, ctx) => {
-      const openJournal = () => stoppedWorkspaceSnapshots(instance['db'], ctx.storage);
-      const poll = Promise.withResolvers<SnapshotCaptureResult>();
-      const polling = Promise.withResolvers<void>();
-      type SnapshotProvider = NonNullable<ProviderAdapter['workspaceSnapshots']>;
-      const startCapture = vi
-        .fn<NonNullable<SnapshotProvider['stoppedCapture']>['start']>()
-        .mockResolvedValueOnce('uncertain')
-        .mockResolvedValueOnce('accepted');
-      const discard = vi.fn(async () => 'done' as const);
-      const snapshotProvider: SnapshotProvider = {
-        provider: 'aws-ec2',
-        compatibleBase: async () => ({ currentBaseImage: 'image:1' }),
-        stoppedCapture: {
-          start: startCapture,
-          async poll() {
-            polling.resolve();
-            return poll.promise;
-          },
-          discard,
-        },
-      };
-      openJournal().prepare({
-        owner: previous,
-        allocationId,
-        runtimeIdentity: previous.runtimeIdentity,
-        ref: providerRef,
-        provider: 'aws-ec2',
-      });
-      expect(await openJournal().start(snapshotProvider, providerRef)).toBe(false);
-      expect(openJournal().awaitingCaptureStart()).toBe(true);
-      expect(await openJournal().start(snapshotProvider, providerRef)).toBe(true);
-      expect(openJournal().awaitingCaptureStart()).toBe(false);
-      const captureId = startCapture.mock.calls[0]?.[1];
-      expect(captureId).toBeTruthy();
-      expect(startCapture).toHaveBeenNthCalledWith(2, providerRef, captureId);
-      expect(readWorkspaceSnapshot(instance['db'], test.workspaceId)).toEqual(previous);
-
-      const published = vi.fn(async () => {});
-      const reconcile = openJournal().reconcile(snapshotProvider, published);
-      await polling.promise;
-      deleteWorkspaceSnapshot(instance['db'], test.workspaceId);
-      openJournal().remove(test.workspaceId);
-      poll.resolve(stored());
-      await reconcile;
-      expect(readWorkspaceSnapshot(instance['db'], test.workspaceId)).toBeNull();
-      expect(published).not.toHaveBeenCalled();
-      await openJournal().reconcile(snapshotProvider, published);
-      expect(discard).toHaveBeenCalledExactlyOnceWith(captureId);
-      expect(openJournal().nextAlarmAt()).toBeNull();
-    });
-    wrapper.close();
   });
 
   it('publishes accepted capture time and retains it during workspace activity without chat events', async () => {

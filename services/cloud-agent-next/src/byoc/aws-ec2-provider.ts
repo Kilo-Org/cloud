@@ -11,10 +11,6 @@ import {
   type AwsEc2WorkspaceStorage,
 } from '../sandbox-control/aws-ec2-lifecycle.js';
 import {
-  createAwsEc2SnapshotCapture,
-  type AwsEc2SnapshotStorage,
-} from '../sandbox-control/aws-ec2-snapshot.js';
-import {
   ProviderCreationError,
   ProviderSnapshotCreationError,
   ProviderStoppedError,
@@ -47,7 +43,6 @@ export function createByocAwsEc2ProviderAdapter(input: {
   source: ByocSource;
   sandboxId: string;
   storage: AwsEc2WorkspaceStorage;
-  captures: AwsEc2SnapshotStorage;
 }): ProviderAdapter {
   const configuration = () => resolveAwsEc2ByocConfiguration(input.env, input.source, input.ctx);
   const runtime = createAwsEc2RuntimeAccess(input.env);
@@ -58,11 +53,6 @@ export function createByocAwsEc2ProviderAdapter(input: {
     runtime,
     prepareHost: workspace => prepareAwsEc2Host(input.env, input.sandboxId, workspace),
   });
-  const captures = createAwsEc2SnapshotCapture({
-    storage: input.captures,
-    client: async config => (await runtime(config)).ec2,
-  });
-
   async function restoreId(snapshot: SnapshotRestoreRequest, config: AwsEc2ByocConfiguration) {
     if (snapshot.provider !== 'aws-ec2') throw new ProviderSnapshotCreationError('provenance');
     if (snapshot.baseImage !== awsEc2FilesystemBase(input.source.credentialId, config))
@@ -154,22 +144,6 @@ export function createByocAwsEc2ProviderAdapter(input: {
         return currentBaseImage === capturedBase
           ? { currentBaseImage }
           : { reason: 'image_mismatch' };
-      },
-      stoppedCapture: {
-        async start(ref, captureId) {
-          const result = await controller.captureStopped(ref, async workspace => {
-            if (!workspace.volumes) return 'unavailable' as const;
-            return captures.start(captureId, {
-              config: workspace.config,
-              generation: workspace.generation,
-              volumeId: workspace.volumes.data,
-              baseImage: awsEc2FilesystemBase(input.source.credentialId, workspace.config),
-            });
-          });
-          return result ?? 'unavailable';
-        },
-        poll: id => captures.poll(id),
-        discard: id => captures.discard(id),
       },
     },
   };

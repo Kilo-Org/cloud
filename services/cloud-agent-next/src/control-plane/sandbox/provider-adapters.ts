@@ -19,7 +19,7 @@ import type { SandboxKind } from '../../sandbox-placement.js';
 import type { AgentSandboxProvider, Env } from '../../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { createByocAwsEc2ProviderAdapter } from '../../byoc/aws-ec2-provider.js';
-import { awsEc2CaptureStorage, awsEc2WorkspaceStorage } from './aws-ec2-storage.js';
+import { awsEc2WorkspaceStorage } from './aws-ec2-storage.js';
 
 /**
  * The provider registry for adapter construction. Provider facts are in
@@ -69,7 +69,6 @@ export function createProviderAdapter(
         source: pin.byoc,
         sandboxId: deps.sandboxId,
         storage: awsEc2WorkspaceStorage(deps.operationStorage),
-        captures: awsEc2CaptureStorage(deps.operationStorage),
       });
     }
     case 'vercel': {

@@ -6,7 +6,7 @@ import {
   createTRPCRouter,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
-import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
   organization_membership_removals,
@@ -380,7 +380,7 @@ const UserListOutputSchema = z.object({
 });
 
 function orgUserLabelVisibility(organizationIds: string[]) {
-  const currentMembership = db
+  const currentMembership = readDb
     .select({ one: sql`1` })
     .from(organization_memberships)
     .where(
@@ -392,7 +392,7 @@ function orgUserLabelVisibility(organizationIds: string[]) {
 
   // The removal and the parent membership must belong to the same child-parent pair.
   // A parent membership alone must not expose someone who never belonged to the child.
-  const formerChildMembership = db
+  const formerChildMembership = readDb
     .select({ one: sql`1` })
     .from(organization_membership_removals)
     .innerJoin(
@@ -917,8 +917,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
       if (allowedIds.length === 0) return { users: [] };
 
       const visibility = orgUserLabelVisibility(input.organizationIds);
-      // Use the primary so replica lag cannot expose labels after membership is removed.
-      const rows = await db
+      const rows = await readDb
         .select({
           id: kilocode_users.id,
           name: kilocode_users.google_user_name,
@@ -962,7 +961,7 @@ export const usageAnalyticsRouter = createTRPCRouter({
         const legacyWhere = or(...legacyConditions);
 
         if (legacyWhere) {
-          const legacyRows = await db
+          const legacyRows = await readDb
             .select({
               provider: user_auth_provider.provider,
               providerAccountId: user_auth_provider.provider_account_id,

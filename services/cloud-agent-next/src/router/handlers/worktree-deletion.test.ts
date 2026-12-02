@@ -720,7 +720,11 @@ describe('deleteWorktree authorization and completion', () => {
       deletedSessionIds: [kiloId(0)],
       cleanup: 'complete',
     });
-    expect(f.begin).toHaveBeenLastCalledWith({ ...guarded, kiloUserId: userId });
+    expect(f.begin).toHaveBeenLastCalledWith({
+      ...guarded,
+      kiloUserId: userId,
+      requireSoleRootProof: true,
+    });
   });
 
   it('rejects an unauthenticated request and a client-supplied owner', async () => {

@@ -186,6 +186,7 @@ describe('worktree deletion PostgreSQL membership boundary', () => {
     } as never);
 
     const sole = { ...params, onlyIfSoleSessionId: rootSessionId };
+    const scoped = { ...sole, requireSoleRootProof: true };
     await expect(beginWorktreeDeletion(env, sole)).resolves.toMatchObject({ completed: false });
     await expect(completeWorktreeDeletion(env, params)).resolves.toEqual({
       success: true,
@@ -205,7 +206,7 @@ describe('worktree deletion PostgreSQL membership boundary', () => {
     expect(row.deletion_manifest).toBeNull();
     expect(row.deletion_sole_root_session_id).toBe(rootSessionId);
 
-    await expect(beginWorktreeDeletion(env, sole)).resolves.toMatchObject({
+    await expect(beginWorktreeDeletion(env, scoped)).resolves.toMatchObject({
       completed: true,
       manifest: {
         version: 1,
@@ -216,15 +217,24 @@ describe('worktree deletion PostgreSQL membership boundary', () => {
       },
     });
     await expect(
-      beginWorktreeDeletion(env, { ...params, onlyIfSoleSessionId: registeredChildId })
+      beginWorktreeDeletion(env, {
+        ...sole,
+        onlyIfSoleSessionId: registeredChildId,
+        requireSoleRootProof: true,
+      })
     ).rejects.toThrow(WORKTREE_MEMBERSHIP_CHANGED);
+    await expect(beginWorktreeDeletion(env, sole)).resolves.toMatchObject({ completed: true });
     await expect(beginWorktreeDeletion(env, params)).resolves.toMatchObject({ completed: true });
 
+    // A pre-migration tombstone stores no root: the legacy retry keeps its
+    // old replay, while the scoped replay refuses because it cannot prove the
+    // same sole root.
     await client.db.execute(sql`
       UPDATE pg_temp.cloud_agent_worktrees
       SET deletion_sole_root_session_id = NULL
       WHERE worktree_id = ${worktreeId}
     `);
-    await expect(beginWorktreeDeletion(env, sole)).rejects.toThrow(WORKTREE_MEMBERSHIP_CHANGED);
+    await expect(beginWorktreeDeletion(env, sole)).resolves.toMatchObject({ completed: true });
+    await expect(beginWorktreeDeletion(env, scoped)).rejects.toThrow(WORKTREE_MEMBERSHIP_CHANGED);
   });
 });

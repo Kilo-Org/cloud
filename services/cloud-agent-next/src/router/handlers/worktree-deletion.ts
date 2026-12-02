@@ -112,7 +112,8 @@ export const DeleteWorktreeOutput = z
 
 export async function deleteWorktreeResources(
   input: z.infer<typeof DeleteWorktreeInput>,
-  ctx: TRPCContext
+  ctx: TRPCContext,
+  options: { requireSoleRootProof?: boolean } = {}
 ): Promise<z.infer<typeof DeleteWorktreeOutput>> {
   if (ctx.botId !== undefined)
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
@@ -156,6 +157,7 @@ export async function deleteWorktreeResources(
       await ctx.env.SESSION_INGEST.beginCloudAgentWorktreeDeletion({
         ...params,
         ...(input.onlyIfSoleSessionId ? { onlyIfSoleSessionId: input.onlyIfSoleSessionId } : {}),
+        ...(options.requireSoleRootProof ? { requireSoleRootProof: true } : {}),
       })
     );
     sessionCount = state.manifest.sessions.length;
@@ -510,5 +512,9 @@ export const deleteWorktree = cloudAgentSoleWorktreeDeleteProcedure
     if (input.kilocodeOrganizationId !== undefined || input.onlyIfSoleSessionId === undefined) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Worktree access denied' });
     }
-    return deleteWorktreeResources(input, { ...ctx, userId: scopedUserId });
+    return deleteWorktreeResources(
+      input,
+      { ...ctx, userId: scopedUserId },
+      { requireSoleRootProof: true }
+    );
   });

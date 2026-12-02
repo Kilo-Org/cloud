@@ -7,28 +7,39 @@ import type * as SignedToken from '@/lib/signed-token';
 import type * as AppShellFlow from '@/lib/integrations/oauth/app-shell-flow';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('next/headers', () => ({ cookies: jest.fn() }));
+jest.mock('next/headers', () => ({ cookies: jest.fn(), headers: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isUserBlacklistedByDomain: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  browserSessionSetup: jest.fn(),
+  cookieValues: jest.fn(),
+  decodeBrowserSessionCookie: jest.fn(),
 }));
 
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked modules and the module under test are required here, after the
 // mocks are registered.
-const { cookies } = jest.requireMock<typeof NextHeaders>('next/headers');
+const { cookies, headers } = jest.requireMock<typeof NextHeaders>('next/headers');
 const { findUserById } = jest.requireMock<typeof FindUserById>(
   '@kilocode/web-shared/lib/user/find-user-by-id'
 );
 const { isUserBlacklistedByDomain } = jest.requireMock<typeof DomainGates>(
   '@kilocode/web-shared/lib/user/domain-gates'
 );
+const { browserSessionSetup, cookieValues, decodeBrowserSessionCookie } = jest.requireMock<{
+  browserSessionSetup: jest.Mock;
+  cookieValues: jest.Mock;
+  decodeBrowserSessionCookie: jest.Mock;
+}>('@kilocode/web-shared/lib/uts-bff/browser-session');
 const {
   APP_SHELL_SESSION_COOKIE,
   APP_SHELL_SESSION_TTL_SECONDS,
   appShellSessionCookieOptions,
   bindAppShellSession,
   createAppShellSessionToken,
+  loadAppShellUser,
   readAppShellSession,
   requireAppShellUser,
   verifyAppShellSessionToken,
@@ -39,6 +50,7 @@ const { createAppShellFlowToken } = jest.requireActual<typeof AppShellFlow>(
 );
 
 const mockCookies = jest.mocked(cookies);
+const mockHeaders = jest.mocked(headers);
 const mockFindUserById = jest.mocked(findUserById);
 const mockIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
 
@@ -50,6 +62,16 @@ function requestWithCookies(values: Record<string, string>) {
 
 async function shellToken(userId: string, webSessionPepper: string | null = null): Promise<string> {
   return await createAppShellSessionToken(bindAppShellSession(userId, webSessionPepper));
+}
+
+async function shellTokenWithUts(
+  userId: string,
+  webSessionPepper: string | null,
+  utsSessionId: string
+): Promise<string> {
+  return await createAppShellSessionToken(
+    bindAppShellSession(userId, webSessionPepper, utsSessionId)
+  );
 }
 
 beforeEach(() => {
@@ -78,10 +100,19 @@ describe('appShellSessionToken', () => {
     expect(await verifyAppShellSessionToken(await shellToken('user-1'))).toEqual({
       userId: 'user-1',
       webSessionBinding: null,
+      utsSessionId: null,
     });
     expect(await verifyAppShellSessionToken(await shellToken('user-1', 'pepper-1'))).toEqual({
       userId: 'user-1',
       webSessionBinding: expect.any(String),
+      utsSessionId: null,
+    });
+    expect(
+      await verifyAppShellSessionToken(await shellTokenWithUts('user-1', 'pepper-1', 'uts-1'))
+    ).toEqual({
+      userId: 'user-1',
+      webSessionBinding: expect.any(String),
+      utsSessionId: 'uts-1',
     });
   });
 
@@ -135,6 +166,7 @@ describe('readAppShellSession', () => {
     await expect(readAppShellSession()).resolves.toEqual({
       userId: 'user-1',
       webSessionBinding: null,
+      utsSessionId: null,
     });
   });
 
@@ -219,5 +251,94 @@ describe('requireAppShellUser', () => {
 
     await expect(requireAppShellUser()).resolves.toBeNull();
     expect(mockFindUserById).not.toHaveBeenCalled();
+  });
+});
+
+describe('UTS-bound shell sessions', () => {
+  const UTS_SESSION_ID = '1be016e1-bc7b-46a9-b54c-4ca712177c4a';
+
+  function liveUtsSession(sessionId = UTS_SESSION_ID, subject = 'user-1') {
+    mockHeaders.mockResolvedValue(
+      new Headers({ cookie: 'kilo-web-session=handle.binding' })
+    );
+    browserSessionSetup.mockReturnValue({
+      cookies: { session: 'kilo-web-session' },
+      client: {
+        readSession: jest.fn(async () => ({
+          kind: 'ok',
+          value: { session_id: sessionId, subject },
+        })),
+      },
+    });
+    cookieValues.mockReturnValue(['handle.binding']);
+    decodeBrowserSessionCookie.mockReturnValue({ handle: 'handle', binding: 'binding' });
+  }
+
+  test('accepts a shell session while the request carries the same live UTS session', async () => {
+    requestWithCookies({
+      [APP_SHELL_SESSION_COOKIE]: await shellTokenWithUts(
+        'user-1',
+        'pepper-1',
+        UTS_SESSION_ID
+      ),
+    });
+    mockFindUserById.mockResolvedValue({ ...shellUser('user-1'), web_session_pepper: 'pepper-1' });
+    liveUtsSession();
+
+    await expect(requireAppShellUser()).resolves.toMatchObject({ id: 'user-1' });
+    expect(browserSessionSetup).toHaveBeenCalled();
+  });
+
+  test('refuses a shell session whose UTS session no longer answers', async () => {
+    requestWithCookies({
+      [APP_SHELL_SESSION_COOKIE]: await shellTokenWithUts('user-1', null, UTS_SESSION_ID),
+    });
+    mockFindUserById.mockResolvedValue(shellUser('user-1'));
+    liveUtsSession();
+    browserSessionSetup.mockReturnValue({
+      cookies: { session: 'kilo-web-session' },
+      client: { readSession: jest.fn(async () => ({ kind: 'invalid_session' })) },
+    });
+
+    await expect(requireAppShellUser()).resolves.toBeNull();
+  });
+
+  test('refuses a shell session whose request carries a different UTS session', async () => {
+    requestWithCookies({
+      [APP_SHELL_SESSION_COOKIE]: await shellTokenWithUts('user-1', null, UTS_SESSION_ID),
+    });
+    mockFindUserById.mockResolvedValue(shellUser('user-1'));
+    liveUtsSession('4b0a1a0e-2a3f-4f2c-9f0a-1c2d3e4f5a6b');
+
+    await expect(requireAppShellUser()).resolves.toBeNull();
+  });
+
+  test('refuses a UTS-bound shell session when the request carries no UTS cookie', async () => {
+    requestWithCookies({
+      [APP_SHELL_SESSION_COOKIE]: await shellTokenWithUts('user-1', null, UTS_SESSION_ID),
+    });
+    mockFindUserById.mockResolvedValue(shellUser('user-1'));
+    cookieValues.mockReturnValue([]);
+
+    await expect(requireAppShellUser()).resolves.toBeNull();
+    expect(browserSessionSetup).toHaveBeenCalled();
+  });
+
+  test('does not read UTS for a shell session minted before the claim existed', async () => {
+    requestWithCookies({ [APP_SHELL_SESSION_COOKIE]: await shellToken('user-1') });
+    mockFindUserById.mockResolvedValue(shellUser('user-1'));
+
+    await expect(requireAppShellUser()).resolves.toMatchObject({ id: 'user-1' });
+    expect(browserSessionSetup).not.toHaveBeenCalled();
+  });
+
+  test('refuses when the caller reports a different current UTS session', async () => {
+    mockFindUserById.mockResolvedValue(shellUser('user-1'));
+
+    await expect(
+      loadAppShellUser(bindAppShellSession('user-1', null, UTS_SESSION_ID), {
+        currentUtsSessionId: '4b0a1a0e-2a3f-4f2c-9f0a-1c2d3e4f5a6b',
+      })
+    ).resolves.toEqual({ status: 'revoked' });
   });
 });

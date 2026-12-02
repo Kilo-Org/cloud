@@ -11,13 +11,15 @@ import {
   bindAppShellSession,
   createAppShellSessionToken,
   loadAppShellUser,
+  readRequestUtsBrowserSession,
 } from '@/lib/app-shell/session';
 
 /**
  * The native app's entry point into the shell. The token is single use: the
  * first request consumes it and receives the session cookie plus a redirect to
  * the target that was stored with it. Anything else — a missing token, a
- * replay, an expired row, an account that the web session path refuses — lands
+ * replay, an expired row, an account that the web session path refuses, or a
+ * UTS browser session the mint was bound to and that has since ended — lands
  * on a terminal "return to the app" page instead of a sign-in page or a full
  * web page.
  */
@@ -29,11 +31,32 @@ export async function GET(request: NextRequest) {
     return noStore(appShellRedirect(APP_SHELL_EXPIRED_PATH));
   }
 
+  // A hand-off minted from a UTS browser session is bound to that session, not
+  // only to the account pepper: ending the session at UTS (one device's, not
+  // "sign out everywhere") must end the hand-off too. The session the request
+  // carries now must be the live one the mint recorded, for the same account.
+  let currentUtsSessionId: string | null = null;
+  if (handoff.utsSessionId !== null) {
+    const carried = await readRequestUtsBrowserSession(request.headers.get('cookie'));
+    if (
+      carried === null ||
+      carried.sessionId !== handoff.utsSessionId ||
+      carried.subject !== handoff.userId
+    ) {
+      return noStore(appShellRedirect(APP_SHELL_EXPIRED_PATH));
+    }
+    currentUtsSessionId = carried.sessionId;
+  }
+
   // The mint already refuses a blocked account, but the token lives for two
   // minutes: re-read the account here so a block or a session revocation
   // recorded in that window cannot become an hour-long session.
-  const session = bindAppShellSession(handoff.userId, handoff.webSessionPepper);
-  const lookup = await loadAppShellUser(session);
+  const session = bindAppShellSession(
+    handoff.userId,
+    handoff.webSessionPepper,
+    handoff.utsSessionId
+  );
+  const lookup = await loadAppShellUser(session, { currentUtsSessionId });
   if (lookup.status === 'restricted') {
     return noStore(appShellRedirect(APP_SHELL_ACCOUNT_UNAVAILABLE_PATH));
   }

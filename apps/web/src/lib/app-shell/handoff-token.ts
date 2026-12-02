@@ -25,6 +25,8 @@ export const APP_SHELL_HANDOFF_TTL_SECONDS = 120;
 export async function createAppShellHandoff(params: {
   userId: string;
   targetPath: string;
+  /** The UTS browser session the hand-off was minted from, when it was. */
+  utsSessionId?: string | null;
 }): Promise<string> {
   if (!isAppShellPath(params.targetPath)) {
     throw new Error(`Refusing to mint an app-shell hand-off for ${params.targetPath}`);
@@ -35,6 +37,7 @@ export async function createAppShellHandoff(params: {
     token_hash: crypto.createHash('sha256').update(token).digest('hex'),
     kilo_user_id: params.userId,
     target_path: params.targetPath,
+    uts_session_id: params.utsSessionId ?? null,
     web_session_pepper: sql`(SELECT ${kilocode_users.web_session_pepper} FROM ${kilocode_users} WHERE ${kilocode_users.id} = ${params.userId})`,
     expires_at: new Date(Date.now() + APP_SHELL_HANDOFF_TTL_SECONDS * 1000).toISOString(),
   });
@@ -47,6 +50,11 @@ export type ConsumedAppShellHandoff = {
   targetPath: string;
   /** The account's `web_session_pepper`, unchanged since the mint. */
   webSessionPepper: string | null;
+  /**
+   * The UTS browser session the hand-off was minted from, or null for a
+   * hand-off minted before the shell required one.
+   */
+  utsSessionId: string | null;
 };
 
 /**
@@ -104,6 +112,7 @@ export async function consumeAppShellHandoff(
       userId: app_shell_handoff_tokens.kilo_user_id,
       targetPath: app_shell_handoff_tokens.target_path,
       webSessionPepper: app_shell_handoff_tokens.web_session_pepper,
+      utsSessionId: app_shell_handoff_tokens.uts_session_id,
     });
 
   if (!row) return null;
@@ -115,5 +124,6 @@ export async function consumeAppShellHandoff(
     userId: row.userId,
     targetPath: row.targetPath,
     webSessionPepper: row.webSessionPepper,
+    utsSessionId: row.utsSessionId,
   };
 }

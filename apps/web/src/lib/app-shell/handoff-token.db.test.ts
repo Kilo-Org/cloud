@@ -45,7 +45,12 @@ describe('app shell hand-off tokens', () => {
     const { token, userId } = await mintHandoff('/app-shell/github-app');
 
     const first = await consumeAppShellHandoff(token);
-    expect(first).toEqual({ userId, targetPath: '/app-shell/github-app', webSessionPepper: null });
+    expect(first).toEqual({
+      userId,
+      targetPath: '/app-shell/github-app',
+      webSessionPepper: null,
+      utsSessionId: null,
+    });
 
     // A replay — a second browser, or a refreshed tab — gets nothing.
     await expect(consumeAppShellHandoff(token)).resolves.toBeNull();
@@ -64,6 +69,24 @@ describe('app shell hand-off tokens', () => {
       userId,
       targetPath: '/app-shell/github-app',
       webSessionPepper: 'pepper-at-mint',
+      utsSessionId: null,
+    });
+  });
+
+  it('records the UTS browser session a hand-off was minted from', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'pepper-at-mint' });
+    createdUserIds.push(user.id);
+    const token = await createAppShellHandoff({
+      userId: user.id,
+      targetPath: '/app-shell/github-app',
+      utsSessionId: '1be016e1-bc7b-46a9-b54c-4ca712177c4a',
+    });
+
+    await expect(consumeAppShellHandoff(token)).resolves.toEqual({
+      userId: user.id,
+      targetPath: '/app-shell/github-app',
+      webSessionPepper: 'pepper-at-mint',
+      utsSessionId: '1be016e1-bc7b-46a9-b54c-4ca712177c4a',
     });
   });
 

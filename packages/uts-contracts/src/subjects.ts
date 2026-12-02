@@ -304,7 +304,10 @@ export const AccountImportAnswerSchema = z.discriminatedUnion('outcome', [
     account_id: SubjectSchema,
     replay_attestation: z.enum([UTS_EXACT_IMPORT_REPLAY, UTS_EXACT_MAILBOX_REPLAY]).optional(),
   }),
-  z.strictObject({ outcome: z.literal('retry_later'), error: z.literal('sso_connection_unknown') }),
+  z.strictObject({
+    outcome: z.literal('retry_later'),
+    error: z.enum(['sso_connection_unknown', 'item_unavailable']),
+  }),
   z.strictObject({
     outcome: z.literal('refused'),
     error: z.enum([

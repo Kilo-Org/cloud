@@ -20,7 +20,6 @@ import {
   getLowerDomainFromEmail,
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
-import { lockAndFindConflictingPrimaryMailbox } from '@kilocode/web-shared/lib/mailbox-claim';
 import { tryLockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { resolveSsoAuthoritiesForDomains } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
@@ -206,7 +205,8 @@ async function readPasskeyStates(tx: DrizzleTransaction, ids: string[]) {
     })
     .from(passkey_credentials)
     .where(sql`${passkey_credentials.kilo_user_id} = ANY(${sql.param(ids)}::text[])`)
-    .orderBy(passkey_credentials.kilo_user_id, passkey_credentials.credential_id);
+    .orderBy(passkey_credentials.kilo_user_id, passkey_credentials.credential_id)
+    .for('share');
   return groupByAccount(rows);
 }
 
@@ -220,16 +220,28 @@ export async function holdsMatchImportVersions(
     if (domain === null) return false;
     domains.add(domain);
   }
-  // The canonical mailbox claim lock must come before account rows, like signup. Matching the
-  // subject's own address is not ownership: another account claiming it is ambiguous and refused.
+  // The canonical mailbox claim lock must come before account rows, like signup. Use
+  // nonblocking acquisition and one conflict query: this runs under the dispatch permit, so a
+  // busy mailbox must fail the fence instead of stalling every lane.
   const normalized = new Map(expected.map(row => [row.subject, normalizeEmail(row.email)]));
-  for (const email of [...normalized.values()].sort()) {
-    for (const row of expected) {
-      if (normalized.get(row.subject) !== email) continue;
-      if (await lockAndFindConflictingPrimaryMailbox(tx, row.email, email, row.subject))
-        return false;
-    }
-  }
+  const keys = [...new Set(normalized.values())].sort();
+  const {
+    rows: [locked],
+  } = await tx.execute<{ ok: boolean }>(sql`
+    SELECT bool_and(pg_try_advisory_xact_lock(hashtextextended('primary-mailbox:' || key, 0))) AS ok
+    FROM unnest(${sql.param(keys)}::text[]) AS k(key)
+  `);
+  if (!locked?.ok) return false;
+  const { rows: conflicts } = await tx.execute<{ id: string }>(sql`
+    SELECT id FROM ${kilocode_users}
+    WHERE NOT (id = ANY(${sql.param(expected.map(row => row.subject))}::text[]))
+      AND (
+        normalized_email = ANY(${sql.param(keys)}::text[]) OR
+        (normalized_email IS NULL AND lower(google_user_email) = ANY(${sql.param(keys)}::text[]))
+      )
+    LIMIT 1
+  `);
+  if (conflicts.length > 0) return false;
   // SSO writers also lock unclaimed domains, including claims by unrelated organizations.
   if (!(await tryLockSsoDomainAuthorities(tx, domains))) return false;
   const ids = expected.map(row => row.subject);
@@ -249,30 +261,25 @@ export async function holdsMatchImportVersions(
         .for('update', { skipLocked: true })
     ).map(row => [
       row.id,
-      row.blockedAt !== null || row.blockedReason !== null || row.deletion !== null
+      row.blockedAt !== null ||
+      row.blockedReason !== null ||
+      (row.deletion !== null && Date.now() - Date.parse(row.deletion) < 60 * 60_000)
         ? null
         : getDeliveredEmailAddress(row.email),
     ])
   );
   if (mailboxes.size !== ids.length) return false;
-  // Hold writers take these rows exclusively. Share locks keep the decision valid until this
-  // reservation transaction commits.
-  await readLockedImportVersions(tx, ids);
-  await tx
+  // Hold writers take the user version row exclusively. Nonblocking share locks avoid both the
+  // membership-row inversion and a permit stall; a busy row fails the fence instead.
+  const versionsLocked = await tx
     .select({ subject: versions.subject })
     .from(versions)
-    .innerJoin(
-      organization_memberships,
-      sql`${organization_memberships.organization_id}::text = ${versions.subject}`
-    )
     .where(
-      and(
-        eq(versions.stream, 'organization'),
-        sql`${organization_memberships.kilo_user_id} = ANY(${sql.param(ids)}::text[])`
-      )
+      and(eq(versions.stream, 'user'), sql`${versions.subject} = ANY(${sql.param(ids)}::text[])`)
     )
     .orderBy(versions.subject)
-    .for('share');
+    .for('share', { skipLocked: true });
+  if (versionsLocked.length !== ids.length) return false;
   const current = await readWebAuthorityAdmission(tx, ids);
   const proofs = await readProofFences(tx, ids);
   const authorities = await resolveSsoAuthoritiesForDomains(domains, tx);

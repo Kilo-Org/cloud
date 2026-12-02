@@ -798,6 +798,11 @@ it('fences deletion, passkey counters and ambiguous mailbox ownership after prep
     expect(await holds()).toBe(false);
     await db
       .update(kilocode_users)
+      .set({ account_deletion_requested_at: sql`now() - interval '2 hours'` })
+      .where(eq(kilocode_users.id, ids[0]));
+    expect(await holds()).toBe(true);
+    await db
+      .update(kilocode_users)
       .set({ account_deletion_requested_at: null })
       .where(eq(kilocode_users.id, ids[0]));
 
@@ -877,12 +882,6 @@ it('attests a child-only membership without the parent policy row', async () => 
       .where(eq(organizations.id, child.id));
     await db.insert(authorityVersions).values([
       { stream: 'user', subject: ids[0], source_version: 7 },
-      {
-        stream: 'organization',
-        subject: parent.id,
-        source_version: 9,
-        settled_sso: [parent.id, 9, null, 'optional', [], []],
-      },
       {
         stream: 'organization',
         subject: child.id,

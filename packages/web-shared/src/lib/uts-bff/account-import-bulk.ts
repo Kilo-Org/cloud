@@ -6,6 +6,7 @@ import {
   accountImportSnapshotDigest,
   AccountImportRequestSchema,
 } from '@kilocode/uts-contracts';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { UtsBulkImportRun } from './account-import-config';
 import { loadUtsAccountSnapshots } from './account-snapshot';
 import { isDeferredUtsImportSource } from './account-import-source';
@@ -27,6 +28,7 @@ import {
 } from './account-import-bulk-state';
 import type { UtsBulkAdmission, UtsBulkSend } from './account-import-bulk-transport';
 import type { ImportAuthorityFence } from './web-authority-admission';
+import { webAuthorityAdmissionEnabled } from './web-authority-admission';
 
 const ENVELOPE_BYTES = '{"accounts":[]}'.length;
 const MIN_RETRY_MS = 30_000;
@@ -146,7 +148,7 @@ export async function runUtsBulkImport(
       return false;
     }
     const decisions: UtsBulkSettlement[] = [];
-    const wire: {
+    let wire: {
       claim: UtsBulkClaim;
       encoded: string;
       bytes: number;
@@ -218,6 +220,35 @@ export async function runUtsBulkImport(
     }
 
     let continueWork = true;
+    // A fence miss is all-or-nothing for the permit. Find the exact accounts once, defer only
+    // them, and let their healthy siblings proceed; otherwise one ambiguous account strands the
+    // rest of its chunk on every tick.
+    if (webAuthorityAdmissionEnabled() && wire.some(item => item.fence)) {
+      const fences = wire
+        .map(item => item.fence)
+        .filter((fence): fence is ImportAuthorityFence => fence !== undefined);
+      if (!(await db.transaction(tx => holdsMatchImportVersions(tx, fences)))) {
+        const failing = new Set<string>();
+        await db.transaction(async tx => {
+          for (const item of wire) {
+            if (item.fence && !(await holdsMatchImportVersions(tx, [item.fence])))
+              failing.add(item.claim.subjectKey);
+          }
+        });
+        for (const item of wire) {
+          if (!failing.has(item.claim.subjectKey)) continue;
+          decisions.push({
+            claim: item.claim,
+            settlement: {
+              status: 'pending',
+              reason: 'authority_work_pending',
+              retryMs: backoff(item.claim),
+            },
+          });
+        }
+        wire = wire.filter(item => !failing.has(item.claim.subjectKey));
+      }
+    }
     for (let offset = 0; offset < wire.length;) {
       let end = offset;
       let bytes = ENVELOPE_BYTES;
@@ -244,7 +275,16 @@ export async function runUtsBulkImport(
           }
           return granted;
         },
-        deadline
+        deadline,
+        async () =>
+          !deadline.aborted &&
+          (!webAuthorityAdmissionEnabled() ||
+            (await db.transaction(tx =>
+              holdsMatchImportVersions(
+                tx,
+                versions.filter((fence): fence is ImportAuthorityFence => fence !== undefined)
+              )
+            )))
       );
       offset = end;
       const deliveryKey =
@@ -298,13 +338,11 @@ export async function runUtsBulkImport(
               const { error } = answer;
               settlement =
                 error === 'enrollment_not_admitted'
-                  ? claim.attempts >= 5
-                    ? { status: 'conflict', reason: 'import_receipt_unresolved' }
-                    : {
-                        status: 'pending',
-                        reason: 'authority_work_pending',
-                        retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
-                      }
+                  ? {
+                      status: 'pending',
+                      reason: 'authority_work_pending',
+                      retryMs: Math.max(backoff(claim), delivery.retryAfterMs),
+                    }
                   : error === 'stale'
                     ? {
                         status: 'pending',

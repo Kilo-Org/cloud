@@ -45,7 +45,8 @@ export type UtsBulkSend = (
     admissions?: readonly UtsBulkAdmission[];
   },
   beforeStart: (deadline: AbortSignal) => Promise<number | null | 'fence'>,
-  deadline: AbortSignal
+  deadline: AbortSignal,
+  confirm?: () => Promise<boolean>
 ) => Promise<UtsBulkDelivery>;
 
 function retryAfterMs(value: string | null): number {
@@ -98,7 +99,7 @@ export function createUtsBulkImportTransport({
 }): UtsBulkSend {
   const url = new URL(UTS_ACCOUNT_IMPORT_BATCH_PATH, issuer);
   const admissionUrl = new URL(UTS_AUTHORITY_IMPORT_ADMISSION_PATH, issuer);
-  return async ({ body, accounts, admissions }, beforeStart, budget) => {
+  return async ({ body, accounts, admissions }, beforeStart, budget, confirm) => {
     if (
       accounts.length === 0 ||
       accounts.length > ACCOUNT_IMPORT_BATCH_MAX_ACCOUNTS ||
@@ -182,7 +183,9 @@ export function createUtsBulkImportTransport({
     }
 
     // Gate exceptions deliberately propagate (they are database failures, not receiver errors).
-    // No other awaited preparation may go between this last check and fetch.
+    // A stop or ownership change can commit while the admission response is in flight. Recheck
+    // everything that does not charge the pacing budget immediately before the credential POST.
+    if (confirm && !(await confirm())) return { kind: 'fenced' };
     const request = {
       method: 'POST',
       headers,

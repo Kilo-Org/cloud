@@ -201,9 +201,7 @@ export async function claimUtsImport(
 
 type Status = typeof outbox.$inferSelect.status;
 type RemoteRefusal = Extract<AccountImportAnswer, { outcome: 'refused' }>['error'];
-export type UtsImportConflict =
-  | Exclude<RemoteRefusal, 'stale' | 'deleted'>
-  | 'import_receipt_unresolved';
+export type UtsImportConflict = Exclude<RemoteRefusal, 'stale' | 'deleted'>;
 export type UtsImportSettlement =
   | { status: 'completed'; reason: 'imported' | 'already_imported'; sourceVersion?: number }
   | { status: 'deleted'; reason: 'deleted' | 'account_missing' | 'account_deleted' }
@@ -216,6 +214,7 @@ export type UtsImportSettlement =
         | DeferredUtsImportSource
         | 'account_deletion_in_progress'
         | 'sso_connection_unknown'
+        | 'item_unavailable'
         | 'sso_policy_misconfigured'
         | 'uts_registration_unavailable'
         | 'work_budget'

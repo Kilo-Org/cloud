@@ -313,16 +313,8 @@ export async function reserveUtsBulkDispatch(
         ${owner.upperId === null ? sql.empty() : sql`AND q.user_id < ${owner.upperId}`}
     `);
     if (count !== claims.length) return { kind: 'stopped' };
-    const [ready] = await tx
-      .select({
-        wait: sql<number>`GREATEST(0, CEIL(EXTRACT(epoch FROM
-        (GREATEST(${pacing.next_dispatch_at}, ${pacing.cooldown_until}) - ${clock})) * 1000))::float8`,
-      })
-      .from(pacing)
-      .where(eq(pacing.singleton, true))
-      .for('update');
-    if (!ready) return { kind: 'stopped' };
-    if (ready.wait > 0) return { kind: 'wait', ms: ready.wait };
+    // The fence may wait on mailbox locks and conflict queries, so it runs before the global
+    // pacing row is locked. Every authority read and lock is held to this transaction's commit.
     if (
       webAuthorityAdmissionEnabled() &&
       (!authorityVersions ||
@@ -333,6 +325,16 @@ export async function reserveUtsBulkDispatch(
         !(await holdsMatchImportVersions(tx, authorityVersions)))
     )
       return { kind: 'fence' };
+    const [ready] = await tx
+      .select({
+        wait: sql<number>`GREATEST(0, CEIL(EXTRACT(epoch FROM
+        (GREATEST(${pacing.next_dispatch_at}, ${pacing.cooldown_until}) - ${clock})) * 1000))::float8`,
+      })
+      .from(pacing)
+      .where(eq(pacing.singleton, true))
+      .for('update');
+    if (!ready) return { kind: 'stopped' };
+    if (ready.wait > 0) return { kind: 'wait', ms: ready.wait };
     await tx
       .update(pacing)
       .set({

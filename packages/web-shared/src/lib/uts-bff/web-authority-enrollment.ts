@@ -155,8 +155,9 @@ async function captureAuthority(tx: DrizzleTransaction, subject: string): Promis
       .for('update');
   }
   if (!version || version.deleted) return null;
+  const directVersionIds = [...new Set(candidates.map(row => row.organizationId))].sort();
   const orgVersions =
-    ids.length === 0
+    directVersionIds.length === 0
       ? []
       : await tx
           .select({
@@ -171,13 +172,15 @@ async function captureAuthority(tx: DrizzleTransaction, subject: string): Promis
             and(
               eq(versions.stream, 'organization'),
               eq(versions.deleted, false),
-              sql`${versions.subject} = ANY(${sql.param(ids)}::text[])`
+              sql`${versions.subject} = ANY(${sql.param(directVersionIds)}::text[])`
             )
           )
           .orderBy(versions.subject)
           .for('update');
+  // Parents are locked and hierarchy-checked above, but they are outside the attested roster
+  // and need no policy version of their own.
   if (
-    orgVersions.length !== ids.length ||
+    orgVersions.length !== directVersionIds.length ||
     orgVersions.some(row => !row.held && row.provider !== null)
   )
     return null;

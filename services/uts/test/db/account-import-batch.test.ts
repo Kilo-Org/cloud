@@ -615,7 +615,7 @@ it('observes a hold prepared after the first commit, then refuses the retired pr
     body: {
       results: [
         { app_user_id: first.app_user_id, account_id: first.app_user_id, outcome: 'imported' },
-        { app_user_id: held.app_user_id, outcome: 'retry_later', error: 'sso_connection_unknown' },
+        { app_user_id: held.app_user_id, outcome: 'retry_later', error: 'item_unavailable' },
         { app_user_id: last.app_user_id, account_id: last.app_user_id, outcome: 'imported' },
       ],
     },

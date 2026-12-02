@@ -64,7 +64,9 @@ import { refreshAdoptedRepository } from './workspace-adoption.js';
 import {
   classifyWorkspace,
   readWorkspaceStamp,
+  snapshotProvenanceMismatch,
   writeWorkspaceStamp,
+  type SnapshotProvenanceMismatch,
   type WorkspaceInspection,
   type WorkspaceStamp,
 } from './workspace-stamp.js';
@@ -877,25 +879,32 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       const inspected = await inspectWorkspace(spec.directory);
       sessionInspection = inspected.inspection;
       sessionStamp = inspected.stamp;
-      const sourceAllocationId = spec.workspaceSnapshot.sourceAllocationId;
+      let mismatch: SnapshotProvenanceMismatch | 'git_missing' | 'directory_missing' | null =
+        snapshotProvenanceMismatch({
+          stamp: sessionStamp,
+          snapshot: spec.workspaceSnapshot,
+          directory: spec.directory,
+          scopeId: spec.kilo?.scopeId,
+          allocationId: deps.allocationId,
+        });
+      const gitRoots = roots.filter(root => root.spec.git !== undefined);
       if (
-        sessionStamp === null ||
-        sessionStamp.workspaceId !== spec.workspaceSnapshot.workspaceId ||
-        sessionStamp.directory !== spec.directory ||
-        spec.workspaceSnapshot.directory !== spec.directory ||
-        spec.kilo?.scopeId !== spec.workspaceSnapshot.workspaceId ||
-        (sessionStamp.allocationId !== sourceAllocationId &&
-          sessionStamp.allocationId !== deps.allocationId) ||
-        (
-          await Promise.all(
-            roots.filter(root => root.spec.git !== undefined).map(root => hasGit(root.directory))
-          )
-        ).some(present => !present) ||
+        mismatch === null &&
+        (await Promise.all(gitRoots.map(root => hasGit(root.directory)))).some(present => !present)
+      )
+        mismatch = 'git_missing';
+      if (
+        mismatch === null &&
         !(await fs.stat(spec.directory).then(
           stat => stat.isDirectory(),
           () => false
         ))
-      ) {
+      )
+        mismatch = 'directory_missing';
+      if (mismatch !== null) {
+        log(
+          `workspace snapshot provenance mismatch session=${spec.sessionId} check=${mismatch} stampAllocation=${sessionStamp?.allocationId ?? 'none'} sourceAllocation=${spec.workspaceSnapshot.sourceAllocationId} allocation=${deps.allocationId}`
+        );
         throw new WrapperBootstrapError({
           code: 'WORKSPACE_SETUP_FAILED',
           message: 'Workspace snapshot provenance does not match the prepared workspace',

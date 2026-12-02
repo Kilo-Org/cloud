@@ -1233,6 +1233,14 @@ export const controlPlaneGitHostCredentialSchema = z
   })
   .strict();
 
+/** The production MCP endpoint, or a local development endpoint the sandbox can reach. */
+export const controlPlaneCloudAgentMcpUrlSchema = z.union([
+  z.literal('https://mcp.kiloapps.io/mcp'),
+  z
+    .string()
+    .regex(/^http:\/\/(?:localhost|127\.0\.0\.1|host\.docker\.internal)(?::\d{1,5})?\/mcp$/),
+]);
+
 export const controlPlaneSessionCredentialsPayloadSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -1251,14 +1259,7 @@ export const controlPlaneSessionCredentialsPayloadSchema = z
     kilo: z.object({ token: z.string().min(1).max(4096) }).strict(),
     cloudAgentMcp: z
       .object({
-        url: z.union([
-          z.literal('https://mcp.kiloapps.io/mcp'),
-          z
-            .string()
-            .regex(
-              /^http:\/\/(?:localhost|127\.0\.0\.1|host\.docker\.internal)(?::\d{1,5})?\/mcp$/
-            ),
-        ]),
+        url: controlPlaneCloudAgentMcpUrlSchema,
         token: z.string().min(1).max(65536),
         expiresAt: z.number().int().positive(),
       })

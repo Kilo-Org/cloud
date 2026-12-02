@@ -4,7 +4,12 @@ import { ProviderCreationError } from './provider.js';
 import { runtimeCredentialProxyFacadeBaseUrl } from '../runtime-credential-proxy.js';
 import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { egressDomainSchema, type EgressMode } from '@kilocode/worker-utils/egress-allowlist';
-import { resolveCloudAgentMcpUrl } from '../cloud-agent-authority.js';
+import {
+  CLOUD_AGENT_MCP_URL_OVERRIDE_KEY,
+  INVALID_CLOUD_AGENT_MCP_URL_OVERRIDE,
+  resolveCloudAgentMcpUrl,
+} from '../cloud-agent-authority.js';
+import { logger } from '../logger.js';
 
 /** The canonical effective allowlist of a sandbox, for every provider. */
 export const nativeEgressAllowlistSchema = z
@@ -37,15 +42,21 @@ type AllowlistContext = {
   cloudAgentMcp?: boolean;
 };
 
+function cloudAgentMcpUrl(env: AllowlistContext['env']): string {
+  const url = resolveCloudAgentMcpUrl(env.CLOUD_AGENT_MCP_URL_OVERRIDE);
+  if (url !== null) return url;
+  logger
+    .withFields({ envKey: CLOUD_AGENT_MCP_URL_OVERRIDE_KEY })
+    .error(INVALID_CLOUD_AGENT_MCP_URL_OVERRIDE);
+  throw new ProviderCreationError('invalid_configuration');
+}
+
 /** Hosts the runtime adds for its own sources: network secrets, and the MCP and R2 endpoints when delegation is on. */
 function contextHosts(input: AllowlistContext): string[] {
   return [
     ...(input.networkSecretHosts ?? []),
     ...(input.cloudAgentMcp
-      ? [
-          resolveCloudAgentMcpUrl(input.env.CLOUD_AGENT_MCP_URL_OVERRIDE),
-          input.env.R2_ENDPOINT,
-        ].flatMap(value => {
+      ? [cloudAgentMcpUrl(input.env), input.env.R2_ENDPOINT].flatMap(value => {
           if (!value) return [];
           const url = URL.parse(value);
           if (!url) throw new ProviderCreationError('invalid_configuration');

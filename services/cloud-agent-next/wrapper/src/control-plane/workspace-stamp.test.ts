@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   classifyWorkspace,
   readWorkspaceStamp,
+  snapshotProvenanceMismatch,
   workspaceStampPath,
   writeWorkspaceStamp,
 } from './workspace-stamp.js';
@@ -108,5 +109,41 @@ describe('workspace stamp', () => {
     expect(
       classifyWorkspace({ ...input, hasGit: true, stamp: { ...mine, workspacePrepared: false } })
     ).toBe('unstamped');
+  });
+
+  it('names the first snapshot provenance check a stamp fails', () => {
+    const workspaceId = 'worktree-1';
+    const snapshot = { sourceAllocationId: 'alloc-source', workspaceId, directory: '/workspace/a' };
+    const stamp = {
+      allocationId: 'alloc-source',
+      commit: 'c',
+      workspaceId,
+      directory: '/workspace/a',
+    };
+    const input = {
+      stamp,
+      snapshot,
+      directory: '/workspace/a',
+      scopeId: workspaceId,
+      allocationId: 'alloc-current',
+    };
+    expect(snapshotProvenanceMismatch(input)).toBeNull();
+    expect(
+      snapshotProvenanceMismatch({ ...input, stamp: { ...stamp, allocationId: 'alloc-current' } })
+    ).toBeNull();
+    expect(snapshotProvenanceMismatch({ ...input, stamp: null })).toBe('stamp_missing');
+    expect(
+      snapshotProvenanceMismatch({ ...input, stamp: { ...stamp, workspaceId: 'other' } })
+    ).toBe('workspace_id');
+    expect(
+      snapshotProvenanceMismatch({ ...input, stamp: { ...stamp, directory: '/workspace/b' } })
+    ).toBe('directory');
+    expect(
+      snapshotProvenanceMismatch({ ...input, snapshot: { ...snapshot, directory: '/workspace/b' } })
+    ).toBe('snapshot_directory');
+    expect(snapshotProvenanceMismatch({ ...input, scopeId: undefined })).toBe('scope');
+    expect(
+      snapshotProvenanceMismatch({ ...input, stamp: { ...stamp, allocationId: 'alloc-other' } })
+    ).toBe('allocation');
   });
 });

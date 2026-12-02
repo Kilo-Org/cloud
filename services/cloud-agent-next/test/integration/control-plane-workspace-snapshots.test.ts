@@ -474,6 +474,151 @@ describe('idle workspace disk checkpoint', () => {
     test.wrappers.forEach(current => current.close());
   });
 
+  it('restores a retained workspace from the last allocation that prepared it', async () => {
+    const test = await setup({
+      retainedWorkspace: {
+        available: async () => true,
+        generation: async () => 'synthetic-generation',
+        destroy: async () => 'terminal',
+      },
+    });
+    const goIdle = async (wrapper: FakeWrapper) => {
+      wrapper.heartbeat(false);
+      await waitFor(async () => {
+        const disk = await runInDurableObject(test.sandbox, instance =>
+          readWorkspaceSnapshotAllocation(instance['db'])
+        );
+        expect(disk?.idleConnectionId).toBeTruthy();
+      });
+    };
+    const allocationId = async () => (await test.sandbox.getAllocationState()).allocationId;
+    const restoreSource = (frame: Awaited<ReturnType<typeof test.connect>>['frame']) =>
+      frame && 'spec' in frame ? frame.spec.workspaceSnapshot?.sourceAllocationId : undefined;
+
+    const first = await test.start();
+    const prepared = await allocationId();
+    await goIdle(first);
+    await test.cold();
+
+    // This allocation connects but fails before the wrapper restamps the workspace.
+    await test.session.send(prompt('m2'));
+    const second = await test.connect(1);
+    expect(restoreSource(second.frame)).toBe(prepared);
+    second.wrapper.send({
+      type: 'session.failed',
+      sessionId: test.sessionId,
+      reason: 'agent_unavailable',
+    });
+    await waitFor(async () => {
+      const route = await runInDurableObject(test.sandbox, instance =>
+        readRoute(instance['db'], test.sessionId)
+      );
+      expect(route?.state).toBe('failed');
+    });
+    await test.messageState('m2', 'failed');
+    await goIdle(second.wrapper);
+    await test.cold();
+
+    await test.session.send(prompt('m3'));
+    const third = await test.connect(2);
+    expect(restoreSource(third.frame)).toBe(prepared);
+    third.wrapper.send({ type: 'session.ready', sessionId: test.sessionId });
+    await test.messageState('m3', 'accepted');
+    third.wrapper.send({
+      type: 'session.outcome',
+      sessionId: test.sessionId,
+      status: 'completed',
+      lastMessageId: 'm3',
+    });
+    await test.messageState('m3', 'completed');
+    const reprepared = await allocationId();
+    await goIdle(third.wrapper);
+    await test.cold();
+
+    await test.session.send(prompt('m4'));
+    const fourth = await test.connect(3);
+    expect(restoreSource(fourth.frame)).toBe(reprepared);
+    test.wrappers.forEach(current => current.close());
+  });
+
+  it('offers Start fresh for a rejected retained workspace and starts the next allocation cold', async () => {
+    let retained = true;
+    const destroyed: string[] = [];
+    const test = await setup({
+      retainedWorkspace: {
+        available: async () => retained,
+        generation: async () => (retained ? 'synthetic-generation' : undefined),
+        destroy: async generation => {
+          destroyed.push(generation);
+          retained = false;
+          return 'terminal';
+        },
+      },
+    });
+    const disk = () =>
+      runInDurableObject(test.sandbox, instance => readWorkspaceSnapshotAllocation(instance['db']));
+    const deletion = () =>
+      runInDurableObject(test.sandbox, instance => instance['retainedWorkspaceDeletion']());
+
+    const first = await test.start();
+    const prepared = (await test.sandbox.getAllocationState()).allocationId;
+    first.heartbeat(false);
+    await waitFor(async () => expect((await disk())?.idleConnectionId).toBeTruthy());
+    await test.cold();
+
+    // The wrapper rejects the retained disk: its stamp does not prove the source.
+    await test.session.send(prompt('m2'));
+    const second = await test.connect(1);
+    expect(
+      second.frame && 'spec' in second.frame && second.frame.spec.workspaceSnapshot
+    ).toMatchObject({ sourceAllocationId: prepared });
+    second.wrapper.send({
+      type: 'session.failed',
+      sessionId: test.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'restore',
+    });
+    await waitFor(async () => {
+      const route = await runInDurableObject(test.sandbox, instance =>
+        readRoute(instance['db'], test.sessionId)
+      );
+      expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
+    });
+    await test.messageState('m2', 'failed');
+    expect(await test.snapshot()).toBeUndefined();
+    expect(await test.sandbox.getWorkspaceSnapshotRecovery({ sessionId: test.sessionId })).toEqual({
+      capturedAt: null,
+    });
+
+    expect(await test.sandbox.removeWorkspaceSnapshot({ sessionId: test.sessionId })).toEqual({
+      success: true,
+    });
+    // The stop can finish the deletion before this read, so accept a scheduled or a done deletion.
+    expect((await deletion())?.generation ?? destroyed[0]).toBe('synthetic-generation');
+    const discarded = await disk();
+    expect(discarded?.restore).toBeUndefined();
+    expect(discarded?.prepared).toBeUndefined();
+    expect(discarded?.recovery).toBeUndefined();
+    expect(
+      await test.sandbox.getWorkspaceSnapshotRecovery({ sessionId: test.sessionId })
+    ).toBeNull();
+    await waitFor(async () =>
+      expect((await test.sandbox.getAllocationState()).kind).toBe('stopped')
+    );
+    await test.alarm(false);
+    await waitFor(async () => {
+      expect(destroyed).toEqual(['synthetic-generation']);
+      expect(await deletion()).toBeUndefined();
+    });
+
+    await test.session.send(prompt('m3'));
+    const third = await test.connect(2);
+    expect(third.frame && 'spec' in third.frame && third.frame.spec.workspaceSnapshot).toBeFalsy();
+    expect(test.launchOptions[2]?.snapshot).toBeUndefined();
+    expect((await disk())?.restore).toBeUndefined();
+    test.wrappers.forEach(current => current.close());
+  });
+
   it('reuses a stopped capture ID after an uncertain request and discards it if deletion wins', async () => {
     const test = await setup();
     const wrapper = await test.checkpoint();

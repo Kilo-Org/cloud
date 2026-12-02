@@ -309,7 +309,7 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     }
   });
 
-  it('refuses a listed workflow from another GitHub environment', async () => {
+  it('resolves a listed workflow to only the workload bound to its GitHub environment', async () => {
     const { verify } = await fixture('production');
     for (const { policy, file, events } of workflowCases) {
       for (const environment of [
@@ -322,10 +322,18 @@ describe('shipped Kilo-Org/kilocode policies', () => {
         if (environment === policy.environment) continue;
         const event = events[0] ?? '';
         const outcome = await verify(claims(environment, file, event, policy.ref));
-        expect(outcome, `${file} in ${environment}`).toMatchObject({
-          status: 'denied',
-          reason: 'identity_rejected',
-        });
+        const other = workflowCases.find(
+          entry =>
+            entry.file === file &&
+            entry.policy.environment === environment &&
+            entry.policy.ref === policy.ref &&
+            entry.events.includes(event)
+        );
+        expect(outcome, `${file} in ${environment}`).toMatchObject(
+          other
+            ? { status: 'verified', workload: other.policy.workload }
+            : { status: 'denied', reason: 'identity_rejected' }
+        );
       }
     }
   });

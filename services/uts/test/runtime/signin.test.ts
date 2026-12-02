@@ -1273,15 +1273,45 @@ describe('one-time tickets', () => {
     expect(store.calls).toEqual([]);
   });
 
-  it('refuse every caller in production and staging, whose redeemer lists are empty', async () => {
+  it('list only cloud-agent-next in production and staging, for its own three audiences', async () => {
+    const audiences = ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'];
     for (const environment of ['production', 'staging'] as const) {
-      expect(TICKET_REDEEMERS[environment]).toEqual({});
-      const store = fakeTickets();
-      const deps = { ...store.deps, config: { ...config, environment } };
+      expect(TICKET_REDEEMERS[environment]).toEqual({ 'cloud-agent-next': audiences });
+      const refused = fakeTickets();
+      const deps = { ...refused.deps, config: { ...config, environment } };
+      for (const [caller, audience] of [
+        ['uts-ticket-test', 'kilo-chat'],
+        ['cloud-agent-next', 'kilo-chat'],
+        ['uts-ticket-test', 'cloud-agent-stream'],
+      ] as const) {
+        expect(
+          await redeemTicket(deps, caller, randomCredential(), audience, 'stream', null)
+        ).toEqual({ status: 'refused' });
+      }
+      expect(refused.calls).toEqual([]);
+
+      const listed = fakeTickets({
+        redeem: async () => ({
+          outcome: 'redeemed',
+          accountId: 'oauth/runtime-user',
+          purpose: 'stream',
+          resource: 'stream:session-1',
+          orgId: null,
+          grantId,
+          clientId: 'kilo-web',
+        }),
+      });
       expect(
-        await redeemTicket(deps, 'uts-ticket-test', randomCredential(), 'kilo-chat', 'stream', null)
-      ).toEqual({ status: 'refused' });
-      expect(store.calls).toEqual([]);
+        await redeemTicket(
+          { ...listed.deps, config: { ...config, environment } },
+          'cloud-agent-next',
+          randomCredential(),
+          'cloud-agent-stream',
+          'stream',
+          'stream:session-1'
+        )
+      ).toMatchObject({ status: 'redeemed' });
+      expect(listed.calls).toHaveLength(1);
     }
   });
 

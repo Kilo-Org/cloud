@@ -3,7 +3,9 @@ import {
   BrowserSessionEndSchema,
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
+  BrowserSessionTicketSchema,
   BrowserSessionTokenSchema,
+  type BrowserSessionTicket,
   SessionHandleSchema,
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
@@ -12,6 +14,7 @@ import {
   UTS_BROWSER_SESSION_END_PATH,
   UTS_BROWSER_SESSION_READ_PATH,
   UTS_BROWSER_SESSION_READ_SCOPE,
+  UTS_BROWSER_SESSION_TICKET_PATH,
   UTS_BROWSER_SESSION_TOKEN_PATH,
   UTS_CLIENT_ASSERTION_TYPE,
   KILO_CHAT_USE_SCOPE,
@@ -131,6 +134,20 @@ export type KiloWebClient = {
   touchSession(handle: string): Promise<KiloWebOutcome<null>>;
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
+  /**
+   * A 60-second single-use ticket for one service route. `resource` is the ticket's audience (the
+   * route that redeems it); `resource_id` is the exact service object it opens.
+   */
+  mintAccountTicket(
+    handle: string,
+    target: {
+      scope: string;
+      purpose: BrowserSessionTicket['purpose'];
+      resource: string;
+      resource_id?: string;
+      org?: string;
+    }
+  ): Promise<KiloWebOutcome<BrowserSessionTicket>>;
   /** Ends only this session (its `sid` goes to the revocation feed). Safe to repeat. */
   endSession(handle: string): Promise<KiloWebOutcome<null>>;
 };
@@ -435,6 +452,24 @@ export function createKiloWebClient(config: {
         return answer.value.scope === target.scope
           ? { kind: 'ok', value: answer.value.access_token }
           : malformed();
+      }),
+
+    mintAccountTicket: (handle, target) =>
+      onHandle(handle, async () => {
+        const answer = await call(
+          UTS_BROWSER_SESSION_TICKET_PATH,
+          {
+            session_handle: handle,
+            scope: target.scope,
+            purpose: target.purpose,
+            resource: target.resource,
+            ...(target.resource_id === undefined ? {} : { resource_id: target.resource_id }),
+            ...(target.org === undefined ? {} : { org: target.org }),
+          },
+          BrowserSessionTicketSchema
+        );
+        if (answer.kind !== 'ok') return answer;
+        return answer.value.purpose === target.purpose ? answer : malformed();
       }),
 
     endSession: handle =>

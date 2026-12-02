@@ -22,9 +22,10 @@ The issuer, key set URL and local ports of each environment live in
   (`src/signin/`), the device grant (`src/signin/device/`) and ticket minting (`src/tickets/`) run
   in this fetch handler. Staging and production bind no identity store yet, so they serve none of
   them. Tickets are redeemed only through the `TicketRedeemer` entrypoint, by a caller listed in
-  `TICKET_REDEEMERS` (empty in staging and production). The caller names the audience, the
-  purpose and the resource (or none) it opens, and only a ticket minted for all three redeems; a
-  mismatch leaves the ticket usable (migration 0020).
+  `TICKET_REDEEMERS` (in production and staging, only the Cloud Agent Worker, for the cloud-agent
+  audiences; no producer mints those tickets until its switch is on). The caller names the
+  audience, the purpose and the resource (or none) it opens, and only a ticket minted for all
+  three redeems; a mismatch leaves the ticket usable (migration 0020).
 - The mobile app (`kilo-mobile`) needs device attestation (design 5.5), which UTS does not verify
   yet, so the authorization endpoint serves it in development only.
 - Placement runs the fetch handler next to the identity store's primary in Frankfurt:

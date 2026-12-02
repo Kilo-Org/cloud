@@ -246,7 +246,7 @@ describe('POST /api/internal/mcp-catalog/token', () => {
         expect(sts.status).toBe(200);
         expect(read).not.toHaveBeenCalled();
       } finally {
-        installServerSecretRead(previousRead);
+        globalThis.__kilocodeServerSecretRead = previousRead;
       }
     });
   });

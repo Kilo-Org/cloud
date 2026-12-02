@@ -1,9 +1,20 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
+import { userInfo } from 'node:os';
+import { join, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import pg from 'pg';
 import { z } from 'zod';
-import { isLoopbackHost, operatorClientConfig } from './connection';
+import { operatorClientConfig } from './connection';
 import { applyMigrations, loadMigrations } from './migrator';
 
 const targetSchema = z.strictObject({
@@ -11,8 +22,36 @@ const targetSchema = z.strictObject({
   caSha256: z.string().regex(/^[a-f0-9]{64}$/),
 });
 
-function pinnedConnection(url: URL, targetFile: string): pg.ClientConfig {
-  const target = targetSchema.parse(JSON.parse(readFileSync(targetFile, 'utf8')));
+function readTarget(): z.infer<typeof targetSchema> {
+  const { homedir, uid } = userInfo();
+  const home = realpathSync(homedir);
+  const config = join(home, '.config');
+  const policyDir = join(config, 'kilo');
+  const file = join(policyDir, 'uts-migration-target.json');
+  const checkout = realpathSync(fileURLToPath(new URL('../../../', import.meta.url)));
+  if (file.startsWith(`${checkout}${sep}`) || realpathSync(file) !== file) {
+    throw new Error('The operator policy must be outside the checkout and not use symlinks');
+  }
+  for (const directory of [home, config, policyDir]) {
+    const stat = statSync(directory);
+    if (stat.uid !== uid || (stat.mode & 0o022) !== 0) {
+      throw new Error('The operator policy directories must not be writable by other users');
+    }
+  }
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o022) !== 0) {
+      throw new Error('The operator policy must be an operator-owned protected file');
+    }
+    return targetSchema.parse(JSON.parse(readFileSync(fd, 'utf8')));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function pinnedConnection(url: URL): pg.ClientConfig {
+  const target = readTarget();
   if (
     url.hostname !== `db.${target.projectRef}.supabase.co` ||
     (url.port !== '' && url.port !== '5432') ||
@@ -39,19 +78,14 @@ let failure = 'Invalid migration arguments or database connection policy.';
 try {
   const { values } = parseArgs({
     options: {
-      local: { type: 'boolean' },
       expect: { type: 'string' },
       apply: { type: 'boolean' },
     },
   });
   const url = new URL(z.string().parse(process.env.UTS_MIGRATION_DATABASE_URL));
-  const expected = values.expect === '' ? [] : values.expect?.split(',');
-  if (values.local ? !isLoopbackHost(url) || expected !== undefined || values.apply : !expected) {
-    throw new Error('Invalid migration mode');
-  }
-  const config = values.local
-    ? operatorClientConfig(url.href)
-    : pinnedConnection(url, z.string().min(1).parse(process.env.UTS_MIGRATION_TARGET_FILE));
+  if (values.expect === undefined) throw new Error('The expected migration list is required');
+  const expected = values.expect === '' ? [] : values.expect.split(',');
+  const config = pinnedConnection(url);
 
   failure = 'Could not load migration files.';
   const migrations = await loadMigrations();
@@ -68,18 +102,15 @@ try {
   try {
     await client.connect();
     failure = 'Migration did not complete. Check the ledger before retrying.';
-    if (!values.local) {
-      const { rows } = await client.query<{ writable: boolean }>(
-        `SELECT NOT pg_catalog.pg_is_in_recovery()
-            AND pg_catalog.current_setting('transaction_read_only') = 'off' AS writable`
-      );
-      if (!rows[0]?.writable) {
-        failure = 'The pinned database is not a writable primary.';
-        throw new Error(failure);
-      }
+    const { rows } = await client.query<{ writable: boolean }>(
+      `SELECT NOT pg_catalog.pg_is_in_recovery()
+          AND pg_catalog.current_setting('transaction_read_only') = 'off' AS writable`
+    );
+    if (!rows[0]?.writable) {
+      failure = 'The pinned database is not a writable primary.';
+      throw new Error(failure);
     }
     const run = await applyMigrations(client, migrations, pending => {
-      if (!expected) return true;
       for (const name of pending) console.log(`pending ${name}`);
       if (pending.length !== expected.length || pending.some((name, i) => name !== expected[i])) {
         console.error('Pending migrations do not match the expected ordered list.');
@@ -88,9 +119,6 @@ try {
       }
       return values.apply === true;
     });
-    if (values.local) {
-      for (const name of run.alreadyApplied) console.log(`already applied ${name}`);
-    }
     for (const name of run.applied) console.log(`applied ${name}`);
   } finally {
     await client.end();

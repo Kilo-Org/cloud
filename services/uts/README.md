@@ -2455,8 +2455,8 @@ passwords are synthetic, and the tests give the UTS logins a random password on 
 
 ```sh
 pnpm test                        # the suites that need no database
-pnpm db:up                       # start the container; prints UTS_MIGRATION_DATABASE_URL
-UTS_MIGRATION_DATABASE_URL=... pnpm db:migrate:local
+pnpm db:up                       # start the container
+pnpm db:migrate:local --apply    # omit --apply to inspect the pending list without writing
 pnpm test:postgres               # migrates a template database, then clones it per test file
 pnpm db:down
 ```
@@ -2488,10 +2488,13 @@ SQL-editor use. Run from the approved release checkout with the secure runner in
 the direct identity-store endpoint on port 5432, with `sslmode=verify-full` and
 `sslrootcert=<Supabase Root 2021 CA file>`. Do not use a pooler or Hyperdrive.
 
-The secure runner must also supply `UTS_MIGRATION_TARGET_FILE`, the path to a protected JSON file
-with `projectRef` and `caSha256`. Obtain the production identity-store project reference and the
-root CA file from the provider's project settings. Record the lowercase SHA-256 of the exact PEM
-file bytes. Provision these pins independently of the credential URL; never derive them from it.
+Before running, provision `~/.config/kilo/uts-migration-target.json` in the OS account's home
+directory, outside the checkout. The account must own the file and its parent directories under
+the home directory, and they must not be group- or world-writable. Do not use symlinks. The
+command does not accept a policy path override. Store `projectRef` and `caSha256` in this JSON
+file. Obtain the production identity-store project reference and root CA file from the provider's
+project settings, and record the lowercase SHA-256 of the exact PEM file bytes. Provision these
+pins independently of the credential URL; never derive them from it.
 
 Pass the reviewed, comma-separated filenames in order (`--expect=` for an empty list):
 

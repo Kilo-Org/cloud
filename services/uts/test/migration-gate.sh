@@ -2,7 +2,13 @@
 set -euo pipefail
 
 fixture=$(mktemp -d)
+checkout_home=$(mktemp -d "$PWD/.uts-migration-gate.XXXXXX")
+operator_home="$fixture/operator"
+policy_suffix=.config/kilo/uts-migration-target.json
+policy="$operator_home/$policy_suffix"
+checkout_policy="$checkout_home/$policy_suffix"
 name="uts-migration-gate-${fixture##*.}"
+local_name="$name-local"
 image=postgres:17.12
 project=abcdefghijklmnopqrst
 other_project=tsrqponmlkjihgfedcba
@@ -12,10 +18,12 @@ password=$(openssl rand -hex 24)
 
 cleanup() {
   docker rm -f "$name" >/dev/null 2>&1 || true
+  docker rm -f "$local_name" >/dev/null 2>&1 || true
   docker network rm "$name" >/dev/null 2>&1 || true
-  rm -rf "$fixture"
+  rm -rf "$fixture" "$checkout_home"
 }
 trap cleanup EXIT
+mkdir -p "${policy%/*}" "${checkout_policy%/*}"
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$host" \
   -addext "subjectAltName=DNS:$host" -keyout "$fixture/server.key" \
@@ -34,7 +42,11 @@ docker run --detach --pull never --network "$name" --name "$name" \
 fixture_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$name")
 # Route the two synthetic project names to the isolated Docker fixture without disabling
 # TLS hostname verification or letting this test resolve any real host.
-cat >"$fixture/dns.cjs" <<'JS'
+cat >"$fixture/preload.cjs" <<'JS'
+const os = require('node:os');
+const userInfo = os.userInfo;
+// Use a disposable OS-account home without touching the actual operator's policy.
+os.userInfo = () => ({ ...userInfo(), homedir: process.env.FIXTURE_OPERATOR_HOME });
 require('node:dns').lookup = (name, options, callback) => {
   if (![process.env.FIXTURE_HOST, process.env.FIXTURE_OTHER_HOST].includes(name)) {
     throw new Error('Unexpected fixture hostname');
@@ -43,6 +55,7 @@ require('node:dns').lookup = (name, options, callback) => {
   if (options.all) callback(null, [{ address, family: 4 }]);
   else callback(null, address, 4);
 };
+require('node:module').syncBuiltinESMExports();
 JS
 
 query() {
@@ -60,22 +73,23 @@ write_target() {
   local digest
   digest=$(sha256sum "$2")
   printf '{"projectRef":"%s","caSha256":"%s"}\n' "$1" "${digest%% *}" >"$3"
+  chmod 600 "$3"
 }
-write_target "$project" "$fixture/server.crt" "$fixture/target.json"
-write_target "$project" "$fixture/unrelated.crt" "$fixture/unrelated-ca.json"
-write_target "$other_project" "$fixture/server.crt" "$fixture/other-project.json"
+write_target "$project" "$fixture/server.crt" "$checkout_policy"
 
 run_gate() {
-  local target=$1 endpoint=$2 ca=$3
-  shift 3
+  local endpoint=$1 ca=$2
+  shift 2
   FIXTURE_IP="$fixture_ip" FIXTURE_HOST="$host" FIXTURE_OTHER_HOST="$other_host" \
-    UTS_MIGRATION_TARGET_FILE="$target" \
+    FIXTURE_OPERATOR_HOME="${fixture_home:-$operator_home}" \
+    HOME="$checkout_home" XDG_CONFIG_HOME="$checkout_home/.config" \
+    UTS_MIGRATION_TARGET_FILE="$checkout_policy" \
     UTS_MIGRATION_DATABASE_URL="postgres://postgres:$password@$endpoint/postgres?sslmode=verify-full&sslrootcert=$ca" \
-    node --require "$fixture/dns.cjs" --import tsx scripts/migrate.ts "$@"
+    node --require "$fixture/preload.cjs" --import tsx scripts/migrate.ts "$@"
 }
 
 gate() {
-  run_gate "$fixture/target.json" "$host" "$fixture/server.crt" "$@"
+  run_gate "$host" "$fixture/server.crt" "$@"
 }
 
 refuses() {
@@ -98,18 +112,37 @@ policy_error='Invalid migration arguments or database connection policy.'
 tls_error='Could not establish the required database connection.'
 list_error='Pending migrations do not match the expected ordered list.'
 
-refuses 'missing pin file' "$policy_error" /dev/null \
-  run_gate "$fixture/missing.json" "$host" "$fixture/server.crt" "--expect=$expected" --apply
+refuses 'env and checkout file cannot replace a missing operator policy' "$policy_error" /dev/null \
+  gate "--expect=$expected" --apply
+fixture_home="$checkout_home" refuses 'operator policy inside the checkout' "$policy_error" /dev/null \
+  gate "--expect=$expected" --apply
+ln -s "$checkout_policy" "$policy"
+refuses 'operator policy symlink into the checkout' "$policy_error" /dev/null \
+  gate "--expect=$expected" --apply
+rm "$policy"
+
+write_target "$project" "$fixture/server.crt" "$policy"
+chmod g+w "$policy"
+refuses 'group-writable policy' "$policy_error" /dev/null gate "--expect=$expected" --apply
+chmod 600 "$policy"
+chmod o+w "${policy%/*}"
+refuses 'world-writable policy directory' "$policy_error" /dev/null gate "--expect=$expected" --apply
+chmod o-w "${policy%/*}"
+refuses 'production refuses the local flag' "$policy_error" /dev/null gate --local --apply
 refuses 'wrong host even on the same server' "$policy_error" /dev/null \
-  run_gate "$fixture/target.json" "$other_host" "$fixture/server.crt" "--expect=$expected" --apply
+  run_gate "$other_host" "$fixture/server.crt" "--expect=$expected" --apply
 refuses 'wrong port' "$policy_error" /dev/null \
-  run_gate "$fixture/target.json" "$host:6543" "$fixture/server.crt" "--expect=$expected" --apply
+  run_gate "$host:6543" "$fixture/server.crt" "--expect=$expected" --apply
 refuses 'wrong CA file digest' "$policy_error" /dev/null \
-  run_gate "$fixture/target.json" "$host" "$fixture/unrelated.crt" "--expect=$expected" --apply
+  run_gate "$host" "$fixture/unrelated.crt" "--expect=$expected" --apply
+write_target "$project" "$fixture/unrelated.crt" "$policy"
 refuses 'server certificate not signed by the pinned CA' "$tls_error" /dev/null \
-  run_gate "$fixture/unrelated-ca.json" "$host" "$fixture/unrelated.crt" "--expect=$expected" --apply
+  run_gate "$host" "$fixture/unrelated.crt" "--expect=$expected" --apply
+write_target "$other_project" "$fixture/server.crt" "$policy"
 refuses 'server certificate does not cover the pinned hostname' "$tls_error" /dev/null \
-  run_gate "$fixture/other-project.json" "$other_host" "$fixture/server.crt" "--expect=$expected" --apply
+  run_gate "$other_host" "$fixture/server.crt" "--expect=$expected" --apply
+write_target "$project" "$fixture/server.crt" "$policy"
+write_target "$other_project" "$fixture/unrelated.crt" "$checkout_policy"
 reversed=$(tac "$fixture/names" | paste -sd,)
 refuses 'pending names in the wrong order' "$list_error" "$fixture/pending" \
   gate "--expect=$reversed" --apply
@@ -134,3 +167,24 @@ refuses 'stale list after apply' "$list_error" /dev/null gate "--expect=$expecte
 gate --expect= --apply >"$fixture/stdout"
 diff -u /dev/null "$fixture/stdout"
 echo 'PASS explicit empty pending list is a no-op'
+
+UTS_PG_CONTAINER="$local_name" UTS_PG_PORT=0 bash scripts/local-db.sh up >/dev/null
+local_address=$(docker port "$local_name" 5432/tcp)
+[[ $local_address == 127.0.0.1:* ]]
+local_cli() {
+  UTS_PG_PORT="${local_address#*:}" UTS_MIGRATION_DATABASE_URL='ignored' \
+    node --import tsx scripts/migrate-local.ts "$@"
+}
+local_query() {
+  docker exec "$local_name" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d uts -c "$1"
+}
+local_cli >"$fixture/stdout"
+diff -u "$fixture/pending" "$fixture/stdout"
+[[ $(local_query "SELECT to_regnamespace('uts_migrations') IS NULL AND to_regnamespace('uts') IS NULL") == t ]]
+echo 'PASS local command without --apply does not write'
+
+local_cli --apply >"$fixture/stdout"
+diff -u <(cat "$fixture/pending" "$fixture/applied") "$fixture/stdout"
+local_query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
+diff -u "$fixture/expected-ledger" "$fixture/ledger"
+echo 'PASS local command requires explicit apply and verifies the ledger'

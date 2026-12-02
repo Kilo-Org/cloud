@@ -12,6 +12,7 @@
  * admission, where the DO rebuilds it and refuses if the session moved on.
  */
 import type { BalanceOnlyResult } from '../balance-validation.js';
+import { validateUtsWriteAdmission } from '../uts-write-admission.js';
 import {
   defaultValidatePromptBalance,
   type PromptBalanceParams,
@@ -75,6 +76,7 @@ export async function answerWithAdmission(params: {
   ctx?: SecretsExecutionContext;
   userId: string;
   authToken?: string;
+  utsWriteBearer?: string;
   cloudAgentSessionId: string;
   /**
    * The payer the caller resolved at its own session access gate. Omitted when
@@ -94,19 +96,36 @@ export async function answerWithAdmission(params: {
   if (dispatch === 'invalid') return { outcome: 'invalid' };
   if (dispatch === 'not_connected') return { outcome: 'not_pending' };
   if (dispatch.result === 'queue-full') return { outcome: 'queue-full' };
-  const authToken = params.authToken;
-  if (!authToken) return { outcome: 'unavailable' };
-
-  const balance = await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
-    env: params.env,
-    ctx: params.ctx,
-    authToken,
-    userId: params.userId,
-    cloudAgentSessionId: params.cloudAgentSessionId,
-    resolvedPayer: params.resolvedPayer,
-  });
-  if (!balance.success) {
-    return { outcome: 'balance', status: balance.status, message: balance.message };
+  const { authToken, utsWriteBearer, resolvedPayer } = params;
+  if (utsWriteBearer && resolvedPayer) {
+    const admission = await validateUtsWriteAdmission({
+      env: params.env,
+      bearer: utsWriteBearer,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+      organizationId: resolvedPayer.organizationId,
+      requiresBalance: true,
+    });
+    if (!admission.success) {
+      return {
+        outcome: 'balance',
+        status: admission.status === 403 ? 404 : admission.status,
+        message: admission.message,
+      };
+    }
+  } else if (authToken) {
+    const balance = await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
+      env: params.env,
+      ctx: params.ctx,
+      authToken,
+      userId: params.userId,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+      resolvedPayer,
+    });
+    if (!balance.success) {
+      return { outcome: 'balance', status: balance.status, message: balance.message };
+    }
+  } else {
+    return { outcome: 'unavailable' };
   }
 
   const intent = dispatch.intent;

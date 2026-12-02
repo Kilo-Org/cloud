@@ -308,6 +308,8 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
           try {

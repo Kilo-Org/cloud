@@ -577,6 +577,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
         NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
         HYPERDRIVE: { connectionString: 'postgres://fixture' },
         USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_PREPARATION_READ_ACCEPT: 'true',
         ENVIRONMENT: 'development',
         UTS_FEED: (await fixture).feed,
       } as Env,
@@ -604,7 +605,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
   it('admits a write grant on each write procedure and a read grant on none', async () => {
     const write = await mint(writeClaims);
     for (const path of [
-      'initiateFromPreparedSession',
+      'initiateFromKilocodeSessionV2',
       'sendMessageV2',
       'answerQuestion',
       'answerPermission',
@@ -617,7 +618,7 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     }
     const read = await mint();
     for (const path of [
-      'initiateFromPreparedSession',
+      'initiateFromKilocodeSessionV2',
       'sendMessageV2',
       'answerQuestion',
       'answerPermission',
@@ -630,11 +631,11 @@ describe('UTS kilo-api forwarded-grant admission', () => {
     }
   });
 
-  it('lets a write grant read the session it wrote and nothing else', async () => {
+  it('lets a write grant use the model lookup but not preparation history', async () => {
     const write = await mint(writeClaims);
     expect((await request(write, { path: '/trpc/getSession' })).status).toBe(200);
     // The read does not widen to another read procedure.
-    expect((await request(write, { path: '/trpc/getPreparationAttempts' })).status).toBe(401);
+    expect((await request(write, { path: '/trpc/getPreparationAttempts' })).status).toBe(403);
     expect((await request(write, { path: '/trpc/listWorkspaceArtifacts' })).status).toBe(401);
   });
 

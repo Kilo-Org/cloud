@@ -19,6 +19,7 @@ import {
   logStsRefusal,
   verifyServiceToken,
 } from '../internal-service-auth.js';
+import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 
 export const t = initTRPC.context<TRPCContext>().create({
   errorFormatter({ shape, error }) {
@@ -42,21 +43,8 @@ export const publicProcedure = t.procedure.use(opts => {
 
 type UtsCustomerPath = 'getPreparationAttempts' | 'getSandboxSelectionOptions';
 
-/**
- * The procedures the Worker's `kilo-api` dispatch admits. The middleware sets the verified UTS
- * identity only for these, so the guards admit that identity for exactly these paths.
- */
-const UTS_WRITE_PATHS: ReadonlySet<string> = new Set([
-  'initiateFromPreparedSession',
-  'sendMessageV2',
-  'answerQuestion',
-  'answerPermission',
-  'interruptSession',
-  'rejectQuestion',
-]);
-
 function utsIdentityFor(path: string, customerPath?: string): boolean {
-  return customerPath === path || UTS_WRITE_PATHS.has(path);
+  return customerPath === path || kiloApiWriteSessionKey(path) !== undefined;
 }
 
 function customerProcedure(utsPath?: UtsCustomerPath) {

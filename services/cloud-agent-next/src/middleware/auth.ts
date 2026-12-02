@@ -4,6 +4,7 @@ import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import {
   createUtsUserGate,
   userBearerAcceptance,
@@ -19,6 +20,7 @@ import { logger } from '../logger.js';
 import { buildTrpcErrorResponse } from '../trpc-error.js';
 import { extractProcedureName } from '../balance-validation.js';
 import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
+import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
 
 /** The organization a request names, the same header the Web API reads. */
 const ORGANIZATION_ID_HEADER = 'x-kilocode-organizationid';
@@ -75,49 +77,22 @@ const kiloApiOperationGate = createUtsUserGate({
   routes: kiloApiOperationRoutes,
 });
 
-/** The write procedures a forwarded `kilo-api` grant may run. */
-const KILO_API_WRITE_PROCEDURES: ReadonlySet<string> = new Set([
-  'initiateFromPreparedSession',
-  'sendMessageV2',
-  'answerQuestion',
-  'answerPermission',
-  'interruptSession',
-  'rejectQuestion',
-]);
+const routingClaims = z.object({
+  aud: z.union([z.string(), z.array(z.string())]).optional(),
+  org: z.uuid().optional(),
+  scope: z.string().optional(),
+});
 
-const utsAudienceClaims = z.object({ aud: z.union([z.string(), z.array(z.string())]).optional() });
-
-/** The (unverified) audience that selects the gate; verification stays in the gate. */
-function utsTokenAudience(token: string): string | undefined {
+function readRoutingClaims(token: string) {
   try {
-    const parsed = utsAudienceClaims.safeParse(decodeJwt(token));
+    const parsed = routingClaims.safeParse(decodeJwt(token));
     if (!parsed.success) return undefined;
-    const { aud } = parsed.data;
-    return typeof aud === 'string' ? aud : aud?.length === 1 ? aud[0] : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-const utsScopeClaims = z.object({ scope: z.string() });
-
-/** The scope a `kilo-api` grant names; the gate verifies it, this only selects the route. */
-function utsTokenScope(token: string): string | undefined {
-  try {
-    const parsed = utsScopeClaims.safeParse(decodeJwt(token));
-    return parsed.success ? parsed.data.scope : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-const utsOrganizationClaims = z.object({ org: z.uuid().optional() });
-
-/** The signed organization a `kilo-api` grant names, or undefined for a personal one. */
-function utsTokenOrganization(token: string): string | undefined {
-  try {
-    const parsed = utsOrganizationClaims.safeParse(decodeJwt(token));
-    return parsed.success ? parsed.data.org : undefined;
+    const { aud, org, scope } = parsed.data;
+    return {
+      audience: typeof aud === 'string' ? aud : aud?.length === 1 ? aud[0] : undefined,
+      org,
+      scope,
+    };
   } catch {
     return undefined;
   }
@@ -226,6 +201,9 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const mode = c.env.USER_BEARER_ACCEPT;
       const acceptance = userBearerAcceptance(mode);
       const utsEnabled = acceptance !== null && acceptance.uts;
+      if (utsEnabled && authHeader !== undefined && authHeader.length > MAX_AUTHORIZATION_LENGTH) {
+        return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
+      }
       const token = extractBearerToken(authHeader ?? null);
       // A deployment that does not accept UTS keeps the legacy path untouched: it never classifies
       // the bearer family nor validates the organization header.
@@ -244,9 +222,6 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const offersRead =
         pathname === '/trpc/getSandboxSelectionOptions' &&
         c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
-      const audience = family === 'uts' && token !== null ? utsTokenAudience(token) : undefined;
-      const signedOrg =
-        family === 'uts' && token !== null ? utsTokenOrganization(token) : undefined;
       // A forwarded `kilo-api` grant names its organization, or is personal and follows the
       // request's organization through the handler's membership and ownership checks.
       const kiloApiReadOperation =
@@ -254,17 +229,23 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const kiloApiWriteOperation =
         c.req.method === 'POST' &&
         procedureName !== null &&
-        KILO_API_WRITE_PROCEDURES.has(procedureName)
+        pathname === `/trpc/${procedureName}` &&
+        kiloApiWriteSessionKey(procedureName) !== undefined
           ? 'sessions.write'
           : null;
+      const claims =
+        family === 'uts' && token !== null && (kiloApiWriteOperation || kiloApiReadOperation)
+          ? readRoutingClaims(token)
+          : undefined;
+      const audience = claims?.audience;
+      const signedOrg = claims?.org;
       const kiloApiOperation =
         audience === 'kilo-api' ? (kiloApiWriteOperation ?? kiloApiReadOperation) : null;
-      // A write grant may read the session it wrote to. The handler's ownership check limits the
-      // read to that caller's session, and the grant widens to no other operation.
+      // sendMessage may look up the model through getSession before submitting a new turn.
       const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | null =
         kiloApiOperation === 'sessions.read' &&
-        token !== null &&
-        utsTokenScope(token) === 'kilo-api:cloud-agent.sessions.write'
+        pathname === '/trpc/getSession' &&
+        claims?.scope === 'kilo-api:cloud-agent.sessions.write'
           ? 'sessions.write'
           : kiloApiOperation;
       if (audience === 'kilo-api' && kiloApiBaseRoute !== null && signedOrg !== undefined) {
@@ -281,7 +262,6 @@ export const authMiddleware = createMiddleware<HonoContext>(
           ? null
           : operationRouteName(kiloApiBaseRoute, signedOrg !== undefined);
       const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;
-      const utsOrganization = signedOrg ?? requestOrg ?? undefined;
       if (
         (acceptance === null || acceptance.uts) &&
         (kiloApiRoute !== null ||
@@ -352,8 +332,12 @@ export const authMiddleware = createMiddleware<HonoContext>(
             // Kilo credential, and code that verifies one must not receive it.
             c.set('userId', userId);
             c.set('utsSessionReaderUserId', userId);
-            if (utsOrganization !== undefined) {
-              c.set('utsSessionReaderOrganizationId', utsOrganization);
+            const authorizedOrganization = org ?? requestOrg ?? undefined;
+            if (authorizedOrganization !== undefined) {
+              c.set('utsSessionReaderOrganizationId', authorizedOrganization);
+            }
+            if (kiloApiWriteOperation !== null && kiloApiRoute !== null && token !== null) {
+              c.set('utsWriteBearer', token);
             }
           }
           return next();

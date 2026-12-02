@@ -58,6 +58,7 @@ export function createSessionExecutionV2Handlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
           const admissionInput = { cloudAgentSessionId: input.cloudAgentSessionId };
@@ -101,6 +102,7 @@ export function createSessionExecutionV2Handlers() {
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
+            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
 

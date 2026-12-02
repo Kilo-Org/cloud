@@ -717,6 +717,8 @@ export type TRPCContext = {
   utsSessionReaderUserId?: string;
   /** The organization a scoped UTS read named; absent for a personal read. */
   utsSessionReaderOrganizationId?: string;
+  /** The verified write grant for the UTS-only billing endpoint, never a runtime token. */
+  utsWriteBearer?: string;
   /** Set only by the opted-in organization-scoped allocation-offers read. */
   utsAllocationOffersUserId?: string;
   /** The organization that scope names; `null` never reaches this procedure. */

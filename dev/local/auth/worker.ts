@@ -80,6 +80,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     profile: 'dev',
     vars: { WEB_INTERNAL_AUTH: 'sts', INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' },
   },
+  'model-eval-ingest': { profile: 'dev' },
   'security-sync': {
     caller: 'cloudflare-security-sync',
     profile: 'dev',

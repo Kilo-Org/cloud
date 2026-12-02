@@ -7451,6 +7451,25 @@ export const cli_sessions_v2 = pgTable(
 export type CliSessionV2 = typeof cli_sessions_v2.$inferSelect;
 export type NewCliSessionV2 = typeof cli_sessions_v2.$inferInsert;
 
+export const cli_session_ingest_publications = pgTable(
+  'cli_session_ingest_publications',
+  {
+    session_id: text().notNull(),
+    kilo_user_id: text().notNull(),
+    publication_id: uuid().notNull(),
+    organization_id: uuid(),
+    manifest_sha256: text().notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.session_id, table.kilo_user_id] }),
+    foreignKey({
+      columns: [table.session_id, table.kilo_user_id],
+      foreignColumns: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+      name: 'cli_session_ingest_publications_session_fk',
+    }).onDelete('cascade'),
+  ]
+);
+
 export const cloud_agent_pr_watches = pgTable(
   'cloud_agent_pr_watches',
   {

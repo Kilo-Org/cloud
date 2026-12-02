@@ -343,7 +343,10 @@ function createIngestChunker(
               msg.expectedOrganizationId,
               r2References
             ),
-      'SessionIngestDO.ingest'
+      'SessionIngestDO.ingest',
+      msg.expectedOrganizationId === undefined
+        ? undefined
+        : { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
     );
     if (ingestResult.accepted === false) {
       accepted = false;
@@ -433,7 +436,10 @@ function createIngestChunker(
             await toRpcBody(itemBytes, itemBytes.byteLength)
           );
         },
-        'SessionIngestDO.stageR2Object'
+        'SessionIngestDO.stageR2Object',
+        msg.expectedOrganizationId === undefined
+          ? undefined
+          : { maxAttempts: 1, baseBackoffMs: 0, maxBackoffMs: 0 }
       );
       if (!staged) {
         accepted = false;

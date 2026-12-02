@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { DurableObject } from 'cloudflare:workers';
 import {
   getSessionShareExpiresAt,
@@ -28,7 +29,7 @@ import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlit
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 
 import { getWorkerDb } from '@kilocode/db/client';
-import { cli_sessions_v2 } from '@kilocode/db/schema';
+import { cli_session_ingest_publications, cli_sessions_v2 } from '@kilocode/db/schema';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import type { Env } from '../env';
 import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
@@ -143,7 +144,7 @@ type IngestMetaKey =
   | 'liveSummaryState'
   | 'lastLiveSummaryPersisted'
   | 'lastBriefingExcerptPersisted'
-  | 'scopedUploadOrganizationId'
+  | 'metricsOrganizationId'
   | NumericMetaKey
   | ShareInfoMetaKey;
 
@@ -686,27 +687,70 @@ export class SessionIngestDO extends DurableObject<Env> {
     expectedOrganizationId: string | null,
     r2References?: Record<string, string>
   ): Promise<IngestResult> {
-    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
-    const result = await db.transaction(async (tx): Promise<IngestResult> => {
-      if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
-        return { accepted: false, reason: 'scope_changed', changes: [] };
-      }
-      const result = await this.ingestBatch(
-        payload,
-        kiloUserId,
-        sessionId,
-        ingestVersion,
-        ingestedAt,
-        r2References,
-        expectedOrganizationId
-      );
-      // Hold authority through the local durable commit, not just the synchronous calls.
-      await this.ctx.storage.sync();
-      return result;
-    });
-    if (!result.accepted && r2References) {
-      await this.env.SESSION_INGEST_R2.delete(Object.values(r2References));
+    const publicationId = crypto.randomUUID();
+    const stageKey = `ingest/${kiloUserId}/${sessionId}/publication/${publicationId}`;
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ payload, ingestVersion, ingestedAt, r2References })
+    );
+    const manifestSha256 = Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString(
+      'hex'
+    );
+    if (!(await this.stageR2Object({ kiloUserId, sessionId, key: stageKey }, bytes))) {
+      return { accepted: false, reason: 'deleted', changes: [] };
     }
+
+    const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
+    const published = await db.transaction(async tx => {
+      if (!(await lockScopedUploadAccess(tx, kiloUserId, sessionId, expectedOrganizationId))) {
+        return false;
+      }
+      const manifest = {
+        publication_id: publicationId,
+        organization_id: expectedOrganizationId,
+        manifest_sha256: manifestSha256,
+      };
+      await tx
+        .insert(cli_session_ingest_publications)
+        .values({ session_id: sessionId, kilo_user_id: kiloUserId, ...manifest })
+        .onConflictDoUpdate({
+          target: [
+            cli_session_ingest_publications.session_id,
+            cli_session_ingest_publications.kilo_user_id,
+          ],
+          set: manifest,
+        });
+      return true;
+    });
+    // An acknowledged writer commit authorizes these exact prepared bytes. A failed or
+    // ambiguous commit cannot fall through to the live transcript.
+    const result = published
+      ? await this.ingestBatch(
+          payload,
+          kiloUserId,
+          sessionId,
+          ingestVersion,
+          ingestedAt,
+          r2References,
+          expectedOrganizationId
+        )
+      : { accepted: false, reason: 'scope_changed', changes: [] } satisfies IngestResult;
+
+    const cleanupKeys = [stageKey];
+    if (!result.accepted && r2References) {
+      const keys = Object.values(r2References);
+      const referenced = this.db
+        .select({ key: ingestItems.item_data_r2_key })
+        .from(ingestItems)
+        .where(inArray(ingestItems.item_data_r2_key, keys))
+        .all();
+      const live = new Set(referenced.map(row => row.key));
+      for (const key of keys) if (!live.has(key)) cleanupKeys.push(key);
+    }
+    this.ctx.waitUntil(
+      this.env.SESSION_INGEST_R2.delete(cleanupKeys).catch(error => {
+        console.error('Failed to clean up a scoped ingest stage', { errorClass: errorClass(error) });
+      })
+    );
     return result;
   }
 
@@ -800,12 +844,6 @@ export class SessionIngestDO extends DurableObject<Env> {
     // storing rows must not leave their contributions missing from the total: a retried batch
     // replaces identical rows, so it moves nothing, and a total that exists is never re-seeded.
     this.ctx.storage.transactionSync(() => {
-      if (expectedOrganizationId !== undefined) {
-        writeIngestMetaIfChanged(this.db, {
-          key: 'scopedUploadOrganizationId',
-          incomingValue: expectedOrganizationId ?? '',
-        });
-      }
       for (const item of payload) {
         const { item_id, item_type } = getItemIdentity(item);
 
@@ -1065,19 +1103,19 @@ export class SessionIngestDO extends DurableObject<Env> {
             .delete(ingestMeta)
             .where(inArray(ingestMeta.key, ['metricsEmitted', 'closeReason']))
             .run();
-          await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS);
+          await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS, expectedOrganizationId);
         } else {
           writeIngestMetaIfChanged(this.db, {
             key: 'closeReason',
             incomingValue: event.reason,
           });
-          await this.scheduleAlarm(Date.now() + POST_CLOSE_DRAIN_MS);
+          await this.scheduleAlarm(Date.now() + POST_CLOSE_DRAIN_MS, expectedOrganizationId);
         }
       }
       // Events without open/close (stragglers) don't touch the alarm.
     } else {
       // v0 (legacy): no open/close signals, rely on inactivity timeout.
-      await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS);
+      await this.scheduleAlarm(Date.now() + INACTIVITY_TIMEOUT_MS, expectedOrganizationId);
     }
 
     // Read before the write loop below persists incoming values: whether this session had ever
@@ -2045,9 +2083,9 @@ export class SessionIngestDO extends DurableObject<Env> {
       }
     }
 
-    const scopedOrganization = readIngestMetaValue(this.db, 'scopedUploadOrganizationId');
+    const metricsOrganizationId = readIngestMetaValue(this.db, 'metricsOrganizationId');
     const expectedOrganizationId =
-      scopedOrganization === null ? undefined : scopedOrganization || null;
+      metricsOrganizationId === null ? undefined : metricsOrganizationId || null;
 
     // Best-effort persist the per-session total cost to Postgres so the session
     // list can surface it. Runs before the O11Y RPC so an analytics failure cannot
@@ -2094,9 +2132,20 @@ export class SessionIngestDO extends DurableObject<Env> {
     return true;
   }
 
-  private async scheduleAlarm(metricsAlarmAt?: number): Promise<void> {
+  private async scheduleAlarm(
+    metricsAlarmAt?: number,
+    expectedOrganizationId?: string | null
+  ): Promise<void> {
     if (metricsAlarmAt !== undefined) {
       writeIngestMetaNumber(this.db, 'metricsAlarmAt', metricsAlarmAt);
+      if (expectedOrganizationId === undefined) {
+        this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'metricsOrganizationId')).run();
+      } else {
+        writeIngestMetaIfChanged(this.db, {
+          key: 'metricsOrganizationId',
+          incomingValue: expectedOrganizationId ?? '',
+        });
+      }
     }
     const dueAt = metricsAlarmAt ?? readIngestMetaNumber(this.db, 'metricsAlarmAt');
     if (dueAt === null) await this.ctx.storage.deleteAlarm();
@@ -2166,7 +2215,10 @@ export class SessionIngestDO extends DurableObject<Env> {
       metricsAlarmAt !== null &&
       readIngestMetaValue(this.db, 'metricsAlarmAt') === metricsAlarmAt
     ) {
-      this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'metricsAlarmAt')).run();
+      this.db
+        .delete(ingestMeta)
+        .where(inArray(ingestMeta.key, ['metricsAlarmAt', 'metricsOrganizationId']))
+        .run();
     }
     await this.scheduleAlarm();
   }

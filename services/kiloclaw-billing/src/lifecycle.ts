@@ -1067,7 +1067,11 @@ async function requestKiloClaw<T>(
     if (result.kind !== 'token') throw new Error(`KiloClaw token unavailable: ${result.reason}`);
     headers.set('authorization', `Bearer ${result.token}`);
   } else {
-    const internalApiSecret = await readKiloclawBillingSecret(env, 'INTERNAL_API_SECRET', context.ctx);
+    const internalApiSecret = await readKiloclawBillingSecret(
+      env,
+      'INTERNAL_API_SECRET',
+      context.ctx
+    );
     if (!internalApiSecret) throw new Error('INTERNAL_API_SECRET is not configured');
     headers.set('x-internal-api-key', internalApiSecret);
     headers.set('x-kilo-caller', 'kiloclaw-billing');

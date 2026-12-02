@@ -18,7 +18,10 @@ export async function deliverInboundEmail(
     if (result.kind !== 'token') throw new Error(`KiloClaw token unavailable: ${result.reason}`);
     headers.set('authorization', `Bearer ${result.token}`);
   } else {
-    headers.set('x-internal-api-key', await readKiloclawInboundEmailSecret(env, 'INTERNAL_API_SECRET', ctx));
+    headers.set(
+      'x-internal-api-key',
+      await readKiloclawInboundEmailSecret(env, 'INTERNAL_API_SECRET', ctx)
+    );
     headers.set('x-kilo-caller', 'kiloclaw-inbound-email');
   }
   const response = await env.KILOCLAW.fetch(

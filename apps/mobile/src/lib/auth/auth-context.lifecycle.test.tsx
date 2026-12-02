@@ -47,6 +47,7 @@ const identityWire = vi.hoisted(() =>
 );
 vi.mock('expo/fetch', () => ({ fetch: identityWire }));
 const retirement = vi.hoisted(() => ({ discovery: vi.fn(), clearWidget: vi.fn() }));
+vi.mock('@/lib/glanceable/delivery-registration', () => ({}));
 vi.mock('@/lib/glanceable/legacy-widget-cleanup', () => ({
   detachLegacyWidgetCredential: retirement.clearWidget,
 }));
@@ -4243,6 +4244,41 @@ describe('guided same-account reconnect', () => {
       '/api/trpc/user.getMe',
     ]);
   });
+
+  it.each([true, false])(
+    'only closes a permissionless Expo cleanup if no server registration exists (%s)',
+    async hasRegistration => {
+      const storage = fixtureReconnect();
+      fixtureIdentity(incumbentUserId);
+      retirement.discovery.mockResolvedValueOnce({ kind: 'none' });
+      const wire = identityWire.getMockImplementation();
+      identityWire.mockImplementation(async (input, init) => {
+        if (new URL(input).pathname === '/api/trpc/user.getMyPushTokens') {
+          await Promise.resolve();
+          return Response.json({
+            result: {
+              data: hasRegistration
+                ? [{ token: 'other-device-token', platform: 'ios', locale: null, appVersion: null }]
+                : [],
+            },
+          });
+        }
+        const response = await wire?.(input, init);
+        if (response === undefined) {
+          throw new Error('Missing response fixture');
+        }
+        return response;
+      });
+      mockUtsAuthorization(incumbentUserId);
+      const mounted = await mountAndGetContext();
+      onTestFinished(mounted.unmount);
+      await act(async () => {
+        await mounted.ctx.reconnectWithUts(new AbortController().signal);
+      });
+      expect(mounted.getCtx().utsUserId).toBe(incumbentUserId);
+      expect(storage.records.get(utsStorageKey)?.includes('"expo":null')).toBe(!hasRegistration);
+    }
+  );
 
   it('uses a recorded Expo registration without contacting the token service', async () => {
     const storage = fixtureReconnect();

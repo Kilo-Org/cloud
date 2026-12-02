@@ -29,6 +29,8 @@ export async function resumeDeliveryCleanup(owner: {
     ) {
       return;
     }
+    // Install the native delivery adapter even if the signed-in navigator has not mounted.
+    await import('@/lib/glanceable/delivery-registration');
     assertCurrent();
     unpause = pauseActivityUpserts(owner.epoch);
     await retireManagedDelivery({

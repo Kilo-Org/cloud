@@ -36,6 +36,13 @@ async function retireExpo(
     if (outcome.kind === 'lookup-failed') {
       return;
     }
+    if (outcome.kind === 'none') {
+      // Denied permission does not prove that this upgraded install never registered.
+      const registrations = await client.getMyPushTokens.query(undefined, { signal });
+      if (registrations.length > 0) {
+        return;
+      }
+    }
     const snapshot =
       outcome.kind === 'none'
         ? { expo: null }

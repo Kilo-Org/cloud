@@ -76,3 +76,16 @@ export function readCloudAgentErrorFields(error: unknown): CloudAgentErrorFields
   if (httpStatus !== undefined) fields.httpStatus = httpStatus;
   return fields;
 }
+
+export const WORKSPACE_STOP_RETRY_MESSAGE = 'Could not stop workspace preparation. Try Stop again.';
+
+export function workspaceStopRetryMessage(error: unknown): string | undefined {
+  if (
+    error instanceof Error &&
+    error.message === WORKSPACE_STOP_RETRY_MESSAGE &&
+    readCloudAgentErrorFields(error).code === 'CONFLICT'
+  ) {
+    return error.message;
+  }
+  return undefined;
+}

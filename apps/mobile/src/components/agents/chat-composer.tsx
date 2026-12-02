@@ -214,6 +214,7 @@ type ChatComposerProps = {
    */
   sendDisabledReason?: string | null;
   isStreaming?: boolean;
+  canRetryStop?: boolean;
   placeholder?: string;
   /** The toolbar's mode chip. Omit it where modes do not apply (Quick Chat). */
   modeControl?: ChatToolbarModeControl;
@@ -333,6 +334,7 @@ export function ChatComposer({
   sendDisabled = false,
   sendDisabledReason = null,
   isStreaming = false,
+  canRetryStop = false,
   placeholder = i18n.t('common.sendMessage'),
   modeControl,
   toolbarClassName,
@@ -1702,6 +1704,7 @@ export function ChatComposer({
           inputRef={inputRef}
           isSending={isSending}
           isStreaming={isStreaming}
+          canRetryStop={canRetryStop}
           maxInputHeight={inputMaxHeight}
           measureHeight={measureHeight}
           onAddAttachment={() => {

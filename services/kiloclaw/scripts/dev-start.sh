@@ -151,7 +151,7 @@ fi
 
 # Verify required CLIs are available before doing any work
 missing_cli=false
-for cli in vercel pnpm docker cloudflared stripe; do
+for cli in pnpm docker cloudflared stripe; do
   if ! command -v "$cli" &>/dev/null; then
     echo "ERROR: '$cli' CLI not found."
     missing_cli=true
@@ -160,7 +160,6 @@ done
 if [ "$missing_cli" = true ]; then
   echo ""
   echo "Install missing tools before running this script."
-  echo "  vercel:      npm i -g vercel"
   echo "  pnpm:        corepack enable && corepack prepare pnpm@${REQUIRED_PNPM_VERSION} --activate"
   echo "  docker:      https://docs.docker.com/get-docker/"
   if [ "$OS_TYPE" = "Darwin" ]; then
@@ -208,24 +207,12 @@ if [ ! -f "$KILOCLAW_DIR/.dev.vars" ]; then
   cp "$KILOCLAW_DIR/.dev.vars.example" "$KILOCLAW_DIR/.dev.vars"
 fi
 
-# ---------- Link & pull dev environment from Vercel ----------
+# ---------- Local environment ----------
 
-if [ ! -d "$MONOREPO_ROOT/.vercel" ] || [ ! -f "$MONOREPO_ROOT/.vercel/project.json" ]; then
-  echo "==> Vercel project not linked. Linking to kilocode-app..."
-  if ! (cd "$MONOREPO_ROOT" && vercel link --project=kilocode-app --scope=kilocode --yes); then
-    echo ""
-    echo "ERROR: 'vercel link' failed."
-    echo "You may need to log in first: vercel login"
-    exit 1
-  fi
-fi
-
-echo "==> Pulling development environment from Vercel..."
-if ! (cd "$MONOREPO_ROOT" && vercel env pull --environment=development "$APPS_WEB_DIR/.env.local" && vercel env pull --environment=development); then
+if [ ! -f "$APPS_WEB_DIR/.env.local" ]; then
   echo ""
-  echo "ERROR: 'vercel env pull' failed."
-  echo "Check your Vercel authentication: vercel login"
-  echo "Then retry this script."
+  echo "ERROR: .env.local not found."
+  echo "Set the needed values in $APPS_WEB_DIR/.env.local by hand."
   exit 1
 fi
 
@@ -245,10 +232,8 @@ fi
 ENV_LOCAL="$APPS_WEB_DIR/.env.local"
 if [ ! -f "$ENV_LOCAL" ]; then
   echo ""
-  echo "ERROR: .env.local not found after 'vercel env pull'."
-  echo "This usually means the Vercel project has no development environment variables."
-  echo "Check the kilocode-app project at https://vercel.com and ensure development"
-  echo "environment variables are configured."
+  echo "ERROR: .env.local not found."
+  echo "Set the needed values in $APPS_WEB_DIR/.env.local by hand."
   exit 1
 fi
 
@@ -346,7 +331,7 @@ if [ "$SYNC_WARNINGS" -gt 0 ]; then
   echo ""
   echo "    $SYNC_WARNINGS secret(s) missing from .env.local."
   echo "    The worker will start but auth will not work correctly."
-  echo "    Check that development environment variables are set in Vercel."
+  echo "    Check that the needed values are set in $APPS_WEB_DIR/.env.local."
   echo ""
 fi
 
@@ -380,16 +365,14 @@ if [ -z "$AGENT_KEY" ] || [ "$AGENT_KEY" = "..." ]; then
   echo "Set it in your config file or in .dev.vars directly."
   echo "  Config: ${XDG_CONFIG_HOME:-$HOME/.config}/kiloclaw/dev-start.conf"
   echo "  Direct: $KILOCLAW_DIR/.dev.vars"
-  echo "Get the dev version from 1Password (engineering vault)."
   exit 1
 fi
 
 GOOGLE_OAUTH_CLIENT_SECRET_VAL="$(grep '^GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET=' "$KILOCLAW_DIR/.dev.vars" | head -1 | sed 's/^[^=]*=//' | sed 's/^"//;s/"$//' || true)"
 if [ -z "$GOOGLE_OAUTH_CLIENT_SECRET_VAL" ] || [ "$GOOGLE_OAUTH_CLIENT_SECRET_VAL" = "..." ]; then
   echo "ERROR: GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET is not configured in .dev.vars."
-  echo "Set GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET in Vercel development env,"
-  echo "then rerun this script so it syncs into .env.local and .dev.vars."
-  echo "  Vercel source: $APPS_WEB_DIR/.env.local"
+  echo "Set GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET in $APPS_WEB_DIR/.env.local,"
+  echo "then rerun this script so it syncs into .dev.vars."
   echo "  Synced target: $KILOCLAW_DIR/.dev.vars"
   exit 1
 fi
@@ -397,9 +380,8 @@ fi
 GOOGLE_REFRESH_KEY_VAL="$(grep '^GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY=' "$KILOCLAW_DIR/.dev.vars" | head -1 | sed 's/^[^=]*=//' | sed 's/^"//;s/"$//' || true)"
 if [ -z "$GOOGLE_REFRESH_KEY_VAL" ] || [ "$GOOGLE_REFRESH_KEY_VAL" = "..." ]; then
   echo "ERROR: GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY is not configured in .dev.vars."
-  echo "Set GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY in Vercel development env,"
-  echo "then rerun this script so it syncs into .env.local and .dev.vars."
-  echo "  Vercel source: $APPS_WEB_DIR/.env.local"
+  echo "Set GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY in $APPS_WEB_DIR/.env.local,"
+  echo "then rerun this script so it syncs into .dev.vars."
   echo "  Synced target: $KILOCLAW_DIR/.dev.vars"
   exit 1
 fi

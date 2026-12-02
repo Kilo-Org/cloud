@@ -1769,6 +1769,22 @@ describe('Bouncer Watch credentials', () => {
   });
 });
 
+describe('the shipped kilo-mcp policy', () => {
+  it('grants exactly the broker exchange in production: no secret, no dynamic grant, no staging', () => {
+    expect(policyFor('production', 'kilo-mcp')).toEqual({
+      workload: 'kilo-mcp',
+      environments: ['production'],
+      identity: { kind: 'worker-binding' },
+      secrets: [],
+      audiences: ['uts'],
+      scopes: ['uts:token-exchange'],
+      dynamic: [],
+      environmentGrants: {},
+    });
+    expect(policyFor('staging', 'kilo-mcp')).toBeNull();
+  });
+});
+
 describe('UTS account grants of the shipped web policy (D151)', () => {
   const ACCOUNT_SCOPES = [STS_UTS_ACCOUNTS_IMPORT.scope, STS_UTS_ACCOUNTS_READ.scope];
   const WEB_PREVIEW = { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' } as const;

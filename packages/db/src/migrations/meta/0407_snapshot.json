@@ -1,5 +1,5 @@
 {
-  "id": "f31a242f-1e67-4c49-8425-d8d11d09b70e",
+  "id": "f93a4695-4fab-4bd4-9139-cd1a0917e6ce",
   "prevId": "bb4ac91c-1019-4756-95ca-9d354ea46de8",
   "version": "7",
   "dialect": "postgresql",
@@ -2870,12 +2870,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "uts_session_id": {
-          "name": "uts_session_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         },
         "web_session_pepper": {
           "name": "web_session_pepper",
@@ -25736,6 +25730,144 @@
       "name": "microdollar_usage_metadata",
       "schema": "",
       "columns": {
+        "fresh_pick_mode": {
+          "name": "fresh_pick_mode",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "routing_mode_setting": {
+          "name": "routing_mode_setting",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "routing_mode_source": {
+          "name": "routing_mode_source",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "routing_mode_override": {
+          "name": "routing_mode_override",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "fresh_pick_model_id": {
+          "name": "fresh_pick_model_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "fresh_pick_variant_id": {
+          "name": "fresh_pick_variant_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "routing_candidates": {
+          "name": "routing_candidates",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "routing_candidate_count": {
+          "name": "routing_candidate_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "task_type": {
+          "name": "task_type",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "subtask_type": {
+          "name": "subtask_type",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "context_complexity": {
+          "name": "context_complexity",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reasoning_complexity": {
+          "name": "reasoning_complexity",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "risk_level": {
+          "name": "risk_level",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "execution_mode": {
+          "name": "execution_mode",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "routing_outcome": {
+          "name": "routing_outcome",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "classification_source": {
+          "name": "classification_source",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "switch_reason": {
+          "name": "switch_reason",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "model_switched": {
+          "name": "model_switched",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "requires_tools": {
+          "name": "requires_tools",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "picked_model_id": {
+          "name": "picked_model_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "picked_variant_id": {
+          "name": "picked_variant_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "routing_table_version_id": {
+          "name": "routing_table_version_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "parent_session_id": {
+          "name": "parent_session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "id": {
           "name": "id",
           "type": "uuid",
@@ -32353,6 +32485,129 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.routing_model": {
+      "name": "routing_model",
+      "schema": "",
+      "columns": {
+        "routing_model_id": {
+          "name": "routing_model_id",
+          "type": "serial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "routing_model": {
+          "name": "routing_model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "UQ_routing_model": {
+          "name": "UQ_routing_model",
+          "columns": [
+            {
+              "expression": "routing_model",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.routing_table_version": {
+      "name": "routing_table_version",
+      "schema": "",
+      "columns": {
+        "routing_table_version_id": {
+          "name": "routing_table_version_id",
+          "type": "serial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "routing_table_version": {
+          "name": "routing_table_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "UQ_routing_table_version": {
+          "name": "UQ_routing_table_version",
+          "columns": [
+            {
+              "expression": "routing_table_version",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.routing_variant": {
+      "name": "routing_variant",
+      "schema": "",
+      "columns": {
+        "routing_variant_id": {
+          "name": "routing_variant_id",
+          "type": "serial",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "routing_variant": {
+          "name": "routing_variant",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "UQ_routing_variant": {
+          "name": "UQ_routing_variant",
+          "columns": [
+            {
+              "expression": "routing_variant",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
           "concurrently": false,
           "method": "btree",
           "with": {}

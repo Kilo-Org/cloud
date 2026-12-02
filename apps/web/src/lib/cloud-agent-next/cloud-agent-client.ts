@@ -85,7 +85,10 @@ import {
   type EnvironmentBuildStatus,
 } from '@cloud-agent-shared/environment-build-status';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
-import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentErrorFields,
+  workspaceStopRetryMessage,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
 export type { SendMessagePayload } from './types.js';
 
@@ -603,6 +606,14 @@ export function rethrowCloudAgentError(error: unknown): never {
   throw error;
 }
 
+export function rethrowCloudAgentInterruptError(error: unknown): never {
+  const message = workspaceStopRetryMessage(error);
+  if (message !== undefined) {
+    throw new TRPCError({ code: 'CONFLICT', message, cause: error });
+  }
+  throw error;
+}
+
 /**
  * Check if an error indicates insufficient credits (402 Payment Required).
  */
@@ -991,13 +1002,15 @@ export class CloudAgentNextClient {
       return result;
     } catch (error) {
       console.error(`Error interrupting session ${sessionId}:`, error);
-      captureException(error, {
-        tags: {
-          source: 'cloud-agent-next-client',
-          endpoint: 'interruptSession',
-        },
-        extra: { sessionId },
-      });
+      if (workspaceStopRetryMessage(error) === undefined) {
+        captureException(error, {
+          tags: {
+            source: 'cloud-agent-next-client',
+            endpoint: 'interruptSession',
+          },
+          extra: { sessionId },
+        });
+      }
       throw error;
     }
   }

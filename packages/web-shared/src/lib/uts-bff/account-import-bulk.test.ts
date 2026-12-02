@@ -796,11 +796,11 @@ it('refuses two subjects that claim each other or a plus/dotted alias', async ()
     ]);
     await db
       .update(kilocode_users)
-      .set({ google_user_email: 'cross.name@gmail.com' })
+      .set({ google_user_email: 'cross.name@gmail.com', normalized_email: 'crossname@gmail.com' })
       .where(eq(kilocode_users.id, ids[0]));
     await db
       .update(kilocode_users)
-      .set({ google_user_email: 'crossname@gmail.com' })
+      .set({ google_user_email: 'crossname@gmail.com', normalized_email: 'crossname@gmail.com' })
       .where(eq(kilocode_users.id, ids[1]));
     await db
       .update(user_auth_provider)
@@ -819,11 +819,11 @@ it('refuses two subjects that claim each other or a plus/dotted alias', async ()
 
     await db
       .update(kilocode_users)
-      .set({ google_user_email: 'alias.base@gmail.com' })
+      .set({ google_user_email: 'alias.base@gmail.com', normalized_email: 'aliasbase@gmail.com' })
       .where(eq(kilocode_users.id, ids[0]));
     await db
       .update(kilocode_users)
-      .set({ google_user_email: 'aliasbase@gmail.com' })
+      .set({ google_user_email: 'aliasbase@gmail.com', normalized_email: 'aliasbase@gmail.com' })
       .where(eq(kilocode_users.id, ids[1]));
     await db
       .update(user_auth_provider)

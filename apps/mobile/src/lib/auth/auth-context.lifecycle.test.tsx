@@ -51,9 +51,6 @@ vi.mock('@/lib/notifications', () => ({ getDevicePushTokenOutcome: pushTokenLook
 vi.mock('expo-router', () => ({
   Stack: Object.assign(() => createElement('ManagedNavigator'), { Screen: () => null }),
 }));
-vi.mock('@/components/agents/user-web-connection-provider', () => ({
-  UserWebConnectionProvider: () => createElement('LegacyNavigator'),
-}));
 vi.mock('@/components/app-screen-layout', () => ({ appScreenLayout: vi.fn() }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: vi.fn() }));
 vi.mock('@/components/ui/button', () => ({ Button: vi.fn() }));
@@ -639,7 +636,7 @@ async function mountAndGetContext(
         mod.AuthProvider,
         null,
         createElement(Consumer),
-        shell ? createElement(shell.MobileSessionShell, { children: null }) : null
+        shell ? createElement(shell.MobileSessionShell, null, null) : null
       )
     );
     await Promise.resolve();

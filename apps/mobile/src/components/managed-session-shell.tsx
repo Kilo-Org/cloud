@@ -39,10 +39,12 @@ function managedScreenLayout(props: ScreenLayoutProps) {
     case 'consent':
     case 'consent-details':
     case 'legal/[document]':
-    case 'native-remote':
+    case 'native-remote': {
       return appScreenLayout(props);
-    default:
+    }
+    default: {
       return appScreenLayout({ ...props, children: <ManagedAccount /> });
+    }
   }
 }
 

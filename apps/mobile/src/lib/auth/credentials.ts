@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- refresh refusal, rotation and legacy persistence share one credential owner */
 import * as SecureStore from 'expo-secure-store';
 
 import { API_BASE_URL } from '@/lib/config';
@@ -14,8 +15,8 @@ import {
 } from '@/lib/auth/secure-store-read';
 import { deleteStoredValue, writeStoredValue } from '@/lib/auth/secure-store-value';
 import {
-  hasReconnectLegacyOwner,
   getActiveToken,
+  hasReconnectLegacyOwner,
   isSignOutTeardownActive,
   setActiveToken,
 } from '@/lib/auth/token-owner';

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- refresh ownership and refusal cases share the widget transport fixture */
 /**
  * The Home widget refresh credential is renewed whenever a glanceable snapshot
  * publishes. A credential the server refuses must stop that loop for the rest

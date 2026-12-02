@@ -132,9 +132,11 @@ import { beginAuthenticatedOwner, markRestoredAuthenticatedOwner } from '@/lib/c
 const rawPreloadedAuthToken = MOBILE_USES_UTS
   ? Promise.resolve(null)
   : readStoredValue(AUTH_TOKEN_KEY);
-export const preloadedAuthToken = rawPreloadedAuthToken.then(async token =>
-  token && (await getRetiredLegacyRecordKey()) !== null ? null : token
-);
+async function preloadAllowedLegacyToken(): Promise<string | null> {
+  const token = await rawPreloadedAuthToken;
+  return token && (await getRetiredLegacyRecordKey()) !== null ? null : token;
+}
+export const preloadedAuthToken = preloadAllowedLegacyToken();
 const preloadedRefreshToken = MOBILE_USES_UTS
   ? Promise.resolve(null)
   : readStoredValue(REFRESH_TOKEN_KEY);

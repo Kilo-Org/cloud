@@ -71,7 +71,11 @@ async function serve(
   signal.throwIfAborted();
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
 
-  return lookupResponse(await deps.lookup(body.data.hash, target));
+  const result = await deps.lookup(body.data.hash, target);
+  if (result.status === 'found' && result.record.expiresAt <= Math.floor(Date.now() / 1000)) {
+    return lookupResponse({ status: 'not_found' });
+  }
+  return lookupResponse(result);
 }
 
 function lookupResponse(result: UtsPatLookupResult): Response {

@@ -18,6 +18,7 @@ import {
   UTS_TOKEN_EXCHANGE_ACTOR,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   type UtsEnvironment,
+  type UtsPatLookupResult,
 } from '@kilocode/uts-contracts';
 import { JWKS_JITTER, JWKS_RETRY_MS, type JwksSource } from '@kilocode/verify';
 import { SignJWT, exportJWK, generateKeyPair, type JWK } from 'jose';
@@ -351,6 +352,41 @@ describe('the PAT lookup HTTP boundary', () => {
       expect(await (await find(hash)).json()).toEqual({ status: 'not_found' });
     }
   );
+
+  it('answers not_found when a PAT expires between the query and the response', async () => {
+    const token = await stsToken('web', UTS_PAT_LOOKUP_SCOPE, { environment: 'production' });
+    const expiresAt = Math.floor(Date.now() / 1000) + 30;
+    const started = Promise.withResolvers<void>();
+    const query = Promise.withResolvers<UtsPatLookupResult>();
+    const reply = handlePatLookup(request(token), {
+      ...productionLookup(),
+      lookup: () => {
+        started.resolve();
+        return query.promise;
+      },
+    });
+    await started.promise;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(expiresAt * 1000);
+    try {
+      query.resolve({
+        status: 'found',
+        record: {
+          patId: crypto.randomUUID(),
+          subject: 'oauth/test-subject',
+          audience: KILO_API_AUDIENCE,
+          scope: KILO_API_PROFILE_READ_SCOPE,
+          org: null,
+          expiresAt,
+        },
+      });
+      const response = await reply;
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.text()).toBe('{"status":"not_found"}');
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   it('rejects missing or invalid STS credentials, an unrelated scope and a look-alike workload', async () => {
     const lookup = vi.fn(async () => ({ status: 'not_found' as const }));

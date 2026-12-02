@@ -266,7 +266,13 @@ export async function verifyLiveTicket(
   if (expected.sid === undefined) {
     return verifyTicket(token, env, expected.aud, ctx);
   }
-  const redeemed = await redeemLiveTicket(env, token, expected.aud, expected.role, expected.sessionID);
+  const redeemed = await redeemLiveTicket(
+    env,
+    token,
+    expected.aud,
+    expected.role,
+    expected.sessionID
+  );
   if (!redeemed.ok || !sameTicket(expected, redeemed.ticket)) return undefined;
   const denied = await authorizeUtsAccount(env, redeemed.ticket);
   return denied ? undefined : redeemed.ticket;
@@ -309,7 +315,8 @@ export async function verifyTicket(
   }
   const ticket = parsed.data;
   if (type === LEGACY_TICKET_TYPE && ticket.sid === undefined && acceptance.legacy) return ticket;
-  if (source === 'command' && type === COMMAND_HANDOFF_TYPE && ticket.sid === undefined) return ticket;
+  if (source === 'command' && type === COMMAND_HANDOFF_TYPE && ticket.sid === undefined)
+    return ticket;
   if (
     source === 'upgrade' &&
     type === SOCKET_HANDOFF_TYPE &&

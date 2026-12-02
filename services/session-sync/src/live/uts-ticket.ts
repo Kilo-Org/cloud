@@ -78,7 +78,12 @@ export async function redeemUtsTicket(
   if (binding === undefined) return { ok: false, retryable: false };
   let result: { status: string; redemption?: unknown };
   try {
-    result = await binding.redeem(ticket, SESSION_SYNC_LIVE_AUDIENCE, SESSION_SYNC_LIVE_PURPOSE, resource);
+    result = await binding.redeem(
+      ticket,
+      SESSION_SYNC_LIVE_AUDIENCE,
+      SESSION_SYNC_LIVE_PURPOSE,
+      resource
+    );
   } catch {
     return { ok: false, retryable: true };
   }

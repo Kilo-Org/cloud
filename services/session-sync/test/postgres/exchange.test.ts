@@ -318,7 +318,9 @@ describe('UTS token exchange against the account database', () => {
     const data = new Request('https://session-sync.test/v1/sessions', {
       headers: { authorization: `Bearer ${token}` },
     });
-    await expect(authorize(data, { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts' })).resolves.toEqual({
+    await expect(
+      authorize(data, { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts' })
+    ).resolves.toEqual({
       userID: user.id,
       tenant: { type: 'user', id: user.id },
     });

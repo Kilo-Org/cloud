@@ -503,7 +503,13 @@ export class SessionPresenceDO extends DurableObject<Env> {
   }
 
   async command(input: { ticket: string; command: unknown }): Promise<Response> {
-    const ticket = await verifyTicket(input.ticket, this.env, 'session-presence', this.ctx, 'command');
+    const ticket = await verifyTicket(
+      input.ticket,
+      this.env,
+      'session-presence',
+      this.ctx,
+      'command'
+    );
     if (
       !ticket ||
       ticket.role !== 'controller' ||

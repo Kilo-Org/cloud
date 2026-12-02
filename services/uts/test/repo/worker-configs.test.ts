@@ -184,11 +184,14 @@ describe('Session Sync TicketRedeemer bindings', () => {
   it('limits the entrypoint to the reviewed production and local blocks', () => {
     expect(
       workerConfigProblems([
-        consumer({
-          name: 'session-sync',
-          services: [binding],
-          env: { local: { name: 'session-sync-local', services: [local] } },
-        }, path),
+        consumer(
+          {
+            name: 'session-sync',
+            services: [binding],
+            env: { local: { name: 'session-sync-local', services: [local] } },
+          },
+          path
+        ),
       ])
     ).toEqual([]);
     expect(

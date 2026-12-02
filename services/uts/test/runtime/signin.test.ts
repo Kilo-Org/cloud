@@ -1167,15 +1167,14 @@ describe('one-time tickets', () => {
     });
     const resource = 'urn:kilo:service:session-sync-live';
     const marker = await sessionSyncRelayResource('viewer', 'ses_東京');
-    for (const fields of [
-      { resource_id: 'presence' },
-      { resource_id: 'notifications:runner' },
-      { resource_id: 'relay:viewer:short' },
-      { resource_id: marker, purpose: 'terminal' },
+    for (const [resource_id, purpose] of [
+      ['presence', 'stream'],
+      ['notifications:runner', 'stream'],
+      ['relay:viewer:short', 'stream'],
+      [marker, 'terminal'],
     ]) {
-      expect(
-        await errorOf(await handleTicketIssue(await issueRequest({ resource, ...fields }), store.deps))
-      ).toBe('invalid_request');
+      const request = await issueRequest({ resource, resource_id, purpose });
+      expect(await errorOf(await handleTicketIssue(request, store.deps))).toBe('invalid_request');
     }
     expect(store.calls).toEqual([]);
     const response = await handleTicketIssue(
@@ -1340,7 +1339,13 @@ describe('one-time tickets', () => {
     expect(store.calls).toEqual([
       {
         method: 'redeem',
-        input: ['production', expect.any(Uint8Array), 'session-sync-live', 'stream', 'presence:viewer'],
+        input: [
+          'production',
+          expect.any(Uint8Array),
+          'session-sync-live',
+          'stream',
+          'presence:viewer',
+        ],
       },
     ]);
   });

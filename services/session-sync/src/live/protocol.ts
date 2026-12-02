@@ -1,7 +1,7 @@
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 
 import type { Env } from '../env';
-import type { LiveRole, LiveTicket } from './ticket';
+import type { LiveTicket } from './ticket';
 
 export const LIVE_LIMITS = {
   messageBytes: 65_536,

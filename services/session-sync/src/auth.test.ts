@@ -485,7 +485,9 @@ describe('authorize with a UTS access token', () => {
   });
 
   it('keeps direct UTS admission off until explicitly enabled', async () => {
-    expect(await errorCode(await utsAuthorize({}, { UTS_SESSION_SYNC_ENABLED: undefined }))).toEqual({
+    expect(
+      await errorCode(await utsAuthorize({}, { UTS_SESSION_SYNC_ENABLED: undefined }))
+    ).toEqual({
       status: 401,
       code: 'invalid_grant',
     });

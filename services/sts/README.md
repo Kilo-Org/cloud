@@ -672,14 +672,16 @@ for production and its custom staging target. Only production holds `uts-feed:re
 
 `web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle
 (`packages/web-shared/src/lib/sts-secret-reader.ts`), from
-`/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The grant
-applies to each project's production and custom staging targets.
+`/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The runtime
+reader enrolls it on each project's exact production target only; the custom staging target keeps
+its environment values.
 
 `web` and `ai-gateway` also hold the four database URLs (decision D67): `POSTGRES_URL`, the
 primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,
 `POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read replicas of
 `packages/web-shared/src/lib/read-replicas.ts` that `packages/web-shared/src/lib/drizzle.ts`
-connects with. Production and each project's custom staging target grant them for reads. A
+connects with. Production grants them for reads; the runtime reader enrolls them on the exact
+production target only, and staging keeps its environment values. A
 granted name that comes back `missing` is a configuration error for the
 reader to report: a missing EU replica never routes EU reads to the primary. No other workload
 holds them: Workers reach the database through their Hyperdrive bindings.

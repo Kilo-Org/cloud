@@ -36,7 +36,7 @@ function installFor(
   const saved = process.env;
   process.env = { ...saved, ...target };
   try {
-    installStsSecretRead(productionNames, { customStagingNames });
+    installStsSecretRead(productionNames);
   } finally {
     process.env = saved;
   }
@@ -77,8 +77,12 @@ it('fails an STS read without the environment value when the transport read reje
   await expect(readInternalApiSecret()).rejects.toBe(error);
 });
 
-it('enrolls nothing, not even the internal API secret, on a plain preview target', async () => {
-  installFor(PREVIEW_TARGET, ['MISTRAL_API_KEY'], ['UTS_BROWSER_COHORT_KEY']);
+it.each([
+  ['a plain preview target', PREVIEW_TARGET],
+  ['the staging custom target', STAGING_TARGET],
+  ['no deployment labels', {}],
+])('enrolls nothing, not even the internal API secret, on %s', async (_label, target) => {
+  installFor(target, ['MISTRAL_API_KEY']);
 
   for (const name of ['INTERNAL_API_SECRET', 'MISTRAL_API_KEY', 'UTS_BROWSER_COHORT_KEY']) {
     expect(serverSecretFromSts(name)).toBe(false);
@@ -92,6 +96,10 @@ it('enrolls additional names only on the production target, leaving all other re
   await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
   expect(mockReadSts).not.toHaveBeenCalled();
 
+  installFor(STAGING_TARGET, ['MISTRAL_API_KEY']);
+  await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
+  expect(mockReadSts).not.toHaveBeenCalled();
+
   installFor(PRODUCTION_TARGET, ['MISTRAL_API_KEY']);
   await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe(DELIVERED);
   expect(mockReadSts).toHaveBeenCalledWith('MISTRAL_API_KEY');
@@ -101,22 +109,6 @@ it('enrolls additional names only on the production target, leaving all other re
   installFor(PRODUCTION_TARGET);
   await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
   expect(mockReadSts).toHaveBeenCalledTimes(1);
-});
-
-it('enrolls custom-staging names only on the exact staging custom environment', async () => {
-  installFor(STAGING_TARGET, ['MISTRAL_API_KEY'], ['UTS_BROWSER_COHORT_KEY']);
-  await expect(readServerSecret('UTS_BROWSER_COHORT_KEY', 'env-key')).resolves.toBe(DELIVERED);
-  expect(mockReadSts).toHaveBeenCalledWith('UTS_BROWSER_COHORT_KEY');
-  await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe('env-key');
-
-  installFor(PREVIEW_TARGET, ['MISTRAL_API_KEY'], ['UTS_BROWSER_COHORT_KEY']);
-  await expect(readServerSecret('UTS_BROWSER_COHORT_KEY', 'env-key')).resolves.toBe('env-key');
-  expect(mockReadSts).toHaveBeenCalledTimes(1);
-
-  installFor(PRODUCTION_TARGET, ['MISTRAL_API_KEY'], ['UTS_BROWSER_COHORT_KEY']);
-  await expect(readServerSecret('UTS_BROWSER_COHORT_KEY', 'env-key')).resolves.toBe('env-key');
-  await expect(readServerSecret('MISTRAL_API_KEY', 'env-key')).resolves.toBe(DELIVERED);
-  expect(mockReadSts).toHaveBeenCalledTimes(2);
 });
 
 describe('lazyStsSecretReader', () => {

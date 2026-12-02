@@ -243,6 +243,7 @@ describe('createStsSecretReader', () => {
 describe('installStsSecretRead', () => {
   it.each([
     ['a plain preview target', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
+    ['the staging custom target', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }],
     ['no deployment labels', {}],
   ])('constructs nothing and calls nothing on %s', async (_label, labels) => {
     setRuntime(labels);
@@ -329,16 +330,6 @@ describe('installStsSecretRead', () => {
     await expect(
       readServerSecret('POSTGRES_REPLICA_US_URL', 'postgres://legacy.example.test/db')
     ).rejects.toMatchObject({ reason: 'missing' });
-  });
-
-  it('refuses a staging deployment whose STS_URL is production without any request', async () => {
-    setRuntime({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' });
-    installStsSecretRead();
-    await expect(readInternalApiSecret()).rejects.toThrow(
-      'STS_URL is not the STS issuer of this deployment environment'
-    );
-    expect(vercelIdentity).not.toHaveBeenCalled();
-    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it.each([

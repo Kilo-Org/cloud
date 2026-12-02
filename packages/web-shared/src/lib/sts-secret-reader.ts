@@ -83,18 +83,14 @@ export function createStsSecretRead(options: {
 
 /**
  * Installs the read for the app's runtime names; called once from the Node instrumentation,
- * which Next.js awaits before route handlers. Installing loads nothing. The exact production
- * target enrolls the internal API secret and the app's production names; the staging custom
- * environment (`VERCEL_ENV=preview`, `VERCEL_TARGET_ENV=staging`) enrolls the internal API secret
- * and its staging names. No other preview or development target has an STS grant, so it enrolls
- * nothing and reads its environment.
+ * which Next.js awaits before route handlers. Installing loads nothing. Only the exact production
+ * target enrolls names: the internal API secret and the app's production names. The custom staging
+ * environment and every other preview or development target keep their environment values; no
+ * staging STS reader has been proven.
  */
 export function installStsSecretRead(
   productionNames: readonly string[] = [],
-  {
-    requireCompleteBundle = false,
-    customStagingNames = [],
-  }: { requireCompleteBundle?: boolean; customStagingNames?: readonly string[] } = {}
+  { requireCompleteBundle = false }: { requireCompleteBundle?: boolean } = {}
 ): void {
   // The build can collect route modules, but it has no function request identity.
   if (process.env.NEXT_PHASE === 'phase-production-build') return;
@@ -102,9 +98,6 @@ export function installStsSecretRead(
   if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
     names.add('INTERNAL_API_SECRET');
     for (const name of productionNames) names.add(name);
-  } else if (process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_TARGET_ENV === 'staging') {
-    names.add('INTERNAL_API_SECRET');
-    for (const name of customStagingNames) names.add(name);
   }
   installServerSecretRead(
     createStsSecretRead({

@@ -1,0 +1,77 @@
+import {
+  SESSION_INGEST_PRODUCTION_ORIGIN,
+  STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
+  STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+} from '@kilocode/sts-contracts';
+import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  createInternalServiceReceiver,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
+import { createMiddleware } from 'hono/factory';
+import type { Env } from './env';
+import { requestContext } from './request-context';
+
+const routes = {
+  active: {
+    label: 'active_sessions',
+    scope: STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
+    workloads: ['web'],
+    legacyHeader: 'X-Internal-Secret',
+  },
+  rename: {
+    label: 'rename_notify',
+    scope: STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,
+    workloads: ['web'],
+    legacyHeader: 'X-Internal-Secret',
+  },
+} satisfies Record<string, InternalRouteContract>;
+
+const serviceReceiver = createInternalServiceReceiver({
+  receiver: 'session-ingest',
+  audience: STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.audience,
+  routes: Object.values(routes),
+  authorizationHeader: INTERNAL_SERVICE_AUTHORIZATION_HEADER,
+  resourcePath: '/api',
+});
+
+function receiverEnv(env: Env) {
+  return {
+    INTERNAL_CREDENTIAL_ACCEPT: env.SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT,
+    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
+    STS_RESOURCE_ORIGIN:
+      env.STS_ENVIRONMENT === 'production' ? SESSION_INGEST_PRODUCTION_ORIGIN : undefined,
+  };
+}
+
+export const webRouteCredentialMetadataPath = serviceReceiver.metadataPath;
+
+export function webRouteCredentialMetadata(env: Env): Response | null {
+  return serviceReceiver.protectedResourceMetadata(receiverEnv(env));
+}
+
+function unsupportedServiceBearer(): Response {
+  return Response.json(
+    { success: false, error: 'Unauthorized' },
+    { status: 401, headers: { 'cache-control': 'no-store' } }
+  );
+}
+
+export function requireWebRouteCredential(route: keyof typeof routes, method: 'GET' | 'POST') {
+  return createMiddleware<{ Bindings: Env }>(async (c, next) => {
+    const hasServiceBearer = c.req.raw.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+    // Hono also dispatches HEAD to GET. The service scope is for the explicit method only.
+    if (hasServiceBearer && c.req.raw.method !== method) return unsupportedServiceBearer();
+    const ctx = requestContext(c);
+    const refusal = await serviceReceiver.admit(
+      c.req.raw,
+      receiverEnv(c.env),
+      routes[route],
+      // Always keep the downstream user check. A switched sender must not silently succeed
+      // with just its user assertion if the service receiver has not been switched yet.
+      async () => (hasServiceBearer ? unsupportedServiceBearer() : null),
+      { waitUntil: promise => ctx?.waitUntil(promise) }
+    );
+    return refusal ?? (await next());
+  });
+}

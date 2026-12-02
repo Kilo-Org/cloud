@@ -2,7 +2,10 @@ import { createAppAuth } from '@octokit/auth-app';
 import { Octokit } from '@octokit/rest';
 import { createHash } from 'node:crypto';
 import * as z from 'zod';
-import type { GitHubBrokerRejectionProvenance } from '@kilocode/worker-utils/github-authorization';
+import {
+  GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS,
+  type GitHubBrokerRejectionProvenance,
+} from '@kilocode/worker-utils/github-authorization';
 import { readGitTokenServiceSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
@@ -63,7 +66,6 @@ const CACHE_KEY_PREFIX = 'gh-token:';
 const MIN_TTL_SECONDS = 60;
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 const INSTALLATION_LOGIN_REFRESH_CACHE_KEY_PREFIX = 'gh-installation-login-refresh:v1:';
-const INSTALLATION_LOGIN_REFRESH_TTL_SECONDS = 15 * 60;
 
 const GitHubInstallationAccountSchema = z.object({
   account: z.object({
@@ -95,6 +97,13 @@ export class GitHubRepositoryPermissionsUnavailableError extends Error {
   constructor() {
     super('GitHub repository permissions are unavailable; retry the request');
     this.name = 'GitHubRepositoryPermissionsUnavailableError';
+  }
+}
+
+export class GitHubInstallationLoginRepairIncompleteError extends Error {
+  constructor() {
+    super('GitHub installation account login refresh did not complete');
+    this.name = 'GitHubInstallationLoginRepairIncompleteError';
   }
 }
 
@@ -215,18 +224,36 @@ export class GitHubTokenService {
     appType: GitHubAppType = 'standard',
     requestTimeoutMs?: number
   ): Promise<string | null> {
+    const cache = this.env.TOKEN_CACHE;
+    if (!cache)
+      return this.fetchInstallationAccountLogin(installationId, appType, requestTimeoutMs);
+
     const cooldownKey = `${INSTALLATION_LOGIN_REFRESH_CACHE_KEY_PREFIX}${appType}:${installationId}`;
-    if (this.env.TOKEN_CACHE) {
-      const cooldownMarker = await this.env.TOKEN_CACHE.get(cooldownKey);
-      if (cooldownMarker !== null) {
-        return null;
-      }
-      // Cool down failed attempts too, so repeated lookup misses cannot hammer GitHub.
-      await this.env.TOKEN_CACHE.put(cooldownKey, new Date().toISOString(), {
-        expirationTtl: INSTALLATION_LOGIN_REFRESH_TTL_SECONDS,
-      });
+    const attempt = await cache.get(cooldownKey);
+    if (attempt !== null) {
+      const login = await cache.get(`${cooldownKey}:result:${attempt}`);
+      if (login === null) throw new GitHubInstallationLoginRepairIncompleteError();
+      return login || null;
     }
 
+    const attemptId = crypto.randomUUID();
+    const expirationTtl = GITHUB_INSTALLATION_LOGIN_REPAIR_COOLDOWN_SECONDS;
+    await cache.put(cooldownKey, attemptId, { expirationTtl });
+    const login = await this.fetchInstallationAccountLogin(
+      installationId,
+      appType,
+      requestTimeoutMs
+    );
+    // KV allows one write per key per second. Tie the result to this attempt on a separate key.
+    await cache.put(`${cooldownKey}:result:${attemptId}`, login ?? '', { expirationTtl });
+    return login;
+  }
+
+  private async fetchInstallationAccountLogin(
+    installationId: string,
+    appType: GitHubAppType,
+    requestTimeoutMs?: number
+  ): Promise<string | null> {
     try {
       const numericId = this.validateInstallationId(installationId);
       const credentials = await this.getCredentials(appType);
@@ -235,34 +262,35 @@ export class GitHubTokenService {
         privateKey: credentials.privateKey,
       });
       const { token } = await auth({ type: 'app' });
-      const octokit = new Octokit({ auth: token });
-      const { data } = await octokit.apps.getInstallation({
-        installation_id: numericId,
-        ...(requestTimeoutMs === undefined
-          ? {}
-          : { request: { signal: AbortSignal.timeout(requestTimeoutMs) } }),
+      const silent = () => {};
+      const octokit = new Octokit({
+        auth: token,
+        log: { debug: silent, info: silent, warn: silent, error: silent },
       });
-      const parsed = GitHubInstallationAccountSchema.safeParse(data);
-      if (!parsed.success) {
-        console.warn(
-          JSON.stringify({
-            message: 'Invalid GitHub installation account metadata response',
-            appType,
-          })
-        );
-        return null;
-      }
-
-      return parsed.data.account.login;
+      const installation = await octokit.apps
+        .getInstallation({
+          installation_id: numericId,
+          ...(requestTimeoutMs === undefined
+            ? {}
+            : { request: { signal: AbortSignal.timeout(requestTimeoutMs) } }),
+        })
+        .catch((error: unknown) => {
+          if (GitHubTokenErrorSchema.pick({ status: true }).safeParse(error).data?.status === 404)
+            return null;
+          throw error;
+        });
+      return installation
+        ? GitHubInstallationAccountSchema.parse(installation.data).account.login
+        : null;
     } catch (error) {
       console.warn(
         JSON.stringify({
           message: 'Failed to refresh GitHub installation account login',
-          errorType: error instanceof Error ? error.name : 'UnknownError',
+          reason: error instanceof z.ZodError ? 'invalid_response' : 'request_failed',
           appType,
         })
       );
-      return null;
+      throw new GitHubInstallationLoginRepairIncompleteError();
     }
   }
 

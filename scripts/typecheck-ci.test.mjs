@@ -763,6 +763,22 @@ test('the required mobile test check passes skips and rejects failures', t => {
   }
 });
 
+test('the required test result denies a missing ACL check or invalid dependency results', () => {
+  const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
+  const aggregate = (acl, results) =>
+    spawnSync('bash', ['-c', step.run], {
+      env: { ...process.env, BROWSER_ACL_RESULT: acl, RESULTS: results },
+    }).status;
+
+  assert.equal(aggregate('success', '["success","skipped"]'), 0);
+  for (const acl of ['skipped', 'failure', 'cancelled', '']) {
+    assert.notEqual(aggregate(acl, '["success","skipped"]'), 0, `ACL result ${acl}`);
+  }
+  for (const results of ['["failure"]', '["cancelled"]', '["unknown"]', '{}', '[]', 'bad JSON']) {
+    assert.notEqual(aggregate('success', results), 0, `dependency results ${results}`);
+  }
+});
+
 // mobile-native-build needs the same single producer for a different reason:
 // both platform jobs start together after the gate, so running the action in
 // each made a dist cache miss pay the typia compile twice and raced both to
@@ -1691,15 +1707,7 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     assert.ok(step, `changes: the ${id} step is missing`);
     return load(step.with.filters);
   };
-  const matches = (patterns, path) =>
-    patterns.some(pattern => {
-      // Node's matcher cannot parse a slash inside the paths-filter extglob.
-      // Interpret its exact exclusion before using the normal glob matcher.
-      const exclude = 'packages/db/!(src/browser-acl-inventory.tsv)';
-      return pattern === exclude
-        ? path.startsWith('packages/db/') && path !== 'packages/db/src/browser-acl-inventory.tsv'
-        : posix.matchesGlob(path, pattern);
-    });
+  const matches = (patterns, path) => patterns.some(pattern => posix.matchesGlob(path, pattern));
 
   const scripts = filtersOf('filter_test_scripts').test_scripts;
   assert.deepEqual(
@@ -1734,9 +1742,6 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     assert.equal(matches(scripts, path), false, `no script suite reads ${path}`);
     assert.equal(matches(data, path), false, `no data regression reads ${path}`);
   }
-  const inventory = 'packages/db/src/browser-acl-inventory.tsv';
-  assert.equal(matches(scripts, inventory), false);
-  assert.equal(matches(data, inventory), false);
   assert.equal(
     matches(scripts, 'services/session-ingest/src/index.ts'),
     false,

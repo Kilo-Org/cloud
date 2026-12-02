@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../provider-secrets';
+import { readProviderSecret } from '../secrets';
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import { isValidImageTag } from '../lib/image-tag-validation';

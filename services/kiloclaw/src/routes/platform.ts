@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../provider-secrets';
+import { readProviderSecret } from '../secrets';
 /**
  * Platform API routes -- backend-to-backend only (x-internal-api-key).
  *

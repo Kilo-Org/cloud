@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../provider-secrets';
+import { readProviderSecret } from '../secrets';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { z } from 'zod';

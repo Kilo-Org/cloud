@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../../provider-secrets';
+import { readProviderSecret } from '../../secrets';
 import type { KiloClawEnv } from '../../types';
 import type { PersistedState } from '../../schemas/instance-config';
 import { decryptChannelTokens, EncryptionConfigurationError } from '../../utils/encryption';

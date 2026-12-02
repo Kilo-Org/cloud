@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../provider-secrets';
+import { readProviderSecret } from '../secrets';
 /**
  * KiloClawApp Durable Object
  *

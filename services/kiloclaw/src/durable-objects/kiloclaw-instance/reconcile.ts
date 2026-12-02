@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../../provider-secrets';
+import { readProviderSecret } from '../../secrets';
 import type { KiloClawEnv } from '../../types';
 import type { FlyClientConfig } from '../../fly/client';
 import type { FlyMachineConfig, FlyVolume } from '../../fly/types';

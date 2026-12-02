@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../provider-secrets';
+import { readProviderSecret } from '../secrets';
 import {
   ALL_SECRET_ENV_VARS,
   INTERNAL_SENSITIVE_ENV_VARS,

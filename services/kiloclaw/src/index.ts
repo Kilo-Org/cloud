@@ -1,4 +1,4 @@
-import { readProviderSecret } from './provider-secrets';
+import { readProviderSecret } from './secrets';
 /**
  * KiloClaw - Multi-tenant OpenClaw runtimes
  *
@@ -362,9 +362,13 @@ async function requireEnvVars(c: Context<AppEnv>, next: Next) {
 }
 
 async function requireControllerGoogleEnvVars(c: Context<AppEnv>, next: Next) {
-  const missing = await missingGoogleBrokerEnv(c.env);
-  if (missing.length > 0) {
-    console.error('[CONFIG] Controller Google route missing bindings:', missing.join(', '));
+  const missing = await missingGoogleBrokerEnv(c.env).catch(() => null);
+  if (missing === null || missing.length > 0) {
+    if (missing === null) {
+      console.error('[CONFIG] Controller Google route could not read broker credentials');
+    } else {
+      console.error('[CONFIG] Controller Google route missing bindings:', missing.join(', '));
+    }
     return c.json(
       { error: 'Configuration error' },
       { status: 503, headers: { 'Retry-After': '5' } }

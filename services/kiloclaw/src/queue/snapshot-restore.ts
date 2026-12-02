@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../provider-secrets';
+import { readProviderSecret } from '../secrets';
 /**
  * Queue consumer for snapshot restore orchestration.
  *

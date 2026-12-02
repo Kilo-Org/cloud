@@ -1,4 +1,4 @@
-import { readProviderSecret } from '../provider-secrets';
+import { readProviderSecret } from '../secrets';
 import type { KiloClawEnv } from '../types';
 import type { NorthflankClientConfig } from './client';
 import type { InstanceTierKey } from '@kilocode/kiloclaw-instance-tiers';

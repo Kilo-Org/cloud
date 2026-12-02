@@ -1,13 +1,16 @@
 import { createWorkerSecrets, type BundleBinding, type Secrets } from '@kilocode/secrets-client';
 import type { KiloClawEnv } from './types';
 
-type ProviderSecretName =
-  | 'AGENT_ENV_VARS_PRIVATE_KEY'
-  | 'FLY_API_TOKEN'
-  | 'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET'
-  | 'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY'
-  | 'NF_API_TOKEN'
-  | 'NF_EDGE_HEADER_VALUE';
+const BINDINGS = {
+  AGENT_ENV_VARS_PRIVATE_KEY: 'AGENT_ENV_VARS_PRIVATE_KEY',
+  FLY_API_TOKEN: 'FLY_API_TOKEN',
+  GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET: 'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
+  GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY: 'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY',
+  NF_API_TOKEN: 'NF_API_TOKEN',
+  NF_EDGE_HEADER_VALUE: 'NF_EDGE_HEADER_VALUE',
+} as const;
+
+type ProviderSecretName = keyof typeof BINDINGS;
 
 type ProviderSecretsEnv = Pick<KiloClawEnv, ProviderSecretName | 'PROVIDER_SECRETS_SOURCE' | 'STS'>;
 const clients = new WeakMap<BundleBinding, Secrets>();
@@ -18,7 +21,7 @@ export async function readProviderSecret(
 ): Promise<string | undefined> {
   switch (env.PROVIDER_SECRETS_SOURCE ?? 'legacy') {
     case 'legacy':
-      return env[name];
+      return env[BINDINGS[name]];
     case 'sts': {
       const binding = env.STS;
       if (!binding) throw new Error('Provider secrets require the STS binding');

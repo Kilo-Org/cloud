@@ -317,7 +317,8 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
       refusedLog(null, 401, 'no_route_scope');
       return unauthorized(c);
     }
-    const config = stsRouteConfig(c.env);
+    const env: Env & AdminCredentialEnv = c.env;
+    const config = stsRouteConfig(env);
     if ('error' in config) return misconfigured(config.error);
     if (family === 'caseAdmit' && config.environment !== 'production') {
       return misconfigured('case_admit_sts_environment');

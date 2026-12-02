@@ -315,6 +315,7 @@ export function oauthService(
                 if (env.UTS_WORK_SOURCES !== 'on') return undefined;
                 return {
                   store: workSources(binding.connectionString, ctx),
+                  securityEnabled: env.UTS_SECURITY_WORK_GRANTS === 'on',
                   resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
                   validateLink: workGrantLinkValidator(env.STS, config, ctx),
                 };

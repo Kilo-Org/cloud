@@ -326,6 +326,8 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     sub: account,
     sid: id,
     workflow_root: grant,
+    bot_purpose: 'slack-bot',
+    bot_provider: 'slack',
     target: workspace,
     scope: KILO_GATEWAY_INFERENCE_SCOPE,
     act: { sub: 'cloud-agent-next' },
@@ -346,6 +348,8 @@ it('registers one distinct bot workspace lease and rechecks the live consent on 
     sub: account,
     sid: id,
     workflow_root: grant,
+    bot_purpose: 'slack-bot',
+    bot_provider: 'slack',
     target: workspace,
     exp: now + 390,
   });

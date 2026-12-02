@@ -2,7 +2,10 @@ import { gitLabReviewProjectSelected } from '@/lib/agent-config/db/agent-configs
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { verifyGitHubInstallationRepository } from '@/lib/integrations/platforms/github/adapter';
-import { fetchGitLabProjectAccessLevel, GitLabAuthenticationError } from '@/lib/integrations/platforms/gitlab/adapter';
+import {
+  fetchGitLabProjectAccessLevel,
+  GitLabAuthenticationError,
+} from '@/lib/integrations/platforms/gitlab/adapter';
 import {
   buildGitLabPlatformRepositoryId,
   GitLabInstanceUrlError,
@@ -139,14 +142,24 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
             isNull(integrations.github_installation_id),
             isNull(integrations.github_disconnected_at),
             isNull(integrations.suspended_at),
-            notExists(db.select({ id: knownInstallation.id }).from(knownInstallation).where(and(
-              eq(knownInstallation.installation_id, integrations.platform_installation_id),
-              eq(knownInstallation.github_app_type, appType)
-            )))
+            notExists(
+              db
+                .select({ id: knownInstallation.id })
+                .from(knownInstallation)
+                .where(
+                  and(
+                    eq(knownInstallation.installation_id, integrations.platform_installation_id),
+                    eq(knownInstallation.github_app_type, appType)
+                  )
+                )
+            )
           )
         ),
         isNotNull(integrations.platform_installation_id),
-        or(eq(integrations.github_connection_role, 'workflow'), organizationWorkflowGitHubConnectionSql()),
+        or(
+          eq(integrations.github_connection_role, 'workflow'),
+          organizationWorkflowGitHubConnectionSql()
+        ),
         sql`${repositoryId} IS NOT NULL`,
         sql`(${mode} IS NULL OR ${mode} = 'all' OR (${mode} = 'selected' AND
           (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${repositoryId})))`,
@@ -163,15 +176,19 @@ async function activeFinding(input: WorkGrantLink): Promise<boolean> {
       )
     )
     .limit(1);
-  if (!match?.installationId || !parseSecurityAgentConfig(match.config).auto_analysis_enabled) return false;
+  if (!match?.installationId || !parseSecurityAgentConfig(match.config).auto_analysis_enabled)
+    return false;
   const id = z.number().int().positive().safeParse(match.repositoryId);
-  return id.success && await verifyGitHubInstallationRepository({
-    installationId: match.installationId,
-    integrationId: match.integrationId,
-    appType: match.appType,
-    repositoryId: id.data,
-    repositoryFullName: match.repositoryFullName,
-  });
+  return (
+    id.success &&
+    (await verifyGitHubInstallationRepository({
+      installationId: match.installationId,
+      integrationId: match.integrationId,
+      appType: match.appType,
+      repositoryId: id.data,
+      repositoryFullName: match.repositoryFullName,
+    }))
+  );
 }
 
 function reviewRepositoryAccess() {
@@ -289,20 +306,35 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
   if (match.gitLabProjectId === null) return true;
   try {
     const instanceUrl = match.gitLabInstance ?? undefined;
-    if (buildGitLabPlatformRepositoryId({ instanceUrl, projectId: match.gitLabProjectId }) !== match.gitLabRepositoryId) return false;
-    const userId = input.org === null ? match.gitLabUserId : await getBotUserId(input.org, 'code-review');
+    if (
+      buildGitLabPlatformRepositoryId({ instanceUrl, projectId: match.gitLabProjectId }) !==
+      match.gitLabRepositoryId
+    )
+      return false;
+    const userId =
+      input.org === null ? match.gitLabUserId : await getBotUserId(input.org, 'code-review');
     if (!userId) return false;
-    const token = await getValidGitLabToken({ id: integrationId, metadata: instanceUrl === undefined ? {} : { gitlab_instance_url: instanceUrl } }, {
-      userId,
-      ...(input.org === null ? {} : { organizationId: input.org }),
-    });
-    return (await fetchGitLabProjectAccessLevel(token, String(match.gitLabProjectId), instanceUrl)) !== null;
+    const token = await getValidGitLabToken(
+      {
+        id: integrationId,
+        metadata: instanceUrl === undefined ? {} : { gitlab_instance_url: instanceUrl },
+      },
+      {
+        userId,
+        ...(input.org === null ? {} : { organizationId: input.org }),
+      }
+    );
+    return (
+      (await fetchGitLabProjectAccessLevel(token, String(match.gitLabProjectId), instanceUrl)) !==
+      null
+    );
   } catch (error) {
     if (
       error instanceof GitLabInstanceUrlError ||
       error instanceof GitLabAuthenticationError ||
       (error instanceof TRPCError && (error.code === 'NOT_FOUND' || error.code === 'UNAUTHORIZED'))
-    ) return false;
+    )
+      return false;
     throw error;
   }
 }

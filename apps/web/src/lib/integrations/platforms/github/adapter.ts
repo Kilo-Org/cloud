@@ -135,7 +135,7 @@ export async function generateGitHubInstallationTokenForMaintenance(
   installationId: string,
   appType: GitHubAppType = 'standard',
   signal?: AbortSignal,
-  repositoryId?: number,
+  repositoryId?: number
 ): Promise<InstallationToken> {
   signal?.throwIfAborted();
   const credentials = await getGitHubAppCredentials(appType);

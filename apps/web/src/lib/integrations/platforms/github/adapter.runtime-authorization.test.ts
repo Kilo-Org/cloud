@@ -5,7 +5,9 @@ const mockRepository = jest.fn();
 
 jest.mock('@octokit/auth-app', () => ({ createAppAuth: jest.fn(() => mockAuth) }));
 jest.mock('@octokit/rest', () => ({
-  Octokit: jest.fn(() => ({ repos: { getCollaboratorPermissionLevel: mockPermission, get: mockRepository } })),
+  Octokit: jest.fn(() => ({
+    repos: { getCollaboratorPermissionLevel: mockPermission, get: mockRepository },
+  })),
 }));
 jest.mock('./app-selector', () => ({ getGitHubAppCredentials: jest.fn() }));
 jest.mock('../../github/runtime-authorization', () => ({
@@ -63,7 +65,13 @@ describe('GitHub installation authorization', () => {
   });
 
   it('requires a repository-scoped mint and a matching live ID at the stored checkout name', async () => {
-    const candidate = { installationId: 'installation-1', integrationId: 'pi_1', appType: 'standard' as const, repositoryId: 41, repositoryFullName: 'fixture/repo' };
+    const candidate = {
+      installationId: 'installation-1',
+      integrationId: 'pi_1',
+      appType: 'standard' as const,
+      repositoryId: 41,
+      repositoryFullName: 'fixture/repo',
+    };
     mockRepository.mockResolvedValueOnce({ data: { id: 42, full_name: 'fixture/repo' } });
     await expect(verifyGitHubInstallationRepository(candidate)).resolves.toBe(false);
     expect(mockAuthorize).toHaveBeenCalledWith('installation-1', 'standard', 'pi_1', 'workflow');

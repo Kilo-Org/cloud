@@ -179,6 +179,7 @@ export type Env = {
   /** `on` admits the Web lifecycle scopes at UTS; STS grants remain independent. */
   UTS_WEB_AUTHORITY_CALLERS?: string;
   UTS_WORK_SOURCES?: string;
+  UTS_SECURITY_WORK_GRANTS?: string;
   UTS_BOT_RUNTIME_DELEGATIONS?: string;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding>;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;

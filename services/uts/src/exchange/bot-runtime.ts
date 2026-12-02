@@ -1,5 +1,7 @@
 import {
   BOT_LAUNCH_PURPOSES,
+  BOT_RUNTIME_PROVIDER_BY_PURPOSE,
+  BotRuntimePurposeSchema,
   BotRuntimeIssueSchema,
   BotRuntimeLinkSchema,
   KILO_GATEWAY_AUDIENCE,
@@ -38,6 +40,7 @@ const Issued = z.object({
   grant_id: z.uuid(),
   subject: z.string(),
   organization_id: z.uuid().nullable(),
+  purpose: BotRuntimePurposeSchema,
   token_id: z.uuid(),
   lifetime_seconds: z.number().int().positive(),
 });
@@ -161,6 +164,8 @@ async function botRuntimeToken(
     req: UTS_RUNTIME_DELEGATION_ACTOR,
     workflow_grant: true,
     workflow_root: row.grant_id,
+    bot_purpose: row.purpose,
+    bot_provider: BOT_RUNTIME_PROVIDER_BY_PURPOSE[row.purpose],
     target: `workspace_${id}`,
     ...(row.organization_id === null ? {} : { org: row.organization_id }),
     env: runtime.config.environment,

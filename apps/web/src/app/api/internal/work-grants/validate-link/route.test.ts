@@ -25,7 +25,9 @@ import type { POST as LinkPost } from './route';
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   fetchGitLabMergeRequest: jest.fn(),
   fetchGitLabProjectAccessLevel: jest.fn(),
-  GitLabAuthenticationError: jest.requireActual<typeof GitLabAdapter>('@/lib/integrations/platforms/gitlab/adapter').GitLabAuthenticationError,
+  GitLabAuthenticationError: jest.requireActual<typeof GitLabAdapter>(
+    '@/lib/integrations/platforms/gitlab/adapter'
+  ).GitLabAuthenticationError,
 }));
 jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: async () => 'provider-fixture',
@@ -352,7 +354,8 @@ beforeAll(async () => {
     target_branch: 'main',
   };
   // Load the webhook after Jest registers the stand-in for the forge adapter.
-  const { fetchGitLabMergeRequest, fetchGitLabProjectAccessLevel } = await import('@/lib/integrations/platforms/gitlab/adapter');
+  const { fetchGitLabMergeRequest, fetchGitLabProjectAccessLevel } =
+    await import('@/lib/integrations/platforms/gitlab/adapter');
   projectAccess = jest.mocked(fetchGitLabProjectAccessLevel);
   projectAccess.mockImplementation(async (_token, project, instance) => {
     if (project === String(gitlabProject) && instance === gitlabInstance) return 30;
@@ -481,7 +484,11 @@ it('shares the GitLab webhook project allowlist regardless of stored mode', asyn
     });
     projectAccess.mockResolvedValueOnce(null);
     await expectNotFound(gitlabQueued);
-    expect(projectAccess).toHaveBeenLastCalledWith('provider-fixture', String(gitlabProject), gitlabInstance);
+    expect(projectAccess).toHaveBeenLastCalledWith(
+      'provider-fixture',
+      String(gitlabProject),
+      gitlabInstance
+    );
     await expectValid(gitlabQueued);
   } finally {
     await db
@@ -580,7 +587,9 @@ it('preserves an installation root while excluding one repository and allows onl
     await expectNotFound({ ...revocation, target: gitlabRoot });
     await expectNotFound({ ...revocation, grant_id: randomUUID() });
   } finally {
-    await db.delete(work_grant_root_retirements).where(eq(work_grant_root_retirements.grant_id, githubGrant));
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, githubGrant));
     await db.update(agent_configs).set({ runtime_state: runtime }).where(config);
   }
 });
@@ -590,14 +599,24 @@ it('verifies an exact root retirement after its integration is gone', async () =
   const revocation = { grant_id: randomUUID(), target: `review-installation:${removedId}` };
   try {
     await db.transaction(async tx => {
-      await tx.insert(integrations).values({ id: removedId, owned_by_user_id: userId, platform: 'bitbucket', integration_type: 'workspace_access_token', integration_status: 'active' });
+      await tx
+        .insert(integrations)
+        .values({
+          id: removedId,
+          owned_by_user_id: userId,
+          platform: 'bitbucket',
+          integration_type: 'workspace_access_token',
+          integration_status: 'active',
+        });
       await tx.insert(work_grant_root_retirements).values(revocation);
       await tx.delete(integrations).where(eq(integrations.id, removedId));
     });
     await expectValid(revocation);
     await expectNotFound({ ...revocation, target: githubRoot });
   } finally {
-    await db.delete(work_grant_root_retirements).where(eq(work_grant_root_retirements.grant_id, revocation.grant_id));
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, revocation.grant_id));
   }
 });
 

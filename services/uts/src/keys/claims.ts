@@ -1,4 +1,4 @@
-import { UtsEnvironmentSchema, UtsWorkGrantTargetSchema } from '@kilocode/uts-contracts';
+import { BotRuntimeClaimFields, isValidBotRuntimeBinding, UtsEnvironmentSchema, UtsWorkGrantTargetSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 
 /**
@@ -61,6 +61,7 @@ export const SignableClaimsSchema = z
     workflow_grant: z.literal(true).optional(),
     workflow_root: z.uuid().optional(),
     target: UtsWorkGrantTargetSchema.optional(),
+    ...BotRuntimeClaimFields,
   })
   .refine(claims => claims.scope.startsWith(`${claims.aud}:`), 'scope must belong to the audience')
   .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
@@ -81,6 +82,7 @@ export const SignableClaimsSchema = z
       (claims.target !== undefined && claims.sid !== claims.workflow_root),
     'a workflow root must accompany a distinct bound child'
   )
+  .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
   .refine(
     claims => claims.exp - claims.iat <= UTS_MAX_TOKEN_LIFETIME_SECONDS,
     'lifetime over the UTS maximum'

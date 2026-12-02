@@ -439,6 +439,7 @@ export async function handleRequest(
       callers: mint.serviceTokens,
       store: workSources(binding.connectionString, ctx),
       validateLink: workGrantLinkValidator(env.STS, config, ctx),
+      securityEnabled: env.UTS_SECURITY_WORK_GRANTS === 'on',
     });
   }
   if (pathname === UTS_WORK_GRANT_REVOKE_PATH) {

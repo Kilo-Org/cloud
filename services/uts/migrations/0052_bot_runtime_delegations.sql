@@ -131,7 +131,7 @@ $$;
 
 CREATE FUNCTION uts.renew_bot_runtime_delegation(
   p_environment text, p_id uuid, p_generation integer, p_tag bytea, p_issued_at timestamptz
-) RETURNS TABLE (outcome text, grant_id uuid, subject text, organization_id uuid, token_id uuid, lifetime_seconds integer)
+) RETURNS TABLE (outcome text, grant_id uuid, subject text, organization_id uuid, purpose text, token_id uuid, lifetime_seconds integer)
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
@@ -161,6 +161,7 @@ BEGIN
   outcome := 'issued';
   grant_id := principal.grant_id;
   subject := principal.subject;
+  purpose := principal.purpose;
   organization_id := principal.organization_id;
   token_id := gen_random_uuid();
   PERFORM uts.write_audit_event(

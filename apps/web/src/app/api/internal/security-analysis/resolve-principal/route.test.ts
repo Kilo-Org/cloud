@@ -148,10 +148,16 @@ beforeAll(async () => {
     github_app_type: 'standard',
     github_connection_role: 'workflow',
   });
-  verifyRepository = jest.mocked((await import('@/lib/integrations/platforms/github/adapter')).verifyGitHubInstallationRepository);
-  verifyRepository.mockImplementation(async candidate =>
-    candidate.integrationId === integrationId && candidate.installationId === providerInstallationId &&
-    candidate.repositoryId === repository.id && candidate.repositoryFullName === repository.full_name);
+  verifyRepository = jest.mocked(
+    (await import('@/lib/integrations/platforms/github/adapter')).verifyGitHubInstallationRepository
+  );
+  verifyRepository.mockImplementation(
+    async candidate =>
+      candidate.integrationId === integrationId &&
+      candidate.installationId === providerInstallationId &&
+      candidate.repositoryId === repository.id &&
+      candidate.repositoryFullName === repository.full_name
+  );
   await db.insert(agent_configs).values(
     orgIds.map(owned_by_organization_id => ({
       ...(owned_by_organization_id === org
@@ -223,11 +229,17 @@ it('validates only the enrolled root on an active job under the actual owner', a
     verifyRepository.mockResolvedValueOnce(false);
     expect((await request(requestBody)).status).toBe(404);
     expect(verifyRepository).toHaveBeenLastCalledWith({
-      integrationId, installationId: providerInstallationId, appType: 'standard',
-      repositoryId: repository.id, repositoryFullName: repository.full_name,
+      integrationId,
+      installationId: providerInstallationId,
+      appType: 'standard',
+      repositoryId: repository.id,
+      repositoryFullName: repository.full_name,
     });
   } finally {
-    await db.update(platform_integrations).set({ github_connection_role: 'workflow' }).where(integration);
+    await db
+      .update(platform_integrations)
+      .set({ github_connection_role: 'workflow' })
+      .where(integration);
   }
   try {
     await db
@@ -296,7 +308,9 @@ it('validates only the enrolled root on an active job under the actual owner', a
     expect((await request({ ...revocation, target: requestBody.target })).status).toBe(400);
     expect((await request({ ...revocation, grant_id: randomUUID() })).status).toBe(404);
   } finally {
-    await db.delete(work_grant_root_retirements).where(eq(work_grant_root_retirements.grant_id, rootGrantId));
+    await db
+      .delete(work_grant_root_retirements)
+      .where(eq(work_grant_root_retirements.grant_id, rootGrantId));
   }
   expect((await request(requestBody, 'cloud-agent-next')).status).toBe(403);
   expect((await request(requestBody, 'uts', scope)).status).toBe(403);

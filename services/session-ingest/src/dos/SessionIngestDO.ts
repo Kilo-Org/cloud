@@ -2319,7 +2319,8 @@ export class SessionIngestDO extends DurableObject<Env> {
       const parsed: unknown = JSON.parse(value);
       if (!Array.isArray(parsed)) return null;
       const entries: SessionEraseEntry[] = [];
-      for (const entry of parsed) {
+      for (const item of parsed) {
+        const entry: unknown = item;
         if (typeof entry !== 'object' || entry === null) return null;
         if (!('sessionId' in entry) || typeof entry.sessionId !== 'string') return null;
         if (!('generation' in entry) || typeof entry.generation !== 'string') return null;

@@ -117,7 +117,6 @@ describe('SessionIngestDO ingest ordering', () => {
       undefined,
       undefined,
       undefined,
-      undefined,
       { ingested_at: 0, item_data_r2_key: 'items/old' },
       undefined,
     ];

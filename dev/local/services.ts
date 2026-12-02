@@ -2,6 +2,7 @@ import { execSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { authDir, feedOrigin, managerOrigin, stsOrigin, utsOrigin } from './auth/paths';
 import { resolveFakeAdminToken } from '../../services/cloud-agent-next/test/e2e/fake-llm-admin';
 import { resolveE2eInternalSecret } from '../../services/cloud-agent-next/test/e2e/e2e-internal-secret';
 import { readEnvFile } from './env-sync/parse';
@@ -22,6 +23,7 @@ type ServiceGroup = {
 
 const groups: ServiceGroup[] = [
   { id: 'core', label: 'Core', alwaysOn: true },
+  { id: 'local-auth', label: 'Local Identity', alwaysOn: false },
   {
     id: 'git-token-service',
     label: 'Git Tokens',
@@ -83,6 +85,10 @@ type ServiceMeta = {
 };
 
 const serviceMeta: Record<string, ServiceMeta> = {
+  'local-secret-manager': { group: 'local-auth', dependsOn: [] },
+  sts: { group: 'local-auth', dependsOn: ['local-secret-manager'], dir: 'services/sts' },
+  uts: { group: 'local-auth', dependsOn: ['sts'], dir: 'services/uts' },
+  'uts-feed': { group: 'local-auth', dependsOn: ['uts'], dir: 'services/uts-feed' },
   // The web app mints web tickets from Session Ingest
   // (`activeSessions.createWebTicket` / `getToken` in
   // apps/web/src/routers/active-sessions-router.ts), so starting the web app
@@ -108,6 +114,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
       'ai-gateway',
       'cloudflare-git-token-service',
       'byok-kms',
+      'uts-feed',
     ],
   },
   postgres: { group: 'core', dependsOn: [] },
@@ -118,7 +125,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   stripe: { group: 'core', dependsOn: [] },
   'ai-gateway': {
     group: 'core',
-    dependsOn: ['postgres', 'redis', 'redis-http'],
+    dependsOn: ['postgres', 'redis', 'redis-http', 'uts-feed'],
     dir: 'apps/ai-gateway',
   },
   // Applies WorkOS directory events by calling the app's internal SCIM
@@ -139,12 +146,12 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'auto-routing': {
     group: 'auto-routing',
-    dependsOn: [],
+    dependsOn: ['uts-feed', 'auto-routing-benchmark'],
     dir: 'services/auto-routing',
   },
   'auto-routing-benchmark': {
     group: 'auto-routing',
-    dependsOn: [],
+    dependsOn: ['sts'],
     dir: 'services/auto-routing-benchmark',
   },
   'cloud-agent-next': {
@@ -173,12 +180,12 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'cloudflare-session-ingest': {
     group: 'cloud-agent',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'uts-feed'],
     dir: 'services/session-ingest',
   },
   'cloudflare-session-sync': {
     group: 'session-sync',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'uts-feed'],
     dir: 'services/session-sync',
   },
   'fake-llm': {
@@ -211,7 +218,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   'cloud-agent-public-tunnels': { group: 'cloud-agent-public-tunnels', dependsOn: [] },
   'cloudflare-git-token-service': {
     group: 'git-token-service',
-    dependsOn: ['postgres'],
+    dependsOn: ['postgres', 'sts'],
     dir: 'services/git-token-service',
   },
   'bitbucket-webhook-tunnel': {
@@ -225,7 +232,7 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'cloudflare-security-sync': {
     group: 'security-agent',
-    dependsOn: ['postgres', 'cloudflare-git-token-service'],
+    dependsOn: ['postgres', 'cloudflare-git-token-service', 'sts'],
     dir: 'services/security-sync',
   },
   'cloudflare-security-auto-analysis': {
@@ -263,12 +270,12 @@ const serviceMeta: Record<string, ServiceMeta> = {
   },
   'event-service': {
     group: 'cloud-agent',
-    dependsOn: [],
+    dependsOn: ['uts-feed'],
     dir: 'services/event-service',
   },
   'kilo-mcp': {
     group: 'cloud-agent',
-    dependsOn: [],
+    dependsOn: ['uts-feed'],
     dir: 'services/kilo-mcp',
   },
   'kilo-chat': {
@@ -662,6 +669,27 @@ function buildServiceDefs(): ServiceDef[] {
   const defs: ServiceDef[] = [];
 
   for (const [name, meta] of Object.entries(serviceMeta)) {
+    if (name === 'local-secret-manager') {
+      defs.push({
+        name, type: 'process', dir: '.', port: Number(new URL(managerOrigin).port),
+        dependsOn: meta.dependsOn, group: meta.group,
+        command: ['tsx', 'dev/local/auth/manager.ts'],
+      });
+      continue;
+    }
+    const issuer = name === 'sts' ? stsOrigin : name === 'uts' ? utsOrigin : name === 'uts-feed' ? feedOrigin : undefined;
+    if (issuer !== undefined) {
+      const port = Number(new URL(issuer).port);
+      defs.push({
+        name, type: 'worker', dir: meta.dir ?? name, port,
+        dependsOn: meta.dependsOn, group: meta.group,
+        command: [
+          ...(name === 'uts' ? ['bash', '../../dev/local/auth/identity-db.sh', '&&'] : []),
+          'pnpm', 'run', 'dev', '--inspector-port', String(port + 10000),
+        ],
+      });
+      continue;
+    }
     const dir = meta.dir ?? name;
 
     if (name === 'nextjs') {
@@ -674,6 +702,10 @@ function buildServiceDefs(): ServiceDef[] {
         command: [
           'env',
           `AI_GATEWAY_URL=http://localhost:${aiGatewayPort()}`,
+          `STS_URL=${stsOrigin}`,
+          `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
+          'STS_LOCAL_WORKLOAD=web',
+          'UTS_BROWSER_SESSIONS=on',
           'pnpm',
           'run',
           'dev',
@@ -699,6 +731,9 @@ function buildServiceDefs(): ServiceDef[] {
           'env',
           `AI_GATEWAY_PORT=${port}`,
           `AI_GATEWAY_WEB_PORT=${nextjsTargetPort}`,
+          `STS_URL=${stsOrigin}`,
+          `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
+          'STS_LOCAL_WORKLOAD=ai-gateway',
           'pnpm',
           'run',
           'dev',

@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../../services/uts"
 export UTS_PG_CONTAINER=kilo-dev-identity-postgres UTS_PG_PORT=55432
 bash scripts/local-db.sh up >/dev/null
-pnpm db:migrate:local --apply
+../../node_modules/.bin/tsx scripts/migrate-local.ts --apply
 # This container is not the UTS test suite's container; its role passwords persist across restarts.
 docker exec --interactive "$UTS_PG_CONTAINER" \
   psql --quiet --set ON_ERROR_STOP=1 --username postgres --dbname uts <<'SQL'

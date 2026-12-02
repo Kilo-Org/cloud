@@ -174,7 +174,7 @@ export function renderLocalWorker(directory: string, portOffset: number) {
   }
   const generated = {
     ...config,
-    name: local.caller ?? config.name,
+    name: service === 'uts' ? config.name : local.caller ?? config.name,
     main: resolve(directory, service === 'sts' ? 'src/local.ts' : config.main),
     dev: { ...config.dev, port: localPort, ip: '127.0.0.1' },
     ...(config.build === undefined ? {} : { build: { ...varsSchema.parse(config.build), cwd: directory } }),

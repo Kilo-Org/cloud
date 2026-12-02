@@ -882,6 +882,9 @@ describe('WorkOS sign-in callback', () => {
   };
 
   beforeEach(() => {
+    // This suite calls the callbacks directly, without the browser authority the sign-in route
+    // establishes; a serving deployment refuses that as SIGN-IN-UNFINISHED.
+    process.env.VERCEL_TARGET_ENV = 'preview';
     const callbackUrl = getSignInCallbackUrl({ callbackPath });
     jest.mocked(cookies).mockResolvedValue({
       get: (name: string) => {
@@ -898,6 +901,7 @@ describe('WorkOS sign-in callback', () => {
   });
 
   afterEach(() => {
+    delete process.env.VERCEL_TARGET_ENV;
     jest
       .mocked(userLib.findAndSyncExistingUser)
       .mockImplementation(
@@ -1013,6 +1017,7 @@ describe('Sign-in verification address', () => {
     process.env = { ...originalEnv };
     delete process.env.VERCEL;
     delete process.env.VERCEL_ENV;
+    process.env.VERCEL_TARGET_ENV = 'preview';
     mockSecurityLog.mockClear();
   });
 
@@ -1229,6 +1234,18 @@ function getPasskeyAuthorize() {
 }
 
 describe('passkey provider', () => {
+  const priorEnv = process.env;
+
+  // The passkey callbacks are exercised directly; a serving deployment hands them to the scoped
+  // browser authority, which needs the sign-in route's browser authority.
+  beforeEach(() => {
+    process.env = { ...priorEnv, VERCEL_TARGET_ENV: 'preview' };
+  });
+
+  afterEach(() => {
+    process.env = priorEnv;
+  });
+
   beforeAll(async () => {
     passkeyOptions = await readAuthOptions('passkey');
   });

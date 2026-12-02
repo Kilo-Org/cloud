@@ -2213,7 +2213,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // A delete queued ahead of this task made the session not-found; do not
       // persist a queued row against wiped storage.
       if (this.registration === null) return { type: 'session-not-found' };
-      if (this.metadata?.auth.botRuntime && (await this.botRuntime.isStopped())) {
+      if (await this.isBotStopped()) {
         return { type: 'bot-runtime-stopped' };
       }
       const admitted = await this.admitMessage(await this.withSessionCallbackContext(parsed));
@@ -2290,72 +2290,103 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async stop(): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
     await this.initialized;
     return this.enqueue(async () => {
-      if (!this.metadata || this.metadata.auth.botRuntime) {
-        if (!(await this.botRuntime.stop())) return { state: 'workspace-stop-retry' };
-      }
-      if (this.registration === null) return { interrupted: false };
-      const open = openMessages(this.messages).map(m => m.messageId);
-      // A user cancel: mark the interruption so the next idle schedules a
-      // capture that shows the cancelled worktree state.
-      this.worktreeChanges.markInterrupted();
-      const peer = this.sandboxPeer();
-      const pass = this.transportPass();
-      const status = await this.readSandboxStatus(peer, pass);
-      if (status !== null && status.workspaceStopEpoch > this.workspaceStop.epoch) {
-        const localAttempt = this.route.state === 'unknown' ? undefined : this.route.attemptId;
-        const authoritativeRetired =
-          localAttempt !== undefined &&
-          (status.view.state === 'unknown' || status.view.attemptId !== localAttempt);
-        await this.settleWorkspaceStop(
-          status.workspaceStopEpoch,
-          status.workspaceStopAt,
-          authoritativeRetired ? localAttempt : undefined
-        );
-        const newerWork =
-          this.route.state === 'preparing' ||
-          status.workspacePreparing ||
-          openMessages(this.messages).some(message => message.createdAt > status.workspaceStopAt);
-        if (!newerWork) return { interrupted: open.length > 0 };
-      }
-      const workspacePreparing =
-        this.route.state === 'preparing' || status?.workspacePreparing === true;
-      if (workspacePreparing) {
-        const requestedAt = Math.max(Date.now(), this.workspaceStop.at + 1);
-        const current = openMessages(this.messages).map(message => message.messageId);
-        let result: ControlPlaneCancelWorkspaceResult;
-        try {
-          if (peer === null) throw new Error('Sandbox unavailable');
-          result = await withDORetry(
-            () => this.sandboxPeer() ?? peer,
-            current => current.cancelWorkspace({ sessionId: this.sessionId, requestedAt }),
-            'session.cancel_workspace',
-            this.sandboxRpcConfig(this.transportPass())
-          );
-        } catch {
-          return { state: 'workspace-stop-retry' };
-        }
-        await this.settleWorkspaceStop(
-          result.stopEpoch,
-          result.stopAt,
-          this.route.state === 'unknown' ? undefined : this.route.attemptId
-        );
-        return { interrupted: open.length > 0 || current.length > 0 };
-      }
-      await this.settleMessages(open, 'cancelled', 'interrupted');
-      if (peer !== null) {
-        try {
-          await withDORetry(
-            () => this.sandboxPeer() ?? peer,
-            current => current.abort({ sessionId: this.sessionId }),
-            'session.abort',
-            this.sandboxRpcConfig(this.transportPass())
-          );
-        } catch {
-          // Abort is best effort (spec §5).
-        }
-      }
-      return { interrupted: open.length > 0 };
+      return !this.metadata || this.metadata.auth.botRuntime
+        ? this.stopBotRuntime()
+        : this.stopRegisteredWork();
     });
+  }
+
+  private async stopBotRuntime(): Promise<
+    { interrupted: boolean } | { state: 'workspace-stop-retry' }
+  > {
+    let interrupted = false;
+    const stopped = await this.botRuntime.stop(async workspaceCancellationPending => {
+      const result = await this.stopRegisteredWork({ workspaceCancellationPending });
+      if ('state' in result) return false;
+      interrupted = result.interrupted;
+      return true;
+    });
+    if (stopped === 'retry') return { state: 'workspace-stop-retry' };
+    return { interrupted: interrupted || stopped === 'completed-retry' };
+  }
+
+  private async stopRegisteredWork(bot?: {
+    workspaceCancellationPending: boolean;
+  }): Promise<{ interrupted: boolean } | { state: 'workspace-stop-retry' }> {
+    if (this.registration === null) return { interrupted: false };
+    const open = openMessages(this.messages).map(m => m.messageId);
+    this.worktreeChanges.markInterrupted();
+    // Bot Stop is terminal even while remote revocation is pending.
+    if (bot) await this.settleMessages(open, 'cancelled', 'interrupted');
+    const peer = this.sandboxPeer();
+    const pass = this.transportPass();
+    const status = await this.readSandboxStatus(peer, pass);
+    if (status !== null && status.workspaceStopEpoch > this.workspaceStop.epoch) {
+      const localAttempt = this.route.state === 'unknown' ? undefined : this.route.attemptId;
+      const authoritativeRetired =
+        localAttempt !== undefined &&
+        (status.view.state === 'unknown' || status.view.attemptId !== localAttempt);
+      await this.settleWorkspaceStop(
+        status.workspaceStopEpoch,
+        status.workspaceStopAt,
+        authoritativeRetired ? localAttempt : undefined
+      );
+      const newerWork =
+        this.route.state === 'preparing' ||
+        status.workspacePreparing ||
+        openMessages(this.messages).some(message => message.createdAt > status.workspaceStopAt);
+      if (!newerWork && !bot?.workspaceCancellationPending) {
+        return { interrupted: open.length > 0 };
+      }
+    }
+    const workspacePreparing =
+      bot?.workspaceCancellationPending ||
+      this.route.state === 'preparing' ||
+      status?.workspacePreparing === true;
+    if (workspacePreparing) {
+      if (bot && !bot.workspaceCancellationPending) {
+        // The Sandbox may publish a Stop epoch before physical cancellation is confirmed.
+        await this.botRuntime.recordPendingWorkspaceCancellation();
+      }
+      const requestedAt = Math.max(Date.now(), this.workspaceStop.at + 1);
+      const current = openMessages(this.messages).map(message => message.messageId);
+      let result: ControlPlaneCancelWorkspaceResult;
+      try {
+        if (peer === null) throw new Error('Sandbox unavailable');
+        result = await withDORetry(
+          () => this.sandboxPeer() ?? peer,
+          current => current.cancelWorkspace({ sessionId: this.sessionId, requestedAt }),
+          'session.cancel_workspace',
+          this.sandboxRpcConfig(this.transportPass())
+        );
+      } catch {
+        return { state: 'workspace-stop-retry' };
+      }
+      await this.settleWorkspaceStop(
+        result.stopEpoch,
+        result.stopAt,
+        this.route.state === 'unknown' ? undefined : this.route.attemptId
+      );
+      return { interrupted: open.length > 0 || current.length > 0 };
+    }
+    if (!bot) await this.settleMessages(open, 'cancelled', 'interrupted');
+    if (peer !== null) {
+      try {
+        await withDORetry(
+          () => this.sandboxPeer() ?? peer,
+          current => current.abort({ sessionId: this.sessionId }),
+          'session.abort',
+          this.sandboxRpcConfig(this.transportPass())
+        );
+      } catch {
+        // Abort is best effort (spec §5).
+      }
+    }
+    return { interrupted: open.length > 0 };
+  }
+
+  private async isBotStopped(): Promise<boolean> {
+    return this.metadata?.auth.botRuntime === true && (await this.botRuntime.isStopped());
   }
 
   private async readSandboxStatus(
@@ -2456,6 +2487,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration === null) return 'not_connected';
     const parsed = controlPlaneAnswerPayloadSchema.parse(payload);
     return this.enqueue(async () => {
+      if (await this.isBotStopped()) return 'not_connected';
       const target = pendingInteractionTarget(parsed.reply);
       if (!this.hasPendingInteraction(target.collection, target.id)) return 'not_connected';
       // A live turn takes the answer directly (spec §5). The route is named by
@@ -2523,7 +2555,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.registration === null) return 'not_connected';
     const parsed = controlPlaneAdmitAnswerPayloadSchema.parse(payload);
     return this.enqueue(async () => {
-      if (this.metadata?.auth.botRuntime && (await this.botRuntime.isStopped())) {
+      if (await this.isBotStopped()) {
         return 'not_connected';
       }
       const target = pendingInteractionTarget(parsed.reply);
@@ -3786,7 +3818,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const botLaunch =
         this.metadata?.auth.botRuntime === true ||
         (this.registration === null && (await this.botRuntime.hasReservation()));
-      if (botLaunch && !(await this.botRuntime.stop())) {
+      if (botLaunch && 'state' in (await this.stopBotRuntime())) {
         return 'revocation-pending';
       }
       if (this.registration === null) {
@@ -4395,6 +4427,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private async deliverQueued(pass = this.transportPass()): Promise<void> {
+    if (await this.isBotStopped()) return;
     if (await this.failRetiredPendingMessages()) return;
     const queued = this.messages.filter(message => message.state === 'queued');
     if (queued.length === 0) return;
@@ -4523,6 +4556,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private async prepareSandbox(pass = this.transportPass()): Promise<ControlPlaneRouteView | null> {
+    if (await this.isBotStopped()) return null;
     if (await this.failRetiredPendingMessages()) return null;
     const peer = this.sandboxPeer();
     const registration = this.registration;

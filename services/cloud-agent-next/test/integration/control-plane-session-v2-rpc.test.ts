@@ -42,6 +42,22 @@ import {
 } from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { waitFor } from './wait-for.js';
+import { router } from '../../src/router/auth.js';
+import { createSessionManagementHandlers } from '../../src/router/handlers/session-management.js';
+
+const stopTestAccess = vi.hoisted(() => new Map<string, string>());
+vi.mock(import('../../src/session-access.js'), async importOriginal => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    requireCurrentSessionAccess: async request => {
+      const session = stopTestAccess.get(request.cloudAgentSessionId);
+      return request.kiloUserId === USER_ID && session
+        ? { kiloSessionId: session, organizationId: ORG_ID }
+        : actual.requireCurrentSessionAccess(request);
+    },
+  };
+});
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -1389,10 +1405,12 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     });
   });
 
-  it.each([false, true])('requires a durable bot Stop receipt (issued=%s)', async issued => {
+  const botStopPhases = ['reserved', 'accepted', 'preparing'];
+  it.each(botStopPhases)('requires a durable bot Stop receipt (%s)', async phase => {
+    const issued = phase !== 'reserved';
     const sessionId = newSessionId();
     const delegationId = sessionId.slice('workspace_'.length);
-    const stub = sessions.getByName(sessionId);
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
     const registered = metadata({
       sessionId,
       kiloSessionId: kiloSessionId(),
@@ -1427,7 +1445,8 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       expect(init?.body).toBe(JSON.stringify({ delegation_id: delegationId }));
       return new Response(null, { status: 204 });
     });
-    stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    if (phase !== 'preparing')
+      stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
     await runInDurableObject(stub, async (instance, state) => {
       const { STS, ENVIRONMENT, SESSION_INGEST } = instance.env;
       const rows = new Set(issued ? [] : [ownership.sessionId]);
@@ -1511,10 +1530,80 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           expect(stopRequest).toHaveBeenCalledTimes(2);
           return;
         }
+        const peer = new FakeSandboxPeer();
+        peer.prepareView = peer.view(phase === 'preparing' ? 'preparing' : 'ready');
+        instance.sandboxPeerFor = () => peer;
+        const live = promptPayload(messageId());
+        await expect(instance.send(live)).resolves.toEqual({ type: 'ok' });
+        if (phase === 'preparing') {
+          peer.cancelWorkspaceError = new Error('Sandbox cancellation unavailable');
+          stopTestAccess.set(sessionId, ownership.sessionId);
+          const caller = router(createSessionManagementHandlers()).createCaller({
+            env: instance.env,
+            userId: USER_ID,
+            authToken: 'fixture-control-token',
+            request: new Request('https://worker.test/trpc/interruptSession'),
+          });
+          await expect(caller.interruptSession({ sessionId })).rejects.toMatchObject({
+            code: 'CONFLICT',
+          });
+          expect(await instance.getSession()).toMatchObject({
+            messages: [{ messageId: live.messageId, state: 'cancelled' }],
+          });
+          expect(stopRequest).toHaveBeenCalledTimes(1);
+          const attempts = peer.cancelWorkspaceCalls.length;
+          expect(attempts).toBeGreaterThan(0);
+          peer.stopEpoch = 1;
+          peer.stopAt = Date.now();
+          peer.workspacePreparing = false;
+          peer.prepareView = { state: 'unknown' };
+          peer.cancelWorkspaceError = null;
+          await expect(caller.interruptSession({ sessionId })).resolves.toMatchObject({
+            success: true,
+          });
+          expect(peer.cancelWorkspaceCalls).toHaveLength(attempts + 1);
+          await expect(caller.interruptSession({ sessionId })).resolves.toMatchObject({
+            success: false,
+            message: 'No session work to interrupt',
+          });
+          expect(peer.cancelWorkspaceCalls).toHaveLength(attempts + 1);
+          expect(stopRequest).toHaveBeenCalledTimes(1);
+          return;
+        }
+        expect(await instance.getSession()).toMatchObject({
+          messages: [{ messageId: live.messageId, state: 'accepted' }],
+        });
+        const permissionId = 'pending-bot-permission';
+        await instance.onEvents({
+          events: [
+            {
+              type: 'permission.asked',
+              properties: { id: permissionId, sessionID: registered.auth.kiloSessionId },
+            },
+          ],
+        });
+        expect((await instance.getPendingInteractions()).permissions).toMatchObject([
+          { id: permissionId },
+        ]);
         const lateMessage = promptPayload(messageId());
         const releaseSend = Promise.withResolvers<void>();
         const delayedSend = releaseSend.promise.then(() => instance.send(lateMessage));
         await expect(instance.stop()).resolves.toEqual({ state: 'workspace-stop-retry' });
+        await expect(
+          instance.answer({
+            sessionId,
+            reply: { action: 'permission', permissionId, response: 'once' },
+          })
+        ).resolves.toBe('not_connected');
+        expect(peer.answerCalls).toEqual([]);
+        expect(peer.abortCalls).toEqual([sessionId]);
+        expect(await instance.getSession()).toMatchObject({
+          messages: [{ messageId: live.messageId, state: 'cancelled' }],
+        });
+        await instance.onRoute(peer.view('ready'));
+        await instance.alarm();
+        expect(peer.prepareCalls).toHaveLength(1);
+        expect(peer.deliverCalls).toHaveLength(1);
         await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({
           state: 'revoked',
         });
@@ -1524,7 +1613,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         expect((await instance.getMetadata())?.identity.sessionId).toBe(sessionId);
         expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
         expect(await state.storage.get('bot_launch_consumed')).toBeUndefined();
-        await expect(instance.stop()).resolves.toEqual({ interrupted: false });
+        await expect(instance.stop()).resolves.toEqual({ interrupted: true });
         await expect(instance.stop()).resolves.toEqual({ interrupted: false });
         releaseSend.resolve();
         await expect(delayedSend).resolves.toEqual({ type: 'bot-runtime-stopped' });
@@ -1539,6 +1628,7 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         );
         expect(stopRequest).toHaveBeenCalledTimes(3);
       } finally {
+        stopTestAccess.delete(sessionId);
         Object.assign(instance.env, { STS, ENVIRONMENT, SESSION_INGEST });
       }
     });

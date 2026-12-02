@@ -354,8 +354,12 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     const token = await launchToken();
     expect((await request('prepareSession', token, prepareBody)).status).toBe(issued ? 200 : 503);
 
+    const cancelLocalWork = vi.fn(async () => {
+      expect(await runtime.isStopped()).toBe(true);
+      return true;
+    });
     active.revokeStatus = 503;
-    await expect(runtime.stop()).resolves.toBe(false);
+    await expect(runtime.stop(cancelLocalWork)).resolves.toBe('retry');
     runtime = createBotSessionRuntime(doCtx, env, sessionId);
     await expect(runtime.getToken()).rejects.toThrow('revoked');
     expect((await request('prepareSession', token, prepareBody)).status).toBe(403);
@@ -363,9 +367,10 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     expect(active.renewals).toBe(0);
 
     active.revokeStatus = 204;
-    await expect(runtime.stop()).resolves.toBe(true);
-    await expect(runtime.stop()).resolves.toBe(true);
+    await expect(runtime.stop(cancelLocalWork)).resolves.toBe('completed-retry');
+    await expect(runtime.stop(cancelLocalWork)).resolves.toBe('confirmed');
     expect(active.revokes).toBe(2);
+    expect(cancelLocalWork).toHaveBeenCalledTimes(1);
     expect((await request('prepareSession', token, prepareBody)).status).toBe(403);
   });
 

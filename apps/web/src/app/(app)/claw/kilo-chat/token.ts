@@ -19,11 +19,20 @@ export function kiloChatRefreshAt(receivedAt: number, expiresAt: number): number
   return expiresAt - Math.min(MAX_EARLY_REFRESH_MS, lifetime * EARLY_REFRESH_FRACTION);
 }
 
+class TokenFetchError extends Error {
+  constructor(message: string, readonly retryAt: number) {
+    super(message);
+  }
+}
+
 async function fetchToken(path: string, requireIssuer: boolean): Promise<CachedToken> {
   const res = await fetch(path, { method: 'POST' });
   if (!res.ok) {
+    const retryAfter = res.headers.get('Retry-After');
+    const delayMs = retryAfter !== null && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : 0;
+    const retryAt = Date.now() + (Number.isSafeInteger(delayMs) ? delayMs : 0);
     const body = await res.text().catch(() => '');
-    throw new Error(`Failed to fetch kilo-chat token: ${res.status} ${body}`);
+    throw new TokenFetchError(`Failed to fetch kilo-chat token: ${res.status} ${body}`, retryAt);
   }
   const data: unknown = await res.json();
   const parsed = kiloChatTokenResponseSchema.parse(data);
@@ -39,33 +48,38 @@ async function fetchToken(path: string, requireIssuer: boolean): Promise<CachedT
 function createTokenCache(path: string, requireIssuer = false) {
   let cached: CachedToken | null = null;
   let inflight: Promise<CachedToken> | null = null;
-  let failedAt = 0;
+  let retryAt = 0;
   let generation = 0;
 
   function invalidate() {
     generation += 1;
     cached = null;
     inflight = null;
-    failedAt = 0;
+    retryAt = 0;
   }
 
   async function get(): Promise<string> {
     if (cached !== null && Date.now() < cached.refreshAt) return cached.token;
     const requested = generation;
     if (inflight === null) {
-      if (failedAt && Date.now() - failedAt < RETRY_BACKOFF_MS) {
+      if (Date.now() < retryAt) {
         throw new Error('Token fetch on cooldown after recent failure');
       }
       inflight = fetchToken(path, requireIssuer)
         .then(entry => {
           if (requested === generation) {
             cached = entry;
-            failedAt = 0;
+            retryAt = 0;
           }
           return entry;
         })
         .catch(error => {
-          if (requested === generation) failedAt = Date.now();
+          if (requested === generation) {
+            retryAt = Math.max(
+              Date.now() + RETRY_BACKOFF_MS,
+              error instanceof TokenFetchError ? error.retryAt : 0
+            );
+          }
           throw error;
         })
         .finally(() => {

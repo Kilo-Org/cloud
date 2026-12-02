@@ -174,6 +174,27 @@ it('does not replace a refused Event mint with a cached legacy Chat credential',
 });
 
 it.each([
+  ['60', 60_000],
+  ['1', 5_000],
+  [null, 5_000],
+] as const)('backs off the Event mint with Retry-After %s', async (header, delayMs) => {
+  mockFetch
+    .mockResolvedValueOnce(
+      new Response(null, { status: 503, headers: header === null ? {} : { 'Retry-After': header } })
+    )
+    .mockResolvedValueOnce(chatLegacy('chat-token'))
+    .mockResolvedValueOnce(uts('event-token'));
+
+  await expect(getKiloChatEventServiceToken()).rejects.toThrow('503');
+  expect(await getKiloChatToken()).toBe('chat-token');
+  jest.setSystemTime(NOW + delayMs - 1);
+  await expect(getKiloChatEventServiceToken()).rejects.toThrow('cooldown');
+  jest.setSystemTime(NOW + delayMs);
+  expect(await getKiloChatEventServiceToken()).toBe('event-token');
+  expect(mockFetch.mock.calls.map(call => call[0])).toEqual([EVENT, CHAT, EVENT]);
+});
+
+it.each([
   [CHAT, invalidateKiloChatToken, getKiloChatToken, getKiloChatEventServiceToken],
   [EVENT, invalidateKiloChatEventServiceToken, getKiloChatEventServiceToken, getKiloChatToken],
 ] as const)(

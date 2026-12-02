@@ -1,5 +1,6 @@
 import * as z from 'zod';
 import type { RepositoryExcludedBaseBranchesInput } from '@kilocode/app-shared/code-review';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   ExcludedBaseBranchNameSchema,
   MAX_EXCLUDED_BASE_BRANCHES,
@@ -60,9 +61,7 @@ export const excludedBaseBranchesInputSchema = ExcludedBaseBranchesSchema.option
 
 /**
  * Per-repository target branches. Omission leaves the stored list untouched (the DB conflict
- * update copies the absent key under the write lock); `[]` clears it. Repository IDs must match
- * the selected platform: numbers for GitHub and GitLab, canonical lowercase UUIDs for Bitbucket
- * (see `refineExclusionRepositoryIdsForPlatform`, attached to each input schema).
+ * update copies the absent key under the write lock); `[]` clears it.
  */
 export const repositoryExcludedBaseBranchesInputSchema =
   RepositoryExcludedBaseBranchesInputSchema.optional();
@@ -134,26 +133,34 @@ const CANONICAL_REPOSITORY_UUID = z
  * itself is already defaulted to GitHub by each input schema before this runs.
  */
 export function refineExclusionRepositoryIdsForPlatform(
-  platform: string,
+  platform: 'github' | 'gitlab' | 'bitbucket',
   entries: Array<{ repositoryId: number | string }> | undefined,
   ctx: z.RefinementCtx
 ): void {
-  if (!entries) return;
-  for (const [index, entry] of entries.entries()) {
+  let rejected = false;
+  for (const [index, { repositoryId }] of (entries ?? []).entries()) {
     const valid =
       platform === 'bitbucket'
-        ? typeof entry.repositoryId === 'string' &&
-          CANONICAL_REPOSITORY_UUID.safeParse(entry.repositoryId).success
-        : typeof entry.repositoryId === 'number';
+        ? typeof repositoryId === 'string' &&
+          CANONICAL_REPOSITORY_UUID.safeParse(repositoryId).success
+        : typeof repositoryId === 'number' &&
+          Number.isSafeInteger(repositoryId) &&
+          repositoryId > 0;
     if (!valid) {
+      rejected = true;
       ctx.addIssue({
         code: 'custom',
         message:
           platform === 'bitbucket'
             ? 'Bitbucket repository IDs must be canonical lowercase UUIDs'
-            : 'GitHub and GitLab repository IDs must be numbers',
+            : 'GitHub and GitLab repository IDs must be positive safe integers',
         path: [index, 'repositoryId'],
       });
     }
+  }
+  if (rejected) {
+    logExceptInTest(
+      JSON.stringify({ event: 'code_review.skip_branches_invalid_repository_id', platform })
+    );
   }
 }

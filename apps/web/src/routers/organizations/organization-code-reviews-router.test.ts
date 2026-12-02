@@ -1522,6 +1522,47 @@ describe('organization review agent router: target branch exclusions', () => {
     expect(returned.repositoryExcludedBaseBranches).toEqual([]);
   });
 
+  it.each(['github', 'gitlab'] as const)(
+    'requires positive safe %s repository IDs on organization save and patch',
+    async platform => {
+      const { owner, organization } = await createFixtureOrganization();
+      const caller = (await createCallerForUser(owner.id)).organizations.reviewAgent;
+      const scope = { organizationId: organization.id, platform };
+      const entry = (repositoryId: number) => ({
+        repositoryId,
+        repoFullName: 'example/widgets',
+        branches: ['release'],
+      });
+      const rejection = {
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('positive safe integers'),
+      };
+
+      for (const repositoryId of [-1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        const repositoryExcludedBaseBranches = [entry(repositoryId)];
+        await expect(
+          caller.saveReviewConfig({ ...baseSave, ...scope, repositoryExcludedBaseBranches })
+        ).rejects.toMatchObject(rejection);
+        await expect(
+          caller.patchReviewConfig({ ...scope, repositoryExcludedBaseBranches })
+        ).rejects.toMatchObject(rejection);
+      }
+
+      const saved = entry(1);
+      await caller.saveReviewConfig({
+        ...baseSave,
+        ...scope,
+        repositoryExcludedBaseBranches: [saved],
+      });
+      expect((await caller.getReviewConfig(scope)).repositoryExcludedBaseBranches).toEqual([saved]);
+      const patched = entry(Number.MAX_SAFE_INTEGER);
+      await caller.patchReviewConfig({ ...scope, repositoryExcludedBaseBranches: [patched] });
+      expect((await caller.getReviewConfig(scope)).repositoryExcludedBaseBranches).toEqual([
+        patched,
+      ]);
+    }
+  );
+
   it('accepts canonical Bitbucket UUIDs and rejects braced, uppercase or numeric IDs on save and patch', async () => {
     const { owner, organization } = await createFixtureOrganization();
     mockGetBitbucketCodeReviewerReadiness.mockResolvedValue(bitbucketReadiness());

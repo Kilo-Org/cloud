@@ -9,6 +9,12 @@ const mockEnsureBitbucketCodeReviewWorkspaceWebhook = jest.fn();
 const mockDeleteBitbucketCodeReviewWorkspaceWebhooksBestEffort = jest.fn();
 const mockEnsureBotUserForOrg = jest.fn();
 const mockFetchBitbucketPullRequest = jest.fn();
+const mockLogExceptInTest = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+}));
 
 jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
   codeReviewWorkerClient: {
@@ -3899,6 +3905,59 @@ describe('review agent config target branch exclusions', () => {
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
+
+  it.each(['github', 'gitlab'] as const)(
+    'requires positive safe %s repository IDs on personal save and patch',
+    async platform => {
+      const caller = (await createCallerForUser(testUser.id)).personalReviewAgent;
+      const entryFor = (repositoryId: number) => ({
+        repositoryId,
+        repoFullName: 'example/widgets',
+        branches: ['release'],
+      });
+      const entries = [-1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1].map(entryFor);
+      const rejection = {
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('positive safe integers'),
+      };
+
+      for (const entry of entries) {
+        await expect(
+          caller.saveReviewConfig({
+            ...basePersonalSave,
+            platform,
+            repositoryExcludedBaseBranches: [entry],
+          })
+        ).rejects.toMatchObject(rejection);
+        await expect(
+          caller.patchReviewConfig({ platform, repositoryExcludedBaseBranches: [entry] })
+        ).rejects.toMatchObject(rejection);
+      }
+
+      mockLogExceptInTest.mockClear();
+      await expect(
+        caller.patchReviewConfig({ platform, repositoryExcludedBaseBranches: entries })
+      ).rejects.toMatchObject(rejection);
+      expect(mockLogExceptInTest.mock.calls).toEqual([
+        [JSON.stringify({ event: 'code_review.skip_branches_invalid_repository_id', platform })],
+      ]);
+
+      const saved = entryFor(1);
+      const patched = entryFor(Number.MAX_SAFE_INTEGER);
+      await caller.saveReviewConfig({
+        ...basePersonalSave,
+        platform,
+        repositoryExcludedBaseBranches: [saved],
+      });
+      expect((await caller.getReviewConfig({ platform })).repositoryExcludedBaseBranches).toEqual([
+        saved,
+      ]);
+      await caller.patchReviewConfig({ platform, repositoryExcludedBaseBranches: [patched] });
+      expect((await caller.getReviewConfig({ platform })).repositoryExcludedBaseBranches).toEqual([
+        patched,
+      ]);
+    }
+  );
 
   it('does not overwrite a list a concurrent writer committed when the save omits it', async () => {
     const caller = await createCallerForUser(testUser.id);

@@ -22,13 +22,14 @@ const SIGNING_NAMES = [
   'OSX_NOTARIZATION_KEY_ID',
   'OSX_NOTARIZATION_KEY_ISSUER',
 ];
-const RELEASE_NAMES = [...SIGNING_NAMES, 'DESKTOP_SENTRY_AUTH_TOKEN'];
+const SENTRY_NAMES = ['DESKTOP_SENTRY_AUTH_TOKEN'];
+const RELEASE_NAMES = [...SIGNING_NAMES, ...SENTRY_NAMES];
 const CASES = [
   {
     workload: 'ci-kilo-desktop-build',
     environment: 'preview',
     caller: 'build.yml',
-    job: 'build.yml',
+    job: 'build_macos_sts.yml',
     events: ['workflow_dispatch'],
     names: SIGNING_NAMES,
   },
@@ -36,7 +37,7 @@ const CASES = [
     workload: 'ci-kilo-desktop-release-preview',
     environment: 'preview',
     caller: 'release.yml',
-    job: 'publish_signed.yml',
+    job: 'publish_macos_sts.yml',
     events: ['schedule', 'workflow_dispatch'],
     names: RELEASE_NAMES,
   },
@@ -44,9 +45,25 @@ const CASES = [
     workload: 'ci-kilo-desktop-release-production',
     environment: 'production',
     caller: 'release.yml',
-    job: 'publish_signed.yml',
+    job: 'publish_macos_sts.yml',
     events: ['workflow_dispatch'],
     names: RELEASE_NAMES,
+  },
+  {
+    workload: 'ci-kilo-desktop-sentry-preview',
+    environment: 'preview',
+    caller: 'release.yml',
+    job: 'publish_sentry_sts.yml',
+    events: ['schedule', 'workflow_dispatch'],
+    names: SENTRY_NAMES,
+  },
+  {
+    workload: 'ci-kilo-desktop-sentry-production',
+    environment: 'production',
+    caller: 'release.yml',
+    job: 'publish_sentry_sts.yml',
+    events: ['workflow_dispatch'],
+    names: SENTRY_NAMES,
   },
 ];
 
@@ -115,7 +132,10 @@ describe.each(CASES)('$workload', entry => {
       expect(policy.localOnlySecrets).toEqual(entry.names);
       const { path } = bundleFolder(policy);
       expect(path).toBe(`/ci/${entry.workload}`);
-      const aliasNames = entry.environment === 'preview' ? SIGNING_NAMES : [];
+      const aliasNames =
+        entry.environment === 'preview' && entry.job !== 'publish_sentry_sts.yml'
+          ? SIGNING_NAMES
+          : [];
       const aliases: Record<string, string> = Object.fromEntries(
         aliasNames.map(name => [name, `DESKTOP_${entry.environment.toUpperCase()}_${name}`])
       );
@@ -209,6 +229,8 @@ describe.each(CASES)('$workload', entry => {
   it.each([
     ['release finalizer', { job_workflow_ref: workflow('publish_release.yml') }],
     ['pre-cutover publish helper', { job_workflow_ref: workflow('publish_helper.yml') }],
+    ['legacy package matrix', { job_workflow_ref: workflow('publish_signed.yml') }],
+    ['manual build install matrix', { job_workflow_ref: workflow('build.yml') }],
     ['other environment', { environment: 'untrusted' }],
     ['other repository id', { repository_id: '1428884204' }],
     ['other owner id', { repository_owner_id: '201822504' }],

@@ -10,7 +10,7 @@ identity:
   repoContextRef:
     callerWorkflowRef: Kilo-Org/kilo-desktop/.github/workflows/release.yml@refs/heads/main
   jobWorkflowRefs:
-    - Kilo-Org/kilo-desktop/.github/workflows/publish_signed.yml@refs/heads/main
+    - Kilo-Org/kilo-desktop/.github/workflows/publish_macos_sts.yml@refs/heads/main
   events: [schedule, workflow_dispatch]
 secrets:
   - OSX_BUILD_CERTIFICATE_BASE64

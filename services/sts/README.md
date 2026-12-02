@@ -1135,12 +1135,12 @@ Preconditions on the GitHub side, which STS cannot check:
 - **Environment names** use only letters, digits, `.`, `_` and `-`, and the workflow spells them
   exactly as the policy does.
 - **Desktop rollout.** The STS identity belongs to the workflow file, not to a job name or matrix
-  cell; every matching job with `id-token: write` can receive the entire bundle. The release policy
-  pins the new `publish_signed.yml`, not `publish_helper.yml`, so a run from before the workflow
-  split cannot match it. Keep that fence during rollback. Both GitHub environments use production
-  STS. Before populating bundles, verify the expected workload with GitHub-issued tokens from the
-  intended consumers and verify a denial from the release finalizer. Verify complete bundles
-  before switching from the legacy secret source.
+  cell; every matching job with `id-token: write` can receive its entire bundle. Each dedicated
+  workflow has a distinct pin: `build_macos_sts.yml` gets manual-build Apple signing material;
+  `publish_macos_sts.yml` gets signing material and the Sentry token; `publish_sentry_sts.yml`
+  gets only the Sentry token. The legacy build and publish matrices and the release finalizer
+  have no bundle. Both GitHub environments use production STS. Verify delivery and denial with
+  GitHub-issued tokens and verify complete bundles before switching from the legacy source.
 
 Denial rows carry `repository_id`, `repository_owner_id`, `repository`, `environment`, `ref`,
 `event_name`, `job_workflow_ref` and `sub_format`, never the token, the raw `sub`, or per-run

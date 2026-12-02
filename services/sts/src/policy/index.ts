@@ -24,6 +24,8 @@ import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
 import ciKiloDesktopBuildPolicy from '../../policy/ci-kilo-desktop-build.yaml';
 import ciKiloDesktopReleasePreviewPolicy from '../../policy/ci-kilo-desktop-release-preview.yaml';
 import ciKiloDesktopReleaseProductionPolicy from '../../policy/ci-kilo-desktop-release-production.yaml';
+import ciKiloDesktopSentryPreviewPolicy from '../../policy/ci-kilo-desktop-sentry-preview.yaml';
+import ciKiloDesktopSentryProductionPolicy from '../../policy/ci-kilo-desktop-sentry-production.yaml';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import ciKiloAppReleasePreflightPolicy from '../../policy/ci-kilo-app-release-preflight.yaml';
 import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
@@ -106,6 +108,8 @@ const sources: Record<PolicyFile, string> = {
   'ci-kilo-desktop-build.yaml': ciKiloDesktopBuildPolicy,
   'ci-kilo-desktop-release-preview.yaml': ciKiloDesktopReleasePreviewPolicy,
   'ci-kilo-desktop-release-production.yaml': ciKiloDesktopReleaseProductionPolicy,
+  'ci-kilo-desktop-sentry-preview.yaml': ciKiloDesktopSentryPreviewPolicy,
+  'ci-kilo-desktop-sentry-production.yaml': ciKiloDesktopSentryProductionPolicy,
   'ci-auto-docs.yaml': ciAutoDocsPolicy,
   'ci-db-migrate.yaml': ciDbMigratePolicy,
   'ci-db-migrate-staging.yaml': ciDbMigrateStagingPolicy,

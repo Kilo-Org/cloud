@@ -10,7 +10,12 @@ const workflow = load(readFileSync(workflowPath, 'utf8'));
 
 test('the sync is a dispatch-only workflow, never a deploy', () => {
   assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch']);
-  assert.equal(workflow.concurrency.group, 'deploy-workers-production');
+  assert.equal(workflow.concurrency, undefined);
+  assert.deepEqual(workflow.jobs.sync.concurrency, {
+    group: 'deploy-workers-production',
+    'cancel-in-progress': false,
+    queue: 'max',
+  });
   assert.equal(workflow.jobs.sync.environment, 'deploy-pages-dev');
   assert.equal(workflow.jobs.sync.permissions['id-token'], 'write');
   assert.match(workflow.jobs.sync.if, /github\.repository == 'Kilo-Org\/cloud'/);

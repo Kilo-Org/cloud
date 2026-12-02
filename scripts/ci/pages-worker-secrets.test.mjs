@@ -6,7 +6,7 @@ import {
   audienceUrl,
   fetchBundle,
   main,
-  putSecrets,
+  patchSecrets,
 } from './pages-worker-secrets.mjs';
 
 const STS = 'https://sts.kiloapps.io';
@@ -26,7 +26,19 @@ function bundle(secrets, extra = {}) {
   };
 }
 
-function apiFetch({ put = () => ({ status: 200 }) } = {}) {
+function receipt(secrets) {
+  return {
+    success: true,
+    result: Object.fromEntries(
+      SECRET_NAMES.filter(name => name in secrets).map(name => [
+        name,
+        { name, type: 'secret_text' },
+      ])
+    ),
+  };
+}
+
+function apiFetch({ patch = () => ({}) } = {}) {
   const calls = [];
   return {
     calls,
@@ -36,12 +48,12 @@ function apiFetch({ put = () => ({ status: 200 }) } = {}) {
         return { status: 200, json: async () => ({ value: 'a.b.c' }) };
       if (String(url).endsWith('/v1/bundle'))
         return { status: 200, json: async () => bundle(values) };
-      if (String(url).includes('/workers/scripts/')) {
+      if (String(url).includes('/secrets-bulk')) {
         const body = JSON.parse(init.body);
-        const answer = put(body);
+        const answer = patch(body);
         return {
-          status: answer.status,
-          json: async () => answer.json ?? { success: true, result: { name: body.name } },
+          status: answer.status ?? 200,
+          json: async () => answer.json ?? receipt(body.secrets),
         };
       }
       throw new Error(`unexpected fetch ${url}`);
@@ -72,45 +84,60 @@ test('fetchBundle reads the four values through OIDC and the workload bundle', a
   assert.equal(fake.calls[1].init.body, '{}');
 });
 
-test('putSecrets writes each key to the existing Worker and confirms every name', async () => {
+test('patchSecrets writes all four values in one PATCH to the existing Worker', async () => {
   const fake = apiFetch();
-  const names = await putSecrets(values, {
+  const names = await patchSecrets(values, {
     accountId: ACCOUNT,
     token: 'token',
     fetchImpl: fake.fetchImpl,
   });
   assert.deepEqual(names, SECRET_NAMES);
-  assert.equal(fake.calls.length, SECRET_NAMES.length);
-  for (const [index, name] of SECRET_NAMES.entries()) {
-    const { url, init } = fake.calls[index];
-    assert.equal(
-      url,
-      `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/workers/scripts/pages-dev/secrets`
-    );
-    assert.equal(init.method, 'PUT');
-    assert.equal(init.headers.authorization, 'Bearer token');
-    assert.deepEqual(JSON.parse(init.body), { name, text: values[name], type: 'secret_text' });
-  }
+  assert.equal(fake.calls.length, 1);
+  const { url, init } = fake.calls[0];
+  assert.equal(
+    url,
+    `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/workers/scripts/pages-dev/secrets-bulk`
+  );
+  assert.equal(init.method, 'PATCH');
+  assert.equal(init.headers.authorization, 'Bearer token');
+  assert.deepEqual(JSON.parse(init.body), {
+    secrets: Object.fromEntries(
+      SECRET_NAMES.map(name => [name, { name, text: values[name], type: 'secret_text' }])
+    ),
+  });
 });
 
-test('putSecrets fails on a missing Worker, a bad status or a missing receipt', async () => {
-  for (const [put, expected] of [
+test('patchSecrets fails on a missing Worker, a bad status or a wrong receipt', async () => {
+  for (const [patch, expected] of [
     [() => ({ status: 404 }), /Worker pages-dev was not found/],
     [() => ({ status: 500 }), /returned HTTP 500/],
+    [body => ({ json: { success: false, result: receipt(body.secrets).result } }), /does not bind/],
     [
-      () => ({ status: 200, json: { success: false, result: { name: 'OTHER' } } }),
-      /did not confirm/,
+      body => {
+        const result = receipt(body.secrets).result;
+        delete result[SECRET_NAMES[0]];
+        return { json: { success: true, result } };
+      },
+      /does not bind/,
+    ],
+    [
+      body => {
+        const result = receipt(body.secrets).result;
+        result[SECRET_NAMES[0]] = { name: 'OTHER', type: 'secret_text' };
+        return { json: { success: true, result } };
+      },
+      /does not bind/,
     ],
   ]) {
-    const fake = apiFetch({ put });
+    const fake = apiFetch({ patch });
     await assert.rejects(
-      putSecrets(values, { accountId: ACCOUNT, token: 'token', fetchImpl: fake.fetchImpl }),
+      patchSecrets(values, { accountId: ACCOUNT, token: 'token', fetchImpl: fake.fetchImpl }),
       expected
     );
   }
 });
 
-test('main prints names only and leaves GITHUB_OUTPUT untouched', async () => {
+test('main prints names only, pins pages-dev and leaves GITHUB_OUTPUT untouched', async () => {
   const outputPath = '/tmp/pages-worker-secrets-proof-output';
   if (existsSync(outputPath)) throw new Error('proof path must start absent');
   const fake = apiFetch();
@@ -128,6 +155,7 @@ test('main prints names only and leaves GITHUB_OUTPUT untouched', async () => {
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
         CLOUDFLARE_ACCOUNT_ID: ACCOUNT,
         CLOUDFLARE_API_TOKEN: 'token',
+        PAGES_WORKER: 'other-worker',
         GITHUB_OUTPUT: outputPath,
       },
       fetchImpl: fake.fetchImpl,
@@ -139,4 +167,5 @@ test('main prints names only and leaves GITHUB_OUTPUT untouched', async () => {
   assert.match(stdout, /wrote 4 names: NOTEBOOK_CLOUD_APP_SESSION_KEYS/);
   for (const value of Object.values(values)) assert.ok(!stdout.includes(value));
   assert.equal(existsSync(outputPath), false);
+  assert.match(fake.calls[2].url, /\/workers\/scripts\/pages-dev\/secrets-bulk$/);
 });

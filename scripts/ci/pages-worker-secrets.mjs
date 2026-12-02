@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Reads the four Pages secrets from the deploy workload's STS bundle and writes them to the
-// existing pages-dev Worker through Cloudflare's per-secret endpoint. Nothing is written to
+// existing pages-dev Worker in one bulk PATCH (one new version). Nothing is written to
 // GITHUB_OUTPUT, a file or argv: the OIDC token, the bundle and the values stay in memory and
-// reach Cloudflare only in request bodies. Output is names and status only.
+// reach Cloudflare only in the request body. Output is names and status only.
 import { pathToFileURL } from 'node:url';
 
 export const SECRET_NAMES = Object.freeze([
@@ -14,7 +14,7 @@ export const SECRET_NAMES = Object.freeze([
 
 const STS_ORIGINS = new Set(['https://sts.kiloapps.io', 'https://sts-staging.kiloapps.io']);
 const DEFAULT_WORKLOAD = 'ci-deploy-pages-dev';
-const DEFAULT_WORKER = 'pages-dev';
+const WORKER = 'pages-dev';
 const CLOUDFLARE_API = 'https://api.cloudflare.com/client/v4';
 const OIDC_TOKEN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const ACCOUNT_ID = /^[0-9a-f]{32}$/;
@@ -92,45 +92,44 @@ export async function fetchBundle({
 }
 
 /**
- * Writes each value to the existing Worker with Cloudflare's per-secret PUT. A 404 means the
- * Worker does not exist and fails the run; a non-200 or a response that does not name the key
- * also fails. The response body is read for that receipt and never printed.
+ * Writes all four values to the existing Worker in one bulk PATCH, which creates one new version.
+ * A 404 means the Worker does not exist and fails the run; a non-200, `success: false`, or a
+ * receipt whose binding names differ from the four also fails. The receipt is never printed.
  */
-export async function putSecrets(
-  secrets,
-  { accountId, token, worker = DEFAULT_WORKER, fetchImpl = fetch } = {}
-) {
+export async function patchSecrets(secrets, { accountId, token, fetchImpl = fetch } = {}) {
   if (!ACCOUNT_ID.test(accountId ?? '')) throw new Error('CLOUDFLARE_ACCOUNT_ID is invalid');
   requireString(token, 'CLOUDFLARE_API_TOKEN');
-  const written = [];
-  for (const name of SECRET_NAMES) {
-    const response = await fetchImpl(
-      `${CLOUDFLARE_API}/accounts/${accountId}/workers/scripts/${worker}/secrets`,
-      {
-        method: 'PUT',
-        headers: {
-          authorization: `Bearer ${token}`,
-          'content-type': 'application/json',
-          accept: 'application/json',
-        },
-        body: JSON.stringify({ name, text: secrets[name], type: 'secret_text' }),
-      }
-    );
-    if (response.status === 404) throw new Error(`Cloudflare Worker ${worker} was not found`);
-    if (response.status !== 200)
-      throw new Error(`Cloudflare secret ${name} returned HTTP ${response.status}`);
-    let body;
-    try {
-      body = await response.json();
-    } catch {
-      throw new Error(`Cloudflare returned no receipt for ${name}`);
+  const response = await fetchImpl(
+    `${CLOUDFLARE_API}/accounts/${accountId}/workers/scripts/${WORKER}/secrets-bulk`,
+    {
+      method: 'PATCH',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json',
+      },
+      body: JSON.stringify({
+        secrets: Object.fromEntries(
+          SECRET_NAMES.map(name => [name, { name, text: secrets[name], type: 'secret_text' }])
+        ),
+      }),
     }
-    if (body?.success !== true || body?.result?.name !== name) {
-      throw new Error(`Cloudflare did not confirm secret ${name}`);
-    }
-    written.push(name);
+  );
+  if (response.status === 404) throw new Error(`Cloudflare Worker ${WORKER} was not found`);
+  if (response.status !== 200)
+    throw new Error(`Cloudflare bulk secrets PATCH returned HTTP ${response.status}`);
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error('Cloudflare returned no receipt');
   }
-  return written;
+  const names = body?.success === true && body?.result ? Object.keys(body.result) : [];
+  const confirmed =
+    names.length === SECRET_NAMES.length &&
+    SECRET_NAMES.every(name => body.result[name]?.name === name);
+  if (!confirmed) throw new Error('Cloudflare receipt does not bind the four secret names');
+  return [...SECRET_NAMES];
 }
 
 export async function main({ env = process.env, fetchImpl = fetch } = {}) {
@@ -148,10 +147,9 @@ export async function main({ env = process.env, fetchImpl = fetch } = {}) {
     workload,
     fetchImpl,
   });
-  const written = await putSecrets(secrets, {
+  const written = await patchSecrets(secrets, {
     accountId: env.CLOUDFLARE_ACCOUNT_ID,
     token: env.CLOUDFLARE_API_TOKEN,
-    worker: env.PAGES_WORKER || DEFAULT_WORKER,
     fetchImpl,
   });
   process.stdout.write(

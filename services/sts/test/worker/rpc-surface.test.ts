@@ -97,7 +97,7 @@ const surfaces: Record<string, Surface> = {
   },
   TokenKeySetDO: {
     prototype: TokenKeySetDO.prototype,
-    rpc: ['alarm', 'invalidate', 'read'],
+    rpc: ['alarm', 'invalidate', 'read', 'signSnapshot'],
     stub: () => getTokenKeySetStub(env, config),
     internal: [
       ['build', ['']],

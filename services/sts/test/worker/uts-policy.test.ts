@@ -23,6 +23,7 @@ const UTS_SECRETS = [
   'UTS_TURNSTILE_SECRET_KEY',
   'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
 ];
+const RUNTIME_PEPPER = 'UTS_RUNTIME_DELEGATION_PEPPER';
 
 /** The ExecutionContext a SecretsBroker binding with `props: { caller }` gives the entrypoint. */
 function bindingContext(caller: string, pending: Promise<unknown>[]): ExecutionContext {
@@ -75,13 +76,20 @@ describe('the uts policy', () => {
     'grants exactly the UTS runtime secrets over a worker binding in %s, from /workloads/uts',
     environment => {
       const policy = policyFor(environment, 'uts');
+      const production = environment === 'production';
       expect(policy).toEqual({
         workload: 'uts',
         environments: ['staging', 'production'],
         identity: { kind: 'worker-binding' },
-        secrets: UTS_SECRETS,
-        audiences: [],
-        scopes: [],
+        secrets: production ? [...UTS_SECRETS, RUNTIME_PEPPER] : UTS_SECRETS,
+        audiences: production ? ['web'] : [],
+        scopes: production
+          ? [
+              'web:security-analysis.principal.resolve',
+              'web:work-grant-link.validate',
+              'web:bot-link.validate',
+            ]
+          : [],
         dynamic: [],
         environmentGrants: {},
       });
@@ -105,7 +113,7 @@ describe('the uts policy', () => {
           ...Object.values(policy.environmentGrants).flatMap(grant => grant?.secrets ?? []),
         ];
         expect(
-          granted.filter(name => UTS_SECRETS.includes(name)),
+          granted.filter(name => name === RUNTIME_PEPPER || UTS_SECRETS.includes(name)),
           policy.workload
         ).toEqual([]);
       }

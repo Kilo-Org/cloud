@@ -1,4 +1,5 @@
 import { AuditEventSchema } from '@kilocode/sts-contracts';
+import { UtsEnvironmentSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import * as enums from './enums';
 
@@ -528,6 +529,19 @@ export const SandboxGrantRowSchema = z.strictObject({
   ended_at: timestamp.nullable(),
 });
 
+export const WorkflowGrantRowSchema = z.strictObject({
+  id: uuid,
+  account_id: z.string(),
+  purpose: z.string(),
+  requesting_workload: z.string(),
+  client_id: z.string(),
+  allowed_scopes: z.array(z.string()),
+  org_id: uuid.nullable(),
+  created_at: timestamp,
+  status: z.enum(enums.GRANT_STATUSES),
+  revoked_at: timestamp.nullable(),
+});
+
 export const RevocationRowSchema = z.strictObject({
   id: z.bigint(),
   kind: z.enum(enums.REVOCATION_KINDS),
@@ -713,6 +727,40 @@ export const IDENTITY_STORE_TABLES = {
   gate_passes: GatePassRowSchema,
   step_ups: StepUpRowSchema,
   refresh_grants: RefreshGrantRowSchema,
+  runtime_delegation_pepper_generations: z.strictObject({
+    environment: z.enum(['production', 'development']),
+    generation: z.number().int().positive(),
+  }),
+  runtime_delegation_revoked_keys: z.strictObject({ kid: z.string() }),
+  bot_runtime_delegations: z.strictObject({
+    id: uuid,
+    environment: z.enum(['production', 'development']),
+    work_grant_id: uuid,
+    launch_scope: z.string(),
+    launch_issued_at: timestamp,
+    launch_kid: z.string(),
+    deadline: timestamp,
+    pepper_generation: z.number().int().positive(),
+    pepper_tag: sha256,
+    revoked_at: timestamp.nullable(),
+  }),
+  runtime_delegations: z.strictObject({
+    id: uuid,
+    actor: z.literal('cloud-agent-next'),
+    environment: z.string(),
+    account_id: z.string(),
+    grant_id: uuid,
+    client_id: z.string(),
+    org_id: uuid.nullable(),
+    subject_scope: z.string(),
+    subject_issued_at: timestamp,
+    subject_token_id: uuid,
+    subject_kid: z.string(),
+    scope: z.literal('kilo-gateway:inference'),
+    deadline: timestamp,
+    pepper_generation: z.number().int().positive(),
+    pepper_tag: sha256,
+  }),
   third_party_clients: ThirdPartyClientRowSchema,
   third_party_consents: ThirdPartyConsentRowSchema,
   third_party_grant_families: ThirdPartyGrantFamilyRowSchema,
@@ -735,6 +783,19 @@ export const IDENTITY_STORE_TABLES = {
   org_bot_keys: OrgBotKeyRowSchema,
   ci_trust_policies: CiTrustPolicyRowSchema,
   sandbox_grants: SandboxGrantRowSchema,
+  workflow_grants: WorkflowGrantRowSchema,
+  work_sources: z.strictObject({
+    grant_id: uuid,
+    environment: UtsEnvironmentSchema,
+    kind: z.enum(['run', 'installation', 'sandbox', 'root']),
+    audience: z.string(),
+    target: z.string(),
+    principal: z.enum(['session', 'security_actor', 'webhook_bot']),
+    sso_connection_id: z.string().nullable(),
+    sso_organization_id: z.string().nullable(),
+    parent_grant_id: uuid.nullable(),
+    derivation_scope: z.string().nullable(),
+  }),
   revocations: RevocationRowSchema,
   dpop_proofs: DpopProofRowSchema,
   notices: NoticeRowSchema,

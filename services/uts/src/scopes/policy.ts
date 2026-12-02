@@ -3,6 +3,7 @@ import {
   type UtsOrgRole,
   type UtsScopeEntry,
   utsScopeEntry,
+  workflowScopeEligible,
 } from '@kilocode/uts-contracts';
 
 /**
@@ -121,6 +122,31 @@ export function accountOnlyRefusal(
   if (orgId === null) return null;
   for (const scope of scopes) {
     if (registry(scope)?.accountOnly === true) return scope;
+  }
+  return null;
+}
+
+/**
+ * The first of `scopes` a durable workflow grant (`workflow-grants.ts`) may not hold, or null when
+ * it may hold every one: a scope the registry does not list; one that changes credentials, needs a
+ * passkey step-up, is privileged, is staff-only or belongs to the UTS account API (an unattended
+ * grant must never mint those); one that needs an organization when the grant names none; and one
+ * that is neither `delegable` nor a first-party scope `kilo-web` may hold through a grant.
+ */
+export function workflowGrantScopeRefusal(
+  scopes: readonly string[],
+  orgId: string | null,
+  registry: ScopeRegistry
+): string | null {
+  for (const scope of scopes) {
+    const entry = registry(scope);
+    if (
+      entry === null ||
+      !workflowScopeEligible(scope, entry) ||
+      (entry.requiresOrgClaim && orgId === null)
+    ) {
+      return scope;
+    }
   }
   return null;
 }

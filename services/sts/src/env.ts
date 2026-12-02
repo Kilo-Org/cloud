@@ -86,6 +86,11 @@ export const EnvVarsSchema = z.object({
   MIGRATION_PROXY_AUDIENCE: MigrationProxyAudienceSchema,
   /** Empty or absent: this environment serves no signed key-set snapshot. */
   JWKS_SNAPSHOT_KEY_VERSION: JwksSnapshotKeyVersionSchema.optional(),
+  JWKS_SNAPSHOT_SIGNER: z.enum(['worker', 'key-set']).default('worker'),
+  JWKS_SNAPSHOT_PUBLIC_KEY: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{43}$/)
+    .optional(),
 });
 
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
@@ -126,6 +131,8 @@ export type StsConfig = {
    * environment serves no snapshot (the route answers 404).
    */
   jwksSnapshotKeyVersion: string | null;
+  jwksSnapshotSigner: 'worker' | 'key-set';
+  jwksSnapshotPublicKey: string | undefined;
 };
 
 export type Env = {
@@ -142,10 +149,9 @@ export type Env = {
   CF_DEPLOY_ACCOUNT_ID: string;
   LEASE_REPLICA_SWEEP_BINDINGS: string;
   JWKS_SNAPSHOT_KEY_VERSION?: string;
-  /**
-   * The dedicated Ed25519 key that signs the key-set snapshot, as a PKCS#8 PEM (a Worker secret;
-   * never a plain var). Absent: an enabled route answers 503.
-   */
+  JWKS_SNAPSHOT_SIGNER?: string;
+  JWKS_SNAPSHOT_PUBLIC_KEY?: string;
+  /** Bootstrap the pinned Ed25519 signing key into private key-set DO storage. */
   JWKS_SNAPSHOT_SIGNING_KEY_PKCS8?: string;
   STS_BUNDLE_DO: DurableObjectNamespace<BundleDO>;
   STS_REFRESHER_DO: DurableObjectNamespace<RefresherDO>;
@@ -193,5 +199,7 @@ export function readConfig(env: Env): StsConfig {
       vars.JWKS_SNAPSHOT_KEY_VERSION === undefined || vars.JWKS_SNAPSHOT_KEY_VERSION === ''
         ? null
         : vars.JWKS_SNAPSHOT_KEY_VERSION,
+    jwksSnapshotSigner: vars.JWKS_SNAPSHOT_SIGNER,
+    jwksSnapshotPublicKey: vars.JWKS_SNAPSHOT_PUBLIC_KEY,
   };
 }

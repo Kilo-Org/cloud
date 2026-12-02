@@ -1,0 +1,514 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, expect, it, jest } from '@jest/globals';
+import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from 'jose';
+import { eq } from 'drizzle-orm';
+import {
+  agent_configs,
+  cloud_agent_code_review_attempts as attempts,
+  cloud_agent_code_reviews as reviews,
+  github_app_installations as installations,
+  organizations,
+  platform_integrations as integrations,
+} from '@kilocode/db/schema';
+import { JWKS_PATH, LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import type * as StsContracts from '@kilocode/sts-contracts';
+import { UTS_WORK_GRANT_LINK_PATH, UTS_WORK_GRANT_LINK_SCOPE } from '@kilocode/uts-contracts';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type { POST as LinkPost } from './route';
+
+jest.mock('@/lib/internal-api-auth', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/lib/internal-api-auth'),
+  webStsDeployment: async () => ({
+    environment: 'staging',
+    issuer: jest.requireActual<typeof StsContracts>('@kilocode/sts-contracts').LOCAL_STS_ISSUER,
+    origin: 'http://localhost:3000',
+  }),
+}));
+
+const START = 'cloud-agent-next:review-session.start';
+const RESUME = 'cloud-agent-next:review-session.resume';
+const installationId = '4242424242';
+const gitlabProject = 987654321;
+const gitlabInstance = 'https://gitlab.example.test/company';
+const gitlabRepositoryId = `${gitlabInstance}/-/projects/${gitlabProject}`;
+const githubRepositoryId = '555000111';
+const orgProject = 24681012;
+const orgRepositoryId = `https://gitlab.com/-/projects/${orgProject}`;
+const repository = (id: number) => ({
+  id,
+  name: 'review-repository',
+  full_name: 'fixture/review-repository',
+  private: false,
+});
+const githubRepositories = [repository(Number(githubRepositoryId))];
+
+const gitlabIntegrationId = randomUUID();
+const githubIntegrationId = randomUUID();
+const githubInstallationId = randomUUID();
+const orgIntegrationId = randomUUID();
+const nullRepositoryId = randomUUID();
+const gitlabRoot = `review-installation:${gitlabIntegrationId}:${gitlabRepositoryId}`;
+const githubRoot = `review-installation:${githubIntegrationId}:${githubRepositoryId}`;
+const nullRoot = `review-installation:${gitlabIntegrationId}:${nullRepositoryId}`;
+const orgRoot = `review-installation:${orgIntegrationId}:${orgRepositoryId}`;
+const gitlabGrant = randomUUID();
+const githubGrant = randomUUID();
+const orgGrant = randomUUID();
+
+const gitlabConfigId = randomUUID();
+const githubConfigId = randomUUID();
+const orgConfigId = randomUUID();
+const gitlabReviewId = randomUUID();
+const githubReviewId = randomUUID();
+const nullReviewId = randomUUID();
+const terminalReviewId = randomUUID();
+const supersededReviewId = randomUUID();
+const orgReviewId = randomUUID();
+const gitlabAttemptId = randomUUID();
+const githubAttemptId = randomUUID();
+const nullAttemptId = randomUUID();
+const terminalAttemptId = randomUUID();
+const supersededAttemptId = randomUUID();
+const latestAttemptId = randomUUID();
+const orgAttemptId = randomUUID();
+const orgId = randomUUID();
+
+type ReviewInsert = typeof reviews.$inferInsert;
+type AttemptInsert = typeof attempts.$inferInsert;
+
+let key: CryptoKey;
+let POST: typeof LinkPost;
+let userId = '';
+let reviewSequence = 0;
+
+function reviewRow(
+  id: string,
+  platform: ReviewInsert['platform'],
+  integrationId: string,
+  providerRepositoryId: string | null,
+  overrides: Partial<ReviewInsert> = {}
+): ReviewInsert {
+  const sequence = reviewSequence++;
+  return {
+    id,
+    owned_by_user_id: userId,
+    owned_by_organization_id: null,
+    platform,
+    platform_integration_id: integrationId,
+    provider_repository_id: providerRepositoryId,
+    trigger_source: 'webhook',
+    repo_full_name: 'fixture/review-repository',
+    pr_number: 5000 + sequence,
+    pr_url: `https://example.test/pull/${sequence}`,
+    pr_title: 'Fixture review',
+    pr_author: 'fixture',
+    base_ref: 'main',
+    head_ref: `feature/${sequence}`,
+    head_sha: `fixture-sha-${sequence}`,
+    ...overrides,
+  };
+}
+
+function attemptRow(
+  id: string,
+  reviewId: string,
+  attemptNumber: number,
+  overrides: Partial<AttemptInsert> = {}
+): AttemptInsert {
+  return { id, code_review_id: reviewId, attempt_number: attemptNumber, ...overrides };
+}
+
+const gitlabQueued = {
+  grant_id: gitlabGrant,
+  root: gitlabRoot,
+  org: null,
+  target: `review-attempt:${gitlabAttemptId}`,
+  scope: START,
+};
+const githubResumed = {
+  grant_id: githubGrant,
+  root: githubRoot,
+  org: null,
+  target: `review-attempt:${githubAttemptId}`,
+  scope: RESUME,
+};
+const orgQueued = {
+  grant_id: orgGrant,
+  root: orgRoot,
+  org: orgId,
+  target: `review-attempt:${orgAttemptId}`,
+  scope: START,
+};
+
+async function bearer(workload = 'uts', grantedScope = UTS_WORK_GRANT_LINK_SCOPE) {
+  const now = Math.floor(Date.now() / 1000);
+  return `Bearer ${await new SignJWT({
+    client_id: workload,
+    req: workload,
+    env: 'staging',
+    scope: grantedScope,
+  })
+    .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: 'work-grant-link-test' })
+    .setIssuer(LOCAL_STS_ISSUER)
+    .setSubject(`service:${workload}`)
+    .setAudience('web')
+    .setJti(randomUUID())
+    .setIssuedAt(now)
+    .setExpirationTime(now + 300)
+    .sign(key)}`;
+}
+
+function requestUrl() {
+  return `http://localhost:3000${UTS_WORK_GRANT_LINK_PATH}`;
+}
+
+async function request(
+  body: unknown,
+  options: { workload?: string; grantedScope?: string } = {}
+): Promise<Response> {
+  return POST(
+    new Request(requestUrl(), {
+      method: 'POST',
+      headers: {
+        authorization: await bearer(options.workload, options.grantedScope),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    })
+  );
+}
+
+async function expectValid(body: unknown) {
+  const response = await request(body);
+  expect(response.status).toBe(204);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  await expect(response.text()).resolves.toBe('');
+}
+
+async function expectNotFound(body: unknown) {
+  const response = await request(body);
+  expect(response.status).toBe(404);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  await expect(response.json()).resolves.toEqual({ error: 'not_found' });
+}
+
+beforeAll(async () => {
+  const pair = await generateKeyPair('EdDSA', { crv: 'Ed25519' });
+  key = pair.privateKey;
+  const jwks = {
+    keys: [{ ...(await exportJWK(pair.publicKey)), kid: 'work-grant-link-test', alg: 'EdDSA' }],
+  };
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
+    const url = resource instanceof Request ? resource.url : String(resource);
+    if (url === `${LOCAL_STS_ISSUER}${JWKS_PATH}`) return Response.json(jwks);
+    throw new Error('Unexpected network request in work grant link test');
+  });
+  // Load the route after Jest has installed the loopback deployment fixture.
+  POST = (await import('./route')).POST;
+
+  const user = await insertTestUser();
+  userId = user.id;
+  await db.insert(organizations).values({ id: orgId, name: 'Work grant link fixture' });
+  await db.insert(agent_configs).values([
+    {
+      id: gitlabConfigId,
+      owned_by_user_id: userId,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      is_enabled: true,
+      created_by: userId,
+      runtime_state: {
+        uts_work_grants: { [gitlabRoot]: gitlabGrant, [nullRoot]: gitlabGrant },
+      },
+    },
+    {
+      id: githubConfigId,
+      owned_by_user_id: userId,
+      agent_type: 'code_review',
+      platform: 'github',
+      is_enabled: true,
+      created_by: userId,
+      runtime_state: { uts_work_grants: { [githubRoot]: githubGrant } },
+    },
+    {
+      id: orgConfigId,
+      owned_by_organization_id: orgId,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      is_enabled: true,
+      created_by: userId,
+      runtime_state: { uts_work_grants: { [orgRoot]: orgGrant } },
+    },
+  ]);
+  await db.insert(installations).values({
+    id: githubInstallationId,
+    github_app_type: 'standard',
+    installation_id: installationId,
+    lifecycle_state: 'active',
+    repositories: githubRepositories,
+  });
+  await db.insert(integrations).values([
+    {
+      id: gitlabIntegrationId,
+      owned_by_user_id: userId,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      metadata: { gitlab_instance_url: gitlabInstance },
+      repositories: [repository(gitlabProject)],
+    },
+    {
+      id: githubIntegrationId,
+      owned_by_user_id: userId,
+      platform: 'github',
+      integration_type: 'app',
+      platform_installation_id: installationId,
+      github_installation_id: githubInstallationId,
+      github_app_type: 'standard',
+      integration_status: 'active',
+      repository_access: 'all',
+    },
+    {
+      id: orgIntegrationId,
+      owned_by_organization_id: orgId,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      repositories: [repository(orgProject)],
+    },
+  ]);
+  await db.insert(reviews).values([
+    reviewRow(gitlabReviewId, 'gitlab', gitlabIntegrationId, gitlabRepositoryId, {
+      status: 'queued',
+      dispatch_reservation_id: 'fixture-reservation',
+    }),
+    reviewRow(githubReviewId, 'github', githubIntegrationId, githubRepositoryId, {
+      status: 'running',
+      session_id: 'agent_fixture',
+      cli_session_id: 'ses_fixture',
+    }),
+    reviewRow(nullReviewId, 'gitlab', gitlabIntegrationId, null, {
+      status: 'queued',
+      dispatch_reservation_id: 'fixture-reservation',
+      repo_full_name: nullRepositoryId,
+    }),
+    reviewRow(terminalReviewId, 'gitlab', gitlabIntegrationId, gitlabRepositoryId, {
+      status: 'queued',
+      dispatch_reservation_id: 'fixture-reservation',
+    }),
+    reviewRow(supersededReviewId, 'gitlab', gitlabIntegrationId, gitlabRepositoryId, {
+      status: 'queued',
+      dispatch_reservation_id: 'fixture-reservation',
+    }),
+    reviewRow(orgReviewId, 'gitlab', orgIntegrationId, orgRepositoryId, {
+      owned_by_user_id: null,
+      owned_by_organization_id: orgId,
+      status: 'queued',
+      dispatch_reservation_id: 'fixture-reservation',
+    }),
+  ]);
+  await db.insert(attempts).values([
+    attemptRow(gitlabAttemptId, gitlabReviewId, 1),
+    attemptRow(githubAttemptId, githubReviewId, 1, {
+      status: 'running',
+      session_id: 'agent_fixture',
+      cli_session_id: 'ses_fixture',
+    }),
+    attemptRow(nullAttemptId, nullReviewId, 1),
+    attemptRow(terminalAttemptId, terminalReviewId, 1, { status: 'completed' }),
+    attemptRow(supersededAttemptId, supersededReviewId, 1),
+    attemptRow(latestAttemptId, supersededReviewId, 2),
+    attemptRow(orgAttemptId, orgReviewId, 1),
+  ]);
+});
+
+afterAll(() => {
+  jest.restoreAllMocks();
+});
+
+it('admits only the work grant link workload with its link scope', async () => {
+  for (const header of ['x-internal-api-key', 'x-internal-secret']) {
+    const response = await POST(
+      new Request(requestUrl(), {
+        method: 'POST',
+        headers: { [header]: 'fixture-only-legacy-key', 'content-type': 'application/json' },
+        body: JSON.stringify(gitlabQueued),
+      })
+    );
+    expect(response.status).toBe(401);
+  }
+  expect((await request(gitlabQueued, { workload: 'cloud-agent-next' })).status).toBe(403);
+  expect(
+    (await request(gitlabQueued, { grantedScope: 'web:security-analysis.principal.resolve' }))
+      .status
+  ).toBe(403);
+  expect((await request({})).status).toBe(400);
+});
+
+it('validates a reserved queued attempt for a user and for an organization', async () => {
+  await expectValid(gitlabQueued);
+  await expectValid(orgQueued);
+});
+
+it('validates a running resume session on the canonical GitHub installation', async () => {
+  await expectValid(githubResumed);
+});
+
+it('refuses a GitHub repository removed from the installation or deselected for review', async () => {
+  const installation = eq(installations.id, githubInstallationId);
+  const config = eq(agent_configs.id, githubConfigId);
+  try {
+    await db
+      .update(installations)
+      .set({ repositories: [repository(42)] })
+      .where(installation);
+    await expectNotFound(githubResumed);
+    await db.update(installations).set({ repositories: githubRepositories }).where(installation);
+    await db
+      .update(agent_configs)
+      .set({ config: { repository_selection_mode: 'selected', selected_repository_ids: [42] } })
+      .where(config);
+    await expectNotFound(githubResumed);
+    await db
+      .update(agent_configs)
+      .set({
+        config: {
+          repository_selection_mode: 'selected',
+          selected_repository_ids: [Number(githubRepositoryId)],
+        },
+      })
+      .where(config);
+    await expectValid(githubResumed);
+  } finally {
+    await db.update(installations).set({ repositories: githubRepositories }).where(installation);
+    await db.update(agent_configs).set({ config: {} }).where(config);
+  }
+});
+
+it('refuses a GitLab integration reconnected to another instance with the same project number', async () => {
+  const integration = eq(integrations.id, gitlabIntegrationId);
+  try {
+    await db
+      .update(integrations)
+      .set({ metadata: { gitlab_instance_url: 'https://other.example.test/company' } })
+      .where(integration);
+    await expectNotFound(gitlabQueued);
+  } finally {
+    await db
+      .update(integrations)
+      .set({ metadata: { gitlab_instance_url: gitlabInstance } })
+      .where(integration);
+  }
+});
+
+it('refuses a foreign grant, attempt, root, repository or tenant', async () => {
+  await expectNotFound({ ...gitlabQueued, grant_id: randomUUID() });
+  await expectNotFound({ ...gitlabQueued, target: `review-attempt:${randomUUID()}` });
+  await expectNotFound({
+    ...gitlabQueued,
+    root: `review-installation:${randomUUID()}:${gitlabRepositoryId}`,
+  });
+  await expectNotFound({
+    ...gitlabQueued,
+    root: `review-installation:${gitlabIntegrationId}:${randomUUID()}`,
+  });
+  await expectNotFound({ ...gitlabQueued, org: randomUUID() });
+});
+
+it('refuses a review whose immutable repository identity was not stored', async () => {
+  const [stored] = await db
+    .select({
+      repository_name: reviews.repo_full_name,
+      provider_repository_id: reviews.provider_repository_id,
+    })
+    .from(reviews)
+    .where(eq(reviews.id, nullReviewId));
+  expect(stored).toEqual({ repository_name: nullRepositoryId, provider_repository_id: null });
+  await expectNotFound({
+    ...gitlabQueued,
+    root: nullRoot,
+    target: `review-attempt:${nullAttemptId}`,
+  });
+});
+
+it('refuses a superseded attempt, a terminal attempt and an unreserved review', async () => {
+  await expectNotFound({ ...gitlabQueued, target: `review-attempt:${supersededAttemptId}` });
+  await expectValid({ ...gitlabQueued, target: `review-attempt:${latestAttemptId}` });
+  await expectNotFound({ ...gitlabQueued, target: `review-attempt:${terminalAttemptId}` });
+  try {
+    await db
+      .update(reviews)
+      .set({ dispatch_reservation_id: null })
+      .where(eq(reviews.id, gitlabReviewId));
+    await expectNotFound(gitlabQueued);
+  } finally {
+    await db
+      .update(reviews)
+      .set({ dispatch_reservation_id: 'fixture-reservation' })
+      .where(eq(reviews.id, gitlabReviewId));
+  }
+});
+
+it('requires an active integration, connection and installation', async () => {
+  await expectValid(githubResumed);
+  const integration = eq(integrations.id, githubIntegrationId);
+  const installation = eq(installations.id, githubInstallationId);
+  const now = new Date().toISOString();
+  try {
+    await db.update(integrations).set({ integration_status: 'suspended' }).where(integration);
+    await expectNotFound(githubResumed);
+    await db.update(integrations).set({ integration_status: 'active' }).where(integration);
+    await db.update(integrations).set({ auth_invalid_at: now }).where(integration);
+    await expectNotFound(githubResumed);
+    await db.update(integrations).set({ auth_invalid_at: null }).where(integration);
+    await db.update(integrations).set({ github_disconnected_at: now }).where(integration);
+    await expectNotFound(githubResumed);
+    await db.update(integrations).set({ github_disconnected_at: null }).where(integration);
+    await db.update(installations).set({ lifecycle_state: 'suspended' }).where(installation);
+    await expectNotFound(githubResumed);
+    await db.update(installations).set({ lifecycle_state: 'active' }).where(installation);
+    await db.update(installations).set({ auth_invalid_at: now }).where(installation);
+    await expectNotFound(githubResumed);
+    await db.update(installations).set({ auth_invalid_at: null }).where(installation);
+    await expectValid(githubResumed);
+  } finally {
+    await db
+      .update(integrations)
+      .set({ integration_status: 'active', auth_invalid_at: null, github_disconnected_at: null })
+      .where(integration);
+    await db
+      .update(installations)
+      .set({ lifecycle_state: 'active', auth_invalid_at: null })
+      .where(installation);
+  }
+});
+
+it('matches the requested scope to the queued or running attempt state', async () => {
+  await expectNotFound({ ...githubResumed, scope: START });
+  await expectNotFound({ ...gitlabQueued, scope: RESUME });
+  const attempt = eq(attempts.id, githubAttemptId);
+  const review = eq(reviews.id, githubReviewId);
+  try {
+    await db.update(attempts).set({ session_id: 'agent_other' }).where(attempt);
+    await expectNotFound(githubResumed);
+    await db
+      .update(attempts)
+      .set({ session_id: 'agent_fixture', cli_session_id: null })
+      .where(attempt);
+    await expectNotFound(githubResumed);
+    await db
+      .update(attempts)
+      .set({ session_id: 'agent_fixture', cli_session_id: 'ses_fixture' })
+      .where(attempt);
+    await db.update(reviews).set({ session_id: 'agent_other' }).where(review);
+    await expectNotFound(githubResumed);
+  } finally {
+    await db
+      .update(attempts)
+      .set({ session_id: 'agent_fixture', cli_session_id: 'ses_fixture' })
+      .where(attempt);
+    await db.update(reviews).set({ session_id: 'agent_fixture' }).where(review);
+  }
+  await expectValid(githubResumed);
+});

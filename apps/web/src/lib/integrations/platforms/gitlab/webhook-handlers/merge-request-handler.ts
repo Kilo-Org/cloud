@@ -272,6 +272,7 @@ export async function handleMergeRequestCodeReview(
       headSha,
       platform: PLATFORM.GITLAB,
       platformProjectId: project.id,
+      providerRepositoryId: String(project.id),
       triggerSource: 'webhook',
     });
 

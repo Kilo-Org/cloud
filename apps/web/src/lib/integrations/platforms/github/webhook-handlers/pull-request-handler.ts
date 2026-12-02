@@ -408,6 +408,7 @@ export async function handlePullRequestCodeReview(
       headRef: checkoutRef.checkoutRef,
       headSha: pull_request.head.sha,
       platform: 'github',
+      providerRepositoryId: String(repository.id),
       triggerSource: 'webhook',
     });
 

@@ -283,7 +283,7 @@ async function internalAdmission(
     },
     {
       waitUntil: promise => c.executionCtx.waitUntil(promise),
-      sink: internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER),
+      sink: onStsVerified ? undefined : internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER),
       bearerInspection,
       onStsVerified,
     }

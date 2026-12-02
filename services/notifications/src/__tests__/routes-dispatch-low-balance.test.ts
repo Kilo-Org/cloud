@@ -206,9 +206,15 @@ describe('Gateway dispatch authorization precedes parsing and is counted only af
     expect(dispatchCore).not.toHaveBeenCalled();
   });
 
-  it('does not count malformed bodies or forbidden kinds, but counts low-balance dispatch', async () => {
+  it('reads the counter binding only after authorizing low-balance dispatch', async () => {
     const counter = { writeDataPoint: vi.fn() };
-    const vars = { ...stsEnv(LOW_BALANCE_DUAL), INTERNAL_AUTH_COUNTER: counter };
+    const readCounter = vi.fn(() => counter);
+    const vars = {
+      ...stsEnv(LOW_BALANCE_DUAL),
+      get INTERNAL_AUTH_COUNTER() {
+        return readCounter();
+      },
+    };
     const credentials = {
       authorization: `Bearer ${await bearer('ai-gateway', LOW_BALANCE_SCOPE)}`,
     };
@@ -229,17 +235,24 @@ describe('Gateway dispatch authorization precedes parsing and is counted only af
     expect((await send(vars, { body: OTHER_KIND_BODY, credentials })).status).toBe(403);
     expect({
       dispatches: dispatchCore.mock.calls.length,
+      counterReads: readCounter.mock.calls.length,
       writes: counter.writeDataPoint.mock.calls.length,
-    }).toEqual({ dispatches: 0, writes: 0 });
+    }).toEqual({ dispatches: 0, counterReads: 0, writes: 0 });
     expect((await send(vars, { body: LOW_BALANCE_BODY, credentials })).status).toBe(200);
-    expect(counter.writeDataPoint.mock.calls).toEqual([
-      [
-        expect.objectContaining({
-          blobs: ['notifications', 'low_balance_dispatch', 'sts', 'ai-gateway'],
-          doubles: [1],
-        }),
+    expect({
+      reads: readCounter.mock.calls.length,
+      writes: counter.writeDataPoint.mock.calls,
+    }).toEqual({
+      reads: 1,
+      writes: [
+        [
+          expect.objectContaining({
+            blobs: ['notifications', 'low_balance_dispatch', 'sts', 'ai-gateway'],
+            doubles: [1],
+          }),
+        ],
       ],
-    ]);
+    });
   });
 });
 

@@ -267,6 +267,8 @@ export const MAX_AUTHORIZATION_LENGTH = 8_192;
 const BEARER = /^Bearer +([^\s]+) *$/i;
 
 type InspectedBearer = { authorization: string; token: string; jws: InspectedJws | null };
+type SignedTokenSource = string | InspectedJws | null;
+
 const inspections = new WeakMap<BearerInspection, InspectedBearer>();
 
 export type BearerInspection = { readonly scopeHint: string | null };
@@ -421,13 +423,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
    * decoded once; the payload returned is the one the signature covers, not yet validated.
    */
   async function verifySignedToken(
-    token: string,
+    source: SignedTokenSource,
     issuer: StsIssuer | UtsIssuer,
     other: string | null,
-    scope: CallScope,
-    inspected: InspectedJws | null | undefined
+    scope: CallScope
   ): Promise<{ ok: true; kid: string; payload: unknown } | VerifyFailure> {
-    const jws = inspected === null ? null : decodeJws(token, inspected);
+    const jws = source === null ? null : decodeJws(source);
     if (jws === null) return failures.invalidToken('malformed_token');
     const header = jws.header;
     if (hasJwsExtension(header)) return failures.invalidToken('header_extension');
@@ -486,13 +487,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   }
 
   async function verifyStsToken(
-    token: string,
+    source: SignedTokenSource,
     route: Route,
     issuer: StsIssuer,
-    scope: CallScope,
-    inspected: InspectedJws | null | undefined
+    scope: CallScope
   ): Promise<VerifyResult> {
-    const signed = await verifySignedToken(token, issuer, uts?.issuer ?? null, scope, inspected);
+    const signed = await verifySignedToken(source, issuer, uts?.issuer ?? null, scope);
     if (!signed.ok) return signed;
     // Rows 4 (one string aud) and 7 (identity), plus the STS service-token profile.
     const parsed = ServiceTokenClaimsSchema.safeParse(signed.payload);
@@ -524,15 +524,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   }
 
   async function verifyUtsToken(
-    token: string,
+    source: SignedTokenSource,
     route: Route,
     issuer: UtsIssuer,
-    scope: CallScope,
-    inspected: InspectedJws | null | undefined
+    scope: CallScope
   ): Promise<VerifyResult> {
     const cold = await utsLoaded(issuer, scope);
     if (cold !== null) return cold;
-    const signed = await verifySignedToken(token, issuer, sts?.issuer ?? null, scope, inspected);
+    const signed = await verifySignedToken(source, issuer, sts?.issuer ?? null, scope);
     if (!signed.ok) return signed;
     const parsed = VerifiedAccessTokenClaimsSchema.safeParse(signed.payload);
     if (!parsed.success) return failures.invalidToken(claimsReason(parsed.error));
@@ -736,16 +735,17 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     scope: CallScope,
     inspected: InspectedJws | null | undefined
   ): Promise<VerifyResult> {
+    const signedToken = inspected === undefined ? token : inspected;
     if (route.issuer === 'sts') {
       if (sts === null) throw new Error('unreachable: assertRoute checked the STS issuer');
       // Row 14: a PAT is a UTS credential.
       if (hasPatPrefix(token)) return Promise.resolve(failures.invalidToken('issuer_per_route'));
-      return verifyStsToken(token, route, sts, scope, inspected);
+      return verifyStsToken(signedToken, route, sts, scope);
     }
     if (uts === null) throw new Error('unreachable: assertRoute checked the UTS issuer');
     return hasPatPrefix(token)
       ? verifyPat(token, route, uts, ctx, scope)
-      : verifyUtsToken(token, route, uts, scope, inspected);
+      : verifyUtsToken(signedToken, route, uts, scope);
   }
 
   return {

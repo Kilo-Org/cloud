@@ -425,7 +425,8 @@ export async function upsertDirectorySubOrganization(
           parent_organization_id: newParent.id,
         })
         .where(eq(organizations.id, existing.id));
-      if (rowCount === 1) {
+      // A rename or replay that keeps the parent changes no membership row.
+      if (rowCount === 1 && child.parent_organization_id !== newParent.id) {
         await enqueueInheritedMembershipReconciliation(
           tx,
           existing.id,

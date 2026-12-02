@@ -8,6 +8,7 @@ import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organizat
 import {
   ORG_RESOURCE_SCOPES,
   canIssueLegacyOrganizationToken,
+  orgResourceScopes,
   createDelegatedResourceToken,
   isDelegableResource,
   isOrgResourceScope,
@@ -15,19 +16,42 @@ import {
   TypedResourceDelegationError,
 } from '@/lib/auth/resource-delegation';
 import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 
 const UtsOrgResourceTokenBodySchema = z.strictObject({
   scope: z.string().min(1).max(128),
 });
 
+const DEFAULT_RETRY_AFTER_SECONDS = 5;
+
+/** The personal route's guard: a cookie-authenticated mint is same-origin only. */
+function isSameOriginRequest(request: NextRequest): boolean {
+  const origin = request.headers.get('origin');
+  return origin !== null && origin === request.nextUrl.origin;
+}
+
+function refusal(error: string, status: 400 | 401 | 403 | 503, retryAfterSeconds: number | null = null) {
+  return NextResponse.json(
+    { error },
+    {
+      status,
+      ...(status === 503
+        ? { headers: { 'Retry-After': String(retryAfterSeconds ?? DEFAULT_RETRY_AFTER_SECONDS) } }
+        : {}),
+    }
+  );
+}
+
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const organizationId = (await params).id;
   const utsIssuer = process.env.ORG_RESOURCE_TOKEN_ISSUER === 'uts';
 
-  // The switched arm is browser-session only: a bearer is refused before any authentication.
-  if (utsIssuer && request.headers.has('authorization')) {
-    return NextResponse.json({ error: 'bearer_not_supported' }, { status: 403 });
+  // The switched arm is browser-session only: a cross-origin or bearer request is refused
+  // before authentication or body parsing.
+  if (utsIssuer) {
+    if (!isSameOriginRequest(request)) return refusal('invalid_origin', 403);
+    if (request.headers.has('authorization')) return refusal('bearer_not_supported', 403);
   }
 
   // Issuing a credential is never a platform-admin or support operation: the
@@ -39,6 +63,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   });
 
   if (!result.success) {
+    // A UTS session that Web auth already rejects is a re-authentication signal, not a generic 401.
+    if (utsIssuer && result.nextResponse.status === 401) {
+      return refusal('uts_session_stale', 401);
+    }
+    if (result.nextResponse.status === 503) {
+      result.nextResponse.headers.set('Retry-After', String(DEFAULT_RETRY_AFTER_SECONDS));
+    }
     return result.nextResponse;
   }
 
@@ -158,14 +189,14 @@ async function issueUtsOrganizationResourceToken(
   const parsed = UtsOrgResourceTokenBodySchema.safeParse(body);
   if (!parsed.success) {
     return NextResponse.json(
-      { error: 'scope_required', scopes: ORG_RESOURCE_SCOPES },
+      { error: 'scope_required', scopes: orgResourceScopes() },
       { status: 400 }
     );
   }
   const scope = parsed.data.scope;
   if (!isOrgResourceScope(scope)) {
     return NextResponse.json(
-      { error: 'unsupported_scope', scopes: ORG_RESOURCE_SCOPES },
+      { error: 'unsupported_scope', scopes: orgResourceScopes() },
       { status: 400 }
     );
   }
@@ -180,25 +211,21 @@ async function issueUtsOrganizationResourceToken(
     );
   }
 
+  const ssoPolicy = await resolveEffectiveOrganizationSsoPolicy(organization.id);
   const minted = await mintBrowserResourceToken({
     user,
     webSessionId,
     scope,
     org: organization.id,
+    requireSso: ssoPolicy.status === 'required',
     cookieHeader: request.headers.get('cookie'),
   });
   if (minted.kind === 'refused') {
-    const status =
-      minted.reason === 'no_session' ? 401 : minted.reason === 'unavailable' ? 503 : 403;
-    return NextResponse.json(
-      { error: minted.reason === 'no_session' ? 'uts_session_stale' : minted.error },
-      {
-        status,
-        ...(minted.retryAfterSeconds === null
-          ? {}
-          : { headers: { 'Retry-After': String(minted.retryAfterSeconds) } }),
-      }
-    );
+    if (minted.reason === 'no_session') return refusal('uts_session_stale', 401);
+    if (minted.reason === 'unavailable') {
+      return refusal(minted.error, 503, minted.retryAfterSeconds);
+    }
+    return refusal(minted.error, 403);
   }
 
   await createAuditLog({

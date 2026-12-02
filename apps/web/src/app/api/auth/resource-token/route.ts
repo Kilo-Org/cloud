@@ -20,6 +20,20 @@ const UtsPersonalResourceTokenBodySchema = z.strictObject({
   scope: z.string().min(1).max(128),
 });
 
+const DEFAULT_RETRY_AFTER_SECONDS = 5;
+
+function refusal(error: string, status: 400 | 401 | 403 | 503, retryAfterSeconds: number | null = null) {
+  return NextResponse.json(
+    { error },
+    {
+      status,
+      ...(status === 503
+        ? { headers: { 'Retry-After': String(retryAfterSeconds ?? DEFAULT_RETRY_AFTER_SECONDS) } }
+        : {}),
+    }
+  );
+}
+
 /**
  * `PERSONAL_RESOURCE_TOKEN_ISSUER=uts` replaces the resource name with one exact personal UTS
  * scope minted from the caller's live browser session (G4-07b). Every other value, unset
@@ -119,7 +133,13 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
   const { user, authFailedResponse, organizationId, webSessionId } = await getUserFromAuth({
     adminOnly: false,
   });
-  if (authFailedResponse) return authFailedResponse;
+  if (authFailedResponse) {
+    if (authFailedResponse.status === 401) return refusal('uts_session_stale', 401);
+    if (authFailedResponse.status === 503) {
+      authFailedResponse.headers.set('Retry-After', String(DEFAULT_RETRY_AFTER_SECONDS));
+    }
+    return authFailedResponse;
+  }
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   if (organizationId) {
     return NextResponse.json(
@@ -135,23 +155,11 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
     cookieHeader: request.headers.get('cookie'),
   });
   if (minted.kind === 'refused') {
-    const status =
-      minted.reason === 'no_session'
-        ? 401
-        : minted.reason === 'unavailable'
-          ? 503
-          : minted.reason === 'denied'
-            ? 403
-            : 400;
-    return NextResponse.json(
-      { error: minted.reason === 'no_session' ? 'uts_session_stale' : minted.error },
-      {
-        status,
-        ...(minted.retryAfterSeconds === null
-          ? {}
-          : { headers: { 'Retry-After': String(minted.retryAfterSeconds) } }),
-      }
-    );
+    if (minted.reason === 'no_session') return refusal('uts_session_stale', 401);
+    if (minted.reason === 'unavailable') {
+      return refusal(minted.error, 503, minted.retryAfterSeconds);
+    }
+    return refusal(minted.error, minted.reason === 'denied' ? 403 : 400);
   }
 
   return NextResponse.json({ token: minted.token, expiresAt: minted.expiresAt, scope });

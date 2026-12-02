@@ -16,7 +16,11 @@ import {
   PAGES_AUDIENCE,
   PAGES_DEV_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { BFF_ORG_RESOURCE_SCOPES, BFF_PERSONAL_RESOURCE_SCOPES } from '@kilocode/uts-contracts';
+import {
+  BFF_ATTRIBUTION_RESOURCE_SCOPES,
+  BFF_ORG_RESOURCE_SCOPES,
+  BFF_PERSONAL_RESOURCE_SCOPES,
+} from '@kilocode/uts-contracts';
 import {
   buildModernKiloTokenPayload,
   isKiloCredentialExchangeEligible,
@@ -54,11 +58,24 @@ export function isPagesResource(resource: DelegableResource): resource is PagesR
 
 /** The exact organization scopes the organization resource-token route mints (G4-07a). */
 export const ORG_RESOURCE_SCOPES = BFF_ORG_RESOURCE_SCOPES;
-export type OrgResourceScope = (typeof BFF_ORG_RESOURCE_SCOPES)[number];
-const ORG_RESOURCE_SCOPE_SET: ReadonlySet<string> = new Set(BFF_ORG_RESOURCE_SCOPES);
+export type OrgResourceScope =
+  | (typeof BFF_ORG_RESOURCE_SCOPES)[number]
+  | (typeof BFF_ATTRIBUTION_RESOURCE_SCOPES)[number];
+
+/**
+ * The attribution scopes join the route only when its receiver accepts UTS tokens for them; the
+ * readiness switch is off by default, so staging never advertises them (it registers no origin).
+ */
+export function orgResourceScopes(
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): readonly OrgResourceScope[] {
+  return runtime.AI_ATTRIBUTION_UTS_RECEIVER_READY === 'on'
+    ? [...BFF_ORG_RESOURCE_SCOPES, ...BFF_ATTRIBUTION_RESOURCE_SCOPES]
+    : BFF_ORG_RESOURCE_SCOPES;
+}
 
 export function isOrgResourceScope(value: unknown): value is OrgResourceScope {
-  return typeof value === 'string' && ORG_RESOURCE_SCOPE_SET.has(value);
+  return typeof value === 'string' && orgResourceScopes().some(scope => scope === value);
 }
 
 /**

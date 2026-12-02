@@ -5,6 +5,7 @@ import { enforceOrganizationCreationLimit } from '@kilocode/web-shared/lib/organ
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
 import { lockOrganizationHierarchyMutations } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import { enqueueInheritedMembershipReconciliation } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export const childOrganizationSettings = {
   suppress_trial_messaging: true,
@@ -209,6 +210,8 @@ export async function createChildOrganization(
       .returning();
 
     await validateParentOrganizationChange(createdOrganization.id, parentOrganizationId, tx);
+    // The parent's owner/admin/billing_manager members inherit the new child from this point.
+    await enqueueInheritedMembershipReconciliation(tx, createdOrganization.id);
     return createdOrganization;
   });
 

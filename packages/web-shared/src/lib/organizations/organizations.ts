@@ -43,6 +43,7 @@ import {
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
+import { ORGANIZATION_PARENT_ACCESS_ROLES } from '@kilocode/app-shared/organizations';
 import { resolveEffectiveOrganizationSsoPolicy } from './organization-sso-policy';
 import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
 import {
@@ -1386,7 +1387,26 @@ export async function markOrganizationAsDeleted(
       .where(eq(organizations.id, organizationId));
     if (webAuthorityEnabled() && !organization.deletedAt) {
       const actor = 'system:organization-deleted';
-      const stranded = await tx
+      const parentAccess = [...ORGANIZATION_PARENT_ACCESS_ROLES];
+      // The deleted organization's full effective roster: its direct members and, when it is a
+      // child, the accounts that inherited it from a live parent.
+      const deletedRoster = await tx
+        .selectDistinct({ subject: organization_memberships.kilo_user_id })
+        .from(organization_memberships)
+        .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+        .where(
+          or(
+            eq(organization_memberships.organization_id, organizationId),
+            and(
+              eq(organizations.id, organization.parent),
+              isNull(organizations.deleted_at),
+              inArray(organization_memberships.role, parentAccess)
+            )
+          )
+        );
+      // Each live child's stranded roster: its direct members and the deleted organization's
+      // parent-access members, which inherited into it.
+      const childDirect = await tx
         .select({
           subject: organization_memberships.kilo_user_id,
           organizationId: organization_memberships.organization_id,
@@ -1399,12 +1419,37 @@ export async function markOrganizationAsDeleted(
             isNull(organizations.deleted_at)
           )
         );
-      await enqueueUserAuthorities(tx, [
-        ...members.map(member => membershipAuthorityEvent(member.id, organizationId, null, actor)),
-        ...stranded.map(row =>
-          membershipAuthorityEvent(row.subject, row.organizationId, null, actor)
-        ),
-      ]);
+      const liveChildren = await tx
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(
+          and(
+            eq(organizations.parent_organization_id, organizationId),
+            isNull(organizations.deleted_at)
+          )
+        );
+      const parentAccessMembers = await tx
+        .selectDistinct({ subject: organization_memberships.kilo_user_id })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, organizationId),
+            inArray(organization_memberships.role, parentAccess)
+          )
+        );
+      const removals = new Map<string, ReturnType<typeof membershipAuthorityEvent>>();
+      const remove = (subject: string, targetOrganizationId: string) => {
+        removals.set(
+          `${subject}:${targetOrganizationId}`,
+          membershipAuthorityEvent(subject, targetOrganizationId, null, actor)
+        );
+      };
+      for (const row of deletedRoster) remove(row.subject, organizationId);
+      for (const row of childDirect) remove(row.subject, row.organizationId);
+      for (const child of liveChildren) {
+        for (const member of parentAccessMembers) remove(member.subject, child.id);
+      }
+      await enqueueUserAuthorities(tx, [...removals.values()]);
       if (!organization.parent) {
         await enqueueSsoAuthority(tx, organizationId, {
           actor,

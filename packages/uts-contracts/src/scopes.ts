@@ -458,10 +458,18 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
  */
 export const BFF_ORG_RESOURCE_SCOPES = [
   KILO_GATEWAY_INFERENCE_SCOPE,
-  'ai-attribution:identity.read',
-  'ai-attribution:attributions.write',
   'kilo-api:organizations.read',
   'kilo-api:organizations.write',
+] as const;
+
+/**
+ * The attribution scopes the organization route offers only once the attribution receiver accepts
+ * UTS tokens for them (`AI_ATTRIBUTION_UTS_RECEIVER_READY=on`) and the environment registers its
+ * origin. Adsorptions before that fail at the mint or at the receiver.
+ */
+export const BFF_ATTRIBUTION_RESOURCE_SCOPES = [
+  'ai-attribution:identity.read',
+  'ai-attribution:attributions.write',
 ] as const;
 
 /** The exact personal scopes the same BFF mint offers (G4-07b); never an organization claim. */

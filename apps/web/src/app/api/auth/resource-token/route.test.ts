@@ -1,6 +1,6 @@
 const mockGetUserFromAuth = jest.fn();
 
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import {
   createDelegatedResourceToken,
   PERSONAL_RESOURCE_SCOPES,
@@ -234,6 +234,27 @@ describe('UTS issuer', () => {
     const response = await POST(request(JSON.stringify({ scope: 'kilo-gateway:inference' })));
     expect(response.status).toBe(status);
     expect(createDelegatedResourceToken).not.toHaveBeenCalled();
+  });
+
+  it('normalizes an auth-time 401 to uts_session_stale', async () => {
+    mockGetUserFromAuth.mockResolvedValue({
+      authFailedResponse: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+    });
+    const response = await POST(request(JSON.stringify({ scope: 'kilo-gateway:inference' })));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'uts_session_stale' });
+  });
+
+  it('adds a default Retry-After to an unavailable mint', async () => {
+    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+      kind: 'refused',
+      reason: 'unavailable',
+      error: 'resource_token_unavailable',
+      retryAfterSeconds: null,
+    });
+    const response = await POST(request(JSON.stringify({ scope: 'kilo-gateway:inference' })));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('5');
   });
 
   it('normalizes a stale session refusal to 401 uts_session_stale', async () => {

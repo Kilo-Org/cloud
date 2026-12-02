@@ -1,4 +1,5 @@
 import {
+  BFF_ATTRIBUTION_RESOURCE_SCOPES,
   BFF_ORG_RESOURCE_SCOPES,
   BFF_PERSONAL_RESOURCE_SCOPES,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
@@ -228,7 +229,11 @@ describe('the UTS scope registry', () => {
 
   it('lets the web BFF mint every scope the resource-token routes advertise', () => {
     const bff = { kind: 'confidential_web', clientId: 'kilo-web' } as const;
-    for (const scope of [...BFF_ORG_RESOURCE_SCOPES, ...BFF_PERSONAL_RESOURCE_SCOPES]) {
+    for (const scope of [
+      ...BFF_ORG_RESOURCE_SCOPES,
+      ...BFF_ATTRIBUTION_RESOURCE_SCOPES,
+      ...BFF_PERSONAL_RESOURCE_SCOPES,
+    ]) {
       expect(clientScopeRefusal([scope], bff, utsScopeEntry)).toBeNull();
     }
   });

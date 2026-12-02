@@ -1,5 +1,6 @@
 import 'server-only';
-import { eq, and, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { eq, and, inArray, isNull, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import {
   kilocode_users,
   organization_memberships,
@@ -28,6 +29,9 @@ import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address
 import { z } from 'zod';
 
 const common = { operation_id: true, subject: true, source_version: true } as const;
+
+/** The parent-organization alias read by the inherited-membership projection. */
+const parentOrgs = alias(organizations, 'authority_parent_organizations');
 
 export const ssoAuthorityIntentSchema = z.strictObject({
   actor: OperationActorSchema,
@@ -155,11 +159,31 @@ export function enqueueSsoAuthority(
   return enqueueOrganizationAuthority(tx, subject, { kind: 'sso-organization', body: intent });
 }
 
+const AUTHORITY_LOCK_PREFIX = 'uts_web_authority:user:';
+
+/**
+ * Serializes every writer of one subject's authority: the projection reads and the version
+ * allocation run under the same transaction-scoped advisory lock, so a newer event cannot read a
+ * pre-demotion role and then publish it at a higher version. Subjects are locked in sorted order.
+ */
+async function lockUserAuthorities(tx: DrizzleTransaction, subjects: readonly string[]) {
+  const unique = [...new Set(subjects)].sort();
+  if (unique.length === 0) return;
+  await tx.execute(sql`
+    SELECT pg_advisory_xact_lock(hashtextextended(${AUTHORITY_LOCK_PREFIX} || locked.subject, 0))
+    FROM (VALUES ${sql.join(
+      unique.map(subject => sql`(${subject})`),
+      sql`, `
+    )}) AS locked(subject)
+    ORDER BY locked.subject
+  `);
+}
+
 /**
  * Web's effective membership is a direct row in the organization, or — for owner, admin and
  * billing_manager — the account's row in a live parent. UTS stores one row per (organization,
  * account) and checks it directly, so the outbox materializes the effective role for the event's
- * organization and each live direct child before the event is enqueued. Removing or demoting a
+ * organization and each live direct child whose inherited role can change. Removing or demoting a
  * parent role therefore removes or lowers the child rows unless a direct child row remains.
  */
 function highestRole(roles: readonly (OrganizationRole | null)[]): OrganizationRole | null {
@@ -177,12 +201,13 @@ async function effectiveMembershipEvents(
   event: Extract<UserAuthorityInput, { kind: 'membership' }>
 ): Promise<UserAuthorityInput[]> {
   const organizationId = event.body.app_organization_id;
-  // A deletion path states the removals it wants (the organization and any stranded children);
-  // recomputing from the rows still present would keep a direct child membership it revokes.
+  // A deletion path states the removals it wants (the full effective roster, including stranded
+  // children); recomputing from the rows still present would keep access it revokes.
   if (event.body.actor === 'system:organization-deleted') return [event];
   const [target] = await tx
     .select({
       id: organizations.id,
+      deletedAt: organizations.deleted_at,
       parentId: organizations.parent_organization_id,
       directRole: organization_memberships.role,
     })
@@ -196,9 +221,8 @@ async function effectiveMembershipEvents(
     )
     .where(eq(organizations.id, organizationId));
 
-  // An organization the event names but that has no row (a deletion racing the event) keeps the
-  // event as sent: the receiver's own deletion handling answers it.
-  if (target === undefined) return [event];
+  // An organization the event names but that has no row keeps the event as sent.
+  if (target === undefined || target.deletedAt !== null) return [event];
 
   let inheritedRole: OrganizationRole | null = null;
   if (target.parentId !== null) {
@@ -216,6 +240,22 @@ async function effectiveMembershipEvents(
     inheritedRole = inheritable(parent?.role ?? null);
   }
 
+  const postRole = highestRole([target.directRole, inheritedRole]);
+  const eventRole = event.body.role ?? null;
+  const actor = event.body.actor;
+  // Ordinary additions of a role that never confers inheritance cannot change a child's access.
+  // Role changes, removals and explicit reconciliation always can.
+  const fanOut =
+    actor !== 'system:membership-added' ||
+    eventRole === null ||
+    inheritable(eventRole) !== null ||
+    inheritable(postRole) !== null;
+  if (!fanOut) {
+    return [
+      { ...event, body: { ...event.body, app_organization_id: target.id, role: postRole } },
+    ];
+  }
+
   const children = await tx
     .select({ id: organizations.id, directRole: organization_memberships.role })
     .from(organizations)
@@ -227,22 +267,12 @@ async function effectiveMembershipEvents(
       )
     )
     .where(
-      and(
-        eq(organizations.parent_organization_id, organizationId),
-        isNull(organizations.deleted_at)
-      )
+      and(eq(organizations.parent_organization_id, organizationId), isNull(organizations.deleted_at))
     );
 
-  const inheritedFromTarget = inheritable(target.directRole);
+  const inheritedFromTarget = inheritable(postRole);
   return [
-    {
-      ...event,
-      body: {
-        ...event.body,
-        app_organization_id: target.id,
-        role: highestRole([target.directRole, inheritedRole]),
-      },
-    },
+    { ...event, body: { ...event.body, app_organization_id: target.id, role: postRole } },
     ...children.map(child => ({
       ...event,
       body: {
@@ -275,6 +305,7 @@ export async function enqueueUserAuthority(
   ...events: (UserAuthorityEvent | undefined)[]
 ): Promise<void> {
   if (!webAuthorityEnabled()) return;
+  await lockUserAuthorities(tx, [subject]);
   await enqueue(
     tx,
     'user',
@@ -290,14 +321,19 @@ export async function enqueueUserAuthorities(
   events: readonly UserAuthorityInput[]
 ): Promise<void> {
   if (!webAuthorityEnabled()) return;
+  await lockUserAuthorities(
+    tx,
+    events.map(event => event.subject)
+  );
   await enqueue(tx, 'user', await materializeMembershipEvents(tx, events));
 }
 
 /**
- * Enqueues the effective membership of every account a reparent can affect: the child's direct
- * members, the accounts holding a parent-access role in its current parent, and in the previous
- * one. Called inside the transaction that wrote the new parent, so each event's role is the
- * post-change effective role (a lost parent row becomes a removal).
+ * Enqueues the effective membership of every account a reparent or a new child can affect: the
+ * child's direct members and the accounts holding a parent-access role in its current and previous
+ * parents. Refuses a deleted child or a stranded child (its live parent is gone): those removals
+ * belong to the deletion path, and reconciliation must never restore authority it revoked. Roles
+ * are computed in one read and enqueued in one batch.
  */
 export async function enqueueInheritedMembershipReconciliation(
   tx: DrizzleTransaction,
@@ -306,59 +342,118 @@ export async function enqueueInheritedMembershipReconciliation(
 ): Promise<void> {
   if (!webAuthorityEnabled()) return;
   const [child] = await tx
-    .select({ parentId: organizations.parent_organization_id })
+    .select({ parentId: organizations.parent_organization_id, deletedAt: organizations.deleted_at })
     .from(organizations)
     .where(eq(organizations.id, childOrganizationId));
-  if (child === undefined) return;
+  if (child === undefined || child.deletedAt !== null) return;
+  if (child.parentId !== null) {
+    const [parent] = await tx
+      .select({ deletedAt: organizations.deleted_at })
+      .from(organizations)
+      .where(eq(organizations.id, child.parentId));
+    if (parent === undefined || parent.deletedAt !== null) return;
+  }
   const parentIds = [child.parentId, previousParentOrganizationId].filter(
     (id): id is string => id !== null
   );
-  const direct = await tx
+  const orgIds = [childOrganizationId, ...parentIds];
+  const subjects = await tx
     .selectDistinct({ subject: organization_memberships.kilo_user_id })
     .from(organization_memberships)
-    .where(eq(organization_memberships.organization_id, childOrganizationId));
-  const inherited =
-    parentIds.length === 0
-      ? []
-      : await tx
-          .selectDistinct({ subject: organization_memberships.kilo_user_id })
-          .from(organization_memberships)
-          .where(
-            and(
-              inArray(organization_memberships.organization_id, parentIds),
-              inArray(organization_memberships.role, [...ORGANIZATION_PARENT_ACCESS_ROLES])
-            )
-          );
-  const subjects = new Set([...direct, ...inherited].map(row => row.subject));
-  for (const subject of subjects) {
-    await enqueueUserAuthority(
-      tx,
-      subject,
-      membershipAuthorityEvent(subject, childOrganizationId, null, 'system:inheritance')
+    .where(inArray(organization_memberships.organization_id, orgIds));
+  if (subjects.length === 0) return;
+  await lockUserAuthorities(
+    tx,
+    subjects.map(row => row.subject)
+  );
+  const rows = await tx
+    .select({
+      subject: organization_memberships.kilo_user_id,
+      orgId: organization_memberships.organization_id,
+      role: organization_memberships.role,
+    })
+    .from(organization_memberships)
+    .where(
+      and(
+        inArray(organization_memberships.organization_id, orgIds),
+        inArray(
+          organization_memberships.kilo_user_id,
+          subjects.map(row => row.subject)
+        )
+      )
     );
+  const rolesBySubject = new Map<string, { direct: OrganizationRole | null; parent: OrganizationRole | null }>();
+  for (const row of rows) {
+    const entry = rolesBySubject.get(row.subject) ?? { direct: null, parent: null };
+    if (row.orgId === childOrganizationId) entry.direct = row.role;
+    else if (inheritable(row.role) !== null) entry.parent = row.role;
+    rolesBySubject.set(row.subject, entry);
   }
-}
-
-export async function enqueueOrganizationAuthority(
-  tx: DrizzleTransaction,
-  subject: string,
-  event: OrganizationAuthorityEvent
-): Promise<void> {
-  if (!webAuthorityEnabled()) return;
-  await enqueue(tx, 'organization', [{ subject, ...event }]);
+  const events: UserAuthorityInput[] = [...rolesBySubject].map(([subject, roles]) => ({
+    subject,
+    kind: 'membership',
+    body: {
+      actor: 'system:inheritance',
+      app_organization_id: childOrganizationId,
+      role: highestRole([roles.direct, roles.parent]),
+    },
+  }));
+  await enqueueUserAuthorities(tx, events);
 }
 
 /**
- * The one-time operator backfill for live child organizations that predate the effective-membership
- * materialization: enqueues the same reconciliation events for each. Idempotent — the events are
- * state syncs, so a repeated run re-sends the same effective roles. Never runs automatically.
+ * Re-enqueues the current effective membership for one imported subject: every live organization
+ * it belongs to and every live child that inherits from one. Used for subjects whose membership
+ * event dead-lettered before their account existed at the receiver.
+ */
+export async function enqueueSubjectMembershipReconciliation(
+  tx: DrizzleTransaction,
+  subject: string
+): Promise<void> {
+  if (!webAuthorityEnabled()) return;
+  const direct = await tx
+    .selectDistinct({ orgId: organization_memberships.organization_id })
+    .from(organization_memberships)
+    .where(eq(organization_memberships.kilo_user_id, subject));
+  const childOrgs = await tx
+    .selectDistinct({ orgId: organizations.id })
+    .from(organizations)
+    .innerJoin(parentOrgs, eq(parentOrgs.id, organizations.parent_organization_id))
+    .where(
+      and(
+        isNull(organizations.deleted_at),
+        isNull(parentOrgs.deleted_at),
+        inArray(
+          organizations.parent_organization_id,
+          direct.map(row => row.orgId)
+        )
+      )
+    );
+  const orgIds = [...new Set([...direct, ...childOrgs].map(row => row.orgId))];
+  if (orgIds.length === 0) return;
+  await enqueueUserAuthorities(
+    tx,
+    orgIds.map(orgId => ({
+      subject,
+      kind: 'membership',
+      body: { actor: 'system:inheritance', app_organization_id: orgId, role: null },
+    }))
+  );
+}
+
+/**
+ * The one-time operator backfill for live child organizations under a live parent that predate
+ * the effective-membership materialization. Idempotent; never runs automatically.
  */
 export async function enqueueInheritedMembershipBackfill(tx: DrizzleTransaction): Promise<number> {
   if (!webAuthorityEnabled()) return 0;
   const children = await tx
     .select({ id: organizations.id })
     .from(organizations)
-    .where(and(isNotNull(organizations.parent_organization_id), isNull(organizations.deleted_at)))
+    .innerJoin(parentOrgs, eq(parentOrgs.id, organizations.parent_organization_id))
+    .where(
+      and(isNull(organizations.deleted_at), isNull(parentOrgs.deleted_at))
+    )
     .orderBy(organizations.id);
   for (const child of children) {
     await enqueueInheritedMembershipReconciliation(tx, child.id);
@@ -410,6 +505,14 @@ async function enqueue(
   events: readonly AuthorityInput[]
 ): Promise<void> {
   if (events.length === 0) return;
+  // The same lock the projection reads under: a version can never be allocated ahead of a read
+  // that did not see the change it supersedes.
+  if (stream === 'user') {
+    await lockUserAuthorities(
+      tx,
+      events.map(event => event.subject)
+    );
+  }
   const rows = events.map(event => ({
     ...event,
     terminal:

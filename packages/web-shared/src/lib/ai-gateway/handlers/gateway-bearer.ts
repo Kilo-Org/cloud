@@ -214,7 +214,6 @@ async function authorizePresentedBearer(
     if (!live) return refuse({ status: 403, error: 'access_denied', reason: 'bot_link_inactive' });
     return getGatewayUtsAccount(bearer.subject, bearer.organizationId ?? undefined);
   }
-  if (bearer.kind === 'uts') {
   if (bearer.kind === 'uts-bot-runtime') {
     return getGatewayUtsAccount(bearer.subject, bearer.organizationId ?? undefined);
   }

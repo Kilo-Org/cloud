@@ -41,16 +41,14 @@ beforeEach(async () => {
     { organization_id: organizationId, kilo_user_id: owner, role: 'owner' },
     { organization_id: organizationId, kilo_user_id: member, role: 'member' },
   ]);
-  await db
-    .insert(platform_integrations)
-    .values({
-      id: integrationId,
-      owned_by_organization_id: organizationId,
-      platform: 'slack',
-      integration_type: 'oauth',
-      platform_installation_id: providerInstallation,
-      integration_status: 'active',
-    });
+  await db.insert(platform_integrations).values({
+    id: integrationId,
+    owned_by_organization_id: organizationId,
+    platform: 'slack',
+    integration_type: 'oauth',
+    platform_installation_id: providerInstallation,
+    integration_status: 'active',
+  });
   await db.insert(platform_bot_grants).values(
     [
       { grant_id: ownerGrant, provider_account_id: 'actor-owner', kilo_user_id: owner },
@@ -108,18 +106,16 @@ it('rejects a superseded grant and does not revive retired consent after unsuspe
       .update(platform_bot_grants)
       .set({ revoked_at: new Date().toISOString() })
       .where(eq(platform_bot_grants.grant_id, ownerGrant));
-    await tx
-      .insert(platform_bot_grants)
-      .values({
-        grant_id: replacement,
-        environment: 'development',
-        platform: 'slack',
-        platform_integration_id: integrationId,
-        provider_installation_id: providerInstallation,
-        provider_account_id: 'actor-owner',
-        kilo_user_id: owner,
-        organization_id: organizationId,
-      });
+    await tx.insert(platform_bot_grants).values({
+      grant_id: replacement,
+      environment: 'development',
+      platform: 'slack',
+      platform_integration_id: integrationId,
+      provider_installation_id: providerInstallation,
+      provider_account_id: 'actor-owner',
+      kilo_user_id: owner,
+      organization_id: organizationId,
+    });
   });
   await revokeBotGrant({ ...ownerProof, providerAccountId: 'actor-owner' });
   await revokeBotGrant({ ...ownerProof, providerAccountId: 'actor-owner' });

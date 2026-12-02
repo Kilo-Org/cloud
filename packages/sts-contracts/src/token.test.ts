@@ -256,6 +256,7 @@ describe('STS scope registry', () => {
           'web:security-analysis.callback',
           'web:security-analysis.principal.resolve',
           'web:work-grant-link.validate',
+          'web:bot-link.validate',
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',

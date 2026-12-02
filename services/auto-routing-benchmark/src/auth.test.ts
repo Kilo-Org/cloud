@@ -582,7 +582,8 @@ describe('STS token checks', () => {
     const { env, secretReads } = makeEnv(DUAL);
     const response = await call(testApp(), 'adminWrite', env, bearer(await make()));
     expect(response.status).toBe(status);
-    expect(secretReads()).toBe(0);
+    // The shared secret is compared first; the token never matches it.
+    expect(secretReads()).toBe(1);
     expect(counterLines()).toEqual([]);
     // The refusal line alone names the route family and its scope.
     const refusal = logs.find(line => line.includes('"auto_routing_benchmark_sts_refused"'));
@@ -612,7 +613,7 @@ describe('STS token checks', () => {
         error: 'insufficient_scope',
         scope: ROUTE_CONTRACTS.adminRead.scope,
       });
-      expect(secretReads()).toBe(0);
+      expect(secretReads()).toBe(1);
       expect(counterLines()).toEqual([]);
       // The route itself admits its own scope from web.
       const admitted = await call(testApp(), paidTable, env, bearer(await token('adminRead')));

@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { OPENROUTER_APP_TITLE, OPENROUTER_HTTP_REFERER, createSystemOneClient } from './openrouter';
+import { stsBinding } from './test-support/sts-bundle';
 
 describe('createSystemOneClient', () => {
   it('carries the platform key and the Next.js OpenRouter attribution headers', async () => {
     const client = await createSystemOneClient({
-      OPENROUTER_API_KEY: {
-        get: async () => 'sk-or-test',
-      },
-    } satisfies Pick<Env, 'OPENROUTER_API_KEY'>);
+      STS: stsBinding({ OPENROUTER_API_KEY: 'sk-or-test' }),
+    });
 
     expect(client).toEqual({
       apiKey: 'sk-or-test',

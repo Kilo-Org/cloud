@@ -11,16 +11,20 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix). `INTERNAL_API_SECRET`, `NEXTAUTH_SECRET`, `OPENROUTER_API_KEY`,
- * `O11Y_CF_AE_API_TOKEN` and `AUTO_ROUTING_DECISION_SECRET` all resolve from `/shared`;
- * services/sts/policy/auto-routing.yaml grants all five.
+ * environment suffix) mapped to the Secrets Store binding the production manifest still holds.
+ * All five resolve from `/shared`; services/sts/policy/auto-routing.yaml grants them. Nothing
+ * reads the bindings below: they are the rollback copy the copier table and the policy/reader
+ * name check still track.
  */
-export type AutoRoutingSecretName =
-  | 'INTERNAL_API_SECRET'
-  | 'OPENROUTER_API_KEY'
-  | 'O11Y_CF_AE_API_TOKEN'
-  | 'NEXTAUTH_SECRET'
-  | 'AUTO_ROUTING_DECISION_SECRET';
+export const BINDINGS = {
+  INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',
+  OPENROUTER_API_KEY: 'OPENROUTER_API_KEY',
+  O11Y_CF_AE_API_TOKEN: 'O11Y_CF_AE_API_TOKEN',
+  NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
+  AUTO_ROUTING_DECISION_SECRET: 'AUTO_ROUTING_DECISION_SECRET',
+} as const;
+
+export type AutoRoutingSecretName = keyof typeof BINDINGS;
 
 export type AutoRoutingSecretsEnv = {
   /**

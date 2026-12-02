@@ -425,6 +425,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:auto-routing.read',
       'kilo-api:auto-routing.write',
       KILO_API_BENCHMARK_CATALOG_SCOPE,
+      'kilo-api:cloud-agent.repositories.read',
       'kilo-api:cloud-agent.sessions.read',
       'kilo-api:cloud-agent.sessions.write',
       'kilo-api:credits.redeem',

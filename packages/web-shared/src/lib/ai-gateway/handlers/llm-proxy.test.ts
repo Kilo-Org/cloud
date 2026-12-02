@@ -1060,78 +1060,119 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
       });
     });
 
-    test.each([
+    it.each([
       ['slack-bot', 'kilo-gateway:slack.inference', false],
       ['github-bot', 'kilo-gateway:github-bot.inference', true],
-    ] as const)('bills a live %s grant only to its signed payer', async (purpose, scope, orgOwned) => {
-      const organizationId = orgOwned ? randomUUID() : null;
-      const installation = `installation:${randomUUID()}`;
-      const grantId = randomUUID();
-      const live = jest.mocked(validateGatewayBotLink);
-      live.mockClear();
-      let active = true;
-      live.mockImplementation(async link => active && link.purpose === purpose &&
-        link.subject === user.id && link.organizationId === organizationId &&
-        link.target === installation && link.grantId === grantId);
-      const claims = {
-        ...target,
-        sub: user.id,
-        scope,
-        client_id: 'kilo-web',
-        req: 'web',
-        act: { sub: 'web' },
-        workflow_grant: true,
-        target: installation,
-        sid: grantId,
-        ...(organizationId === null ? {} : { org: organizationId }),
-      };
-      const infer = async (
-        override: Record<string, unknown> = {},
-        payer = organizationId,
-        feature = 'bot',
-        path = '/chat/completions',
-        sign = fixture.token
-      ) => handleLlmProxyRequest(makeRequest(makeBody(), {
-        authorization: `Bearer ${await sign({ ...claims, ...override })}`,
-        [FEATURE_HEADER]: feature,
-        ...(payer === null ? {} : { 'x-kilocode-organizationid': payer }),
-      }, path));
-
-      await runWithDualMode(async () => {
-        expect((await infer()).status).toBe(403);
-        expect(live).not.toHaveBeenCalled();
-      }, { KILO_GATEWAY_BOT_INFERENCE: 'false' });
-
-      await runWithDualMode(async () => {
-        mockedGetProvider.mockResolvedValue(
-          providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+    ] as const)(
+      'bills a live %s grant only to its signed payer',
+      async (purpose, scope, orgOwned) => {
+        const organizationId = orgOwned ? randomUUID() : null;
+        const installation = `installation:${randomUUID()}`;
+        const grantId = randomUUID();
+        const live = jest.mocked(validateGatewayBotLink);
+        live.mockClear();
+        let active = true;
+        live.mockImplementation(
+          async link =>
+            active &&
+            link.purpose === purpose &&
+            link.subject === user.id &&
+            link.organizationId === organizationId &&
+            link.target === installation &&
+            link.grantId === grantId
         );
-        expect((await infer({}, randomUUID())).status).toBe(403);
-        expect((await infer({}, organizationId, 'bot', '/messages')).status).toBe(403);
-        expect((await infer({}, organizationId, 'vscode')).status).toBe(403);
-        expect((await infer({ act: { sub: 'cloud-agent-next' } })).status).toBe(403);
-        expect((await infer({ act: { sub: 'web', act: { sub: 'web' } } })).status).toBe(403);
-        expect((await infer({ scope: 'kilo-gateway:inference' })).status).toBe(403);
-        expect((await infer({ sid: revokedGrantId })).status).toBe(401);
-        expect((await infer({}, organizationId, 'bot', '/chat/completions', fixture.foreignToken)).status).toBe(401);
-        expect(live).not.toHaveBeenCalled();
-        expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
-        expect((await infer({ sid: randomUUID() })).status).toBe(403);
-        expect((await infer({ sub: 'different-linked-account' })).status).toBe(403);
-        expect(mockedGetProvider).not.toHaveBeenCalled();
-        expect((await infer()).status).toBe(200);
-        expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
-          kiloUserId: user.id,
-          organizationId: organizationId ?? undefined,
-          is_free: false,
-        });
-        active = false;
-        expect((await infer()).status).toBe(403);
-        live.mockResolvedValue(null);
-        expect((await infer()).status).toBe(503);
-        expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
-      }, { KILO_GATEWAY_BOT_INFERENCE: 'true' });
-    });
+        const claims = {
+          ...target,
+          sub: user.id,
+          scope,
+          client_id: 'kilo-web',
+          req: 'web',
+          act: { sub: 'web' },
+          workflow_grant: true,
+          target: installation,
+          sid: grantId,
+          ...(organizationId === null ? {} : { org: organizationId }),
+        };
+        const infer = async (
+          override: Record<string, unknown> = {},
+          payer = organizationId,
+          feature = 'bot',
+          path = '/chat/completions',
+          sign = fixture.token
+        ) =>
+          handleLlmProxyRequest(
+            makeRequest(
+              makeBody(),
+              {
+                authorization: `Bearer ${await sign({
+                  ...claims,
+                  exp: Math.floor(Date.now() / 1000) + 300,
+                  ...override,
+                })}`,
+                [FEATURE_HEADER]: feature,
+                ...(payer === null ? {} : { 'x-kilocode-organizationid': payer }),
+              },
+              path
+            )
+          );
+
+        await runWithDualMode(
+          async () => {
+            expect((await infer()).status).toBe(403);
+            expect(live).not.toHaveBeenCalled();
+          },
+          { KILO_GATEWAY_BOT_INFERENCE: 'false' }
+        );
+
+        await runWithDualMode(
+          async () => {
+            mockedGetProvider.mockResolvedValue(
+              providerResult({ provider, userByok: null, isFree: false, bypassAccessCheck: false })
+            );
+            expect((await infer({}, randomUUID())).status).toBe(403);
+            expect((await infer({}, organizationId, 'bot', '/messages')).status).toBe(403);
+            expect((await infer({}, organizationId, 'vscode')).status).toBe(403);
+            expect((await infer({ act: { sub: 'cloud-agent-next' } })).status).toBe(403);
+            expect((await infer({ act: { sub: 'web', act: { sub: 'web' } } })).status).toBe(403);
+            expect((await infer({ aud: 'kilo-api' })).status).toBe(403);
+            expect((await infer({ scope: 'kilo-gateway:inference' })).status).toBe(403);
+            expect((await infer({ target: 'installation:not-a-uuid' })).status).toBe(403);
+            expect((await infer({ client_id: 'kilo-cli' })).status).toBe(403);
+            expect((await infer({ exp: Math.floor(Date.now() / 1000) + 301 })).status).toBe(403);
+            expect((await infer({ sid: revokedGrantId })).status).toBe(401);
+            expect(
+              (await infer({}, organizationId, 'bot', '/chat/completions', fixture.foreignToken))
+                .status
+            ).toBe(401);
+            expect(live).not.toHaveBeenCalled();
+            expect((await infer({ target: `installation:${randomUUID()}` })).status).toBe(403);
+            expect((await infer({ sid: randomUUID() })).status).toBe(403);
+            expect((await infer({ sub: 'different-linked-account' })).status).toBe(403);
+            if (orgOwned) {
+              await jest.mocked(hasEffectiveOrganizationAccess).withImplementation(
+                async () => false,
+                async () => {
+                  expect((await infer()).status).toBe(403);
+                }
+              );
+            }
+            expect(mockedGetProvider).not.toHaveBeenCalled();
+            expect((await infer()).status).toBe(200);
+            expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+              kiloUserId: user.id,
+              organizationId: organizationId ?? undefined,
+              is_free: false,
+            });
+            active = false;
+            expect((await infer()).status).toBe(403);
+            live.mockResolvedValue(null);
+            expect((await infer()).status).toBe(503);
+            expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+          },
+          { KILO_GATEWAY_BOT_INFERENCE: 'true' }
+        );
+      }
+    );
 
     it('bills a signed CI grant to its configured organization and refuses any other', async () => {
       const organizationId = '9d278969-5453-4ae3-a51f-a8d2274a7b56';

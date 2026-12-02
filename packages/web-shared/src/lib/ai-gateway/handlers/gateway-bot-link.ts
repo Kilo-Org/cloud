@@ -1,7 +1,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
+import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-service-url';
 import { stsEnvironmentOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 
@@ -23,10 +23,11 @@ export async function validateGatewayBotLink({
   organizationId,
   grantId,
 }: GatewayBotLink): Promise<boolean | null> {
-  if (!parseInternalServiceUrl(APP_URL)) return null;
+  const url = parseInternalServiceEndpoint(APP_URL, '/api/internal/work-grants/validate-bot-link');
+  if (!url) return null;
   try {
     const token = await stsServiceToken(stsEnvironmentOfDeployment(process.env), scope);
-    const response = await fetch(new URL('/api/internal/work-grants/validate-bot-link', APP_URL), {
+    const response = await fetch(url, {
       method: 'POST',
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ subject, purpose, target, organizationId, grantId }),

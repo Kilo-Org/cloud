@@ -888,9 +888,28 @@ async function loadReplicaMembershipRows(
 }
 
 // Custom procedure that ensures user has access to the organization (any role)
+/**
+ * A signed UTS credential names the organization its target-bound procedure may act in. The input
+ * target must equal it before membership or trial middleware runs, so an organization-bound token
+ * never acts in another organization.
+ */
+function assertSignedOrganizationTarget(
+  ctx: { utsSignedOrganizationId?: string },
+  organizationId: string
+): void {
+  const signed = ctx.utsSignedOrganizationId;
+  if (signed !== undefined && signed !== organizationId.toLowerCase()) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+  }
+}
+
 export const organizationMemberProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId, {
       membershipRows: await loadReplicaMembershipRows(ctx, input.organizationId),
     });
@@ -901,6 +920,7 @@ export const organizationMemberProcedure = baseProcedure
 export const organizationMemberMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     const organizationAccess = await resolveOrganizationAccess(ctx, input.organizationId);
     await requireActiveSubscriptionOrTrial(input.organizationId);
     return next({ ctx: { organizationAccess } });
@@ -954,6 +974,7 @@ export const organizationBillingMutationProcedure = baseProcedure
 export const organizationMemberOnlyMutationProcedure = baseProcedure
   .input(OrganizationIdInputSchema)
   .use(async ({ ctx, next, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
     await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
     await requireActiveSubscriptionOrTrial(input.organizationId);
     return next();

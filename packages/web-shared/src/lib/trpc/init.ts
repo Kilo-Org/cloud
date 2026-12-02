@@ -143,6 +143,11 @@ export type TRPCContext = {
    */
   userBearerFamily?: 'uts';
   /**
+   * The canonical organization a signed UTS credential names, for a target-bound Cloud Agent
+   * procedure. Its input target must equal it before any membership check.
+   */
+  utsSignedOrganizationId?: string;
+  /**
    * Step-up state measured by `adminProcedure` for a request proof, so a
    * specialized guard chained on it can reuse the result instead of
    * evaluating twice.
@@ -440,6 +445,11 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     browserSessionFamily,
     ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
+    ...(opts?.uts !== undefined &&
+      'scope' in opts.uts &&
+      opts.uts.organizationId !== undefined && {
+        utsSignedOrganizationId: opts.uts.organizationId,
+      }),
     ip: clientIpFromHeaders(headersList),
     headersList,
     controlPlaneStartedAt: isMobileClient(headersList?.get(APP_CLIENT_HEADER))

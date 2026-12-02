@@ -12,6 +12,11 @@ import {
 } from './kilo-api-uts-procedures';
 import jwt from 'jsonwebtoken';
 
+// The bearer-family classifier is the transport's own; only its answer is needed here.
+jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
+  kiloApiBearerFamily: () => 'uts',
+}));
+
 const calls = (type: 'query' | 'mutation', ...paths: string[]) => ({
   type,
   calls: paths.map(path => ({ path })),
@@ -123,7 +128,7 @@ describe('kiloApiUtsProcedurePolicy', () => {
     ).toBeUndefined();
   });
 
-  test('a signed organization selects an organization procedure', () => {
+  test('a signed organization selects only a target-bound Cloud Agent procedure', () => {
     const organizationId = crypto.randomUUID();
     expect(
       kiloApiUtsProcedurePolicy(
@@ -131,6 +136,9 @@ describe('kiloApiUtsProcedurePolicy', () => {
         organizationId
       )
     ).toEqual({ scope: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, organizationId });
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'organizations.list'), organizationId)).toEqual(
+      { scope: KILO_API_UTS_SCOPES.organizationsRead }
+    );
     expect(
       kiloApiUtsProcedurePolicy(
         calls('mutation', 'organizations.cloudAgentNext.sendMessage'),

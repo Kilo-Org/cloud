@@ -15,7 +15,12 @@ import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-t
 
 const streamTicketSchema = z.object({
   cloudAgentSessionId: z.string().min(1),
-  organizationId: z.string().uuid().optional(),
+  // A UUID is case-insensitive; the canonical lowercase spelling is the one the database stores.
+  organizationId: z
+    .string()
+    .transform(value => value.toLowerCase())
+    .pipe(z.uuid())
+    .optional(),
 });
 
 function handleTRPCError(error: unknown): NextResponse {

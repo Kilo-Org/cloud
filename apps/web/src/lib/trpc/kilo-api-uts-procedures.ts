@@ -75,13 +75,30 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
  * more than one scope: a UTS token gets 403, and a legacy bearer follows the mode as on every
  * opted-in request (`KILO_API_UTS_MIXED_SCOPES`). No procedure accepts a delegated token.
  */
+/** The one procedure family whose input names an organization the credential may be bound to. */
+const TARGET_BOUND_ORGANIZATION_PREFIX = 'organizations.cloudAgentNext.';
+
+/** Whether every call of this request is a target-bound Cloud Agent organization procedure. */
+export function kiloApiUtsProcedureIsTargetBound(
+  info: ControlPlaneRequestInfo | undefined
+): boolean {
+  const calls = info?.calls ?? [];
+  return (
+    calls.length > 0 &&
+    calls.every(
+      ({ path }) =>
+        path.startsWith(TARGET_BOUND_ORGANIZATION_PREFIX) &&
+        Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)
+    )
+  );
+}
+
 export function kiloApiUtsProcedurePolicy(
   info: ControlPlaneRequestInfo | undefined,
   signedOrganizationId?: string
 ): KiloApiUtsPolicy | undefined {
   let scope: KiloApiUtsScope | undefined;
   let unlisted = false;
-  let organizationProcedure = true;
   for (const { path } of info?.calls ?? []) {
     if (!Object.hasOwn(KILO_API_UTS_PROCEDURE_SCOPES, path)) {
       if (scope !== undefined) return KILO_API_UTS_MIXED_SCOPES;
@@ -90,29 +107,39 @@ export function kiloApiUtsProcedurePolicy(
     }
     const next = KILO_API_UTS_PROCEDURE_SCOPES[path];
     if (unlisted || (scope !== undefined && scope !== next)) return KILO_API_UTS_MIXED_SCOPES;
-    if (!path.startsWith('organizations.')) organizationProcedure = false;
     scope = next;
   }
   if (scope === undefined) return undefined;
-  // A signed organization belongs to an organization procedure, whose own membership check reads
-  // the same organization. On a personal procedure the target names no organization, so the gate
-  // refuses a signed-organization token there. A personal grant reaches an organization's
-  // procedure without the claim and the procedure checks membership.
-  return organizationProcedure && signedOrganizationId !== undefined
+  // A signed organization selects only a target-bound Cloud Agent procedure, whose own middleware
+  // compares the input target with it before any membership check. Every other procedure is
+  // personal: a signed-organization token is refused there, and a personal grant reaches an
+  // organization procedure without the claim, where the membership check applies.
+  return kiloApiUtsProcedureIsTargetBound(info) && signedOrganizationId !== undefined
     ? { scope, organizationId: signedOrganizationId }
     : { scope };
 }
 
-const signedOrganizationClaimsSchema = z.object({ org: z.uuid().optional() });
+const signedOrganizationClaimsSchema = z.object({
+  org: z
+    .string()
+    .transform(value => value.toLowerCase())
+    .pipe(z.uuid())
+    .optional(),
+});
 
 /**
- * The signed organization a UTS bearer names, or undefined for a personal one. The gate verifies
- * the signature; this only reads the claim that selects an organization procedure's policy. A
- * non-UTS bearer's Kilo claims carry no `org`.
+ * The canonical signed organization a UTS bearer names, or undefined for a personal one. Called
+ * only for an opted-in, target-bound Cloud Agent call: it classifies the bearer family first and
+ * decodes claims only for a UTS access token. The gate verifies the signature; this reads the one
+ * claim that selects the organization policy.
  */
-export function utsSignedOrganizationId(authorization: string | null): string | undefined {
+export async function utsSignedOrganizationId(
+  authorization: string | null
+): Promise<string | undefined> {
   const token = extractBearerToken(authorization);
   if (token === null) return undefined;
+  const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
+  if (transport.kiloApiBearerFamily(token) !== 'uts') return undefined;
   try {
     const parsed = signedOrganizationClaimsSchema.safeParse(decodeJwt(token));
     return parsed.success ? parsed.data.org : undefined;

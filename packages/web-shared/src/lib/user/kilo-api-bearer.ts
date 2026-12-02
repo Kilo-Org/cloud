@@ -79,6 +79,12 @@ export const KILO_API_UTS_SCOPES = {
   feedbackWrite: `${KILO_API_AUDIENCE}:feedback.write`,
   /** `POST /api/profile/redeem-promocode`; the route also requires a UTS session, so no PAT. */
   creditsRedeem: `${KILO_API_AUDIENCE}:credits.redeem`,
+  /** `modelPreferences.get`. */
+  modelPreferencesRead: `${KILO_API_AUDIENCE}:model-preferences.read`,
+  /** `modelPreferences.setLastSelected`, `clearLastSelected`, `addFavorite`, `removeFavorite`, `setFavorites`. */
+  modelPreferencesWrite: `${KILO_API_AUDIENCE}:model-preferences.write`,
+  /** `POST /api/exa/[...path]`, the Web app's Exa proxy. */
+  exaSearch: `${KILO_API_AUDIENCE}:exa.search`,
 } as const;
 export type KiloApiUtsScope = (typeof KILO_API_UTS_SCOPES)[keyof typeof KILO_API_UTS_SCOPES];
 

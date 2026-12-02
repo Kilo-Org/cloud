@@ -23,6 +23,12 @@ export const KILO_API_UTS_PROCEDURE_SCOPES: Readonly<Record<string, KiloApiUtsSc
   'user.getBalance': KILO_API_UTS_SCOPES.profileRead,
   'organizations.list': KILO_API_UTS_SCOPES.organizationsRead,
   'feedback.submit': KILO_API_UTS_SCOPES.feedbackWrite,
+  'modelPreferences.get': KILO_API_UTS_SCOPES.modelPreferencesRead,
+  'modelPreferences.setLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.clearLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.addFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.removeFavorite': KILO_API_UTS_SCOPES.modelPreferencesWrite,
+  'modelPreferences.setFavorites': KILO_API_UTS_SCOPES.modelPreferencesWrite,
 };
 
 /**

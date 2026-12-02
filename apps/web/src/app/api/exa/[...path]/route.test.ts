@@ -15,6 +15,10 @@ import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations
 import { captureException } from '@sentry/nextjs';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  KILO_API_BEARER_ACCEPT_ENV,
+  KILO_API_UTS_SCOPES,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import {
   EXA_MAX_COST_MICRODOLLARS_PER_CALL,
   EXA_USAGE_TYPE_MAX_LENGTH,
   ExaUsageRecordSchema,
@@ -95,6 +99,20 @@ function makeUpstreamResponse(body: unknown, headers?: Record<string, string>, s
   });
 }
 
+/** The `at+jwt` EdDSA header that selects the UTS bearer family. */
+function utsBearerToken(): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ scope: KILO_API_UTS_SCOPES.exaSearch })
+  ).toString('base64url');
+  return `${header}.${payload}.signature`;
+}
+
+function legacyBearerToken(): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  return `${header}.e30.signature`;
+}
+
 describe('POST /api/exa/[...path]', () => {
   beforeEach(() => {
     jest.resetAllMocks();
@@ -137,6 +155,77 @@ describe('POST /api/exa/[...path]', () => {
       expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
         adminOnly: false,
         expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+    });
+
+    it('admits a UTS bearer with kilo-api:exa.search and reaches Exa', async () => {
+      setUserAuth();
+      mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
+
+      const response = await postExaRequest(
+        makeRequest('/search', { query: 'test' }, {
+          Authorization: `Bearer ${utsBearerToken()}`,
+        }) as never
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+        adminOnly: false,
+        uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
+      });
+      expect(mockedFetch).toHaveBeenCalledWith('https://api.exa.ai/search', expect.any(Object));
+    });
+
+    it('returns the UTS refusal when the bearer lacks kilo-api:exa.search', async () => {
+      const authFailedResponse = NextResponse.json(
+        { error: 'insufficient_scope', scope: KILO_API_UTS_SCOPES.exaSearch },
+        { status: 403 }
+      );
+      mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse });
+
+      const response = await postExaRequest(
+        makeRequest('/search', { query: 'test' }, {
+          Authorization: `Bearer ${utsBearerToken()}`,
+        }) as never
+      );
+
+      expect(response).toBe(authFailedResponse);
+      expect(response.status).toBe(403);
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a legacy bearer', { Authorization: `Bearer ${legacyBearerToken()}` }],
+      ['a session cookie', { cookie: 'next-auth.session-token=synthetic' }],
+    ])('keeps the legacy admission for %s', async (_label, headers) => {
+      setUserAuth();
+      mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
+
+      const response = await postExaRequest(
+        makeRequest('/search', { query: 'test' }, headers) as never
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+        adminOnly: false,
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+    });
+
+    it('routes a bearer to the UTS gate while the mode refuses the legacy family', async () => {
+      process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
+      setUserAuth();
+      mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
+
+      await postExaRequest(
+        makeRequest('/search', { query: 'test' }, {
+          Authorization: `Bearer ${legacyBearerToken()}`,
+        }) as never
+      );
+
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+        adminOnly: false,
+        uts: { scope: KILO_API_UTS_SCOPES.exaSearch },
       });
     });
   });

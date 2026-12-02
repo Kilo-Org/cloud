@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server';
 import { type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  KILO_API_UTS_SCOPES,
+  kiloApiBearerAcceptance,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
@@ -104,12 +110,26 @@ async function recordExaUsageWithinDeadline(record: ExaUsageRecord, remainingMs:
   }
 }
 
+/**
+ * The legacy path keeps `KILO_GATEWAY_AUDIENCE`; the UTS admission refuses that audience on an
+ * opted-in route. So a UTS bearer, and any request the configured mode refuses to the legacy
+ * family (or does not configure), takes the UTS gate; every other request keeps the legacy call
+ * unchanged.
+ */
+function acceptsUtsAdmission(authorization: string | null): boolean {
+  const token = extractBearerToken(authorization);
+  if (token !== null && kiloApiBearerFamily(token) === 'uts') return true;
+  const acceptance = kiloApiBearerAcceptance();
+  return acceptance === null || !acceptance.legacy;
+}
+
 export async function POST(request: NextRequest) {
   const invocationStartedAt = performance.now();
-  const { user, authFailedResponse, organizationId } = await getUserFromAuth({
-    adminOnly: false,
-    expectedAudience: KILO_GATEWAY_AUDIENCE,
-  });
+  const { user, authFailedResponse, organizationId } = await getUserFromAuth(
+    acceptsUtsAdmission(request.headers.get('authorization'))
+      ? { adminOnly: false, uts: { scope: KILO_API_UTS_SCOPES.exaSearch } }
+      : { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }
+  );
   if (authFailedResponse) return authFailedResponse;
 
   const url = new URL(request.url);

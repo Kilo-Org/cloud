@@ -69,7 +69,7 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
-import { GET as trpcGet } from './route';
+import { GET as trpcGet, POST as trpcPost } from './route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import { GET as organizationGet } from '@/app/api/organizations/[id]/route';
 import { GET as notificationsGet } from '@/app/api/users/notifications/route';
@@ -151,6 +151,29 @@ function trpcBatch(
   return trpcGet(
     new Request(url, {
       headers: { ...headers, ...(token !== null && { authorization: `Bearer ${token}` }) },
+    })
+  );
+}
+
+/** A real batched POST, for procedures that take input; `inputs` aligns with `paths`. */
+function trpcPostBatch(
+  paths: string[],
+  inputs: unknown[],
+  token: string | null
+): Promise<Response> {
+  const url = new URL(`http://localhost:3000/api/trpc/${paths.join(',')}`);
+  url.searchParams.set('batch', '1');
+  const body = JSON.stringify(
+    Object.fromEntries(paths.map((_path, index) => [String(index), inputs[index]]))
+  );
+  return trpcPost(
+    new Request(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token !== null && { authorization: `Bearer ${token}` }),
+      },
+      body,
     })
   );
 }
@@ -263,6 +286,119 @@ describe('/api/trpc with a UTS token', () => {
     // A refusal never becomes an AuthContextError, so no client signs out on it. The body's
     // concrete serialization belongs to the adapter, not to this route's metadata.
     expect(await response.text()).not.toContain('"authRequired":true');
+  });
+});
+
+describe('/api/trpc with a UTS token on the Chat model preferences', () => {
+  const MODEL = 'anthropic/claude-sonnet-4';
+
+  function callModelPreferences(path: string, input: unknown, token: string): Promise<Response> {
+    return path === 'modelPreferences.get'
+      ? trpcBatch([path], token)
+      : trpcPostBatch([path], [input], token);
+  }
+
+  test.each([
+    ['modelPreferences.get', null, KILO_API_UTS_SCOPES.modelPreferencesRead],
+    [
+      'modelPreferences.setLastSelected',
+      { model: MODEL },
+      KILO_API_UTS_SCOPES.modelPreferencesWrite,
+    ],
+    ['modelPreferences.clearLastSelected', null, KILO_API_UTS_SCOPES.modelPreferencesWrite],
+    ['modelPreferences.addFavorite', { model: MODEL }, KILO_API_UTS_SCOPES.modelPreferencesWrite],
+    [
+      'modelPreferences.removeFavorite',
+      { model: MODEL },
+      KILO_API_UTS_SCOPES.modelPreferencesWrite,
+    ],
+    ['modelPreferences.setFavorites', { models: [MODEL] }, KILO_API_UTS_SCOPES.modelPreferencesWrite],
+  ] as const)('%s accepts a token carrying its scope', async (path, input, scope) => {
+    const user = await insertTestUser();
+
+    const response = await callModelPreferences(
+      path,
+      input,
+      await fixture.token({ sub: user.id, scope })
+    );
+
+    expect(response.status).toBe(200);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.result).toBeDefined();
+    expect(item?.error).toBeUndefined();
+  });
+
+  test('refuses a token for another scope on the read and on a write', async () => {
+    const user = await insertTestUser();
+
+    const readResponse = await trpcBatch(
+      ['modelPreferences.get'],
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesWrite })
+    );
+    expect(readResponse.status).toBe(403);
+    const [readItem] = (await readResponse.json()) as BatchItem[];
+    expect(readItem?.error?.data?.bearerRefusal).toEqual({
+      error: 'insufficient_scope',
+      scope: KILO_API_UTS_SCOPES.modelPreferencesRead,
+    });
+
+    const writeResponse = await trpcPostBatch(
+      ['modelPreferences.addFavorite'],
+      [{ model: MODEL }],
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead })
+    );
+    expect(writeResponse.status).toBe(403);
+    const [writeItem] = (await writeResponse.json()) as BatchItem[];
+    expect(writeItem?.error?.data?.bearerRefusal).toEqual({
+      error: 'insufficient_scope',
+      scope: KILO_API_UTS_SCOPES.modelPreferencesWrite,
+    });
+  });
+
+  test('refuses a batch mixing a model preference read with a write', async () => {
+    const user = await insertTestUser();
+
+    const response = await trpcPostBatch(
+      ['modelPreferences.get', 'modelPreferences.addFavorite'],
+      [null, { model: MODEL }],
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead })
+    );
+
+    expect(response.status).toBe(403);
+    const items = (await response.json()) as BatchItem[];
+    expect(items.map(item => item.error?.data?.bearerRefusal)).toEqual([
+      { error: 'insufficient_scope' },
+      { error: 'insufficient_scope' },
+    ]);
+  });
+
+  test('uts-only refuses a legacy bearer on a model preference procedure', async () => {
+    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+
+    const response = await trpcBatch(
+      ['modelPreferences.get'],
+      await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer error="invalid_token", resource_metadata="${METADATA_URL}"`
+    );
+  });
+
+  test('legacy-only refuses a UTS bearer on a model preference procedure', async () => {
+    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-only';
+    const user = await insertTestUser();
+
+    const response = await trpcBatch(
+      ['modelPreferences.get'],
+      await fixture.token({ sub: user.id, scope: KILO_API_UTS_SCOPES.modelPreferencesRead })
+    );
+
+    expect(response.status).toBe(401);
+    expect(mockVerifierState).not.toHaveBeenCalled();
   });
 });
 

@@ -270,7 +270,7 @@ function verifyDpop(proof: string | undefined, expectedHtu: string): void {
   );
 }
 
-test('mints one token for the exact scope and reuses the in-process cache', async () => {
+void test('mints one token for the exact scope and reuses the in-process cache', async () => {
   const standIn = await startStandIn();
   const paths = worktree();
   try {
@@ -313,7 +313,7 @@ test('mints one token for the exact scope and reuses the in-process cache', asyn
   }
 });
 
-test('refreshes a persisted grant instead of authorizing again', async () => {
+void test('refreshes a persisted grant instead of authorizing again', async () => {
   const standIn = await startStandIn();
   const paths = worktree();
   try {
@@ -346,7 +346,7 @@ test('refreshes a persisted grant instead of authorizing again', async () => {
   }
 });
 
-test('a refused authorization fails without writing a grant', async () => {
+void test('a refused authorization fails without writing a grant', async () => {
   const standIn = await startStandIn();
   const paths = worktree();
   standIn.authorizeErrors.push('invalid_scope');
@@ -366,7 +366,7 @@ test('a refused authorization fails without writing a grant', async () => {
   }
 });
 
-test('retries the identity-store import once when it asks to retry', async () => {
+void test('retries the identity-store import once when it asks to retry', async () => {
   const standIn = await startStandIn({ importFailures: 1 });
   const paths = worktree();
   try {
@@ -385,7 +385,7 @@ test('retries the identity-store import once when it asks to retry', async () =>
   }
 });
 
-test('a 503 refresh fails the call instead of re-authorizing', async () => {
+void test('a 503 refresh fails the call instead of re-authorizing', async () => {
   const standIn = await startStandIn({ refreshFailures: 1 });
   const paths = worktree();
   try {
@@ -414,7 +414,7 @@ test('a 503 refresh fails the call instead of re-authorizing', async () => {
   }
 });
 
-test('mints a session-sync token for the grants exchange scope', async () => {
+void test('mints a session-sync token for the grants exchange scope', async () => {
   const standIn = await startStandIn();
   const paths = worktree();
   try {
@@ -435,7 +435,7 @@ test('mints a session-sync token for the grants exchange scope', async () => {
   }
 });
 
-test('refuses a non-loopback issuer before any request', async () => {
+void test('refuses a non-loopback issuer before any request', async () => {
   const paths = worktree();
   try {
     await assert.rejects(
@@ -459,7 +459,7 @@ test('refuses a non-loopback issuer before any request', async () => {
   }
 });
 
-test('refuses a handoff key file another user can read', async () => {
+void test('refuses a handoff key file another user can read', async () => {
   const standIn = await startStandIn();
   const paths = worktree();
   chmodSync(paths.keyFile, 0o644);
@@ -478,7 +478,7 @@ test('refuses a handoff key file another user can read', async () => {
   }
 });
 
-test('refuses a Web workload identity file another user can read', async () => {
+void test('refuses a Web workload identity file another user can read', async () => {
   const standIn = await startStandIn();
   const paths = worktree();
   chmodSync(paths.identityFile, 0o644);
@@ -497,7 +497,7 @@ test('refuses a Web workload identity file another user can read', async () => {
   }
 });
 
-test('the seed scopes are exactly the local receiver operations', () => {
+void test('the seed scopes are exactly the local receiver operations', () => {
   assert.deepEqual(
     [...LOCAL_UTS_SCOPES],
     [
@@ -510,7 +510,7 @@ test('the seed scopes are exactly the local receiver operations', () => {
   );
 });
 
-test('only reserved synthetic domains are accepted', () => {
+void test('only reserved synthetic domains are accepted', () => {
   for (const email of [
     'a@example.com',
     'a@sub.example.com',

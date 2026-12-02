@@ -8,7 +8,7 @@ import { parseJsonc } from '../env-sync/parse';
 import { getWranglerRegistryPath } from '../wrangler-registry';
 import { identityDbPort, stsOrigin, utsOrigin } from './paths';
 import { localGitEnvelopeVars, localIdentityFiles, localWebJwk, privateFile } from './state';
-import workloads from './workloads.json';
+import type workloads from './workloads.json';
 
 const root = resolve(import.meta.dirname, '../../..');
 const varsSchema = z.record(z.string(), z.unknown());

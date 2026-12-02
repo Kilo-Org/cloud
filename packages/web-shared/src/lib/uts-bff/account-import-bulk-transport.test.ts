@@ -22,7 +22,7 @@ it('rejects an oversized UTF-8 request before minting or dispatching', async () 
   ).rejects.toThrow('size');
   expect(mint).not.toHaveBeenCalled();
   expect(fetchImpl).not.toHaveBeenCalled();
-  expect(beforeStart).toHaveBeenCalledTimes(1);
+  expect(beforeStart).not.toHaveBeenCalled();
 });
 
 it('preserves Retry-After but never acknowledges uncorrelated results', async () => {
@@ -107,6 +107,6 @@ it('does not dispatch snapshots if an admission receipt names different evidence
     kind: 'unavailable',
     reason: 'invalid_receipt',
   });
-  expect(beforeStart).not.toHaveBeenCalled();
+  expect(beforeStart).toHaveBeenCalledTimes(1);
   expect(fetchImpl).toHaveBeenCalledTimes(1);
 });

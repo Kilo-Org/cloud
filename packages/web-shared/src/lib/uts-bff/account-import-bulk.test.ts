@@ -806,6 +806,7 @@ it('fences deletion, passkey counters and ambiguous mailbox ownership after prep
       credential_id: `fixture-${randomUUID()}`,
       public_key: 'fixture-key',
       sign_count: 0,
+      device_type: 'singleDevice',
     });
     expect(await holds()).toBe(false);
     const withPasskey = await loadUtsAccountSnapshot(ids[0], 'bulk');
@@ -867,7 +868,7 @@ it('establishes the canonical initial version for a rowless legacy checkpoint', 
 });
 
 it('attests a child-only membership without the parent policy row', async () => {
-  const parent = await createTestOrganization('Parent fixture', ids[0], 0);
+  const parent = await createTestOrganization('Parent fixture', ids[1], 0);
   const child = await createTestOrganization('Child fixture', ids[0], 0);
   try {
     await db

@@ -871,17 +871,17 @@ describe('organization resource mint with inherited membership', () => {
       kilo_user_id: user.id,
       role: 'owner',
     });
-    const post = (authorization?: string) => {
+    const post = (authorization?: string, childId = child.id) => {
       const headers = new Headers({ origin: APP, cookie });
       if (authorization !== undefined) headers.set('authorization', authorization);
       mockHeaders.mockResolvedValue(headers);
       return mintOrganizationToken(
-        new NextRequest(`${APP}/api/organizations/${child.id}/user-tokens`, {
+        new NextRequest(`${APP}/api/organizations/${childId}/user-tokens`, {
           method: 'POST',
           headers,
           body: JSON.stringify({ scope }),
         }),
-        { params: Promise.resolve({ id: child.id }) }
+        { params: Promise.resolve({ id: childId }) }
       );
     };
     const audit = () =>
@@ -1005,7 +1005,7 @@ describe('organization resource mint with inherited membership', () => {
         role,
       });
       enableMint();
-      expect((await post()).status).toBe(200);
+      expect((await post(undefined, child.id.toUpperCase())).status).toBe(200);
       const [[, init]] = mintCalls();
       if (!(init?.body instanceof URLSearchParams)) throw new Error('expected a form body');
       expect(JSON.parse(init.body.get('inherited_membership') ?? 'null')).toEqual(assertion);

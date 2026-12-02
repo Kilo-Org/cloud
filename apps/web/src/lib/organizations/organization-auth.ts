@@ -131,9 +131,10 @@ function browserSession(auth: Awaited<ReturnType<typeof getUserFromAuth>>) {
 
 async function membershipSnapshot(tx: DrizzleTransaction, userId: string, organizationId: string) {
   const memberRows = await loadEffectiveMembershipRowsWithOrganization(userId, organizationId, tx);
-  if (memberRows.length === 0) return { memberRows, membershipSso: undefined };
+  const [member] = memberRows;
+  if (member === undefined) return { memberRows, membershipSso: undefined };
 
-  const policy = await resolveEffectiveOrganizationSsoPolicy(organizationId, tx);
+  const policy = await resolveEffectiveOrganizationSsoPolicy(member.organization.id, tx);
   if (policy.status !== 'required') return { memberRows, membershipSso: { status: policy.status } };
 
   const [source] = await tx
@@ -236,7 +237,7 @@ export async function getAuthorizedOrgContext(
   const memberRole = effectiveMembershipRole(memberRows, roles);
   if (memberRole) {
     const direct = memberRows.find(
-      row => row.role === memberRole && row.membershipOrganizationId === organizationId
+      row => row.role === memberRole && row.membershipOrganizationId === row.organization.id
     );
     const membership = direct ?? memberRows.find(row => row.role === memberRole);
     if (membership) {

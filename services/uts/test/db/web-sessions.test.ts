@@ -746,7 +746,16 @@ describe('an organization-bound token from the browser session', () => {
     const before = await auditRows(accountId);
     const { rows } = await app.query<{ outcome: string }>(
       'SELECT outcome FROM uts.mint_web_session_token($1, $2, $3, $4, $5, $6, false, $7, $8)',
-      [environment, handleHash, assertion.jkt, assertion.jti, assertion.expiresAt, scope, orgId, role]
+      [
+        environment,
+        handleHash,
+        assertion.jkt,
+        assertion.jti,
+        assertion.expiresAt,
+        scope,
+        orgId,
+        role,
+      ]
     );
     expect(rows).toEqual([{ outcome: 'org_denied' }]);
     expect(await auditRows(accountId)).toEqual(before);

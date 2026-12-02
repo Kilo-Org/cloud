@@ -1,16 +1,25 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import type { User } from '@kilocode/db/schema';
+import { z } from 'zod';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { generateOrganizationApiToken } from '@/lib/auth/kilo-token-signing';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
+  ORG_RESOURCE_SCOPES,
   canIssueLegacyOrganizationToken,
   createDelegatedResourceToken,
   isDelegableResource,
+  isOrgResourceScope,
   isPagesResource,
   TypedResourceDelegationError,
 } from '@/lib/auth/resource-delegation';
+import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
+
+const UtsOrgResourceTokenBodySchema = z.strictObject({
+  scope: z.string().min(1).max(128),
+});
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const organizationId = (await params).id;
@@ -35,6 +44,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   } catch {
     body = undefined;
   }
+
+  // `ORG_RESOURCE_TOKEN_ISSUER=uts` selects the exact-scope mint (G4-07a) and closes the unscoped
+  // legacy organization mint (G4-07c); every other value keeps the legacy arms byte-identical.
+  if (process.env.ORG_RESOURCE_TOKEN_ISSUER === 'uts') {
+    return issueUtsOrganizationResourceToken(request, body, {
+      user,
+      organization,
+      organizationId,
+    });
+  }
+
   const resource =
     body && typeof body === 'object' ? (body as { resource?: unknown }).resource : undefined;
   if (resource !== undefined && !isDelegableResource(resource)) {
@@ -112,5 +132,89 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     token,
     expiresAt,
     organizationId,
+  });
+}
+
+/**
+ * The switched arm: one exact organization scope per call, from the live browser session. An
+ * unscoped request (no `scope`, or the retired `resource` body) is refused with the list, so an
+ * old client fails loudly instead of receiving a broad credential.
+ */
+async function issueUtsOrganizationResourceToken(
+  request: NextRequest,
+  body: unknown,
+  context: {
+    user: User & { role: string };
+    organization: { name: string };
+    organizationId: string;
+  }
+) {
+  const parsed = UtsOrgResourceTokenBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: 'scope_required', scopes: ORG_RESOURCE_SCOPES },
+      { status: 400 }
+    );
+  }
+  const scope = parsed.data.scope;
+  if (!isOrgResourceScope(scope)) {
+    return NextResponse.json(
+      { error: 'unsupported_scope', scopes: ORG_RESOURCE_SCOPES },
+      { status: 400 }
+    );
+  }
+  if (request.headers.has('authorization')) {
+    return NextResponse.json({ error: 'bearer_not_supported' }, { status: 403 });
+  }
+  const { user, organization, organizationId } = context;
+  if (
+    user.role === 'billing_manager' ||
+    (scope.startsWith('ai-attribution:') && user.role === 'admin')
+  ) {
+    return NextResponse.json(
+      { error: 'Organization role cannot issue this resource token' },
+      { status: 403 }
+    );
+  }
+
+  const minted = await mintBrowserResourceToken({
+    user,
+    scope,
+    org: organizationId,
+    cookieHeader: request.headers.get('cookie'),
+  });
+  if (minted.kind === 'refused') {
+    const status =
+      minted.reason === 'no_session'
+        ? 401
+        : minted.reason === 'unavailable'
+          ? 503
+          : 403;
+    return NextResponse.json(
+      { error: minted.error },
+      {
+        status,
+        ...(minted.retryAfterSeconds === null
+          ? {}
+          : { headers: { 'Retry-After': String(minted.retryAfterSeconds) } }),
+      }
+    );
+  }
+
+  await createAuditLog({
+    organization_id: organizationId,
+    action: 'organization.token.generate',
+    actor_name: user.google_user_name,
+    actor_email: user.google_user_email,
+    actor_id: user.id,
+    details: { id: 'token.resource', scope },
+    message: `Resource token generated for organization ${organization.name}`,
+  });
+
+  return NextResponse.json({
+    token: minted.token,
+    expiresAt: minted.expiresAt,
+    organizationId,
+    scope,
   });
 }

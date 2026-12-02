@@ -1,17 +1,30 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
+  PERSONAL_RESOURCE_SCOPES,
   createDelegatedResourceToken,
   isDelegableResource,
+  isPersonalResourceScope,
   TypedResourceDelegationError,
 } from '@/lib/auth/resource-delegation';
+import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
 
 function isSameOriginRequest(request: NextRequest): boolean {
   const origin = request.headers.get('origin');
   return origin !== null && origin === request.nextUrl.origin;
 }
 
+const UtsPersonalResourceTokenBodySchema = z.strictObject({
+  scope: z.string().min(1).max(128),
+});
+
+/**
+ * `PERSONAL_RESOURCE_TOKEN_ISSUER=uts` replaces the resource name with one exact personal UTS
+ * scope minted from the caller's live browser session (G4-07b). Every other value, unset
+ * included, keeps the legacy HS256 delegated mint byte-identical.
+ */
 export async function POST(request: NextRequest) {
   let body: unknown;
   try {
@@ -19,6 +32,11 @@ export async function POST(request: NextRequest) {
   } catch {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
+
+  if (process.env.PERSONAL_RESOURCE_TOKEN_ISSUER === 'uts') {
+    return issueUtsPersonalResourceToken(request, body);
+  }
+
   const resource =
     body && typeof body === 'object' && 'resource' in body ? body.resource : undefined;
   if (!isDelegableResource(resource)) {
@@ -56,4 +74,80 @@ export async function POST(request: NextRequest) {
     }
     throw error;
   }
+}
+
+/** The switched arm: one exact personal scope, never an organization claim, never a fallback. */
+async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown) {
+  const parsed = UtsPersonalResourceTokenBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: 'scope_required', scopes: PERSONAL_RESOURCE_SCOPES },
+      { status: 400 }
+    );
+  }
+  const scope = parsed.data.scope;
+  // Pages has its own exchange; the retired resource name must not reach a legacy mint here.
+  if (scope === 'pages' || scope === 'pages-dev') {
+    return NextResponse.json(
+      { error: 'Pages tokens are issued by /api/pages-auth/exchange' },
+      { status: 403 }
+    );
+  }
+  if (scope === 'attribution') {
+    return NextResponse.json(
+      { error: 'Attribution requires an organization resource token' },
+      { status: 403 }
+    );
+  }
+  if (!isPersonalResourceScope(scope)) {
+    return NextResponse.json(
+      { error: 'unsupported_scope', scopes: PERSONAL_RESOURCE_SCOPES },
+      { status: 400 }
+    );
+  }
+  if (request.headers.has('authorization')) {
+    return NextResponse.json({ error: 'bearer_not_supported' }, { status: 403 });
+  }
+  if (!isSameOriginRequest(request)) {
+    return NextResponse.json({ error: 'Invalid request origin' }, { status: 403 });
+  }
+
+  const { user, authFailedResponse, organizationId } = await getUserFromAuth({
+    adminOnly: false,
+  });
+  if (authFailedResponse) return authFailedResponse;
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  if (organizationId) {
+    return NextResponse.json(
+      { error: 'Organization credentials are not supported' },
+      { status: 403 }
+    );
+  }
+
+  const minted = await mintBrowserResourceToken({
+    user,
+    scope,
+    cookieHeader: request.headers.get('cookie'),
+  });
+  if (minted.kind === 'refused') {
+    const status =
+      minted.reason === 'no_session'
+        ? 401
+        : minted.reason === 'unavailable'
+          ? 503
+          : minted.reason === 'denied'
+            ? 403
+            : 400;
+    return NextResponse.json(
+      { error: minted.error },
+      {
+        status,
+        ...(minted.retryAfterSeconds === null
+          ? {}
+          : { headers: { 'Retry-After': String(minted.retryAfterSeconds) } }),
+      }
+    );
+  }
+
+  return NextResponse.json({ token: minted.token, expiresAt: minted.expiresAt, scope });
 }

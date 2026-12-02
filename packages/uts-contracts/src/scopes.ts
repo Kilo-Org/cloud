@@ -277,16 +277,20 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   },
   // The Kilo API routes (phase 4 caller map). Each route keeps its own authorization and
   // resource checks; there is no generic write scope.
+  //
+  // The web BFF (`kilo-web`) also mints a scope from its signed-in browser session for a managed
+  // client that has no UTS client yet: one scope, 10 minutes, session-bound and revocable. It
+  // never widens the registry minimum; the receiver still re-reads the resource and its owner.
   'kilo-api:notifications.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
-  'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE], {
+  'kilo-api:organizations.read': firstPartyScope(KILO_API_AUDIENCE, [CLI, MOBILE, BFF], {
     requiresSession: false,
   }),
   'kilo-api:auto-routing.read': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
     requiresSession: false,
   }),
-  'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI], {
+  'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
     orgRoles: 'any',
   }),
@@ -349,12 +353,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     orgRoles: 'any',
   }),
-  // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself.
-  'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI], {
+  // Phase 4 Batch A (2026-11-26). The attribution Worker rechecks the exact role itself. The BFF
+  // mints both for a signed-in organization member, as above.
+  'ai-attribution:identity.read': firstPartyScope('ai-attribution', [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
   }),
-  'ai-attribution:attributions.write': firstPartyScope('ai-attribution', [CLI], {
+  'ai-attribution:attributions.write': firstPartyScope('ai-attribution', [CLI, BFF], {
     requiresSession: true,
     orgRoles: ['owner', 'member'],
   }),
@@ -383,14 +388,15 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),
   // The AI gateway. The CLI (which the IDE extensions run) calls it for inference; the mobile app
-  // reads its model catalog with the user's bearer. The web app reaches the gateway only through
-  // its rewrites, where the gateway ignores the browser session, so `kilo-web` is not listed. A
-  // PAT and an org bot key may carry it: they replace the long-lived API key that the gateway's
-  // OpenAI-compatible API takes today (decision Q4).
+  // reads its model catalog with the user's bearer. The web app's own rewritten calls still carry
+  // the browser session, so the BFF also mints this one scope from it for a managed client that
+  // has no UTS client yet; the gateway still checks the organization a request names against the
+  // subject. A PAT and an org bot key may carry it: they replace the long-lived API key that the
+  // gateway's OpenAI-compatible API takes today (decision Q4).
   [KILO_GATEWAY_INFERENCE_SCOPE]: {
     audience: KILO_GATEWAY_AUDIENCE,
     maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
-    allowedClients: [CLI, MOBILE],
+    allowedClients: [CLI, MOBILE, BFF],
     subjects: { kind: 'any_user' },
     thirdPartySafe: false,
     stepUp: false,

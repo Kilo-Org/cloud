@@ -1,0 +1,187 @@
+const mockBrowserSessionSetup = jest.fn();
+const mockDecodeBrowserSessionCookie = jest.fn();
+const mockReadBrowserAuthority = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  NEXTAUTH_URL: 'https://app.kilo.ai',
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  browserSessionSetup: mockBrowserSessionSetup,
+  decodeBrowserSessionCookie: mockDecodeBrowserSessionCookie,
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  readBrowserAuthority: mockReadBrowserAuthority,
+}));
+
+import { mintBrowserResourceToken } from './browser-resource-token';
+
+const ISSUER = 'https://uts.kiloapps.io';
+const HANDLE = 'A'.repeat(43);
+const USER = { id: 'user-1' };
+const GATEWAY_SCOPE = 'kilo-gateway:inference';
+
+function tokenWith(claims: Record<string, unknown>): string {
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'EdDSA', typ: 'at+jwt' })}.${encode(claims)}.signature`;
+}
+
+function claims(overrides: Record<string, unknown> = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    iss: ISSUER,
+    exp: now + 600,
+    aud: 'kilo-gateway',
+    sub: USER.id,
+    client_id: 'kilo-web',
+    iat: now,
+    jti: crypto.randomUUID(),
+    scope: GATEWAY_SCOPE,
+    env: 'production',
+    ...overrides,
+  };
+}
+
+function setupWith(mintAccountToken: jest.Mock) {
+  const unused = jest.fn();
+  return {
+    environment: 'production',
+    issuer: ISSUER,
+    redirectUri: 'https://app.kilo.ai/api/auth/uts/callback',
+    appOrigin: 'https://app.kilo.ai',
+    cookies: { session: 'kilo-web-authority', transaction: 'kilo-web-transaction' },
+    client: {
+      signRecoveryRequest: unused,
+      exchangeCode: unused,
+      readSession: unused,
+      touchSession: unused,
+      mintAccountToken,
+      endSession: unused,
+    },
+  };
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockBrowserSessionSetup.mockReturnValue(setupWith(jest.fn()));
+  mockDecodeBrowserSessionCookie.mockReturnValue({ handle: HANDLE, binding: 'B'.repeat(43) });
+  mockReadBrowserAuthority.mockResolvedValue({
+    kind: 'current',
+    authority: { family: 'uts', user_id: USER.id },
+    credential: 'credential',
+  });
+});
+
+it('mints the exact scope with the organization and returns its expiry', async () => {
+  const token = tokenWith(claims({ org: 'org-1' }));
+  const mint = jest.fn(async () => ({ kind: 'ok', value: token }));
+  mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
+
+  const result = await mintBrowserResourceToken({
+    user: USER,
+    scope: GATEWAY_SCOPE,
+    org: 'org-1',
+    cookieHeader: 'cookie',
+  });
+
+  expect(result).toEqual({
+    kind: 'issued',
+    token,
+    expiresAt: new Date(claims({ org: 'org-1' }).exp * 1000).toISOString(),
+  });
+  expect(mint).toHaveBeenCalledWith(HANDLE, { scope: GATEWAY_SCOPE, org: 'org-1' });
+  expect(mockReadBrowserAuthority).toHaveBeenCalledWith('cookie', true);
+});
+
+it('mints a personal token without an organization claim', async () => {
+  const token = tokenWith(claims());
+  const mint = jest.fn(async () => ({ kind: 'ok', value: token }));
+  mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
+
+  await expect(
+    mintBrowserResourceToken({ user: USER, scope: GATEWAY_SCOPE, cookieHeader: 'cookie' })
+  ).resolves.toMatchObject({ kind: 'issued', token });
+  expect(mint).toHaveBeenCalledWith(HANDLE, { scope: GATEWAY_SCOPE });
+});
+
+it('rejects a personal mint whose token carries an organization claim', async () => {
+  const mint = jest.fn(async () => ({ kind: 'ok', value: tokenWith(claims({ org: 'org-1' })) }));
+  mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
+
+  await expect(
+    mintBrowserResourceToken({ user: USER, scope: GATEWAY_SCOPE, cookieHeader: 'cookie' })
+  ).resolves.toMatchObject({ kind: 'refused', reason: 'unavailable' });
+});
+
+it('refuses without a browser-session setup and never mints', async () => {
+  const mint = jest.fn();
+  mockBrowserSessionSetup.mockReturnValue(null);
+
+  await expect(
+    mintBrowserResourceToken({ user: USER, scope: GATEWAY_SCOPE, cookieHeader: null })
+  ).resolves.toMatchObject({ kind: 'refused', reason: 'unavailable' });
+  expect(mint).not.toHaveBeenCalled();
+});
+
+it('refuses a request without a live UTS authority of the same account', async () => {
+  for (const authority of [
+    { kind: 'unbound' },
+    { kind: 'ended' },
+    { kind: 'unavailable' },
+    { kind: 'current', authority: { family: 'legacy', user_id: USER.id }, credential: 'c' },
+    { kind: 'current', authority: { family: 'uts', user_id: 'someone-else' }, credential: 'c' },
+  ]) {
+    mockReadBrowserAuthority.mockResolvedValueOnce(authority);
+  }
+  const mint = jest.fn();
+  mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
+
+  for (let index = 0; index < 5; index += 1) {
+    const result = await mintBrowserResourceToken({
+      user: USER,
+      scope: GATEWAY_SCOPE,
+      cookieHeader: 'cookie',
+    });
+    expect(result).toMatchObject({
+      kind: 'refused',
+      reason: index === 2 ? 'unavailable' : 'no_session',
+    });
+  }
+  expect(mint).not.toHaveBeenCalled();
+});
+
+it('maps a UTS refusal without falling back', async () => {
+  const cases = [
+    [{ kind: 'invalid_session' }, { reason: 'no_session' }],
+    [{ kind: 'retryable', reason: 'rate_limited', retryAfterSeconds: 30 }, { reason: 'unavailable' }],
+    [{ kind: 'failed', reason: 'refused', error: 'org_denied', httpStatus: 403 }, { reason: 'denied' }],
+    [{ kind: 'failed', reason: 'refused', error: 'invalid_scope', httpStatus: 400 }, { reason: 'invalid_request' }],
+    [{ kind: 'failed', reason: 'upstream_error', error: null, httpStatus: 502 }, { reason: 'unavailable' }],
+  ] as const;
+  for (const [answer, expected] of cases) {
+    const mint = jest.fn(async () => answer);
+    mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
+    await expect(
+      mintBrowserResourceToken({ user: USER, scope: GATEWAY_SCOPE, cookieHeader: 'cookie' })
+    ).resolves.toMatchObject({ kind: 'refused', ...expected });
+  }
+});
+
+it('rejects a token that does not name the requested scope or subject', async () => {
+  for (const overrides of [
+    { scope: 'kilo-api:organizations.read', aud: 'kilo-api' },
+    { sub: 'someone-else' },
+    { aud: 'kilo-api' },
+    { client_id: 'kilo-cli' },
+    { act: { sub: 'cloud-agent-next' } },
+    { req: 'cloud-agent-next' },
+    { bot_user: true },
+    { iss: 'https://other.example' },
+    { env: 'staging' },
+  ]) {
+    const mint = jest.fn(async () => ({ kind: 'ok', value: tokenWith(claims(overrides)) }));
+    mockBrowserSessionSetup.mockReturnValue(setupWith(mint));
+    await expect(
+      mintBrowserResourceToken({ user: USER, scope: GATEWAY_SCOPE, cookieHeader: 'cookie' })
+    ).resolves.toMatchObject({ kind: 'refused', reason: 'unavailable' });
+  }
+});

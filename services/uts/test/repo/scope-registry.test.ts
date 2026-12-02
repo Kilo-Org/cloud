@@ -175,13 +175,13 @@ describe('the UTS scope registry', () => {
     }
   );
 
-  it('lists the one AI gateway scope for the CLI and the mobile app, 10 minutes, PAT-eligible', () => {
+  it('lists the one AI gateway scope for the CLI, the mobile app and the web BFF, 10 minutes, PAT-eligible', () => {
     expect(KILO_GATEWAY_INFERENCE_SCOPE).toBe('kilo-gateway:inference');
     const entry = utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE);
     expect(entry).toEqual({
       audience: 'kilo-gateway',
       maxLifetimeSeconds: 600,
-      allowedClients: ['kilo-cli', 'kilo-mobile'],
+      allowedClients: ['kilo-cli', 'kilo-mobile', 'kilo-web'],
       subjects: { kind: 'any_user' },
       thirdPartySafe: false,
       stepUp: false,
@@ -199,7 +199,7 @@ describe('the UTS scope registry', () => {
         .filter(([, entry]) => entry.audience === 'kilo-gateway' && entry.issuance === 'grant')
         .map(([scope]) => scope)
     ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
-    for (const clientId of ['kilo-cli', 'kilo-mobile']) {
+    for (const clientId of ['kilo-cli', 'kilo-mobile', 'kilo-web']) {
       expect(
         clientScopeRefusal(
           [KILO_GATEWAY_INFERENCE_SCOPE],
@@ -208,14 +208,13 @@ describe('the UTS scope registry', () => {
         )
       ).toBeNull();
     }
-    for (const client of [
-      { kind: 'first_party', clientId: 'kilo-web' },
-      { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
-    ] as const) {
-      expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], client, utsScopeEntry)).toBe(
-        KILO_GATEWAY_INFERENCE_SCOPE
-      );
-    }
+    expect(
+      clientScopeRefusal(
+        [KILO_GATEWAY_INFERENCE_SCOPE],
+        { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
+        utsScopeEntry
+      )
+    ).toBe(KILO_GATEWAY_INFERENCE_SCOPE);
     // No organization is needed or added: a personal grant and an org-bound one both mint it, and
     // a PAT or an org bot key may carry it.
     expect(orgScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], null, null, utsScopeEntry)).toBeNull();
@@ -298,8 +297,8 @@ describe('the UTS scope registry', () => {
   );
 
   it.each([
-    ['ai-attribution:identity.read', ['kilo-cli'], ['owner', 'member']],
-    ['ai-attribution:attributions.write', ['kilo-cli'], ['owner', 'member']],
+    ['ai-attribution:identity.read', ['kilo-cli', 'kilo-web'], ['owner', 'member']],
+    ['ai-attribution:attributions.write', ['kilo-cli', 'kilo-web'], ['owner', 'member']],
     ['session-sync:grants.exchange', ['kilo-cli', 'kilo-mobile'], null],
     ['notifications:badges.read', ['kilo-mobile'], null],
     ['notifications:badges.write', ['kilo-mobile'], null],
@@ -345,7 +344,11 @@ describe('the UTS scope registry', () => {
         audience: 'kilo-api',
         maxLifetimeSeconds: 600,
         allowedClients:
-          scope === 'kilo-api:organizations.read' ? ['kilo-cli', 'kilo-mobile'] : ['kilo-cli'],
+          scope === 'kilo-api:organizations.read'
+            ? ['kilo-cli', 'kilo-mobile', 'kilo-web']
+            : scope === 'kilo-api:organizations.write'
+              ? ['kilo-cli', 'kilo-web']
+              : ['kilo-cli'],
         subjects: orgMembers ? { kind: 'org_member', roles: 'any' } : { kind: 'any_user' },
         thirdPartySafe: false,
         stepUp: false,

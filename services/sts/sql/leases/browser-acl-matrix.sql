@@ -1,6 +1,7 @@
 BEGIN;
 SET LOCAL statement_timeout = '15s';
 \ir browser-protected-relations.sql
+\ir browser-materialized-view-allowlist.sql
 
 CREATE TEMP VIEW browser_acl_roles AS
 SELECT DISTINCT target.oid, target.rolname
@@ -71,10 +72,10 @@ BEGIN
     RAISE EXCEPTION 'role % has EXECUTE on SECURITY DEFINER routine %', violation.rolname, violation.routine;
   END IF;
 
-  SELECT r.rolname, format('%I.%I', n.nspname, c.relname) AS view_name
+  SELECT r.rolname, format('%I.%I', n.nspname, c.relname) AS view_name,
+         CASE WHEN c.relkind = 'm' THEN 'materialized view' ELSE 'view' END AS view_kind
   INTO violation
-  FROM pg_temp.browser_protected_views v
-  JOIN pg_class c ON c.oid = v.oid
+  FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
   JOIN (
     SELECT oid, rolname FROM pg_temp.browser_acl_roles
@@ -82,10 +83,16 @@ BEGIN
     SELECT oid, rolname FROM pg_roles
     WHERE pg_has_role('kilo_lease_replica_read'::regrole, oid, 'SET')
   ) r ON has_any_column_privilege(r.oid, c.oid, 'SELECT')
+  WHERE c.oid IN (SELECT oid FROM pg_temp.browser_protected_views)
+     OR (c.relkind = 'm' AND n.nspname <> 'information_schema' AND NOT starts_with(n.nspname::text, 'pg_')
+         AND NOT EXISTS (
+           SELECT FROM pg_temp.browser_materialized_view_allowlist a
+           WHERE (a.schema_name, a.relation_name) = (n.nspname, c.relname)
+         ))
   ORDER BY r.rolname, view_name
   LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION 'role % has SELECT on view % that reaches protected browser data', violation.rolname, violation.view_name;
+    RAISE EXCEPTION 'role % has SELECT on restricted % %', violation.rolname, violation.view_kind, violation.view_name;
   END IF;
 END
 $$;

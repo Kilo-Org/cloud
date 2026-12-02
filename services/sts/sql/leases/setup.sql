@@ -51,6 +51,7 @@ $$;
 
 -- Default privileges cannot exclude table names. Grant SELECT for each approved new relation in its
 -- creating migration, guarded if the lease role may be absent. Later setup grants eligible existing relations.
+-- Materialized views are never granted automatically, regardless of their dependencies.
 CREATE ROLE kilo_lease_replica_read NOLOGIN;
 GRANT USAGE ON SCHEMA public TO kilo_lease_replica_read;
 DO $$
@@ -62,7 +63,7 @@ BEGIN
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public'
-      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND c.relkind IN ('r', 'p', 'v', 'f')
       AND NOT EXISTS (
         SELECT FROM pg_temp.browser_protected_relations p
         WHERE (p.schema_name, p.relation_name) = (n.nspname, c.relname)

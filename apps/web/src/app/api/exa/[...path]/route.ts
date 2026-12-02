@@ -159,7 +159,12 @@ export async function POST(request: NextRequest) {
     organizationId: authOrganizationId,
   } = await getUserFromAuth(
     utsAdmission === null
-      ? { adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }
+      ? {
+          adminOnly: false,
+          expectedAudience: KILO_GATEWAY_AUDIENCE,
+          ...(exaPath === UTS_ADMITTED_PATH &&
+            kiloApiBearerAcceptance()?.singleLegacyAudience && { singleLegacyAudience: true }),
+        }
       : {
           adminOnly: false,
           uts: {

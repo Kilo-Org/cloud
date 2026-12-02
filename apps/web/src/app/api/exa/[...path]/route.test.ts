@@ -225,6 +225,26 @@ describe('POST /api/exa/[...path]', () => {
       });
     });
 
+    it.each([
+      ['legacy-and-uts', { singleLegacyAudience: true }],
+      ['legacy-and-uts-additive', {}],
+    ])('selects the legacy audience policy in %s mode', async (mode, audiencePolicy) => {
+      process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
+      const authFailedResponse = NextResponse.json(failureResult('Unauthorized'), { status: 401 });
+      mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse });
+
+      const response = await postExaRequest(
+        makeRequest('/search', { query: 'test' }, { Authorization: 'Bearer synthetic' }) as never
+      );
+
+      expect(response).toBe(authFailedResponse);
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+        adminOnly: false,
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+        ...audiencePolicy,
+      });
+    });
+
     it('routes a bearer to the UTS gate while the mode refuses the legacy family', async () => {
       process.env[KILO_API_BEARER_ACCEPT_ENV] = 'uts-only';
       setUserAuth();

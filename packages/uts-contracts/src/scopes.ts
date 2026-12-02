@@ -307,6 +307,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   'cloud-agent-next:sessions.read': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),
+  'cloud-agent-next:pending-interactions.read': firstPartyScope('cloud-agent-next', [BFF], {
+    requiresSession: true,
+  }),
   'cloud-agent-next:worktrees.delete-sole-session': firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
   }),

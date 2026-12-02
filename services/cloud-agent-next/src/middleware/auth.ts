@@ -18,12 +18,25 @@ const personalSessionRead = {
   org: 'forbidden',
 } as const;
 
-const readRoutes = { getSession: personalSessionRead, getPreparationAttempts: personalSessionRead };
-const sessionReaderGate = createUtsUserGate({ audience: 'cloud-agent-next', routes: readRoutes });
+const sessionReaderRoutes = {
+  getSession: personalSessionRead,
+  getPreparationAttempts: personalSessionRead,
+};
+
+const sessionReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: sessionReaderRoutes,
+});
+
 const customerUtsGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: {
-    ...readRoutes,
+    ...sessionReaderRoutes,
+    getPendingInteractions: {
+      scope: 'cloud-agent-next:pending-interactions.read',
+      requiresSession: true,
+      org: 'forbidden',
+    },
     deleteWorktree: {
       scope: 'cloud-agent-next:worktrees.delete-sole-session',
       requiresSession: true,
@@ -43,7 +56,10 @@ function sessionReaderEnv(env: HonoContext['Bindings']): UserBearerEnv {
 }
 
 export function sessionReaderResourceMetadata(c: Context<HonoContext>) {
-  const gate = acceptsSoleWorktreeDelete(c.env) ? customerUtsGate : sessionReaderGate;
+  const gate =
+    acceptsSoleWorktreeDelete(c.env) || c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
+      ? customerUtsGate
+      : sessionReaderGate;
   const response = gate.metadata(sessionReaderEnv(c.env));
   return response.status === 404 ? c.notFound() : response;
 }
@@ -87,7 +103,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
             : pathname === '/trpc/getPreparationAttempts' &&
                 c.env.UTS_PREPARATION_READ_ACCEPT === 'true'
               ? 'getPreparationAttempts'
-              : null;
+              : pathname === '/trpc/getPendingInteractions' &&
+                  c.env.UTS_PENDING_INTERACTIONS_READ_ACCEPT === 'true'
+                ? 'getPendingInteractions'
+                : null;
       const scopedDelete =
         c.req.method === 'POST' &&
         pathname === '/trpc/deleteWorktree' &&

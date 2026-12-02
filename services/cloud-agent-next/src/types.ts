@@ -507,6 +507,7 @@ export type Env = {
   USER_BEARER_ACCEPT?: string;
   /** Opts only GET /trpc/getPreparationAttempts into the existing user bearer policy. */
   UTS_PREPARATION_READ_ACCEPT?: string;
+  UTS_PENDING_INTERACTIONS_READ_ACCEPT?: string;
   UTS_SOLE_WORKTREE_DELETE_ACCEPT?: string;
   UTS_FEED?: UtsFeedBinding;
   /**

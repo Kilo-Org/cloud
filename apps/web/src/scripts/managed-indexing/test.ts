@@ -38,8 +38,9 @@ type UploadResult =
  * findable rather than depending on sample queries. Null when no indexed chunk carries
  * enough searchable text.
  */
-export async function fixtureProbe(bytes: Uint8Array): Promise<string | null> {
-  const stream = new Blob([new Uint8Array(bytes)]).stream();
+export async function fixtureProbe(
+  stream: ReadableStream<Uint8Array<ArrayBuffer>>
+): Promise<string | null> {
   for await (const { text } of streamIndexedChunks(stream, {
     filePath: 'probe',
     organizationId: 'probe',
@@ -274,7 +275,7 @@ async function uploadFile(
       success: true,
       chunksProcessed: data.chunksProcessed,
       fileHash,
-      probe: await fixtureProbe(fileContent),
+      probe: await fixtureProbe(file.stream()),
     };
   } catch (error) {
     return {

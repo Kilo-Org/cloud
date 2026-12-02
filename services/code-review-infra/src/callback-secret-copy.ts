@@ -256,7 +256,9 @@ export async function runCallbackSecretCopy(
   if (!control || !run || !challenge) return receipt('unarmed', 'not_configured');
   if (
     controller.cron !== CALLBACK_COPY_CRON ||
-    env.ENVIRONMENT !== 'production' ||
+    // Production admits only STS. The copy runs only under the non-production source, the one
+    // deployment shape that still reads the original Worker bindings.
+    env.ENVIRONMENT === 'production' ||
     env.SECRETS_SOURCE !== 'secrets-store' ||
     !version.success ||
     !copyRun.safeParse(run).success ||

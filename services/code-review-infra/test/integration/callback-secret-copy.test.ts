@@ -68,7 +68,7 @@ const arm = (overrides: Partial<CallbackCopyArm> = {}): CallbackCopyArm => ({
 const copyEnv = (overrides: Record<string, unknown> = {}): Env =>
   ({
     ...bindings,
-    ENVIRONMENT: 'production',
+    ENVIRONMENT: 'staging',
     SECRETS_SOURCE: 'secrets-store',
     CF_VERSION_METADATA: { id: VERSION_ID },
     CALLBACK_COPY_RUN: RUN,
@@ -200,7 +200,7 @@ const ARM_MISMATCHES: [string, Partial<CallbackCopyArm>][] = [
 
 const SCOPE_MISMATCHES: [string, RunOptions][] = [
   ['another cron', { cron: '*/5 * * * *' }],
-  ['a non-production environment', { env: { ENVIRONMENT: 'staging' } }],
+  ['a production environment', { env: { ENVIRONMENT: 'production' } }],
   ['the STS secret source', { env: { SECRETS_SOURCE: 'sts' } }],
 ];
 

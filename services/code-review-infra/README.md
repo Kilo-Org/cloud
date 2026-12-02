@@ -76,9 +76,9 @@ those bindings are not the retired STS grants.
 The scheduled handler is off in the checked-in deployment: no cron, control bucket, run pins, or
 writer binding are configured. There is no copy HTTP or RPC endpoint. An independently approved
 run must preserve `SECRETS_SOURCE=secrets-store` and the existing `CALLBACK_TOKEN_SECRET`
-`secret_text` binding. The copy never changes the selector or `/shared`. Production ignores the
-selector and always reads STS, so this gate is unreachable in production; a future enablement must
-rework it.
+`secret_text` binding. The copy never changes the selector or `/shared`. The temporary version
+runs with a non-production `ENVIRONMENT` and that selector, so it reads the original Worker
+bindings; production always reads STS and refuses the copy.
 
 The separately reviewed enablement must hold an exclusive window against deployments, target
 writes and writer-policy changes. Configure the exact run, fresh challenge, dedicated private

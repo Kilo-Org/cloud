@@ -2827,7 +2827,7 @@ test('Worker detection and deploy run beside the Vercel chain in both pipelines'
     '${{ jobs.detect-changes.outputs.deploy-uts-feed-after-uts }}'
   );
   const changed = workers.jobs['deploy-changed'];
-  assert.equal(changed.needs, 'sync-pages-secrets');
+  assert.equal(changed.needs, undefined);
   assert.equal(changed.strategy.matrix.worker, '${{ fromJson(inputs.worker_matrix) }}');
   assert.match(changed.if, /inputs\.worker_matrix != '\[\]'/);
   assert.match(changed.if, /inputs\.worker_matrix != ''/);
@@ -4336,8 +4336,13 @@ test('runtime publication shares one queue and waits for the STS slot without ch
 });
 
 test('the STS twins check the switch their environment reads, and only exactly `sts`', () => {
-  const check = workers.jobs['deploy-manual-sts'].steps[0];
-  assert.equal(check.name, 'Check DEPLOY_TOKEN_SOURCE');
+  const steps = workers.jobs['deploy-manual-sts'].steps;
+  const checkIndex = steps.findIndex(step => step.name === 'Check DEPLOY_TOKEN_SOURCE');
+  assert.ok(
+    checkIndex === 0 || (checkIndex === 1 && steps[0].name === 'Require a successful Pages sync'),
+    'the exact value check comes first or directly after the Pages gate'
+  );
+  const check = steps[checkIndex];
   const status = value =>
     spawnSync('bash', ['-c', check.run], {
       encoding: 'utf8',
@@ -4403,14 +4408,18 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
   for (const [file, id] of twins) {
     const steps = file.jobs[id].steps;
     const names = steps.map(step => step.name);
-    assert.equal(names[0], 'Check DEPLOY_TOKEN_SOURCE', `${id} checks the exact value first`);
+    const checkIndex = names.indexOf('Check DEPLOY_TOKEN_SOURCE');
+    assert.ok(
+      checkIndex === 0 || (checkIndex === 1 && names[0] === 'Require a successful Pages sync'),
+      `${id} checks the exact value first`
+    );
     // The step validates the same value the condition compared.
     assert.equal(
-      steps[0].env.DEPLOY_TOKEN_SOURCE,
+      steps[checkIndex].env.DEPLOY_TOKEN_SOURCE,
       `\${{ ${tokenSource(file)} }}`,
       `${id} checks the switch it ran on`
     );
-    assert.match(steps[0].run, /\[\[ \$DEPLOY_TOKEN_SOURCE != sts \]\]/);
+    assert.match(steps[checkIndex].run, /\[\[ \$DEPLOY_TOKEN_SOURCE != sts \]\]/);
     const mint = steps.findIndex(step => step.id === 'sts');
     const helper =
       file === runtimePublish ? PUBLISHER_STS_HELPER : 'bash scripts/ci/sts-deploy-token.sh';

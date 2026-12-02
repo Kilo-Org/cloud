@@ -42,13 +42,25 @@ function accountClient(origin: string, token: string) {
 
 export type DeliveryRetirementClient = Pick<
   TRPCClient<MobileRouter>['user'],
-  'lookupDeliveryRegistrations' | 'unregisterActivityToken' | 'unregisterPushToken'
+  | 'getMyPushTokens'
+  | 'lookupDeliveryRegistrations'
+  | 'unregisterActivityToken'
+  | 'unregisterPushToken'
 >;
 
 export function createDeliveryRetirementClient(token: string): DeliveryRetirementClient {
-  const { lookupDeliveryRegistrations, unregisterActivityToken, unregisterPushToken } =
-    accountClient(WEB_BASE_URL, token).user;
-  return { lookupDeliveryRegistrations, unregisterActivityToken, unregisterPushToken };
+  const {
+    getMyPushTokens,
+    lookupDeliveryRegistrations,
+    unregisterActivityToken,
+    unregisterPushToken,
+  } = accountClient(WEB_BASE_URL, token).user;
+  return {
+    getMyPushTokens,
+    lookupDeliveryRegistrations,
+    unregisterActivityToken,
+    unregisterPushToken,
+  };
 }
 
 async function verifiedUserId(

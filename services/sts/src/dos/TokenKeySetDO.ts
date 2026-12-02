@@ -11,7 +11,13 @@ import {
   TOKEN_SIGNER_DEADLINE_MS,
   TOKEN_SIGNER_SHARDS,
 } from '../constants';
-import { KidSchema, readConfig, type Env, type StsConfig } from '../env';
+import {
+  JwksSnapshotKeyVersionSchema,
+  KidSchema,
+  readConfig,
+  type Env,
+  type StsConfig,
+} from '../env';
 import { signJwksSnapshot } from '../jwks-snapshot';
 import { callWithDeadline } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
@@ -175,9 +181,12 @@ export class TokenKeySetDO extends DurableObject<Env> {
   }
 
   async signSnapshot(
-    version: string,
+    versionInput: unknown,
     revokedKids: readonly string[]
   ): Promise<{ jws: string | null; cacheUntil?: number }> {
+    const parsedVersion = JwksSnapshotKeyVersionSchema.safeParse(versionInput);
+    if (!parsedVersion.success) return { jws: null };
+    const version = parsedVersion.data;
     const issuedAt = Date.now();
     const revoked = RevokedKidsSchema.parse(revokedKids).join(',');
     const cached = this.#snapshot;

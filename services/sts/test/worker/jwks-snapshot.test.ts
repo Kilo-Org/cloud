@@ -146,6 +146,14 @@ describe('signed key-set snapshot', () => {
     expect(payload.key_version).toBe('2026.11.v1');
   });
 
+  it('refuses a non-string RPC version even when its string form names a stored key', async () => {
+    await storeKey('42', signing.pkcs8);
+    await expect(keySet().signSnapshot(42, [])).resolves.toEqual({ jws: null });
+    const response = await snapshot({ JWKS_SNAPSHOT_KEY_VERSION: '42' });
+    expect(response.status).toBe(200);
+    expect((await payloadOf(await response.text())).header.kid).toBe('42');
+  });
+
   it('answers 404 while the route is off', async () => {
     for (const version of ['', undefined]) {
       const response = await snapshot({ JWKS_SNAPSHOT_KEY_VERSION: version });

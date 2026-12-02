@@ -7,6 +7,7 @@ import {
   liveness,
   retryAfterSeconds,
   sleep,
+  sourceRetryAfterMs,
   startOwned,
   type CallScope,
   type Liveness,
@@ -170,13 +171,13 @@ export function createRevocationFeed(
    * count, or dropped because its request was cancelled. The retry wait doubles per consecutive
    * failure while the copy still serves short tokens.
    */
-  function fail(done: Attempt, at: number): void {
+  function fail(done: Attempt, at: number, retryMs = 0): void {
     if (attempt?.id !== done.id) return;
     attempt = null;
     const consecutive = (failure?.consecutive ?? 0) + 1;
     const serving = copy !== null && at - copy.headAt <= FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS;
     const wait = serving ? backoffMs(FEED_RETRY_MS, FEED_MAX_RETRY_MS, consecutive) : FEED_RETRY_MS;
-    failure = { attemptId: done.id, retryAt: at + wait, consecutive };
+    failure = { attemptId: done.id, retryAt: at + Math.max(wait, retryMs), consecutive };
   }
 
   /**
@@ -220,8 +221,8 @@ export function createRevocationFeed(
           if (attempt?.id === started.id) attempt = null;
           if (failure !== null && failure.attemptId <= started.id) failure = null;
         }
-      } catch {
-        fail(started, Date.now());
+      } catch (error) {
+        fail(started, Date.now(), sourceRetryAfterMs(error));
       }
       answered();
     });

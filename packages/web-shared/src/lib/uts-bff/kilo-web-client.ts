@@ -22,6 +22,7 @@ import {
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import {
+  CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_CHAT_AUDIENCE,
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -103,6 +104,7 @@ type AccountTokenTarget =
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
+  | { scope: 'cloud-agent-next:sessions.read'; org?: never }
   | {
       scope: typeof USER_DATA_EXPORT_DOWNLOAD_SCOPE | typeof USER_DATA_EXPORT_DISPATCH_SCOPE;
       org?: never;
@@ -396,15 +398,17 @@ export function createKiloWebClient(config: {
 
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
-        const audience =
-          target.scope === KILO_CHAT_USE_SCOPE
-            ? KILO_CHAT_AUDIENCE
-            : target.scope === USER_DATA_EXPORT_DOWNLOAD_SCOPE ||
-                target.scope === USER_DATA_EXPORT_DISPATCH_SCOPE
-              ? USER_DATA_EXPORT_AUDIENCE
-              : null;
+        // Account credentials name the issuer; a first-party service credential names that
+        // service's canonical origin, which this deployment's environment table owns.
         const resource =
-          audience === null ? config.issuer : resourceOriginOf(config.environment, audience);
+          target.scope === 'cloud-agent-next:sessions.read'
+            ? resourceOriginOf(config.environment, CLOUD_AGENT_NEXT_AUDIENCE)
+            : target.scope === KILO_CHAT_USE_SCOPE
+              ? resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE)
+              : target.scope === USER_DATA_EXPORT_DOWNLOAD_SCOPE ||
+                  target.scope === USER_DATA_EXPORT_DISPATCH_SCOPE
+                ? resourceOriginOf(config.environment, USER_DATA_EXPORT_AUDIENCE)
+                : config.issuer;
         if (resource === null) {
           return { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: null };
         }

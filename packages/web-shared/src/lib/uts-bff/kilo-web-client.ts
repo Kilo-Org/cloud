@@ -326,8 +326,7 @@ export function createKiloWebClient(config: {
 
   async function requestAccountToken(
     handle: string,
-    target: AccountTokenTarget,
-    includeSessionDeadline: boolean
+    target: AccountTokenTarget
   ): Promise<KiloWebOutcome<{ token: string; sessionDeadline: number | null }>> {
     // The one resource indicator a scope may name: its audience's service origin here.
     const resource = resourceOriginOf(config.environment, audienceOfScope(target.scope));
@@ -360,7 +359,7 @@ export function createKiloWebClient(config: {
   const mintAccountTokenWithDeadline: KiloWebClient['mintAccountTokenWithDeadline'] = (
     handle,
     target
-  ) => onHandle(handle, () => requestAccountToken(handle, target, true));
+  ) => onHandle(handle, () => requestAccountToken(handle, target));
 
   return {
     async signRecoveryRequest(input) {
@@ -437,7 +436,7 @@ export function createKiloWebClient(config: {
 
     mintAccountToken: (handle, target) =>
       onHandle(handle, async () => {
-        const minted = await requestAccountToken(handle, target, false);
+        const minted = await requestAccountToken(handle, target);
         return minted.kind === 'ok' ? { kind: 'ok', value: minted.value.token } : minted;
       }),
 

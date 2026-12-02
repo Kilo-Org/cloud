@@ -247,8 +247,13 @@ export async function getCodeIndexOrganizationId(
     throw codeIndexingNotAvailable();
   }
 
-  if (input.organizationId) {
-    const org = await ensureOrganizationAccessAndFetchOrg(ctx, input.organizationId, access.roles);
+  // A verified UTS bearer already bound the request's organization at the gate, in canonical
+  // spelling. The index namespace is a case-sensitive string key, so every index operation uses
+  // that spelling; a personal UTS token and every legacy credential keep the request's own value.
+  const organizationId =
+    ctx.userBearerFamily === 'uts' ? (ctx.organizationId ?? input.organizationId) : input.organizationId;
+  if (organizationId) {
+    const org = await ensureOrganizationAccessAndFetchOrg(ctx, organizationId, access.roles);
     if (org.settings.code_indexing_enabled === false) {
       throw new TRPCError({
         code: 'FORBIDDEN',
@@ -256,7 +261,7 @@ export async function getCodeIndexOrganizationId(
         cause: new CodeIndexingNotEnabled(),
       });
     }
-    return input.organizationId;
+    return organizationId;
   }
 
   if (isManuallyEnabledForUser(ctx.user.id)) {

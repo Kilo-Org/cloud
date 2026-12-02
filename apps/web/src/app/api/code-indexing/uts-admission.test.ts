@@ -362,6 +362,90 @@ describe('code-indexing UTS admission', () => {
     expect(mockStorageCalls.deletes).toEqual([]);
   });
 
+  test('delete indexes the canonical organization namespace when the request spells it in another case', async () => {
+    const response = await deletePost(
+      jsonRequest(
+        'http://localhost:3000/api/code-indexing/delete',
+        {
+          organizationId: organization.id.toUpperCase(),
+          projectId: 'project-1',
+          gitBranch: 'main',
+          filePaths: ['src/a.ts'],
+        },
+        await token('kilo-api:indexing.delete', organization.id),
+        { 'x-pathname': '/api/code-indexing/delete' }
+      )
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockStorageCalls.deletes).toEqual([
+      {
+        organizationId: organization.id,
+        projectId: 'project-1',
+        gitBranch: 'main',
+        filePaths: ['src/a.ts'],
+      },
+    ]);
+  });
+
+  test('search indexes the canonical organization namespace when the request spells it in another case', async () => {
+    const response = await searchPost(
+      jsonRequest(
+        'http://localhost:3000/api/code-indexing/search',
+        { organizationId: organization.id.toUpperCase(), projectId: 'project-1', query: 'fixture' },
+        await token('kilo-api:indexing.search', organization.id)
+      )
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockStorageCalls.searches[0]).toMatchObject({ organizationId: organization.id });
+  });
+
+  test('delete refuses an organization token naming another organization in any case', async () => {
+    const other = await createTestOrganization(`indexing-other-${randomUUID()}`, user.id, 0, {
+      code_indexing_enabled: true,
+    });
+    const response = await deletePost(
+      jsonRequest(
+        'http://localhost:3000/api/code-indexing/delete',
+        {
+          organizationId: other.id.toUpperCase(),
+          projectId: 'project-1',
+          gitBranch: 'main',
+          filePaths: ['src/a.ts'],
+        },
+        await token('kilo-api:indexing.delete', organization.id),
+        { 'x-pathname': '/api/code-indexing/delete' }
+      )
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({ error: 'org_mismatch' });
+    expect(mockStorageCalls.deletes).toEqual([]);
+  });
+
+  test('delete answers an organization refusal without naming an invalid file list', async () => {
+    const response = await deletePost(
+      jsonRequest(
+        'http://localhost:3000/api/code-indexing/delete',
+        {
+          organizationId: organization.id,
+          projectId: 'project-1',
+          gitBranch: 'main',
+          filePaths: 42,
+        },
+        await token('kilo-api:indexing.delete'),
+        { 'x-pathname': '/api/code-indexing/delete' }
+      )
+    );
+
+    expect(response.status).toBe(403);
+    const body = await response.text();
+    expect(body).toContain('org_mismatch');
+    expect(body).not.toContain('filePaths');
+    expect(mockStorageCalls.deletes).toEqual([]);
+  });
+
   test('upsert admits the exact operation scope and indexes into the signed organization', async () => {
     const response = await upsertPut(
       upsertRequest(await token('kilo-api:indexing.upsert', organization.id))

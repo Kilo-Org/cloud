@@ -13,6 +13,7 @@ import {
   organizationRestAccessContext,
   StaffRequestRefusal,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import * as z from 'zod';
 import { INVALID_JSON, readJsonBody } from '@/lib/invalid-json-body';
 import {
   codeIndexingGoneResponse,
@@ -50,8 +51,21 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const input = CodebaseIndexingDeleteRequestSchema.safeParse(body);
-    const uts = codeIndexingUtsRoute('delete', input.success ? input.data.organizationId : null);
+    // Only the organization is read before the gates, to bind a UTS token; the file list is
+    // validated after them, where the tRPC adapter validated it.
+    const bodyOrganizationId = z
+      .uuid()
+      .nullable()
+      .optional()
+      .safeParse(
+        typeof body === 'object' && body !== null && 'organizationId' in body
+          ? body.organizationId
+          : undefined
+      );
+    const uts = codeIndexingUtsRoute(
+      'delete',
+      bodyOrganizationId.success ? bodyOrganizationId.data : null
+    );
     const auth = await readContextAuth({
       headersList: request.headers,
       requestPathname: request.nextUrl.pathname,
@@ -74,6 +88,7 @@ export async function POST(request: NextRequest) {
     }
     await assertMinimumAppVersion(request.headers);
 
+    const input = CodebaseIndexingDeleteRequestSchema.safeParse(body);
     if (!input.success) {
       const message = input.error.issues
         .map(issue => `${issue.path.join('.')}: ${issue.message}`)

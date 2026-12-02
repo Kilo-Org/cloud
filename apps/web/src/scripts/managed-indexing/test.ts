@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join, relative, resolve } from 'path';
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { homedir } from 'os';
 import pLimit from 'p-limit';
 import { decodeJwt } from 'jose';
@@ -16,15 +16,15 @@ type ManifestResponse = {
   lastUpdated: string;
 };
 
-type SearchResult = {
-  id: string;
-  filePath: string;
-  startLine: number;
-  endLine: number;
-  score: number;
-  gitBranch: string;
-  fromPreferredBranch: boolean;
-};
+const SearchResultSchema = z.object({
+  filePath: z.string(),
+  startLine: z.number(),
+  endLine: z.number(),
+  score: z.number(),
+  gitBranch: z.string(),
+});
+
+type SearchResult = z.infer<typeof SearchResultSchema>;
 
 type UploadResult = {
   success: boolean;
@@ -136,6 +136,30 @@ function getAuthConfig(target: string): AuthConfig {
       delete: deletion.token,
     },
   };
+}
+
+/** A fresh project and branch per run, so one run never sees or deletes another run's index. */
+export function fixtureTargets(projectId: string): { projectId: string; gitBranch: string } {
+  const runId = `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+  return { projectId: `${projectId}-smoke-${runId}`, gitBranch: `smoke/${runId}` };
+}
+
+/** The fixture's TypeScript files; refuses an empty fixture before any index write happens. */
+export function requireTypeScriptFiles(dir: string): string[] {
+  const files = findTypeScriptFiles(dir);
+  if (files.length === 0) {
+    throw new Error(`No TypeScript files under ${dir}; refusing to write to an empty fixture`);
+  }
+  return files;
+}
+
+/** Whether the manifest lists every path this run uploaded. */
+export function manifestHasFiles(
+  manifest: { files: Record<string, string> },
+  filePaths: readonly string[]
+): boolean {
+  const indexed = new Set(Object.values(manifest.files));
+  return filePaths.every(filePath => indexed.has(filePath));
 }
 
 function findTypeScriptFiles(dir: string): string[] {
@@ -264,7 +288,12 @@ async function deleteFiles(
   }
   const deletedFiles =
     typeof body === 'object' && body !== null && 'deletedFiles' in body ? body.deletedFiles : 0;
-  console.log(`✅ Delete accepted: ${typeof deletedFiles === 'number' ? deletedFiles : 0} files`);
+  if (deletedFiles !== filePaths.length) {
+    throw new Error(
+      `Delete removed ${typeof deletedFiles === 'number' ? deletedFiles : 0} of ${filePaths.length} uploaded files`
+    );
+  }
+  console.log(`✅ Delete accepted: ${deletedFiles} files`);
 }
 
 async function fetchManifest(
@@ -288,22 +317,22 @@ async function fetchManifest(
   });
 
   if (!response.ok) {
-    // If manifest doesn't exist yet (404), return empty manifest
-    if (response.status === 404 || response.status === 400) {
-      return {
-        organizationId,
-        projectId,
-        gitBranch,
-        files: {},
-        totalFiles: 0,
-        lastUpdated: new Date().toISOString(),
-      };
-    }
     const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
     throw new Error(errorData.error || errorData.message || `HTTP ${response.status}`);
   }
 
-  return response.json() as Promise<ManifestResponse>;
+  const parsed = z
+    .object({
+      organizationId: z.string().nullable(),
+      projectId: z.string(),
+      gitBranch: z.string(),
+      files: z.record(z.string(), z.string()),
+      totalFiles: z.number(),
+      lastUpdated: z.string(),
+    })
+    .safeParse(await response.json());
+  if (!parsed.success) throw new Error('Manifest returned an unexpected body');
+  return parsed.data;
 }
 
 async function performSearch(
@@ -347,7 +376,9 @@ async function performSearch(
     throw new Error(errorMessage);
   }
 
-  return response.json() as Promise<SearchResult[]>;
+  const parsed = z.array(SearchResultSchema).safeParse(await response.json());
+  if (!parsed.success) throw new Error('Search returned an unexpected body');
+  return parsed.data;
 }
 
 function displaySearchResults(searchName: string, query: string, results: SearchResult[]): void {
@@ -380,44 +411,6 @@ async function indexFiles(
   console.log(`   Base URL: ${baseUrl}`);
   console.log('');
 
-  console.log('📋 Fetching existing manifest...');
-  let existingManifest: ManifestResponse;
-  try {
-    existingManifest = await fetchManifest(
-      organizationId,
-      projectId,
-      gitBranch,
-      baseUrl,
-      tokens.manifest
-    );
-    console.log(
-      `   Found ${Object.keys(existingManifest.files).length} files in existing manifest`
-    );
-  } catch (error) {
-    console.error(
-      '   ⚠️  Could not fetch manifest:',
-      error instanceof Error ? error.message : error
-    );
-    console.log('   Proceeding to index all files...');
-    existingManifest = {
-      organizationId,
-      projectId,
-      gitBranch,
-      files: {},
-      totalFiles: 0,
-      lastUpdated: new Date().toISOString(),
-    };
-  }
-  console.log('');
-
-  // Create a map of file paths to their file hash signatures
-  // Note: manifest is fileHash -> filePath, but we need filePath -> fileHash
-  // If a file appears multiple times with different hashes, we keep the most recent (last one)
-  const manifestMap = new Map<string, string>();
-  for (const [fileHash, filePath] of Object.entries(existingManifest.files)) {
-    manifestMap.set(filePath, fileHash);
-  }
-
   let srcDir: string;
   if (folderPath.startsWith('~/')) {
     srcDir = join(homedir(), folderPath.slice(2));
@@ -428,9 +421,30 @@ async function indexFiles(
   }
   console.log(`📂 Scanning for TypeScript files in: ${srcDir}`);
 
-  const allFiles = findTypeScriptFiles(srcDir);
+  // Refuse an empty fixture before any index read or write: its uploads would be zero and a
+  // later delete with no paths erases the whole project branch.
+  const allFiles = requireTypeScriptFiles(srcDir);
   console.log(`   Found ${allFiles.length} TypeScript files`);
   console.log('');
+
+  console.log('📋 Fetching existing manifest...');
+  const existingManifest = await fetchManifest(
+    organizationId,
+    projectId,
+    gitBranch,
+    baseUrl,
+    tokens.manifest
+  );
+  console.log(`   Found ${Object.keys(existingManifest.files).length} files in existing manifest`);
+  console.log('');
+
+  // Create a map of file paths to their file hash signatures
+  // Note: manifest is fileHash -> filePath, but we need filePath -> fileHash
+  // If a file appears multiple times with different hashes, we keep the most recent (last one)
+  const manifestMap = new Map<string, string>();
+  for (const [fileHash, filePath] of Object.entries(existingManifest.files)) {
+    manifestMap.set(filePath, fileHash);
+  }
 
   console.log('🔍 Checking which files need indexing...');
   const filesToUpload = allFiles.filter(file => {
@@ -460,15 +474,14 @@ async function indexFiles(
   console.log(`   ⏭️  ${skippedCount} files already indexed (skipped)`);
   console.log('');
 
-  const indexedPaths = allFiles.map(file => relative(process.cwd(), file));
+  const uploadedPaths: string[] = [];
   if (filesToUpload.length === 0) {
     console.log('✅ All files are already indexed!');
     console.log('');
-    return indexedPaths;
+    return uploadedPaths;
   }
 
   console.log('📤 Indexing files (up to 10 concurrent requests)...');
-  let successCount = 0;
   let totalChunks = 0;
   let completedCount = 0;
 
@@ -495,55 +508,57 @@ async function indexFiles(
       completedCount++;
 
       if (result.success) {
-        successCount++;
         totalChunks += result.chunksProcessed || 0;
         console.log(`✅ ${result.chunksProcessed} chunks`);
       } else {
         console.log(`❌ ${result.error}`);
-        console.error('');
-        console.error(`❌ Failed to index file: ${relPath}`);
-        console.error(`   Error: ${result.error}`);
-        console.error('');
-        console.error('Exiting early due to upload failure.');
-        process.exit(1);
       }
 
-      return result;
+      return { relPath, result };
     });
   });
 
-  await Promise.all(uploadPromises);
+  const uploads = await Promise.all(uploadPromises);
+  const failed = uploads.filter(upload => !upload.result.success);
+  for (const { relPath, result } of uploads) {
+    if (result.success) uploadedPaths.push(relPath);
+  }
 
   console.log('');
   console.log(`📊 Indexing complete:`);
-  console.log(`   ✅ Success: ${successCount} files`);
+  console.log(`   ✅ Success: ${uploadedPaths.length} files`);
   console.log(`   ⏭️  Skipped: ${skippedCount} files`);
   console.log(`   📦 Total chunks: ${totalChunks}`);
   console.log('');
 
-  console.log('📋 Fetching final manifest...');
-  try {
-    const startTime = Date.now();
-    const manifest = await fetchManifest(
-      organizationId,
-      projectId,
-      gitBranch,
-      baseUrl,
-      tokens.manifest
+  if (failed.length > 0) {
+    throw new Error(
+      `Indexing failed for ${failed.length} file(s): ${failed
+        .map(({ relPath, result }) => `${relPath} (${result.error})`)
+        .join(', ')}`
     );
-    const elapsedTime = Date.now() - startTime;
-
-    const distinctFilesCount = Object.keys(manifest.files).length;
-    console.log('');
-    console.log(`📊 Final Manifest:`);
-    console.log(`   Distinct files: ${distinctFilesCount}`);
-    console.log(`   Fetch time: ${elapsedTime}ms`);
-    console.log('');
-  } catch (error) {
-    console.error('');
-    console.error('❌ Error fetching manifest:', error instanceof Error ? error.message : error);
   }
-  return indexedPaths;
+
+  console.log('📋 Fetching final manifest...');
+  const startTime = Date.now();
+  const manifest = await fetchManifest(
+    organizationId,
+    projectId,
+    gitBranch,
+    baseUrl,
+    tokens.manifest
+  );
+
+  if (!manifestHasFiles(manifest, uploadedPaths)) {
+    const indexed = new Set(Object.values(manifest.files));
+    const missing = uploadedPaths.filter(filePath => !indexed.has(filePath));
+    throw new Error(`Manifest is missing ${missing.length} uploaded file(s): ${missing.join(', ')}`);
+  }
+
+  console.log(`   Distinct files: ${Object.keys(manifest.files).length}`);
+  console.log(`   Fetch time: ${Date.now() - startTime}ms`);
+  console.log('');
+  return uploadedPaths;
 }
 
 async function runSearches(
@@ -558,6 +573,7 @@ async function runSearches(
   console.log(`   Base URL: ${baseUrl}`);
 
   const searchTimings: Array<{ query: string; name: string; timeMs: number }> = [];
+  const failures: string[] = [];
 
   for (const search of DEFAULT_SEARCHES) {
     try {
@@ -575,8 +591,10 @@ async function runSearches(
 
       displaySearchResults(search.name, search.query, results);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push(`${search.name}: ${message}`);
       console.log(`\n❌ ${search.name}`);
-      console.log(`   Error: ${error instanceof Error ? error.message : String(error)}`);
+      console.log(`   Error: ${message}`);
     }
   }
 
@@ -589,6 +607,10 @@ async function runSearches(
     console.log('   ─────────────────────────────────────────────────────────────────');
   }
 
+  if (failures.length > 0) {
+    throw new Error(`Search failed for ${failures.length} query(ies): ${failures.join('; ')}`);
+  }
+
   console.log('\n✨ Search complete!');
 }
 
@@ -599,16 +621,23 @@ export async function run(
 ): Promise<void> {
   const auth = getAuthConfig(orgId);
 
-  const gitBranch = DEFAULT_GIT_BRANCH;
+  // A fresh project and branch per run: the fixture never reads or deletes another run's index.
+  const targets = fixtureTargets(projectId);
+  console.log(`Fixture project: ${targets.projectId}`);
+  console.log(`Fixture branch: ${targets.gitBranch}`);
 
   // Every operation, with its own exact scope: enabled, then the index work, then delete.
   await fetchEnabled(auth);
 
-  const indexedPaths = await indexFiles(auth, projectId, gitBranch, folderPath);
+  const uploadedPaths = await indexFiles(auth, targets.projectId, targets.gitBranch, folderPath);
 
-  await runSearches(auth.organizationId, projectId, auth.baseUrl, auth.tokens.search);
+  await runSearches(auth.organizationId, targets.projectId, auth.baseUrl, auth.tokens.search);
 
-  await deleteFiles(auth, projectId, gitBranch, indexedPaths);
+  // Clean up only what this run uploaded; an empty list would delete the whole branch.
+  if (uploadedPaths.length === 0) {
+    throw new Error('No file was uploaded this run; refusing to delete anything');
+  }
+  await deleteFiles(auth, targets.projectId, targets.gitBranch, uploadedPaths);
 
   console.log('\n✨ Test complete!');
 }

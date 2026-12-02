@@ -144,6 +144,8 @@ export type OrganizationAccessContext = Pick<
   | 'webSessionPepper'
   | 'adminAdmission'
   | 'stepUpClaims'
+  | 'userBearerFamily'
+  | 'organizationId'
 > & {
   auditSurface?: 'trpc' | 'rest' | 'server-component';
   auditMethod?: string;
@@ -169,6 +171,8 @@ export function organizationRestAccessContext(
 ): OrganizationAccessContext & {
   credential: OrganizationRestAuth['credential'];
   headersList: Headers;
+  userBearerFamily?: 'uts';
+  organizationId?: string;
 } {
   return {
     user: auth.user,
@@ -177,6 +181,10 @@ export function organizationRestAccessContext(
     credential: auth.credential,
     webSessionId: auth.webSessionId,
     webSessionPepper: auth.webSessionPepper,
+    ...(auth.userBearerFamily === 'uts' && {
+      userBearerFamily: 'uts' as const,
+      organizationId: auth.organizationId,
+    }),
     headersList: request.headers,
     restAuth: auth,
     auditSurface: request.surface ?? 'rest',

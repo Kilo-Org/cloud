@@ -23,6 +23,7 @@ import {
 } from '@kilocode/uts-contracts';
 import {
   CLOUD_AGENT_NEXT_AUDIENCE,
+  EVENT_SERVICE_AUDIENCE,
   KILO_CHAT_AUDIENCE,
   SESSION_INGEST_AUDIENCE,
   USER_DATA_EXPORT_AUDIENCE,
@@ -103,6 +104,7 @@ type AccountTokenTarget =
   | { scope: typeof UTS_BOT_KEYS_MANAGE_SCOPE; org: string }
   /** The Kilo Chat credential, on that service's canonical origin; never another resource. */
   | { scope: typeof KILO_CHAT_USE_SCOPE; org?: never }
+  | { scope: 'event-service:events.subscribe'; org?: never }
   | {
       scope:
         | 'cloud-agent-next:sessions.read'
@@ -408,6 +410,9 @@ export function createKiloWebClient(config: {
         switch (target.scope) {
           case KILO_CHAT_USE_SCOPE:
             resource = resourceOriginOf(config.environment, KILO_CHAT_AUDIENCE);
+            break;
+          case 'event-service:events.subscribe':
+            resource = resourceOriginOf(config.environment, EVENT_SERVICE_AUDIENCE);
             break;
           case 'cloud-agent-next:sessions.read':
           case 'cloud-agent-next:pending-interactions.read':

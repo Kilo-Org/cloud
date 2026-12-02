@@ -292,7 +292,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const kiloApiRequestOrg = kiloApiRoute?.endsWith('.org') ? signedOrg : undefined;
       if (
         (acceptance === null || acceptance.uts) &&
-        (kiloApiRoute !== null || scopedDelete ||
+        (kiloApiRoute !== null ||
+          scopedDelete ||
           (c.req.method === 'GET' &&
             (readRoute !== null || pendingInteractionsReadRoute || offersRead)))
       ) {
@@ -310,26 +311,26 @@ export const authMiddleware = createMiddleware<HonoContext>(
             : scopedDelete
               ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
               : offersRead
-              ? await allocationOffersReaderGate.decide(
-                  token,
-                  env,
-                  'getSandboxSelectionOptions',
-                  waitUntil
-                )
-              : readRoute !== null
-                ? await cloudAgentOperationGate.decide(
+                ? await allocationOffersReaderGate.decide(
                     token,
                     env,
-                    readRoute.route,
-                    waitUntil,
-                    readRoute.requestOrg
-                  )
-                : await pendingInteractionsReaderGate.decide(
-                    token,
-                    env,
-                    'getPendingInteractions',
+                    'getSandboxSelectionOptions',
                     waitUntil
-                  );
+                  )
+                : readRoute !== null
+                  ? await cloudAgentOperationGate.decide(
+                      token,
+                      env,
+                      readRoute.route,
+                      waitUntil,
+                      readRoute.requestOrg
+                    )
+                  : await pendingInteractionsReaderGate.decide(
+                      token,
+                      env,
+                      'getPendingInteractions',
+                      waitUntil
+                    );
         if (decision.kind === 'refused') {
           logger
             .withFields({ reason: decision.reason })

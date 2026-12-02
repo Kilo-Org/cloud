@@ -17,6 +17,12 @@ import {
 } from '../../../notifications/src/lib/expo-push';
 import type * as ExpoPushModule from '../../../notifications/src/lib/expo-push';
 import type { Env } from '../env';
+import type * as LiveOwnerSlotModule from '../services/live-owner-slot';
+import type {
+  ClaimLiveOwnersParams,
+  ClaimLiveOwnersResult,
+  ReleaseLiveOwnersParams,
+} from '../services/live-owner-slot';
 
 // Mock only the runtime base classes; the producers, coordinator, and delivery adapter stay real.
 vi.mock('cloudflare:workers', () => {
@@ -52,6 +58,21 @@ const sessionAccessMocks = vi.hoisted(() => ({
 
 vi.mock('../services/session-access', () => ({
   resolveAccessibleKiloSession: sessionAccessMocks.resolveAccessibleKiloSession,
+}));
+
+const liveOwnerMocks = vi.hoisted(() => ({
+  claimLiveOwners: vi.fn<
+    (db: unknown, params: ClaimLiveOwnersParams) => Promise<ClaimLiveOwnersResult>
+  >(async () => ({ registered: [], refused: [] })),
+  releaseLiveOwners: vi.fn<
+    (db: unknown, params: ReleaseLiveOwnersParams) => Promise<number>
+  >(async () => 0),
+}));
+
+vi.mock('../services/live-owner-slot', async importOriginal => ({
+  ...(await importOriginal<typeof LiveOwnerSlotModule>()),
+  claimLiveOwners: liveOwnerMocks.claimLiveOwners,
+  releaseLiveOwners: liveOwnerMocks.releaseLiveOwners,
 }));
 
 import {
@@ -9627,6 +9648,66 @@ describe('UserConnectionDO', () => {
       await sendSubscribe(doInstance, webWs, 's1');
 
       expect(cliWs.send).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('live-owner slot registration', () => {
+  beforeEach(() => {
+    liveOwnerMocks.claimLiveOwners.mockClear();
+    liveOwnerMocks.releaseLiveOwners.mockClear();
+  });
+
+  it('does not write a slot while the selector is off', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+
+    sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+    await flushAsync();
+
+    expect(liveOwnerMocks.claimLiveOwners).not.toHaveBeenCalled();
+  });
+
+  it('registers the heartbeat under a server-issued incarnation when on', async () => {
+    const { doInstance, mockCtx } = setup({
+      ...databaseEnv(),
+      SESSION_INGEST_LIVE_OWNER_REGISTRATION: 'on',
+    } as Partial<Env>);
+    const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+
+    sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+    await flushAsync();
+
+    expect(liveOwnerMocks.claimLiveOwners).toHaveBeenCalledTimes(1);
+    const params = liveOwnerMocks.claimLiveOwners.mock.calls[0][1];
+    expect(params).toMatchObject({
+      kiloUserId: 'usr_1',
+      socketFamily: 'cli-legacy',
+      sessionIds: ['s1'],
+    });
+    expect(params.connectionIncarnation).toMatch(/^[0-9a-f-]{36}$/);
+    const attachment = cliWs.deserializeAttachment() as { incarnation?: string };
+    expect(attachment.incarnation).toBe(params.connectionIncarnation);
+  });
+
+  it('releases the socket incarnation on disconnect', async () => {
+    const { doInstance, mockCtx } = setup({
+      ...databaseEnv(),
+      SESSION_INGEST_LIVE_OWNER_REGISTRATION: 'on',
+    } as Partial<Env>);
+    const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+    sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+    await flushAsync();
+    const { connectionIncarnation } =
+      liveOwnerMocks.claimLiveOwners.mock.calls[0][1];
+
+    await doInstance.webSocketClose(cliWs as never, 1000, '', true);
+    await flushAsync();
+
+    expect(liveOwnerMocks.releaseLiveOwners).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'usr_1',
+      connectionIncarnation,
+      sessionIds: ['s1'],
     });
   });
 });

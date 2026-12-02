@@ -7519,6 +7519,84 @@ export const cli_session_ingest_publications = pgTable(
   ]
 );
 
+export type LiveOwnerSocketFamily = 'cli-legacy' | 'cli-uts';
+
+/**
+ * Writer-owned live-owner slots for CLI sessions, one row per session row.
+ *
+ * A slot records the tenant the writer observed on the session row, the
+ * session row's immortal incarnation, the lineage snapshot it last observed,
+ * and the server-issued incarnation of the socket that most recently claimed
+ * ownership. The connection DO keeps a local mirror for transport fencing; it
+ * does not decide ownership on its own.
+ *
+ * The slot row lives as long as the session row (cascade), so a deleted and
+ * recreated session can never reuse an old incarnation or owner generation.
+ * A stale socket's release only matches its own connection incarnation and
+ * cannot retire the replacement's ownership.
+ */
+export const cli_session_live_owner_incarnations_seq = pgSequence(
+  'cli_session_live_owner_incarnations_seq'
+);
+
+export const cli_session_live_authority_generations_seq = pgSequence(
+  'cli_session_live_authority_generations_seq'
+);
+
+export const cli_session_live_lineage_revisions_seq = pgSequence(
+  'cli_session_live_lineage_revisions_seq'
+);
+
+export const cli_session_live_owner_generations_seq = pgSequence(
+  'cli_session_live_owner_generations_seq'
+);
+
+export const cli_session_live_owners = pgTable(
+  'cli_session_live_owners',
+  {
+    kilo_user_id: text().notNull(),
+    session_id: text().notNull(),
+    // Immutable identity of the session row this slot describes. Never
+    // advances; a recreated session gets a new value from the sequence.
+    incarnation: bigint({ mode: 'bigint' })
+      .notNull()
+      .default(sql`nextval('cli_session_live_owner_incarnations_seq')`),
+    // Exact tenant observed on the session row. Null is the personal tenant.
+    organization_id: uuid(),
+    // Monotonic writer-owned generations. Authority advances when the observed
+    // tenant changes; lineage advances when the observed lineage snapshot
+    // changes. Owner generation advances on every ownership replacement.
+    authority_generation: bigint({ mode: 'bigint' })
+      .notNull()
+      .default(sql`nextval('cli_session_live_authority_generations_seq')`),
+    lineage_revision: bigint({ mode: 'bigint' })
+      .notNull()
+      .default(sql`nextval('cli_session_live_lineage_revisions_seq')`),
+    lineage_parent_session_id: text(),
+    lineage_scope_id: text(),
+    lineage_worktree_id: text(),
+    socket_family: text().$type<LiveOwnerSocketFamily>().notNull(),
+    // Server-issued incarnation of the socket that most recently claimed the
+    // slot. Client-supplied connection IDs are not used for fencing.
+    connection_incarnation: text().notNull(),
+    owner_generation: bigint({ mode: 'bigint' })
+      .notNull()
+      .default(sql`nextval('cli_session_live_owner_generations_seq')`),
+    claimed_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    lease_expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    released_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    primaryKey({ columns: [table.kilo_user_id, table.session_id] }),
+    foreignKey({
+      columns: [table.session_id, table.kilo_user_id],
+      foreignColumns: [cli_sessions_v2.session_id, cli_sessions_v2.kilo_user_id],
+      name: 'cli_session_live_owners_session_fk',
+    }).onDelete('cascade'),
+    index('IDX_cli_session_live_owners_user_tenant').on(table.kilo_user_id, table.organization_id),
+  ]
+);
+
 export const cloud_agent_pr_watches = pgTable(
   'cloud_agent_pr_watches',
   {

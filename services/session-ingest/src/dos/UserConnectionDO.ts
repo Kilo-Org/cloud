@@ -12,6 +12,11 @@ import {
   type AccessibleKiloSession,
 } from '../services/session-access';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
+import {
+  claimLiveOwners,
+  liveOwnerRegistrationEnabled,
+  releaseLiveOwners,
+} from '../services/live-owner-slot';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
 import { errorClass } from '../util/error-class';
 import {
@@ -100,6 +105,10 @@ type WSAttachment =
       // in-memory map or hibernation reconstruction — keeps the response
       // fresh and avoids stale instance rows on restart.
       instance?: Instance;
+      // Server-issued incarnation of this socket, persisted so the
+      // writer-owned live-owner slot can fence a stale close. Absent on
+      // attachments written before the field existed.
+      incarnation?: string;
       // Rows the frame budget shed from the list above. Present only while the
       // live list is larger than one attachment can hold, and the reason a
       // command for one of those rows can arrive with no known owner until the
@@ -600,6 +609,9 @@ export class UserConnectionDO extends DurableObject<Env> {
         sessions: [],
         heartbeatAt: now,
         kiloUserId,
+        // Never the client-supplied connection ID: the live-owner slot fences
+        // with this server-issued value.
+        incarnation: crypto.randomUUID(),
       };
       this.ctx.acceptWebSocket(server, ['cli']);
       server.serializeAttachment(attachment);
@@ -894,6 +906,9 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
     }
 
+    // A hibernated attachment written before the field existed has no
+    // incarnation; mint one now and persist it with this heartbeat.
+    const connectionIncarnation = attachment.incarnation ?? crypto.randomUUID();
     const updatedAttachment: CliAttachment = {
       role: 'cli',
       connectionId,
@@ -902,9 +917,32 @@ export class UserConnectionDO extends DurableObject<Env> {
       protocolVersion,
       capabilities,
       kiloUserId: attachment.kiloUserId,
+      incarnation: connectionIncarnation,
       ...(instance ? { instance } : {}),
     };
     this.persistCliAttachment(ws, updatedAttachment, true);
+
+    // Writer-owned slot registration is default-off and never gates the
+    // heartbeat: the legacy wire keeps serving whatever the writer answers.
+    if (
+      liveOwnerRegistrationEnabled(this.env) &&
+      attachment.kiloUserId &&
+      sessions.length > 0
+    ) {
+      this.ctx.waitUntil(
+        claimLiveOwners(getWorkerDb(this.env.HYPERDRIVE.connectionString), {
+          kiloUserId: attachment.kiloUserId,
+          connectionIncarnation,
+          socketFamily: 'cli-legacy',
+          sessionIds: sessions.map(session => session.id),
+        }).catch((error: unknown) => {
+          console.error('Failed to register live-owner slots (non-fatal)', {
+            connectionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        })
+      );
+    }
 
     if (attachment.kiloUserId) {
       const changedSessionIds = new Set<string>();
@@ -2122,6 +2160,29 @@ export class UserConnectionDO extends DurableObject<Env> {
     this.connectionCapabilities.delete(connectionId);
     this.lastHeartbeatAt.delete(connectionId);
     this.trimReport.delete(connectionId);
+
+    // Release only the slots this socket incarnation still owns. The
+    // incarnation is server-issued, so a stale close cannot retire the
+    // replacement's ownership. Default-off registration leaves this a no-op.
+    if (
+      liveOwnerRegistrationEnabled(this.env) &&
+      attachment.kiloUserId &&
+      attachment.incarnation &&
+      ownedSessions.size > 0
+    ) {
+      try {
+        await releaseLiveOwners(getWorkerDb(this.env.HYPERDRIVE.connectionString), {
+          kiloUserId: attachment.kiloUserId,
+          connectionIncarnation: attachment.incarnation,
+          sessionIds: [...ownedSessions],
+        });
+      } catch (error) {
+        console.error('Failed to release live-owner slots (non-fatal)', {
+          connectionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
 
     console.log('CLI socket disconnected', {
       connectionId,

@@ -116,6 +116,13 @@
       "entrypoint": "KiloClawBillingService",
     },
     { "binding": "KILO_CHAT", "service": "kilo-chat", "entrypoint": "KiloChatService" },
+    {
+      "binding": "GATEWAY_STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "kiloclaw" },
+    },
+    { "binding": "UTS_ACCESS_TICKETS", "service": "uts" },
   ],
   "triggers": {
     // 1-minute cadence sweep for the scheduled-action notice fan-out.
@@ -174,6 +181,7 @@
     "PROACTIVE_REFRESH_THRESHOLD_HOURS": "72",
     // Defaults to "production". For local dev, override to "development" in .dev.vars.
     "WORKER_ENV": "production",
+    "UTS_KILOCLAW_ACCESS_TICKETS": "false",
     // PostHog product telemetry (public project token, safe to commit).
     "NEXT_PUBLIC_POSTHOG_KEY": "phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z",
   },

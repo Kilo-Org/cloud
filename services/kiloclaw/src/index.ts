@@ -27,6 +27,13 @@ import { compareScheduledSecrets } from './secrets-compare';
 import { redactSensitiveParams } from './utils/logging';
 import { authMiddleware, internalApiMiddleware } from './auth';
 import { deriveGatewayToken } from './auth/gateway-token';
+import {
+  GATEWAY_SESSION_FORMAT,
+  gatewaySessionDigest,
+  readGatewaySessionCookie,
+  resolveGatewaySessionTarget,
+} from './auth/gateway-session';
+import { isGatewayAccountEligible } from './db';
 import { sandboxIdFromUserId, userIdFromSandboxId } from './auth/sandbox-id';
 import { InstanceIdParam } from './schemas/instance-config';
 import {
@@ -403,6 +410,47 @@ app.use('*', logRequest);
 
 // Public routes (no auth)
 app.route('/', publicRoutes);
+app.use('*', async (c, next) => {
+  const request = c.req.raw;
+  const value = readGatewaySessionCookie(request.headers);
+  if (value === undefined) return next();
+  const url = new URL(request.url);
+  if (url.pathname === '/kilo-access-gateway' && request.method === 'POST') return next();
+  const deny = () => c.text('Access denied', 401, { 'Cache-Control': 'no-store' });
+  if (
+    c.env.UTS_KILOCLAW_ACCESS_TICKETS !== 'true' ||
+    !GATEWAY_SESSION_FORMAT.test(value) ||
+    /^\/(?:api|i|debug|kilo-access-gateway)(?:\/|$)/i.test(url.pathname)
+  ) return deny();
+  const secret = c.env.GATEWAY_TOKEN_SECRET;
+  if (!secret) return c.text('Gateway unavailable', 503);
+  try {
+    const target = await resolveGatewaySessionTarget(c.env, url.host);
+    if (!target) return deny();
+    const { stub, scope, row, db } = target;
+    if (!(await isGatewayAccountEligible(db, row.userId))) return deny();
+    const routing = await stub.getGatewaySessionRoutingTarget(
+      await gatewaySessionDigest(value), url.host, row.id, scope
+    );
+    if (!routing) return deny();
+    const requestHeaders = new Headers(request.headers);
+    requestHeaders.delete('cookie');
+    requestHeaders.delete('authorization');
+    return proxyThroughTarget({
+      request,
+      targetUrl: routingTargetUrl(routing, url.pathname, url.search),
+      forwardHeaders: await buildForwardHeaders({
+        requestHeaders,
+        sandboxId: row.sandboxId,
+        gatewayTokenSecret: secret,
+        providerHeaders: routing.headers,
+      }),
+      logTag: '[PROXY gateway session]',
+    });
+  } catch {
+    return c.text('Gateway unavailable', 503, { 'Cache-Control': 'no-store' });
+  }
+});
 app.route('/', accessGatewayRoutes);
 
 // Google OAuth broker controller routes must have full broker config.

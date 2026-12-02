@@ -18,6 +18,16 @@ import {
   isValidInstanceId,
 } from '@kilocode/worker-utils/instance-id';
 import type { KiloClawEnv } from '../types';
+import { isGatewayAccountEligible } from '../db';
+import { consumeGatewayTicket } from '../auth/gateway-ticket';
+import {
+  GATEWAY_SESSION_COOKIE,
+  GATEWAY_SESSION_FORMAT,
+  GATEWAY_SESSION_MAX_AGE,
+  gatewaySessionDigest,
+  readGatewaySessionCookie,
+  resolveGatewaySessionTarget,
+} from '../auth/gateway-session';
 
 /**
  * Access-gateway requests served on a per-instance virtual host (e.g.
@@ -423,6 +433,9 @@ async function redeemCodeAndSetCookie(
 }
 
 accessGatewayRoutes.get('/kilo-access-gateway', async c => {
+  if (c.req.query('ticket') !== undefined) {
+    return c.text('Invalid gateway request', 400, { 'Cache-Control': 'no-store' });
+  }
   const userId = c.req.query('userId');
   if (!userId) {
     return c.text('Missing userId parameter', 400);
@@ -486,8 +499,56 @@ accessGatewayRoutes.get('/kilo-access-gateway', async c => {
   return c.html(renderPage({ userId, instanceId }));
 });
 
+async function redeemTicket(c: Context<AppEnv>, ticket: unknown, instanceId: unknown) {
+  c.header('Cache-Control', 'no-store');
+  const invalid = () => c.text('Invalid gateway request', 400);
+  const denied = () => c.text('Access denied', 401);
+  const unavailable = () => c.text('Gateway unavailable', 503, { 'Retry-After': '5' });
+  if (
+    typeof ticket !== 'string' || !GATEWAY_SESSION_FORMAT.test(ticket) ||
+    typeof instanceId !== 'string' || !isValidInstanceId(instanceId)
+  ) return invalid();
+  const secret = c.env.GATEWAY_TOKEN_SECRET;
+  if (c.env.UTS_KILOCLAW_ACCESS_TICKETS !== 'true' || !secret ||
+      !c.env.GATEWAY_STS || !c.env.UTS_ACCESS_TICKETS) return unavailable();
+  const host = new URL(c.req.url).host;
+  try {
+    const target = await resolveGatewaySessionTarget(c.env, host, instanceId);
+    if (!target || !(await isGatewayAccountEligible(target.db, target.row.userId))) return denied();
+    const { row, scope, stub } = target;
+    const result = await consumeGatewayTicket(c.env, {
+      ticket, instance_id: row.id, user_id: row.userId, org: row.orgId, host,
+    });
+    if (result === 'denied') return denied();
+    if (result !== 'accepted') return unavailable();
+    const random = crypto.getRandomValues(new Uint8Array(32));
+    const session = btoa(String.fromCharCode(...random)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const fragment = await deriveGatewayToken(row.sandboxId, secret);
+    const stored = await stub.storeGatewaySession(
+      await gatewaySessionDigest(session), host, row.id, scope, Date.now() + GATEWAY_SESSION_MAX_AGE * 1000
+    );
+    if (!stored) return denied();
+    setCookie(c, GATEWAY_SESSION_COOKIE, session, {
+      path: '/', secure: true, httpOnly: true, sameSite: 'Lax', maxAge: GATEWAY_SESSION_MAX_AGE,
+    });
+    return c.redirect(`/#token=${fragment}`, 303);
+  } catch {
+    return unavailable();
+  }
+}
+
 accessGatewayRoutes.post('/kilo-access-gateway', async c => {
-  const body = await c.req.parseBody();
+  const url = new URL(c.req.url);
+  const body = await c.req.parseBody({ all: true });
+  if (url.searchParams.has('ticket') || 'ticket' in body) {
+    if (url.search || Object.keys(body).length !== 2 || !('instanceId' in body)) {
+      return c.text('Invalid gateway request', 400, { 'Cache-Control': 'no-store' });
+    }
+    return redeemTicket(c, body.ticket, body.instanceId);
+  }
+  if (readGatewaySessionCookie(c.req.raw.headers) !== undefined) {
+    return c.text('Access denied', 401, { 'Cache-Control': 'no-store' });
+  }
   const code = typeof body.code === 'string' ? body.code.trim().toUpperCase() : '';
   const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
   const instanceId =

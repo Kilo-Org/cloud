@@ -1,4 +1,5 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
+import type { MintBinding } from '@kilocode/service-token-client';
 import type { KiloClawInstance } from './durable-objects/kiloclaw-instance';
 import type { KiloClawApp } from './durable-objects/kiloclaw-app';
 import type { KiloClawRegistry } from './durable-objects/kiloclaw-registry';
@@ -22,6 +23,9 @@ export type KiloClawEnv = {
 
   STS?: BundleBinding;
   SECRETS_COMPARE_ENABLED?: string;
+  GATEWAY_STS?: MintBinding;
+  UTS_ACCESS_TICKETS?: Fetcher;
+  UTS_KILOCLAW_ACCESS_TICKETS?: string;
 
   // Backend app origin for internal API calls (e.g. instance-ready email)
   BACKEND_API_URL?: string;

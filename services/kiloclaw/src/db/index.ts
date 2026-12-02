@@ -40,6 +40,15 @@ export async function findPepperByUserId(db: WorkerDb, userId: string) {
   return row;
 }
 
+export async function isGatewayAccountEligible(db: WorkerDb, userId: string): Promise<boolean> {
+  const [user] = await db
+    .select({ blockedReason: kilocode_users.blocked_reason })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .limit(1);
+  return !!user && !user.blockedReason;
+}
+
 export async function findEmailByUserId(db: WorkerDb, userId: string): Promise<string | null> {
   const row = await db
     .select({ email: kilocode_users.google_user_email })

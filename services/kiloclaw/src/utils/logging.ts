@@ -3,7 +3,7 @@
  * Redacts any param containing: secret, token, key, password, auth, credential
  */
 export function redactSensitiveParams(url: URL): string {
-  const sensitivePatterns = /secret|token|key|password|auth|credential/i;
+  const sensitivePatterns = /secret|token|key|password|auth|credential|ticket/i;
   const params = new URLSearchParams(url.search);
   const redactedParams = new URLSearchParams();
 

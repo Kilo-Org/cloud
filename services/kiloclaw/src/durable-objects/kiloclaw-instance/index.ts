@@ -32,6 +32,7 @@ import {
 import type { FlyVolume, FlyVolumeSnapshot } from '../../fly/types';
 import * as fly from '../../fly/client';
 import { sandboxIdFromUserId, sandboxIdFromInstanceId } from '../../auth/sandbox-id';
+import { gatewaySessionScope } from '../../auth/gateway-session';
 import type {
   KiloclawDestroyReason,
   KiloclawStartReason,
@@ -241,6 +242,58 @@ function formatJsonLogString(value: string): string {
 export class KiloClawInstance extends DurableObject<KiloClawEnv> {
   private s: InstanceMutableState = createMutableState();
   private startInProgress = false;
+
+  async storeGatewaySession(
+    digest: string,
+    host: string,
+    instanceId: string,
+    scope: string,
+    expiresAt: number
+  ): Promise<boolean> {
+    await this.loadState();
+    if (!this.matchesGatewaySessionScope(host, instanceId, scope)) return false;
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS gateway_sessions (
+      digest TEXT PRIMARY KEY, scope TEXT NOT NULL, expires_at INTEGER NOT NULL
+    )`);
+    sql.exec('CREATE INDEX IF NOT EXISTS gateway_session_expiry ON gateway_sessions(expires_at)');
+    sql.exec('DELETE FROM gateway_sessions WHERE expires_at <= ?', Date.now());
+    sql.exec('INSERT INTO gateway_sessions VALUES (?, ?, ?)', digest, scope, expiresAt);
+    return true;
+  }
+
+  private matchesGatewaySessionScope(host: string, instanceId: string, scope: string): boolean {
+    return (
+      this.s.status === 'running' &&
+      (this.s.controllerCapabilitiesVersion ?? 1) >= WORKER_CONTROLLER_CAPABILITIES_VERSION &&
+      scope === gatewaySessionScope(host, instanceId, this.s)
+    );
+  }
+
+  async getGatewaySessionRoutingTarget(
+    digest: string,
+    host: string,
+    instanceId: string,
+    scope: string
+  ): Promise<ProviderRoutingTarget | null> {
+    await this.loadState();
+    if (!this.matchesGatewaySessionScope(host, instanceId, scope)) return null;
+    const sql = this.ctx.storage.sql;
+    if (!sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'gateway_sessions'").toArray().length) {
+      return null;
+    }
+    const expiresAt = sql.exec<{ expires_at: number }>(
+      'SELECT expires_at FROM gateway_sessions WHERE digest = ? AND scope = ? AND expires_at > ?',
+      digest,
+      scope,
+      Date.now()
+    ).toArray()[0]?.expires_at;
+    if (!expiresAt) return null;
+    const target = await this.getRoutingTarget();
+    return expiresAt > Date.now() && this.matchesGatewaySessionScope(host, instanceId, scope)
+      ? target
+      : null;
+  }
 
   // Kept as `loadState` for backward compat with tests that cast to access private methods.
   private async loadState(): Promise<void> {

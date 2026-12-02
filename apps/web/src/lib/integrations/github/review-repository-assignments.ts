@@ -279,14 +279,16 @@ export async function deleteGitHubReviewRepositoryAssignmentsForLeavingOrganizat
   const installationIds = heldInstallations.flatMap(({ github_installation_id }) =>
     github_installation_id ? [github_installation_id] : []
   );
-  await client.delete(github_review_repository_assignments).where(
-    installationIds.length > 0
-      ? or(
-          eq(github_review_repository_assignments.organization_id, organizationId),
-          inArray(github_review_repository_assignments.github_installation_id, installationIds)
-        )
-      : eq(github_review_repository_assignments.organization_id, organizationId)
-  );
+  await client
+    .delete(github_review_repository_assignments)
+    .where(
+      installationIds.length > 0
+        ? or(
+            eq(github_review_repository_assignments.organization_id, organizationId),
+            inArray(github_review_repository_assignments.github_installation_id, installationIds)
+          )
+        : eq(github_review_repository_assignments.organization_id, organizationId)
+    );
 }
 
 export async function getWorkflowIntegrationsByCanonicalInstallationIds(

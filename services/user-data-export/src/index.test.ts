@@ -62,6 +62,7 @@ describe('download URL expiration', () => {
 
   it('uses five minutes when the export remains available longer', () => {
     expect(__test__.downloadExpiration('2026-08-09T04:00:00.000Z', now)).toEqual({
+      signedAt: now,
       expiresIn: 300,
       expiresAt: '2026-08-09T03:05:00.000Z',
     });
@@ -69,10 +70,34 @@ describe('download URL expiration', () => {
 
   it('does not outlive the export retention deadline', () => {
     expect(__test__.downloadExpiration('2026-08-09T03:01:00.000Z', now)).toEqual({
+      signedAt: now,
       expiresIn: 60,
       expiresAt: '2026-08-09T03:01:00.000Z',
     });
     expect(__test__.downloadExpiration('2026-08-09T02:59:59.000Z', now)).toBeNull();
+  });
+
+  it('checks the precise remainder and dates the signature from its second', () => {
+    const deadline = '2026-08-09T03:04:50.000Z';
+    expect(
+      __test__.downloadExpiration(deadline, Date.parse('2026-08-09T03:04:49.999Z'))
+    ).toBeNull();
+    expect(__test__.downloadExpiration(deadline, Date.parse('2026-08-09T03:04:49.000Z'))).toEqual({
+      signedAt: Date.parse('2026-08-09T03:04:49.000Z'),
+      expiresIn: 1,
+      expiresAt: deadline,
+    });
+    expect(__test__.downloadExpiration(deadline, Date.parse('2026-08-09T03:04:48.999Z'))).toEqual({
+      signedAt: Date.parse('2026-08-09T03:04:48.000Z'),
+      expiresIn: 2,
+      expiresAt: deadline,
+    });
+    expect(
+      __test__.downloadExpiration(
+        '2026-08-09T03:04:50.999Z',
+        Date.parse('2026-08-09T03:04:49.999Z')
+      )
+    ).toBeNull();
   });
 });
 
@@ -451,6 +476,135 @@ describe('export service and user credentials', () => {
 });
 
 describe('export download signing', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function pipelineDownload(exportExpiresAt: string, advanceClock: () => void) {
+    const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
+    const userId = 'fixture-export-owner';
+    const internal = 'fixture-internal-key';
+    const nextAuth = 'fixture-nextauth-secret-that-is-long-enough';
+    const env = exportEnv({
+      INTERNAL_API_SECRET: internal,
+      NEXTAUTH_SECRET: nextAuth,
+      R2_ACCESS_KEY_ID: 'fixture-serving-id',
+      R2_SECRET_ACCESS_KEY: {
+        get: async () => {
+          advanceClock();
+          return 'fixture-serving-key';
+        },
+      },
+    });
+    const { token } = await signKiloToken({
+      userId,
+      pepper: null,
+      secret: nextAuth,
+      expiresInSeconds: 300,
+      audience: USER_DATA_EXPORT_AUDIENCE,
+    });
+    readyObject.mockResolvedValueOnce({
+      r2_object_key: 'fixture-object',
+      expires_at: exportExpiresAt,
+    });
+    const request = new Request('https://worker.test/internal/exports/download', {
+      method: 'POST',
+      headers: { 'x-internal-api-key': internal, authorization: `Bearer ${token}` },
+      body: JSON.stringify({ version: 1, exportId }),
+    });
+    return { request, env, exportId };
+  }
+
+  it('dates the signature after the key read so the URL never outlives its deadline', async () => {
+    const start = Date.parse('2026-08-09T03:00:00.000Z');
+    const exportExpiresAt = new Date(start + 290_000).toISOString();
+    vi.useFakeTimers({ now: start });
+    const { request, env } = await pipelineDownload(exportExpiresAt, () => {
+      vi.setSystemTime(start + 200_000);
+    });
+    const response = await worker.fetch(request, env, invocationContext());
+    expect(response.status).toBe(200);
+    const { downloadUrl, expiresAt } = (await response.json()) as {
+      downloadUrl: string;
+      expiresAt: string;
+    };
+    const signed = new URL(downloadUrl);
+    const signedDate = signed.searchParams.get('X-Amz-Date');
+    expect(signedDate).toBe('20260809T030320Z');
+    expect(signed.searchParams.get('X-Amz-Expires')).toBe('90');
+    expect(expiresAt).toBe('2026-08-09T03:04:50.000Z');
+    const isoDate = `${signedDate?.slice(0, 4)}-${signedDate?.slice(4, 6)}-${signedDate?.slice(
+      6,
+      8
+    )}T${signedDate?.slice(9, 11)}:${signedDate?.slice(11, 13)}:${signedDate?.slice(13, 15)}Z`;
+    expect(Date.parse(isoDate) + Number(signed.searchParams.get('X-Amz-Expires')) * 1000).toBe(
+      Date.parse(expiresAt)
+    );
+    expect(Date.parse(expiresAt)).toBeLessThanOrEqual(Date.parse(exportExpiresAt));
+  });
+
+  it('refuses when the key read leaves less than a second before the export deadline', async () => {
+    const start = Date.parse('2026-08-09T03:00:00.000Z');
+    const exportExpiresAt = new Date(start + 290_000).toISOString();
+    vi.useFakeTimers({ now: start });
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { request, env, exportId } = await pipelineDownload(exportExpiresAt, () => {
+      vi.setSystemTime(Date.parse('2026-08-09T03:04:49.999Z'));
+    });
+    try {
+      const response = await worker.fetch(request, env, invocationContext());
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Export not found' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"export_download_expired"')
+      );
+      expect(String(log.mock.calls[0]?.[0])).toContain(exportId);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('refuses a fractional retention deadline that leaves under a second after rounding', async () => {
+    const start = Date.parse('2026-08-09T03:00:00.000Z');
+    vi.useFakeTimers({ now: start });
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { request, env, exportId } = await pipelineDownload('2026-08-09T03:04:50.999Z', () => {
+      vi.setSystemTime(Date.parse('2026-08-09T03:04:49.999Z'));
+    });
+    try {
+      const response = await worker.fetch(request, env, invocationContext());
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Export not found' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"export_download_expired"')
+      );
+      expect(String(log.mock.calls[0]?.[0])).toContain(exportId);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('refuses when the export expires while the signing key is read', async () => {
+    const start = Date.parse('2026-08-09T03:00:00.000Z');
+    const exportExpiresAt = new Date(start + 10_000).toISOString();
+    vi.useFakeTimers({ now: start });
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { request, env, exportId } = await pipelineDownload(exportExpiresAt, () => {
+      vi.setSystemTime(start + 11_000);
+    });
+    try {
+      const response = await worker.fetch(request, env, invocationContext());
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'Export not found' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"event":"export_download_expired"')
+      );
+      expect(String(log.mock.calls[0]?.[0])).toContain(exportId);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it.each([undefined, 'true'])('keeps legacy signing with comparison flag %s', async flag => {
     const exportId = 'f6ba5ce5-9061-4f7f-9ec6-76f047573f1c';
     const userId = 'fixture-export-owner';

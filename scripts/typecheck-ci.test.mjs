@@ -364,6 +364,29 @@ test('every Chromium install skips apt and restores the browser cache first', ()
   );
 });
 
+test('the required CI check runs the scoped webhook execution callback fixtures', () => {
+  const id = 'webhook-execution-callbacks';
+  const job = ciJobs[id];
+  assert(ciJobs.test.needs.includes(id));
+  assert.equal(job.needs, 'changes');
+  assert.match(job.if, /outputs\.cloud_agent_next == 'true'/);
+  assert.match(job.if, /\.packages, 'cloud-agent-next'/);
+  assert.match(job.if, /\.packages, 'cloudflare-webhook-agent-ingest'/);
+  assert.match(job.if, /\.test_only_packages, 'cloudflare-webhook-agent-ingest'/);
+  const install = job.steps.find(step => step.name === 'Install callback test dependencies');
+  assert.match(install.run, /--filter 'cloud-agent-next\.\.\.'/);
+  assert.match(install.run, /--filter 'cloudflare-webhook-agent-ingest\.\.\.'/);
+  const test = job.steps.at(-1);
+  assert.equal(test['working-directory'], 'services/webhook-agent-ingest');
+  assert.deepEqual(test.run.split(/\s+/), [
+    './node_modules/.bin/vitest',
+    'run',
+    '--config',
+    'vitest.workers.config.ts',
+    'test/integration/execution-callback-settlement.test.ts',
+  ]);
+});
+
 for (const [file, name, command, condition] of [
   ['ci.yml', 'typecheck-groups', 'scripts/typecheck-all.sh --group "$GROUP"'],
   ['ci.yml', 'typecheck-trpc', 'scripts/typecheck-all.sh --group trpc'],
@@ -737,6 +760,22 @@ test('the required mobile test check passes skips and rejects failures', t => {
       results[index] = bad;
       assert.equal(aggregate(results), 1, `needed job ${index} returned ${bad}`);
     }
+  }
+});
+
+test('the required test result denies a missing ACL check or invalid dependency results', () => {
+  const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
+  const aggregate = (acl, results) =>
+    spawnSync('bash', ['-c', step.run], {
+      env: { ...process.env, BROWSER_ACL_RESULT: acl, RESULTS: results },
+    }).status;
+
+  assert.equal(aggregate('success', '["success","skipped"]'), 0);
+  for (const acl of ['skipped', 'failure', 'cancelled', '']) {
+    assert.notEqual(aggregate(acl, '["success","skipped"]'), 0, `ACL result ${acl}`);
+  }
+  for (const results of ['["failure"]', '["cancelled"]', '["unknown"]', '{}', '[]', 'bad JSON']) {
+    assert.notEqual(aggregate('success', results), 0, `dependency results ${results}`);
   }
 });
 
@@ -1668,15 +1707,7 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     assert.ok(step, `changes: the ${id} step is missing`);
     return load(step.with.filters);
   };
-  const matches = (patterns, path) =>
-    patterns.some(pattern => {
-      // Node's matcher cannot parse a slash inside the paths-filter extglob.
-      // Interpret its exact exclusion before using the normal glob matcher.
-      const exclude = 'packages/db/!(src/browser-acl-inventory.tsv)';
-      return pattern === exclude
-        ? path.startsWith('packages/db/') && path !== 'packages/db/src/browser-acl-inventory.tsv'
-        : posix.matchesGlob(path, pattern);
-    });
+  const matches = (patterns, path) => patterns.some(pattern => posix.matchesGlob(path, pattern));
 
   const scripts = filtersOf('filter_test_scripts').test_scripts;
   assert.deepEqual(
@@ -1711,9 +1742,6 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     assert.equal(matches(scripts, path), false, `no script suite reads ${path}`);
     assert.equal(matches(data, path), false, `no data regression reads ${path}`);
   }
-  const inventory = 'packages/db/src/browser-acl-inventory.tsv';
-  assert.equal(matches(scripts, inventory), false);
-  assert.equal(matches(data, inventory), false);
   assert.equal(
     matches(scripts, 'services/session-ingest/src/index.ts'),
     false,
@@ -2107,6 +2135,24 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   for (const command of ['pnpm run typecheck', 'pnpm run lint']) {
     assert.ok(commands.includes(command), `the retained job keeps ${command}`);
   }
+});
+
+test('the joined Benchmark Web mint proof runs in the Benchmark matrix row', () => {
+  const job = ciJobs['workspace-tests'];
+  const install = job.steps.find(step => step.name === 'Install dependencies');
+  const joined = job.steps.find(step => step.name === 'Run joined Benchmark Web mint proof');
+  assert.equal(install?.run, 'pnpm install --frozen-lockfile');
+  assert.equal(joined?.if, "matrix.workspace.name == 'auto-routing-benchmark'");
+  assert.equal(
+    joined?.run.trim(),
+    [
+      'pnpm --filter web exec tsgo --project tsconfig.benchmark-mint.json',
+      'pnpm exec oxlint --config .oxlintrc.json apps/web/proof/benchmark-web-mint.test.ts apps/web/jest.benchmark-mint.config.ts',
+      'pnpm --filter web exec jest --config jest.benchmark-mint.config.ts --runInBand',
+    ].join('\n')
+  );
+  assert.ok(job.steps.indexOf(install) < job.steps.indexOf(joined));
+  assert.ok(ciJobs.test.needs.includes('workspace-tests'));
 });
 
 test('both STS suite partitions are in the required test fan-in', () => {

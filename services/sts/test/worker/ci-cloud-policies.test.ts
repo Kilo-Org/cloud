@@ -1,3 +1,4 @@
+import { STS_WEB_MCP_CATALOG_TOKEN_MINT } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
@@ -30,6 +31,7 @@ type Expected = {
   workflow: string;
   events: string[];
   secrets: string[];
+  mint?: { audience: string; scope: string };
   /** Inside D53_M112_CI_BUNDLE_CARVE_OUT. */
   carveOut: boolean;
 };
@@ -128,6 +130,7 @@ const EXPECTED: Expected[] = [
     workflow: 'kilo-mcp-catalog.yml',
     events: ['push'],
     secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
   {
@@ -164,6 +167,7 @@ const EXPECTED: Expected[] = [
     workflow: 'kilo-app-release.yml',
     events: ['push', 'schedule', 'workflow_dispatch'],
     secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
   {
@@ -173,6 +177,7 @@ const EXPECTED: Expected[] = [
     workflow: 'kilo-app-changelog-history.yml',
     events: ['workflow_dispatch'],
     secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
   },
   {
@@ -284,8 +289,8 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
         workload: expected.workload,
         environments: [expected.stsEnvironment],
         secrets: expected.secrets,
-        audiences: [],
-        scopes: [],
+        audiences: expected.mint ? [expected.mint.audience] : [],
+        scopes: expected.mint ? [expected.mint.scope] : [],
         dynamic: [],
         identity: {
           kind: 'github-oidc',

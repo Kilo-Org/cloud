@@ -53,10 +53,17 @@ const foreign = 'ses_00000000000000000000000003';
 const originalRead = process.env[readFlag];
 const originalShare = process.env[shareFlag];
 
+type CurrentAuthority = Extract<
+  Awaited<ReturnType<typeof readBrowserAuthority>>,
+  { kind: 'current' }
+>;
+
 let owner: User;
+let authority: CurrentAuthority;
 let claimsOverrides: Record<string, unknown>;
 let issuerStatus: number;
 let workerStatus: number;
+let workerRetryAfter: string | null;
 const issuerScopes: string[] = [];
 const workerCalls: {
   method: string;
@@ -93,6 +100,7 @@ beforeEach(async () => {
   claimsOverrides = {};
   issuerStatus = 200;
   workerStatus = 200;
+  workerRetryAfter = null;
   owner = await insertTestUser();
   const other = await insertTestUser();
   const org = randomUUID();
@@ -111,11 +119,12 @@ beforeEach(async () => {
     user: owner,
     authFailedResponse: null,
     browserSessionFamily: 'uts',
+    scopedUtsBrowserSession: true,
     webSessionId: sid,
     webSessionPepper: null,
   });
   jest.mocked(readBrowserAuthority).mockReset();
-  jest.mocked(readBrowserAuthority).mockResolvedValue({
+  authority = {
     kind: 'current',
     credential: `${handle}.none`,
     authority: {
@@ -133,7 +142,8 @@ beforeEach(async () => {
       reservation_expires_at: null,
       last_end_hash: null,
     },
-  });
+  };
+  jest.mocked(readBrowserAuthority).mockResolvedValue(authority);
   const { privateKey } = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign']);
   const client = createKiloWebClient({
     issuer,
@@ -193,7 +203,14 @@ beforeEach(async () => {
       scope: claims.scope,
       redirect: init?.redirect,
     });
-    if (workerStatus !== 200) return Response.json({ success: false }, { status: workerStatus });
+    if (workerStatus !== 200)
+      return Response.json(
+        { success: false },
+        {
+          status: workerStatus,
+          ...(workerRetryAfter === null ? {} : { headers: { 'Retry-After': workerRetryAfter } }),
+        }
+      );
     if (target.pathname.endsWith('/export'))
       return Response.json({ info: { id: personal }, messages: [] });
     if (target.pathname.endsWith('/messages'))
@@ -241,6 +258,45 @@ it.each([
   }
 );
 
+it.each([
+  ['getSessionMessages', readFlag],
+  ['share', shareFlag],
+])('keeps %s on the legacy issuer for a nonexact selector', async (procedure, flag) => {
+  process.env[flag] = 'UTS';
+  expect((await send(procedure)).status).toBe(200);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(issuerScopes).toEqual([]);
+  expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
+});
+
+it('keeps a legacy browser cookie on legacy credentials when both switches are on', async () => {
+  process.env[readFlag] = 'uts';
+  process.env[shareFlag] = 'uts';
+  mockGetUserFromAuth.mockResolvedValue({ user: owner, authFailedResponse: null });
+  expect((await send('getSessionMessages')).status).toBe(200);
+  expect((await send('share')).status).toBe(200);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(issuerScopes).toEqual([]);
+  expect(workerCalls.map(call => call.scope)).toEqual([undefined, undefined]);
+});
+
+it('keeps fixed-cookie UTS sessions on legacy credentials when both switches are on', async () => {
+  process.env[readFlag] = 'uts';
+  process.env[shareFlag] = 'uts';
+  mockGetUserFromAuth.mockResolvedValue({
+    user: owner,
+    authFailedResponse: null,
+    browserSessionFamily: 'uts',
+    webSessionId: sid,
+    webSessionPepper: null,
+  });
+  expect((await send('getSessionMessages')).status).toBe(200);
+  expect((await send('share')).status).toBe(200);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(issuerScopes).toEqual([]);
+  expect(workerCalls.map(call => call.scope)).toEqual([undefined, undefined]);
+});
+
 it('does not mint for organization rows, bearer requests, or an in-process caller with a browser context', async () => {
   process.env[readFlag] = 'uts';
   expect((await send('getSessionMessages', organization)).status).toBe(200);
@@ -252,6 +308,7 @@ it('does not mint for organization rows, bearer requests, or an in-process calle
     .createCaller({
       user: owner,
       credential: 'uts_session',
+      scopedUtsBrowserSession: true,
       webSessionId: sid,
       webSessionPepper: null,
       headersList: new Headers(headers),
@@ -278,6 +335,40 @@ it('fails closed without a current scoped browser authority', async () => {
   expect(workerCalls).toEqual([]);
 });
 
+it('refuses current browser authority for a different subject before minting', async () => {
+  process.env[shareFlag] = 'uts';
+  jest.mocked(readBrowserAuthority).mockResolvedValue({
+    ...authority,
+    authority: { ...authority.authority, user_id: randomUUID() },
+  });
+  expect((await send('share')).status).toBe(401);
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+it('refuses a credential bound to the previous browser-session pepper', async () => {
+  process.env[readFlag] = 'uts';
+  mockGetUserFromAuth.mockResolvedValue({
+    user: owner,
+    authFailedResponse: null,
+    browserSessionFamily: 'uts',
+    scopedUtsBrowserSession: true,
+    webSessionId: sid,
+    webSessionPepper: 'new-pepper',
+  });
+  expect((await send('getSessionMessages')).status).toBe(401);
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+it('refuses a worker origin that is not registered for the browser issuer environment', async () => {
+  process.env[readFlag] = 'uts';
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  if (setup === null) throw new Error('Missing browser-session fixture');
+  jest.mocked(browserSessionSetup).mockReturnValueOnce({ ...setup, environment: 'production' });
+  expect((await send('getSessionMessages')).status).toBe(503);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
 it.each([
   { sid: randomUUID() },
   { sub: 'other-user' },
@@ -291,6 +382,16 @@ it.each([
   expect(workerCalls).toEqual([]);
 });
 
+it('refuses a read envelope minted with only the share scope before any dispatch', async () => {
+  process.env[readFlag] = 'uts';
+  // The envelope asks for the read scope; the JWT UTS signed carries the share
+  // scope instead. The read must be refused, never dispatched with it.
+  claimsOverrides = { scope: 'session-ingest:sessions.share' };
+  expect((await send('getSessionMessagesPage')).status).toBe(503);
+  expect(issuerScopes).toEqual(['session-ingest:sessions.read']);
+  expect(workerCalls).toEqual([]);
+});
+
 it('does not fall back when either the issuer or the worker refuses', async () => {
   process.env[readFlag] = 'uts';
   issuerStatus = 503;
@@ -298,6 +399,44 @@ it('does not fall back when either the issuer or the worker refuses', async () =
   expect(workerCalls).toEqual([]);
   issuerStatus = 200;
   workerStatus = 401;
-  expect((await send('getSessionMessages')).status).toBe(500);
+  expect((await send('getSessionMessages')).status).toBe(401);
   expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.read']);
 });
+
+it('keeps a worker 503 retryable with the worker Retry-After and no second request', async () => {
+  process.env[readFlag] = 'uts';
+  workerStatus = 503;
+  workerRetryAfter = '7';
+  const response = await send('getSessionMessages');
+  expect(response.status).toBe(503);
+  expect(response.headers.get('Retry-After')).toBe('7');
+  expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.read']);
+});
+
+it.each(['share', 'unshare'])(
+  'keeps a UTS worker 401 typed and the legacy arm at 500 for %s',
+  async procedure => {
+    process.env[shareFlag] = 'uts';
+    workerStatus = 401;
+    expect((await send(procedure)).status).toBe(401);
+    expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.share']);
+
+    workerCalls.length = 0;
+    delete process.env[shareFlag];
+    expect((await send(procedure)).status).toBe(500);
+    expect(workerCalls.map(call => call.scope)).toEqual([undefined]);
+  }
+);
+
+it.each(['share', 'unshare'])(
+  'keeps a UTS worker 503 retryable with its Retry-After for %s',
+  async procedure => {
+    process.env[shareFlag] = 'uts';
+    workerStatus = 503;
+    workerRetryAfter = '9';
+    const response = await send(procedure);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('9');
+    expect(workerCalls.map(call => call.scope)).toEqual(['session-ingest:sessions.share']);
+  }
+);

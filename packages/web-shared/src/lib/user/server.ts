@@ -513,7 +513,7 @@ async function resolveScopedBrowserSession(
     if (result === null || (result.auth.user && result.auth.user.id !== current.user_id))
       return ended();
     return {
-      auth: result.auth,
+      auth: result.auth.user ? { ...result.auth, scopedUtsBrowserSession: true } : result.auth,
       family: 'uts',
       expires: result.expires,
       ended: result.ended,
@@ -737,6 +737,7 @@ type GetAuthResponse =
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
+      scopedUtsBrowserSession?: undefined;
       /**
        * The selected bearer gate's final answer, with the code a client may act on; never
        * interpret it as a missing session.
@@ -791,6 +792,8 @@ type GetAuthResponse =
       sessionCheckUnavailable?: undefined;
       /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
       browserSessionFamily?: 'uts';
+      /** Set only when the current scoped authority supplied the authenticated UTS credential. */
+      scopedUtsBrowserSession?: true;
       utsRefusal?: undefined;
       utsDiscoveryChallenge?: undefined;
       utsBrowserRefusal?: undefined;
@@ -1355,11 +1358,9 @@ function utsInsufficientScope(
 }
 
 /**
- * Which legacy path an opted-in route's bearer runs. `legacy-only`: the mode admits no UTS token,
- * so the legacy path runs exactly as on a route that did not opt in. `legacy-and-uts`: the mode
- * admits both families and the request carries no UTS bearer, so the legacy path runs with the
- * one dual-mode rule of design 9.1 (Q40): one `kilo-api` audience at most. Its organization,
- * membership, header and Cloud Agent authority checks stay those of the legacy path.
+ * Which legacy path an opted-in route's bearer runs. Both `legacy-only` and additive mode use
+ * the same path as a route that did not opt in. Strict `legacy-and-uts` also enforces the
+ * one-audience rule of design 9.1 (Q40). All other checks stay those of the legacy path.
  */
 type LegacyBearerPath = 'legacy-only' | 'legacy-and-uts';
 
@@ -1403,7 +1404,8 @@ async function resolveKiloApiBearer(
     token === null ||
     transport.kiloApiBearerFamily(token) === 'legacy'
   ) {
-    if (acceptance.legacy) return 'legacy-and-uts';
+    if (acceptance.legacy)
+      return acceptance.singleLegacyAudience ? 'legacy-and-uts' : 'legacy-only';
     const state = transport.kiloApiUserVerifier();
     return familyRefused(state.status === 'ready' ? state.resource : null);
   }

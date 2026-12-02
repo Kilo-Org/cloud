@@ -116,9 +116,11 @@ describe('cli-sessions-v2 cloud-agent token source', () => {
     expect(mockGetSession).toHaveBeenCalledWith(sessions.page.cloudAgentSessionId);
     expect(mockGetSession).toHaveBeenCalledWith(sessions.runtime.cloudAgentSessionId);
     expect(mockDeleteCloudAgentSession).toHaveBeenCalledWith(sessions.delete.cloudAgentSessionId);
-    expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(sessions.page.sessionId, user.id, {
-      limit: 50,
-    });
+    expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(
+      sessions.page.sessionId,
+      user.id,
+      expect.objectContaining({ limit: 50 })
+    );
     expect(mockDeleteSessionIngest).toHaveBeenCalledWith(sessions.delete.sessionId, user.id);
     expect(mockedCreateCloudAgentNextClient).toHaveBeenCalledTimes(3);
 

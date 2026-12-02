@@ -133,7 +133,8 @@ export type TRPCContext = {
   webSessionPepper?: string | null;
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
-  /** Set by the Web HTTP adapter only, after authenticating a UTS browser cookie. */
+  scopedUtsBrowserSession?: true;
+  /** Set by the Web HTTP adapter only, after authenticating a scoped UTS browser session. */
   interactiveUtsBrowser?: true;
   /**
    * `uts` when a verified UTS user bearer (`kilo-api`) authenticated the request. Request
@@ -382,6 +383,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     refusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
+    scopedUtsBrowserSession,
     userBearerFamily,
     authFailedResponse,
     utsRefusal,
@@ -436,6 +438,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,
     browserSessionFamily,
+    ...(scopedUtsBrowserSession === true && { scopedUtsBrowserSession }),
     userBearerFamily,
     ip: clientIpFromHeaders(headersList),
     headersList,

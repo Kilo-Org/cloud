@@ -1,7 +1,9 @@
 import {
   CiTokenResponseSchema,
+  GATEWAY_CI_INFERENCE,
   GITHUB_ACTIONS_ISSUER,
-  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
+  KILO_API_PROFILE_READ_SCOPE,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_GRANT_TYPES,
   UTS_ID_TOKEN_TYPE_URN,
@@ -15,6 +17,7 @@ import {
 } from '@kilocode/verify';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { verifyGatewayUtsAccess } from '../../../../packages/web-shared/src/lib/ai-gateway/handlers/gateway-uts-access';
 import type { CiExchangeService } from '../../src/ci/exchange';
 import {
   GITHUB_ACTIONS_JWKS_URL,
@@ -22,7 +25,13 @@ import {
   githubKeys,
   newGithubKeyState,
 } from '../../src/ci/github-keys';
-import { CI_LEGACY_SUBJECT_REPOSITORY, type CiPolicy, CiPolicySchema } from '../../src/ci/policy';
+import {
+  CI_LEGACY_SUBJECT_REPOSITORY,
+  type CiPolicy,
+  CiPolicySchema,
+  ciPolicies,
+  ciSubject,
+} from '../../src/ci/policy';
 import type { CiExchangeInput, CiExchangeResult, CiTokenAccess } from '../../src/ci/store';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleOAuthRequest } from '../../src/oauth/routes';
@@ -42,7 +51,7 @@ const REPOSITORY_ID = '111111';
 const OWNER_ID = '222222';
 const WORKFLOW = `${REPOSITORY}/.github/workflows/smoke.yml`;
 const ACCOUNT = 'ci/example-bot';
-const GATEWAY = 'urn:kilo:service:kilo-gateway';
+const PROFILE_API = 'urn:kilo:service:kilo-api';
 
 const policy: CiPolicy = CiPolicySchema.parse({
   name: 'ci-example-smoke',
@@ -54,7 +63,7 @@ const policy: CiPolicy = CiPolicySchema.parse({
   jobWorkflowRefs: [`${WORKFLOW}@refs/heads/main`],
   events: ['push', 'workflow_dispatch'],
   subject: ACCOUNT,
-  scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+  scopes: [KILO_API_PROFILE_READ_SCOPE],
   lifetimeSeconds: 3600,
 });
 
@@ -184,8 +193,8 @@ function ciRequest(subject: string, fields: Record<string, string> = {}): Reques
     grant_type: UTS_GRANT_TYPES.tokenExchange,
     subject_token: subject,
     subject_token_type: UTS_ID_TOKEN_TYPE_URN,
-    resource: GATEWAY,
-    scope: KILO_GATEWAY_INFERENCE_SCOPE,
+    resource: PROFILE_API,
+    scope: KILO_API_PROFILE_READ_SCOPE,
     ...fields,
   });
 }
@@ -217,19 +226,19 @@ describe('the CI token exchange', () => {
       issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
       token_type: 'Bearer',
       expires_in: 3600,
-      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      scope: KILO_API_PROFILE_READ_SCOPE,
     });
     expect(body).not.toHaveProperty('refresh_token');
     const { payload } = await jwtVerify(body.access_token, createLocalJWKSet(await keySet()), {
       issuer: config.endpoints.issuer,
-      audience: 'kilo-gateway',
+      audience: 'kilo-api',
       typ: 'at+jwt',
     });
     const claims = UtsAccessTokenClaimsSchema.parse(payload);
     expect(claims).toMatchObject({
       sub: ACCOUNT,
       client_id: 'ci-example-smoke',
-      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      scope: KILO_API_PROFILE_READ_SCOPE,
       jti: tokenId,
       env: 'development',
     });
@@ -242,7 +251,7 @@ describe('the CI token exchange', () => {
         environment: 'development',
         policy: 'ci-example-smoke',
         accountId: ACCOUNT,
-        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        scope: KILO_API_PROFILE_READ_SCOPE,
         lifetimeSeconds: 3600,
         refusal: null,
         run: {
@@ -284,7 +293,7 @@ describe('the CI token exchange', () => {
     const ci = ciService({ fetcher: keys.fetcher });
     const subject = await githubToken();
     const malformed: Record<string, string>[] = [
-      { scope: `${KILO_GATEWAY_INFERENCE_SCOPE} uts:probe.read` },
+      { scope: `${KILO_API_PROFILE_READ_SCOPE} uts:probe.read` },
       { requested_token_type: 'urn:ietf:params:oauth:token-type:refresh_token' },
       { client_id: 'kilo-cli' },
       { audience: 'kilo-gateway' },
@@ -298,7 +307,7 @@ describe('the CI token exchange', () => {
       'invalid_scope'
     );
     expect(
-      await errorOf(await call(ciRequest(subject, { resource: 'urn:kilo:service:kilo-api' }), ci))
+      await errorOf(await call(ciRequest(subject, { resource: 'urn:kilo:service:uts' }), ci))
     ).toBe('invalid_target');
     expect(keys.served.calls).toBe(0);
   });
@@ -534,15 +543,307 @@ describe('the CI token exchange', () => {
   });
 });
 
+describe('Gateway CI inference', () => {
+  const docs = 'ci-kilocode-docs-sync';
+  const tracker = 'ci-kilocode-v2-port-tracker';
+  const subjects = { [docs]: 'fixture-docs', [tracker]: 'fixture-tracker' };
+  const policies = ([docs, tracker] as const).map(name => ({
+    ...CI_LEGACY_SUBJECT_REPOSITORY,
+    name,
+    subject: subjects[name],
+    environment: 'agent',
+    refs: ['refs/heads/main'],
+    jobWorkflowRefs: [GATEWAY_CI_INFERENCE.policies[name].workflowRef],
+    events: GATEWAY_CI_INFERENCE.policies[name].events,
+    scopes: ['kilo-gateway:inference'],
+    lifetimeSeconds: 600,
+    legacySubject: true,
+  }));
+  const loaded = ciPolicies(
+    { CI_TOKEN_POLICIES: JSON.stringify(policies) },
+    config.environment,
+    utsScopeEntry
+  );
+  const organizationId = '4d0baf45-a192-4eee-82dd-004aa3ccde10';
+  const payer = JSON.stringify({ organizationId, subjects });
+
+  function oidc(name: typeof docs | typeof tracker, overrides: GithubClaims = {}) {
+    const selected = CiPolicySchema.parse(policies.find(candidate => candidate.name === name));
+    return githubToken(keyA, {
+      repository_id: '946087422',
+      repository_owner_id: '201822503',
+      environment: 'agent',
+      sub: ciSubject(selected),
+      job_workflow_ref: undefined,
+      workflow_ref: selected.jobWorkflowRefs[0],
+      ...overrides,
+    });
+  }
+
+  function exchangeGateway(subject: string, ci: CiExchangeService) {
+    return call(
+      ciRequest(subject, {
+        resource: 'urn:kilo:service:kilo-gateway',
+        scope: 'kilo-gateway:inference',
+      }),
+      ci
+    );
+  }
+
+  async function receiver() {
+    const feed = await utsFeed();
+    const tokenKeys = (await keySet()).keys;
+    const verifier = createVerifier({
+      audience: KILO_GATEWAY_AUDIENCE,
+      environment: config.environment,
+      resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
+      uts: {
+        issuer: config.endpoints.issuer,
+        jwks: async () => ({ body: { keys: [...tokenKeys, feed.key] }, age: 0, oldestAge: 0 }),
+        scopeRegistry: (audience, scope) => {
+          const entry = utsScopeEntry(scope);
+          return entry?.audience === audience ? entry : null;
+        },
+        revocation: feed.source,
+      },
+    });
+    return async (token: string, ci?: { payer?: string; requestedOrganizationId?: string }) => {
+      const background: Promise<unknown>[] = [];
+      const result = await verifyGatewayUtsAccess(
+        `Bearer ${token}`,
+        verifier,
+        { waitUntil: promise => background.push(promise) },
+        ci && { payer: ci.payer, requestedOrganizationId: ci.requestedOrganizationId ?? null }
+      );
+      await Promise.all(background);
+      return result;
+    };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    [docs, 'schedule'],
+    [docs, 'workflow_dispatch'],
+    [tracker, 'push'],
+    [tracker, 'workflow_dispatch'],
+  ] as const)('mints and admits %s on %s with bounded renewal', async (name, event_name) => {
+    if (loaded.status !== 'on') throw new Error('invalid CI policies');
+    const store = recordingStore();
+    const ci = ciService({ policies: loaded.policies, store: store.access });
+    const verify = await receiver();
+    for (let renewal = 0; renewal < 2; renewal++) {
+      const response = await exchangeGateway(await oidc(name, { event_name }), ci);
+      expect(response.status).toBe(200);
+      const grant = CiTokenResponseSchema.parse(await response.json());
+      expect(grant.expires_in).toBe(600);
+      expect(await verify(grant.access_token, { payer })).toEqual({
+        kind: 'uts-ci',
+        subject: subjects[name],
+        organizationId,
+      });
+    }
+    expect(new Set(store.calls.map(input => input.run.subjectTokenId)).size).toBe(2);
+  });
+
+  it('binds the name-only GitHub subject to immutable IDs and the direct workflow', async () => {
+    if (loaded.status !== 'on') throw new Error('invalid CI policies');
+    const store = recordingStore();
+    const ci = ciService({ policies: loaded.policies, store: store.access });
+    const sub = 'repo:Kilo-Org/kilocode:environment:agent';
+    expect((await exchangeGateway(await oidc(docs, { sub }), ci)).status).toBe(200);
+    for (const overrides of [
+      { repository_id: '1' },
+      { repository_owner_id: '1' },
+      { event_name: 'push' },
+      { event_name: 'workflow_run' },
+      { event_name: 'pull_request_target' },
+      { ref: 'refs/heads/fork-branch' },
+      { environment: 'automation' },
+      {
+        workflow_ref: GATEWAY_CI_INFERENCE.policies[tracker].workflowRef,
+        job_workflow_ref: GATEWAY_CI_INFERENCE.policies[docs].workflowRef,
+      },
+    ]) {
+      const response = await exchangeGateway(await oidc(docs, { sub, ...overrides }), ci);
+      expect(await errorOf(response)).toBe('invalid_grant');
+    }
+    expect(store.calls.filter(entry => entry.refusal === null)).toHaveLength(1);
+  });
+
+  it('requires the CI route and exact configured payer, subject and expiry', async () => {
+    if (loaded.status !== 'on') throw new Error('invalid CI policies');
+    const ci = ciService({ policies: loaded.policies });
+    const response = await exchangeGateway(await oidc(docs), ci);
+    const { access_token } = CiTokenResponseSchema.parse(await response.json());
+    const verify = await receiver();
+    const cases = [
+      { ci: undefined, reason: 'ci_not_allowed' },
+      { ci: {}, reason: 'ci_not_allowed' },
+      { ci: { payer: '{}' }, reason: 'ci_not_allowed' },
+      {
+        ci: { payer: JSON.stringify({ organizationId, subjects: { [docs]: subjects[tracker] } }) },
+        reason: 'ci_not_allowed',
+      },
+      {
+        ci: { payer: JSON.stringify({ organizationId, subjects: { [tracker]: subjects[docs] } }) },
+        reason: 'ci_not_allowed',
+      },
+      { ci: { payer, requestedOrganizationId: crypto.randomUUID() }, reason: 'ci_payer' },
+      { ci: { payer, requestedOrganizationId: 'not-a-uuid' }, reason: 'ci_payer' },
+    ];
+    for (const test of cases) {
+      expect(await verify(access_token, test.ci)).toMatchObject({
+        kind: 'refused',
+        reason: test.reason,
+      });
+    }
+    // The payer UUID and the request header compare in one spelling, both ways.
+    const uppercaseOrganization = organizationId.toUpperCase();
+    for (const [upperPayer, header] of [
+      [payer, uppercaseOrganization],
+      [JSON.stringify({ organizationId: uppercaseOrganization, subjects }), organizationId],
+    ] as const) {
+      expect(
+        await verify(access_token, { payer: upperPayer, requestedOrganizationId: header })
+      ).toEqual({ kind: 'uts-ci', subject: subjects[docs], organizationId });
+    }
+    const profileResponse = await call(ciRequest(await githubToken()));
+    const profile = CiTokenResponseSchema.parse(await profileResponse.json());
+    expect(await verify(profile.access_token, { payer })).toMatchObject({
+      kind: 'refused',
+      reason: 'audience',
+    });
+    expect(await verify(await oidc(docs), { payer })).toMatchObject({
+      kind: 'refused',
+      status: 401,
+    });
+    const legacy = await new SignJWT({ kiloUserId: subjects[docs] })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .sign(new Uint8Array(32));
+    expect(await verify(legacy, { payer })).toMatchObject({ kind: 'refused', status: 401 });
+
+    const { payload } = await jwtVerify(access_token, createLocalJWKSet(await keySet()));
+    const claims = UtsAccessTokenClaimsSchema.parse(payload);
+    const wrongScope = await oauthDeps(unexpectedStore).sign(claims.jti, [
+      { ...claims, scope: 'kilo-gateway:test.read' },
+    ]);
+    if (wrongScope.status !== 'signed') throw new Error('fixture signer unavailable');
+    expect(await verify(wrongScope.tokens[0], { payer })).toMatchObject({
+      kind: 'refused',
+      reason: 'scope_unknown',
+    });
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 600_000);
+    expect(await verify(access_token, { payer })).toMatchObject({
+      kind: 'refused',
+      reason: 'expired',
+    });
+  });
+});
+
+describe('CI policies outside the Gateway allowlist', () => {
+  const reusable = {
+    name: 'ci-example-reusable',
+    repository: 'Example-Org/example',
+    repositoryId: '333333',
+    repositoryOwnerId: '444444',
+    environment: 'smoke-test',
+    refs: ['refs/heads/main'],
+    jobWorkflowRefs: ['Example-Org/example/.github/workflows/reusable.yml@refs/heads/main'],
+    events: ['push', 'workflow_dispatch'],
+    subject: 'ci/example-bot',
+    scopes: ['kilo-api:profile.read'],
+    lifetimeSeconds: 3600,
+  };
+  const loaded = ciPolicies(
+    { CI_TOKEN_POLICIES: JSON.stringify([reusable]) },
+    config.environment,
+    utsScopeEntry
+  );
+  const caller =
+    'Example-Org/example/.github/workflows/a-long-caller-workflow-name-for-fixtures.yml@refs/heads/main';
+  const overLimitCaller = `Example-Org/example/.github/workflows/${'a'.repeat(500)}.yml@refs/heads/main`;
+
+  function oidc(overrides: GithubClaims = {}) {
+    return githubToken(keyA, {
+      repository: reusable.repository,
+      repository_id: reusable.repositoryId,
+      repository_owner: 'Example-Org',
+      repository_owner_id: reusable.repositoryOwnerId,
+      environment: reusable.environment,
+      sub: ciSubject(CiPolicySchema.parse(reusable)),
+      ...overrides,
+    });
+  }
+
+  it('keeps the job workflow claim for a reusable-workflow policy with a long caller ref', async () => {
+    if (loaded.status !== 'on') throw new Error('invalid CI policies');
+    const store = recordingStore();
+    const ci = ciService({ policies: loaded.policies, store: store.access });
+    const issued = await call(
+      ciRequest(
+        await oidc({
+          job_workflow_ref: reusable.jobWorkflowRefs[0],
+          workflow_ref: caller,
+        })
+      ),
+      ci
+    );
+    expect(issued.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]?.run.jobWorkflowRef).toBe(reusable.jobWorkflowRefs[0]);
+  });
+
+  it('issues for a caller ref over the job-ref limit when the job claim is valid', async () => {
+    if (loaded.status !== 'on') throw new Error('invalid CI policies');
+    expect(overLimitCaller.length).toBeGreaterThan(512);
+    const store = recordingStore();
+    const ci = ciService({ policies: loaded.policies, store: store.access });
+    const issued = await call(
+      ciRequest(
+        await oidc({
+          job_workflow_ref: reusable.jobWorkflowRefs[0],
+          workflow_ref: overLimitCaller,
+        })
+      ),
+      ci
+    );
+    expect(issued.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+    expect(store.calls[0]?.run.jobWorkflowRef).toBe(reusable.jobWorkflowRefs[0]);
+  });
+
+  it('does not let a reusable-workflow policy use the direct caller ref', async () => {
+    if (loaded.status !== 'on') throw new Error('invalid CI policies');
+    const store = recordingStore();
+    const ci = ciService({ policies: loaded.policies, store: store.access });
+    const direct = await call(
+      ciRequest(
+        await oidc({
+          job_workflow_ref: undefined,
+          workflow_ref: reusable.jobWorkflowRefs[0],
+        })
+      ),
+      ci
+    );
+    expect(await errorOf(direct)).toBe('invalid_grant');
+    expect(store.calls).toHaveLength(0);
+  });
+});
+
 describe('the emergency stop for issued CI tokens', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
   /**
-   * A CI token from the real exchange and signer, and a `@kilocode/verify` verifier for the
-   * gateway over the real UTS token keys and `feed`. The clock is faked only after issuance, since
-   * the signer objects check `iat` against the real clock.
+   * A CI token from the real exchange and signer, and a `@kilocode/verify` verifier over the real
+   * UTS token keys and feed. The clock is faked only after issuance, since the signer objects
+   * check `iat` against the real clock.
    */
   async function issuedTokenAndVerifier() {
     const response = await call(ciRequest(await githubToken()));
@@ -551,7 +852,7 @@ describe('the emergency stop for issued CI tokens', () => {
     const feed = await utsFeed();
     const tokenKeys = (await keySet()).keys;
     const verifier = createVerifier({
-      audience: 'kilo-gateway',
+      audience: 'kilo-api',
       environment: 'development',
       resourceMetadataUrl: `${config.endpoints.issuer}/.well-known/oauth-protected-resource`,
       uts: {
@@ -572,7 +873,7 @@ describe('the emergency stop for issued CI tokens', () => {
     const verify = async () =>
       await verifier.verify(
         `Bearer ${token}`,
-        { issuer: 'uts', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+        { issuer: 'uts', scope: KILO_API_PROFILE_READ_SCOPE },
         { waitUntil: promise => background.push(promise), clientAddress: '203.0.113.7' }
       );
     const drain = async () => {

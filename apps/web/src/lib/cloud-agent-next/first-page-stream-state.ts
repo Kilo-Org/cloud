@@ -1,8 +1,10 @@
 import 'server-only';
 import type { PreparationAttempt } from '@kilocode/cloud-agent-sdk';
-import type { User } from '@kilocode/db/schema';
+import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
+import { readUtsFirstPageStreamState } from './personal-session-read';
 
 export type FirstPageStreamState = {
   /** The latest stored event id, so the first connect replays from it. */
@@ -11,15 +13,28 @@ export type FirstPageStreamState = {
   preparationAttempts: PreparationAttempt[];
 };
 
-/**
- * Reads the stream state a session's first transcript page carries. Each read
- * fails open to an empty value: the stream still delivers both later.
- */
+type FirstPageContext = Pick<
+  TRPCContext,
+  'user' | 'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
+>;
+
+/** Reads the stream state the session's first transcript page carries. */
 export async function readFirstPageStreamState(
-  ctx: { user: User; headersList?: Headers | undefined },
+  ctx: FirstPageContext,
   organizationId: string | null,
   cloudAgentSessionId: string
 ): Promise<FirstPageStreamState> {
+  if (
+    process.env.CLOUD_AGENT_FIRST_PAGE_READ_TOKEN_ISSUER === 'uts' &&
+    organizationId === null &&
+    ctx.scopedUtsBrowserSession === true
+  ) {
+    if (!SESSION_ID_RE.test(cloudAgentSessionId)) {
+      return { watermarkEventId: null, preparationAttempts: [] };
+    }
+    return readUtsFirstPageStreamState(ctx, cloudAgentSessionId);
+  }
+
   let client: ReturnType<typeof createCloudAgentNextClient>;
   try {
     const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {

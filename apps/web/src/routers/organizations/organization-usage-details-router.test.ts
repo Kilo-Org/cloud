@@ -6,10 +6,13 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
-  getAgentInteractionsPerDay,
   getCloudAgentSessionsPerDay,
   getCodeReviewsPerDay,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import {
+  AdoptionInteractionsUnavailableError,
+  getAgentInteractionsPerDay,
+} from '@/lib/organizations/ai-adoption-interactions';
 import { readCachedAIAdoption, writeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
 import {
   agent_configs,
@@ -23,20 +26,23 @@ import {
 import { eq } from 'drizzle-orm';
 import type { User, Organization } from '@kilocode/db/schema';
 
-jest.mock('@/lib/organizations/posthog-autocomplete-queries', () => ({
-  getAutocompleteAcceptedSuggestionsPerDay: jest.fn().mockResolvedValue([]),
-}));
-
 jest.mock('@/lib/organizations/ai-adoption-cache', () => ({
   readCachedAIAdoption: jest.fn().mockResolvedValue(null),
   writeCachedAIAdoption: jest.fn().mockResolvedValue(undefined),
 }));
 
+jest.mock('@/lib/organizations/ai-adoption-interactions', () => {
+  const actual = jest.requireActual('@/lib/organizations/ai-adoption-interactions');
+  return {
+    ...actual,
+    getAgentInteractionsPerDay: jest.fn().mockResolvedValue([]),
+  };
+});
+
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/organizations/organization-usage');
   return {
     ...actual,
-    getAgentInteractionsPerDay: jest.fn(actual.getAgentInteractionsPerDay),
     getCloudAgentSessionsPerDay: jest.fn(actual.getCloudAgentSessionsPerDay),
     getCodeReviewsPerDay: jest.fn(actual.getCodeReviewsPerDay),
   };
@@ -548,6 +554,37 @@ describe('organizations usage details trpc router', () => {
 
       expect(result).toEqual(cached);
       expect(transaction).not.toHaveBeenCalled();
+    });
+
+    it('degrades without caching when interaction history is incomplete, then recovers', async () => {
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      jest
+        .mocked(getAgentInteractionsPerDay)
+        .mockRejectedValueOnce(
+          new AdoptionInteractionsUnavailableError('2026-10-07T10:00:00.000Z')
+        );
+      jest.mocked(writeCachedAIAdoption).mockClear();
+      const caller = await createCallerForUser(memberUser.id);
+
+      const unavailable = await caller.organizations.usageDetails.getAIAdoptionTimeseries(input());
+
+      expect(unavailable).toEqual({
+        timeseries: [],
+        weeklyTrends: null,
+        userScores: [],
+        isNewOrganization: false,
+        unavailable: true,
+      });
+      expect(writeCachedAIAdoption).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith('AI adoption interactions unavailable', {
+        organizationId: testOrganization.id,
+        missingHour: '2026-10-07T10:00:00.000Z',
+      });
+
+      const recovered = await caller.organizations.usageDetails.getAIAdoptionTimeseries(input());
+
+      expect(recovered.unavailable).toBe(false);
+      expect(writeCachedAIAdoption).toHaveBeenCalledWith(expect.anything(), recovered);
     });
 
     it.each([

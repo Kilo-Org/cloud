@@ -110,6 +110,12 @@ const allocationOffersRead = {
   org: 'required',
 } as const;
 
+const messageResultRead = {
+  scope: 'cloud-agent-next:message-result.read',
+  requiresSession: true,
+  org: 'forbidden',
+} as const;
+
 const soleWorktreeDelete = {
   scope: 'cloud-agent-next:worktrees.delete-sole-session',
   requiresSession: true,
@@ -150,6 +156,11 @@ const allocationOffersReaderGate = createUtsUserGate({
   routes: { getSandboxSelectionOptions: allocationOffersRead },
 });
 
+const messageResultReaderGate = createUtsUserGate({
+  audience: 'cloud-agent-next',
+  routes: { getMessageResult: messageResultRead },
+});
+
 const soleWorktreeDeleteReaderGate = createUtsUserGate({
   audience: 'cloud-agent-next',
   routes: { deleteWorktree: soleWorktreeDelete },
@@ -172,6 +183,9 @@ function readerMetadataGate(env: HonoContext['Bindings']) {
   }
   if (env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true') {
     routes.getSandboxSelectionOptions = allocationOffersRead;
+  }
+  if (env.UTS_MESSAGE_RESULT_READ_ACCEPT === 'true') {
+    routes.getMessageResult = messageResultRead;
   }
   if (acceptsSoleWorktreeDelete(env)) {
     routes.deleteWorktree = soleWorktreeDelete;
@@ -242,6 +256,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
       const offersRead =
         pathname === '/trpc/getSandboxSelectionOptions' &&
         c.env.UTS_ALLOCATION_OFFERS_READ_ACCEPT === 'true';
+      const messageResultReadRoute =
+        pathname === '/trpc/getMessageResult' && c.env.UTS_MESSAGE_RESULT_READ_ACCEPT === 'true';
       // A forwarded `kilo-api` grant names its organization, or is personal and follows the
       // request's organization through the handler's membership and ownership checks.
       const kiloApiReadOperation =
@@ -295,7 +311,10 @@ export const authMiddleware = createMiddleware<HonoContext>(
         (kiloApiRoute !== null ||
           scopedDelete ||
           (c.req.method === 'GET' &&
-            (readRoute !== null || pendingInteractionsReadRoute || offersRead)))
+            (readRoute !== null ||
+              pendingInteractionsReadRoute ||
+              offersRead ||
+              messageResultReadRoute)))
       ) {
         const env = sessionReaderEnv(c.env);
         const waitUntil = (promise: Promise<unknown>) => executionCtx?.waitUntil(promise);
@@ -325,7 +344,14 @@ export const authMiddleware = createMiddleware<HonoContext>(
                       waitUntil,
                       readRoute.requestOrg
                     )
-                  : await pendingInteractionsReaderGate.decide(
+                  : messageResultReadRoute
+                    ? await messageResultReaderGate.decide(
+                        token,
+                        env,
+                        'getMessageResult',
+                        waitUntil
+                      )
+                    : await pendingInteractionsReaderGate.decide(
                       token,
                       env,
                       'getPendingInteractions',

@@ -16,6 +16,7 @@ import {
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { baseGetMessageResultNextOutputSchema } from '@/routers/cloud-agent-next-schemas';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 
 type BrowserReadContext = Pick<
@@ -25,6 +26,7 @@ type BrowserReadContext = Pick<
 type BrowserReadProcedures = {
   'cloud-agent-next:sessions.read': 'getSession' | 'getPreparationAttempts';
   'cloud-agent-next:pending-interactions.read': 'getPendingInteractions';
+  'cloud-agent-next:message-result.read': 'getMessageResult';
 };
 
 function staleSession(): TRPCError {
@@ -42,7 +44,6 @@ function readClaims(token: string) {
 async function createScopedBrowserQuery<Scope extends keyof BrowserReadProcedures>(
   ctx: BrowserReadContext,
   scope: Scope,
-  cloudAgentSessionId: string,
   unavailable: () => TRPCError,
   outerSignal?: AbortSignal
 ) {
@@ -118,9 +119,18 @@ async function createScopedBrowserQuery<Scope extends keyof BrowserReadProcedure
       }),
     ],
   });
-  return async (procedure: BrowserReadProcedures[Scope]): Promise<unknown> => {
+  return async (
+    procedure: BrowserReadProcedures[Scope],
+    input: unknown,
+    requestSignal?: AbortSignal
+  ): Promise<unknown> => {
+    const querySignal =
+      requestSignal === undefined || requestSignal === outerSignal
+        ? signal
+        : AbortSignal.any([signal, requestSignal]);
+    if (querySignal.aborted) throw unavailable();
     try {
-      return await client.query(procedure, { cloudAgentSessionId }, { signal });
+      return await client.query(procedure, input, { signal: querySignal });
     } catch (error) {
       if (error instanceof TRPCClientError) {
         if (error.data?.code === 'UNAUTHORIZED') throw staleSession();
@@ -142,13 +152,12 @@ export async function createScopedSessionQueries(
   const query = await createScopedBrowserQuery(
     ctx,
     'cloud-agent-next:sessions.read',
-    cloudAgentSessionId,
     unavailable,
     signal
   );
   return {
-    getSession: () => query('getSession'),
-    getPreparationAttempts: () => query('getPreparationAttempts'),
+    getSession: () => query('getSession', { cloudAgentSessionId }),
+    getPreparationAttempts: () => query('getPreparationAttempts', { cloudAgentSessionId }),
   };
 }
 
@@ -160,8 +169,23 @@ export async function queryScopedPendingInteractions(
   const query = await createScopedBrowserQuery(
     ctx,
     'cloud-agent-next:pending-interactions.read',
-    cloudAgentSessionId,
     unavailable
   );
-  return query('getPendingInteractions');
+  return query('getPendingInteractions', { cloudAgentSessionId });
+}
+
+/** One stored send result for the owner's personal session, read under its own scope. */
+export async function queryScopedMessageResult(
+  ctx: BrowserReadContext,
+  input: { cloudAgentSessionId: string; messageId: string },
+  unavailable: () => TRPCError,
+  signal?: AbortSignal
+) {
+  const query = await createScopedBrowserQuery(
+    ctx,
+    'cloud-agent-next:message-result.read',
+    unavailable,
+    signal
+  );
+  return baseGetMessageResultNextOutputSchema.nullable().parse(await query('getMessageResult', input));
 }

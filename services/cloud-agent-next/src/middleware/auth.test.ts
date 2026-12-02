@@ -389,6 +389,33 @@ describe('UTS session-reader admission', () => {
     expect(await legacy.response.json()).toEqual({ userId: 'legacy', hasToken: true });
   });
 
+  it('opts in only an exact message-result GET with its own personal scope', async () => {
+    const path = '/trpc/getMessageResult';
+    const overrides = { UTS_MESSAGE_RESULT_READ_ACCEPT: 'true' };
+    const token = await mint({ scope: 'cloud-agent-next:message-result.read' });
+    expect((await request(token, { path })).response.status).toBe(401);
+    expect((await request(token, { path, method: 'POST', overrides })).response.status).toBe(401);
+    expect((await request(token, { path: `${path},getSession`, overrides })).response.status).toBe(
+      401
+    );
+    vi.mocked(validateKiloToken).mockClear();
+    expect((await request(await mint(), { path, overrides })).response.status).toBe(403);
+    const orgToken = await mint({
+      scope: 'cloud-agent-next:message-result.read',
+      org: '11111111-1111-4111-8111-111111111111',
+    });
+    expect((await request(orgToken, { path, overrides })).response.status).toBe(403);
+    expect((await request(token)).response.status).toBe(403);
+    const { response, secret } = await request(token, { path, overrides });
+    expect(await response.json()).toEqual({
+      scoped: claims.sub,
+      userId: claims.sub,
+      hasToken: false,
+    });
+    expect(secret.get).not.toHaveBeenCalled();
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
   it('adds only the opted-in preparation GET using the same live personal reader policy', async () => {
     const path = '/trpc/getPreparationAttempts';
     const token = await mint();
@@ -448,6 +475,14 @@ describe('UTS session-reader admission', () => {
     const { body } = await metadata({ UTS_PENDING_INTERACTIONS_READ_ACCEPT: 'true' });
     expect(body.scopes_supported.sort()).toEqual([
       'cloud-agent-next:pending-interactions.read',
+      'cloud-agent-next:sessions.read',
+    ]);
+  });
+
+  it('adds the message-result scope only when that dispatch is on', async () => {
+    const { body } = await metadata({ UTS_MESSAGE_RESULT_READ_ACCEPT: 'true' });
+    expect(body.scopes_supported.sort()).toEqual([
+      'cloud-agent-next:message-result.read',
       'cloud-agent-next:sessions.read',
     ]);
   });

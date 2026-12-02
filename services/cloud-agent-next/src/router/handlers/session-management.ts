@@ -14,6 +14,7 @@ import {
   publicProcedure,
   internalApiProtectedProcedure,
   cloudAgentManagedProcedure,
+  cloudAgentMessageResultReadProcedure,
   cloudAgentSessionReadProcedure,
   cloudAgentPreparationReadProcedure,
 } from '../auth.js';
@@ -773,17 +774,24 @@ export function createSessionManagementHandlers() {
         });
       }),
 
-    getMessageResult: cloudAgentManagedProcedure
+    getMessageResult: cloudAgentMessageResultReadProcedure
       .input(GetMessageResultInput)
       .output(GetMessageResultOutput)
       .query(async ({ input, ctx }) => {
         return withLogTags({ source: 'getMessageResult' }, async () => {
           const sessionId = input.cloudAgentSessionId as SessionId;
-          const { userId, env } = ctx;
+          const { env } = ctx;
+          // A scoped browser read acts for its verified subject and never names an organization,
+          // so the session must belong to that subject and carry no organization.
+          const utsUserId = ctx.utsSessionReaderUserId;
+          const userId = utsUserId ?? ctx.userId;
           await requireCurrentSessionAccess({
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            ...(utsUserId !== undefined
+              ? { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }
+              : {}),
           });
           const getStub = () => getSandboxSessionStub(env, userId, sessionId);
 

@@ -20,6 +20,7 @@ import {
   usesPersonalUtsRuntimeRead,
 } from '@/lib/cloud-agent-next/personal-session-read';
 import { readScopedPendingInteractions } from '@/lib/cloud-agent-next/pending-interactions';
+import { queryScopedMessageResult } from '@/lib/cloud-agent-next/scoped-browser-read';
 import { fetchGitHubRepositoriesForUser } from '@/lib/cloud-agent/github-integration-helpers';
 import { resolveGitHubPrepareParams } from '@/lib/cloud-agent-next/github-prepare-params';
 import {
@@ -144,6 +145,13 @@ const SESSION_MESSAGES_UNAVAILABLE_MESSAGE =
   'Session messages are temporarily unavailable. Try again.';
 const SESSION_NOT_FOUND_MESSAGE = 'Session not found';
 const BRANCH_LISTING_UNAVAILABLE_MESSAGE = 'Repository branches took too long to load. Try again.';
+
+function messageResultUnavailable(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Message result is temporarily unavailable. Try again.',
+  });
+}
 
 function buildTerminalUrl(params: {
   cloudAgentSessionId: string;
@@ -555,7 +563,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
   getMessageResult: baseProcedure
     .input(baseGetMessageResultNextSchema)
     .output(baseGetMessageResultNextOutputSchema.nullable())
-    .query(async ({ ctx, input }) => {
+    .query(async ({ ctx, input, signal }) => {
       if (ctx.cloudAgentAuthority === undefined && input.expectedWorktreeId === undefined) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -563,13 +571,20 @@ export const cloudAgentNextRouter = createTRPCRouter({
         });
       }
       await assertUserOwnsSession(ctx.user.id, input.cloudAgentSessionId, input.expectedWorktreeId);
-      const client = createCloudAgentNextClient(
-        await createCloudAgentControlToken(ctx.user, ctx.headersList)
-      );
-      return await client.getMessageResult({
+      const read = {
         cloudAgentSessionId: input.cloudAgentSessionId,
         messageId: input.messageId,
-      });
+      };
+      if (
+        process.env.CLOUD_AGENT_MESSAGE_RESULT_TOKEN_ISSUER === 'uts' &&
+        ctx.scopedUtsBrowserSession === true &&
+        ctx.cloudAgentAuthority === undefined
+      ) {
+        return await queryScopedMessageResult(ctx, read, messageResultUnavailable, signal);
+      }
+      return await createCloudAgentNextClient(
+        await createCloudAgentControlToken(ctx.user, ctx.headersList)
+      ).getMessageResult(read);
     }),
 
   getWorktreeChanges: baseProcedure

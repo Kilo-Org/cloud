@@ -1,37 +1,47 @@
 import { request } from 'node:https';
 import { Readable } from 'node:stream';
-import { MIGRATION_PROXY_GITHUB_MINT_PROOF } from '@kilocode/sts-contracts';
+import {
+  MIGRATION_PROXY_GITHUB_MINT,
+  MIGRATION_PROXY_GITHUB_PERMISSIONS,
+} from '@kilocode/sts-contracts';
 
 const { appId, installationId, repositoryId, assertionLifetimeSeconds } =
-  MIGRATION_PROXY_GITHUB_MINT_PROOF;
+  MIGRATION_PROXY_GITHUB_MINT;
 const MINT_URL = `https://api.github.com/app/installations/${installationId}/access_tokens`;
-const MINT_BODY = JSON.stringify({
-  repository_ids: [repositoryId],
-  permissions: { contents: 'read' },
-});
+const PERMISSIONS = {
+  mint: MIGRATION_PROXY_GITHUB_PERMISSIONS,
+  'mint-proof': { contents: 'read' },
+} as const;
+type MintRoute = keyof typeof PERMISSIONS;
+
+function mintBody(route: MintRoute): string {
+  return JSON.stringify({ repository_ids: [repositoryId], permissions: PERMISSIONS[route] });
+}
+
+const MINT_BODIES = { mint: mintBody('mint'), 'mint-proof': mintBody('mint-proof') };
 const GITHUB_IAT_BACKDATE_SECONDS = 60;
 const CLOCK_SKEW_SECONDS = 5;
 const MAX_REPLY_BYTES = 32 * 1024;
 const MAX_TOKEN_LENGTH = 2048;
 const MAX_EXPIRY_MS = (3600 + CLOCK_SKEW_SECONDS) * 1000;
 
-export const MINT_PROOF_AUTHORIZATION_MAX_LENGTH = 4096;
-export const MINT_PROOF_TIMEOUT_MS = 10_000;
+export const MINT_AUTHORIZATION_MAX_LENGTH = 4096;
+export const MINT_TIMEOUT_MS = 10_000;
 
-type MintProofRequest = {
+type MintRequest = {
   method: 'POST';
   headers: Record<string, string>;
   body: string;
   signal: AbortSignal;
 };
 
-type MintProofUpstream = { status: number; body: ReadableStream<Uint8Array> | null };
+type MintUpstream = { status: number; body: ReadableStream<Uint8Array> | null };
 
-export type MintProofPost = (url: string, init: MintProofRequest) => Promise<MintProofUpstream>;
+export type MintPost = (url: string, init: MintRequest) => Promise<MintUpstream>;
 
 // A single HTTPS request, with no fetch-level retry or redirect handling.
-export const postMintProof: MintProofPost = (url, { method, headers, body, signal }) => {
-  const { promise, resolve, reject } = Promise.withResolvers<MintProofUpstream>();
+export const postInstallationMint: MintPost = (url, { method, headers, body, signal }) => {
+  const { promise, resolve, reject } = Promise.withResolvers<MintUpstream>();
   const outgoing = request(
     url,
     {
@@ -65,11 +75,8 @@ function parseJwtPart(part: string): unknown {
 }
 
 // This is a shape and lifetime check. GitHub verifies the signature and App/installation binding.
-export function isMintProofAssertion(
-  authorization: string | null,
-  now: number
-): authorization is string {
-  if (authorization === null || authorization.length > MINT_PROOF_AUTHORIZATION_MAX_LENGTH) {
+export function isAppAssertion(authorization: string | null, now: number): authorization is string {
+  if (authorization === null || authorization.length > MINT_AUTHORIZATION_MAX_LENGTH) {
     return false;
   }
   const jwt = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/.exec(authorization);
@@ -137,9 +144,9 @@ async function readReply(body: ReadableStream<Uint8Array>, signal: AbortSignal):
   }
 }
 
-type MintProofReply = { token: string; expires_at: string };
+type MintReply = { token: string; expires_at: string };
 
-function checkedReply(value: unknown, now: number): MintProofReply | null {
+function checkedReply(value: unknown, route: MintRoute, now: number): MintReply | null {
   if (
     typeof value !== 'object' ||
     value === null ||
@@ -162,10 +169,7 @@ function checkedReply(value: unknown, now: number): MintProofReply | null {
     !('permissions' in value) ||
     typeof value.permissions !== 'object' ||
     value.permissions === null ||
-    !('contents' in value.permissions) ||
-    value.permissions.contents !== 'read' ||
-    ('metadata' in value.permissions && value.permissions.metadata !== 'read') ||
-    Object.keys(value.permissions).some(key => key !== 'contents' && key !== 'metadata') ||
+    !matchingPermissions(value.permissions, PERMISSIONS[route]) ||
     !('token' in value) ||
     !('expires_at' in value)
   ) {
@@ -187,12 +191,22 @@ function checkedReply(value: unknown, now: number): MintProofReply | null {
   return { token, expires_at };
 }
 
-export async function mintForProof(
-  post: MintProofPost,
+function matchingPermissions(actual: object, expected: Readonly<Record<string, string>>): boolean {
+  for (const [key, level] of Object.entries(expected)) {
+    if (!Object.hasOwn(actual, key) || Reflect.get(actual, key) !== level) return false;
+  }
+  return Object.entries(actual).every(([key, level]) =>
+    key === 'metadata' ? level === 'read' : Object.hasOwn(expected, key)
+  );
+}
+
+export async function mintInstallationToken(
+  post: MintPost,
+  route: MintRoute,
   authorization: string,
   signal: AbortSignal,
   now: () => number
-): Promise<MintProofReply | null> {
+): Promise<MintReply | null> {
   signal.throwIfAborted();
   const response = await post(MINT_URL, {
     method: 'POST',
@@ -200,15 +214,15 @@ export async function mintForProof(
       authorization,
       accept: 'application/vnd.github+json',
       'content-type': 'application/json',
-      'user-agent': 'kilo-github-relay (migration-proxy-mint-proof)',
+      'user-agent': `kilo-github-relay (migration-proxy-${route})`,
       'x-github-api-version': '2022-11-28',
     },
-    body: MINT_BODY,
+    body: MINT_BODIES[route],
     signal,
   });
   if (response.status !== 201 || response.body === null) {
     void response.body?.cancel().catch(() => undefined);
     return null;
   }
-  return checkedReply(await readReply(response.body, signal), now());
+  return checkedReply(await readReply(response.body, signal), route, now());
 }

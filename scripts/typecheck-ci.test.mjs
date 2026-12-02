@@ -364,6 +364,29 @@ test('every Chromium install skips apt and restores the browser cache first', ()
   );
 });
 
+test('the required CI check runs the scoped webhook execution callback fixtures', () => {
+  const id = 'webhook-execution-callbacks';
+  const job = ciJobs[id];
+  assert(ciJobs.test.needs.includes(id));
+  assert.equal(job.needs, 'changes');
+  assert.match(job.if, /outputs\.cloud_agent_next == 'true'/);
+  assert.match(job.if, /\.packages, 'cloud-agent-next'/);
+  assert.match(job.if, /\.packages, 'cloudflare-webhook-agent-ingest'/);
+  assert.match(job.if, /\.test_only_packages, 'cloudflare-webhook-agent-ingest'/);
+  const install = job.steps.find(step => step.name === 'Install callback test dependencies');
+  assert.match(install.run, /--filter 'cloud-agent-next\.\.\.'/);
+  assert.match(install.run, /--filter 'cloudflare-webhook-agent-ingest\.\.\.'/);
+  const test = job.steps.at(-1);
+  assert.equal(test['working-directory'], 'services/webhook-agent-ingest');
+  assert.deepEqual(test.run.split(/\s+/), [
+    './node_modules/.bin/vitest',
+    'run',
+    '--config',
+    'vitest.workers.config.ts',
+    'test/integration/execution-callback-settlement.test.ts',
+  ]);
+});
+
 for (const [file, name, command, condition] of [
   ['ci.yml', 'typecheck-groups', 'scripts/typecheck-all.sh --group "$GROUP"'],
   ['ci.yml', 'typecheck-trpc', 'scripts/typecheck-all.sh --group trpc'],

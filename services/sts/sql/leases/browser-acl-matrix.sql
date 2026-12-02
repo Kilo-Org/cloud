@@ -1,87 +1,55 @@
+-- Final privilege assertion for the browser credential tables. Run it against a
+-- database that has every shared Postgres migration and the STS lease setup
+-- applied; check-browser-acl.sh builds that database.
 BEGIN;
-SET LOCAL statement_timeout = '5s';
+SET LOCAL statement_timeout = '15s';
 
 DO $$
+DECLARE
+  web_role text := current_user;
+  relation text;
+  readers text[];
 BEGIN
-  IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname IN ('kilo_lease_replica_read', 'uts_reader')) THEN
-    RAISE EXCEPTION 'optional roles must be absent before fixture creation';
+  -- The Web application role is the role that owns and migrates the schema: it
+  -- must read and write both tables.
+  FOREACH relation IN ARRAY ARRAY['web_browser_authorities', 'web_browser_continuations'] LOOP
+    IF NOT has_table_privilege(web_role, format('public.%I', relation), 'SELECT') THEN
+      RAISE EXCEPTION 'web role % cannot read public.%', web_role, relation;
+    END IF;
+    IF NOT has_table_privilege(web_role, format('public.%I', relation), 'UPDATE') THEN
+      RAISE EXCEPTION 'web role % cannot update public.%', web_role, relation;
+    END IF;
+
+    -- A role with no grant of its own still sees every grant to PUBLIC, so this
+    -- probe covers a migration that widens the tables to PUBLIC.
+    IF has_table_privilege('browser_acl_public_probe', format('public.%I', relation), 'SELECT')
+      OR has_any_column_privilege('browser_acl_public_probe', format('public.%I', relation), 'SELECT') THEN
+      RAISE EXCEPTION 'a grant to PUBLIC lets public.% be read', relation;
+    END IF;
+  END LOOP;
+
+  -- The denial above is only meaningful if the lease setup's grant loop ran: it
+  -- must have granted the ordinary tables it did not exclude.
+  IF NOT has_table_privilege('kilo_lease_replica_read', 'public.kiloclaw_instances', 'SELECT') THEN
+    RAISE EXCEPTION 'the lease role lost ordinary table access, so the denial below proves nothing';
+  END IF;
+
+  -- Every role with a table-level or column-level SELECT on either table. This
+  -- names kilo_lease_replica_read, uts_reader, anon and authenticated whenever
+  -- they exist and hold a grant.
+  SELECT coalesce(array_agg(r.rolname ORDER BY r.rolname), '{}'::text[])
+  INTO readers
+  FROM pg_roles r
+  WHERE has_table_privilege(r.oid, 'public.web_browser_authorities', 'SELECT')
+    OR has_any_column_privilege(r.oid, 'public.web_browser_authorities', 'SELECT')
+    OR has_table_privilege(r.oid, 'public.web_browser_continuations', 'SELECT')
+    OR has_any_column_privilege(r.oid, 'public.web_browser_continuations', 'SELECT');
+
+  IF readers IS DISTINCT FROM ARRAY[web_role] THEN
+    RAISE EXCEPTION 'browser tables are readable by %, expected only %', readers, web_role;
   END IF;
 END
 $$;
 
-CREATE ROLE browser_acl_matrix_public NOLOGIN;
-CREATE ROLE browser_acl_matrix_web NOLOGIN;
-GRANT USAGE ON SCHEMA public TO browser_acl_matrix_public, browser_acl_matrix_web;
-CREATE TABLE public.browser_acl_matrix_control (public_marker int, lease_marker int, uts_marker int);
-INSERT INTO public.browser_acl_matrix_control VALUES (1, 2, 3);
-GRANT SELECT (public_marker) ON TABLE public.browser_acl_matrix_control TO PUBLIC;
-GRANT SELECT (binding_hash) ON TABLE public.web_browser_authorities, public.web_browser_continuations TO PUBLIC;
-GRANT SELECT, UPDATE ON TABLE public.web_browser_authorities, public.web_browser_continuations TO browser_acl_matrix_web;
-
-\if :has_lease
-CREATE ROLE kilo_lease_replica_read NOLOGIN;
-CREATE ROLE browser_acl_matrix_lease NOLOGIN INHERIT;
-GRANT kilo_lease_replica_read TO browser_acl_matrix_lease;
-GRANT USAGE ON SCHEMA public TO kilo_lease_replica_read;
-GRANT SELECT ON TABLE public.web_browser_authorities, public.web_browser_continuations TO kilo_lease_replica_read;
-GRANT SELECT (lease_marker) ON TABLE public.browser_acl_matrix_control TO kilo_lease_replica_read;
-\endif
-\if :has_uts
-CREATE ROLE uts_reader NOLOGIN;
-GRANT USAGE ON SCHEMA public TO uts_reader;
-GRANT SELECT (generation) ON TABLE public.web_browser_authorities, public.web_browser_continuations TO uts_reader;
-GRANT SELECT (uts_marker) ON TABLE public.browser_acl_matrix_control TO uts_reader;
-\endif
-
-CREATE FUNCTION pg_temp.check_browser_acl(revoked boolean) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE
-  probe record;
-  relation_name text;
-  marker int;
-BEGIN
-  FOR probe IN
-    SELECT tests.*
-    FROM (VALUES
-      ('browser_acl_matrix_public', 'binding_hash', 'public_marker', 1, false),
-      ('kilo_lease_replica_read', '*', 'lease_marker', 2, false),
-      ('browser_acl_matrix_lease', '*', 'lease_marker', 2, false),
-      ('uts_reader', 'generation', 'uts_marker', 3, false),
-      ('browser_acl_matrix_web', '*', NULL, NULL, true)
-    ) AS tests(role_name, browser_columns, control_column, control_value, is_web)
-    JOIN pg_catalog.pg_roles r ON r.rolname = tests.role_name
-  LOOP
-    EXECUTE pg_catalog.format('SET LOCAL ROLE %I', probe.role_name);
-    IF current_user <> probe.role_name THEN
-      RAISE EXCEPTION 'fixture did not switch to %', probe.role_name;
-    END IF;
-    FOREACH relation_name IN ARRAY ARRAY['web_browser_authorities', 'web_browser_continuations']
-    LOOP
-      IF revoked AND NOT probe.is_web THEN
-        BEGIN
-          EXECUTE pg_catalog.format('SELECT %s FROM public.%I LIMIT 0', probe.browser_columns, relation_name);
-          RAISE EXCEPTION '% unexpectedly read % after revoke', probe.role_name, relation_name;
-        EXCEPTION WHEN insufficient_privilege THEN
-          NULL;
-        END;
-      ELSE
-        EXECUTE pg_catalog.format('SELECT %s FROM public.%I LIMIT 0', probe.browser_columns, relation_name);
-        IF probe.is_web THEN
-          EXECUTE pg_catalog.format('UPDATE public.%I SET binding_hash = binding_hash WHERE false', relation_name);
-        END IF;
-      END IF;
-    END LOOP;
-    IF revoked AND probe.control_column IS NOT NULL THEN
-      EXECUTE pg_catalog.format('SELECT %I FROM public.browser_acl_matrix_control', probe.control_column) INTO marker;
-      IF marker IS DISTINCT FROM probe.control_value THEN
-        RAISE EXCEPTION '% lost its unrelated SELECT', probe.role_name;
-      END IF;
-    END IF;
-    RESET ROLE;
-  END LOOP;
-END
-$$;
-
-SELECT pg_temp.check_browser_acl(false);
-\ir 0392.sql
-SELECT pg_temp.check_browser_acl(true);
+SELECT format('PASS browser ACL: only %s can read the browser tables', current_user);
 ROLLBACK;

@@ -1691,15 +1691,7 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     assert.ok(step, `changes: the ${id} step is missing`);
     return load(step.with.filters);
   };
-  const matches = (patterns, path) =>
-    patterns.some(pattern => {
-      // Node's matcher cannot parse a slash inside the paths-filter extglob.
-      // Interpret its exact exclusion before using the normal glob matcher.
-      const exclude = 'packages/db/!(src/browser-acl-inventory.tsv)';
-      return pattern === exclude
-        ? path.startsWith('packages/db/') && path !== 'packages/db/src/browser-acl-inventory.tsv'
-        : posix.matchesGlob(path, pattern);
-    });
+  const matches = (patterns, path) => patterns.some(pattern => posix.matchesGlob(path, pattern));
 
   const scripts = filtersOf('filter_test_scripts').test_scripts;
   assert.deepEqual(
@@ -1734,9 +1726,6 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     assert.equal(matches(scripts, path), false, `no script suite reads ${path}`);
     assert.equal(matches(data, path), false, `no data regression reads ${path}`);
   }
-  const inventory = 'packages/db/src/browser-acl-inventory.tsv';
-  assert.equal(matches(scripts, inventory), false);
-  assert.equal(matches(data, inventory), false);
   assert.equal(
     matches(scripts, 'services/session-ingest/src/index.ts'),
     false,

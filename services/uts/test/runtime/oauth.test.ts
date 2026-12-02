@@ -801,7 +801,7 @@ describe('authorization endpoint', () => {
     }
   });
 
-  it('only issues extension codes for an enrolled callback and the personal profile scope', async () => {
+  it('only issues extension codes for an enrolled callback and a scope the registry admits', async () => {
     const redirect = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
     const deps = oauthDeps(grants.access, { handoff: approve });
@@ -825,7 +825,7 @@ describe('authorization endpoint', () => {
     expect(wrongCallback.headers.get('Location')).toBeNull();
 
     const wrongScope = redirectOf(
-      await call(authorizeUrl({ ...inputs, scope: 'kilo-api:organizations.read' }), enabled)
+      await call(authorizeUrl({ ...inputs, scope: 'kilo-api:sessions.write' }), enabled)
     );
     expect(wrongScope.searchParams.get('error')).toBe('invalid_scope');
     const wrongAudience = redirectOf(

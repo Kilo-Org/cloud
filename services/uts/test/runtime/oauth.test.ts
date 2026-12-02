@@ -4,6 +4,7 @@ import {
   IntrospectionResponseSchema,
   TokenResponseSchema,
   UtsAccessTokenClaimsSchema,
+  UTS_MAX_TOKENS_PER_CALL,
   UTS_SCOPE_REGISTRY,
   type UtsOrgRole,
   signerOfTokenKid,
@@ -169,6 +170,60 @@ describe('token endpoint: authorization_code', () => {
     });
     expect(claims.exp - claims.iat).toBe(600);
     expect(signerOfTokenKid(kid)).toBe(await signerForGrant(exchange.grantId));
+  });
+
+  it('mints one token per extension scope at the per-call cap and refuses a ninth', async () => {
+    // The eight scopes the browser extension requests in one authorization. Each mints its own
+    // token, so the set names exactly the per-call cap and cannot grow without a design change.
+    const scopes = [
+      'kilo-api:profile.read',
+      'kilo-api:organizations.read',
+      'kilo-gateway:inference',
+      'kilo-api:model-preferences.read',
+      'kilo-api:model-preferences.write',
+      'kilo-api:exa.search',
+      'kilo-api:cloud-agent.sessions.read',
+      'kilo-api:cloud-agent.sessions.write',
+    ].sort();
+    expect(scopes).toHaveLength(UTS_MAX_TOKENS_PER_CALL);
+    const redirect = 'https://abcdefghijklmnopabcdefghijklmnop.chromiumapp.org/kilo-account';
+    const fields = {
+      grant_type: 'authorization_code',
+      code: randomCredential(),
+      redirect_uri: redirect,
+      client_id: 'kilo-extension',
+      code_verifier: VERIFIER,
+      scope: scopes.join(' '),
+    };
+    const key = await dpopKey();
+    const grants = fakeGrants({
+      exchangeCode: async () => ({
+        outcome: 'issued',
+        refreshExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+        ...minted({ scopes, tokenIds: scopes.map(() => crypto.randomUUID()) }),
+        subjectId: 'extension-subject',
+      }),
+    });
+    const response = await call(
+      formRequest('/token', fields, { DPoP: await dpopProof(key) }),
+      oauthDeps(grants.access)
+    );
+    expect(response.status).toBe(200);
+    const body = TokenResponseSchema.parse(await response.json());
+    expect(body.issued_tokens).toHaveLength(UTS_MAX_TOKENS_PER_CALL);
+    expect(body.issued_tokens.map(token => token.scope).sort()).toEqual(scopes);
+
+    const ninth = 'kilo-api:sessions.write';
+    const refused = await call(
+      formRequest(
+        '/token',
+        { ...fields, code: randomCredential(), scope: [...scopes, ninth].join(' ') },
+        { DPoP: await dpopProof(key) }
+      ),
+      oauthDeps(fakeGrants().access)
+    );
+    expect(refused.status).toBe(400);
+    expect(await errorOf(refused)).toBe('invalid_scope');
   });
 
   it('needs a DPoP proof from a first-party client and refuses one from a third-party client', async () => {

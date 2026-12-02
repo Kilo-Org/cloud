@@ -631,13 +631,13 @@ describe('browser-session tickets', () => {
       ['terminal', RESOURCE],
       ['stream', 'stream:another'],
     ] as const) {
-      expect(await tickets.redeem(environment, sha256(ticket), AUDIENCE, purpose, resource)).toEqual(
-        { outcome: 'unknown' }
-      );
+      expect(
+        await tickets.redeem(environment, sha256(ticket), AUDIENCE, purpose, resource)
+      ).toEqual({ outcome: 'unknown' });
     }
-    expect(await tickets.redeem(environment, sha256(ticket), AUDIENCE, 'stream', RESOURCE)).toMatchObject(
-      { outcome: 'redeemed' }
-    );
+    expect(
+      await tickets.redeem(environment, sha256(ticket), AUDIENCE, 'stream', RESOURCE)
+    ).toMatchObject({ outcome: 'redeemed' });
   });
 
   it('refuses an ended session, a replaced handle and a replayed assertion', async () => {

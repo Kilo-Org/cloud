@@ -817,10 +817,7 @@ describe('browser-session API', () => {
       resource: 'cloud-agent-stream',
     };
     const ticket = async (extra: Record<string, string>) =>
-      await call(
-        formRequest(path('tickets'), await fields('tickets', extra)),
-        webDeps(sessions)
-      );
+      await call(formRequest(path('tickets'), await fields('tickets', extra)), webDeps(sessions));
     for (const [extra, error] of [
       [{ ...valid, purpose: 'terminal' }, 'invalid_request'],
       [{ ...valid, scope: 'uts:browser-session.read' }, 'invalid_scope'],

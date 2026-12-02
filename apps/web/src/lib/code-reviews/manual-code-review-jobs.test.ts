@@ -311,6 +311,34 @@ describe('createManualCodeReviewJob connected GitLab source', () => {
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(OWNER);
   });
 
+  it('persists the provider target for a same-project merge request', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue(
+      mergeRequest({ project_id: 501, target_project_id: 501 })
+    );
+
+    await expect(
+      createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })
+    ).resolves.toEqual({ reviewId: 'review-gitlab', outputMode: 'provider' });
+
+    expect(mockCreateCodeReview).toHaveBeenCalledWith(
+      expect.objectContaining({ platformProjectId: 501, providerRepositoryId: '501' })
+    );
+  });
+
+  it('leaves the provider repository id null when the provider omits the target project', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue(
+      mergeRequest({ target_project_id: undefined })
+    );
+
+    await expect(
+      createManualCodeReviewJob({ owner: OWNER, input: gitlabJob(MR_URL) })
+    ).resolves.toEqual({ reviewId: 'review-gitlab', outputMode: 'provider' });
+
+    const created = mockCreateCodeReview.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+    expect(created.platformProjectId).toBe(501);
+    expect(created.providerRepositoryId).toBeUndefined();
+  });
+
   it('refuses a provider target project that differs from the authorized cached project', async () => {
     mockFetchGitLabMergeRequest.mockResolvedValue(mergeRequest({ target_project_id: 999 }));
 

@@ -706,26 +706,27 @@ function buildGitLabSource(params: {
 }
 
 /**
- * The immutable GitLab target repository ID for a manual review, taken from the
- * authorized cached project. When the provider reports `target_project_id` it
- * must agree; a fork's `project_id` names the source project and never
- * substitutes for the target.
+ * The immutable GitLab target repository ID for a manual review. Eligibility is
+ * granted only from a provider-reported target that agrees with the authorized
+ * cached project: `project_id` may name a fork's source, and a missing
+ * `target_project_id` leaves the row ineligible (NULL) rather than falling back
+ * to the cached ID.
  */
 function resolveGitLabProviderRepositoryId(params: {
   providerTargetProjectId: number | undefined;
   authorizedProjectId: number;
-}): string {
-  if (
-    params.providerTargetProjectId !== undefined &&
-    params.providerTargetProjectId !== params.authorizedProjectId
-  ) {
+}): string | undefined {
+  if (params.providerTargetProjectId === undefined) {
+    return undefined;
+  }
+  if (params.providerTargetProjectId !== params.authorizedProjectId) {
     throw new TRPCError({
       code: 'BAD_GATEWAY',
       message:
         'GitLab returned a merge request for a project that does not match the authorized connection. Check the link and try again.',
     });
   }
-  return String(params.authorizedProjectId);
+  return String(params.providerTargetProjectId);
 }
 
 function parseGitHubPullRequestUrl(url: string): ParsedGitHubPullRequestUrl {

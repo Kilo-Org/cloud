@@ -238,7 +238,7 @@ No secret is in this repository.
 | `CLOUDFLARE_API_TOKEN` | Repository secret, read by `deploy-workers.yml` | Publishes the Worker |
 | `NOTEBOOK_CLOUD_APP_SESSION_KEYS` | Worker secret on `pages-dev` | Session keyring |
 | `PAGES_KILO_EXCHANGE_SECRET` | Worker secret on `pages-dev` | Sign-in handoff with the web app |
-| `PAGES_DEV_AUTH_SECRET` | The web app's Vercel environment (`pnpm web:env set`) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
+| `PAGES_DEV_AUTH_SECRET` | Infisical `/workloads/web` with the `web` STS grant ([guide](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret)) | The same value as `PAGES_KILO_EXCHANGE_SECRET` |
 
 `wrangler deploy` keeps the secrets already on the Worker. A separate Pages-only job,
 `sync-pages-secrets` (GitHub environment `deploy-pages-dev`), reads the four secrets from the

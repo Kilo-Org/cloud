@@ -4,6 +4,7 @@ import {
   type SessionSnapshotFailureKind,
   type SessionStatusIndicator,
 } from '@kilocode/cloud-agent-sdk';
+import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 
 import { i18n } from '@/i18n';
 import { type QueryErrorVariant } from '@/components/query-error';
@@ -484,6 +485,9 @@ export function resolveSessionTerminalError(input: {
   }
   if (input.statusIndicator?.type === 'error') {
     const detail = input.statusIndicator.message;
+    if (detail === WORKSPACE_STOP_RETRY_MESSAGE) {
+      return null;
+    }
     const code = input.statusIndicator.code;
     // The code names the failure without depending on the English message; a
     // code the app has no class for falls back to the message, through the same

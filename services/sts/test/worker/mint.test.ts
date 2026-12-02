@@ -1,5 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  STS_AI_ATTRIBUTION_ADMIN_READ,
+  STS_AI_ATTRIBUTION_ADMIN_WRITE,
   STS_AI_GATEWAY_AUTO_ROUTING_DENIED_MODELS_READ,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_BUNDLE_HTTP_PATH,
@@ -89,7 +91,7 @@ import { clearDenialBuffers, recordDenial } from '../../src/audit/denials';
 import { SecretsBroker, serveWorkerMint } from '../../src/broker';
 import { TOKEN_SIGNER_RETRY_AFTER_SECONDS, TOKEN_SIGNER_SHARDS } from '../../src/constants';
 import { getBundleStub, getDenialStub, getTokenSignerStub } from '../../src/dos/stubs';
-import type { TokenSignerDO } from '../../src/dos/TokenSignerDO';
+import type { TokenSignerDO, TokenSignRequest, TokenSignResult } from '../../src/dos/TokenSignerDO';
 import { handleRequest, mintResponse } from '../../src/http';
 import { workloadPolicyHash } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
@@ -922,6 +924,103 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       )
     );
   });
+});
+
+describe('AI Attribution admin grants of the shipped web policy', () => {
+  const ADMIN_GRANTS = [STS_AI_ATTRIBUTION_ADMIN_READ, STS_AI_ATTRIBUTION_ADMIN_WRITE];
+  const web: MintCaller = {
+    channel: 'http',
+    workload: 'web',
+    identity: 'vercel',
+    attestationExp: null,
+    claims: { provider: 'vercel' },
+  };
+
+  /**
+   * An isolated production signer. The test Worker's signer objects belong to staging and refuse a
+   * production request, so this one stands in for the production shards: it answers only a
+   * production shard name, records the lookups and the routed requests, and answers one issued
+   * token per requested entry.
+   */
+  function productionSigner(): { requests: TokenSignRequest[]; lookups: string[] } {
+    const requests: TokenSignRequest[] = [];
+    const lookups: string[] = [];
+    const shardNames = new Set(SHARDS.map(shard => `production:${shard}`));
+    vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(name => {
+      if (!shardNames.has(name)) throw new Error(`signer addressed as ${name}`);
+      lookups.push(name);
+      return {
+        id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
+        mint: async (request: TokenSignRequest): Promise<TokenSignResult> => {
+          requests.push(request);
+          return {
+            status: 'signed',
+            tokens: request.request.tokens.map(({ audience, scope }) => ({
+              status: 'issued',
+              audience,
+              scope,
+              token: `issued.${scope}`,
+              jti: `jti.${scope}`,
+              expiresAt: 1_800_000_000,
+            })),
+          };
+        },
+      } as unknown as DurableObjectStub<TokenSignerDO>;
+    });
+    return { requests, lookups };
+  }
+
+  it.each(ADMIN_GRANTS)('issues web $scope in production', async entry => {
+    const { requests, lookups } = productionSigner();
+    expect(
+      await serveMint(
+        env,
+        { ...config, environment: 'production' },
+        { caller: web, request: { tokens: [entry] }, waitUntil, authority: defaultMintAuthority }
+      )
+    ).toEqual({
+      status: 'ok',
+      tokens: [
+        {
+          status: 'issued',
+          audience: entry.audience,
+          scope: entry.scope,
+          token: `issued.${entry.scope}`,
+          jti: `jti.${entry.scope}`,
+          expiresAt: 1_800_000_000,
+        },
+      ],
+    });
+    // One lookup of one production shard, never a staging or unknown object.
+    expect(lookups).toHaveLength(1);
+    expect(SHARDS.map(shard => `production:${shard}`)).toContain(lookups[0]);
+    expect(requests).toEqual([
+      {
+        environment: 'production',
+        workload: 'web',
+        identity: 'vercel',
+        attestationExp: null,
+        request: { tokens: [entry] },
+      },
+    ]);
+    vi.restoreAllMocks();
+  });
+
+  it.each(ADMIN_GRANTS)(
+    'denies web $scope on the custom staging environment over HTTP',
+    async entry => {
+      // The custom staging target has no ai-attribution grant, and this fixture's token carries it.
+      const response = await postShipped(
+        await kilocodeToken('kilocode-app', WEB_PROJECT_ID, WEB_STAGING_ID),
+        { tokens: [entry] }
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+      });
+    }
+  );
 });
 
 describe('UTS feed grants of the shipped Web and AI Gateway policies', () => {

@@ -585,9 +585,11 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
 - **Broker exchange** (`src/exchange/`, `grant_type=urn:ietf:params:oauth:grant-type:token-exchange`
   at `/token`): Kilo MCP authenticates with an STS bearer (audience `uts`, workload `kilo-mcp`,
   scope `uts:token-exchange`). The STS token is checked through the `StsCallerVerifier` port. The
-  deployed entry wires none until `@kilocode/verify` is on this branch, so the grant answers
-  `unsupported_grant_type` there and the metadata does not list it. The development entry checks
-  tokens of a local fake STS key set (`DEV_STS_JWKS_URL`, `src/dev-clients.ts`).
+  deployed entry wires the check against this environment's STS key set, so UTS offers the broker
+  exchange grant and lists `token-exchange` in its metadata once the identity store is bound;
+  Kilo MCP itself does not use the grant until its `KILO_MCP_AUTHORIZATION_SERVER` switches from
+  `legacy` to `uts`. The development entry checks tokens of a local fake STS key set
+  (`DEV_STS_JWKS_URL`, `src/dev-clients.ts`).
 
   The subject token is verified against signer keys held in isolate memory (`keys.ts`): a 5-minute
   copy, a re-read for an unknown `kid` at most every 10 seconds, and a copy under 1 hour old kept
@@ -1409,8 +1411,10 @@ proof names one). The web app calls `POST <issuer>/internal/...` with an STS tok
 - `/internal/app-events/read` and `/ack`: `uts:app-events.read`.
 
 Production admits the web app on exactly the two identity-import scopes above
-(`uts:accounts.import`, `uts:accounts.read`); every other `/internal/` route stays closed there,
-and production offers no exchange.
+(`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.
+The existing gates are unchanged: guided migration for the web app on its own scopes, web
+authority admission, and the bot-token policy allowlist. Its only exchange caller is the broker
+(`kilo-mcp`, scope `uts:token-exchange`), in every environment.
 
 The deployed token check uses `@kilocode/verify`. A missing identity-store binding or unavailable
 dependency is not a negative account check. The local development entry also accepts a stand-in

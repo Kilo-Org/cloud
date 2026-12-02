@@ -513,7 +513,10 @@ function storedKeys(
       serveCatalogModels,
       isEnabled,
     })) as never,
-    decrypt: async providerId => ({ decryptedAPIKey: 'key', providerId }),
+    decrypt: async providerId => ({
+      kind: 'decrypted',
+      credential: { decryptedAPIKey: 'key', providerId },
+    }),
   };
 }
 const mockedRewriteModelResponse = jest.mocked(rewriteModelResponse);
@@ -3441,6 +3444,27 @@ describe('POST /api/v1/chat/completions request handling', () => {
     expect(body.error).toContain('/byok');
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { kind: 'chatgpt-connection-unreadable', subject: 'Your ChatGPT connection' },
+    { kind: 'byok-key-unreadable', subject: 'Your BYOK API key' },
+  ] as const)(
+    'returns a retryable 503 instead of serving another billing path for $kind',
+    async ({ kind, subject }) => {
+      mockedGetProvider.mockResolvedValue({ kind });
+
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody()) as never);
+      const body = (await response.json()) as { error: string; error_type: string };
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('30');
+      expect(body.error_type).toBe('temporarily_unavailable');
+      expect(body.error).toContain(subject);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
+
   it('answers an inaccessible custom LLM like an unknown model instead of falling back', async () => {
     mockedGetProvider.mockResolvedValue({ kind: 'custom-llm-unavailable' });
 

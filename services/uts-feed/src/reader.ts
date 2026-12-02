@@ -39,6 +39,7 @@ const PRODUCTION_READERS: Record<string, true> = {
   'cloud-agent-next': true,
   'event-service': true,
   'kilo-chat': true,
+  'kilo-mcp': true,
   notifications: true,
   'session-ingest': true,
   'session-sync': true,

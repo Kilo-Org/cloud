@@ -12,10 +12,12 @@ import type workloads from './workloads.json';
 
 const root = resolve(import.meta.dirname, '../../..');
 const varsSchema = z.record(z.string(), z.unknown());
+const devPortSchema = z.looseObject({ port: z.number() });
+const servicePortConfigSchema = z.looseObject({ dev: devPortSchema.optional() });
 const configSchema = z.looseObject({
   main: z.string(),
   name: z.string(),
-  dev: z.looseObject({ port: z.number() }).optional(),
+  dev: devPortSchema.optional(),
   vars: varsSchema.optional(),
   env: z.record(z.string(), varsSchema).optional(),
   services: z.array(z.looseObject({ binding: z.string(), service: z.string() })).optional(),
@@ -184,7 +186,7 @@ export function renderLocalWorker(
   const localPort = isAuthWorker ? port : port + portOffset;
   const origin = `http://localhost:${localPort}`;
   const servicePort = (name: string) => {
-    const candidate = configSchema.parse(
+    const candidate = servicePortConfigSchema.parse(
       parseJsonc(readFileSync(join(root, 'services', name, 'wrangler.jsonc'), 'utf8'))
     );
     if (candidate.dev === undefined) throw new Error(`Missing dev.port for ${name}`);
